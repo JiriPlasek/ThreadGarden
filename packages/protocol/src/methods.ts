@@ -217,6 +217,12 @@ export const methods = {
       query: z.string().optional(),
       limit: z.number(),
       cursor: z.string().optional(),
+      /**
+       * `STABLE_ORDER` lists by `sortAt` (`compareChats`); absent (or a value
+       * this service does not know), the status-first order of older desktops
+       * (`compareChatsByStatus`). A service that predates it ignores it.
+       */
+      order: z.string().optional(),
     }),
     z.object({ items: z.array(ChatSummarySchema), nextCursor: z.string().optional() }),
   ),

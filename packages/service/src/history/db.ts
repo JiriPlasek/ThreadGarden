@@ -6,7 +6,7 @@
  * Claude Code's data.
  */
 import './sqlite-warning.js';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import {
   ImageRefSchema,
   SettingsSchema,
@@ -20,7 +20,7 @@ import {
 import { z, type ZodType } from 'zod';
 import type { LiveRegistry } from '../chat/live-session.js';
 import type { SDKSessionInfo } from '../sdk/adapter.js';
-import { migrate } from './migrations.js';
+import { ensureSidebarOrder, migrate } from './migrations.js';
 import { localDay, type SessionStats } from './stats.js';
 
 const DraftImagesSchema = z.array(ImageRefSchema);
@@ -35,9 +35,8 @@ export type SessionRow = {
   gitBranch: string | null;
   createdAt: number | null;
   lastModified: number;
-  userAt?: number;
-  attentionAt?: number;
-  sortAt?: number;
+  /** What the sidebar sorts by (`sidebar_order`, see `Db.raiseSortAt`). */
+  sortAt: number;
   fileSize: number | null;
   customTitle: string | null;
   pinned: boolean;
@@ -79,6 +78,11 @@ export type SessionFilter = {
   excludeIds?: string[];
   /** v1.2: only chats in these buckets (default: any). */
   buckets?: readonly Bucket[];
+  /**
+   * Only these sessions (a query's matches, any number: bound as one JSON
+   * array). Unlike `ids`, away chats stay out.
+   */
+  matching?: readonly string[];
 };
 
 const KNOWN_BUCKETS: readonly Bucket[] = ['active', 'onHold', 'archived'];
@@ -191,9 +195,7 @@ const toSession = (r: Row): SessionRow => ({
   gitBranch: (r.git_branch as string | null) ?? null,
   createdAt: (r.created_at as number | null) ?? null,
   lastModified: r.last_modified as number,
-  userAt: r.user_at as number,
-  ...(r.attention_at == null ? {} : { attentionAt: r.attention_at as number }),
-  sortAt: r.sort_at as number,
+  sortAt: (r.sort_at as number | null) ?? (r.last_modified as number),
   fileSize: (r.file_size as number | null) ?? null,
   customTitle: (r.custom_title as string | null) ?? null,
   pinned: r.pinned === 1,
@@ -223,21 +225,40 @@ const WITH_BUCKET = `sessions s LEFT JOIN chat_buckets b ON b.session_id = s.ses
 /** A chat that moved away is kept for reading only: lists and counts leave it out. */
 const NOT_AWAY = `NOT EXISTS (SELECT 1 FROM moved_chats mv WHERE mv.session_id = s.session_id AND mv.state = 'away')`;
 
-const USER_AT_SQL = `COALESCE(sa.last_user_at, sa.baseline_at, s.created_at, s.last_modified)`;
-const SORT_AT_SQL = `CASE WHEN ${UNREAD_SQL} THEN MAX(${USER_AT_SQL},
-  (SELECT t.last_turn_ended_at FROM turn_state t WHERE t.session_id = s.session_id))
-  ELSE ${USER_AT_SQL} END`;
-
-const SESSION_SELECT = `SELECT s.*, m.custom_title AS custom_title, COALESCE(m.pinned, 0) AS pinned,
+const SESSION_COLUMNS = `s.*, m.custom_title AS custom_title, COALESCE(m.pinned, 0) AS pinned,
     b.bucket AS bucket, b.hold_until AS hold_until, b.hold_note AS hold_note, b.back_at AS back_at,
-    ct.auto_title AS auto_title, ct.generated_title AS generated_title,
-    ${USER_AT_SQL} AS user_at, sa.attention_at AS attention_at, ${SORT_AT_SQL} AS sort_at
-  FROM ${WITH_BUCKET} LEFT JOIN meta m ON m.session_id = s.session_id
-  LEFT JOIN chat_titles ct ON ct.session_id = s.session_id
-  LEFT JOIN sidebar_activity sa ON sa.session_id = s.session_id`;
+    ct.auto_title AS auto_title, ct.generated_title AS generated_title, o.sort_at AS sort_at`;
+
+const SESSION_JOINS = `LEFT JOIN chat_buckets b ON b.session_id = s.session_id
+  LEFT JOIN meta m ON m.session_id = s.session_id
+  LEFT JOIN chat_titles ct ON ct.session_id = s.session_id`;
+
+const SESSION_SELECT = `SELECT ${SESSION_COLUMNS}
+  FROM sessions s LEFT JOIN sidebar_order o ON o.session_id = s.session_id ${SESSION_JOINS}`;
+
+/**
+ * The same rows walked in sidebar order: `sidebar_order` drives the loop
+ * (CROSS JOIN keeps it outside), so its index gives the order and the keyset
+ * range, and a page reads only the rows it returns. Every session has a row
+ * there (`upsertSession`, `ensureSidebarOrder`).
+ */
+const SIDEBAR_SELECT = `SELECT ${SESSION_COLUMNS}
+  FROM sidebar_order o CROSS JOIN sessions s ON s.session_id = o.session_id ${SESSION_JOINS}`;
 
 export class Db implements LiveRegistry {
   constructor(readonly raw: DatabaseSync) {}
+
+  private readonly statements = new Map<string, StatementSync>();
+
+  /** A prepared statement, kept: for the few that run per session or per message. */
+  private stmt(sql: string): StatementSync {
+    let s = this.statements.get(sql);
+    if (!s) {
+      s = this.raw.prepare(sql);
+      this.statements.set(sql, s);
+    }
+    return s;
+  }
 
   close(): void {
     this.raw.close();
@@ -270,50 +291,40 @@ export class Db implements LiveRegistry {
         info.lastModified,
         info.fileSize ?? null,
       );
-    this.seedSidebarActivity(info.sessionId, info.createdAt ?? info.lastModified);
+    // A chat new to the index sorts by its last change until a user message
+    // or a handoff moves it: for a chat not running that is about when its
+    // last turn ended. The project is copied so a project's page walks its index.
+    this.stmt(
+      `INSERT INTO sidebar_order (session_id, project_id, sort_at) VALUES (?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET project_id = excluded.project_id
+       WHERE sidebar_order.project_id IS NOT excluded.project_id`,
+    ).run(info.sessionId, projectId, info.lastModified);
   }
 
-  private seedSidebarActivity(id: string, fallback: number): void {
-    this.raw
-      .prepare(
-        `INSERT OR IGNORE INTO sidebar_activity (session_id, baseline_at)
-      VALUES (?, COALESCE((SELECT COALESCE(created_at, last_modified) FROM sessions WHERE session_id = ?), ?))`,
-      )
-      .run(id, id, fallback);
+  /**
+   * Moves a chat up the sidebar to `at`, the time of a user message or a
+   * handoff (a turn that ended, a permission request or question), never
+   * down: seeing or answering it leaves it where it is, so nothing jumps under
+   * the pointer. True when it moved. A chat not indexed yet gets its row here.
+   */
+  raiseSortAt(sessionId: string, at: number): boolean {
+    if (!Number.isFinite(at)) return false;
+    const r = this.stmt(
+      `INSERT INTO sidebar_order (session_id, sort_at) VALUES (?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET sort_at = excluded.sort_at
+       WHERE excluded.sort_at > sidebar_order.sort_at`,
+    ).run(sessionId, at);
+    return Number(r.changes) > 0;
   }
 
-  recordUserMessage(id: string, at: number): void {
-    if (!Number.isFinite(at)) return;
-    this.seedSidebarActivity(id, at);
-    this.raw
-      .prepare(
-        `UPDATE sidebar_activity SET last_user_at = MAX(COALESCE(last_user_at, ?), ?) WHERE session_id = ?`,
-      )
-      .run(at, at, id);
-  }
-
-  recordNeedsYou(id: string, at: number): void {
-    if (!Number.isFinite(at)) return;
-    this.seedSidebarActivity(id, at);
-    this.raw
-      .prepare(
-        `UPDATE sidebar_activity SET attention_at = MAX(COALESCE(attention_at, ?), ?) WHERE session_id = ?`,
-      )
-      .run(at, at, id);
-  }
-
-  sidebarActivityOf(id: string): { userAt: number; attentionAt?: number } | undefined {
-    const r = this.raw
-      .prepare(
-        `SELECT COALESCE(last_user_at, baseline_at) AS user_at, attention_at FROM sidebar_activity WHERE session_id = ?`,
-      )
-      .get(id);
-    return r
-      ? {
-          userAt: r.user_at as number,
-          ...(r.attention_at == null ? {} : { attentionAt: r.attention_at as number }),
-        }
-      : undefined;
+  /** The `sortAt` of each of `sessionIds` that has one (chats not indexed yet included). */
+  sortAtsOf(sessionIds: readonly string[]): Map<string, number> {
+    if (sessionIds.length === 0) return new Map();
+    const rows = this.stmt(
+      `SELECT session_id, sort_at FROM sidebar_order
+       WHERE session_id IN (SELECT value FROM json_each(?))`,
+    ).all(JSON.stringify(sessionIds));
+    return new Map(rows.map((r) => [r.session_id as string, r.sort_at as number]));
   }
 
   getSession(id: string): SessionRow | undefined {
@@ -328,12 +339,20 @@ export class Db implements LiveRegistry {
     cursor: string | undefined,
     order: 'activity' | 'sidebar' = 'activity',
   ): { items: SessionRow[]; nextCursor?: string } {
-    const key = order === 'sidebar' ? SORT_AT_SQL : 's.last_modified';
+    const sidebar = order === 'sidebar';
+    const key = sidebar ? 'o.sort_at' : 's.last_modified';
+    const id = sidebar ? 'o.session_id' : 's.session_id';
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (filter.projectId !== undefined) {
-      where.push('s.project_id = ?');
+      // The same value; `o`'s column is the one its project index has.
+      where.push(sidebar ? 'o.project_id = ?' : 's.project_id = ?');
       params.push(filter.projectId);
+    }
+    if (filter.matching) {
+      if (filter.matching.length === 0) return { items: [] };
+      where.push(`${id} IN (SELECT value FROM json_each(?))`);
+      params.push(JSON.stringify(filter.matching));
     }
     if (filter.ids) {
       if (filter.ids.length === 0) return { items: [] };
@@ -345,13 +364,14 @@ export class Db implements LiveRegistry {
     if (filter.buckets) where.push(bucketIn('b.bucket', filter.buckets));
     if (cursor) {
       const at = cursor.indexOf(':');
-      const modified = Number(cursor.slice(0, at));
-      const id = cursor.slice(at + 1);
-      where.push(`(${key} < ? OR (${key} = ? AND s.session_id > ?))`);
-      params.push(modified, modified, id);
+      const time = Number(cursor.slice(0, at));
+      // The redundant `<=` lets the index start at the cursor instead of the top.
+      where.push(`${key} <= ? AND (${key} < ? OR ${id} > ?)`);
+      params.push(time, time, cursor.slice(at + 1));
     }
-    const sql = `${SESSION_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-      ORDER BY ${key} DESC, s.session_id ASC LIMIT ?`;
+    const sql = `${sidebar ? SIDEBAR_SELECT : SESSION_SELECT}
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY ${key} DESC, ${id} ASC LIMIT ?`;
     const rows = this.raw
       .prepare(sql)
       .all(...params, limit + 1)
@@ -361,7 +381,7 @@ export class Db implements LiveRegistry {
     return rows.length > limit && last
       ? {
           items,
-          nextCursor: `${order === 'sidebar' ? last.sortAt : last.lastModified}:${last.sessionId}`,
+          nextCursor: `${sidebar ? last.sortAt : last.lastModified}:${last.sessionId}`,
         }
       : { items };
   }
@@ -383,26 +403,34 @@ export class Db implements LiveRegistry {
     return out;
   }
 
-  /** Newest transcript change per project. */
+  /** Newest transcript change per project (one index lookup each, as `projectSortAts`). */
   projectActivity(): Map<string, number> {
-    const rows = this.raw
-      .prepare('SELECT project_id, MAX(last_modified) AS m FROM sessions GROUP BY project_id')
-      .all();
-    return new Map(rows.map((r) => [r.project_id as string, Number(r.m)]));
+    const rows = this.stmt(
+      `SELECT p.project_id AS project_id,
+         (SELECT MAX(s.last_modified) FROM sessions s WHERE s.project_id = p.project_id) AS m
+       FROM projects p`,
+    ).all();
+    const out = new Map<string, number>();
+    for (const r of rows) if (r.m !== null) out.set(r.project_id as string, Number(r.m));
+    return out;
   }
 
-  projectSidebarActivity(excludeIds: readonly string[] = []): Map<string, number> {
-    const exclude = excludeIds.length
-      ? `AND s.session_id NOT IN (${excludeIds.map(() => '?').join(',')})`
-      : '';
-    const rows = this.raw
-      .prepare(
-        `SELECT s.project_id, MAX(${SORT_AT_SQL}) AS at FROM sessions s
-      LEFT JOIN sidebar_activity sa ON sa.session_id = s.session_id
-      WHERE ${NOT_AWAY} ${exclude} GROUP BY s.project_id`,
-      )
-      .all(...excludeIds);
-    return new Map(rows.map((r) => [r.project_id as string, r.at as number]));
+  /**
+   * The newest `sortAt` per project, away chats left out: one short walk down
+   * each project's index, not a scan of every chat (the project list).
+   */
+  projectSortAts(): Map<string, number> {
+    const rows = this.stmt(
+      `SELECT p.project_id AS project_id, (
+         SELECT o.sort_at FROM sidebar_order o
+         WHERE o.project_id = p.project_id AND NOT EXISTS (SELECT 1 FROM moved_chats mv
+           WHERE mv.session_id = o.session_id AND mv.state = 'away')
+         ORDER BY o.sort_at DESC LIMIT 1) AS at
+       FROM projects p`,
+    ).all();
+    const out = new Map<string, number>();
+    for (const r of rows) if (r.at !== null) out.set(r.project_id as string, r.at as number);
+    return out;
   }
 
   /**
@@ -570,10 +598,17 @@ export class Db implements LiveRegistry {
   // transaction.
 
   /** Replaces the session's statistics and marks them gathered at `version`. */
-  replaceStats(sessionId: string, stats: SessionStats, version: number): void {
+  /**
+   * Also raises the chat's `sortAt` to its last user message (one typed in a
+   * terminal, say); true when that moved it.
+   */
+  replaceStats(sessionId: string, stats: SessionStats, version: number): boolean {
+    let moved = false;
     this.inTransaction(() => {
       this.deleteStatsRows(sessionId);
-      if (stats.lastUserAt !== undefined) this.recordUserMessage(sessionId, stats.lastUserAt);
+      if (stats.lastUserAt !== undefined) {
+        moved = this.raiseSortAt(sessionId, stats.lastUserAt);
+      }
       const first = stats.firstAt;
       const last = stats.lastAt;
       const messages = stats.days.reduce((n, d) => n + d.userMessages + d.assistantMessages, 0);
@@ -628,6 +663,7 @@ export class Db implements LiveRegistry {
       for (const a of stats.agents) agent.run(sessionId, a.day, a.type, a.calls);
       this.sumStats(sessionId, 1);
     });
+    return moved;
   }
 
   /**
@@ -722,6 +758,7 @@ export class Db implements LiveRegistry {
     try {
       this.raw.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM turn_state WHERE session_id = ?').run(sessionId);
+      this.raw.prepare('DELETE FROM sidebar_order WHERE session_id = ?').run(sessionId);
       this.forgetPermissionMode(sessionId);
       this.raw.prepare('DELETE FROM fts_gen WHERE session_id = ?').run(sessionId);
       this.deleteFtsRowids(this.ftsRows(sessionId).map((r) => r.rowid));
@@ -1206,8 +1243,9 @@ export class Db implements LiveRegistry {
   // so two events in the same millisecond (or a clock that went back) still
   // compare in the order they happened.
 
-  /** Records that a turn of `sessionId` ended at `at`. */
+  /** Records that a turn of `sessionId` ended at `at`: a handoff, so the chat moves up too. */
   setTurnEnded(sessionId: string, at: number): void {
+    this.raiseSortAt(sessionId, at);
     this.raw
       .prepare(
         `INSERT INTO turn_state (session_id, last_turn_ended_at) VALUES (?1, ?2)
@@ -1425,5 +1463,6 @@ export const openDb = (path: string): Db => {
   raw.exec('PRAGMA synchronous = NORMAL');
   raw.exec('PRAGMA busy_timeout = 5000');
   migrate(raw);
+  ensureSidebarOrder(raw);
   return new Db(raw);
 };

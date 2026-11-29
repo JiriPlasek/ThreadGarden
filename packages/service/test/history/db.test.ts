@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { Db, openDb } from '../../src/history/db.js';
@@ -377,60 +380,169 @@ describe('recentCwds (the push check before a shutdown)', () => {
   });
 });
 
-describe('sidebar activity', () => {
-  it('freezes fallback, preserves notes and pages by sidebar time independently of raw activity', () => {
+describe('sidebar order', () => {
+  const page = (db: Db, cursor?: string, limit = 10) =>
+    db.listSessions({}, limit, cursor, 'sidebar');
+  const ids = (db: Db) => page(db, undefined, 100).items.map((r) => r.sessionId);
+
+  it('starts a chat at its last change, then only raises it', () => {
     const db = openDb(':memory:');
-    db.upsertSession(info('a', { createdAt: 10, lastModified: 1000 }), 'p');
-    db.upsertSession(info('b', { lastModified: 20 }), 'p');
-    db.upsertSession(info('a', { createdAt: 99, lastModified: 2000 }), 'p');
-    expect(db.sidebarActivityOf('a')).toEqual({ userAt: 10 });
-    db.recordUserMessage('a', 30);
-    db.recordUserMessage('a', 15);
-    db.recordNeedsYou('a', 90);
-    db.recordNeedsYou('a', 60);
-    expect(db.sidebarActivityOf('a')).toEqual({ userAt: 30, attentionAt: 90 });
-    expect(db.getSession('a')?.sortAt).toBe(30);
-    db.setTurnEnded('b', 40);
-    const page = db.listSessions({}, 1, undefined, 'sidebar');
-    expect(page.items.map((r) => r.sessionId)).toEqual(['b']);
-    expect(db.listSessions({}, 1, page.nextCursor, 'sidebar').items[0]?.sessionId).toBe('a');
-    expect(db.listSessions({}, 1, undefined).items[0]?.sessionId).toBe('a');
-    expect(db.projectSidebarActivity().get('p')).toBe(40);
-    expect(db.projectSidebarActivity(['b']).get('p')).toBe(30);
-    db.markSeen('b', 50);
-    expect(db.getSession('b')?.sortAt).toBe(20);
+    db.upsertSession(info('a', { lastModified: 1000 }), 'p');
+    db.upsertSession(info('b', { lastModified: 2000 }), 'p');
+    expect(ids(db)).toEqual(['b', 'a']);
+    // Streamed output changes the transcript, not the order.
+    db.upsertSession(info('a', { lastModified: 5000 }), 'p');
+    expect(db.getSession('a')).toMatchObject({ lastModified: 5000, sortAt: 1000 });
+    expect(db.raiseSortAt('a', 3000)).toBe(true);
+    expect(db.raiseSortAt('a', 2500)).toBe(false);
+    expect(db.getSession('a')?.sortAt).toBe(3000);
+    expect(ids(db)).toEqual(['a', 'b']);
     db.close();
   });
 
-  it('keeps live notes made before history metadata arrives', () => {
+  it('a turn end raises it, and seeing or answering never lowers it', () => {
     const db = openDb(':memory:');
-    db.recordUserMessage('s', 70);
-    db.recordNeedsYou('s', 80);
-    db.upsertSession(info('s', { createdAt: 10 }), 'p');
-    expect(db.sidebarActivityOf('s')).toEqual({ userAt: 70, attentionAt: 80 });
+    db.upsertSession(info('a', { lastModified: 1000 }), 'p');
+    db.upsertSession(info('b', { lastModified: 2000 }), 'p');
+    db.setTurnEnded('a', 3000);
+    expect(ids(db)).toEqual(['a', 'b']);
+    expect(db.markSeen('a', 3500)).toBe(true);
+    expect(ids(db)).toEqual(['a', 'b']);
+    expect(db.getSession('a')?.sortAt).toBe(3000);
+    db.close();
+  });
+
+  it('keeps a chat not indexed yet, and its project once it is', () => {
+    const db = openDb(':memory:');
+    db.raiseSortAt('new', 700);
+    expect(db.sortAtsOf(['new', 'unknown'])).toEqual(new Map([['new', 700]]));
+    expect(ids(db)).toEqual([]); // no transcript yet: listed from the session host
+    db.upsertProject({ projectId: 'p', path: '/p', displayName: 'p' });
+    db.upsertSession(info('new', { lastModified: 100 }), 'p');
+    expect(db.getSession('new')?.sortAt).toBe(700);
+    expect(db.projectSortAts()).toEqual(new Map([['p', 700]]));
+    expect(db.listSessions({ projectId: 'p' }, 10, undefined, 'sidebar').items).toHaveLength(1);
+    db.close();
+  });
+
+  it('pages by the sidebar key without gaps or repeats', () => {
+    const db = openDb(':memory:');
+    for (let i = 0; i < 25; i++) db.upsertSession(info(`s${i}`, { lastModified: i % 5 }), 'p');
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const r = page(db, cursor, 4);
+      seen.push(...r.items.map((s) => s.sessionId));
+      cursor = r.nextCursor;
+    } while (cursor);
+    expect(seen).toHaveLength(25);
+    expect(new Set(seen).size).toBe(25);
+    expect(seen.slice(0, 5)).toEqual(['s14', 's19', 's24', 's4', 's9']);
+    db.close();
+  });
+
+  it('per project leaves away chats out, and a removed chat takes its order along', () => {
+    const db = openDb(':memory:');
+    db.upsertProject({ projectId: 'p', path: '/p', displayName: 'p' });
+    db.upsertSession(info('a', { lastModified: 100 }), 'p');
+    db.upsertSession(info('b', { lastModified: 200 }), 'p');
+    expect(db.projectSortAts().get('p')).toBe(200);
+    db.setMovedChat({ sessionId: 'b', state: 'away', peerMachineId: 'm', peerName: 'M', at: 1 });
+    expect(db.projectSortAts().get('p')).toBe(100);
+    db.deleteSession('a');
+    expect(db.sortAtsOf(['a'])).toEqual(new Map());
+    expect(db.projectSortAts().has('p')).toBe(false);
+    db.close();
+  });
+
+  it('raises a chat to the last user message of its statistics (one typed elsewhere)', () => {
+    const db = openDb(':memory:');
+    db.upsertSession(info('s', { lastModified: 100 }), 'p');
+    const stats = { firstAt: 5, lastAt: 900, days: [], hours: [], tools: [], agents: [] };
+    expect(db.replaceStats('s', { ...stats, lastUserAt: 50 }, 1)).toBe(false);
+    expect(db.replaceStats('s', { ...stats, lastUserAt: 800 }, 1)).toBe(true);
+    expect(db.getSession('s')?.sortAt).toBe(800);
     db.close();
   });
 });
 
-describe('sidebar migration and backfill', () => {
-  it('seeds an older database once and preserves newer live notes during stats replacement', () => {
-    const db = openDb(':memory:');
-    db.upsertSession(info('s', { createdAt: 12 }), 'p');
-    db.raw.exec('DROP TABLE sidebar_activity');
-    const version = db.raw.prepare('PRAGMA user_version').get()?.user_version as number;
-    db.raw.exec(`PRAGMA user_version = ${version - 1}`);
-    migrate(db.raw);
-    expect(db.sidebarActivityOf('s')).toEqual({ userAt: 12 });
-    db.recordUserMessage('s', 100);
-    db.replaceStats(
-      's',
-      { firstAt: 5, lastAt: 200, lastUserAt: 40, days: [], hours: [], tools: [], agents: [] },
-      2,
+describe('sidebar order on upgrade', () => {
+  /** A database of the version before `sidebar_order`, with chats indexed by it. */
+  const before = (): DatabaseSync => {
+    const probe = new DatabaseSync(':memory:');
+    migrate(probe);
+    const steps = (probe.prepare('PRAGMA user_version').get() as { user_version: number })
+      .user_version;
+    probe.close();
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw, steps - 1);
+    expect(tables(new Db(raw))).not.toContain('sidebar_order');
+    const day = 86_400_000;
+    const now = 1_800_000_000_000;
+    const add = raw.prepare(
+      'INSERT INTO sessions (session_id, project_id, created_at, last_modified) VALUES (?, ?, ?, ?)',
     );
-    expect(db.sidebarActivityOf('s')?.userAt).toBe(100);
-    db.raw.exec(`PRAGMA user_version = ${version - 1}`);
-    migrate(db.raw);
-    expect(db.sidebarActivityOf('s')?.userAt).toBe(100);
+    // Created long ago, written to an hour ago (its statistics say so too).
+    add.run('old-but-recent', 'p', now - 400 * day, now - 3_600_000);
+    raw
+      .prepare('INSERT INTO stats_sessions (session_id, version, last_at) VALUES (?, 1, ?)')
+      .run('old-but-recent', now - 3_600_000);
+    // Created last week, untouched since.
+    add.run('new-but-idle', 'p', now - 7 * day, now - 7 * day + 60_000);
+    // Never indexed (no statistics), its transcript changed yesterday.
+    add.run('never-indexed', 'p', now - 90 * day, now - day);
+    // Threadgarden saw its turn end after the transcript's last change.
+    add.run('turn-ended', 'p', now - 30 * day, now - 3 * day);
+    raw
+      .prepare('INSERT INTO turn_state (session_id, last_turn_ended_at) VALUES (?, ?)')
+      .run('turn-ended', now - 2 * day);
+    return raw;
+  };
+
+  it('keeps a chat used recently near the top, whenever it was created', () => {
+    const raw = before();
+    migrate(raw);
+    const db = new Db(raw);
+    expect(db.listSessions({}, 10, undefined, 'sidebar').items.map((r) => r.sessionId)).toEqual([
+      'old-but-recent',
+      'never-indexed',
+      'turn-ended',
+      'new-but-idle',
+    ]);
     db.close();
+  });
+
+  it('creates and fills the table at open even when another step took its number', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'threadgarden-sidebar-order-'));
+    try {
+      const path = join(dir, 'threadgarden.db');
+      const raw = before();
+      migrate(raw);
+      // As if this step had run under the number of another branch's step: past it, no table.
+      raw.exec('DROP TABLE sidebar_order');
+      raw.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+      raw.close();
+      const db = openDb(path);
+      expect(tables(db)).toContain('sidebar_order');
+      expect(db.listSessions({}, 10, undefined, 'sidebar').items[0]?.sessionId).toBe(
+        'old-but-recent',
+      );
+      // Rows an older Threadgarden indexed meanwhile are filled in at the next open, once.
+      db.raw
+        .prepare('INSERT INTO sessions (session_id, project_id, last_modified) VALUES (?, ?, ?)')
+        .run('later', 'p', 1);
+      db.raiseSortAt('old-but-recent', 2_000_000_000_000);
+      db.close();
+      const again = openDb(path);
+      expect(again.sortAtsOf(['later', 'old-but-recent'])).toEqual(
+        new Map([
+          ['later', 1],
+          ['old-but-recent', 2_000_000_000_000],
+        ]),
+      );
+      again.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

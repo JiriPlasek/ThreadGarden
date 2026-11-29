@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { compareChats, sidebarTime, statusRank, type ChatStatus } from '../src/index.js';
+import {
+  compareChats,
+  compareChatsByStatus,
+  sidebarTime,
+  statusRank,
+  type ChatStatus,
+} from '../src/index.js';
 
 const chat = (sessionId: string, status: ChatStatus, lastActivity: number) => ({
   sessionId,
@@ -44,6 +50,21 @@ describe('chat display order', () => {
       'h-old',
       'idle',
       'waiting',
+    ]);
+  });
+
+  it('keeps the status-first order for callers that predate stable ordering', () => {
+    const list = [
+      chat('h-new', 'history', 9),
+      chat('idle', 'idle', 1),
+      chat('waiting', 'needsYou', 0),
+      chat('working', 'working', 2),
+    ];
+    expect(list.sort(compareChatsByStatus).map((c) => c.sessionId)).toEqual([
+      'waiting',
+      'working',
+      'idle',
+      'h-new',
     ]);
   });
 });

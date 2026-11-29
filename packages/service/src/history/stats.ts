@@ -8,9 +8,11 @@ import type { SessionMessage } from '../sdk/adapter.js';
 
 /**
  * Bumped when the extraction changes: sessions with statistics of an older
- * version are gathered again by the background backfill.
+ * version are gathered again by the background backfill. Not for
+ * `lastUserAt`: it only ever raises the sidebar order, which already starts
+ * at a chat's last message, so reading every transcript again would move nothing.
  */
-export const STATS_VERSION = 2;
+export const STATS_VERSION = 1;
 
 export type DayModelStats = {
   /** Local calendar day, `YYYY-MM-DD`. */
@@ -26,6 +28,7 @@ export type DayModelStats = {
 };
 
 export type SessionStats = {
+  /** When the user last wrote (by the message's own time); raises the chat in the sidebar. */
   lastUserAt?: number;
   firstAt: number | null;
   lastAt: number | null;

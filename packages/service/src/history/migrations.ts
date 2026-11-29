@@ -1,6 +1,36 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
+ * What the sidebar sorts by: each chat's last user message or handoff, raised
+ * and never lowered (`Db.raiseSortAt`), with the chat's project copied in so a
+ * project's page walks its own index. A table of its own, kept apart from
+ * `sessions` (which re-indexing rewrites), and every statement is safe to run
+ * again: `ensureSidebarOrder` runs it at each open whatever the step count says.
+ *
+ * Chats already indexed start where their last turn ended, as well as it is
+ * known: Threadgarden's own record of it, else their last message (statistics),
+ * else their last change. That keeps a chat used recently near the top after the
+ * upgrade, with no transcript read again.
+ */
+const SIDEBAR_ORDER = `
+  CREATE TABLE IF NOT EXISTS sidebar_order (
+    session_id TEXT PRIMARY KEY,
+    project_id TEXT,
+    sort_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS sidebar_order_at ON sidebar_order (sort_at DESC, session_id);
+  CREATE INDEX IF NOT EXISTS sidebar_order_project
+    ON sidebar_order (project_id, sort_at DESC, session_id);
+  INSERT INTO sidebar_order (session_id, project_id, sort_at)
+    SELECT s.session_id, s.project_id,
+      MAX(COALESCE(st.last_at, s.last_modified), COALESCE(t.last_turn_ended_at, 0))
+    FROM sessions s
+    LEFT JOIN stats_sessions st ON st.session_id = s.session_id
+    LEFT JOIN turn_state t ON t.session_id = s.session_id
+    WHERE NOT EXISTS (SELECT 1 FROM sidebar_order o WHERE o.session_id = s.session_id);
+`;
+
+/**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
  * have run; every statement is also `IF NOT EXISTS`, so re-running is harmless.
  */
@@ -357,17 +387,8 @@ const steps: string[] = [
     mode TEXT NOT NULL
   );
   `,
-  // Sidebar activity is independent of transcript metadata and survives reindexing.
-  `
-  CREATE TABLE IF NOT EXISTS sidebar_activity (
-    session_id TEXT PRIMARY KEY,
-    baseline_at INTEGER NOT NULL,
-    last_user_at INTEGER,
-    attention_at INTEGER
-  );
-  INSERT OR IGNORE INTO sidebar_activity (session_id, baseline_at)
-    SELECT session_id, COALESCE(created_at, last_modified) FROM sessions;
-  `,
+  // What the sidebar sorts by (`Db.raiseSortAt`); `ensureSidebarOrder` runs it at every open too.
+  SIDEBAR_ORDER,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
@@ -386,4 +407,14 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
       throw e;
     }
   }
+};
+
+/**
+ * Makes sure `sidebar_order` exists and has a row for every chat, whatever
+ * `user_version` says: another branch's step may have taken this one's number
+ * (both run at most once per database), or an older Threadgarden may have
+ * indexed chats since. Cheap when nothing is missing.
+ */
+export const ensureSidebarOrder = (db: DatabaseSync): void => {
+  db.exec(SIDEBAR_ORDER);
 };

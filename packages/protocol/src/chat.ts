@@ -49,7 +49,12 @@ export const ChatSummarySchema = z.object({
   status: ChatStatusSchema,
   preview: z.string(),
   lastActivity: z.number(),
-  /** Stable sidebar recency; absent on older peers. */
+  /**
+   * What lists sort by (`sidebarTime`): the chat's last user message or
+   * handoff (a turn that ended, a permission request or question), never
+   * lowered by seeing or answering it and never moved by streamed output.
+   * `lastActivity` is still what the row's time shows. Absent from older services.
+   */
   sortAt: z.number().optional(),
   pinned: z.boolean(),
   live: z.boolean(),
@@ -90,7 +95,7 @@ export const ProjectSchema = z.object({
   pinned: z.boolean(),
   hidden: z.boolean(),
   lastActivity: z.number(),
-  /** Stable sidebar recency; absent on older peers. */
+  /** The newest `sortAt` of its chats (what the project list sorts by); absent from older services. */
   sortAt: z.number().optional(),
   counts: z.object({ needsYou: z.number(), running: z.number() }),
   /** v1.1: whether the project folder exists on disk (cached stat; "Missing folders" when false). */

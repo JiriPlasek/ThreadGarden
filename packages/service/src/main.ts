@@ -1029,14 +1029,17 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           if (isCodexSession(id)) titlesRef.current?.forget(id);
           else titlesRef.current?.turnEnded(id);
         },
-        // Sidebar movement follows user input and handoffs, not streamed activity.
+        // The sidebar moves a chat on the user's messages and on handoffs (the
+        // turn's end above, a request or question here), never on streamed output.
         onUserMessage: (id, at) => {
-          opened.recordUserMessage(id, at);
-          emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
+          if (opened.raiseSortAt(id, at)) {
+            emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
+          }
         },
         onNeedsYou: (id, at) => {
-          opened.recordNeedsYou(id, at);
-          emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
+          if (opened.raiseSortAt(id, at)) {
+            emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
+          }
         },
         // Ruling R29: running background tasks put a chat under Running, idle or not.
         onRunningTasks: (id) => emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } }),
@@ -1184,9 +1187,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       indexer = index;
       /** Chat events go to clients; a turn that ended lets deferred indexing run. */
       const emitChat = (e: EventMsg): void => {
-        if (e.event === 'sessions.changed') catalogRef.current?.invalidate();
-        if (e.event === 'sessions.changed' || e.event === 'chat.status')
+        // Projects sort by their chats' `sortAt`, which a user message or a
+        // handoff raises (both come with one of these); throttled.
+        if (e.event === 'sessions.changed' || e.event === 'chat.status') {
           projectOrderRef.current?.notify();
+        }
         broadcastRef.fn(e);
         if (e.event === 'chat.status') {
           const { sessionId, status } = e.data as { sessionId: string; status: ChatStatus };
@@ -1261,23 +1266,20 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       bucketsRef.onExternals = () => {
         const entries = externalsNow();
         const next = new Map<string, ChatStatus>();
-        const handoffs: string[] = [];
+        let moved = false;
         for (const entry of entries) {
           if (!entry.sessionId) continue;
           const status = externalStatus(entry);
           const previous = previousExternals.get(entry.sessionId);
-          // Initial discovery of an old blocked session does not establish when it blocked.
+          // A chat found already waiting has not just handed over.
           if (previous !== undefined && previous !== 'needsYou' && status === 'needsYou') {
-            opened.recordNeedsYou(entry.sessionId, clock());
-            handoffs.push(entry.sessionId);
+            moved = opened.raiseSortAt(entry.sessionId, clock()) || moved;
           }
           next.set(entry.sessionId, status);
         }
         previousExternals = next;
-        if (handoffs.length) {
-          cat.invalidate();
-          emitChat({ event: 'sessions.changed', data: { sessionIds: handoffs } });
-        }
+        // `external.changed` follows (lists refetch on it); projects re-sort here.
+        if (moved) projectOrderRef.current?.notify();
         bucketList.unarchiveRunning(entries);
       };
       projectOrder = new ProjectOrderNotifier({

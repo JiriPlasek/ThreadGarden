@@ -64,6 +64,7 @@ it('wires user sends and permission handoffs to durable sidebar order through st
       const chats = await call<{ items: ChatSummary[] }>(svc!, 'sessions.list', {
         place: { kind: 'active' },
         limit: 50,
+        order: 'stable',
       });
       const projects = await call<Project[]>(svc!, 'projects.list', {});
       return { chats: chats.items.map((c) => c.sessionId), projects: projects.map((p) => p.path) };
@@ -76,8 +77,9 @@ it('wires user sends and permission handoffs to durable sidebar order through st
     ).toEqual({ queued: true });
     expect(await lists()).toEqual({ chats: [first.sessionId, second.sessionId], projects: [a, b] });
     const db = openDb(join(dir, 'data', 'threadgarden.db'));
+    const sortAt = (id: string) => db.sortAtsOf([id]).get(id);
     try {
-      expect(db.sidebarActivityOf(first.sessionId)?.userAt).toBe(3000);
+      expect(sortAt(first.sessionId)).toBe(3000);
       now = 4000;
       secondSession.emit(assistantText('reply', 'assistant output'));
       secondSession.emit(
@@ -95,7 +97,7 @@ it('wires user sends and permission handoffs to durable sidebar order through st
         }),
       );
       await settle();
-      expect(db.sidebarActivityOf(second.sessionId)?.userAt).toBe(2000);
+      expect(sortAt(second.sessionId)).toBe(2000);
       expect(await lists()).toEqual({
         chats: [first.sessionId, second.sessionId],
         projects: [a, b],
@@ -111,7 +113,7 @@ it('wires user sends and permission handoffs to durable sidebar order through st
         { signal: controller.signal },
       );
       await settle();
-      expect(db.sidebarActivityOf(second.sessionId)?.attentionAt).toBe(5000);
+      expect(sortAt(second.sessionId)).toBe(5000);
       expect(await lists()).toEqual({
         chats: [second.sessionId, first.sessionId],
         projects: [b, a],
@@ -119,7 +121,14 @@ it('wires user sends and permission handoffs to durable sidebar order through st
       // Abort the waiting permission before stopping the service.
       controller.abort();
       await permission;
-      expect(db.sidebarActivityOf(first.sessionId)?.userAt).toBe(3000);
+      // Answered (here: cancelled), it stays where the request put it.
+      await settle();
+      expect(sortAt(second.sessionId)).toBe(5000);
+      expect(await lists()).toEqual({
+        chats: [second.sessionId, first.sessionId],
+        projects: [b, a],
+      });
+      expect(sortAt(first.sessionId)).toBe(3000);
       expect(firstSession.sent).toHaveLength(2);
     } finally {
       db.close();
