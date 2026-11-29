@@ -1,5 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+const EXTERNAL_ARCHIVES = `
+  CREATE TABLE IF NOT EXISTS external_archives (
+    session_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    activity_at INTEGER NOT NULL
+  );
+  `;
+
 /**
  * Each session's token total (input, output, cache reads and writes) on its
  * `stats_sessions` row, so a chat list joins one row per chat instead of
@@ -388,9 +396,19 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
     mode TEXT NOT NULL
   );
   `,
+  // The state a pid-less background session was archived in (see `ensured`).
+  EXTERNAL_ARCHIVES,
   // Each chat's token total, for the chat lists (`ensureStatsTotals`).
   ensureStatsTotals,
 ];
+
+/**
+ * Tables re-created (when missing) on every full migration. Steps are counted,
+ * so when two branches each append one at the same index, a database migrated by
+ * one build already has that `user_version` and the other build's step never
+ * runs. A table the service reads on every poll must not depend on that.
+ */
+const ensured: string[] = [EXTERNAL_ARCHIVES];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
 export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
@@ -410,4 +428,5 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
       throw e;
     }
   }
+  if (upTo >= steps.length) for (const sql of ensured) db.exec(sql);
 };

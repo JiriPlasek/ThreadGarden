@@ -40,6 +40,25 @@ describe('migrations', () => {
     db.close();
   });
 
+  it('re-creates external_archives when another build used its step number first', () => {
+    // A parallel branch appended its own step at the same index: the database is
+    // at (or past) that version, but the table this build reads was never made.
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw);
+    raw.exec('DROP TABLE external_archives');
+    const { user_version: version } = raw.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    raw.exec(`PRAGMA user_version = ${version + 1}`);
+    migrate(raw);
+    const db = new Db(raw);
+    expect(tables(db)).toContain('external_archives');
+    db.upsertSession(info('s1'), 'p');
+    db.setBucket(['s1'], 'archived', {}, 1, new Map([['s1', { state: '[]', activityAt: 5 }]]));
+    expect(db.externalArchiveOf('s1')).toEqual({ state: '[]', activityAt: 5, lastModified: 100 });
+    db.close();
+  });
+
   it('on upgrade, notifyOnFinish starts as the stored notifications setting (v1.1)', () => {
     /** A database as v1.1 found it: the first three steps, `notifications` maybe stored. */
     const before = (notifications: string | undefined) => {

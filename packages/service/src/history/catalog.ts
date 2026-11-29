@@ -142,6 +142,20 @@ const BUSY: ReadonlySet<ChatStatus> = new Set(['needsYou', 'working', 'unknown']
 /** Unread chats → when their last turn ended (`Db.unreadTurns`). */
 type Turns = Map<string, number>;
 
+/**
+ * A background session `claude agents` lists without a process. One whose process
+ * went away keeps reporting "working" or "blocked", which looks the same as one
+ * still running, so the user may archive it anyway (`Buckets.set`). Codex threads
+ * and terminal sessions are not this: their listing means they are loaded.
+ */
+export const isPidlessBackground = (
+  e: { kind: string; pid?: number | undefined } | null | undefined,
+): boolean => e?.kind === 'background' && e.pid === undefined;
+
+/** A pid-less background session the user archived: it leaves Running (never Needs you). */
+const isArchivedBackground = (s: ChatSummary): boolean =>
+  s.bucket === 'archived' && isPidlessBackground(s.external);
+
 const isUnread = (s: ChatSummary, turns: Turns): boolean =>
   turns.has(s.sessionId) && !BUSY.has(s.status);
 
@@ -196,9 +210,11 @@ export const isActiveNow = (s: ChatSummary): boolean =>
 /**
  * The Running place, its count and the projects' running counts: a working
  * chat, or (Ruling R29) a live Threadgarden chat with running background tasks even
- * while its turn is idle (e.g. its dev server still runs).
+ * while its turn is idle (e.g. its dev server still runs). A pid-less background
+ * session the user archived is left out: it was archived as stuck.
  */
-const isRunning = (s: ChatSummary): boolean => s.status === 'working' || (s.runningTasks ?? 0) > 0;
+const isRunning = (s: ChatSummary): boolean =>
+  !isArchivedBackground(s) && (s.status === 'working' || (s.runningTasks ?? 0) > 0);
 
 const PREVIEW_MAX = 140;
 const previewOf = (r: SessionRow): string =>
@@ -564,7 +580,8 @@ export class Catalog {
    * The Needs you place (v1.1): chats waiting on the user (display order),
    * then unread chats and (v1.2) chats back from hold, most recent turn end
    * or return first. Such chats the host and the poller do not hold come from
-   * the index; unknown ids are left out. Every bucket counts.
+   * the index; unknown ids are left out. Every bucket counts: an archived chat
+   * that waits on the user stays here, even a pid-less background one.
    */
   private needsYouList(overlay: Map<string, Entry>, turns: Turns): ChatSummary[] {
     const waiting = [...overlay.values()]
