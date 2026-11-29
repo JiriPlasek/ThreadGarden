@@ -280,6 +280,184 @@ describe('mock service', () => {
   }, 30_000);
 });
 
+describe('mock service: MCP servers in the chat (protocol 12)', () => {
+  type Listed = {
+    live: boolean;
+    waiting: string[];
+    servers: { name: string; status: string; error?: string; source: string }[];
+  };
+  const open = async (m: MockService, cwd: string) => {
+    mock = m;
+    const c = (client = await TestClient.connect(m.svc.port, m.svc.token));
+    const { sessionId } = await c.call<{ sessionId: string }>('chat.create', { cwd, text: 'hi' });
+    await c.waitFor(chatStatus(sessionId, 'idle'), 10_000);
+    const list = () => c.call<Listed>('mcp.list', { sessionId });
+    const statusOf = async (name: string) =>
+      (await list()).servers.find((s) => s.name === name)?.status;
+    return { c, sessionId, list, statusOf };
+  };
+  const start = (remote = false) =>
+    startMockService({
+      sessions: 2,
+      projects: 1,
+      bigSessionMessages: 0,
+      installSignalHandlers: false,
+      ...(remote ? { remote: { port: 0, pairingCode: 'TEST-TEST-TEST' } } : {}),
+    });
+
+  it('a proj-0 chat lists servers in every state', async () => {
+    const { list } = await open(await start(), '/work/proj-0');
+    const state = await list();
+    expect(state.live).toBe(true);
+    expect(
+      Object.fromEntries(state.servers.map((s) => [s.name, [s.status, s.source, s.error]])),
+    ).toEqual({
+      'mock-etoro': ['unapproved', 'project', undefined],
+      'mock-notion': ['needs-auth', 'claudeai', undefined],
+      'mock-oauth': ['needs-auth', 'user', undefined],
+      context7: ['failed', 'plugin', 'timeout'],
+      'mock-slow': ['pending', 'user', undefined],
+      github: ['connected', 'user', undefined],
+      'mock-off': ['disabled', 'local', undefined],
+    });
+    expect(state.waiting).toEqual(['mock-etoro']);
+  });
+
+  it('a chat elsewhere has no mock-etoro', async () => {
+    const { list } = await open(await start(), '/work/other');
+    expect((await list()).waiting).toEqual([]);
+  });
+
+  it('approve brings mock-etoro up', async () => {
+    const { c, sessionId, statusOf } = await open(await start(), '/work/proj-0');
+    await c.call('mcp.approve', { sessionId, name: 'mock-etoro' });
+    expect(await statusOf('mock-etoro')).toBe('pending');
+    await eventually(async () => (await statusOf('mock-etoro')) === 'connected', 5_000);
+  });
+
+  it('acts on servers: reconnect, turn off and on, clear sign-in; local sign-in connects after a reconnect', async () => {
+    const { c, sessionId, statusOf } = await open(await start(), '/work/proj-0');
+    const act = (name: string, action: string) => c.call('mcp.act', { sessionId, name, action });
+    await act('context7', 'reconnect');
+    expect(await statusOf('context7')).toBe('pending');
+    await eventually(async () => (await statusOf('context7')) === 'connected', 5_000);
+    await act('github', 'disable');
+    expect(await statusOf('github')).toBe('disabled');
+    await act('github', 'enable');
+    expect(await statusOf('github')).toBe('pending');
+
+    const { url } = await c.call<{ url: string }>('mcp.signIn', { sessionId, name: 'mock-oauth' });
+    expect(url).toBe(`http://127.0.0.1:${mock!.svc.port}/mock-oauth?server=mock-oauth`);
+    // The sign-in finishes by itself, but the server needs a reconnect to come up.
+    await new Promise((r) => setTimeout(r, 800));
+    expect(await statusOf('mock-oauth')).toBe('needs-auth');
+    await act('mock-oauth', 'reconnect');
+    expect(await statusOf('mock-oauth')).toBe('pending');
+    await eventually(async () => (await statusOf('mock-oauth')) === 'connected', 5_000);
+    // As Claude Code: forgetting the token leaves the live connection up until a reconnect.
+    await act('mock-oauth', 'clearAuth');
+    expect(await statusOf('mock-oauth')).toBe('connected');
+    await act('mock-oauth', 'reconnect');
+    expect(await statusOf('mock-oauth')).toBe('needs-auth');
+  });
+
+  it('the remote mock wants a pasted callback', async () => {
+    const { c, sessionId, statusOf } = await open(await start(true), REMOTE_PROJECT_PATH);
+    await c.call('mcp.signIn', { sessionId, name: 'mock-oauth' });
+    await new Promise((r) => setTimeout(r, 800));
+    expect(await statusOf('mock-oauth')).toBe('needs-auth');
+    await expect(
+      c.call('mcp.submitCallback', {
+        sessionId,
+        name: 'mock-oauth',
+        url: 'http://localhost:1/callback?state=x',
+      }),
+    ).rejects.toMatchObject({ message: expect.stringContaining('Missing authorization code') });
+    await c.call('mcp.submitCallback', {
+      sessionId,
+      name: 'mock-oauth',
+      url: 'http://localhost:1/callback?code=abc&state=x',
+    });
+    // The token is saved, but the server stays down until reconnected.
+    expect(await statusOf('mock-oauth')).toBe('needs-auth');
+    await c.call('mcp.act', { sessionId, name: 'mock-oauth', action: 'reconnect' });
+    await eventually(async () => (await statusOf('mock-oauth')) === 'connected', 5_000);
+  });
+
+  describe('adding and removing servers', () => {
+    const http = { type: 'http', url: 'https://example.com/mcp' };
+    const add = (c: TestClient, sessionId: string, name: string, scope = 'local') =>
+      c.call('mcp.add', { sessionId, scope, name, config: http });
+
+    it('adding a server lists it in this chat', async () => {
+      const { c, sessionId, list } = await open(await start(), '/work/other');
+      await add(c, sessionId, 'extra');
+      const added = (await list()).servers.find((s) => s.name === 'extra');
+      expect(added).toMatchObject({ status: 'needs-auth', source: 'local' });
+    });
+
+    it('a user server shows in every chat, a local one only in its folder', async () => {
+      const { c, sessionId } = await open(await start(), '/work/other');
+      await add(c, sessionId, 'mine-everywhere', 'user');
+      await add(c, sessionId, 'mine-here');
+      const second = await c.call<{ sessionId: string }>('chat.create', {
+        cwd: '/work/elsewhere',
+        text: 'hi',
+      });
+      await c.waitFor(chatStatus(second.sessionId, 'idle'), 10_000);
+      const names = (await c.call<Listed>('mcp.list', { sessionId: second.sessionId })).servers.map(
+        (s) => s.name,
+      );
+      expect(names).toContain('mine-everywhere');
+      expect(names).not.toContain('mine-here');
+    });
+
+    it("a taken name is refused in Claude Code's words", async () => {
+      const { c, sessionId } = await open(await start(), '/work/other');
+      await expect(add(c, sessionId, 'github', 'user')).rejects.toMatchObject({
+        message: expect.stringContaining('MCP server github already exists in user config'),
+      });
+      await expect(add(c, sessionId, 'mock-off')).rejects.toMatchObject({
+        message: expect.stringContaining('MCP server mock-off already exists in local config'),
+      });
+    });
+
+    it('removing mock-off takes it off the list; an unknown name is refused', async () => {
+      const { c, sessionId, statusOf } = await open(await start(), '/work/other');
+      await c.call('mcp.remove', { sessionId, scope: 'local', name: 'mock-off' });
+      expect(await statusOf('mock-off')).toBeUndefined();
+      await expect(
+        c.call('mcp.remove', { sessionId, scope: 'user', name: 'nope' }),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining('No MCP server named "nope" in user scope'),
+      });
+      await add(c, sessionId, 'extra');
+      await c.call('mcp.remove', { sessionId, scope: 'local', name: 'extra' });
+      expect(await statusOf('extra')).toBeUndefined();
+    });
+
+    it('mock.mcpReset forgets added and removed servers', async () => {
+      const { c, sessionId, statusOf } = await open(await start(), '/work/other');
+      await add(c, sessionId, 'extra');
+      await c.call('mcp.remove', { sessionId, scope: 'user', name: 'github' });
+      expect(await statusOf('github')).toBeUndefined();
+      await c.call('mock.mcpReset', {});
+      expect(await statusOf('extra')).toBeUndefined();
+      expect(await statusOf('github')).toBe('connected');
+    });
+  });
+
+  it('mock.mcpReset forgets approvals', async () => {
+    const { c, sessionId, list, statusOf } = await open(await start(), '/work/proj-0');
+    await c.call('mcp.approve', { sessionId, name: 'mock-etoro' });
+    await c.call('mcp.act', { sessionId, name: 'github', action: 'disable' });
+    await c.call('mock.mcpReset', {});
+    expect(await statusOf('mock-etoro')).toBe('unapproved');
+    expect(await statusOf('github')).toBe('connected');
+    expect((await list()).waiting).toEqual(['mock-etoro']);
+  });
+});
+
 describe('mock service --remote (v1.4)', () => {
   it('is a headless "Ubuntu" with tg-cli on 127.0.0.1 that keeps its fixed code live', async () => {
     mock = await startMockService({
@@ -812,5 +990,232 @@ describe('mock service MOCK_PHONE (phone plan, Task 11)', () => {
       await remoteMock.svc.close();
       await remoteMock.removed;
     }
+  }, 30_000);
+});
+
+describe('mock service: ! commands', () => {
+  const start = (remote = false) =>
+    startMockService({
+      sessions: 2,
+      projects: 1,
+      bigSessionMessages: 0,
+      installSignalHandlers: false,
+      ...(remote ? { remote: { port: 0, pairingCode: 'TEST-TEST-TEST' } } : {}),
+    });
+
+  const open = async () => {
+    mock = await start();
+    const c = (client = await TestClient.connect(mock.svc.port, mock.svc.token));
+    const { sessionId } = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: '/work',
+      text: 'hi',
+    });
+    await c.waitFor(chatStatus(sessionId, 'idle'), 10_000);
+    const run = (command: string) =>
+      c.call<{ runId: string }>('shell.start', { sessionId, command, cols: 80, rows: 24 });
+    const ended = (runId: string) =>
+      c.waitFor(
+        (e) =>
+          e.event === 'shell.run' &&
+          (e.data as { runId: string; state: string }).runId === runId &&
+          (e.data as { state: string }).state === 'ended',
+        10_000,
+      );
+    const output = (runId: string) =>
+      c.events
+        .filter((e) => e.event === 'shell.output' && (e.data as { runId: string }).runId === runId)
+        .map((e) => (e.data as { data: string }).data)
+        .join('');
+    return { c, sessionId, run, ended, output };
+  };
+
+  it('a ! command runs in the mock terminal and its output reaches the next reply', async () => {
+    const { c, sessionId, run, ended, output } = await open();
+    const { runId } = await run('ls');
+    await ended(runId);
+    expect(output(runId)).toContain('\u001b[34mdocs\u001b[0m');
+    await eventually(
+      async () =>
+        itemsOf(c.events, sessionId).some(
+          (i) => i.kind === 'system' && i.text.includes('package.json'),
+        ),
+      5_000,
+    );
+    // Appending starts no turn: still idle, and Claude has said nothing new.
+    expect(itemsOf(c.events, sessionId).filter((i) => i.kind === 'assistantText')).toHaveLength(1);
+    const before = c.events.length;
+    await c.call('chat.send', { sessionId, text: 'what happened?' });
+    await eventually(
+      async () =>
+        itemsOf(c.events, sessionId).filter((i) => i.kind === 'assistantText').length === 2,
+      10_000,
+    );
+    await c.waitFor(
+      (e) => c.events.indexOf(e) >= before && chatStatus(sessionId, 'idle')(e),
+      10_000,
+    );
+    const replies = itemsOf(c.events, sessionId).filter((i) => i.kind === 'assistantText');
+    expect((replies[1] as { markdown: string }).markdown).toMatch(
+      /^I can see the output of `! ls`\./,
+    );
+  }, 30_000);
+
+  it('sudo asks for a password and never shows it', async () => {
+    const { c, sessionId, run, ended, output } = await open();
+    const { runId } = await run('sudo apt upgrade');
+    await eventually(async () => output(runId).includes('[sudo] password for mock: '), 5_000);
+    await c.call('shell.input', { runId, data: 'hunter2-secret\r' });
+    await eventually(async () => output(runId).includes('Do you want to continue? [Y/n] '), 5_000);
+    expect(output(runId)).not.toContain('hunter2');
+    await c.call('shell.input', { runId, data: '\r' });
+    await ended(runId);
+    expect(output(runId)).toContain('100%');
+    expect(output(runId)).toContain('Done.');
+    expect(output(runId)).not.toContain('hunter2');
+    await eventually(
+      async () =>
+        itemsOf(c.events, sessionId).some((i) => i.kind === 'system' && i.text.includes('Done.')),
+      5_000,
+    );
+    expect(JSON.stringify(itemsOf(c.events, sessionId))).not.toContain('hunter2');
+    expect(JSON.stringify(c.events)).not.toContain('hunter2');
+  }, 30_000);
+
+  it('n aborts sudo with exit 1, and Ctrl-C ends sleep with 130', async () => {
+    const { c, run, ended, output } = await open();
+    const sudo = await run('sudo true');
+    // Type after each prompt, as a person does: the fake drops what comes before.
+    await eventually(async () => output(sudo.runId).includes('password for mock: '), 5_000);
+    await c.call('shell.input', { runId: sudo.runId, data: 'pw\r' });
+    await eventually(async () => output(sudo.runId).includes('[Y/n] '), 5_000);
+    await c.call('shell.input', { runId: sudo.runId, data: 'n\r' });
+    expect(await ended(sudo.runId)).toMatchObject({ data: { exitCode: 1 } });
+    const sleep = await run('sleep 30');
+    await c.call('shell.input', { runId: sleep.runId, data: '\u0003' });
+    expect(await ended(sleep.runId)).toMatchObject({ data: { exitCode: 130 } });
+  }, 30_000);
+
+  it('the remote mock offers shell', async () => {
+    mock = await start(true);
+    client = await TestClient.connect(mock.svc.port, mock.svc.token);
+    const hello = await client.call<{ machine: { capabilities: string[] } }>('hello', HELLO);
+    expect(hello.machine.capabilities).toContain('shell');
+  }, 30_000);
+});
+
+describe('mock service: signing in to Claude (protocol 14)', () => {
+  const start = (remote: boolean) =>
+    startMockService({
+      sessions: remote ? 20 : 2,
+      projects: 1,
+      bigSessionMessages: 0,
+      installSignalHandlers: false,
+      ...(remote ? { remote: { port: 0, pairingCode: 'TEST-TEST-TEST' } } : {}),
+    });
+  const connect = async (remote: boolean) => {
+    mock = await start(remote);
+    return (client = await TestClient.connect(mock.svc.port, mock.svc.token));
+  };
+  type Account = {
+    account: { email?: string; plan?: string } | null;
+    expired: boolean;
+    signingIn: boolean;
+  };
+
+  it('the mock signs out and signs back in with MOCK-CODE; and signs in with MOCK-CODE and refuses another', async () => {
+    const c = await connect(false);
+    const hello = await c.call<{ machine: { capabilities: string[] } }>('hello', HELLO);
+    expect(hello.machine.capabilities).toContain('claude-login');
+    expect(await c.call('claude.account', {})).toEqual({
+      account: { kind: 'login', email: 'mock@example.com', plan: 'max' },
+      expired: false,
+      signingIn: false,
+    });
+    expect(await c.call('claude.signIn', {})).toEqual({
+      url: 'https://claude.ai/oauth/authorize?mock=1',
+    });
+    expect((await c.call<Account>('claude.account', {})).signingIn).toBe(true);
+
+    // A wrong code ends the sign-in.
+    await expect(c.call('claude.signInCode', { code: 'nope' })).rejects.toMatchObject({
+      code: 'LOGIN_FAILED',
+      message: 'Invalid code',
+    });
+    expect((await c.call<Account>('claude.account', {})).signingIn).toBe(false);
+
+    await c.call('claude.signIn', {});
+    await c.call('claude.signInCancel', {});
+    expect((await c.call<Account>('claude.account', {})).signingIn).toBe(false);
+
+    await c.call('claude.signIn', {});
+    const done = await c.call<{ account: unknown }>('claude.signInCode', { code: 'MOCK-CODE' });
+    expect(done.account).toEqual({ kind: 'login', email: 'other@example.com', plan: 'pro' });
+    expect(c.events.filter((e) => e.event === 'claude.account').at(-1)?.data).toEqual({
+      account: { kind: 'login', email: 'other@example.com', plan: 'pro' },
+      expired: false,
+      signingIn: false,
+    });
+
+    // /logout signs out; signing in again with MOCK-CODE works.
+    await c.call('claude.signOut', {});
+    expect(c.events.filter((e) => e.event === 'claude.account').at(-1)?.data).toEqual({
+      account: null,
+      expired: false,
+      signingIn: false,
+    });
+    await c.call('claude.signIn', {});
+    expect(
+      (await c.call<{ account: unknown }>('claude.signInCode', { code: 'MOCK-CODE' })).account,
+    ).toEqual({ kind: 'login', email: 'other@example.com', plan: 'pro' });
+    await c.call('claude.signOut', {});
+
+    // The test reset puts the start back.
+    await mock!.svc.router.dispatch(
+      { id: 1, method: 'mock.claudeLoginReset', params: {} },
+      { clientId: 'test', origin: 'local' },
+    );
+    expect((await c.call<Account>('claude.account', {})).account?.email).toBe('mock@example.com');
+  }, 30_000);
+
+  it('the remote mock starts expired and session-2 fails on login', async () => {
+    const c = await connect(true);
+    expect(await c.call<Account>('claude.account', {})).toMatchObject({
+      account: { email: 'mock@example.com' },
+      expired: true,
+      signingIn: false,
+    });
+    const sessionId = 'session-2';
+    const lines = () =>
+      itemsOf(c.events, sessionId).filter(
+        (i) => i.kind === 'system' && (i as { signIn?: boolean }).signIn === true,
+      );
+    // Indexed newest first: an older chat may not be known for a moment.
+    await eventually(async () =>
+      c.call('chat.open', { sessionId, tail: 50 }).then(
+        () => true,
+        () => false,
+      ),
+    );
+    await c.call('chat.send', { sessionId, text: 'hello?' });
+    await eventually(async () => lines().length === 1, 10_000);
+    expect(lines()[0]).toMatchObject({
+      level: 'error',
+      text: `Claude Code isn't signed in on ${REMOTE_MACHINE_NAME}, or its sign-in expired.`,
+      signIn: true,
+    });
+
+    await c.call('claude.signIn', {});
+    await c.call('claude.signInCode', { code: 'MOCK-CODE' });
+    await c.call('chat.send', { sessionId, text: 'and now?' });
+    await eventually(
+      async () =>
+        itemsOf(c.events, sessionId).some(
+          (i) =>
+            i.kind === 'assistantText' &&
+            (i as { markdown: string }).markdown.includes('Threadgarden mock service'),
+        ),
+      10_000,
+    );
+    expect(lines()).toHaveLength(1);
   }, 30_000);
 });
