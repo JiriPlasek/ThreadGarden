@@ -9,6 +9,7 @@ import type { Logger } from '../../src/logger.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import type { PermissionUpdate, SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { Normalizer } from '../../src/chat/normalize.js';
 import {
   lifecycle,
   notification,
@@ -163,7 +164,7 @@ it('timeline detail pages a long turn without returning every message at once', 
   );
 });
 
-it('refreshes unresolved child activity once per minute even without a live task', async () => {
+it('reads an unsettled background agent once while its history-only chat stays the same', async () => {
   const adapter = new FakeAdapter();
   addHistory(adapter, 'unresolved-agent', 1);
   const T = Date.parse('2026-11-20T09:00:00Z');
@@ -207,13 +208,14 @@ it('refreshes unresolved child activity once per minute even without a live task
   });
   await ok('chat.timeline', { sessionId: 'unresolved-agent' });
   expect(getSubagentMessages).toHaveBeenCalledTimes(1);
-  clock += 60000;
+  // Nothing says it changed (the chat's file is the same, nothing runs): not read again.
+  clock += 10 * 60000;
   latest += 60000;
   const next = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
     sessionId: 'unresolved-agent',
   });
-  expect(getSubagentMessages).toHaveBeenCalledTimes(2);
-  expect(next.blocks.find((b) => b.kind === 'agent')?.activity?.endedAt).toBeGreaterThan(
+  expect(getSubagentMessages).toHaveBeenCalledTimes(1);
+  expect(next.blocks.find((b) => b.kind === 'agent')?.activity?.endedAt).toBe(
     first.blocks.find((b) => b.kind === 'agent')!.activity!.endedAt,
   );
 });
@@ -291,12 +293,17 @@ it('agent inspection reads its own history through the SDK boundary, not the par
     ])
     .mockRejectedValueOnce(new Error('Child history temporarily unavailable'));
   Object.assign(adapter, { getSubagentMessages });
-  await start(adapter);
+  let clock = T + 200 * 60000;
+  await start(adapter, { clock: () => clock });
   const incomplete = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
     sessionId: 'agents-history',
   });
   expect(incomplete.blocks).toHaveLength(2);
   expect(incomplete.blocks.find((b) => b.kind === 'agent')?.activity).toBeUndefined();
+  // A failed read is tried again a minute later, not on every refresh.
+  await ok('chat.timeline', { sessionId: 'agents-history' });
+  expect(getSubagentMessages).toHaveBeenCalledTimes(1);
+  clock += 60000;
   const complete = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
     sessionId: 'agents-history',
   });
@@ -314,15 +321,119 @@ it('agent inspection reads its own history through the SDK boundary, not the par
     sessionId: 'agents-history',
     blockId: 'agent:call-agent',
   });
-  expect(getSubagentMessages).toHaveBeenCalledWith(
+  expect(getSubagentMessages).toHaveBeenLastCalledWith(
     'agents-history',
     'agent-one',
-    expect.anything(),
+    expect.objectContaining({ offset: 0, limit: 250 }),
   );
   expect(detail.items).toContainEqual(
     expect.objectContaining({ kind: 'assistantText', markdown: 'Detailed child report' }),
   );
 });
+it('opening and running chats in the Chat view does no timeline work', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'plain-history', 3);
+  addHistory(adapter, 'plain-live', 1);
+  const getSubagentMessages = vi.fn(async () => []);
+  Object.assign(adapter, { getSubagentMessages });
+  // Observing is the Normalizer's only timeline work: it must not run without a Timeline read.
+  const observe = vi.spyOn(Normalizer.prototype as unknown as { observe: () => void }, 'observe');
+  await start(adapter);
+  await ok('chat.open', { sessionId: 'plain-history', tail: 10 });
+  await ok('chat.send', { sessionId: 'plain-live', text: 'go on' });
+  streamedReply(adapter, 'A streamed answer');
+  await settle();
+  await ok('chat.open', { sessionId: 'plain-live', tail: 10 });
+  expect(observe).not.toHaveBeenCalled();
+  expect(getSubagentMessages).not.toHaveBeenCalled();
+  // The Timeline is shown: now it records, for the live chat too.
+  await ok('chat.timeline', { sessionId: 'plain-live' });
+  observe.mockClear();
+  await ok('chat.send', { sessionId: 'plain-live', text: 'and more' });
+  streamedReply(adapter, 'Another answer');
+  await settle();
+  expect(observe).toHaveBeenCalled();
+  observe.mockRestore();
+});
+
+it('timeline pages reuse the built timeline and read nothing again while the chat is unchanged', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'paged-turn', 1);
+  adapter.sessions
+    .get('paged-turn')!
+    .messages.push(
+      ...Array.from({ length: 250 }, (_, i) =>
+        msg('paged-turn', `more-${i}`, 'assistant', `Step ${i}`),
+      ),
+    );
+  await start(adapter);
+  await ok('chat.open', { sessionId: 'paged-turn', tail: 5 });
+  const reads = vi.spyOn(adapter, 'getSessionMessages');
+  await ok('chat.timeline', { sessionId: 'paged-turn' });
+  // The Timeline's one read (with reply timing), then none for its pages or refreshes.
+  expect(reads).toHaveBeenCalledTimes(1);
+  const seen = new Set<string>();
+  for (let offset = 0, more = true; more;) {
+    const page = await ok<{ items: ChatItem[]; hasMore: boolean }>('chat.timelineDetail', {
+      sessionId: 'paged-turn',
+      blockId: 'turn:paged-turn-u0',
+      offset,
+    });
+    for (const item of page.items) seen.add(item.id);
+    offset += page.items.length;
+    more = page.hasMore;
+  }
+  await ok('chat.timeline', { sessionId: 'paged-turn' });
+  await ok('chat.open', { sessionId: 'paged-turn', tail: 5 });
+  expect(seen.size).toBeGreaterThan(250);
+  expect(reads).toHaveBeenCalledTimes(1);
+});
+
+it('agent details fall back to what the chat shows when the agent cannot be read', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'lost-agent', 1);
+  const row = adapter.sessions.get('lost-agent')!;
+  const T = Date.parse('2026-11-20T09:00:00Z');
+  row.messages = [
+    { ...row.messages[0]!, timestamp: new Date(T).toISOString() } as SessionMessage,
+    {
+      ...msg('lost-agent', 'launch', 'assistant', ''),
+      timestamp: new Date(T + 1000).toISOString(),
+      message: {
+        content: [
+          { type: 'tool_use', id: 'call-agent', name: 'Agent', input: { description: 'Gone' } },
+        ],
+      },
+    } as SessionMessage,
+    {
+      ...msg('lost-agent', 'done', 'user', ''),
+      timestamp: new Date(T + 60000).toISOString(),
+      message: {
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'call-agent',
+            content: 'Done.\nagentId: agent-gone (for resuming to continue this agent)',
+          },
+        ],
+      },
+    } as SessionMessage,
+  ];
+  const getSubagentMessages = vi.fn(async () => {
+    throw new Error('Transcript is gone');
+  });
+  Object.assign(adapter, { getSubagentMessages });
+  await start(adapter);
+  const detail = await ok<{ items: ChatItem[]; hasMore: boolean }>('chat.timelineDetail', {
+    sessionId: 'lost-agent',
+    blockId: 'agent:call-agent',
+  });
+  expect(detail.items).toEqual([
+    expect.objectContaining({ kind: 'toolCall', toolUseId: 'call-agent' }),
+  ]);
+  expect(detail.hasMore).toBe(false);
+});
+
 const ids = (items: ChatItem[]) => items.map((i) => i.id);
 
 it('chat.open and chat.since expose transient prompt predictions without adding history items', async () => {

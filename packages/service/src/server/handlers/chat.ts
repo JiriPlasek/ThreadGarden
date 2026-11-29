@@ -24,7 +24,6 @@ import type {
   MovePeer,
   PromptSuggestion,
   QueuedMessage,
-  TimelineActivity,
 } from '@threadgarden/protocol';
 import { MOVE_ERRORS, PERMISSION_MODES } from '@threadgarden/protocol';
 import {
@@ -34,8 +33,9 @@ import {
   type UserInput,
 } from '../../chat/live-session.js';
 import { Normalizer, type LastReply } from '../../chat/normalize.js';
-import { projectTimeline } from '../../chat/timeline.js';
-import { timelineActivity, type TimelineObservation } from '../../chat/timeline-activity.js';
+import { projectTimeline, type TimelineProjection } from '../../chat/timeline.js';
+import { observationChars, type TimelineObservation } from '../../chat/timeline-activity.js';
+import { createTimelineReads, TIMELINE_LEASE_MS } from '../../chat/timeline-reads.js';
 import type { SessionHost } from '../../chat/session-host.js';
 import type { ChatTitles } from '../../chat/titles.js';
 import type { ResumeCheck } from '../../external/resume-safety.js';
@@ -136,8 +136,10 @@ type CacheEntry = {
   /** For history-only chats: the indexed `lastModified:fileSize` at read time. */
   key: string | undefined;
   items: ChatItem[];
-  observations: ReadonlyMap<string, TimelineObservation>;
-  agentActivity: Map<string, { signature: string; read: Promise<TimelineActivity | undefined> }>;
+  /** Reply timing, only once the Timeline read this chat (counted in `chars`). */
+  observations?: ReadonlyMap<string, TimelineObservation>;
+  /** The Timeline built from this history (counted in `chars`), for one `revision`. */
+  timeline?: { revision: string; minute?: number; projection: TimelineProjection; chars: number };
   /** The history's last main-thread reply (the header's fallback). */
   lastReply: LastReply | undefined;
   chars: number;
@@ -402,10 +404,11 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const historyItems = async (
     sessionId: string,
+    observe = false,
   ): Promise<{
     items: ChatItem[];
     lastReply: LastReply | undefined;
-    observations: ReadonlyMap<string, TimelineObservation>;
+    observations?: ReadonlyMap<string, TimelineObservation> | undefined;
   }> => {
     const owner = host.get(sessionId);
     const row = owner ? undefined : db.getSession(sessionId);
@@ -414,32 +417,38 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const valid = owner
       ? hit?.owner === owner
       : hit?.owner === undefined && key !== undefined && hit?.key === key;
-    if (hit && valid) {
+    // The Timeline needs reply timing, which a plain read does not record: it reads once more.
+    if (hit && valid && (!observe || hit.observations)) {
       historyCache.delete(sessionId); // most recently used last
       historyCache.set(sessionId, hit);
       return hit;
     }
     const messages = await adapter.getSessionMessages(sessionId, historyOf(sessionId));
-    const normalizer = new Normalizer({ turnEnds: true, imageNumbers: (u) => db.imageNumbers(u) });
+    const normalizer = new Normalizer({
+      turnEnds: true,
+      imageNumbers: (u) => db.imageNumbers(u),
+      observe,
+    });
     const byId = new Map<string, ChatItem>();
     for (const m of messages) for (const item of normalizer.push(m).items) byId.set(item.id, item);
     for (const item of normalizer.finish().items) byId.set(item.id, item);
     const items = [...byId.values()];
     const lastReply = normalizer.lastReply();
-    const observations = normalizer.activityTimes();
+    const observations = observe ? normalizer.activityTimes() : undefined;
     forget(sessionId);
     // Only cache what has a validity window; and only if the chat was not
     // taken over or released while the read ran.
     if ((owner && host.get(sessionId) === owner) || (!owner && key !== undefined)) {
-      const chars = items.reduce((n, i) => n + itemChars(i), 0);
+      const chars =
+        items.reduce((n, i) => n + itemChars(i), 0) +
+        (observations ? observationChars(observations) : 0);
       historyCache.set(sessionId, {
         owner,
         key,
         items,
         lastReply,
         chars,
-        observations,
-        agentActivity: new Map(),
+        ...(observations ? { observations } : {}),
       });
       cachedChars += chars;
       for (const old of historyCache.keys()) {
@@ -490,6 +499,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const view = async (
     sessionId: string,
+    timeline = false,
   ): Promise<{
     items: ChatItem[];
     seq: number;
@@ -497,13 +507,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     tasks: ChatTask[];
     promptSuggestion?: PromptSuggestion | null;
     queued: QueuedMessage[];
-    observations: ReadonlyMap<string, TimelineObservation>;
+    /** Reply timing, for the Timeline (`timeline`) only. */
+    observations?: ReadonlyMap<string, TimelineObservation> | undefined;
   }> => {
     let history: ChatItem[];
     let lastReply: LastReply | undefined;
-    let observations: ReadonlyMap<string, TimelineObservation> = new Map();
+    let observations: ReadonlyMap<string, TimelineObservation> | undefined;
     try {
-      ({ items: history, lastReply, observations } = await historyItems(sessionId));
+      ({ items: history, lastReply, observations } = await historyItems(sessionId, timeline));
     } catch (err) {
       // A chat Threadgarden runs may not have a transcript yet; a history-only chat needs one.
       if (!host.get(sessionId)) throw err;
@@ -544,109 +555,116 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       tasks: snap.tasks,
       promptSuggestion: snap.promptSuggestion,
       queued: snap.queued,
-      observations: new Map([...observations, ...s.activityTimes()]),
+      ...(timeline
+        ? {
+            observations: new Map([
+              ...(observations ?? []),
+              ...s.observeTimeline(TIMELINE_LEASE_MS),
+            ]),
+          }
+        : {}),
     };
   };
 
-  const timelineView = async (sessionId: string) => {
+  // ── Timeline: all of it runs only for Timeline reads (`chat.timeline*`) ──
+  const clock = deps.now ?? Date.now;
+  const timelineReads = createTimelineReads({
+    adapter,
+    historyOf,
+    now: clock,
+    onError: deps.onError,
+    itemChars,
+  });
+  const ownerIds = new WeakMap<LiveSession, number>();
+  let owners = 0;
+  /**
+   * What the chat's Timeline is built from, as a string: who holds it (or its
+   * indexed file), its event seq (items, tasks) and its status. Same string,
+   * same Timeline.
+   */
+  const timelineRevision = (sessionId: string): string => {
+    const s = host.get(sessionId);
+    let owner = 0;
+    if (s) {
+      owner = ownerIds.get(s) ?? ++owners;
+      ownerIds.set(s, owner);
+    }
+    const row = s ? undefined : db.getSession(sessionId);
+    const status = s?.status ?? catalog.summary(sessionId)?.status ?? '';
+    return `${owner}|${row ? `${row.lastModified}:${row.fileSize}` : ''}|${host.seqOf(sessionId)}|${status}`;
+  };
+  /** Rough memory weight of a built Timeline beyond the items it shares with the history. */
+  const projectionChars = (p: TimelineProjection): number => {
+    let refs = 0;
+    for (const items of p.items.values()) refs += items.length;
+    return p.blocks.length * 400 + refs * 16;
+  };
+
+  /**
+   * The chat's Timeline, built from its view only when something it shows
+   * changed: kept on the history cache entry (and its memory counted there),
+   * rebuilt each minute while a block runs (its activity reaches "now").
+   */
+  const timelineOf = async (
+    sessionId: string,
+  ): Promise<{ projection: TimelineProjection; revision: string }> => {
     if (!catalog.summary(sessionId))
       throw new ServiceError('NOT_FOUND', `Unknown chat ${sessionId}`);
-    const v = await view(sessionId);
+    timelineReads.touch(sessionId);
+    const revision = timelineRevision(sessionId);
+    const now = clock();
+    const minute = Math.floor(now / 60_000);
+    const cached = historyCache.get(sessionId)?.timeline;
+    if (
+      cached &&
+      cached.revision === revision &&
+      (cached.minute === undefined || cached.minute === minute)
+    ) {
+      host.get(sessionId)?.observeTimeline(TIMELINE_LEASE_MS); // still shown: keep recording
+      return { projection: cached.projection, revision };
+    }
+    const v = await view(sessionId, true);
     const status = host.get(sessionId)?.status;
-    const now = (deps.now ?? Date.now)();
-    const timeline = projectTimeline(
+    const projection = projectTimeline(
       v.items,
       v.tasks,
       status === 'working' || status === 'needsYou',
       v.observations,
       now,
     );
-    const jobs = timeline.blocks.filter((b) => b.kind === 'agent' && timeline.agents.has(b.id));
-    const cache = historyCache.get(sessionId)?.agentActivity;
-    const readAgent = async (block: (typeof jobs)[number]): Promise<void> => {
-      const agentId = timeline.agents.get(block.id)!;
-      if (!adapter.getSubagentMessages || block.startedAt === undefined) return;
-      // Prefer already-streamed child activity. Running SDK-only agents refresh at most once a minute.
-      const children = (timeline.items.get(block.id) ?? []).filter(
-        (i) => 'parentToolUseId' in i && i.parentToolUseId,
-      );
-      if (
-        block.status === 'running' &&
-        children.some((i) => i.kind === 'toolCall' || v.observations.has(i.id))
-      )
-        return;
-      const mayChange =
-        block.status === 'running' || (block.status === 'unknown' && block.endedAt === undefined);
-      const signature = `${block.startedAt}:${block.endedAt}:${block.status}:${mayChange ? Math.floor(now / 60000) : ''}`;
-      let hit = cache?.get(agentId);
-      if (!hit || hit.signature !== signature) {
-        const read = (async () => {
-          const messages = await adapter.getSubagentMessages!(
-            sessionId,
-            agentId,
-            historyOf(sessionId),
-          );
-          const n = new Normalizer({ turnEnds: true });
-          const byId = new Map<string, ChatItem>();
-          for (const message of messages)
-            for (const item of n.push(message).items) byId.set(item.id, item);
-          return timelineActivity(
-            [...byId.values()],
-            n.activityTimes(),
-            block.startedAt,
-            block.endedAt,
-            block.status === 'running' ? now : undefined,
-          );
-        })();
-        hit = { signature, read };
-        cache?.set(agentId, hit);
-      }
-      try {
-        block.activity = (await hit.read) ?? block.activity;
-        if (
-          block.activity &&
-          block.status === 'unknown' &&
-          block.endedAt === undefined &&
-          block.activity.endedAt > block.activity.startedAt
-        )
-          block.endedAt = block.activity.endedAt;
-      } catch (err) {
-        // A missing/failed child transcript must not hide its parent chat's timeline.
-        if (cache?.get(agentId) === hit) cache.delete(agentId);
-        deps.onError(err, `timeline activity for ${sessionId}/${agentId}`);
-      }
-    };
-    let next = 0;
-    const worker = async () => {
-      while (next < jobs.length) await readAgent(jobs[next++]!);
-    };
-    await Promise.all([worker(), worker()]);
-    return timeline;
-  };
-
-  router.register('chat.timeline', async (p) => ({
-    blocks: (await timelineView(p.sessionId)).blocks,
-  }));
-  router.register('chat.timelineDetail', async (p) => {
-    const timeline = await timelineView(p.sessionId);
-    let items = timeline.items.get(p.blockId);
-    if (!items) throw new ServiceError('NOT_FOUND', 'This timeline block is no longer available');
-    const agentId = timeline.agents.get(p.blockId);
-    if (agentId && adapter.getSubagentMessages) {
-      const messages = await adapter.getSubagentMessages(
-        p.sessionId,
-        agentId,
-        historyOf(p.sessionId),
-      );
-      if (messages.length) {
-        const n = new Normalizer({ turnEnds: true });
-        const byId = new Map<string, ChatItem>();
-        for (const m of messages) for (const item of n.push(m).items) byId.set(item.id, item);
-        for (const item of n.finish().items) byId.set(item.id, item);
-        items = [...byId.values()];
+    const entry = historyCache.get(sessionId);
+    if (entry) {
+      const chars = projectionChars(projection);
+      cachedChars += chars - (entry.timeline?.chars ?? 0);
+      entry.chars += chars - (entry.timeline?.chars ?? 0);
+      entry.timeline = {
+        revision,
+        ...(projection.blocks.some((b) => b.status === 'running') ? { minute } : {}),
+        projection,
+        chars,
+      };
+      for (const old of historyCache.keys()) {
+        if (cachedChars <= cacheBudget || old === sessionId) break;
+        forget(old);
       }
     }
-    return { items: items.slice(p.offset, p.offset + 100), hasMore: p.offset + 100 < items.length };
+    return { projection, revision };
+  };
+
+  router.register('chat.timeline', async (p) => {
+    const { projection, revision } = await timelineOf(p.sessionId);
+    const { blocks, pending } = await timelineReads.withAgentActivity(
+      p.sessionId,
+      projection,
+      revision,
+    );
+    return { blocks, ...(pending ? { pending: true as const } : {}) };
+  });
+  router.register('chat.timelineDetail', async (p) => {
+    const { projection } = await timelineOf(p.sessionId);
+    if (!projection.items.has(p.blockId))
+      throw new ServiceError('NOT_FOUND', 'This timeline block is no longer available');
+    return timelineReads.detail(p.sessionId, projection, p.blockId, p.offset);
   });
 
   router.register('chat.open', async (p) => {
@@ -841,6 +859,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   const release = (sessionId: string): void => {
     forget(sessionId); // the next read sees the live turns, or the chat's new history
+    timelineReads.forget(sessionId);
     if (!host.get(sessionId)) return;
     host.end(sessionId);
     changed([sessionId]);

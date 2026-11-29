@@ -87,6 +87,7 @@ import { ECHOES, bashEntry } from '../shell/terminal-text.js';
 import { EventLog, type ChatEvent, type ChatEventDraft } from './event-log.js';
 import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
 import { ScheduleTracker } from './schedule.js';
+import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, runningCount, taskEnded, taskRunning } from './tasks.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
@@ -538,8 +539,14 @@ export class LiveSession {
     return this.tracker.list();
   }
 
-  activityTimes() {
-    return new Map(this.normalizer.activityTimes());
+  /**
+   * The Timeline is shown for this chat: record reply timing for the next `ms`
+   * (each Timeline read renews it; nothing is recorded otherwise). Returns what
+   * was recorded so far.
+   */
+  observeTimeline(ms: number): ReadonlyMap<string, TimelineObservation> {
+    this.normalizer.observeFor(ms);
+    return this.normalizer.activityTimes();
   }
 
   /**

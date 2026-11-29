@@ -1464,3 +1464,42 @@ describe('Normalizer: turn ends', () => {
     });
   });
 });
+
+describe('Normalizer: timeline timing', () => {
+  const reply = (uuid: string) => assistant(uuid, [{ type: 'text', text: `Reply ${uuid}` }]);
+
+  it('records nothing unless asked (a chat not shown in the Timeline pays nothing)', () => {
+    const n = new Normalizer({ now: () => 120_000 });
+    run(n, [reply('a'), reply('b')]);
+    expect(n.activityTimes().size).toBe(0);
+  });
+
+  it('records from the start for the Timeline’s own reads', () => {
+    const n = new Normalizer({ turnEnds: true, observe: true });
+    run(n, [sdk({ ...reply('a'), timestamp: '2026-11-20T09:00:30Z' })]);
+    expect(n.activityTimes().get('a')).toMatchObject({
+      firstAt: Date.parse('2026-11-20T09:00:30Z'),
+      minutes: new Set([Date.parse('2026-11-20T09:00:00Z')]),
+    });
+  });
+
+  it('live, records only while the Timeline keeps asking, and lets go when it stops', () => {
+    let clock = 600_000;
+    const n = new Normalizer({ now: () => clock });
+    n.push(reply('before'));
+    n.observeFor(30_000);
+    n.push(reply('shown'));
+    expect([...n.activityTimes().keys()]).toEqual(['shown']);
+    clock += 31_000;
+    n.push(reply('after'));
+    expect(n.activityTimes().size).toBe(0);
+  });
+
+  it('gives a history prompt saved without a timestamp no time; live, the time it was pushed', () => {
+    const [saved] = run(new Normalizer({ turnEnds: true, now: () => 42 }), [user('u', 'Hello')]);
+    expect(saved).toMatchObject({ kind: 'user', text: 'Hello' });
+    expect(saved).not.toHaveProperty('ts');
+    const [live] = run(new Normalizer({ now: () => 42 }), [user('u', 'Hello')]);
+    expect(live).toMatchObject({ kind: 'user', ts: 42 });
+  });
+});

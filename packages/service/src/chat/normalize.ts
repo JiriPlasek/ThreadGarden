@@ -83,6 +83,12 @@ export type NormalizerOptions = {
   turnEnds?: boolean;
   /** The tag numbers of the images a message was sent with from here, by its uuid. */
   imageNumbers?: (uuid: string) => readonly number[] | undefined;
+  /**
+   * Record when each reply and reasoning block was seen (`activityTimes`) from
+   * the start: only the Timeline's own reads ask for it. Otherwise nothing is
+   * recorded unless `observeFor` asks for a while (a live chat shown in the Timeline).
+   */
+  observe?: boolean;
 };
 
 /** The last main-thread reply, for the chat header when no process reports one. */
@@ -136,7 +142,11 @@ export class Normalizer {
   private readonly aliases = new Map<string, string>();
   /** Every item id emitted so far. */
   private readonly known = new Set<string>();
+  /** Timeline timing per reply/reasoning item; kept only while observing (see `observeFor`). */
   private readonly observations = new Map<string, TimelineObservation>();
+  private readonly observeAlways: boolean;
+  /** `now()` until which observations are recorded (a live chat's Timeline is shown). */
+  private observeUntil = -Infinity;
   /** A `compact_boundary` was shown and its summary message has not arrived yet. */
   private compactPending = false;
   private readonly turnEnds: boolean;
@@ -150,6 +160,7 @@ export class Normalizer {
     this.now = opts.now ?? Date.now;
     this.turnEnds = opts.turnEnds ?? false;
     this.imageNumbers = opts.imageNumbers;
+    this.observeAlways = opts.observe ?? false;
   }
 
   push(m: SDKMessage | SessionMessage): PushResult {
@@ -177,8 +188,27 @@ export class Normalizer {
     return this.last ? { ...this.last } : undefined;
   }
 
+  /** Timeline timing recorded so far (empty unless observing). */
   activityTimes(): ReadonlyMap<string, TimelineObservation> {
     return this.observations;
+  }
+
+  /**
+   * Records timing for the next `ms` (renewed by every Timeline read of a live
+   * chat). When it lapses, recording stops and what was kept is dropped, so a
+   * chat nobody shows in the Timeline costs nothing.
+   */
+  observeFor(ms: number): void {
+    this.observeUntil = this.now() + ms;
+  }
+
+  private observing(): boolean {
+    if (this.observeAlways) return true;
+    if (this.observeUntil === -Infinity) return false;
+    if (this.now() < this.observeUntil) return true;
+    this.observeUntil = -Infinity;
+    this.observations.clear();
+    return false;
   }
 
   /**
@@ -206,48 +236,50 @@ export class Normalizer {
   }
 
   private remember(m: unknown, items: ChatItem[]): void {
-    if (isRec(m)) {
-      const at = this.timeOf(m);
-      const event = isRec(m.event) ? m.event : undefined;
-      const contentEvent =
-        m.type === 'assistant' ||
-        m.type === 'user' ||
-        (m.type === 'stream_event' &&
-          (event?.type === 'content_block_start' || event?.type === 'content_block_delta'));
-      if (at !== undefined && at > 0 && contentEvent) {
-        const message = isRec(m.message) ? m.message : undefined;
-        const sourceId =
-          str(message?.id) ??
-          (m.type === 'stream_event'
-            ? this.streamMessageId.get(str(m.parent_tool_use_id) ?? '')
-            : undefined) ??
-          str(m.uuid);
-        for (const item of items) {
-          if (item.kind !== 'assistantText' && item.kind !== 'thinking') continue;
-          const previous = this.observations.get(item.id);
-          const minutes = previous?.minutes instanceof Set ? previous.minutes : new Set<number>();
-          minutes.add(Math.floor(at / 60000) * 60000);
-          const from = num(m.codex_item_started_at_ms);
-          const to = num(m.codex_item_completed_at_ms);
-          const knownInterval =
-            from !== undefined && to !== undefined && from > 0 && to >= from
-              ? { from, to }
-              : previous?.knownInterval;
-          this.observations.set(item.id, {
-            firstAt: Math.min(previous?.firstAt ?? at, at),
-            lastAt: Math.max(previous?.lastAt ?? at, at),
-            sourceId: sourceId ?? item.id,
-            minutes,
-            ...(knownInterval ? { knownInterval } : {}),
-          });
-        }
-      }
-    }
+    if (isRec(m) && items.length > 0 && this.observing()) this.observe(m, items);
     for (const item of items) this.known.add(item.id);
     const uuid = isRec(m) ? str(m.uuid) : undefined;
     if (!uuid || items.length === 0 || this.known.has(uuid) || this.aliases.has(uuid)) return;
     const target = items.find((i) => i.id.startsWith(`${uuid}:`)) ?? items[0];
     if (target) this.aliases.set(uuid, target.id);
+  }
+
+  /** Notes the minute `m` was seen for each reply/reasoning item it carried. */
+  private observe(m: Rec, items: ChatItem[]): void {
+    const at = this.timeOf(m);
+    const event = isRec(m.event) ? m.event : undefined;
+    const contentEvent =
+      m.type === 'assistant' ||
+      m.type === 'user' ||
+      (m.type === 'stream_event' &&
+        (event?.type === 'content_block_start' || event?.type === 'content_block_delta'));
+    if (at === undefined || at <= 0 || !contentEvent) return;
+    const message = isRec(m.message) ? m.message : undefined;
+    const sourceId =
+      str(message?.id) ??
+      (m.type === 'stream_event'
+        ? this.streamMessageId.get(str(m.parent_tool_use_id) ?? '')
+        : undefined) ??
+      str(m.uuid);
+    for (const item of items) {
+      if (item.kind !== 'assistantText' && item.kind !== 'thinking') continue;
+      const previous = this.observations.get(item.id);
+      const minutes = previous?.minutes instanceof Set ? previous.minutes : new Set<number>();
+      minutes.add(Math.floor(at / 60000) * 60000);
+      const from = num(m.codex_item_started_at_ms);
+      const to = num(m.codex_item_completed_at_ms);
+      const knownInterval =
+        from !== undefined && to !== undefined && from > 0 && to >= from
+          ? { from, to }
+          : previous?.knownInterval;
+      this.observations.set(item.id, {
+        firstAt: Math.min(previous?.firstAt ?? at, at),
+        lastAt: Math.max(previous?.lastAt ?? at, at),
+        sourceId: sourceId ?? item.id,
+        minutes,
+        ...(knownInterval ? { knownInterval } : {}),
+      });
+    }
   }
 
   private dispatch(m: unknown): PushResult {
