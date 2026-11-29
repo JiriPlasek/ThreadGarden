@@ -27,8 +27,11 @@ const ANTHROPIC_CREDENTIAL =
 export const withoutAnthropicCredentials = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
   Object.fromEntries(Object.entries(env).filter(([key]) => !ANTHROPIC_CREDENTIAL.test(key)));
 
-/** How long one whole read of a Codex child thread serves the Timeline's pages of it. */
-const CHILD_READ_MS = 30_000;
+/**
+ * How long one whole read of a Codex child thread serves the Timeline's pages of
+ * it: no longer than a running agent's details wait between looks for new steps.
+ */
+const CHILD_READ_MS = 10_000;
 
 /** Dispatch by explicit provider, never by a guessed GPT/Claude model-name pattern. */
 export class MultiAdapter implements AgentAdapter {

@@ -48,7 +48,7 @@ const projection = (block: TimelineBlock = agentBlock()): TimelineProjection => 
 
 const setup = (
   read: (offset?: number, limit?: number) => Promise<SessionMessage[]> | SessionMessage[],
-  over: { agentWaitMs?: number } = {},
+  over: { agentWaitMs?: number; itemChars?: (item: ChatItem) => number } = {},
 ) => {
   let clock = T + 20 * M;
   const getSubagentMessages = vi.fn(
@@ -333,17 +333,48 @@ describe('timeline details of an agent that is still going', () => {
     expect((await h.reads.detail('s', running, 'agent:call', 0)).items).toHaveLength(3);
   });
 
-  it('an agent with no known end is finished on read (its turn footer), and later steps follow', async () => {
+  it('an agent with no known end gets its footer only after a long quiet, after its steps', async () => {
     let shown = [child(0), child(1)];
     const h = setup(() => shown);
     h.reads.touch('s');
     const open = projection(agentBlock({ status: 'unknown', endedAt: undefined }));
     const first = await h.reads.detail('s', open, 'agent:call', 0);
-    expect(first.items.at(-1)?.kind).toBe('result');
+    expect(first.items.map((i) => i.kind)).not.toContain('result');
     shown = [...shown, child(2)];
     h.advance(10_000);
     const next = await h.reads.detail('s', open, 'agent:call', 0);
-    expect(next.items.map((i) => i.id)).toContain('m2');
+    expect(next.items.map((i) => i.id)).toEqual(['m0', 'm1', 'm2']);
+    h.advance(10 * 60_000);
+    const quiet = await h.reads.detail('s', open, 'agent:call', 0);
+    expect(quiet.items.slice(0, 3).map((i) => i.id)).toEqual(['m0', 'm1', 'm2']);
+    expect(quiet.items.at(-1)?.kind).toBe('result');
+  });
+
+  it('an unreadable running agent is tried again every 10 s, not on every request', async () => {
+    const h = setup(() => {
+      throw new Error('Transcript is gone');
+    });
+    h.reads.touch('s');
+    const running = projection(agentBlock({ status: 'running', endedAt: undefined }));
+    expect((await h.reads.detail('s', running, 'agent:call', 0)).items).toEqual([launch]);
+    await h.reads.detail('s', running, 'agent:call', 0);
+    expect(h.getSubagentMessages).toHaveBeenCalledTimes(1);
+    h.advance(10_000);
+    await h.reads.detail('s', running, 'agent:call', 0);
+    expect(h.getSubagentMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it('pages an agent bigger than the memory budget without starting over', async () => {
+    const h = setup(() => Array.from({ length: 600 }, (_, i) => child(i)), {
+      itemChars: () => 100_000, // 600 items: about 60 MB by this measure
+    });
+    h.reads.touch('s');
+    for (let offset = 0, more = true; more;) {
+      const r = await h.reads.detail('s', projection(), 'agent:call', offset);
+      offset += r.items.length;
+      more = r.hasMore;
+    }
+    expect(h.getSubagentMessages.mock.calls.map((c) => c[2]?.offset)).toEqual([0, 250, 500]);
   });
 });
 

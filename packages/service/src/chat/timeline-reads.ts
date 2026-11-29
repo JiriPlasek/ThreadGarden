@@ -29,6 +29,8 @@ const DETAIL_READERS = 2;
 const DETAIL_CHARS = 8 * 1024 * 1024;
 /** A running agent's open details look for new steps at most this often. */
 const DETAIL_RECHECK_MS = 10_000;
+/** An agent with no known end is taken as done (its footer shown) after this long without a step. */
+const QUIET_AS_DONE_MS = 10 * 60_000;
 
 export type TimelineReadsDeps = {
   adapter: Pick<AgentAdapter, 'getSubagentMessages'>;
@@ -61,8 +63,12 @@ type DetailReader = {
   /** SDK messages read so far (the next page's offset). */
   read: number;
   done: boolean;
-  /** When a read last reached the transcript's end. */
+  /** When a read last reached the transcript's end (or failed). */
   checkedAt: number;
+  /** When a read last found new messages. */
+  grewAt: number;
+  /** The last read failed: tried again after `DETAIL_RECHECK_MS`. */
+  failed: boolean;
   finished: boolean;
   chars: number;
   queue: Promise<unknown>;
@@ -355,6 +361,8 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
         read: 0,
         done: false,
         checkedAt: 0,
+        grewAt: deps.now(),
+        failed: false,
         finished: false,
         chars: 0,
         queue: Promise.resolve(),
@@ -370,9 +378,13 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
       // It changed since: its transcript may have grown.
       reader.signature = signature;
       reader.done = false;
-    } else if (reader.done && mayChange(block) && now - reader.checkedAt >= DETAIL_RECHECK_MS) {
-      // Still running: steps that do not stream into the chat (a background agent,
-      // a text-only step) change nothing above, so look for them now and then.
+    } else if (
+      reader.done &&
+      (mayChange(block) || reader.failed) &&
+      now - reader.checkedAt >= DETAIL_RECHECK_MS
+    ) {
+      // Still running (steps that do not stream into the chat, a background agent's or a
+      // text-only one, change nothing above), or the last read failed: look again now and then.
       reader.done = false;
     }
     const r = reader;
@@ -397,43 +409,43 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
             offset: r.read,
           });
           r.read += messages.length;
+          r.failed = false;
+          if (messages.length > 0) r.grewAt = now;
           if (messages.length < SUBAGENT_PAGE) {
             r.done = true;
             r.checkedAt = now;
           }
           for (const m of messages) for (const item of r.normalizer.push(m).items) upsert(item);
         }
-        // Finished (its last footer, its tools' final states) unless it still runs: an
-        // agent with no known end may never settle, and a later step follows the footer.
-        if (r.done && block.status !== 'running' && !r.finished) {
+        // Its last turn's footer once it is known to have ended, or, with no known end
+        // (it may run on outside Threadgarden), once nothing happened for a long while.
+        if (
+          r.done &&
+          !r.finished &&
+          (!mayChange(block) || (block.status !== 'running' && now - r.grewAt >= QUIET_AS_DONE_MS))
+        ) {
           r.finished = true;
           for (const item of r.normalizer.finish().items) upsert(item);
         }
       } catch (err) {
         // One unreadable agent (a deleted child thread, a missing transcript) must not
-        // break the details panel: show what is known.
+        // break the details panel: show what is known, and try again in a while, not
+        // on every request.
         deps.onError(err, `timeline detail for ${sessionId}/${agentId}`);
-        if (r.items.length === 0) {
-          if (readers.get(key) === r) {
-            detailChars -= r.chars;
-            readers.delete(key);
-          }
-          return page(known);
-        }
         r.done = true;
+        r.failed = true;
+        r.checkedAt = now;
       }
       // No saved transcript (yet): what the chat itself shows of the agent.
       const answer = r.items.length === 0 ? page(known) : page(r.items, [...refreshed.values()]);
-      // The budget holds after the read too: others go first, then this one if it alone is over.
+      // The budget holds after the read too, by letting the others go. Never this one:
+      // its next page would read the transcript from the start again (it is freed when
+      // its Timeline closes or another agent's details are read).
       for (const [k, other] of readers) {
         if (detailChars <= DETAIL_CHARS) break;
         if (k === key) continue;
         detailChars -= other.chars;
         readers.delete(k);
-      }
-      if (detailChars > DETAIL_CHARS && readers.get(key) === r) {
-        detailChars -= r.chars;
-        readers.delete(key);
       }
       return answer;
     };
