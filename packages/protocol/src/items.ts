@@ -97,7 +97,11 @@ export const ChatItemSchema = z.discriminatedUnion('kind', [
     id: z.string(),
     text: z.string(),
     images: z.array(ImageRefSchema).optional(),
-    ts: z.number(),
+    /**
+     * When it was sent (epoch ms). Absent for a history message saved without a
+     * timestamp: unknown, never a made-up time (older desktops do not read it).
+     */
+    ts: z.number().optional(),
     ...parent,
   }),
   z.object({

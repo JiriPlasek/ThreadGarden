@@ -569,7 +569,8 @@ export class Normalizer {
       id,
       text,
       ...(images.length > 0 ? { images } : {}),
-      ts: Number.isNaN(parsed) ? (this.turnEnds ? 0 : this.now()) : parsed,
+      // History saved without a timestamp has no known time (live: when it was pushed).
+      ...(Number.isNaN(parsed) ? (this.turnEnds ? {} : { ts: this.now() }) : { ts: parsed }),
       ...this.parentOf(m),
     };
   }

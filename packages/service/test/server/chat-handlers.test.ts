@@ -122,7 +122,9 @@ it('timeline covers history beyond the conversation tail and validates detail me
     sessionId: 'timeline-history',
     blockId: timeline.blocks[0]!.id,
   });
-  expect(detail.items[0]).toMatchObject({ kind: 'user', text: 'question 0', ts: 0 });
+  expect(detail.items[0]).toMatchObject({ kind: 'user', text: 'question 0' });
+  // Saved without a timestamp: no time, rather than a made-up one.
+  expect(detail.items[0]).not.toHaveProperty('ts');
   expect(detail.hasMore).toBe(false);
   expect(
     await code('chat.timelineDetail', {

@@ -361,7 +361,7 @@ export class LiveSession {
    * uuid they were sent under, oldest first (Ruling R28 counts these): the
    * `user` items they become.
    */
-  private readonly waiting = new Map<string, UserItem>();
+  private readonly waiting = new Map<string, UserItem & { ts: number }>();
   /**
    * A turn ended while a message waited, so the chat stayed working (R28).
    * Ends at the next `result`, or once every message taken up since then has
@@ -680,7 +680,7 @@ export class LiveSession {
     this.awaitingSuggestion = false;
     this.firstText ??= input.text;
     // Under the uuid sent to the SDK, the id Claude Code keeps for it in the transcript.
-    const item: UserItem = {
+    const item: UserItem & { ts: number } = {
       kind: 'user',
       id: uuid,
       text: input.text,
