@@ -177,6 +177,26 @@ describe('merged lists across machines', () => {
     stop();
   });
 
+  it('takes into Running an idle chat whose background tasks start (sessions.changed)', async () => {
+    const { make, app, server } = await twoMachines([], [], 'running');
+    const list = make({ kind: 'running' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    const mine = () =>
+      server.calls('sessions.list').filter((c) => (c.params as ListParams).limit === 7).length;
+    const asked = mine();
+    // Its status stays idle: chat.status alone does not take it in...
+    server.push('chat.status', { sessionId: 'bg', seq: 1, status: 'idle' });
+    await flush();
+    expect(mine()).toBe(asked);
+    // ...the service's sessions.changed for its tasks does.
+    server.handlers['sessions.list'] = paged([at('bg', 1, { runningTasks: 1 })], 'running');
+    server.push('sessions.changed', { sessionIds: ['bg'] });
+    await vi.waitFor(() => expect(keys(list)).toEqual([`${LOCAL}/bg`]));
+    stop();
+  });
+
   it('merges two machines by last activity and keeps both copies of one id', async () => {
     const { make } = await twoMachines([at('s1', 30), at('s2', 10)], [at('s1', 20)]);
     const list = make();

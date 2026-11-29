@@ -29,7 +29,13 @@ export type StatusUpdate<T> = {
   check?: boolean;
 };
 
-/** The places that list chats by status, and the status a chat not listed must have to enter one. */
+/**
+ * The places that list chats by status, and the status with which a chat not
+ * listed enters one through `chat.status`. The other ways in come with
+ * `sessions.changed`, on which lists refetch anyway: an unread turn (Needs
+ * you) and running background tasks of an idle chat (Running: the service's
+ * `onRunningTasks`), which no `chat.status` carries.
+ */
 const ENTERS: Partial<Record<Place['kind'], string>> = { needsYou: 'needsYou', running: 'working' };
 
 /**
