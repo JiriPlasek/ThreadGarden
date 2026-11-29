@@ -76,6 +76,7 @@
     onOpenMcp?: () => void;
   } = $props();
 
+  const VIEW_MODES = ['conversation', 'timeline'] as const;
   const { machines, interaction, agents } = useApp();
   /** The chat's machine: its chat, project and bucket stores. */
   const { chats, places, buckets, sessions, machineId } = useScope();
@@ -448,7 +449,7 @@
       title="Choose chat view"
       class="inline-flex shrink-0 overflow-hidden rounded-md border text-xs"
     >
-      {#each ['conversation', 'timeline'] as mode}
+      {#each VIEW_MODES as mode (mode)}
         <button
           type="button"
           aria-pressed={viewMode === mode}
@@ -458,7 +459,7 @@
             : ''} {viewMode === mode
             ? 'bg-accent text-accent-foreground'
             : 'bg-background text-muted-foreground hover:bg-muted'}"
-          onclick={() => onViewModeChange?.(mode as 'conversation' | 'timeline')}
+          onclick={() => onViewModeChange?.(mode)}
           >{mode === 'conversation' ? 'Chat' : 'Timeline'}</button
         >
       {/each}

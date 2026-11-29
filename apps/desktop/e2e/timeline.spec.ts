@@ -1,22 +1,16 @@
 import { expect, test } from '@playwright/test';
-import { openApp, resetTabs, serviceCall } from './helpers';
+import { openApp, resetTabs } from './helpers';
 
 test.beforeEach(async () => {
   await resetTabs();
-  await serviceCall('uiState.set', { key: 'chat.view', value: 'conversation' });
-});
-test.afterEach(async () => {
-  await serviceCall('uiState.set', { key: 'chat.view', value: 'conversation' });
 });
 
-test('timeline reads old turns through the service, inspects one, and remembers the selected view', async ({
+test('timeline reads old turns through the service, inspects one, and keeps the view per chat', async ({
   page,
 }) => {
   await openApp(page);
-  await page
-    .getByRole('region', { name: 'Chat list' })
-    .locator('[data-session-id="session-998"]')
-    .click();
+  const list = page.getByRole('region', { name: 'Chat list' });
+  await list.locator('[data-session-id="session-998"]').click();
   const picker = page.getByRole('group', { name: 'Chat view', exact: true });
   const timelineButton = picker.getByRole('button', { name: 'Timeline', exact: true });
   await expect(timelineButton).toHaveAttribute('aria-pressed', 'false');
@@ -40,12 +34,20 @@ test('timeline reads old turns through the service, inspects one, and remembers 
   await expect(details.locator('[data-item-id]').first()).toBeVisible();
   await details.getByRole('button', { name: 'Close timeline details' }).click();
   await expect(details).toBeHidden();
-  await page.reload();
+  // The choice is this chat's: another chat opens as Chat, and this one stays a Timeline.
+  await list.locator('[data-session-id="session-997"]').click();
+  await expect(picker.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(timeline).toBeHidden();
+  await expect(composer).toBeVisible();
+  await list.locator('[data-session-id="session-998"]').click();
   await expect(picker.getByRole('button', { name: 'Timeline', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
-  await expect(page.getByRole('region', { name: 'Chat timeline' })).toBeVisible();
+  await expect(timeline).toBeVisible();
   await picker.getByRole('button', { name: 'Chat', exact: true }).click();
   await expect(timeline).toBeHidden();
 });

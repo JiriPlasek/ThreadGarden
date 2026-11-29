@@ -717,13 +717,11 @@
   let drawer = $state<HTMLElement | null>(null);
 
   let timelineActivityOpen = $state(false);
+  /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
+  const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
   const activityShown = $derived(
     chat?.loaded === true &&
-      (overlay
-        ? drawerOpen
-        : settings.chatView === 'timeline' && !readOnly
-          ? timelineActivityOpen
-          : settings.activityOpen),
+      (overlay ? drawerOpen : timelineShown ? timelineActivityOpen : settings.activityOpen),
   );
 
   const activityToggle = (): HTMLElement | null =>
@@ -746,8 +744,7 @@
   const toggleActivity = (): void => {
     if (!chats.get(sessionId)) return;
     if (overlay) void (drawerOpen ? closeDrawer() : openDrawer());
-    else if (settings.chatView === 'timeline' && !readOnly)
-      timelineActivityOpen = !timelineActivityOpen;
+    else if (timelineShown) timelineActivityOpen = !timelineActivityOpen;
     else settings.setActivityOpen(!settings.activityOpen);
   };
 
@@ -947,8 +944,8 @@
       {readOnly}
       activityOpen={activityShown}
       onToggleActivity={toggleActivity}
-      viewMode={settings.chatView}
-      onViewModeChange={(mode) => settings.setChatView(mode)}
+      viewMode={chats.viewOf(sessionId)}
+      onViewModeChange={(mode) => chats.setView(sessionId, mode)}
       onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
     />
   {/if}
@@ -1001,7 +998,7 @@
         {#if fromQueue}
           <!-- Its first message waits below, with what happens next. -->
           <div class="min-h-0 flex-1"></div>
-        {:else if settings.chatView === 'timeline' && !readOnly}
+        {:else if timelineShown}
           <TimelineView
             {sessionId}
             revision={chat.seq}
@@ -1311,7 +1308,7 @@
               </div>
             {/if}
             <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
-            <div class="contents" hidden={docked !== undefined || settings.chatView === 'timeline'}>
+            <div class="contents" hidden={docked !== undefined || timelineShown}>
               <Composer
                 bind:this={composer}
                 bind:editorElement={composerBox}
