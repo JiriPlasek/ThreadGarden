@@ -1,5 +1,6 @@
-import type { ChatSummary, Result } from '@threadgarden/protocol';
+import { STABLE_ORDER, type ChatSummary, type Result } from '@threadgarden/protocol';
 import { quietly, type Api } from './api';
+import { applyStatus } from './list-order';
 import { wirePlace, type Place, type PlacesState } from './places.svelte';
 
 export const PAGE_SIZE = 50;
@@ -29,18 +30,13 @@ export class SessionsState {
     api.on('sessions.changed', refetch);
     api.on('external.changed', refetch);
     api.on('chat.status', (e) => {
-      const cur = this.items.find((s) => s.sessionId === e.sessionId);
-      if (cur) {
-        // Header-only events (cost, model, …) change nothing the list shows.
-        if (cur.status === e.status && cur.waitingFor === e.waitingFor) return;
-        this.patch(e.sessionId, { status: e.status, waitingFor: e.waitingFor });
-      } else {
-        const kind = places.selected.kind;
-        if (kind !== 'needsYou' && kind !== 'running') return;
-      }
-      // The service sends only chat.status for live changes: re-fetch so the chat
-      // enters or leaves "Needs you"/"Running" and the status order is restored.
-      refetch();
+      const kind = places.selected.kind;
+      const index = this.items.findIndex((s) => s.sessionId === e.sessionId);
+      // A chat enters or leaves "Needs you"/"Running" (and an older service's
+      // status order changes) only through a refetch; the stable order moves in place.
+      const change = applyStatus(this.items, index, e, kind === 'needsYou' || kind === 'running');
+      if (change.items) this.items = change.items;
+      if (change.refetch) refetch();
     });
     api.onOpen(() => this.reload(true));
     if (api.status === 'open') refetch();
@@ -124,6 +120,7 @@ export class SessionsState {
       const r = await api.request('sessions.list', {
         place: wirePlace(places.selected),
         limit,
+        order: STABLE_ORDER,
         ...(this.query ? { query: this.query } : {}),
       });
       if (gen !== this.generation) return;
@@ -147,6 +144,7 @@ export class SessionsState {
         place: wirePlace(places.selected),
         limit: PAGE_SIZE,
         cursor: nextCursor,
+        order: STABLE_ORDER,
         ...(this.query ? { query: this.query } : {}),
       });
       if (gen !== this.generation) return;

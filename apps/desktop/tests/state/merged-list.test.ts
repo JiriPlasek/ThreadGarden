@@ -67,6 +67,53 @@ describe('merged lists across machines', () => {
     expect(keys(list)).toEqual([`${M1}/newer`, `${LOCAL}/older`]);
   });
 
+  it('sorts the page of a machine that predates the stable order before merging it', async () => {
+    // That machine lists its live chats first, by status; this one by sortAt.
+    const { make } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 }), at('l-2', 1, { sortAt: 30 })],
+      [
+        at('r-wait', 10, { status: 'needsYou' }),
+        at('r-work', 50, { status: 'working' }),
+        at('r-recent', 100),
+        at('r-older', 40),
+      ],
+    );
+    const list = make();
+    await list.reload();
+    expect(keys(list)).toEqual([
+      `${M1}/r-recent`,
+      `${LOCAL}/l-1`,
+      `${M1}/r-work`,
+      `${M1}/r-older`,
+      `${LOCAL}/l-2`,
+      `${M1}/r-wait`,
+    ]);
+  });
+
+  it('moves a chat on chat.status in place, without asking any machine again', async () => {
+    const { make, app, server, remote } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 }), at('l-2', 1, { sortAt: 30 })],
+      [at('r-1', 1, { sortAt: 60 })],
+    );
+    const list = make({ kind: 'active' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    // Its own page size tells its requests from those of the machines' other stores.
+    const mine = () =>
+      [...server.calls('sessions.list'), ...remote.calls('sessions.list')].filter(
+        (c) => (c.params as ListParams).limit === 7,
+      ).length;
+    const asked = mine();
+    server.push('chat.status', { sessionId: 'l-2', seq: 1, status: 'working', sortAt: 95 });
+    await vi.waitFor(() => expect(keys(list)[0]).toBe(`${LOCAL}/l-2`));
+    expect(keys(list)).toEqual([`${LOCAL}/l-2`, `${LOCAL}/l-1`, `${M1}/r-1`]);
+    expect(list.items[0]?.status).toBe('working');
+    await flush();
+    expect(mine()).toBe(asked);
+    stop();
+  });
+
   it('merges two machines by last activity and keeps both copies of one id', async () => {
     const { make } = await twoMachines([at('s1', 30), at('s2', 10)], [at('s1', 20)]);
     const list = make();
