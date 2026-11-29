@@ -225,6 +225,8 @@ const defaultSchedule: Schedule = (cb) => {
   else setTimeout(cb, 16);
 };
 
+export type ChatViewMode = 'conversation' | 'timeline';
+
 export class ChatsState {
   readonly byId = new SvelteMap<string, ChatState>();
   /**
@@ -244,6 +246,12 @@ export class ChatsState {
   private readonly offline = new Set<string>();
   /** The open tabs' chats, as the last `sync` named them. */
   private wanted = new Set<string>();
+  /**
+   * Chats shown as their Timeline instead of the conversation, remembered for
+   * this run of the app. Per chat: switching one does not change the others,
+   * and a chat opens as Chat unless it was switched.
+   */
+  private readonly timelines = new SvelteMap<string, true>();
 
   private api: Api | null = null;
   private schedule: Schedule = defaultSchedule;
@@ -434,6 +442,37 @@ export class ChatsState {
       if (this.byId.get(sessionId) === chat) this.opening.delete(sessionId);
     }
     if (again) await this.open(sessionId);
+  };
+
+  /** How chat `sessionId` is shown: its conversation (the default) or its Timeline. */
+  viewOf = (sessionId: string): ChatViewMode =>
+    this.timelines.has(sessionId) ? 'timeline' : 'conversation';
+
+  setView = (sessionId: string, view: ChatViewMode): void => {
+    if (view === 'timeline') this.timelines.set(sessionId, true);
+    else this.timelines.delete(sessionId);
+  };
+
+  timeline = async (sessionId: string): Promise<Result<'chat.timeline'>> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    return this.api.request('chat.timeline', { sessionId });
+  };
+
+  /**
+   * The chat's Timeline is no longer shown: the machine drops its waiting reads.
+   * Best effort: a machine without the method (METHOD_NOT_FOUND) lets them lapse.
+   */
+  timelineClose = (sessionId: string): void => {
+    if (this.api) quietly(this.api.request('chat.timelineClose', { sessionId }));
+  };
+
+  timelineDetail = async (
+    sessionId: string,
+    blockId: string,
+    offset = 0,
+  ): Promise<Result<'chat.timelineDetail'>> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    return this.api.request('chat.timelineDetail', { sessionId, blockId, offset });
   };
 
   loadOlder = async (sessionId: string): Promise<void> => {

@@ -27,9 +27,17 @@ const ANTHROPIC_CREDENTIAL =
 export const withoutAnthropicCredentials = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
   Object.fromEntries(Object.entries(env).filter(([key]) => !ANTHROPIC_CREDENTIAL.test(key)));
 
+/**
+ * How long one whole read of a Codex child thread serves the Timeline's pages of
+ * it: no longer than a running agent's details wait between looks for new steps.
+ */
+const CHILD_READ_MS = 10_000;
+
 /** Dispatch by explicit provider, never by a guessed GPT/Claude model-name pattern. */
 export class MultiAdapter implements AgentAdapter {
   private catalog?: { until: number; models: ModelInfo[] };
+  /** The last Codex child thread read (one, dropped after `CHILD_READ_MS`). */
+  private childRead?: { key: string; messages: SessionMessage[]; expiry: NodeJS.Timeout };
   private settings: Pick<Settings, 'codexPath' | 'codexHome'> = {};
   constructor(
     private readonly claude: AgentAdapter,
@@ -171,6 +179,35 @@ export class MultiAdapter implements AgentAdapter {
   ): Promise<{ sessionId: string }> {
     if (isCodexSession(id)) throw new Error('Forking Codex conversations is not available yet.');
     return this.claude.forkSession(id, options);
+  }
+  async getSubagentMessages(
+    id: string,
+    agentId: string,
+    options?: PageOptions & HistoryOptions,
+  ): Promise<SessionMessage[]> {
+    if (isCodexSession(id)) {
+      // Codex reads a child thread whole; the Timeline's pages of it share one read.
+      const key = `${id}\n${agentId}`;
+      let messages = this.childRead?.key === key ? this.childRead.messages : undefined;
+      if (!messages) {
+        messages = await this.codex.history.subagentMessages(id, agentId);
+        clearTimeout(this.childRead?.expiry);
+        const read = {
+          key,
+          messages,
+          // Not kept a moment longer: a whole thread can be large.
+          expiry: setTimeout(() => {
+            if (this.childRead === read) this.childRead = undefined;
+          }, CHILD_READ_MS).unref(),
+        };
+        this.childRead = read;
+      }
+      return messages.slice(
+        options?.offset ?? 0,
+        options?.limit === undefined ? undefined : (options.offset ?? 0) + options.limit,
+      );
+    }
+    return this.claude.getSubagentMessages?.(id, agentId, options) ?? [];
   }
   async importSession(id: string, store: SessionStore, options: ImportOptions): Promise<void> {
     if (isCodexSession(id))

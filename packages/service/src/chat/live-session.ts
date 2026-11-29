@@ -87,6 +87,7 @@ import { ECHOES, bashEntry } from '../shell/terminal-text.js';
 import { EventLog, type ChatEvent, type ChatEventDraft } from './event-log.js';
 import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
 import { ScheduleTracker } from './schedule.js';
+import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, runningCount, taskEnded, taskRunning } from './tasks.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
@@ -335,12 +336,24 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** A turn is (or may be) in progress: new input is queued rather than starting a turn. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
+/**
+ * Minutes of reply timing kept per item live: with `MAX_OBSERVATIONS` items, the
+ * map stays within a few MB (a reply streaming longer keeps its first/last time).
+ */
+const LIVE_MINUTES = 60;
 
 export class LiveSession {
   private id = '';
   private dir = '';
   private session: AgentSession | null = null;
   private normalizer: Normalizer;
+  /**
+   * Reply timing, recorded as messages stream in (a few numbers per reply, at
+   * most `MAX_OBSERVATIONS` items, `LIVE_MINUTES` minutes each): the transcript is read once while
+   * Threadgarden holds the chat, so this is the only record of its live turns.
+   * Shared by each process's normalizer, so a restart keeps it.
+   */
+  private readonly timing = new Map<string, TimelineObservation>();
   private promptSuggestion: PromptSuggestion | null = null;
   /** Only accept the prediction following an uninterrupted result with no queued input. */
   private awaitingSuggestion = false;
@@ -361,7 +374,7 @@ export class LiveSession {
    * uuid they were sent under, oldest first (Ruling R28 counts these): the
    * `user` items they become.
    */
-  private readonly waiting = new Map<string, UserItem>();
+  private readonly waiting = new Map<string, UserItem & { ts: number }>();
   /**
    * A turn ended while a message waited, so the chat stayed working (R28).
    * Ends at the next `result`, or once every message taken up since then has
@@ -538,6 +551,11 @@ export class LiveSession {
     return this.tracker.list();
   }
 
+  /** When this chat's replies streamed, for its Timeline (bounded, kept across process restarts). */
+  activityTimes(): ReadonlyMap<string, TimelineObservation> {
+    return this.timing;
+  }
+
   /**
    * How many published tasks are running, plus a running `!` command (Ruling R29:
    * such a chat counts as Running).
@@ -676,7 +694,7 @@ export class LiveSession {
     this.awaitingSuggestion = false;
     this.firstText ??= input.text;
     // Under the uuid sent to the SDK, the id Claude Code keeps for it in the transcript.
-    const item: UserItem = {
+    const item: UserItem & { ts: number } = {
       kind: 'user',
       id: uuid,
       text: input.text,
@@ -1673,6 +1691,9 @@ export class LiveSession {
     const sentImages = this.deps.sentImages;
     return new Normalizer({
       now: this.deps.now,
+      observe: true,
+      observations: this.timing,
+      maxMinutes: LIVE_MINUTES,
       ...(sentImages
         ? { imageNumbers: (uuid) => this.guard('sentImages.get', () => sentImages.get(uuid)) }
         : {}),

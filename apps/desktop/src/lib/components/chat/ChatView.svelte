@@ -52,6 +52,7 @@
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import RequestCard from './items/RequestCard.svelte';
   import MessageList from './MessageList.svelte';
+  import TimelineView from './TimelineView.svelte';
   import ScheduledSends from './ScheduledSends.svelte';
 
   /**
@@ -715,8 +716,12 @@
   let drawerOpen = $state(false);
   let drawer = $state<HTMLElement | null>(null);
 
+  let timelineActivityOpen = $state(false);
+  /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
+  const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
   const activityShown = $derived(
-    chat?.loaded === true && (overlay ? drawerOpen : settings.activityOpen),
+    chat?.loaded === true &&
+      (overlay ? drawerOpen : timelineShown ? timelineActivityOpen : settings.activityOpen),
   );
 
   const activityToggle = (): HTMLElement | null =>
@@ -739,6 +744,7 @@
   const toggleActivity = (): void => {
     if (!chats.get(sessionId)) return;
     if (overlay) void (drawerOpen ? closeDrawer() : openDrawer());
+    else if (timelineShown) timelineActivityOpen = !timelineActivityOpen;
     else settings.setActivityOpen(!settings.activityOpen);
   };
 
@@ -938,6 +944,8 @@
       {readOnly}
       activityOpen={activityShown}
       onToggleActivity={toggleActivity}
+      viewMode={chats.viewOf(sessionId)}
+      onViewModeChange={(mode) => chats.setView(sessionId, mode)}
       onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
     />
   {/if}
@@ -990,6 +998,14 @@
         {#if fromQueue}
           <!-- Its first message waits below, with what happens next. -->
           <div class="min-h-0 flex-1"></div>
+        {:else if timelineShown}
+          <TimelineView
+            {sessionId}
+            revision={chat.seq}
+            load={() => chats.timeline(sessionId)}
+            detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
+            onLeave={(id) => chats.timelineClose(id)}
+          />
         {:else if chat.items.length === 0 && !shellBlock}
           <div
             class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm"
@@ -1293,7 +1309,7 @@
               </div>
             {/if}
             <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
-            <div class="contents" hidden={docked !== undefined}>
+            <div class="contents" hidden={docked !== undefined || timelineShown}>
               <Composer
                 bind:this={composer}
                 bind:editorElement={composerBox}

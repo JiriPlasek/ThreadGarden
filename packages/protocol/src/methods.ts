@@ -66,6 +66,7 @@ import {
   RepoSchema,
 } from './projects.js';
 import { ChatTaskSchema } from './tasks.js';
+import { TimelineBlockSchema } from './timeline.js';
 import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
 import { ScheduledSendSchema, UsageAccountSchema, UsageStateSchema } from './usage.js';
 
@@ -269,6 +270,31 @@ export const methods = {
     z.object({ sessionId: z.string(), beforeItemId: z.string(), limit: z.number() }),
     z.object({ items: z.array(ChatItemSchema), hasMore: z.boolean() }),
   ),
+  'chat.timeline': def(
+    sessionIdOnly,
+    z.object({
+      blocks: z.array(TimelineBlockSchema),
+      /**
+       * Some agents' activity is still being read: ask again shortly (while the
+       * Timeline is shown) for the rest. Absent when everything is in.
+       */
+      pending: z.literal(true).optional(),
+    }),
+  ),
+  'chat.timelineDetail': def(
+    z.object({
+      sessionId: z.string(),
+      blockId: z.string(),
+      offset: z.number().int().nonnegative().default(0),
+    }),
+    z.object({ items: z.array(ChatItemSchema), hasMore: z.boolean() }),
+  ),
+  /**
+   * The user left the chat's Timeline: its agent reads still waiting are
+   * dropped and its paged details freed. A machine without it answers
+   * METHOD_NOT_FOUND, which the desktop ignores (its reads stop within 30 s).
+   */
+  'chat.timelineClose': def(sessionIdOnly, empty),
   'chat.since': def(
     z.object({ sessionId: z.string(), seq: z.number() }),
     z.object({
@@ -852,7 +878,10 @@ export const methods = {
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),
   /** Starts a sign-in; `sessionId` runs it on that chat's process. */
-  'claude.signIn': def(z.object({ sessionId: z.string().optional() }), z.object({ url: z.string() })),
+  'claude.signIn': def(
+    z.object({ sessionId: z.string().optional() }),
+    z.object({ url: z.string() }),
+  ),
   'claude.signInCode': def(
     z.object({ code: z.string().min(1).max(4096) }),
     z.object({ account: UsageAccountSchema.nullable() }),

@@ -42,6 +42,7 @@ import {
   type ImageRef,
 } from '@threadgarden/protocol';
 import type { SDKMessage, SessionMessage } from '../sdk/adapter.js';
+import type { TimelineObservation } from './timeline-activity.js';
 import { TAGS_ESCAPED } from '../shell/terminal-text.js';
 import {
   NON_VISUAL_SYSTEM_SUBTYPES,
@@ -64,6 +65,9 @@ const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
 const NONE: PushResult = { items: [], replace: false };
+/** Timeline timing kept for at most this many items (a live chat runs for weeks). */
+export const MAX_OBSERVATIONS = 20_000;
+const MAX_MINUTES = 1440;
 
 /** A copy of `call` no longer marked as waiting on its permission check. */
 const unchecked = (call: Item<'toolCall'>): Item<'toolCall'> => {
@@ -82,6 +86,20 @@ export type NormalizerOptions = {
   turnEnds?: boolean;
   /** The tag numbers of the images a message was sent with from here, by its uuid. */
   imageNumbers?: (uuid: string) => readonly number[] | undefined;
+  /**
+   * Record when each reply and reasoning block was seen (`activityTimes`), for
+   * the Timeline: its own history reads, and live sessions (cheap, as messages
+   * stream in, so a live chat's Timeline is complete whenever it is opened).
+   * A plain history read records nothing.
+   */
+  observe?: boolean;
+  /**
+   * Where to record (a live session passes one map to each process's
+   * normalizer, so a restart keeps what was recorded). Default: its own.
+   */
+  observations?: Map<string, TimelineObservation>;
+  /** Minutes noted per item at most (default a day; a live session keeps fewer). */
+  maxMinutes?: number;
 };
 
 /** The last main-thread reply, for the chat header when no process reports one. */
@@ -135,6 +153,10 @@ export class Normalizer {
   private readonly aliases = new Map<string, string>();
   /** Every item id emitted so far. */
   private readonly known = new Set<string>();
+  /** Timeline timing per reply/reasoning item (only with `observe`). */
+  private readonly observations: Map<string, TimelineObservation>;
+  private readonly observing: boolean;
+  private readonly maxMinutes: number;
   /** A `compact_boundary` was shown and its summary message has not arrived yet. */
   private compactPending = false;
   private readonly turnEnds: boolean;
@@ -148,6 +170,9 @@ export class Normalizer {
     this.now = opts.now ?? Date.now;
     this.turnEnds = opts.turnEnds ?? false;
     this.imageNumbers = opts.imageNumbers;
+    this.observing = opts.observe ?? false;
+    this.observations = opts.observations ?? new Map();
+    this.maxMinutes = opts.maxMinutes ?? MAX_MINUTES;
   }
 
   push(m: SDKMessage | SessionMessage): PushResult {
@@ -175,6 +200,11 @@ export class Normalizer {
     return this.last ? { ...this.last } : undefined;
   }
 
+  /** Timeline timing recorded so far (empty unless `observe`). */
+  activityTimes(): ReadonlyMap<string, TimelineObservation> {
+    return this.observations;
+  }
+
   /**
    * The item id rendering SDK message `sdkUuid` (or a `<uuid>:<index>` block):
    * the streamed item's id for a finalised streamed block, the first item of a
@@ -200,11 +230,57 @@ export class Normalizer {
   }
 
   private remember(m: unknown, items: ChatItem[]): void {
+    if (this.observing && isRec(m) && items.length > 0) this.observe(m, items);
     for (const item of items) this.known.add(item.id);
     const uuid = isRec(m) ? str(m.uuid) : undefined;
     if (!uuid || items.length === 0 || this.known.has(uuid) || this.aliases.has(uuid)) return;
     const target = items.find((i) => i.id.startsWith(`${uuid}:`)) ?? items[0];
     if (target) this.aliases.set(uuid, target.id);
+  }
+
+  /** Notes the minute `m` was seen for each reply/reasoning item it carried. */
+  private observe(m: Rec, items: ChatItem[]): void {
+    const at = this.timeOf(m);
+    const event = isRec(m.event) ? m.event : undefined;
+    const contentEvent =
+      m.type === 'assistant' ||
+      m.type === 'user' ||
+      (m.type === 'stream_event' &&
+        (event?.type === 'content_block_start' || event?.type === 'content_block_delta'));
+    if (at === undefined || at <= 0 || !contentEvent) return;
+    const message = isRec(m.message) ? m.message : undefined;
+    const sourceId =
+      str(message?.id) ??
+      (m.type === 'stream_event'
+        ? this.streamMessageId.get(str(m.parent_tool_use_id) ?? '')
+        : undefined) ??
+      str(m.uuid);
+    for (const item of items) {
+      if (item.kind !== 'assistantText' && item.kind !== 'thinking') continue;
+      const previous = this.observations.get(item.id);
+      const minutes = previous?.minutes instanceof Set ? previous.minutes : new Set<number>();
+      // Bounded (the strips have at most 1,440 samples anyway); past it, firstAt/lastAt
+      // still cover the item.
+      if (minutes.size < this.maxMinutes) minutes.add(Math.floor(at / 60000) * 60000);
+      const from = num(m.codex_item_started_at_ms);
+      const to = num(m.codex_item_completed_at_ms);
+      const knownInterval =
+        from !== undefined && to !== undefined && from > 0 && to >= from
+          ? { from, to }
+          : previous?.knownInterval;
+      if (!previous && this.observations.size >= MAX_OBSERVATIONS) {
+        // Bounded: the oldest item's timing goes first.
+        const oldest = this.observations.keys().next().value;
+        if (oldest !== undefined) this.observations.delete(oldest);
+      }
+      this.observations.set(item.id, {
+        firstAt: Math.min(previous?.firstAt ?? at, at),
+        lastAt: Math.max(previous?.lastAt ?? at, at),
+        sourceId: sourceId ?? item.id,
+        minutes,
+        ...(knownInterval ? { knownInterval } : {}),
+      });
+    }
   }
 
   private dispatch(m: unknown): PushResult {
@@ -364,6 +440,7 @@ export class Normalizer {
       this.todoToolUseIds.add(toolUseId);
       return { kind: 'todo', id, todos, ...this.parentOf(m) };
     }
+    const startedAt = this.toolCalls.get(toolUseId)?.startedAt ?? this.timeOf(m);
     const item: Item<'toolCall'> = {
       kind: 'toolCall',
       id,
@@ -371,6 +448,7 @@ export class Normalizer {
       name,
       input: block.input,
       status: 'running',
+      ...(startedAt === undefined ? {} : { startedAt }),
       parentToolUseId: str(m.parent_tool_use_id) ?? null,
     };
     this.toolCalls.set(toolUseId, item);
@@ -405,7 +483,7 @@ export class Normalizer {
         return;
       }
       if (isRec(block) && block.type === 'tool_result') {
-        const r = this.toolResult(block, id);
+        const r = this.toolResult(block, id, m);
         if (r.replaced) replace = true;
         if (r.item) items.push(r.item);
         return;
@@ -461,7 +539,14 @@ export class Normalizer {
     const injected = parseInjected(text);
     if (injected === null) return NONE;
     if (injected !== undefined) {
-      return this.one({ kind: 'system', id, level: 'info', ...injected });
+      const { task, ...shown } = injected;
+      return this.one({
+        kind: 'system',
+        id,
+        level: 'info',
+        ...shown,
+        ...(task ? this.taskTime(m) : {}),
+      });
     }
     const command = parseCommand(text);
     if (command !== undefined) return this.one(this.userItem(m, id, command, []));
@@ -517,12 +602,13 @@ export class Normalizer {
       id,
       text,
       ...(images.length > 0 ? { images } : {}),
-      ts: Number.isNaN(parsed) ? this.now() : parsed,
+      // History saved without a timestamp has no known time (live: when it was pushed).
+      ...(Number.isNaN(parsed) ? (this.turnEnds ? {} : { ts: this.now() }) : { ts: parsed }),
       ...this.parentOf(m),
     };
   }
 
-  private toolResult(block: Rec, id: string): { item?: ChatItem; replaced: boolean } {
+  private toolResult(block: Rec, id: string, m: Rec): { item?: ChatItem; replaced: boolean } {
     const toolUseId = str(block.tool_use_id);
     const isError = block.is_error === true;
     const text = resultText(block.content);
@@ -535,9 +621,28 @@ export class Normalizer {
     const call = toolUseId ? this.toolCalls.get(toolUseId) : undefined;
     if (!call) return { item: this.unknownBlock(undefined, block, id), replaced: false };
     const truncated = text.length > RESULT_TEXT_LIMIT;
+    const endedAt = this.timeOf(m);
+    // History omits tool_use_result. Older SDKs preserve the explicit Agent
+    // result trailer instead; accept only its resume marker, never arbitrary prose.
+    const agentId =
+      (isRec(m.tool_use_result) ? str(m.tool_use_result.agentId) : undefined) ??
+      (['Agent', 'Task'].includes(call.name)
+        ? /(?:^|\n)agentId:\s*([a-zA-Z0-9_-]+)\s*\(for resuming/.exec(text)?.[1]
+        : undefined);
+    const tokenTotal = ['Agent', 'Task'].includes(call.name)
+      ? ((isRec(m.tool_use_result) ? num(m.tool_use_result.totalTokens) : undefined) ??
+        (agentId
+          ? Number(/\n<usage>\s*total_tokens:\s*(\d+)[\s\S]*<\/usage>\s*$/.exec(text)?.[1] ?? NaN)
+          : undefined))
+      : undefined;
     const next: Item<'toolCall'> = {
       ...unchecked(call),
       status: isError ? 'error' : 'ok',
+      ...(endedAt === undefined ? {} : { endedAt }),
+      ...(agentId === undefined ? {} : { agentId }),
+      ...(tokenTotal === undefined || !Number.isFinite(tokenTotal) || tokenTotal < 0
+        ? {}
+        : { tokens: tokenTotal }),
       resultText: truncated ? text.slice(0, RESULT_TEXT_LIMIT) : text,
       resultTruncated: truncated,
     };
@@ -559,7 +664,18 @@ export class Normalizer {
     const line = systemLine(subtype, m);
     if (line === undefined) return this.unknown(m, `system:${subtype}`);
     if (line === null) return NONE;
-    return this.one({ kind: 'system', id: str(m.uuid) ?? this.localId(), ...line });
+    return this.one({
+      kind: 'system',
+      id: str(m.uuid) ?? this.localId(),
+      ...line,
+      ...(subtype === 'task_notification' ? this.taskTime(m) : {}),
+    });
+  }
+
+  /** A background task's notification shows when it came, as its `ts`. */
+  private taskTime(m: Rec): { ts?: number } {
+    const at = this.timeOf(m);
+    return at === undefined ? {} : { ts: at };
   }
 
   /**
@@ -585,13 +701,14 @@ export class Normalizer {
   private result(m: Rec): Item<'result'> {
     const durationMs = num(m.duration_ms);
     const costUsd = num(m.total_cost_usd);
+    const at = this.timeOf(m);
     // The id history's footer for this turn gets (`endTurn`), so a chat's view shows one.
     const lastUuid = this.turn.lastUuid;
     this.turn = { usage: new Map() };
     return {
       kind: 'result',
       id: lastUuid ? `turn-end:${lastUuid}` : (str(m.uuid) ?? this.localId()),
-      ts: this.now(),
+      ...(at === undefined ? {} : { ts: at }),
       isError: m.is_error === true || (str(m.subtype)?.startsWith('error') ?? false),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...(costUsd === undefined ? {} : { costUsd }),
@@ -782,10 +899,13 @@ const ENVELOPE = /^\s*<([a-z][a-z-]*)(?:\s[^>]*)?>([\s\S]*)<\/\1>\s*$/;
 
 /**
  * A message that is exactly one injected envelope → its label and full text
- * (`detail`: the whole notification, or a hand-back's inner text); `null` for
- * one that is not shown; undefined for anything else (shown as typed).
+ * (`detail`: the whole notification, or a hand-back's inner text), and
+ * whether it is a background task's notification; `null` for one that is not
+ * shown; undefined for anything else (shown as typed).
  */
-const parseInjected = (text: string): { text: string; detail: string } | null | undefined => {
+const parseInjected = (
+  text: string,
+): { text: string; detail: string; task: boolean } | null | undefined => {
   const m = ENVELOPE.exec(text);
   const name = m?.[1];
   if (!m || name === undefined || !(name in INJECTED)) return undefined;
@@ -797,6 +917,7 @@ const parseInjected = (text: string): { text: string; detail: string } | null | 
     text: short.length > INJECTED_LABEL_MAX ? `${short.slice(0, INJECTED_LABEL_MAX)}…` : short,
     // A notification's fields are all worth seeing; a hand-back is just its text.
     detail: name === 'task-notification' ? text.trim() : inner,
+    task: name === 'task-notification',
   };
 };
 

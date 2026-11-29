@@ -448,6 +448,11 @@ service and the UI; the service validates every request.
   the event `claude.account`, `signIn` on a system item, the errors `LOGIN_FAILED`,
   `LOGIN_NOT_STARTED` and `LOGIN_UNSUPPORTED`, and the capability
   `claude-login` ("Signing in to Claude" under Lifecycle).
+  The Timeline adds `chat.timeline`, `chat.timelineDetail` and
+  `chat.timelineClose` (no protocol bump: a desktop facing a machine without
+  them gets `METHOD_NOT_FOUND`, shows "Timeline needs a newer service" and
+  ignores it for `chat.timelineClose`), timing fields on tool calls and system
+  items, and an optional `ts` on user items ("Timeline" under Data flows).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -746,6 +751,39 @@ Threadgarden runs is working and nothing since the latest user message streams,
 runs a tool or waits on the user (`quietTail` in `chat/rows.ts`), the list
 ends with a "Waiting for Claude…" row and the seconds waited; it appears after
 400 ms of quiet, so back-to-back outputs never make it flicker.
+
+**Timeline.** A chat can be shown as its Timeline instead (the Chat/Timeline
+switch in its header, chosen per chat and remembered for the app's run; every
+chat opens as Chat): calendar blocks for its turns and agents on a shared,
+folded time axis, with a strip of recorded activity per block and a details
+panel. The rule is that it costs nothing unless it is shown:
+
+- Opening a chat in the Chat view builds no timing data. A history read records
+  reply timing (`Normalizer` `observe`) only for the Timeline's own reads; the
+  one exception is a live session, which records it as messages stream in (a
+  few numbers per reply, bounded, kept across process restarts), because the
+  transcript is read only once while Threadgarden holds the chat.
+- `chat.timeline` builds the projection (`chat/timeline.ts`) from the chat's
+  view and keeps it on the history cache entry, counted in its budget, for one
+  revision of the chat (holder or indexed file, seq, status; each minute while
+  a block runs). Agents' activity comes from their own transcripts
+  (`getSubagentMessages`; for Codex, the child thread after checking it
+  descends from the chat), cached apart within a memory budget and read again
+  only when an agent settled, or at most once a minute while it may still
+  change and runs live or its parent changed. Reads go two at a time,
+  round-robin between chats; the first answer waits at most 1 s and then says
+  `pending`, and the desktop asks again.
+- `chat.timelineDetail` pages a block's messages: a turn's from the
+  projection, an agent's through the SDK's `limit`/`offset`, kept normalized so
+  a further page reads only what follows (a running agent's at most every 10 s
+  for new steps). An earlier item a later page updated comes back with it; the
+  desktop upserts by id. An unreadable agent falls back to what the chat shows
+  of it.
+- The desktop reads once on open, again on a change of the chat's seq
+  (debounced) and every 5 s only while a block runs; it draws only the blocks
+  near the viewport. Leaving the Timeline sends `chat.timelineClose`, which
+  drops the chat's waiting reads and frees its paged details; a machine without
+  it lets them lapse within 30 s, once no Timeline read renews them.
 
 **Attachment tags.** The plain-text contenteditable editor renders `[Image #N]`
 and `[Pasted text #N +K lines]` as non-editable, atomic attachment chips. On

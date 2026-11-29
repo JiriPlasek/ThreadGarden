@@ -97,7 +97,11 @@ export const ChatItemSchema = z.discriminatedUnion('kind', [
     id: z.string(),
     text: z.string(),
     images: z.array(ImageRefSchema).optional(),
-    ts: z.number(),
+    /**
+     * When it was sent (epoch ms). Absent for a history message saved without a
+     * timestamp: unknown, never a made-up time (older desktops do not read it).
+     */
+    ts: z.number().optional(),
     ...parent,
   }),
   z.object({
@@ -115,6 +119,12 @@ export const ChatItemSchema = z.discriminatedUnion('kind', [
     name: z.string(),
     input: z.unknown(),
     status: z.enum(['running', 'ok', 'error']),
+    startedAt: z.number().optional(),
+    endedAt: z.number().optional(),
+    /** SDK subagent identity, when the completed Agent call reports one. */
+    agentId: z.string().optional(),
+    /** Reported token total for an Agent/Task call, when available. */
+    tokens: z.number().finite().nonnegative().optional(),
     /** Running, and waiting longer than usual (about 4 s) on its automatic permission check. */
     checkingPermission: z.literal(true).optional(),
     resultText: z.string().optional(),
@@ -154,6 +164,11 @@ export const ChatItemSchema = z.discriminatedUnion('kind', [
      * loaded skill's instructions).
      */
     detail: z.string().optional(),
+    /**
+     * When a background task's notification came (epoch ms): live, its
+     * arrival; in history, its timestamp. Absent on other system items.
+     */
+    ts: z.number().optional(),
     ...parent,
   }),
   z.object({ kind: z.literal('compactBoundary'), id: z.string() }),
