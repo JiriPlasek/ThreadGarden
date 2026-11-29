@@ -14,9 +14,12 @@
  * failing session never escape the reclaim timer or `stopAll`; they are
  * reported through `onError` and the remaining sessions carry on.
  */
+import { resolve } from 'node:path';
 import type { ChatPermissionMode, ChatStatus, EventMsg, Settings } from '@threadgarden/protocol';
+import { OTHERS_PICK_UP, type LoginChange } from '../claude-login/login.js';
 import type { AgentAdapter, SessionStore } from '../sdk/adapter.js';
 import { isCodexSession } from '../sdk/providers.js';
+import type { PtyRun } from '../shell/run.js';
 import { EventLog, type ChatEvent } from './event-log.js';
 import {
   LiveSession,
@@ -33,10 +36,27 @@ import {
 export type { LiveRegistry } from './live-session.js';
 
 export const RECLAIM_INTERVAL_MS = 60_000;
+/**
+ * A reclaim tick restarts a chat (`restartWhenIdle`) only after this long
+ * without activity: Claude Code may have started a turn (on a background
+ * task's notification, say) that it has not reported yet.
+ */
+export const RESTART_QUIET_MS = 30_000;
 export const INTERRUPTED_TEXT =
   'Interrupted when the Threadgarden service stopped — send a message to resume';
 export const ROOT_BYPASS_NOTE =
   'Started in Ask before acting instead of Bypass permissions: Threadgarden runs as root on this machine, and Claude Code refuses Bypass permissions as root.';
+
+/** The line a chat gets when a restart after a sign-in dropped its `/loop` timer. */
+export const RESTARTED_AFTER_SIGN_IN_NOTE =
+  'Restarted after signing in. Start /loop again if you need it.';
+/** The same after a sign-out (`/logout`). */
+export const RESTARTED_AFTER_SIGN_OUT_NOTE =
+  'Restarted after signing out. Start /loop again if you need it.';
+const RESTARTED_NOTE: Record<LoginChange, string> = {
+  signIn: RESTARTED_AFTER_SIGN_IN_NOTE,
+  signOut: RESTARTED_AFTER_SIGN_OUT_NOTE,
+};
 
 export type SessionHostDeps = {
   adapter: AgentAdapter;
@@ -49,15 +69,18 @@ export type SessionHostDeps = {
   timers?: Timers;
   /** Pinned chats are never reclaimed (Ruling R1). */
   isPinned: (sessionId: string) => boolean;
+  /** A chat being moved to another machine is not restarted until the move is over. */
+  isMoving?: (sessionId: string) => boolean;
   /** Reads the new-chat permission default on creation and idle minutes on each reclaim pass. */
   getSettings: () => Settings;
-  /** The chat's last mode, independent of the new-chat default. */
+  /** The chat's remembered mode; none for one that never ran here since modes were remembered. */
   getPermissionMode?: (sessionId: string) => ChatPermissionMode | undefined;
   onPermissionMode?: LiveSessionDeps['onPermissionMode'];
   /**
    * False where Claude Code refuses Bypass permissions (the service runs as
    * root, `canBypassPermissions`): a new chat asking for it starts in
-   * `default` with a note saying why. Default: allowed.
+   * `default` with a note saying why, and a chat continued in it resumes in
+   * `default`. Default: allowed.
    */
   canBypass?: () => boolean;
   describe?: LiveSessionDeps['describe'];
@@ -90,12 +113,32 @@ export type SessionHostDeps = {
   sentImages?: LiveSessionDeps['sentImages'];
   /** Handed to every session (see `LiveSessionDeps.onReturned`). */
   onReturned?: LiveSessionDeps['onReturned'];
+  /** Handed to every session (see `LiveSessionDeps.onMcpChange`). */
+  onMcpChange?: LiveSessionDeps['onMcpChange'];
+  /** Handed to every session (see `LiveSessionDeps.machineName`). */
+  machineName?: LiveSessionDeps['machineName'];
+  /** Handed to every session (see `LiveSessionDeps.onLogin`). */
+  onLogin?: LiveSessionDeps['onLogin'];
+  /** Handed to every session (see `LiveSessionDeps.shell`). */
+  shell?: LiveSessionDeps['shell'];
 };
+
+const folderKey = (cwd: string): string =>
+  process.platform === 'win32' ? resolve(cwd).toLowerCase() : resolve(cwd);
 
 export class SessionHost {
   private readonly sessions = new Map<string, LiveSession>();
   /** Last seq of chats ended (forgotten) in this service run, by session id. */
   private readonly seqFloor = new Map<string, number>();
+  /** Live chats whose process must restart once nothing is in progress (`restartWhenIdle`). */
+  private readonly restartDue = new Set<string>();
+  /**
+   * Chats among `restartDue` that failed on login when a sign-in or a sign-out
+   * finished (with which one): they can do nothing useful, so their restart does
+   * not wait for running tasks or a `/loop` timer (still never mid-turn or with
+   * an open request).
+   */
+  private readonly restartAfterLogin = new Map<string, LoginChange>();
   private readonly timers: Timers;
   private readonly seqBase: number;
   private reclaimTimer: unknown = undefined;
@@ -114,11 +157,24 @@ export class SessionHost {
       } catch (err) {
         this.report(err, 'idle reclaim');
       }
+      for (const id of [...this.restartDue]) this.retryRestart(id, true);
     }, RECLAIM_INTERVAL_MS);
   }
 
-  /** Stops the reclaim timer (sessions are left alone; see `stopAll`). */
+  /**
+   * Stops the reclaim timer and kills running `!` commands (never appended); the
+   * sessions themselves are left alone (see `stopAll`).
+   */
   dispose(): void {
+    for (const s of this.sessions.values()) {
+      const runId = s.command()?.run.runId;
+      if (runId === undefined) continue;
+      try {
+        s.commandRun(runId)?.kill();
+      } catch (err) {
+        this.report(err, `stop command (session ${s.sessionId})`);
+      }
+    }
     if (this.reclaimTimer === undefined) return;
     this.timers.clearInterval(this.reclaimTimer);
     this.reclaimTimer = undefined;
@@ -147,6 +203,18 @@ export class SessionHost {
     return s;
   }
 
+  /**
+   * The mode `sessionId` continues in: its remembered one, else the new-chat
+   * default. A chat with none ran before modes were remembered, or only in the
+   * terminal, and the SDK's history does not say which mode it ran in. Where
+   * Claude Code refuses Bypass permissions (root), Ask before acting instead.
+   */
+  permissionModeOf(sessionId: string): ChatPermissionMode {
+    const mode =
+      this.deps.getPermissionMode?.(sessionId) ?? this.deps.getSettings().defaultPermissionMode;
+    return mode === 'bypassPermissions' && this.deps.canBypass?.() === false ? 'default' : mode;
+  }
+
   get(sessionId: string): LiveSession | undefined {
     return this.sessions.get(sessionId);
   }
@@ -170,7 +238,7 @@ export class SessionHost {
       sessionId,
       cwd,
       this.options({
-        ...this.savedPermissions(sessionId),
+        permissionMode: this.permissionModeOf(sessionId),
         ...current?.choices,
         ...(log ? { log } : {}),
         ...(from.sessionStore === undefined ? {} : { sessionStore: from.sessionStore }),
@@ -178,7 +246,95 @@ export class SessionHost {
     );
     this.sessions.set(sessionId, s);
     this.seqFloor.delete(sessionId);
+    this.dropRestart(sessionId); // a new process reads the config afresh
     return s;
+  }
+
+  /**
+   * Restarts a Claude chat's process between turns (same session id, as after
+   * an idle reclaim, so its events, choices and permissions carry over), e.g.
+   * so it drops a removed MCP server. True when it restarted now. While a turn,
+   * a permission request, a queued message, a running task or a `/loop` timer is in progress it
+   * returns false and the restart waits: retried when that chat's turn ends and
+   * on every reclaim tick (once the chat has been quiet for `RESTART_QUIET_MS`).
+   * It also waits while the chat is being moved. Forgotten when the chat stops
+   * being live. Pinned chats restart too (this is not a reclaim); a Codex chat
+   * never does. A chat moved here keeps its session store.
+   */
+  restartWhenIdle(sessionId: string): boolean {
+    return this.restartIfFree(sessionId, false);
+  }
+
+  /**
+   * After a sign-in or a sign-out: every live Claude chat restarts between turns,
+   * so its new process reads the new login, or none (`restartWhenIdle`). A chat
+   * whose last turn failed on login restarts without waiting for running tasks
+   * or a `/loop` timer; one whose timer is dropped that way says so. After a
+   * sign-in with `OTHERS_PICK_UP`, only those chats restart; a sign-out restarts
+   * them all regardless.
+   */
+  restartAfterLoginChange(change: LoginChange): void {
+    for (const s of [...this.sessions.values()]) {
+      if (!s.live || isCodexSession(s.sessionId)) continue;
+      if (change === 'signIn' && OTHERS_PICK_UP && !s.failedOnLogin) continue;
+      if (s.failedOnLogin) this.restartAfterLogin.set(s.sessionId, change);
+      try {
+        this.restartIfFree(s.sessionId, false);
+      } catch (err) {
+        const after = change === 'signIn' ? 'signing in' : 'signing out';
+        this.report(err, `restart after ${after} (session ${s.sessionId})`);
+      }
+    }
+  }
+
+  private restartIfFree(sessionId: string, needQuiet: boolean): boolean {
+    const s = this.sessions.get(sessionId);
+    if (!s?.live || isCodexSession(sessionId)) {
+      this.dropRestart(sessionId);
+      return false;
+    }
+    const last = s.lastActivity;
+    const afterLogin = this.restartAfterLogin.get(sessionId);
+    // Entries Claude Code hasn't answered yet may not be saved: wait for quiet,
+    // so a lost answer can't hold the restart off for good.
+    const quiet = needQuiet || s.appending;
+    // A queued message keeps the chat `working` until Claude has answered it.
+    const busy =
+      s.status !== 'idle' ||
+      s.pendingRequests().length > 0 ||
+      (afterLogin === undefined && (s.runningTasks > 0 || s.scheduled)) ||
+      this.deps.isMoving?.(sessionId) === true ||
+      (quiet && last !== null && this.deps.now() - last < RESTART_QUIET_MS);
+    if (busy) {
+      this.restartDue.add(sessionId);
+      return false;
+    }
+    this.dropRestart(sessionId);
+    const loopDropped = afterLogin !== undefined && s.scheduled;
+    const sessionStore = s.sessionStore;
+    s.pause();
+    const again = this.ensureLive(
+      sessionId,
+      s.cwd,
+      sessionStore === undefined ? {} : { sessionStore },
+    );
+    if (loopDropped) again.note('warning', RESTARTED_NOTE[afterLogin]);
+    return true;
+  }
+
+  private dropRestart(sessionId: string): void {
+    this.restartDue.delete(sessionId);
+    this.restartAfterLogin.delete(sessionId);
+  }
+
+  /** A remembered restart's retry; a failure is reported, never thrown. */
+  private retryRestart(sessionId: string, needQuiet: boolean): void {
+    if (!this.restartDue.has(sessionId)) return;
+    try {
+      this.restartIfFree(sessionId, needQuiet);
+    } catch (err) {
+      this.report(err, `restart (session ${sessionId})`);
+    }
   }
 
   /** End session: closes the process and returns the chat to history. */
@@ -214,8 +370,10 @@ export class SessionHost {
 
   /**
    * Closes live chats idle for at least `idleReclaimMinutes` (never pinned,
-   * never waiting on the user, never with running background tasks: closing
-   * the process would kill them, Ruling R29); they become `paused`. Returns
+   * never waiting on the user, never with running background tasks, a
+   * running `!` command or a `/loop` timer: closing the process would kill
+   * them, Ruling R29);
+   * they become `paused`. Returns
    * how many. A failure for one session is reported and the pass continues.
    */
   reclaimIdle(now: number): number {
@@ -228,7 +386,7 @@ export class SessionHost {
         if (!s.live || s.status !== 'idle' || s.idleSince === null) continue;
         if (now - s.idleSince < limit) continue;
         if (s.pendingRequests().length > 0 || this.deps.isPinned(id)) continue;
-        if (s.runningTasks > 0) continue;
+        if (s.runningTasks > 0 || s.scheduled) continue;
         s.pause();
         count++;
       } catch (err) {
@@ -258,7 +416,7 @@ export class SessionHost {
           sessionId,
           cwd,
           'failed',
-          this.options(this.savedPermissions(sessionId)),
+          this.options({ permissionMode: this.permissionModeOf(sessionId) }),
           {
             level: 'error',
             text: INTERRUPTED_TEXT,
@@ -285,12 +443,15 @@ export class SessionHost {
     runningTasks?: number;
     /** `runningTasks` without background shells. */
     runningAgents?: number;
+    /** The process holds a `/loop` wake-up or a scheduled prompt. */
+    scheduled?: true;
   }[] {
     return [...this.sessions.values()].map((s) => {
       const waitingFor = s.waitingFor();
       const lastActivity = s.lastActivity;
       const runningTasks = s.live ? s.runningTasks : 0;
       const runningAgents = s.live ? s.runningAgents : 0;
+      const scheduled = s.live && s.scheduled;
       return {
         sessionId: s.sessionId,
         cwd: s.cwd,
@@ -300,6 +461,7 @@ export class SessionHost {
         ...(lastActivity === null ? {} : { lastActivity }),
         ...(runningTasks > 0 ? { runningTasks } : {}),
         ...(runningAgents > 0 ? { runningAgents } : {}),
+        ...(scheduled ? { scheduled: true as const } : {}),
       };
     });
   }
@@ -335,6 +497,23 @@ export class SessionHost {
     return undefined;
   }
 
+  /** The live Claude chats working in the folder `cwd` (case-insensitive on Windows). */
+  liveIn(cwd: string): LiveSession[] {
+    const key = folderKey(cwd);
+    return [...this.sessions.values()].filter(
+      (s) => s.live && !isCodexSession(s.sessionId) && folderKey(s.cwd) === key,
+    );
+  }
+
+  /** The `!` run with id `runId`, in whichever chat holds it. */
+  commandRun(runId: string): PtyRun | undefined {
+    for (const s of this.sessions.values()) {
+      const run = s.commandRun(runId);
+      if (run) return run;
+    }
+    return undefined;
+  }
+
   liveCount(): number {
     let n = 0;
     for (const s of this.sessions.values()) if (s.live) n++;
@@ -343,6 +522,7 @@ export class SessionHost {
 
   private forget(s: LiveSession): void {
     this.sessions.delete(s.sessionId);
+    this.dropRestart(s.sessionId);
     this.seqFloor.set(s.sessionId, s.seq);
   }
 
@@ -352,11 +532,6 @@ export class SessionHost {
     } catch {
       // Nothing left to tell.
     }
-  }
-
-  private savedPermissions(sessionId: string): SessionChoices {
-    const permissionMode = this.deps.getPermissionMode?.(sessionId);
-    return permissionMode === undefined ? {} : { permissionMode };
   }
 
   /** "Suggest my next reply", read at every start; unreadable settings leave it off. */
@@ -388,6 +563,10 @@ export class SessionHost {
       onPermissionMode,
       sentImages,
       onReturned,
+      onMcpChange,
+      machineName,
+      onLogin,
+      shell,
     } = this.deps;
     return {
       adapter,
@@ -400,7 +579,13 @@ export class SessionHost {
       timers: this.timers,
       ...(describe ? { describe } : {}),
       ...(onError ? { onError } : {}),
-      ...(onTurnEnded ? { onTurnEnded } : {}),
+      onTurnEnded: (id, at) => {
+        try {
+          onTurnEnded?.(id, at);
+        } finally {
+          this.retryRestart(id, false);
+        }
+      },
       ...(onActivity ? { onActivity } : {}),
       ...(onRunningTasks ? { onRunningTasks } : {}),
       ...(onRateLimit ? { onRateLimit } : {}),
@@ -411,6 +596,10 @@ export class SessionHost {
       ...(onPermissionMode ? { onPermissionMode } : {}),
       ...(sentImages ? { sentImages } : {}),
       ...(onReturned ? { onReturned } : {}),
+      ...(onMcpChange ? { onMcpChange } : {}),
+      ...(machineName ? { machineName } : {}),
+      ...(onLogin ? { onLogin } : {}),
+      ...(shell ? { shell } : {}),
       ...extra,
       log: extra.log ?? new EventLog(undefined, this.seqBase),
     };

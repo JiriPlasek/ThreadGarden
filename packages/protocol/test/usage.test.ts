@@ -138,8 +138,8 @@ describe('usage per account (protocol 8)', () => {
     expect(UsageAccountSchema.parse({ kind: 'sso' }).kind).toBe('login');
   });
 
-  it('is protocol 11, accepting remotes at 10 to 12', () => {
-    expect(PROTOCOL_VERSION).toBe(11);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 10, max: 12 });
+  it('is protocol 14, accepting remotes at 13 to 15', () => {
+    expect(PROTOCOL_VERSION).toBe(14);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
   });
 });
