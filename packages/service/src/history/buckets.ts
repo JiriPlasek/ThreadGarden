@@ -64,6 +64,7 @@ export class Buckets {
     const skipped: SetBucketResult['skipped'] = [];
     const moved: string[] = [];
     const externalArchives = new Map<string, ExternalArchive>();
+    const now = this.now();
     for (const id of ids) {
       const s = summaries.get(id);
       let reason: string | undefined;
@@ -79,10 +80,13 @@ export class Buckets {
       if (reason) skipped.push({ sessionId: id, reason });
       else {
         moved.push(id);
+        // History up to now is known; only later history counts as new activity
+        // (an index row that lags, or is not there yet, may be newer than the
+        // activity the summary shows).
         if (bucket === 'archived' && s?.external && isPidlessBackground(s.external))
           externalArchives.set(id, {
             state: externalState(s.external),
-            activityAt: s.lastActivity,
+            activityAt: Math.max(now, s.lastActivity),
           });
       }
     }
@@ -91,7 +95,7 @@ export class Buckets {
         moved,
         bucket,
         hold,
-        bucket === 'archived' ? this.now() : undefined,
+        bucket === 'archived' ? now : undefined,
         externalArchives,
       );
       this.changed(moved, bucket);

@@ -42,6 +42,7 @@ const setup = async (sessions = 12, projects = 3, db: Db = openDb(':memory:')) =
     db,
     live: { list: () => live },
     externals: () => externals,
+    now: () => now,
     ...opts,
   });
   const buckets = new Buckets({ db, catalog, emit: (e) => events.push(e), now: () => now });
@@ -629,6 +630,39 @@ describe('buckets: auto-unarchive', () => {
       expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
       t.buckets.unarchiveRunning([{ ...blocked, ...change }]);
       expect(t.catalog.summary('session-5')?.bucket).toBe('active');
+    },
+  );
+
+  it.each([
+    ['its start time', BASE],
+    ['no start time', 0],
+  ])(
+    'a pid-less chat archived before it was indexed (%s) stays archived when older history is indexed',
+    async (_, startedAt) => {
+      const t = await setup();
+      const fresh = ext('fresh-1', '/work/proj-0', {
+        kind: 'background',
+        shortId: 'fre123',
+        pid: undefined,
+        state: 'working',
+        startedAt,
+      });
+      t.setExternals([fresh]);
+      expect(t.db.getSession('fresh-1')).toBeUndefined();
+      expect(await t.setBucket(['fresh-1'], 'archived')).toEqual({ updated: 1, skipped: [] });
+      // The index catches up with history written before the archive.
+      const index = (lastModified: number) =>
+        t.db.upsertSession(
+          { sessionId: 'fresh-1', lastModified, summary: 'older history', cwd: fresh.cwd },
+          'proj-0',
+        );
+      index(BASE + 50 * DAY);
+      t.buckets.unarchiveRunning([fresh]);
+      expect(t.catalog.summary('fresh-1')?.bucket).toBe('archived');
+      // History written after it brings the chat back.
+      index(BASE + 100 * DAY + 1);
+      t.buckets.unarchiveRunning([fresh]);
+      expect(t.catalog.summary('fresh-1')?.bucket).toBe('active');
     },
   );
 
