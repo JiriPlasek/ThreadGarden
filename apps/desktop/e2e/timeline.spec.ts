@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openApp, resetTabs } from './helpers';
+import { chatRow, openApp, resetTabs } from './helpers';
 
 test.beforeEach(async () => {
   await resetTabs();
@@ -9,8 +9,9 @@ test('timeline reads old turns through the service, inspects one, and keeps the 
   page,
 }) => {
   await openApp(page);
-  const list = page.getByRole('region', { name: 'Chat list' });
-  await list.locator('[data-session-id="session-998"]').click();
+  // Rows are found by scrolling: the list draws only what is near its viewport, and
+  // other specs' chats move these two down it.
+  await (await chatRow(page, 'session-998')).click();
   const picker = page.getByRole('group', { name: 'Chat view', exact: true });
   const timelineButton = picker.getByRole('button', { name: 'Timeline', exact: true });
   await expect(timelineButton).toHaveAttribute('aria-pressed', 'false');
@@ -35,14 +36,14 @@ test('timeline reads old turns through the service, inspects one, and keeps the 
   await details.getByRole('button', { name: 'Close timeline details' }).click();
   await expect(details).toBeHidden();
   // The choice is this chat's: another chat opens as Chat, and this one stays a Timeline.
-  await list.locator('[data-session-id="session-997"]').click();
+  await (await chatRow(page, 'session-997')).click();
   await expect(picker.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
   await expect(timeline).toBeHidden();
   await expect(composer).toBeVisible();
-  await list.locator('[data-session-id="session-998"]').click();
+  await (await chatRow(page, 'session-998')).click();
   await expect(picker.getByRole('button', { name: 'Timeline', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',
@@ -176,10 +177,7 @@ test('calendar layout shows parallel agents, folded overnight time, zoom, and a 
     server.onMessage((message) => socket.send(message));
   });
   await openApp(page);
-  await page
-    .getByRole('region', { name: 'Chat list' })
-    .locator('[data-session-id="session-998"]')
-    .click();
+  await (await chatRow(page, 'session-998')).click();
   await page
     .getByRole('group', { name: 'Chat view', exact: true })
     .getByRole('button', { name: 'Timeline', exact: true })
@@ -245,10 +243,7 @@ test('calendar layout shows parallel agents, folded overnight time, zoom, and a 
 
 test('timeline follows a live delegated turn through completion', async ({ page }) => {
   await openApp(page);
-  await page
-    .getByRole('region', { name: 'Chat list' })
-    .locator('[data-session-id="session-998"]')
-    .click();
+  await (await chatRow(page, 'session-998')).click();
   const composer = page.getByRole('textbox', { name: 'Message' });
   await composer.fill('agent');
   await composer.press('Enter');
