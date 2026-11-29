@@ -133,7 +133,9 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
   /** Runs `run` in a read slot; false when `sessionId`'s Timeline closed before its turn. */
   const limited = async (sessionId: string, run: () => Promise<void>): Promise<boolean> => {
     const go = await new Promise<boolean>((resolve) => {
-      queues.set(sessionId, [...(queues.get(sessionId) ?? []), resolve]);
+      const queue = queues.get(sessionId);
+      if (queue) queue.push(resolve);
+      else queues.set(sessionId, [resolve]);
       startWaiting();
     });
     if (!go) return false;
@@ -244,6 +246,7 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
   ): Promise<{ blocks: TimelineBlock[]; pending: boolean }> => {
     const now = deps.now();
     const reads: Promise<void>[] = [];
+    const awaited: string[] = [];
     const keys = new Map<string, string>();
     if (deps.adapter.getSubagentMessages) {
       for (const block of projection.blocks) {
@@ -276,7 +279,10 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
             ? !recent
             : hit.signature !== signature && (!open || !recent || !hit.signature));
         if (stale && !hit?.read) hit = readActivity(sessionId, agentId, key, block, signature, hit);
-        if (hit?.read) reads.push(hit.read);
+        if (hit?.read) {
+          reads.push(hit.read);
+          awaited.push(key);
+        }
       }
     }
     let pending = false;
@@ -288,6 +294,9 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
       });
       pending = !(await Promise.race([Promise.all(reads).then(() => true), late]));
       clearTimeout(timer);
+      // A read skipped or cancelled (another client closed this chat's Timeline while
+      // this one still shows it) is not done: asking again renews the lease and reads it.
+      if (awaited.some((key) => agents.get(key)?.signature === '')) pending = true;
     }
     const blocks = projection.blocks.map((block) => {
       const key = keys.get(block.id);

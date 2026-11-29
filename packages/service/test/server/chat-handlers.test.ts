@@ -377,6 +377,75 @@ it('chat.open sends a history prompt without a timestamp in a shape older deskto
   expect(CopyItemSchema.safeParse(withoutTs).success).toBe(true);
 });
 
+it('chat.timelineClose from one client drops the queued reads, and another client still showing it reads them', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'two-clients', 1);
+  const T = Date.parse('2026-11-20T09:00:00Z');
+  const row = adapter.sessions.get('two-clients')!;
+  row.messages = [{ ...row.messages[0]!, timestamp: new Date(T).toISOString() } as SessionMessage];
+  for (let i = 0; i < 3; i++) {
+    row.messages.push(
+      {
+        ...msg('two-clients', `launch-${i}`, 'assistant', ''),
+        timestamp: new Date(T + 1000).toISOString(),
+        message: {
+          content: [
+            { type: 'tool_use', id: `call-${i}`, name: 'Agent', input: { description: `A${i}` } },
+          ],
+        },
+      } as SessionMessage,
+      {
+        ...msg('two-clients', `done-${i}`, 'user', ''),
+        timestamp: new Date(T + 60000).toISOString(),
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: `call-${i}`,
+              content: `Done.\nagentId: agent-${i} (for resuming to continue this agent)`,
+            },
+          ],
+        },
+      } as SessionMessage,
+    );
+  }
+  const gates: (() => void)[] = [];
+  const getSubagentMessages = vi.fn(async () => {
+    await new Promise<void>((r) => gates.push(r));
+    return [
+      {
+        ...msg('two-clients', 'child', 'assistant', 'Step'),
+        timestamp: new Date(T + 2000).toISOString(),
+      },
+    ];
+  });
+  Object.assign(adapter, { getSubagentMessages });
+  await start(adapter);
+  const as = (clientId: string, method: string, params: unknown) =>
+    svc!.router.dispatch(
+      { id: nextId++, method, params },
+      { clientId, origin: 'local' },
+    ) as Promise<{
+      result?: { blocks?: TimelineBlock[]; pending?: true };
+    }>;
+  const desktop = as('desktop', 'chat.timeline', { sessionId: 'two-clients' });
+  await eventually(async () => gates.length === 2);
+  expect((await as('phone', 'chat.timelineClose', { sessionId: 'two-clients' })).result).toEqual(
+    {},
+  );
+  while (gates.length) gates.shift()!();
+  // The desktop still shows it: told to ask again, and the dropped agent is read then.
+  expect((await desktop).result?.pending).toBe(true);
+  expect(getSubagentMessages).toHaveBeenCalledTimes(2);
+  const again = as('desktop', 'chat.timeline', { sessionId: 'two-clients' });
+  await eventually(async () => gates.length === 1);
+  gates.shift()!();
+  const done = (await again).result!;
+  expect(done.pending).toBeUndefined();
+  expect(getSubagentMessages).toHaveBeenCalledTimes(3);
+  expect(done.blocks!.filter((b) => b.kind === 'agent').every((b) => b.activity)).toBe(true);
+});
+
 it('timeline pages reuse the built timeline and read nothing again while the chat is unchanged', async () => {
   const adapter = new FakeAdapter();
   addHistory(adapter, 'paged-turn', 1);

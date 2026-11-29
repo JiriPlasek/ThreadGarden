@@ -346,3 +346,39 @@ describe('timeline details of an agent that is still going', () => {
     expect(next.items.map((i) => i.id)).toContain('m2');
   });
 });
+
+describe('one chat in two clients', () => {
+  it('a read cancelled by another client closing the chat answers pending, and is read on the next read', async () => {
+    const gates: (() => void)[] = [];
+    const h = setup(
+      async () => {
+        await new Promise<void>((r) => gates.push(r));
+        return [child(1)];
+      },
+      { agentWaitMs: 1000 },
+    );
+    const blocks = Array.from({ length: 3 }, (_, i) => agentBlock({ id: `agent:${i}` }));
+    const p: TimelineProjection = {
+      blocks,
+      items: new Map(blocks.map((b) => [b.id, [launch]])),
+      agents: new Map(blocks.map((b, i) => [b.id, `agent-${i}`])),
+    };
+    h.reads.touch('s');
+    const desktop = h.reads.withAgentActivity('s', p, 'r');
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    h.reads.close('s'); // the phone left its Timeline of the same chat
+    while (gates.length) gates.shift()!();
+    const answer = await desktop;
+    expect(answer.pending).toBe(true);
+    expect(h.getSubagentMessages).toHaveBeenCalledTimes(2);
+    // The desktop asks again: the cancelled agent is read now.
+    h.reads.touch('s');
+    const again = h.reads.withAgentActivity('s', p, 'r');
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    gates.shift()!();
+    const done = await again;
+    expect(h.getSubagentMessages).toHaveBeenCalledTimes(3);
+    expect(done.pending).toBe(false);
+    expect(done.blocks.every((b) => b.activity)).toBe(true);
+  });
+});
