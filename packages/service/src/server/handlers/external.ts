@@ -168,9 +168,15 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
         `claude stop ${entry.shortId} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+    // Only the entry stopped: the same session may also be open in a terminal.
+    const { shortId } = entry;
     await confirmStopped(
       poller,
-      (e) => e.sessionId === p.sessionId && !isEnded(e),
+      (e) =>
+        e.sessionId === p.sessionId &&
+        e.kind === 'background' &&
+        e.shortId === shortId &&
+        !isEnded(e),
       'Claude Code still reports this background session as running, or its session list is unavailable. Its stop has not been confirmed. Refresh before trying to continue here.',
     );
     return {};

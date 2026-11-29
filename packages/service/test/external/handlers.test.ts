@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ExternalPoller } from '../../src/external/poller.js';
+import { ExternalPoller, type ExternalSession } from '../../src/external/poller.js';
 import { registerExternalHandlers } from '../../src/server/handlers/external.js';
 import { Router } from '../../src/server/router.js';
 
@@ -174,6 +174,7 @@ describe('external.stop', () => {
       backgroundStaysListed?: boolean;
       backgroundDisappears?: boolean;
       claudeUnavailableAfterStop?: boolean;
+      codex?: ExternalSession[];
     } = {},
   ) => {
     let listed = agents;
@@ -202,7 +203,7 @@ describe('external.stop', () => {
       run,
       () => new Set(),
       () => {},
-      { codex: async () => [], codexEnabled: () => true },
+      { codex: async () => end.codex ?? [], codexEnabled: () => true },
     );
     const router = new Router();
     registerExternalHandlers(router, {
@@ -242,6 +243,16 @@ describe('external.stop', () => {
   it('does not confirm a Claude stop from a healthy Codex list when Claude becomes unavailable', async () => {
     const t = stopSetup(AGENTS, false, { claudeUnavailableAfterStop: true });
     expect(await t.stop('bg')).toMatchObject({ code: 'STOP_PENDING' });
+  });
+
+  it('waits only for the background entry it stopped, not a terminal open on the same session', async () => {
+    const t = stopSetup([
+      AGENTS[0],
+      { pid: 77, cwd: '/p', kind: 'interactive', startedAt: 1, sessionId: 'bg', status: 'idle' },
+    ]);
+    expect(await t.stop('bg')).toEqual({ ok: {} });
+    expect(t.run).toHaveBeenCalledWith(['stop', 'abc12345']);
+    expect(t.endProcess).not.toHaveBeenCalled();
   });
 
   it('accepts a background session disappearing after stop', async () => {
