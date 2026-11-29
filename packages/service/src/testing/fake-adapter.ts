@@ -19,6 +19,9 @@ import type {
   CanUseTool,
   HistoryOptions,
   ImportOptions,
+  LoginControls,
+  McpControls,
+  McpServerStatus,
   ModelInfo,
   OneShotOptions,
   PageOptions,
@@ -97,6 +100,71 @@ export class FakeSession implements AgentSession {
   account: AccountInfo = {};
   /** v1.3 B: the experimental usage reading; absent unless a test (or the mock) sets one. */
   usage?: () => Promise<unknown>;
+  /** Protocol 12: what `mcp.status()` answers. */
+  mcpServers: McpServerStatus[] = [];
+  /** Every MCP control call, in order (`status` has no name: ''). */
+  readonly mcpCalls: { op: string; name: string; arg?: unknown }[] = [];
+  /** What `mcp.authenticate` / `submitCallback` / `clearAuth` resolve with. */
+  authResult: unknown = {};
+  /** When set, every MCP control call rejects with it (after recording). */
+  mcpError: Error | undefined;
+  readonly mcp: McpControls = {
+    status: async () => {
+      this.recordMcp('status', '');
+      return this.mcpServers;
+    },
+    reconnect: async (name) => this.recordMcp('reconnect', name),
+    toggle: async (name, enabled) => this.recordMcp('toggle', name, enabled),
+    authenticate: async (name, redirectUri) => {
+      this.recordMcp('authenticate', name, redirectUri);
+      return this.authResult;
+    },
+    submitCallback: async (name, url) => {
+      this.recordMcp('submitCallback', name, url);
+      return this.authResult;
+    },
+    clearAuth: async (name) => {
+      this.recordMcp('clearAuth', name);
+      return this.authResult;
+    },
+  };
+
+  /** Protocol 14: every login control call, in order. */
+  readonly loginCalls: { op: string; arg?: unknown }[] = [];
+  /** What `login.start()` resolves with. */
+  loginStart: unknown = {};
+  /** What `login.wait()` resolves with. */
+  loginWaitResult: unknown = {};
+  /** When set, every login control call rejects with it (after recording). */
+  loginError: Error | undefined;
+  /** When set, a successful `login.wait()` makes `accountInfo()` answer this. */
+  accountAfterLogin: AccountInfo | undefined;
+  private loggedIn = false;
+  readonly login: LoginControls = {
+    start: async () => {
+      this.recordLogin('start');
+      return this.loginStart;
+    },
+    submit: async (code, state) => {
+      this.recordLogin('submit', { code, state });
+      return {};
+    },
+    wait: async () => {
+      this.recordLogin('wait');
+      this.loggedIn = true;
+      return this.loginWaitResult;
+    },
+  };
+
+  private recordLogin(op: string, arg?: unknown): void {
+    this.loginCalls.push(arg === undefined ? { op } : { op, arg });
+    if (this.loginError) throw this.loginError;
+  }
+
+  private recordMcp(op: string, name: string, arg?: unknown): void {
+    this.mcpCalls.push(arg === undefined ? { op, name } : { op, name, arg });
+    if (this.mcpError) throw this.mcpError;
+  }
 
   private readonly queue: SDKMessage[] = [];
   private waiter: (() => void) | undefined;
@@ -182,7 +250,7 @@ export class FakeSession implements AgentSession {
   }
 
   async accountInfo(): Promise<AccountInfo> {
-    return this.account;
+    return this.loggedIn && this.accountAfterLogin ? this.accountAfterLogin : this.account;
   }
 
   close(): void {
