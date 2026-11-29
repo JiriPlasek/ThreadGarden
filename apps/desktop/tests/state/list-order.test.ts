@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyStatus } from '../../src/lib/state/list-order';
+import { applyStatus, mayList } from '../../src/lib/state/list-order';
 import { summary } from '../layout/harness';
 
 const ids = (items: { sessionId: string }[] | undefined) => items?.map((c) => c.sessionId);
@@ -40,11 +40,27 @@ describe('a chat list taking chat.status', () => {
     });
   });
 
-  it('asks again for a chat not loaded that moved into view, only then', () => {
-    expect(applyStatus(list(), -1, { status: 'working', sortAt: 500 }, false).refetch).toBe(true);
-    expect(applyStatus(list(), -1, { status: 'working', sortAt: 50 }, false).refetch).toBe(false);
-    expect(applyStatus(list(), -1, { status: 'working' }, false).refetch).toBe(false);
-    expect(applyStatus([], -1, { status: 'working', sortAt: 1 }, false).refetch).toBe(true);
+  it('checks a chat not loaded only when it rose into view', () => {
+    const rose = { refetch: false, check: true };
+    expect(applyStatus(list(), -1, { status: 'working', sortAt: 500 }, false)).toEqual(rose);
+    expect(applyStatus([], -1, { status: 'working', sortAt: 1 }, false)).toEqual(rose);
+    // Below the loaded ones, or no rise at all (a streaming chat's header updates).
+    expect(applyStatus(list(), -1, { status: 'working', sortAt: 50 }, false)).toEqual({
+      refetch: false,
+    });
+    expect(applyStatus(list(), -1, { status: 'working' }, false)).toEqual({ refetch: false });
+    expect(applyStatus([], -1, { status: 'working' }, false)).toEqual({ refetch: false });
+  });
+
+  it('knows which places can list a chat', () => {
+    const active = { projectId: 'p1', bucket: 'active' } as const;
+    const held = { projectId: 'p1', bucket: 'onHold' } as const;
+    expect(mayList({ kind: 'active' }, active)).toBe(true);
+    expect(mayList({ kind: 'active' }, held)).toBe(false);
+    expect(mayList({ kind: 'onHold' }, held)).toBe(true);
+    expect(mayList({ kind: 'project', projectId: 'p2' }, active)).toBe(false);
+    expect(mayList({ kind: 'project', projectId: 'p1' }, held)).toBe(false);
+    expect(mayList({ kind: 'project', projectId: 'p1', include: ['onHold'] }, held)).toBe(true);
   });
 
   it('asks again where the status decides: Needs you, Running, and older services', () => {

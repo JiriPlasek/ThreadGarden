@@ -1583,30 +1583,37 @@ describe('LiveSession turn ends and activity (v1.1)', () => {
     expect(user).toHaveBeenCalledTimes(2);
   });
 
-  it('puts the newest send or handoff on chat.status as sortAt, never lowering it', async () => {
+  it('puts a raised sortAt on the one chat.status that follows the rise', async () => {
     const ctx = setup({});
-    const sortAts = () =>
+    const statuses = () =>
       ctx.events
         .filter((e) => e.event === 'chat.status')
-        .map((e) => (e.data as { status: string; sortAt?: number }).sortAt);
+        .map((e) => (e.data as { sortAt?: number }).sortAt);
+    const raised = () => statuses().filter((at) => at !== undefined);
     const session = LiveSession.create('/p', { text: 'go' }, ctx.opts);
     const sentAt = ctx.timers.now();
-    expect(sortAts().at(-1)).toBe(sentAt);
+    expect(raised()).toEqual([sentAt]);
     ctx.timers.advance(100);
     const fake = ctx.adapter.lastSession();
     const decision = fake.requestPermission('Read', { file_path: 'a' }, { requestId: 'a' });
     await settle();
-    expect(sortAts().at(-1)).toBe(sentAt + 100);
-    // Answering hands the turn back to Claude: the chat stays where it is.
+    expect(raised()).toEqual([sentAt, sentAt + 100]);
+    // Answering hands the turn back to Claude: no rise. Nor does streamed output,
+    // whose header updates carry no sortAt.
     ctx.timers.advance(100);
     session.respond('a', { decision: 'allow' });
     await decision;
+    fake.emit(assistantText('r1', 'streaming'));
     await settle();
-    expect(sortAts().at(-1)).toBe(sentAt + 100);
-    // A message queued while Claude works moves it (its status alone would not).
+    const before = statuses().length;
+    fake.emit(assistantText('r2', 'more'));
+    await settle();
+    expect(statuses().length).toBeGreaterThanOrEqual(before);
+    expect(raised()).toEqual([sentAt, sentAt + 100]);
+    // A message queued while Claude works rises (its status alone would not change).
     ctx.timers.advance(100);
     expect(session.send({ text: 'queued' })).toEqual({ queued: true });
-    expect(sortAts().at(-1)).toBe(sentAt + 300);
+    expect(raised()).toEqual([sentAt, sentAt + 100, sentAt + 300]);
   });
 
   it('tracks the time of the last real activity (sends and SDK messages) and reports it', async () => {

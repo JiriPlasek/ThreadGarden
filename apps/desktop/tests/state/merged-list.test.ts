@@ -114,6 +114,43 @@ describe('merged lists across machines', () => {
     stop();
   });
 
+  it('asks again for a chat elsewhere only once per rise, and only if it is listed here', async () => {
+    const { make, app, server } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 })],
+      [at('r-1', 1, { sortAt: 60 })],
+    );
+    const buckets: Record<string, string> = { held: 'onHold', fresh: 'active' };
+    server.handlers['sessions.summaries'] = (p) => ({
+      items: (p as { sessionIds: string[] }).sessionIds.map((id) =>
+        summary(id, { bucket: buckets[id] as ChatSummary['bucket'], sortAt: 100 }),
+      ),
+    });
+    const list = make({ kind: 'active' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    const mine = () =>
+      server.calls('sessions.list').filter((c) => (c.params as ListParams).limit === 7).length;
+    const asked = mine();
+    // A chat on hold streams: header updates (no sortAt), then one rise.
+    for (let seq = 1; seq <= 5; seq++) {
+      server.push('chat.status', { sessionId: 'held', seq, status: 'working' });
+    }
+    server.push('chat.status', { sessionId: 'held', seq: 6, status: 'working', sortAt: 100 });
+    await flush();
+    expect(mine()).toBe(asked);
+    expect(server.calls('sessions.summaries')).toHaveLength(1);
+    // An active one rises: one refetch, and its streaming after that asks nothing.
+    server.push('chat.status', { sessionId: 'fresh', seq: 1, status: 'working', sortAt: 100 });
+    await vi.waitFor(() => expect(mine()).toBe(asked + 1));
+    for (let seq = 2; seq <= 5; seq++) {
+      server.push('chat.status', { sessionId: 'fresh', seq, status: 'working' });
+    }
+    await flush();
+    expect(mine()).toBe(asked + 1);
+    stop();
+  });
+
   it('merges two machines by last activity and keeps both copies of one id', async () => {
     const { make } = await twoMachines([at('s1', 30), at('s2', 10)], [at('s1', 20)]);
     const list = make();

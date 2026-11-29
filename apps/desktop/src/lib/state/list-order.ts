@@ -11,6 +11,7 @@ import {
   sidebarTime,
   type ChatStatusEvent,
   type ChatSummary,
+  type Place,
 } from '@threadgarden/protocol';
 
 /** Statuses during which a chat is neither unread nor back from hold (the service's `flag`). */
@@ -21,6 +22,11 @@ export type StatusUpdate<T> = {
   items?: T[];
   /** The list must be asked for again (`reload(true)`). */
   refetch: boolean;
+  /**
+   * A chat not loaded rose above the last loaded one: ask for its summary and
+   * refetch only if this place lists it (`mayList`).
+   */
+  check?: boolean;
 };
 
 /**
@@ -37,9 +43,11 @@ export const applyStatus = <T extends ChatSummary>(
   const cur = items[index];
   if (!cur) {
     if (byStatus) return { refetch: true };
-    // Not loaded: a chat that moved above the last loaded one belongs in view now.
+    // Not loaded. The service puts `sortAt` only on the event of a rise, so a
+    // chat streaming elsewhere (header updates) asks nothing.
     const last = items.at(-1);
-    return { refetch: e.sortAt !== undefined && (!last || e.sortAt > sidebarTime(last)) };
+    const rose = e.sortAt !== undefined && (!last || e.sortAt > sidebarTime(last));
+    return rose ? { refetch: false, check: true } : { refetch: false };
   }
   const sortAt =
     cur.sortAt !== undefined && e.sortAt !== undefined
@@ -81,4 +89,27 @@ const moveUp = <T extends ChatSummary>(items: readonly T[], index: number, next:
   while (to < index && compareChats(out[to]!, next) < 0) to++;
   out.splice(to, 0, next);
   return out;
+};
+
+/**
+ * Whether `place` can list `chat`: its project and bucket (a project lists its
+ * active chats and the buckets it includes). Hidden projects and a query are
+ * not known here: such a chat may be listed, which costs one refetch.
+ */
+export const mayList = (place: Place, chat: Pick<ChatSummary, 'projectId' | 'bucket'>): boolean => {
+  switch (place.kind) {
+    case 'project':
+      return (
+        chat.projectId === place.projectId &&
+        (chat.bucket === 'active' || (place.include ?? []).includes(chat.bucket))
+      );
+    case 'all':
+    case 'active':
+      return chat.bucket === 'active';
+    case 'onHold':
+    case 'archived':
+      return chat.bucket === place.kind;
+    default:
+      return true;
+  }
 };

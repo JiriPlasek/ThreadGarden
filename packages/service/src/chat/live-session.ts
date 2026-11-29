@@ -408,10 +408,13 @@ export class LiveSession {
   private interruptRequested = false;
   private published = '';
   /**
-   * The newest user message or handoff of this run (`chat.status`'s
-   * `sortAt`): lists move the chat with it instead of asking for their pages again.
+   * The newest user message or handoff of this run, and whether the next
+   * `chat.status` is the first since it rose: only that one carries it as
+   * `sortAt`, so a list moves (or refetches for) the chat once per rise and
+   * not on every header update of a streaming turn.
    */
   private sortAtValue: number | undefined;
+  private sortAtRaised = false;
   private firstText: string | undefined;
   private contextUsed: number | undefined;
   private startupFailureValue: StartupFailure | undefined;
@@ -1549,8 +1552,7 @@ export class LiveSession {
   /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   private turnEnded(): void {
     const at = this.deps.now();
-    // The status that ended the turn has gone out already; the next carries this.
-    this.raiseSortAt(at);
+    // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.
     this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at));
     this.out({ event: 'chatFinished', data: this.describeChat() });
   }
@@ -1604,7 +1606,9 @@ export class LiveSession {
   }
 
   private raiseSortAt(at: number): void {
-    this.sortAtValue = Math.max(this.sortAtValue ?? at, at);
+    if (this.sortAtValue !== undefined && at <= this.sortAtValue) return;
+    this.sortAtValue = at;
+    this.sortAtRaised = true;
   }
 
   /** Emits `chat.status` when status, waitingFor, header, prediction or the queue changed. */
@@ -1623,6 +1627,8 @@ export class LiveSession {
     this.published = key;
     this.flush(); // items emitted before this status stay before it
     this.flushTasks();
+    const sortAt = this.sortAtRaised ? this.sortAtValue : undefined;
+    this.sortAtRaised = false;
     this.record({
       event: 'chat.status',
       data: {
@@ -1632,7 +1638,7 @@ export class LiveSession {
         promptSuggestion: this.promptSuggestion,
         ...(waitingFor === undefined ? {} : { waitingFor }),
         queued: this.queued(),
-        ...(this.sortAtValue === undefined ? {} : { sortAt: this.sortAtValue }),
+        ...(sortAt === undefined ? {} : { sortAt }),
       },
     });
   }

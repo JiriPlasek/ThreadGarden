@@ -13,7 +13,7 @@ import {
   type Result,
 } from '@threadgarden/protocol';
 import { quietly } from './api';
-import { applyStatus } from './list-order';
+import { applyStatus, mayList } from './list-order';
 import { machineLabel, type MachinesState } from './machines.svelte';
 import { wirePlace, type Place } from './places.svelte';
 import { chatKey } from './refs';
@@ -345,6 +345,14 @@ export class MergedList {
           );
           if (change.items) this.items = change.items;
           if (change.refetch) refetch();
+          else if (change.check) {
+            void api
+              .request('sessions.summaries', { sessionIds: [e.sessionId] })
+              .then(({ items: [chat] }) => {
+                if (chat && mayList(wirePlace(this.place), chat)) refetch();
+              })
+              .catch(() => {}); // the next change asks again
+          }
         }),
         api.onOpen(refetch),
         api.onStatus((s) => {
