@@ -27,14 +27,14 @@ const ANTHROPIC_CREDENTIAL =
 export const withoutAnthropicCredentials = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
   Object.fromEntries(Object.entries(env).filter(([key]) => !ANTHROPIC_CREDENTIAL.test(key)));
 
-/** Dispatch by explicit provider, never by a guessed GPT/Claude model-name pattern. */
 /** How long one whole read of a Codex child thread serves the Timeline's pages of it. */
 const CHILD_READ_MS = 30_000;
 
+/** Dispatch by explicit provider, never by a guessed GPT/Claude model-name pattern. */
 export class MultiAdapter implements AgentAdapter {
   private catalog?: { until: number; models: ModelInfo[] };
-  /** The last Codex child thread read (one, so memory stays bounded). */
-  private childRead?: { key: string; at: number; messages: SessionMessage[] };
+  /** The last Codex child thread read (one, dropped after `CHILD_READ_MS`). */
+  private childRead?: { key: string; messages: SessionMessage[]; expiry: NodeJS.Timeout };
   private settings: Pick<Settings, 'codexPath' | 'codexHome'> = {};
   constructor(
     private readonly claude: AgentAdapter,
@@ -184,16 +184,20 @@ export class MultiAdapter implements AgentAdapter {
   ): Promise<SessionMessage[]> {
     if (isCodexSession(id)) {
       // Codex reads a child thread whole; the Timeline's pages of it share one read.
-      const key = `${id}
-${agentId}`;
-      const now = Date.now();
-      let messages =
-        this.childRead?.key === key && now - this.childRead.at < CHILD_READ_MS
-          ? this.childRead.messages
-          : undefined;
+      const key = `${id}\n${agentId}`;
+      let messages = this.childRead?.key === key ? this.childRead.messages : undefined;
       if (!messages) {
         messages = await this.codex.history.subagentMessages(id, agentId);
-        this.childRead = { key, at: now, messages };
+        clearTimeout(this.childRead?.expiry);
+        const read = {
+          key,
+          messages,
+          // Not kept a moment longer: a whole thread can be large.
+          expiry: setTimeout(() => {
+            if (this.childRead === read) this.childRead = undefined;
+          }, CHILD_READ_MS).unref(),
+        };
+        this.childRead = read;
       }
       return messages.slice(
         options?.offset ?? 0,

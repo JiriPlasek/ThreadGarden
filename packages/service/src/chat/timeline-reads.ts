@@ -27,6 +27,8 @@ const AGENT_CACHE_CHARS = 2 * 1024 * 1024;
 const DETAIL_READERS = 2;
 /** Memory for paged agent details (rough chars). */
 const DETAIL_CHARS = 8 * 1024 * 1024;
+/** A running agent's open details look for new steps at most this often. */
+const DETAIL_RECHECK_MS = 10_000;
 
 export type TimelineReadsDeps = {
   adapter: Pick<AgentAdapter, 'getSubagentMessages'>;
@@ -59,6 +61,8 @@ type DetailReader = {
   /** SDK messages read so far (the next page's offset). */
   read: number;
   done: boolean;
+  /** When a read last reached the transcript's end. */
+  checkedAt: number;
   finished: boolean;
   chars: number;
   queue: Promise<unknown>;
@@ -341,6 +345,7 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
         index: new Map(),
         read: 0,
         done: false,
+        checkedAt: 0,
         finished: false,
         chars: 0,
         queue: Promise.resolve(),
@@ -351,9 +356,14 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
       detailChars -= r.chars;
       readers.delete(k);
     }
+    const now = deps.now();
     if (reader.signature !== signature) {
       // It changed since: its transcript may have grown.
       reader.signature = signature;
+      reader.done = false;
+    } else if (reader.done && mayChange(block) && now - reader.checkedAt >= DETAIL_RECHECK_MS) {
+      // Still running: steps that do not stream into the chat (a background agent,
+      // a text-only step) change nothing above, so look for them now and then.
       reader.done = false;
     }
     const r = reader;
@@ -378,10 +388,15 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
             offset: r.read,
           });
           r.read += messages.length;
-          if (messages.length < SUBAGENT_PAGE) r.done = true;
+          if (messages.length < SUBAGENT_PAGE) {
+            r.done = true;
+            r.checkedAt = now;
+          }
           for (const m of messages) for (const item of r.normalizer.push(m).items) upsert(item);
         }
-        if (r.done && !mayChange(block) && !r.finished) {
+        // Finished (its last footer, its tools' final states) unless it still runs: an
+        // agent with no known end may never settle, and a later step follows the footer.
+        if (r.done && block.status !== 'running' && !r.finished) {
           r.finished = true;
           for (const item of r.normalizer.finish().items) upsert(item);
         }
@@ -399,7 +414,19 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
         r.done = true;
       }
       // No saved transcript (yet): what the chat itself shows of the agent.
-      return r.items.length === 0 ? page(known) : page(r.items, [...refreshed.values()]);
+      const answer = r.items.length === 0 ? page(known) : page(r.items, [...refreshed.values()]);
+      // The budget holds after the read too: others go first, then this one if it alone is over.
+      for (const [k, other] of readers) {
+        if (detailChars <= DETAIL_CHARS) break;
+        if (k === key) continue;
+        detailChars -= other.chars;
+        readers.delete(k);
+      }
+      if (detailChars > DETAIL_CHARS && readers.get(key) === r) {
+        detailChars -= r.chars;
+        readers.delete(key);
+      }
+      return answer;
     };
     const result = r.queue.then(run, run);
     r.queue = result.catch(() => undefined);

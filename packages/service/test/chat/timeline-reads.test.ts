@@ -318,3 +318,31 @@ describe('timeline reads when the Timeline closes or several are open', () => {
     expect(h.getSubagentMessages.mock.calls.map((c) => c[2]?.offset)).toEqual([0, 0]);
   });
 });
+
+describe('timeline details of an agent that is still going', () => {
+  it('a running background agent finds new steps every 10 s though its block looks the same', async () => {
+    let shown = [child(0), child(1)];
+    const h = setup(() => shown);
+    h.reads.touch('s');
+    const running = projection(agentBlock({ status: 'running', endedAt: undefined }));
+    expect((await h.reads.detail('s', running, 'agent:call', 0)).items).toHaveLength(2);
+    shown = [...shown, child(2)];
+    h.advance(3000);
+    expect((await h.reads.detail('s', running, 'agent:call', 0)).items).toHaveLength(2);
+    h.advance(10_000);
+    expect((await h.reads.detail('s', running, 'agent:call', 0)).items).toHaveLength(3);
+  });
+
+  it('an agent with no known end is finished on read (its turn footer), and later steps follow', async () => {
+    let shown = [child(0), child(1)];
+    const h = setup(() => shown);
+    h.reads.touch('s');
+    const open = projection(agentBlock({ status: 'unknown', endedAt: undefined }));
+    const first = await h.reads.detail('s', open, 'agent:call', 0);
+    expect(first.items.at(-1)?.kind).toBe('result');
+    shown = [...shown, child(2)];
+    h.advance(10_000);
+    const next = await h.reads.detail('s', open, 'agent:call', 0);
+    expect(next.items.map((i) => i.id)).toContain('m2');
+  });
+});
