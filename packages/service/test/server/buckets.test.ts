@@ -2,7 +2,7 @@
  * v1.2 buckets (design §3) through the real service wiring, a fake Claude
  * Code and a WebSocket client: auto-unarchive, the hold timer and restarts.
  */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EventMsg } from '@threadgarden/protocol';
@@ -273,6 +273,40 @@ describe('buckets (service)', () => {
     await c.call('ui.visibility', { visible: true });
     await eventually(async () => (await summary(c, 'h1')).bucket === 'active');
     expect(await summary(c, 'h1')).toMatchObject({ status: 'working', bucket: 'active' });
+  });
+
+  it('an archived pid-less background session returns when new history is indexed, though Claude Code reports it unchanged', async () => {
+    const adapter = new FakeAdapter();
+    addHistory(adapter, 'h1', dir, NOW - 1000);
+    // A stand-in Claude config dir (temporary): the watcher reports the transcript append.
+    const project = join(dir, 'claude', 'projects', 'p');
+    await mkdir(project, { recursive: true });
+    const agents = JSON.stringify([
+      {
+        id: 'bg1',
+        sessionId: 'h1',
+        cwd: dir,
+        kind: 'background',
+        state: 'working',
+        startedAt: NOW - 5000,
+      },
+    ]);
+    const time = clock();
+    const c = await start(adapter, { ...time.opts, externalRun: async () => agents });
+    await eventually(async () => (await summary(c, 'h1')).status === 'working');
+    expect(await c.call('chat.setBucket', { sessionIds: ['h1'], bucket: 'archived' })).toEqual({
+      updated: 1,
+      skipped: [],
+    });
+    // Polls that see the same listing leave it archived.
+    await c.call('ui.visibility', { visible: false });
+    await c.call('ui.visibility', { visible: true });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await summary(c, 'h1')).toMatchObject({ bucket: 'archived' });
+    // Its transcript grows: the index's sessions.changed brings it back, with no new listing.
+    adapter.sessions.get('h1')!.info.lastModified = NOW + 1000;
+    await writeFile(join(project, 'h1.jsonl'), '{}');
+    await eventually(async () => (await summary(c, 'h1')).bucket === 'active');
   });
 
   it('a hold that runs out is announced once, listed under Needs you and cleared by markSeen', async () => {
