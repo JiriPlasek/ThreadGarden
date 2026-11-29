@@ -656,17 +656,20 @@ raised and never lowered (`Db.raiseSortAt`), so opening a "Your turn" chat or
 answering its request leaves it where it is. What raises it: a message sent
 from Threadgarden (queued or not), a turn's end, a chat starting to wait on the
 user, a newer user message in a transcript the indexer reads again (one typed
-in a terminal) or, when no turn of the chat runs, the reply that ended its
-last turn (a handoff Threadgarden did not see), and what the poller sees of an
+in a terminal) or, when no turn of the chat runs that Threadgarden or the
+poller knows of and the reply is a minute old, the reply that ended its last
+turn (a handoff Threadgarden did not see; an error reply counts), and what the poller sees of an
 external chat (it starts working from idle, it stops working, it starts
 waiting, it goes from waiting to idle; first seen, it counts from when its
-process started). A time more than a minute ahead of the clock counts as now,
+process started). A time more than a minute ahead of the clock is ignored,
 so a machine whose clock runs ahead cannot pin a chat at the top. A chat new to the index starts at its last
 change; on upgrade, chats start where their last turn ended as Threadgarden
 recorded it, else at their last message (statistics), else their last
-change, with no transcript read again; every open also catches up with what
-an older Threadgarden recorded meanwhile and drops the rows of chats it
-deleted. The table carries each chat's project
+change, with no transcript read again. `sidebar_seen` keeps the statistics
+and turn end this build took into account per chat, so an open acts once on
+what an older Threadgarden changed since: its recorded turn ends raise their
+chats, the chats it read again get their statistics read again by these
+rules, and the rows of chats it deleted go. The table carries each chat's project
 and is indexed by `(sort_at, id)` and `(project, sort_at, id)`: `sessions.list`
 with `order: 'stable'` keyset-pages on it, a live or external chat taking its
 index row's place with its live summary and one not indexed yet merged in by
@@ -679,7 +682,9 @@ not the header updates of a streaming turn), so the UI patches the row and
 moves it up in place. It refetches only for Needs you and Running (which list
 by status), for a machine that predates `sortAt`, and for a chat not loaded
 that rose above the last loaded one, after asking its summary whether the
-place lists it (project and bucket). Across machines, the page of such a machine
+place lists it (project, bucket, hidden projects; a query's results take no
+chat in because it rose). Rises heard while a reload waits on a machine are
+applied to its answer, since each comes once. Across machines, the page of such a machine
 (its live chats first, by status) is sorted before it is merged, and a desktop
 that predates `sortAt` gets the status-first order it merges by. The agents
 strip asks for that order too: its first page of a bucket carries every live
