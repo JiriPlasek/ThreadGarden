@@ -152,7 +152,14 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
           : 'Claude Code’s session list is not available.',
       );
     }
-    const entry = list.find((e) => e.sessionId === p.sessionId);
+    // A session open in a terminal and as a background session at once: stop the
+    // background one with `claude stop`, never end the user's terminal for it,
+    // whatever order `claude agents` lists them in.
+    const listed = list.filter((e) => e.sessionId === p.sessionId);
+    const entry =
+      listed.find((e) => e.kind === 'background' && !isEnded(e)) ??
+      listed.find((e) => !isEnded(e)) ??
+      listed[0];
     if (!entry)
       throw new ServiceError('NOT_EXTERNAL', 'This chat is not running outside Threadgarden.');
     if (entry.kind !== 'background' && entry.pid !== undefined) {

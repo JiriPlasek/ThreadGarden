@@ -245,15 +245,26 @@ describe('external.stop', () => {
     expect(await t.stop('bg')).toMatchObject({ code: 'STOP_PENDING' });
   });
 
-  it('waits only for the background entry it stopped, not a terminal open on the same session', async () => {
-    const t = stopSetup([
-      AGENTS[0],
-      { pid: 77, cwd: '/p', kind: 'interactive', startedAt: 1, sessionId: 'bg', status: 'idle' },
-    ]);
-    expect(await t.stop('bg')).toEqual({ ok: {} });
-    expect(t.run).toHaveBeenCalledWith(['stop', 'abc12345']);
-    expect(t.endProcess).not.toHaveBeenCalled();
-  });
+  it.each([
+    ['background first', false],
+    ['terminal first', true],
+  ])(
+    'stops the background entry, not a terminal open on the same session (%s), and waits only for it',
+    async (_, terminalFirst) => {
+      const terminal = {
+        pid: 77,
+        cwd: '/p',
+        kind: 'interactive',
+        startedAt: 1,
+        sessionId: 'bg',
+        status: 'idle',
+      };
+      const t = stopSetup(terminalFirst ? [terminal, AGENTS[0]] : [AGENTS[0], terminal]);
+      expect(await t.stop('bg')).toEqual({ ok: {} });
+      expect(t.run).toHaveBeenCalledWith(['stop', 'abc12345']);
+      expect(t.endProcess).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses a Codex thread as not stoppable here, not as not running', async () => {
     const codexId = 'codex-0123abcd-0123-4567-89ab-0123456789ab';
