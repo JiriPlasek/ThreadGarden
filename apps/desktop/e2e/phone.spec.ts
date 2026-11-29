@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
-import { markAllSeen, phoneCall, remoteCall } from './helpers';
+import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
 
 /**
  * The phone layout (phone plan, Task 12) at a phone's viewport with touch,
@@ -43,7 +43,8 @@ const openProject = async (page: Page): Promise<void> => {
 /** From the places: chat `sessionId` of tg-cli. */
 const openChat = async (page: Page, sessionId: string): Promise<void> => {
   await openProject(page);
-  await row(page, sessionId).tap();
+  // The list draws only the rows in view: scroll to it, as chats other specs made sit above.
+  await (await chatRow(page, sessionId)).tap();
   await expect(composer(page)).toBeVisible();
 };
 
@@ -520,4 +521,83 @@ test('timeline is available on the phone and opens turn details', async ({ page 
   } finally {
     await phoneCall('uiState.set', { key: 'chat.view', value: 'conversation' });
   }
+});
+
+test("the phone layout opens the MCP servers dialog from the chat's menu", async ({ page }) => {
+  await remoteCall('mock.mcpReset', {});
+  await openPhone(page);
+  await openChat(page, 'session-16');
+  await send(page, 'Hello from the MCP test');
+  await expect(page.getByText('This is the Threadgarden mock service answering.')).toBeVisible();
+  await page.getByRole('button', { name: 'Chat state' }).tap();
+  await page.getByRole('menuitem', { name: 'MCP servers…' }).tap();
+  const dialog = page.getByRole('dialog', { name: 'MCP servers (this chat)' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('mcp-row').filter({ hasText: 'github' })).toContainText(
+    'Connected',
+  );
+  await expect(dialog.getByTestId('mcp-row').filter({ hasText: 'mock-etoro' })).toContainText(
+    'Not approved',
+  );
+  await expect(dialog.getByRole('button', { name: '+ Add server' })).toBeVisible();
+  // Fits the screen.
+  const box = await dialog.boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(412);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});
+
+test('signs in a paired machine from the phone', async ({ page }) => {
+  // Ubuntu's mock starts with its sign-in expired (claude-login.spec.ts covers the rest);
+  // session-2 is its chat that fails on login, opened here without sending.
+  await remoteCall('mock.claudeLoginReset', {});
+  try {
+    await openPhone(page);
+    await openChat(page, 'session-2');
+    await send(page, '/login');
+
+    const dialog = page.getByRole('dialog', { name: `Sign in to Claude (${MACHINE})` });
+    await expect(dialog.getByTestId('claude-sign-in-link')).toHaveText(
+      'https://claude.ai/oauth/authorize?mock=1',
+    );
+    // Fits the screen.
+    const box = await dialog.boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(412);
+    await dialog.getByLabel('Paste the code claude.ai shows you').fill('MOCK-CODE');
+    await dialog.getByRole('button', { name: 'Sign in', exact: true }).tap();
+    await expect(dialog.getByRole('status')).toHaveText('Signed in as other@example.com.');
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(
+        async () =>
+          (await remoteCall<{ account: { email?: string } | null }>('claude.account', {})).account
+            ?.email,
+      )
+      .toBe('other@example.com');
+  } finally {
+    await remoteCall('mock.claudeLoginReset', {});
+    await remoteCall('chat.end', { sessionId: 'session-2' }).catch(() => undefined);
+  }
+});
+
+test('the phone layout runs a command and stops it with the button', async ({ page }) => {
+  await openPhone(page);
+  await openChat(page, 'session-15');
+  await send(page, 'Hello from the shell test');
+  await expect(page.getByText('This is the Threadgarden mock service answering.')).toBeVisible();
+  await send(page, '! sleep 60');
+  const block = page.locator('[data-shell-block]');
+  await expect(block).toBeVisible();
+  await expect(block).toContainText('Running ·');
+  // Fits the screen.
+  const box = await block.boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(412);
+  // Tapped until it takes: a tap on the button while the chat still scrolls can miss it.
+  const stop = block.getByRole('button', { name: 'Stop' });
+  await expect(async () => {
+    if (await stop.isEnabled().catch(() => false)) await stop.tap({ timeout: 2_000 });
+    await expect(block).toContainText(/Stopping…|Stopped ·/, { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(block).toContainText('Stopped ·');
+  await expect(block.getByRole('button', { name: 'Stop' })).toHaveCount(0);
 });

@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { ClaudeAccountSchema } from './claude-login.js';
+import { McpStateSchema } from './mcp.js';
+import { ShellRunSchema } from './shell.js';
 import { AwayItemSchema, AwayStateSchema } from './away.js';
 import { ChatHeaderInfoSchema, ChatStatusSchema, PromptSuggestionSchema } from './chat.js';
 import { ChatItemSchema, QueuedMessageSchema, ReturnedMessageSchema } from './items.js';
@@ -112,6 +115,19 @@ export const events = {
   'update.progress': UpdateStatusSchema,
   /** Protocol 11, local only: every waiting message and machine being started (as `away.list` without a machine). */
   'away.changed': z.object({ items: z.array(AwayItemSchema), states: z.array(AwayStateSchema) }),
+  /** Protocol 12: a chat's MCP servers changed (as `mcp.list`). */
+  'mcp.changed': McpStateSchema,
+  /** Protocol 13: a `!` command started, changed state or ended. */
+  'shell.run': ShellRunSchema,
+  /** Protocol 13: more of a command's output; `offset` is how many emitted characters came before `data`. */
+  'shell.output': z.object({
+    runId: z.string(),
+    sessionId: z.string(),
+    offset: z.number().int().nonnegative(),
+    data: z.string(),
+  }),
+  /** Protocol 14: the Claude account or its sign-in changed (as `claude.account`). */
+  'claude.account': ClaudeAccountSchema,
 } as const;
 
 export type EventName = keyof typeof events;

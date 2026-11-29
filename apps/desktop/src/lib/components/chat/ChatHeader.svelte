@@ -10,6 +10,7 @@
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import PowerIcon from '@lucide/svelte/icons/power';
+  import ServerIcon from '@lucide/svelte/icons/server';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import BypassPermissionsDialog from '#lib/components/BypassPermissionsDialog.svelte';
@@ -58,6 +59,7 @@
     onToggleActivity,
     viewMode = 'conversation',
     onViewModeChange,
+    onOpenMcp,
   }: {
     chat: ChatState;
     /**
@@ -70,6 +72,8 @@
     onToggleActivity?: () => void;
     viewMode?: 'conversation' | 'timeline';
     onViewModeChange?: (mode: 'conversation' | 'timeline') => void;
+    /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
+    onOpenMcp?: () => void;
   } = $props();
 
   const { machines, interaction, agents } = useApp();
@@ -224,19 +228,24 @@
   /** Background agents and processes that ending the session stops with the process. */
   const runningTasks = $derived(chat.tasks.filter(taskRunning));
   const busy = $derived(status === 'working' || status === 'needsYou');
+  /** A `!` command that ending the session stops. */
+  const command = $derived(
+    chat.shell && chat.shell.state !== 'ended' ? chat.shell.command : undefined,
+  );
   const endDescription = $derived(
     endSessionWarning({
       agentName: agent,
       busy,
       tasks: runningTasks.length,
       listed: true,
+      command,
     }) ?? undefined,
   );
   const endNow = async (): Promise<void> => {
     await chats.end(sessionId);
   };
   const end = (): void => {
-    if (busy || runningTasks.length > 0) {
+    if (busy || runningTasks.length > 0 || command !== undefined) {
       confirmEnd = true;
       return;
     }
@@ -346,6 +355,12 @@
             onSelect={() => interaction.openMoveChat({ machineId, sessionId }, summary)}
           >
             <ArrowRightLeftIcon /> Move to…
+          </DropdownMenu.Item>
+        {/if}
+        {#if onOpenMcp}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item class="py-1 text-xs" onSelect={onOpenMcp}>
+            <ServerIcon /> MCP servers…
           </DropdownMenu.Item>
         {/if}
         {#if isPhone}

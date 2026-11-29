@@ -262,6 +262,21 @@ const storedModels = (value: unknown): Model[] | undefined => {
   return ok ? (value as Model[]) : undefined;
 };
 
+/** Where the last slash-command list is kept: overall, and per project (`:` + cwd). */
+const COMMANDS_KEY = 'claudeCommands';
+const storedCommands = (value: unknown): Command[] | undefined => {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const ok = value.every(
+    (c: unknown) =>
+      !!c &&
+      typeof c === 'object' &&
+      typeof (c as Command).name === 'string' &&
+      typeof (c as Command).description === 'string' &&
+      typeof (c as Command).argumentHint === 'string',
+  );
+  return ok ? (value as Command[]) : undefined;
+};
+
 export type ChatHandlers = {
   /** What `chat.send` does (scheduled sends go out through it). */
   send: (p: {
@@ -276,6 +291,10 @@ export type ChatHandlers = {
    * drops its cached view, so the next read starts afresh (a move).
    */
   release: (sessionId: string) => void;
+  /** The chat's live session, resuming it first when Threadgarden is not running it. */
+  resumedOrLive: (sessionId: string) => Promise<LiveSession>;
+  /** Returns an archived or held chat to Active (a send or a command uses it). */
+  activate: (sessionId: string) => void;
 };
 
 export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): ChatHandlers => {
@@ -291,7 +310,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     historyCache.delete(sessionId);
   };
   const commandsByCwd = new Map<string, Command[]>();
-  let lastCommands: Command[] | undefined;
+  let lastCommands: Command[] | undefined = storedCommands(db.getUiState(COMMANDS_KEY));
   let lastModels: Model[] | undefined = storedModels(db.getUiState(CLAUDE_MODELS_KEY));
 
   const changed = (sessionIds: string[]) =>
@@ -433,13 +452,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   /**
    * What the history says for the header, beneath whatever a process reports:
-   * the last reply (when, the cache's lifetime) and the context it left, with
+   * the mode the chat continues in, the last reply (when, the cache's
+   * lifetime) and the context it left, with
    * the window size a run of this chat (or of its model) last reported when
    * there is one that fits.
    */
   const historyHeader = (sessionId: string, last: LastReply | undefined): ChatHeaderInfo => {
-    const mode = db.getPermissionMode(sessionId);
-    const permissions = mode === undefined ? {} : { permissionMode: mode };
+    const permissions = { permissionMode: host.permissionModeOf(sessionId) };
     if (!last) return permissions;
     const max = db.contextWindow(sessionId, last.model);
     const used = last.contextTokens;
@@ -637,6 +656,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const v = await view(p.sessionId);
     // Read after the view so a status change during the history read is reflected.
     const summary = catalog.summary(p.sessionId)!;
+    const shell = host.get(p.sessionId)?.command();
     const n = Math.max(0, Math.floor(p.tail));
     const items = n === 0 ? [] : v.items.slice(-n);
     return {
@@ -649,6 +669,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       promptSuggestion: v.promptSuggestion ?? null,
       queued: v.queued,
       movedTo: deps.awayTo?.(p.sessionId) ?? null,
+      ...(shell ? { shell } : {}),
     };
   });
 
@@ -790,6 +811,16 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return s;
   };
   router.register('chat.send', send);
+  // Protocol 12: starts the chat's process without a message (the MCP panel needs one to ask).
+  router.register('chat.wake', async (p) => {
+    if (deps.isMoving?.(p.sessionId)) {
+      throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being moved to another machine');
+    }
+    const away = deps.awayTo?.(p.sessionId);
+    if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
+    await resumedOrLive(p.sessionId);
+    return {};
+  });
 
   router.register('chat.markSeen', async (p) => {
     markSeen(p.sessionId);
@@ -933,12 +964,20 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         const list = (await s.supportedCommands()).map(toCommand);
         commandsByCwd.set(s.cwd, list);
         lastCommands = list;
+        if (list.length > 0) {
+          db.setUiState(`${COMMANDS_KEY}:${s.cwd}`, list);
+          db.setUiState(COMMANDS_KEY, list);
+        }
         return list;
       } catch (err) {
         deps.onError(err, `supportedCommands (session ${s.sessionId})`);
       }
     }
-    return (cwd === undefined ? undefined : commandsByCwd.get(cwd)) ?? lastCommands ?? [];
+    const own =
+      cwd === undefined
+        ? undefined
+        : (commandsByCwd.get(cwd) ?? storedCommands(db.getUiState(`${COMMANDS_KEY}:${cwd}`)));
+    return own ?? lastCommands ?? [];
   });
 
   router.register('chat.models', async (p) => {
@@ -968,5 +1007,5 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return [...(lastModels ?? []), ...codex];
   });
 
-  return { send, requireRunnable, release };
+  return { send, requireRunnable, release, resumedOrLive, activate };
 };
