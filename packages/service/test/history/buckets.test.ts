@@ -525,34 +525,110 @@ describe('buckets: auto-unarchive', () => {
     expect(t.events).toEqual([]); // nothing left to bring back
   });
 
-  it.each(['blocked', 'working'])(
-    'archives an external chat without a pid (%s) and keeps it hidden across polls',
-    async (state) => {
-      const t = await setup();
-      const stale = ext('session-5', '/work/proj-2', {
-        kind: 'background',
-        shortId: 'old123',
+  /** A background session listed without a process: stuck, or still running. */
+  const stuck = (state: string, extra: Partial<ExternalSession> = {}): ExternalSession =>
+    ext('session-5', '/work/proj-2', {
+      kind: 'background',
+      shortId: 'old123',
+      pid: undefined,
+      state,
+      ...extra,
+    });
+
+  it('archives a working background session without a pid and keeps it out of Running across polls', async () => {
+    const t = await setup();
+    const stale = stuck('working');
+    t.setExternals([stale]);
+    expect(await t.ids({ kind: 'running' })).toContain('session-5');
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    expect(
+      checkResume({
+        sessionId: 'session-5',
+        external: [stale],
+        lastModified: BASE,
+        now: BASE + 100 * DAY,
+      }).status,
+    ).toBe('blocked');
+    const restarted = new Buckets({ db: t.db, catalog: t.catalog, emit: () => {} });
+    for (const buckets of [t.buckets, restarted]) buckets.unarchiveRunning([stale]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
+    expect(await t.ids({ kind: 'active' })).not.toContain('session-5');
+    expect(await t.ids({ kind: 'running' })).not.toContain('session-5');
+    expect(t.catalog.counts().running).toBe(0);
+  });
+
+  it('archives a blocked background session without a pid but keeps it under Needs you', async () => {
+    const t = await setup();
+    const blocked = stuck('blocked', { waitingFor: 'Approve a command' });
+    t.setExternals([blocked]);
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    t.buckets.unarchiveRunning([blocked]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
+    expect(await t.ids({ kind: 'active' })).not.toContain('session-5');
+    // It may be waiting for real: archiving never hides a request from the user.
+    expect(await t.ids({ kind: 'needsYou' })).toContain('session-5');
+    expect(t.catalog.counts().needsYou).toBe(1);
+  });
+
+  it('refuses to archive a Codex thread or a terminal session that runs or waits without a pid', async () => {
+    const t = await setup();
+    const codexId = 'codex-0123abcd-0123-4567-89ab-0123456789ab';
+    t.setExternals([
+      stuck('blocked'),
+      ext(codexId, '/work/proj-0', {
+        kind: 'codex',
         pid: undefined,
-        state,
-      });
-      t.setExternals([stale]);
+        status: 'waiting',
+        waitingFor: 'Approve a Codex action',
+      }),
+      ext('session-6', '/work/proj-0', { kind: 'codex', pid: undefined, status: 'busy' }),
+      ext('session-7', '/work/proj-1', { pid: undefined, status: 'waiting' }),
+    ]);
+    // Several at once (multi-select): only the background session moves.
+    expect(await t.setBucket(['session-5', codexId, 'session-6', 'session-7'], 'archived')).toEqual(
+      {
+        updated: 1,
+        skipped: [
+          { sessionId: codexId, reason: 'RUNNING' },
+          { sessionId: 'session-6', reason: 'RUNNING' },
+          { sessionId: 'session-7', reason: 'RUNNING' },
+        ],
+      },
+    );
+    expect(t.catalog.summary('session-6')?.bucket).toBe('active');
+    expect(await t.ids({ kind: 'running' })).toContain('session-6');
+    expect(await t.ids({ kind: 'needsYou' })).toEqual(
+      expect.arrayContaining([codexId, 'session-5', 'session-7']),
+    );
+  });
+
+  it('a Codex thread archived while idle comes back when it waits, without a pid', async () => {
+    const t = await setup();
+    const codex = (status: string) =>
+      ext('session-6', '/work/proj-0', { kind: 'codex', pid: undefined, status });
+    t.setExternals([codex('idle')]);
+    expect(await t.setBucket(['session-6'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    t.buckets.unarchiveRunning([codex('waiting')]);
+    expect(t.catalog.summary('session-6')?.bucket).toBe('active');
+  });
+
+  it.each<[string, Partial<ExternalSession>]>([
+    ['state', { state: 'working' }],
+    ['status', { status: 'waiting' }],
+    ['waitingFor', { waitingFor: 'Answer a question' }],
+    ['short id', { shortId: 'new456' }],
+    ['start time (a restart)', { startedAt: BASE + 101 * DAY }],
+  ])(
+    'brings an archived pid-less background session back when its %s changes',
+    async (_, change) => {
+      const t = await setup();
+      const blocked = stuck('blocked', { waitingFor: 'Approve a command' });
+      t.setExternals([blocked]);
       expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
-      expect(
-        checkResume({
-          sessionId: 'session-5',
-          external: [stale],
-          lastModified: BASE,
-          now: BASE + 100 * DAY,
-        }).status,
-      ).toBe('blocked');
-      const restarted = new Buckets({ db: t.db, catalog: t.catalog, emit: () => {} });
-      for (const buckets of [t.buckets, restarted]) buckets.unarchiveRunning([stale]);
+      t.buckets.unarchiveRunning([blocked]);
       expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
-      expect(await t.ids({ kind: 'active' })).not.toContain('session-5');
-      expect(await t.ids({ kind: 'needsYou' })).not.toContain('session-5');
-      expect(t.catalog.counts().needsYou).toBe(0);
-      expect(await t.ids({ kind: 'running' })).not.toContain('session-5');
-      expect(t.catalog.counts().running).toBe(0);
+      t.buckets.unarchiveRunning([{ ...blocked, ...change }]);
+      expect(t.catalog.summary('session-5')?.bucket).toBe('active');
     },
   );
 
