@@ -241,12 +241,22 @@ describe('timeline view', () => {
       .mockResolvedValueOnce({ blocks: [block], pending: true })
       .mockRejectedValueOnce(new Error('Disconnected'))
       .mockResolvedValue({ blocks: [block] });
-    render(TimelineView, {
-      sessionId: 's',
-      load,
-      detail: async () => ({ items: [], hasMore: false }),
-    });
-    await waitFor(() => expect(load).toHaveBeenCalledTimes(3), { timeout: 5000 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      render(TimelineView, {
+        sessionId: 's',
+        load,
+        detail: async () => ({ items: [], hasMore: false }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(load).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1500); // asks again: fails
+      expect(load).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1500); // and again
+      expect(load).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the selected block drawn when it is scrolled far away, and focus returns to it', async () => {
