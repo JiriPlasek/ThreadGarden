@@ -151,8 +151,11 @@ export class Buckets {
       if (e.sessionId === undefined || !RUNNING.has(externalStatus(e))) return [];
       if (isPidlessBackground(e)) {
         const archived = this.db.externalArchiveOf(e.sessionId);
-        const activity = Math.max(e.startedAt, this.db.getSession(e.sessionId)?.lastModified ?? 0);
-        if (archived && archived.state === externalState(e) && activity <= archived.activityAt)
+        if (
+          archived &&
+          archived.state === externalState(e) &&
+          Math.max(e.startedAt, archived.lastModified) <= archived.activityAt
+        )
           return [];
       }
       return [e.sessionId];

@@ -6,7 +6,7 @@
  * Claude Code's data.
  */
 import './sqlite-warning.js';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import {
   ImageRefSchema,
   SettingsSchema,
@@ -49,6 +49,10 @@ export type ThreadgardenTitles = {
   generatedTitle: string | null;
 };
 
+/**
+ * A pid-less background session as the user archived it: its reported state and
+ * the time from which new history counts as new activity (`Buckets.unarchiveRunning`).
+ */
 export type ExternalArchive = { state: string; activityAt: number };
 
 /** v1.2: a chat's bucket (Threadgarden's own metadata). */
@@ -226,6 +230,9 @@ const SESSION_SELECT = `SELECT s.*, m.custom_title AS custom_title, COALESCE(m.p
   LEFT JOIN chat_titles ct ON ct.session_id = s.session_id`;
 
 export class Db implements LiveRegistry {
+  /** Prepared once: every 2 s poll asks it for each archived pid-less background session. */
+  private archiveOfStmt: StatementSync | undefined;
+
   constructor(readonly raw: DatabaseSync) {}
 
   close(): void {
@@ -814,14 +821,25 @@ export class Db implements LiveRegistry {
     });
   }
 
-  /** The external state deliberately archived, only while the chat remains archived. */
-  externalArchiveOf(sessionId: string): ExternalArchive | undefined {
-    const row = this.raw
-      .prepare(
-        "SELECT e.state, e.activity_at FROM external_archives e JOIN chat_buckets b USING (session_id) WHERE e.session_id = ? AND b.bucket = 'archived'",
-      )
-      .get(sessionId);
-    return row ? { state: row.state as string, activityAt: row.activity_at as number } : undefined;
+  /**
+   * The archived state of a pid-less background session, with its index row's
+   * last change (0 when not indexed); only while the chat is still archived.
+   */
+  externalArchiveOf(sessionId: string): (ExternalArchive & { lastModified: number }) | undefined {
+    this.archiveOfStmt ??= this.raw.prepare(
+      `SELECT e.state, e.activity_at, s.last_modified FROM external_archives e
+       JOIN chat_buckets b ON b.session_id = e.session_id AND b.bucket = 'archived'
+       LEFT JOIN sessions s ON s.session_id = e.session_id
+       WHERE e.session_id = ?`,
+    );
+    const row = this.archiveOfStmt.get(sessionId);
+    return row
+      ? {
+          state: row.state as string,
+          activityAt: row.activity_at as number,
+          lastModified: (row.last_modified as number | null) ?? 0,
+        }
+      : undefined;
   }
 
   /** Archived chats among `sessionIds` become active; returns those, in the given order. */
