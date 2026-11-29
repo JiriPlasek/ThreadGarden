@@ -53,7 +53,8 @@ export const applyStatus = <T extends ChatSummary>(
     ...cur,
     status: e.status,
     waitingFor: e.waitingFor,
-    ...(sortAt === undefined ? {} : { sortAt }),
+    // A message or a handoff is activity too: the row's time is never older than its place.
+    ...(sortAt === undefined ? {} : { sortAt, lastActivity: Math.max(cur.lastActivity, sortAt) }),
     unread: cur.unread && !busy,
     backFromHold: cur.backFromHold && !busy,
   };

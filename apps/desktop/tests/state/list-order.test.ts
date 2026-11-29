@@ -26,6 +26,10 @@ describe('a chat list taking chat.status', () => {
     expect(ids(up.items)).toEqual(['a', 'c', 'b']);
     const top = applyStatus(list(), 2, { status: 'working', sortAt: 400 }, false);
     expect(ids(top.items)).toEqual(['c', 'a', 'b']);
+    // Its time shows at least that activity; a newer one stays.
+    expect(top.items?.[0]).toMatchObject({ sortAt: 400, lastActivity: 400 });
+    const b = applyStatus(list(), 1, { status: 'idle', sortAt: 250 }, false).items?.[1];
+    expect(b).toMatchObject({ sortAt: 250, lastActivity: 900 });
     const stale = applyStatus(list(), 0, { status: 'history', sortAt: 50 }, false);
     expect(stale).toEqual({ refetch: false });
   });
