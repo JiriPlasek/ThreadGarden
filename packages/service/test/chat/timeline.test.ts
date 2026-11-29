@@ -176,6 +176,39 @@ describe('timeline projection', () => {
     expect(p.blocks[1]?.endedAt).toBeUndefined();
   });
 
+  it('keeps a prompt queued mid-turn in that turn instead of splitting it', () => {
+    const p = projectTimeline(
+      [
+        user('u'),
+        { kind: 'assistantText', id: 'a1', markdown: 'Working on it', streaming: false },
+        user('queued', T + 30_000),
+        agent('tool', { name: 'Bash', input: {} }),
+        { kind: 'assistantText', id: 'a2', markdown: 'Both done', streaming: false },
+        { kind: 'result', id: 'r', isError: false, ts: T + 60_000 },
+        user('next', T + 120_000),
+        { kind: 'result', id: 'r2', isError: false, ts: T + 180_000 },
+      ],
+      [],
+    );
+    expect(p.blocks.filter((b) => b.kind === 'turn')).toMatchObject([
+      { id: 'turn:u', status: 'completed', endedAt: T + 60_000, outcome: 'Both done' },
+      { id: 'turn:next', startedAt: T + 120_000 },
+    ]);
+    expect(p.items.get('turn:u')?.map((i) => i.id)).toContain('queued');
+  });
+
+  it('a prompt with no known time starts an untimed turn', () => {
+    const p = projectTimeline(
+      [
+        { kind: 'user', id: 'u', text: 'Old' },
+        { kind: 'result', id: 'r', isError: false },
+      ],
+      [],
+    );
+    expect(p.blocks[0]).toMatchObject({ title: 'Old', status: 'completed' });
+    expect(p.blocks[0]?.startedAt).toBeUndefined();
+  });
+
   it('only marks an unfinished last turn as live when the service says it is working', () => {
     expect(projectTimeline([user('u')], [], true).blocks[0]?.status).toBe('running');
     expect(projectTimeline([user('u')], []).blocks[0]?.status).toBe('unknown');
