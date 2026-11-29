@@ -232,6 +232,7 @@ const fromRow = (r: SessionRow, unread = false): ChatSummary => ({
   status: 'history',
   preview: previewOf(r),
   lastActivity: r.lastModified,
+  ...(r.totalTokens === undefined ? {} : { totalTokens: r.totalTokens }),
   pinned: r.pinned,
   live: false,
   external: null,
@@ -469,14 +470,16 @@ export class Catalog {
     if (this.cache) return this.cache;
     const projects = this.db.listProjects();
     const names = new Map(projects.map((p) => [p.projectId, p.displayName]));
-    const rows = this.db.listSessions({}, 1_000_000, undefined).items.map((r) => ({
-      sessionId: r.sessionId,
-      title: titleFor(r),
-      projectId: r.projectId,
-      projectName: names.get(r.projectId) ?? baseName(r.cwd ?? r.projectId),
-      lastActivity: r.lastModified,
-      bucket: r.bucket,
-    }));
+    const rows = this.db
+      .listSessions({}, 1_000_000, undefined, { tokens: false })
+      .items.map((r) => ({
+        sessionId: r.sessionId,
+        title: titleFor(r),
+        projectId: r.projectId,
+        projectName: names.get(r.projectId) ?? baseName(r.cwd ?? r.projectId),
+        lastActivity: r.lastModified,
+        bucket: r.bucket,
+      }));
     this.cache = {
       names,
       hidden: projects.filter((p) => p.hidden).map((p) => p.projectId),
