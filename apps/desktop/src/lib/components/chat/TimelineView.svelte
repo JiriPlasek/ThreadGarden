@@ -4,7 +4,7 @@
   import { RequestError } from '#lib/service/client.js';
   import { fullTime } from '#lib/format/time.js';
   import { elapsed, tokens } from './format';
-  import { layoutTimeline } from './timeline-layout';
+  import { gapDuration, layoutTimeline } from './timeline-layout';
   import ItemView from './items/ItemView.svelte';
   import ActivityStrip from './ActivityStrip.svelte';
   import { ACTIVITY_COLORS, activitySummary } from './timeline-activity';
@@ -21,8 +21,9 @@
     detail,
   }: {
     sessionId: string;
+    /** The chat's seq: when it moves, the timeline is read again (debounced). */
     revision?: number;
-    load: () => Promise<{ blocks: TimelineBlock[] }>;
+    load: () => Promise<{ blocks: TimelineBlock[]; pending?: true }>;
     detail: (blockId: string, offset: number) => Promise<{ items: ChatItem[]; hasMore: boolean }>;
   } = $props();
   let blocks = $state.raw<TimelineBlock[]>([]);
@@ -31,6 +32,7 @@
   let now = $state(Date.now());
   let scale = $state(2);
   let scrollArea = $state<HTMLDivElement | null>(null);
+  let scrollTop = $state(0);
   let viewportWidth = $state(0);
   let viewportHeight = $state(0);
   let outerWidth = $state(0);
@@ -44,11 +46,42 @@
   let closeButton = $state<HTMLButtonElement | null>(null);
   let trigger: HTMLButtonElement | null = null;
   let hasMore = $state(false);
+  /** The selected block as its details were read: they are read again only when it changes. */
+  let detailFor = '';
   let generation = 0;
   let refreshGeneration = 0;
-  let detailPages = 1;
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   const selected = $derived(blocks.find((b) => b.id === selectedId));
-  const layout = $derived(layoutTimeline(blocks, now, scale));
+  const running = $derived(blocks.some((b) => b.status === 'running'));
+  // `now` is part of the layout only while a block runs (its end is "now"): otherwise the
+  // layout, its `yOf` and every strip stay as they are.
+  const layout = $derived(layoutTimeline(blocks, running ? now : 0, scale));
+
+  // Only what is near the viewport is in the DOM (a long chat has thousands of blocks).
+  const OVERSCAN = 800;
+  const windowTop = $derived(scrollTop - Math.max(OVERSCAN, viewportHeight));
+  const windowBottom = $derived(
+    scrollTop + (viewportHeight || OVERSCAN) + Math.max(OVERSCAN, viewportHeight),
+  );
+  const near = (y: number, height = 0): boolean => y + height >= windowTop && y <= windowBottom;
+  const mainBlocks = $derived(layout.placed.filter((p) => p.lane === -1 && near(p.y, p.height)));
+  const laneBlocks = $derived(layout.placed.filter((p) => p.lane >= 0 && near(p.y, p.height)));
+  const ticks = $derived(layout.ticks.filter((t) => near(t.y - 24, 24)));
+  const waits = $derived(layout.waits.filter((w) => near(w.y, w.height)));
+  const lanes = $derived(Array.from({ length: layout.lanes }, (_, i) => i));
+  let scrollFrame = 0;
+  const onScroll = (element: HTMLDivElement): void => {
+    if (typeof requestAnimationFrame !== 'function') {
+      scrollTop = element.scrollTop;
+      return;
+    }
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      scrollTop = element.scrollTop;
+    });
+  };
+
   const durationOf = (b: TimelineBlock): string =>
     b.startedAt === undefined
       ? 'Time unknown'
@@ -59,14 +92,6 @@
           : 'End time unknown';
   const clock = (at: number): string =>
     new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const gapDuration = (ms: number): string => {
-    const days = Math.floor(ms / 86_400_000);
-    return days >= 7 && days % 7 === 0
-      ? `${days / 7} weeks`
-      : days > 0
-        ? `${days} days ${Math.floor(ms / 3_600_000) % 24}h`
-        : elapsed(ms);
-  };
   const label = (b: TimelineBlock): string =>
     `${b.kind === 'turn' ? 'Turn' : 'Agent'}: ${b.title} · ${b.status} · ${durationOf(b)}`;
   const description = (b: TimelineBlock): string =>
@@ -90,91 +115,207 @@
           ? 'border-emerald-500/25 bg-emerald-500/5'
           : 'border-border bg-muted/40';
 
+  const keys = new WeakMap<TimelineBlock, string>();
+  /** Everything a block shows, as a string: equal strings, same block. */
+  const blockKey = (b: TimelineBlock): string => {
+    let key = keys.get(b);
+    if (key === undefined) {
+      const a = b.activity;
+      key = [
+        b.kind,
+        b.title,
+        b.outcome,
+        b.status,
+        b.startedAt,
+        b.promptAt,
+        b.endedAt,
+        b.toolCount,
+        b.agentCount,
+        b.tokens,
+        b.model,
+        a
+          ? [
+              a.startedAt,
+              a.endedAt,
+              a.binMs,
+              a.bins,
+              a.prompts,
+              a.replies,
+              a.reasoning,
+              a.toolCalls,
+              a.longestTool?.name,
+              a.longestTool?.durationMs,
+            ].join('/')
+          : '',
+      ].join('|');
+      keys.set(b, key);
+    }
+    return key;
+  };
+  /** The new blocks, keeping each unchanged one (and the list, if none changed) as it was. */
+  const merged = (next: TimelineBlock[]): TimelineBlock[] => {
+    const old = new Map(blocks.map((b) => [b.id, b]));
+    let same = next.length === blocks.length;
+    const out = next.map((b, i) => {
+      const previous = old.get(b.id);
+      const kept = previous && blockKey(previous) === blockKey(b) ? previous : b;
+      if (kept !== blocks[i]) same = false;
+      return kept;
+    });
+    return same ? blocks : out;
+  };
+  const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
   const refresh = async (id = sessionId): Promise<void> => {
     const token = ++refreshGeneration;
+    clearTimeout(pendingTimer);
     try {
       const response = await load();
       if (id !== sessionId || token !== refreshGeneration) return;
-      blocks = response.blocks.filter(
-        (b) => b.startedAt !== undefined && (b.endedAt !== undefined || b.status === 'running'),
+      now = Date.now();
+      blocks = merged(
+        response.blocks.filter(
+          (b) => b.startedAt !== undefined && (b.endedAt !== undefined || b.status === 'running'),
+        ),
       );
       error = null;
-      if (selectedId && blocks.some((b) => b.id === selectedId)) void readDetails(selectedId);
+      // Some agents are still being read: come back for them while the Timeline is shown.
+      if (response.pending) pendingTimer = setTimeout(() => void refresh(id), 1500);
+      const shown = selectedId ? blocks.find((b) => b.id === selectedId) : undefined;
+      if (shown && blockKey(shown) !== detailFor) void reloadDetails(shown);
     } catch (err) {
       if (id === sessionId && token === refreshGeneration)
         error =
           err instanceof RequestError && err.code === 'METHOD_NOT_FOUND'
             ? 'Timeline needs a newer service on this machine. Update it or switch back to Chat.'
-            : err instanceof Error
-              ? err.message
-              : String(err);
+            : errorText(err);
     } finally {
       if (id === sessionId && token === refreshGeneration) loading = false;
     }
   };
+  // The revision the last read covered: only a change after it reads again.
+  let seenRevision = untrack(() => revision);
   $effect(() => {
     const id = sessionId;
-    blocks = [];
-    selectedId = null;
-    loading = true;
-    untrack(() => void refresh(id));
-    const timer = setInterval(() => {
-      now = Date.now();
-      if (blocks.some((b) => b.status === 'running')) void refresh(id);
-    }, 5000);
+    untrack(() => {
+      blocks = [];
+      selectedId = null;
+      details = [];
+      loading = true;
+      seenRevision = revision;
+      void refresh(id);
+    });
     return () => {
-      clearInterval(timer);
       generation++;
       refreshGeneration++;
+      clearTimeout(pendingTimer);
     };
   });
   $effect(() => {
-    void revision;
+    const r = revision;
+    if (r === seenRevision) return;
+    seenRevision = r;
+    // Bursts of changes (a streaming reply) coalesce into one read.
     const timer = setTimeout(() => void refresh(), 350);
     return () => clearTimeout(timer);
   });
-  const readDetails = async (id: string, showLoading = false): Promise<void> => {
+  // Ticks only while something runs: its block grows to "now" and its state is read again.
+  $effect(() => {
+    if (!running) return;
+    const id = sessionId;
+    const timer = setInterval(() => {
+      now = Date.now();
+      void refresh(id);
+    }, 5000);
+    return () => clearInterval(timer);
+  });
+
+  /** `items` merged into `list` by id: updated in place, new ones appended. */
+  const upsert = (list: readonly ChatItem[], items: readonly ChatItem[]): ChatItem[] => {
+    const at = new Map(list.map((item, i) => [item.id, i]));
+    const out = [...list];
+    for (const item of items) {
+      const i = at.get(item.id);
+      if (i === undefined) {
+        at.set(item.id, out.length);
+        out.push(item);
+      } else out[i] = item;
+    }
+    return out;
+  };
+  /** The selected block's first page. */
+  const inspect = async (id: string, focus = false): Promise<void> => {
     const token = ++generation;
-    if (showLoading) detailLoading = true;
+    selectedId = id;
+    const block = blocks.find((b) => b.id === id);
+    detailFor = block ? blockKey(block) : '';
+    details = [];
+    hasMore = false;
     detailError = null;
+    detailLoading = true;
+    if (focus) {
+      await tick();
+      closeButton?.focus();
+    }
     try {
-      const items: ChatItem[] = [];
-      let more = false;
-      const pages = detailPages;
-      for (let page = 0; page < pages; page++) {
-        const r = await detail(id, items.length);
-        if (token !== generation) return;
-        items.push(...r.items);
-        more = r.hasMore;
-        if (!more || r.items.length === 0) break;
-      }
+      const r = await detail(id, 0);
       if (token !== generation) return;
-      details = items;
-      hasMore = more;
+      details = upsert([], r.items);
+      hasMore = r.hasMore;
     } catch (err) {
-      if (token === generation) detailError = err instanceof Error ? err.message : String(err);
+      if (token !== generation) return;
+      detailError = errorText(err);
+      detailFor = '';
     } finally {
       if (token === generation) detailLoading = false;
     }
   };
-  const inspect = async (id: string, more = false): Promise<void> => {
-    selectedId = id;
-    if (more) detailPages++;
-    else {
-      detailPages = 1;
-      details = [];
-      hasMore = false;
-    }
+  /** The page after what is shown; nothing moves unless it arrives. */
+  const loadMore = async (id: string): Promise<void> => {
+    const token = ++generation;
+    detailError = null;
     detailLoading = true;
-    if (!more) {
-      await tick();
-      closeButton?.focus();
+    try {
+      const r = await detail(id, details.length);
+      if (token !== generation) return;
+      details = upsert(details, r.items);
+      hasMore = r.hasMore;
+    } catch (err) {
+      if (token === generation) detailError = errorText(err);
+    } finally {
+      if (token === generation) detailLoading = false;
     }
-    await readDetails(id, true);
+  };
+  /** The selected block changed: read again as much as is shown. */
+  const reloadDetails = async (block: TimelineBlock): Promise<void> => {
+    const token = ++generation;
+    detailFor = blockKey(block);
+    const want = Math.max(1, details.length);
+    try {
+      let items: ChatItem[] = [];
+      let more = false;
+      do {
+        const r = await detail(block.id, items.length);
+        if (token !== generation) return;
+        const before = items.length;
+        items = upsert(items, r.items);
+        more = r.hasMore;
+        if (items.length === before) break;
+      } while (more && items.length < want);
+      details = items;
+      hasMore = more;
+      detailError = null;
+    } catch (err) {
+      if (token !== generation) return;
+      detailError = errorText(err);
+      detailFor = '';
+    } finally {
+      if (token === generation) detailLoading = false;
+    }
   };
   const openBlock = (id: string, button: HTMLButtonElement): void => {
     trigger = button;
-    void inspect(id);
+    void inspect(id, true);
   };
   const close = (): void => {
     selectedId = null;
@@ -184,10 +325,11 @@
   const zoom = (factor: number): void => {
     scale = Math.max(0.25, Math.min(256, scale * factor));
   };
+  const ACTIVITY_NAMES = ['Tool pending', 'Reasoning', 'User message', 'Assistant response'];
 </script>
 
 {#snippet gridLines()}
-  {#each layout.ticks as t}
+  {#each ticks as t (t.at)}
     <div
       aria-hidden="true"
       class="pointer-events-none absolute inset-x-0 border-t border-border/60"
@@ -198,7 +340,7 @@
 
 {#snippet colorKey()}
   <div class="flex flex-col items-start gap-1">
-    {#each ['Tool pending', 'Reasoning', 'User message', 'Assistant response'] as name, channel}
+    {#each ACTIVITY_NAMES as name, channel (name)}
       <span class="inline-flex items-center gap-1"
         ><span
           class="inline-block size-2 shrink-0 rounded-sm"
@@ -282,6 +424,7 @@
       bind:offsetHeight={outerHeight}
       data-timeline-scroll
       class="min-h-0 flex-1 overflow-auto"
+      onscroll={(e) => onScroll(e.currentTarget)}
       onwheel={(e) => {
         if (e.ctrlKey) {
           e.preventDefault();
@@ -295,7 +438,7 @@
       >
         <div class="sticky left-0 w-20 shrink-0 bg-background p-2">Time</div>
         <div class="sticky left-20 w-60 shrink-0 border-x bg-background p-2">Main chat</div>
-        {#each Array(layout.lanes) as _, lane}<div class="w-45 shrink-0 border-r p-2">
+        {#each lanes as lane (lane)}<div class="w-45 shrink-0 border-r p-2">
             Agent lane {lane + 1}
           </div>{/each}
       </div>
@@ -307,7 +450,7 @@
         <div
           class="sticky left-0 z-20 w-20 shrink-0 bg-background/95 text-[0.625rem] text-muted-foreground"
         >
-          {#each layout.ticks as t}<time
+          {#each ticks as t (t.at)}<time
               data-timeline-tick
               class="absolute right-0 left-2 -translate-y-full border-b border-border/60 pb-0.5 leading-3"
               style:top="{t.y}px"
@@ -323,7 +466,7 @@
         </div>
         <div class="sticky left-20 z-10 w-60 shrink-0 border-x bg-background/95">
           {@render gridLines()}
-          {#each layout.waits as wait}<div
+          {#each waits as wait (wait.start)}<div
               class="pointer-events-none absolute inset-x-2 overflow-hidden rounded border-l-2 border-dashed border-muted-foreground/40 px-2 text-[0.625rem] text-muted-foreground"
               style:top="{wait.y}px"
               style:height="{wait.height}px"
@@ -331,7 +474,7 @@
             >
               {#if wait.height >= 20}Waiting for next message · {elapsed(wait.duration)}{/if}
             </div>{/each}
-          {#each layout.placed.filter((b) => b.lane === -1) as p (p.block.id)}
+          {#each mainBlocks as p (p.block.id)}
             <button
               class="absolute inset-x-2 grid content-start overflow-hidden rounded border pr-2 pl-3 text-left text-xs hover:ring-2 focus-visible:ring-2 {tint(
                 p.block,
@@ -375,12 +518,12 @@
         </div>
         <div class="relative flex-1">
           <div class="pointer-events-none absolute inset-0 flex" aria-hidden="true">
-            {#each Array(layout.lanes) as _}
+            {#each lanes as lane (lane)}
               <div class="h-full w-45 shrink-0 border-r"></div>
             {/each}
           </div>
           {@render gridLines()}
-          {#each layout.placed.filter((b) => b.lane >= 0) as p (p.block.id)}
+          {#each laneBlocks as p (p.block.id)}
             <button
               class="absolute grid w-41 content-start overflow-hidden rounded border pr-2 pl-3 text-left text-xs hover:ring-2 focus-visible:ring-2 {tint(
                 p.block,
@@ -419,11 +562,11 @@
             </button>
           {/each}
         </div>
-        {#each layout.gaps as gap}<div
+        {#each layout.gaps as gap (gap.start)}<div
             class="pointer-events-none absolute inset-x-20 z-20 border-y border-dashed bg-muted/95 px-3 py-1 text-[0.6875rem] text-muted-foreground"
             style:top="{gap.y}px"
           >
-            ⋯ {gapDuration(gap.end - gap.start)} with no recorded activity ⋯
+            ⋯ {gapDuration(gap.end - gap.start, elapsed)} with no recorded activity ⋯
           </div>{/each}
         {#if layout.nowY !== undefined}<div
             class="pointer-events-none absolute inset-x-0 z-20 border-t border-blue-500"
@@ -467,7 +610,10 @@
       <div class="min-h-0 flex-1 overflow-y-auto p-4">
         {#each details as item (item.id)}<div class="mb-4"><ItemView {item} /></div>{/each}
         {#if detailError}<p role="alert" class="text-sm text-destructive">{detailError}</p>
-          <button class="text-xs underline" onclick={() => void inspect(selected!.id)}>Retry</button
+          <button
+            class="text-xs underline"
+            onclick={() => void (details.length ? loadMore(selected!.id) : inspect(selected!.id))}
+            >Retry</button
           >{/if}
         {#if detailLoading}<p role="status" class="text-xs text-muted-foreground">
             Loading messages…
@@ -477,7 +623,7 @@
           </p>{/if}
         {#if hasMore && !detailLoading}<button
             class="rounded border px-3 py-2 text-xs"
-            onclick={() => void inspect(selected!.id, true)}>Load more messages</button
+            onclick={() => void loadMore(selected!.id)}>Load more messages</button
           >{/if}
       </div>
     </aside>
