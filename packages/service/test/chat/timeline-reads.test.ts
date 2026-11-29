@@ -265,3 +265,56 @@ describe('timeline agent details', () => {
     expect(h.onError).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('timeline reads when the Timeline closes or several are open', () => {
+  const many = (prefix: string, n: number): TimelineProjection => {
+    const blocks = Array.from({ length: n }, (_, i) => agentBlock({ id: `agent:${prefix}${i}` }));
+    return {
+      blocks,
+      items: new Map(blocks.map((b) => [b.id, [launch]])),
+      agents: new Map(blocks.map((b, i) => [b.id, `${prefix}-${i}`])),
+    };
+  };
+
+  it('closing drops its waiting reads at once, and another chat is not starved meanwhile', async () => {
+    const gates: (() => void)[] = [];
+    const order: string[] = [];
+    const h = setup(
+      async () => {
+        await new Promise<void>((r) => gates.push(r));
+        return [child(1)];
+      },
+      { agentWaitMs: 5 },
+    );
+    h.getSubagentMessages.mockImplementation(async (id: string, agent: string) => {
+      order.push(`${id}/${agent}`);
+      await new Promise<void>((r) => gates.push(r));
+      return [child(1)];
+    });
+    h.reads.touch('big');
+    await h.reads.withAgentActivity('big', many('a', 50), 'r');
+    h.reads.touch('small');
+    await h.reads.withAgentActivity('small', many('b', 2), 'r');
+    expect(order).toEqual(['big/a-0', 'big/a-1']);
+    // One slot frees: the waiting small chat goes before the big one's 48 others.
+    gates.shift()!();
+    await vi.waitFor(() => expect(order).toContain('small/b-0'));
+    h.reads.close('big');
+    while (gates.length) {
+      gates.shift()!();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await vi.waitFor(() => expect(order).toContain('small/b-1'));
+    expect(order.filter((o) => o.startsWith('big/'))).toHaveLength(2);
+  });
+
+  it('closing frees its paged details', async () => {
+    const h = setup(() => Array.from({ length: 300 }, (_, i) => child(i)));
+    h.reads.touch('s');
+    await h.reads.detail('s', projection(), 'agent:call', 0);
+    h.reads.close('s');
+    await h.reads.detail('s', projection(), 'agent:call', 100);
+    // Read again from the start: nothing was kept.
+    expect(h.getSubagentMessages.mock.calls.map((c) => c[2]?.offset)).toEqual([0, 0]);
+  });
+});

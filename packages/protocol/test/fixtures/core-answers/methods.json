@@ -66,6 +66,7 @@
     "chat.since",
     "chat.stopTask",
     "chat.timeline",
+    "chat.timelineClose",
     "chat.timelineDetail",
     "chat.wake",
     "chat.withdraw",

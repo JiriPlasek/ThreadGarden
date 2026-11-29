@@ -673,6 +673,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       throw new ServiceError('NOT_FOUND', 'This timeline block is no longer available');
     return timelineReads.detail(p.sessionId, projection, p.blockId, p.offset);
   });
+  router.register('chat.timelineClose', async (p) => {
+    timelineReads.close(p.sessionId);
+    return {};
+  });
 
   router.register('chat.open', async (p) => {
     if (!catalog.summary(p.sessionId)) {

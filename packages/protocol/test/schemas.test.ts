@@ -124,6 +124,7 @@ describe('protocol schemas', () => {
       'chat.older',
       'chat.timeline',
       'chat.timelineDetail',
+      'chat.timelineClose',
       'chat.since',
       'chat.create',
       'chat.send',

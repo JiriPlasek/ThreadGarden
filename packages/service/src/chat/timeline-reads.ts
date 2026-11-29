@@ -6,9 +6,9 @@ import { timelineActivity } from './timeline-activity.js';
 
 /**
  * How long one Timeline read keeps a chat "shown". The desktop asks again on
- * every change and every 5 s while something runs; once it stops (the user
- * left the Timeline), agent reads not yet started are skipped and a live
- * chat stops recording reply timing.
+ * every change and every 5 s while something runs, and says when the user
+ * leaves (`chat.timelineClose`); a desktop that cannot (a machine without the
+ * method) just stops asking, and agent reads not yet started are skipped.
  */
 export const TIMELINE_LEASE_MS = 30_000;
 /** Items per `chat.timelineDetail` page. */
@@ -81,7 +81,10 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
   const readers = new Map<string, DetailReader>();
   let detailChars = 0;
   let reading = 0;
-  const waiting: (() => void)[] = [];
+  /** Reads waiting for a slot, per chat. */
+  const queues = new Map<string, ((go: boolean) => void)[]>();
+  /** Reads under way, per chat. */
+  const active = new Map<string, number>();
 
   const dropReaders = (sessionId: string): void => {
     for (const [key, reader] of readers) {
@@ -103,15 +106,49 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
   };
   const shown = (sessionId: string): boolean => (leases.get(sessionId) ?? -Infinity) > deps.now();
 
-  const limited = async <T>(run: () => Promise<T>): Promise<T> => {
-    while (reading >= AGENT_READERS) await new Promise<void>((r) => waiting.push(r));
-    reading++;
+  /**
+   * Starts waiting reads while slots are free: the chat with the fewest reads under
+   * way first, round-robin, so one chat's backlog (hundreds of agents) never holds
+   * every slot while another chat's Timeline waits.
+   */
+  const startWaiting = (): void => {
+    while (reading < AGENT_READERS) {
+      let pick: string | undefined;
+      for (const id of queues.keys())
+        if (pick === undefined || (active.get(id) ?? 0) < (active.get(pick) ?? 0)) pick = id;
+      if (pick === undefined) return;
+      const queue = queues.get(pick)!;
+      const go = queue.shift()!;
+      queues.delete(pick);
+      if (queue.length > 0) queues.set(pick, queue); // to the back of the line
+      reading++;
+      active.set(pick, (active.get(pick) ?? 0) + 1);
+      go(true);
+    }
+  };
+  /** Runs `run` in a read slot; false when `sessionId`'s Timeline closed before its turn. */
+  const limited = async (sessionId: string, run: () => Promise<void>): Promise<boolean> => {
+    const go = await new Promise<boolean>((resolve) => {
+      queues.set(sessionId, [...(queues.get(sessionId) ?? []), resolve]);
+      startWaiting();
+    });
+    if (!go) return false;
     try {
-      return await run();
+      await run();
+      return true;
     } finally {
       reading--;
-      waiting.shift()?.();
+      const left = (active.get(sessionId) ?? 1) - 1;
+      if (left > 0) active.set(sessionId, left);
+      else active.delete(sessionId);
+      startWaiting();
     }
+  };
+  /** Drops `sessionId`'s waiting reads at once. */
+  const cancel = (sessionId: string): void => {
+    const queue = queues.get(sessionId) ?? [];
+    queues.delete(sessionId);
+    for (const go of queue) go(false);
   };
 
   const keep = (key: string, hit: AgentHit): void => {
@@ -148,7 +185,7 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
       chars: previous?.chars ?? 200,
       counted: 0,
     };
-    hit.read = limited(async () => {
+    hit.read = limited(sessionId, async () => {
       // The user left the Timeline before this read's turn came: skip it, read it next time.
       if (!shown(sessionId)) {
         hit.signature = '';
@@ -172,6 +209,9 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
       );
       hit.chars = 200 + (hit.activity?.bins.length ?? 0);
     })
+      .then((ran) => {
+        if (!ran) hit.signature = ''; // closed before its turn: read it next time
+      })
       .catch((err: unknown) => {
         // A missing or unreadable child transcript must not hide its parent's timeline.
         hit.failed = true;
@@ -373,5 +413,14 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
     detail,
     /** The chat was released (moved, ended): its paged details go. */
     forget: dropReaders,
+    /**
+     * The user left `sessionId`'s Timeline (`chat.timelineClose`): its waiting reads
+     * are dropped at once and its paged details freed. Cached activity stays.
+     */
+    close: (sessionId: string): void => {
+      leases.delete(sessionId);
+      cancel(sessionId);
+      dropReaders(sessionId);
+    },
   };
 };

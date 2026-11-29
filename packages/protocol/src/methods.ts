@@ -289,6 +289,12 @@ export const methods = {
     }),
     z.object({ items: z.array(ChatItemSchema), hasMore: z.boolean() }),
   ),
+  /**
+   * The user left the chat's Timeline: its agent reads still waiting are
+   * dropped and its paged details freed. A machine without it answers
+   * METHOD_NOT_FOUND, which the desktop ignores (its reads stop within 30 s).
+   */
+  'chat.timelineClose': def(sessionIdOnly, empty),
   'chat.since': def(
     z.object({ sessionId: z.string(), seq: z.number() }),
     z.object({

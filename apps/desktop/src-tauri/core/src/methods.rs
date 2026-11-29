@@ -363,6 +363,7 @@ pub const REFUSED: &[&str] = &[
     "chat.older",
     "chat.timeline",
     "chat.timelineDetail",
+    "chat.timelineClose",
     "chat.since",
     "chat.create",
     "chat.send",
