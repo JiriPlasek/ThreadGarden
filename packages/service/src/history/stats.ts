@@ -218,13 +218,15 @@ export class StatsCollector {
 
   private reply(r: Rec, msg: Rec): void {
     const rawModel = str(msg.model)?.trim();
+    const main = r.isSidechain !== true && (r.parent_tool_use_id ?? null) === null;
+    const actual = timeOf(r);
+    // A synthetic reply (an API error, a usage limit) ends a turn too: a handoff.
+    if (main && actual !== undefined) {
+      this.lastReplyAt = Math.max(this.lastReplyAt ?? actual, actual);
+    }
     if (rawModel === SYNTHETIC_MODEL) return;
     const t = this.time(r);
     const day = this.dayOf(t);
-    const main = r.isSidechain !== true && (r.parent_tool_use_id ?? null) === null;
-    const actual = timeOf(r);
-    if (main && actual !== undefined)
-      this.lastReplyAt = Math.max(this.lastReplyAt ?? actual, actual);
     const id = str(r.codex_turn_id) ?? str(msg.id);
     const key = id ? `id:${id}` : `anon:${this.anonymous++}`;
     const usage = isRec(msg.usage) ? msg.usage : undefined;

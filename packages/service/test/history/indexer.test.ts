@@ -499,7 +499,8 @@ describe('Indexer statistics', () => {
         if (e.event === 'sessions.changed')
           changed.push((e.data as { sessionIds: string[] }).sessionIds);
       },
-      { platform: 'linux', gitCommonDir: () => null, now: () => 0 },
+      // `running`: no reply counts, so only the user messages move these.
+      { platform: 'linux', gitCommonDir: () => null, now: () => 0, running: () => true },
     );
     await indexer.fullSync();
     forgetStats(db);
@@ -566,6 +567,63 @@ describe('Indexer statistics', () => {
     await indexer.refresh(['session-0', 'session-1']);
     expect(db.getSession('session-0')?.sortAt).toBe(busy.lastUserAt);
     expect(db.getSession('session-1')?.sortAt).toBe(settled.lastReplyAt);
+  });
+
+  it('takes a fresh reply as the end of the turn only once it has settled', async () => {
+    const adapter = generateCorpus({
+      sessions: 1,
+      projects: 1,
+      bigSessionMessages: 0,
+      recent: { now: NOW, days: 30 },
+    });
+    const db = openDb(':memory:');
+    let now = NOW + 3_600_000;
+    const pending: (() => void)[] = [];
+    const changed: string[][] = [];
+    const indexer = new Indexer(
+      adapter,
+      db,
+      (e) => {
+        if (e.event === 'sessions.changed') {
+          changed.push((e.data as { sessionIds: string[] }).sessionIds);
+        }
+      },
+      {
+        platform: 'linux',
+        gitCommonDir: () => null,
+        now: () => now,
+        timers: {
+          setTimeout: (fn) => pending.push(fn),
+          clearTimeout: () => {},
+        },
+      },
+    );
+    await indexer.fullSync();
+    // Written to in a terminal nothing watches: a prompt, then a reply seconds ago.
+    const s = adapter.sessions.get('session-0')!;
+    const at = (t: number) => new Date(t).toISOString();
+    s.messages.push(
+      {
+        ...sm('user', { role: 'user', content: 'go on' }),
+        timestamp: at(now - 20_000),
+      } as SessionMessage,
+      {
+        ...sm('assistant', { role: 'assistant', id: 'fresh', model: 'm', content: [] }),
+        timestamp: at(now - 10_000),
+      } as SessionMessage,
+    );
+    s.info = { ...s.info, lastModified: s.info.lastModified + 1 };
+    await indexer.refresh(['session-0']);
+    // It may still be streaming: the prompt counts, the reply waits.
+    expect(db.getSession('session-0')?.sortAt).toBe(now - 20_000);
+    expect(pending).toHaveLength(1);
+    changed.length = 0;
+    now += 60_000;
+    pending[0]!();
+    await indexer.backfillStats(); // waits for the queue
+    await new Promise((r) => setTimeout(r, 0));
+    expect(db.getSession('session-0')?.sortAt).toBe(now - 70_000);
+    expect(changed).toEqual([['session-0']]);
   });
 
   it('lets a refresh run between backfill batches', async () => {

@@ -321,5 +321,8 @@ describe('sidebar user timestamp', () => {
     // A prompt with no reply yet: no handoff after it.
     expect(collect([assistant(100), user(200, 'next')]).lastReplyAt).toBeUndefined();
     expect(collect([assistant(100)]).lastReplyAt).toBe(100);
+    // A turn that ended on an error (a synthetic reply) handed back too.
+    const failed = collect([user(30, 'go'), assistant(90, { model: '<synthetic>' })]);
+    expect(failed.lastReplyAt).toBe(90);
   });
 });

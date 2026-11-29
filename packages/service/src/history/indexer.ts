@@ -13,7 +13,7 @@ import {
   projectPathFor,
   type GitCommonDir,
 } from './projects.js';
-import { STATS_VERSION, StatsCollector } from './stats.js';
+import { STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
 
 /**
  * Cap on indexed text per session, in characters (~2 MB of mostly-ASCII text).
@@ -33,6 +33,18 @@ const DELETE_BATCH = 8;
 export const BACKFILL_BATCH = 4;
 /** At most one `sessions.changed` per this many ms for the chats the backfill moved up. */
 export const BACKFILL_CHANGES_MS = 1_000;
+/** How old a chat's last reply must be to count as its turn's end on re-read (`Indexer.settled`). */
+export const REPLY_SETTLE_MS = 60_000;
+
+type Timers = {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+};
+
+const realTimers: Timers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+  clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+};
 const UNKNOWN_PROJECT = '(unknown)';
 
 const yieldLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -87,6 +99,8 @@ export type IndexerOptions = {
    * does not raise the chat's `sortAt` (`Db.replaceStats`). Default: none.
    */
   running?: (sessionId: string) => boolean;
+  /** For the settle re-check (`REPLY_SETTLE_MS`; tests); default real, unref'd timers. */
+  timers?: Timers;
 };
 
 /** Thrown inside a sync that `stop()` ended; never reported. */
@@ -115,6 +129,9 @@ export class Indexer {
   private movedAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
   private readonly turnRuns: (sessionId: string) => boolean;
+  private readonly timers: Timers;
+  /** Chats whose last reply is looked at again once settled (`settled`). */
+  private readonly settleTimers = new Map<string, unknown>();
 
   constructor(
     private readonly adapter: AgentAdapter,
@@ -131,6 +148,7 @@ export class Indexer {
     this.storeBacked = options.storeBacked ?? (() => []);
     this.now = options.now ?? Date.now;
     this.turnRuns = options.running ?? (() => false);
+    this.timers = options.timers ?? realTimers;
   }
 
   /**
@@ -139,6 +157,7 @@ export class Indexer {
    */
   stop(): Promise<void> {
     this.stopped = true;
+    for (const id of [...this.settleTimers.keys()]) this.clearSettle(id);
     return this.running;
   }
 
@@ -274,12 +293,39 @@ export class Indexer {
     this.check();
     // A session deleted meanwhile keeps no statistics.
     if (!this.db.getSession(sessionId)) return false;
-    return this.db.replaceStats(
-      sessionId,
-      stats.result(),
-      STATS_VERSION,
-      !this.turnRuns(sessionId),
-    );
+    const result = stats.result();
+    return this.db.replaceStats(sessionId, result, STATS_VERSION, this.settled(sessionId, result));
+  }
+
+  /**
+   * Whether the reply that ended the chat's last turn may raise it
+   * (`Db.replaceStats`): no turn of it runs that we know of (Threadgarden's
+   * own, one the poller sees working), and the reply is older than
+   * `REPLY_SETTLE_MS`, since a chat nothing watches (Codex in a terminal, a
+   * Claude Code without `claude agents`) may still be streaming. A reply too
+   * fresh is looked at again once it has settled, when nothing else changed.
+   */
+  private settled(sessionId: string, stats: SessionStats): boolean {
+    this.clearSettle(sessionId);
+    if (this.turnRuns(sessionId) || stats.lastReplyAt === undefined) return false;
+    if (this.now() - stats.lastReplyAt >= REPLY_SETTLE_MS) return true;
+    const timer = this.timers.setTimeout(() => {
+      this.settleTimers.delete(sessionId);
+      void this.serial(async () => {
+        if (await this.gatherStats(sessionId)) {
+          this.emit({ event: 'sessions.changed', data: { sessionIds: [sessionId] } });
+        }
+      }).catch((e: unknown) => this.onError(e, { sessionId, step: 'stats' }));
+    }, REPLY_SETTLE_MS);
+    this.settleTimers.set(sessionId, timer);
+    return false;
+  }
+
+  private clearSettle(sessionId: string): void {
+    const timer = this.settleTimers.get(sessionId);
+    if (timer === undefined) return;
+    this.timers.clearTimeout(timer);
+    this.settleTimers.delete(sessionId);
   }
 
   /**
@@ -453,7 +499,8 @@ export class Indexer {
       await yieldLoop();
     }
     this.check();
-    this.db.replaceStats(id, stats.result(), STATS_VERSION, !this.turnRuns(id));
+    const result = stats.result();
+    this.db.replaceStats(id, result, STATS_VERSION, this.settled(id, result));
     const stage = this.db.stageFts(id);
     try {
       for (const chunk of chunkText(parts.join('\n'))) {
