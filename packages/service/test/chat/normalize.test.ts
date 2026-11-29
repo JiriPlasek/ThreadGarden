@@ -1502,6 +1502,18 @@ describe('Normalizer: timeline timing', () => {
     expect(many.activityTimes().has('r0')).toBe(false);
   });
 
+  it('keeps at most `maxMinutes` minutes per item', () => {
+    let clock = 600_000;
+    const n = new Normalizer({ now: () => clock, observe: true, maxMinutes: 3 });
+    for (let i = 0; i < 10; i++) {
+      n.push(reply('long'));
+      clock += 60_000;
+    }
+    const o = n.activityTimes().get('long')!;
+    expect(o.minutes?.size).toBe(3);
+    expect(o.lastAt).toBe(600_000 + 9 * 60_000);
+  });
+
   it('gives a history prompt saved without a timestamp no time; live, the time it was pushed', () => {
     const [saved] = run(new Normalizer({ turnEnds: true, now: () => 42 }), [user('u', 'Hello')]);
     expect(saved).toMatchObject({ kind: 'user', text: 'Hello' });

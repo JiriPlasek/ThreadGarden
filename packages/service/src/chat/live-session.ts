@@ -336,6 +336,11 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** A turn is (or may be) in progress: new input is queued rather than starting a turn. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
+/**
+ * Minutes of reply timing kept per item live: with `MAX_OBSERVATIONS` items, the
+ * map stays within a few MB (a reply streaming longer keeps its first/last time).
+ */
+const LIVE_MINUTES = 60;
 
 export class LiveSession {
   private id = '';
@@ -344,7 +349,7 @@ export class LiveSession {
   private normalizer: Normalizer;
   /**
    * Reply timing, recorded as messages stream in (a few numbers per reply, at
-   * most `MAX_OBSERVATIONS` items): the transcript is read once while
+   * most `MAX_OBSERVATIONS` items, `LIVE_MINUTES` minutes each): the transcript is read once while
    * Threadgarden holds the chat, so this is the only record of its live turns.
    * Shared by each process's normalizer, so a restart keeps it.
    */
@@ -1688,6 +1693,7 @@ export class LiveSession {
       now: this.deps.now,
       observe: true,
       observations: this.timing,
+      maxMinutes: LIVE_MINUTES,
       ...(sentImages
         ? { imageNumbers: (uuid) => this.guard('sentImages.get', () => sentImages.get(uuid)) }
         : {}),

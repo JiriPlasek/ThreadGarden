@@ -98,6 +98,8 @@ export type NormalizerOptions = {
    * normalizer, so a restart keeps what was recorded). Default: its own.
    */
   observations?: Map<string, TimelineObservation>;
+  /** Minutes noted per item at most (default a day; a live session keeps fewer). */
+  maxMinutes?: number;
 };
 
 /** The last main-thread reply, for the chat header when no process reports one. */
@@ -154,6 +156,7 @@ export class Normalizer {
   /** Timeline timing per reply/reasoning item (only with `observe`). */
   private readonly observations: Map<string, TimelineObservation>;
   private readonly observing: boolean;
+  private readonly maxMinutes: number;
   /** A `compact_boundary` was shown and its summary message has not arrived yet. */
   private compactPending = false;
   private readonly turnEnds: boolean;
@@ -169,6 +172,7 @@ export class Normalizer {
     this.imageNumbers = opts.imageNumbers;
     this.observing = opts.observe ?? false;
     this.observations = opts.observations ?? new Map();
+    this.maxMinutes = opts.maxMinutes ?? MAX_MINUTES;
   }
 
   push(m: SDKMessage | SessionMessage): PushResult {
@@ -255,8 +259,9 @@ export class Normalizer {
       if (item.kind !== 'assistantText' && item.kind !== 'thinking') continue;
       const previous = this.observations.get(item.id);
       const minutes = previous?.minutes instanceof Set ? previous.minutes : new Set<number>();
-      // A day of minutes at most: the strips have at most 1,440 samples anyway.
-      if (minutes.size < MAX_MINUTES) minutes.add(Math.floor(at / 60000) * 60000);
+      // Bounded (the strips have at most 1,440 samples anyway); past it, firstAt/lastAt
+      // still cover the item.
+      if (minutes.size < this.maxMinutes) minutes.add(Math.floor(at / 60000) * 60000);
       const from = num(m.codex_item_started_at_ms);
       const to = num(m.codex_item_completed_at_ms);
       const knownInterval =
