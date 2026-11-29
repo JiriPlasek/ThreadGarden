@@ -498,16 +498,84 @@ test("the update notice opens the release's APK", async ({ page }) => {
   );
 });
 
-test('token volume fits before the time on the phone', async ({ page }) => {
+test('a chat row keeps its title and time beside both badges and a long token count', async ({
+  page,
+}) => {
+  // The widest row: 2 running, a scheduled message and "999.9K" (999,949 rounds no
+  // higher), made up on the way from Ubuntu's relay so nothing runs or gets sent.
+  const scheduled = {
+    id: 'phone-row-scheduled',
+    sessionId: 'session-3',
+    text: 'Carry on later',
+    imageCount: 0,
+    sendAt: Date.now() + 3_600_000,
+    createdAt: Date.now(),
+    state: 'pending',
+    afterLimitReset: false,
+    rescheduled: false,
+  };
+  await page.routeWebSocket(/127\.0\.0\.1/, (socket) => {
+    const server = socket.connectToServer();
+    const methods = new Map<unknown, string>();
+    socket.onMessage((data) => {
+      if (typeof data === 'string') {
+        const request = JSON.parse(data);
+        if (request.id !== undefined) methods.set(request.id, request.method);
+      }
+      server.send(data);
+    });
+    server.onMessage((data) => {
+      if (typeof data !== 'string') {
+        socket.send(data);
+        return;
+      }
+      const frame = JSON.parse(data);
+      const method = methods.get(frame.id);
+      if (method === 'scheduled.list' && Array.isArray(frame.result?.items)) {
+        frame.result.items = [...frame.result.items, scheduled];
+      } else if (frame.event === 'scheduled.changed' && Array.isArray(frame.data?.items)) {
+        frame.data.items = [...frame.data.items, scheduled];
+      } else if (Array.isArray(frame.result?.items)) {
+        frame.result.items = frame.result.items.map((item: { sessionId?: string }) =>
+          item.sessionId === 'session-3'
+            ? { ...item, runningTasks: 2, totalTokens: 999_949 }
+            : item,
+        );
+      } else {
+        socket.send(data);
+        return;
+      }
+      socket.send(JSON.stringify(frame));
+    });
+  });
   await openPhone(page);
   await openProject(page);
-  const chat = row(page, 'session-3');
-  const volume = chat.locator('[data-chat-volume]');
-  await expect(volume).toBeVisible();
-  const countBox = (await volume.boundingBox())!;
-  const timeBox = (await chat.locator('time').boundingBox())!;
+  // Scrolled to: chats other specs made sit above it.
+  const chat = await chatRow(page, 'session-3');
+  const volume = chat.getByRole('img', { name: '999.9K tokens' });
+  await expect(volume).toHaveText('999.9K');
+  const badge = chat.getByRole('img', { name: /^1 scheduled message/ });
+  const running = chat.getByText('2 running', { exact: true });
+  const time = chat.locator('time');
+  const title = chat.getByText(await titleOf('session-3'), { exact: true });
+  for (const part of [badge, running, volume, time, title]) await expect(part).toBeVisible();
+  await expect(time).not.toHaveText('');
+
+  // In order on one line, all inside the screen: badges, count, time.
+  const box = async (l: Locator) => (await l.boundingBox())!;
+  const titleBox = await box(title);
+  const badgeBox = await box(badge);
+  const runningBox = await box(running);
+  const countBox = await box(volume);
+  const timeBox = await box(time);
+  expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(badgeBox.x);
+  expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(runningBox.x);
+  expect(runningBox.x + runningBox.width).toBeLessThan(countBox.x);
   expect(countBox.x + countBox.width).toBeLessThan(timeBox.x);
   expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  // The title gives way (truncated) but still shows a few letters.
+  const natural = await title.evaluate((e) => e.scrollWidth);
+  expect(titleBox.width).toBeGreaterThanOrEqual(Math.min(40, natural - 1));
   await page.screenshot({ path: 'test-results/chat-volume-phone.png' });
 });
 
