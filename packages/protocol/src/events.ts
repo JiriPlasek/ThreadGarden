@@ -33,6 +33,12 @@ export const ChatStatusEventSchema = z.object({
    * predate it; empty when nothing waits.
    */
   queued: z.array(QueuedMessageSchema).optional(),
+  /**
+   * The chat's `sortAt` after a user message or a handoff in this run, so a
+   * list can move the chat without asking for its pages again. Absent from
+   * services that predate it, and before the run has had either.
+   */
+  sortAt: z.number().optional(),
 });
 export type ChatStatusEvent = z.infer<typeof ChatStatusEventSchema>;
 

@@ -31,6 +31,8 @@ const SLICE = 100;
 const DELETE_BATCH = 8;
 /** Sessions per turn of the statistics backfill (v1.3), between which refreshes may run. */
 export const BACKFILL_BATCH = 4;
+/** At most one `sessions.changed` per this many ms for the chats the backfill moved up. */
+export const BACKFILL_CHANGES_MS = 1_000;
 const UNKNOWN_PROJECT = '(unknown)';
 
 const yieldLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -77,6 +79,8 @@ export type IndexerOptions = {
    * as vanished.
    */
   storeBacked?: () => string[];
+  /** The clock that throttles the backfill's change events (tests); default `Date.now`. */
+  now?: () => number;
 };
 
 /** Thrown inside a sync that `stop()` ended; never reported. */
@@ -100,6 +104,10 @@ export class Indexer {
   private backfillDue = false;
   /** Sessions whose statistics could not be read; skipped by the backfill from then on. */
   private readonly statsFailed = new Set<string>();
+  /** Chats the backfill moved up the sidebar, not announced yet (`flushMoved`). */
+  private readonly moved = new Set<string>();
+  private movedAt = Number.NEGATIVE_INFINITY;
+  private readonly now: () => number;
 
   constructor(
     private readonly adapter: AgentAdapter,
@@ -114,6 +122,7 @@ export class Indexer {
     this.deferWhile = options.deferWhile ?? (() => false);
     this.historyOf = options.historyOf ?? ((): HistoryOptions => ({}));
     this.storeBacked = options.storeBacked ?? (() => []);
+    this.now = options.now ?? Date.now;
   }
 
   /**
@@ -195,9 +204,11 @@ export class Indexer {
           await this.serial(async () => {
             more = await this.backfillBatch();
           });
+          this.flushMoved(more);
           await yieldLoop();
         }
       } finally {
+        this.flushMoved(false);
         this.backfilling = null;
       }
     })();
@@ -216,7 +227,7 @@ export class Indexer {
         continue;
       }
       try {
-        await this.gatherStats(id);
+        if (await this.gatherStats(id)) this.moved.add(id);
       } catch (e) {
         if (e instanceof Stopped) throw e;
         this.statsFailed.add(id); // not retried until the next service start
@@ -226,9 +237,25 @@ export class Indexer {
     return ids.length === BACKFILL_BATCH;
   }
 
-  private async gatherStats(sessionId: string): Promise<void> {
+  /**
+   * A chat a statistics pass moved up the sidebar (a user message newer than
+   * its `sortAt`) must show it: lists hear of those chats in batches,
+   * at most one event per `BACKFILL_CHANGES_MS` while `throttled`, the rest at the end.
+   */
+  private flushMoved(throttled: boolean): void {
+    if (this.moved.size === 0) return;
+    const now = this.now();
+    if (throttled && now - this.movedAt < BACKFILL_CHANGES_MS) return;
+    this.movedAt = now;
+    const sessionIds = [...this.moved];
+    this.moved.clear();
+    this.emit({ event: 'sessions.changed', data: { sessionIds } });
+  }
+
+  /** True when the statistics moved the chat up the sidebar (`Db.replaceStats`). */
+  private async gatherStats(sessionId: string): Promise<boolean> {
     const row = this.db.getSession(sessionId);
-    if (!row) return;
+    if (!row) return false;
     const messages = await this.adapter.getSessionMessages(sessionId, this.historyOf(sessionId));
     const stats = new StatsCollector(row.createdAt ?? row.lastModified);
     for (let start = 0; start < messages.length; start += SLICE) {
@@ -238,9 +265,8 @@ export class Indexer {
     }
     this.check();
     // A session deleted meanwhile keeps no statistics.
-    if (this.db.getSession(sessionId)) {
-      this.db.replaceStats(sessionId, stats.result(), STATS_VERSION);
-    }
+    if (!this.db.getSession(sessionId)) return false;
+    return this.db.replaceStats(sessionId, stats.result(), STATS_VERSION);
   }
 
   /**

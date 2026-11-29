@@ -30,7 +30,7 @@ import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
 import { FileIndex } from './files/file-index.js';
 import { ExternalPoller, makeClaudeRunner, type ExternalSession } from './external/poller.js';
-import { externalStatus } from './external/resume-safety.js';
+import { externalSortTimes } from './external/sort-times.js';
 import { Buckets } from './history/buckets.js';
 import { Catalog, UNTITLED_TITLE, titleFor, type LiveChat } from './history/catalog.js';
 import { openDb, type Db } from './history/db.js';
@@ -1030,17 +1030,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           else titlesRef.current?.turnEnded(id);
         },
         // The sidebar moves a chat on the user's messages and on handoffs (the
-        // turn's end above, a request or question here), never on streamed output.
-        onUserMessage: (id, at) => {
-          if (opened.raiseSortAt(id, at)) {
-            emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
-          }
-        },
-        onNeedsYou: (id, at) => {
-          if (opened.raiseSortAt(id, at)) {
-            emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
-          }
-        },
+        // turn's end above, a request or question here), never on streamed
+        // output. The `chat.status` that follows carries the new `sortAt`, so
+        // lists move the chat without asking for their pages again.
+        onUserMessage: (id, at) => opened.raiseSortAt(id, at),
+        onNeedsYou: (id, at) => opened.raiseSortAt(id, at),
         // Ruling R29: running background tasks put a chat under Running, idle or not.
         onRunningTasks: (id) => emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } }),
         // v1.3 B: usage limits, and the scheduled send whose turn this was.
@@ -1262,24 +1256,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       buckets = bucketList;
       const externalsNow = opts.externals ?? (() => poller?.snapshot() ?? []);
-      let previousExternals = new Map<string, ChatStatus>();
+      const sortExternals = externalSortTimes((id, at) => opened.raiseSortAt(id, at), clock);
       bucketsRef.onExternals = () => {
         const entries = externalsNow();
-        const next = new Map<string, ChatStatus>();
-        let moved = false;
-        for (const entry of entries) {
-          if (!entry.sessionId) continue;
-          const status = externalStatus(entry);
-          const previous = previousExternals.get(entry.sessionId);
-          // A chat found already waiting has not just handed over.
-          if (previous !== undefined && previous !== 'needsYou' && status === 'needsYou') {
-            moved = opened.raiseSortAt(entry.sessionId, clock()) || moved;
-          }
-          next.set(entry.sessionId, status);
-        }
-        previousExternals = next;
         // `external.changed` follows (lists refetch on it); projects re-sort here.
-        if (moved) projectOrderRef.current?.notify();
+        if (sortExternals(entries)) projectOrderRef.current?.notify();
         bucketList.unarchiveRunning(entries);
       };
       projectOrder = new ProjectOrderNotifier({

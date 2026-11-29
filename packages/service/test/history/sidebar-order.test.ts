@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ExternalSession } from '../../src/external/poller.js';
+import { externalSortTimes } from '../../src/external/sort-times.js';
 import { Catalog, type ListOrder, type LiveChat } from '../../src/history/catalog.js';
 import { openDb } from '../../src/history/db.js';
 
@@ -156,5 +157,41 @@ describe('stable sidebar order', () => {
     t.setLive([lc('b', 'needsYou'), lc('c', 'working')]);
     expect(t.ids(undefined, 'status')).toEqual(['b', 'c', 'a']);
     expect(t.ids(undefined, 'stable')).toEqual(['a', 'c', 'b']);
+  });
+
+  it('moves a chat resumed in a terminal at once, before its transcript is read again', () => {
+    const t = setup();
+    let now = 5000;
+    const sortExternals = externalSortTimes(
+      (id, at) => t.db.raiseSortAt(id, at),
+      () => now,
+    );
+    const ext = (status: string): ExternalSession => ({
+      sessionId: 'a',
+      cwd: '/a',
+      kind: 'interactive',
+      startedAt: 50,
+      status,
+      pid: 1,
+      raw: {},
+    });
+    // Found at start-up, already running: from when its process started, no jump.
+    t.setExternals([ext('busy')]);
+    expect(sortExternals([ext('busy')])).toBe(false);
+    expect(t.ids()).toEqual(['c', 'b', 'a']);
+    // Its turn ends (a handoff), then the user writes in the terminal: idle → busy.
+    expect(sortExternals([ext('idle')])).toBe(true);
+    expect(t.ids()).toEqual(['a', 'c', 'b']);
+    now = 6000;
+    t.setExternals([ext('busy')]);
+    expect(sortExternals([ext('busy')])).toBe(true);
+    expect(t.ids()).toEqual(['a', 'c', 'b']);
+    expect(t.catalog.summary('a')).toMatchObject({ status: 'working', sortAt: 6000 });
+    // It hands over (a question), then the user answers: only the handoff moves it.
+    now = 7000;
+    expect(sortExternals([ext('waiting')])).toBe(true);
+    now = 8000;
+    expect(sortExternals([ext('busy')])).toBe(false);
+    expect(t.catalog.summary('a')?.sortAt).toBe(7000);
   });
 });

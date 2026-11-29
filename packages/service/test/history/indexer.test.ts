@@ -482,6 +482,44 @@ describe('Indexer statistics', () => {
     expect(db.searchFts('parity', 50).length).toBeGreaterThan(0);
   });
 
+  it('tells lists about the chats the backfill moves up, a batch at a time', async () => {
+    const adapter = generateCorpus({
+      sessions: 3 * BACKFILL_BATCH,
+      projects: 2,
+      bigSessionMessages: 0,
+      recent: { now: NOW, days: 30 },
+    });
+    const db = openDb(':memory:');
+    const changed: string[][] = [];
+    const indexer = new Indexer(
+      adapter,
+      db,
+      (e) => {
+        if (e.event === 'sessions.changed')
+          changed.push((e.data as { sessionIds: string[] }).sessionIds);
+      },
+      { platform: 'linux', gitCommonDir: () => null, now: () => 0 },
+    );
+    await indexer.fullSync();
+    forgetStats(db);
+    // As if their order came from before their last messages were known.
+    db.raw.exec('UPDATE sidebar_order SET sort_at = 0');
+    changed.length = 0;
+    await indexer.backfillStats();
+    // The first batch at once, the rest (same clock: throttled) when it is done.
+    expect(changed).toHaveLength(2);
+    expect(changed[0]).toHaveLength(BACKFILL_BATCH);
+    expect(new Set(changed.flat())).toEqual(new Set(adapter.sessions.keys()));
+    for (const id of adapter.sessions.keys()) {
+      expect(db.getSession(id)?.sortAt).toBeGreaterThan(0);
+    }
+    // Nothing moved, nothing said.
+    forgetStats(db);
+    changed.length = 0;
+    await indexer.backfillStats();
+    expect(changed).toEqual([]);
+  });
+
   it('lets a refresh run between backfill batches', async () => {
     const { adapter, db, indexer } = richSetup(3 * BACKFILL_BATCH);
     await indexer.fullSync();

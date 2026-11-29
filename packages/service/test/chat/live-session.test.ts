@@ -1583,6 +1583,32 @@ describe('LiveSession turn ends and activity (v1.1)', () => {
     expect(user).toHaveBeenCalledTimes(2);
   });
 
+  it('puts the newest send or handoff on chat.status as sortAt, never lowering it', async () => {
+    const ctx = setup({});
+    const sortAts = () =>
+      ctx.events
+        .filter((e) => e.event === 'chat.status')
+        .map((e) => (e.data as { status: string; sortAt?: number }).sortAt);
+    const session = LiveSession.create('/p', { text: 'go' }, ctx.opts);
+    const sentAt = ctx.timers.now();
+    expect(sortAts().at(-1)).toBe(sentAt);
+    ctx.timers.advance(100);
+    const fake = ctx.adapter.lastSession();
+    const decision = fake.requestPermission('Read', { file_path: 'a' }, { requestId: 'a' });
+    await settle();
+    expect(sortAts().at(-1)).toBe(sentAt + 100);
+    // Answering hands the turn back to Claude: the chat stays where it is.
+    ctx.timers.advance(100);
+    session.respond('a', { decision: 'allow' });
+    await decision;
+    await settle();
+    expect(sortAts().at(-1)).toBe(sentAt + 100);
+    // A message queued while Claude works moves it (its status alone would not).
+    ctx.timers.advance(100);
+    expect(session.send({ text: 'queued' })).toEqual({ queued: true });
+    expect(sortAts().at(-1)).toBe(sentAt + 300);
+  });
+
   it('tracks the time of the last real activity (sends and SDK messages) and reports it', async () => {
     const activity = vi.fn();
     const ctx = setup({ onActivity: activity });
@@ -2001,7 +2027,9 @@ describe('LiveSession login failure', () => {
 
   it('a bad API key shows Claude Code’s own error, not the sign-in line', async () => {
     const calls: string[] = [];
-    const { adapter, events, opts, timers } = setup({ onLogin: (id, ok) => calls.push(`${id} ${ok}`) });
+    const { adapter, events, opts, timers } = setup({
+      onLogin: (id, ok) => calls.push(`${id} ${ok}`),
+    });
     const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
     const fake = adapter.lastSession();
     fake.account = { apiKeySource: 'ANTHROPIC_API_KEY' };
@@ -2103,7 +2131,9 @@ describe('LiveSession login failure', () => {
 
   it('other errors are unchanged', async () => {
     const calls: string[] = [];
-    const { adapter, events, opts, timers } = setup({ onLogin: (id, ok) => calls.push(`${id} ${ok}`) });
+    const { adapter, events, opts, timers } = setup({
+      onLogin: (id, ok) => calls.push(`${id} ${ok}`),
+    });
     const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
     const fake = adapter.lastSession();
     fake.emit(init('s'));

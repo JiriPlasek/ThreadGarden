@@ -161,8 +161,16 @@ export type LiveSessionDeps = {
    * reported through `onError`.
    */
   onTurnEnded?: (sessionId: string, at: number) => void;
-  /** Meaningful sidebar activity, independent of streaming/tool output. */
+  /**
+   * The user sent a message (queued or not), at `at`: the chat moves up the
+   * sidebar. Streamed output never calls it. A throw is reported.
+   */
   onUserMessage?: (sessionId: string, at: number) => void;
+  /**
+   * The chat started waiting on the user (a permission request or a
+   * question), at `at`: a handoff, which moves it up like a turn that ended.
+   * A throw is reported.
+   */
   onNeedsYou?: (sessionId: string, at: number) => void;
   /**
    * Ruling R29: the number of running background tasks changed (published
@@ -399,6 +407,11 @@ export class LiveSession {
   /** The user stopped the turn in progress from Threadgarden (Stop, Esc): its result is not a finish. */
   private interruptRequested = false;
   private published = '';
+  /**
+   * The newest user message or handoff of this run (`chat.status`'s
+   * `sortAt`): lists move the chat with it instead of asking for their pages again.
+   */
+  private sortAtValue: number | undefined;
   private firstText: string | undefined;
   private contextUsed: number | undefined;
   private startupFailureValue: StartupFailure | undefined;
@@ -704,7 +717,8 @@ export class LiveSession {
       ...(images.length > 0 ? { images } : {}),
       ts: this.deps.now(),
     };
-    this.guard('onUserMessage', () => this.deps.onUserMessage?.(this.id, item.ts!));
+    this.raiseSortAt(item.ts);
+    this.guard('onUserMessage', () => this.deps.onUserMessage?.(this.id, item.ts));
     this.noteActivity();
     if (queued) {
       this.waiting.set(uuid, item);
@@ -1535,6 +1549,8 @@ export class LiveSession {
   /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   private turnEnded(): void {
     const at = this.deps.now();
+    // The status that ended the turn has gone out already; the next carries this.
+    this.raiseSortAt(at);
     this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at));
     this.out({ event: 'chatFinished', data: this.describeChat() });
   }
@@ -1579,9 +1595,16 @@ export class LiveSession {
     else this.idleSinceValue = null;
     const previous = this.statusValue;
     this.statusValue = next;
-    if (next === 'needsYou' && previous !== next)
-      this.guard('onNeedsYou', () => this.deps.onNeedsYou?.(this.id, this.deps.now()));
+    if (next === 'needsYou' && previous !== next) {
+      const at = this.deps.now();
+      this.raiseSortAt(at);
+      this.guard('onNeedsYou', () => this.deps.onNeedsYou?.(this.id, at));
+    }
     this.publishStatus();
+  }
+
+  private raiseSortAt(at: number): void {
+    this.sortAtValue = Math.max(this.sortAtValue ?? at, at);
   }
 
   /** Emits `chat.status` when status, waitingFor, header, prediction or the queue changed. */
@@ -1594,6 +1617,7 @@ export class LiveSession {
       this.headerValue,
       this.promptSuggestion,
       [...this.waiting.keys()],
+      this.sortAtValue,
     ]);
     if (key === this.published) return;
     this.published = key;
@@ -1608,6 +1632,7 @@ export class LiveSession {
         promptSuggestion: this.promptSuggestion,
         ...(waitingFor === undefined ? {} : { waitingFor }),
         queued: this.queued(),
+        ...(this.sortAtValue === undefined ? {} : { sortAt: this.sortAtValue }),
       },
     });
   }
