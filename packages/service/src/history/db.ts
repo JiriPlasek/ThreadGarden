@@ -20,7 +20,7 @@ import {
 import { z, type ZodType } from 'zod';
 import type { LiveRegistry } from '../chat/live-session.js';
 import type { SDKSessionInfo } from '../sdk/adapter.js';
-import { ensureSidebarOrder, migrate } from './migrations.js';
+import { ensureSidebarOrder, migrate, SORT_AT_AHEAD_MS } from './migrations.js';
 import { localDay, type SessionStats } from './stats.js';
 
 const DraftImagesSchema = z.array(ImageRefSchema);
@@ -225,8 +225,7 @@ const WITH_BUCKET = `sessions s LEFT JOIN chat_buckets b ON b.session_id = s.ses
 /** A chat that moved away is kept for reading only: lists and counts leave it out. */
 const NOT_AWAY = `NOT EXISTS (SELECT 1 FROM moved_chats mv WHERE mv.session_id = s.session_id AND mv.state = 'away')`;
 
-/** How far ahead of the clock a `sortAt` may be (`Db.raiseSortAt`). */
-export const SORT_AT_AHEAD_MS = 60_000;
+export { SORT_AT_AHEAD_MS };
 
 const SESSION_COLUMNS = `s.*, m.custom_title AS custom_title, COALESCE(m.pinned, 0) AS pinned,
     b.bucket AS bucket, b.hold_until AS hold_until, b.hold_note AS hold_note, b.back_at AS back_at,
@@ -317,13 +316,14 @@ export class Db implements LiveRegistry {
   raiseSortAt(sessionId: string, at: number): boolean {
     if (!Number.isFinite(at)) return false;
     // A time ahead of this clock (a transcript written on a machine whose clock
-    // runs ahead, one bad timestamp) would pin the chat at the top for good.
-    const capped = Math.min(at, this.now() + SORT_AT_AHEAD_MS);
+    // runs ahead, one bad timestamp) is not taken: capped to now, it would
+    // climb back to the top at each reading, for good, since the key never goes down.
+    if (at > this.now() + SORT_AT_AHEAD_MS) return false;
     const r = this.stmt(
       `INSERT INTO sidebar_order (session_id, sort_at) VALUES (?, ?)
        ON CONFLICT(session_id) DO UPDATE SET sort_at = excluded.sort_at
        WHERE excluded.sort_at > sidebar_order.sort_at`,
-    ).run(sessionId, capped);
+    ).run(sessionId, at);
     return Number(r.changes) > 0;
   }
 
@@ -678,6 +678,11 @@ export class Db implements LiveRegistry {
       );
       for (const a of stats.agents) agent.run(sessionId, a.day, a.type, a.calls);
       this.sumStats(sessionId, 1);
+      // Taken into account: an open compares it to tell an older build's re-read.
+      this.stmt(
+        `INSERT INTO sidebar_seen (session_id, stats_at) VALUES (?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET stats_at = excluded.stats_at`,
+      ).run(sessionId, last);
     });
     return moved;
   }
@@ -775,6 +780,7 @@ export class Db implements LiveRegistry {
       this.raw.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM turn_state WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM sidebar_order WHERE session_id = ?').run(sessionId);
+      this.raw.prepare('DELETE FROM sidebar_seen WHERE session_id = ?').run(sessionId);
       this.forgetPermissionMode(sessionId);
       this.raw.prepare('DELETE FROM fts_gen WHERE session_id = ?').run(sessionId);
       this.deleteFtsRowids(this.ftsRows(sessionId).map((r) => r.rowid));
@@ -1269,6 +1275,11 @@ export class Db implements LiveRegistry {
            MAX(?2, COALESCE(last_seen_at + 1, ?2), COALESCE(last_turn_ended_at, ?2))`,
       )
       .run(sessionId, at);
+    this.stmt(
+      `INSERT INTO sidebar_seen (session_id, turn_at)
+         SELECT session_id, last_turn_ended_at FROM turn_state WHERE session_id = ?
+       ON CONFLICT(session_id) DO UPDATE SET turn_at = excluded.turn_at`,
+    ).run(sessionId);
   }
 
   /** The user has seen the chat at `at`; true when that cleared an unread turn. */

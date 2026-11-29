@@ -470,14 +470,19 @@ describe('sidebar order', () => {
     db.close();
   });
 
-  it('never raises a chat ahead of the clock (a machine whose clock runs ahead)', () => {
+  it('never takes a time ahead of the clock, so nothing climbs at each re-read', () => {
     let now = 10_000_000;
     const db = new Db(openDb(':memory:').raw, () => now);
     db.upsertSession(info('s', { lastModified: 100 }), 'p');
-    expect(db.raiseSortAt('s', now + 3_600_000)).toBe(true);
-    expect(db.getSession('s')?.sortAt).toBe(now + SORT_AT_AHEAD_MS);
-    // Later messages still move it once the clock is past.
-    now += 3_600_000;
+    expect(db.raiseSortAt('s', now + SORT_AT_AHEAD_MS)).toBe(true); // within the tolerance
+    const ahead = { firstAt: 1, lastAt: 1, lastUserAt: now + 3_600_000 };
+    const stats = { ...ahead, days: [], hours: [], tools: [], agents: [] };
+    for (let i = 0; i < 3; i++) {
+      now += 60_000; // re-read a minute later, each time
+      expect(db.replaceStats('s', stats, 1)).toBe(false);
+    }
+    expect(db.getSession('s')?.sortAt).toBe(10_000_000 + SORT_AT_AHEAD_MS);
+    // Later messages still move it.
     expect(db.raiseSortAt('s', now)).toBe(true);
     expect(db.getSession('s')?.sortAt).toBe(now);
     db.close();
@@ -532,6 +537,12 @@ describe('sidebar order on upgrade', () => {
 
   it('creates and fills the table at open even when another step took its number', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'threadgarden-sidebar-order-'));
+    const opened: Db[] = [];
+    const open = (path: string): Db => {
+      const db = openDb(path);
+      opened.push(db);
+      return db;
+    };
     try {
       const path = join(dir, 'threadgarden.db');
       const raw = before();
@@ -540,7 +551,7 @@ describe('sidebar order on upgrade', () => {
       raw.exec('DROP TABLE sidebar_order');
       raw.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
       raw.close();
-      const db = openDb(path);
+      const db = open(path);
       expect(tables(db)).toContain('sidebar_order');
       expect(db.listSessions({}, 10, undefined, 'sidebar').items[0]?.sessionId).toBe(
         'old-but-recent',
@@ -550,8 +561,8 @@ describe('sidebar order on upgrade', () => {
         .prepare('INSERT INTO sessions (session_id, project_id, last_modified) VALUES (?, ?, ?)')
         .run('later', 'p', 1);
       db.raiseSortAt('old-but-recent', 1_790_000_000_000);
-      // An older Threadgarden continued a chat (its statistics and turn end) and
-      // deleted another, leaving its order row behind.
+      // An older Threadgarden read a chat again (its statistics), recorded a turn
+      // end, and deleted another chat, leaving its order row behind.
       db.raw
         .prepare('UPDATE stats_sessions SET last_at = ? WHERE session_id = ?')
         .run(1_790_000_000_100, 'old-but-recent');
@@ -561,21 +572,43 @@ describe('sidebar order on upgrade', () => {
       db.raw.prepare('DELETE FROM sessions WHERE session_id = ?').run('never-indexed');
       db.raiseSortAt('never-indexed', 1_790_000_000_300);
       db.raiseSortAt('not-indexed-yet', 1_790_000_000_400); // a live chat's first message
+      // ...and one turn end with a clock far ahead.
+      db.raw
+        .prepare('INSERT INTO turn_state (session_id, last_turn_ended_at) VALUES (?, ?)')
+        .run('later', 4_000_000_000_000);
       db.close();
-      const again = openDb(path);
+      const again = open(path);
       expect(again.sortAtsOf(['later', 'old-but-recent', 'new-but-idle'])).toEqual(
         new Map([
-          ['later', 1],
-          ['old-but-recent', 1_790_000_000_100],
+          ['later', 1], // the time ahead is not taken
+          ['old-but-recent', 1_790_000_000_000], // read again by this build's rules instead
           ['new-but-idle', 1_790_000_000_200],
         ]),
       );
+      const version = (db: Db) =>
+        (
+          db.raw
+            .prepare('SELECT version FROM stats_sessions WHERE session_id = ?')
+            .get('old-but-recent') as { version: number }
+        ).version;
+      expect(version(again)).toBe(0); // the backfill reads it again
       // The orphan no longer ranks its project; a chat not indexed yet keeps its row.
       expect(again.sortAtsOf(['never-indexed', 'not-indexed-yet'])).toEqual(
         new Map([['not-indexed-yet', 1_790_000_000_400]]),
       );
+      // Once per change: the next open finds nothing to catch up with.
+      again.replaceStats(
+        'old-but-recent',
+        { firstAt: 1, lastAt: 1_790_000_000_100, days: [], hours: [], tools: [], agents: [] },
+        1,
+      );
       again.close();
+      const third = open(path);
+      expect(version(third)).toBe(1);
+      expect(third.sortAtsOf(['later'])).toEqual(new Map([['later', 1]]));
+      third.close();
     } finally {
+      for (const db of opened) if (db.raw.isOpen) db.close();
       await rm(dir, { recursive: true, force: true });
     }
   });
