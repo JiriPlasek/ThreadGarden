@@ -35,7 +35,7 @@ import {
 import { Normalizer, type LastReply } from '../../chat/normalize.js';
 import { projectTimeline, type TimelineProjection } from '../../chat/timeline.js';
 import { observationChars, type TimelineObservation } from '../../chat/timeline-activity.js';
-import { createTimelineReads, TIMELINE_LEASE_MS } from '../../chat/timeline-reads.js';
+import { createTimelineReads } from '../../chat/timeline-reads.js';
 import type { SessionHost } from '../../chat/session-host.js';
 import type { ChatTitles } from '../../chat/titles.js';
 import type { ResumeCheck } from '../../external/resume-safety.js';
@@ -568,10 +568,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       queued: snap.queued,
       ...(timeline
         ? {
-            observations: new Map([
-              ...(observations ?? []),
-              ...s.observeTimeline(TIMELINE_LEASE_MS),
-            ]),
+            observations: new Map([...(observations ?? []), ...s.activityTimes()]),
           }
         : {}),
     };
@@ -631,7 +628,6 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       cached.revision === revision &&
       (cached.minute === undefined || cached.minute === minute)
     ) {
-      host.get(sessionId)?.observeTimeline(TIMELINE_LEASE_MS); // still shown: keep recording
       return { projection: cached.projection, revision };
     }
     const v = await view(sessionId, true);

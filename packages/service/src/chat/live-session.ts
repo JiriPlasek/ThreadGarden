@@ -342,6 +342,13 @@ export class LiveSession {
   private dir = '';
   private session: AgentSession | null = null;
   private normalizer: Normalizer;
+  /**
+   * Reply timing, recorded as messages stream in (a few numbers per reply, at
+   * most `MAX_OBSERVATIONS` items): the transcript is read once while
+   * Threadgarden holds the chat, so this is the only record of its live turns.
+   * Shared by each process's normalizer, so a restart keeps it.
+   */
+  private readonly timing = new Map<string, TimelineObservation>();
   private promptSuggestion: PromptSuggestion | null = null;
   /** Only accept the prediction following an uninterrupted result with no queued input. */
   private awaitingSuggestion = false;
@@ -539,14 +546,9 @@ export class LiveSession {
     return this.tracker.list();
   }
 
-  /**
-   * The Timeline is shown for this chat: record reply timing for the next `ms`
-   * (each Timeline read renews it; nothing is recorded otherwise). Returns what
-   * was recorded so far.
-   */
-  observeTimeline(ms: number): ReadonlyMap<string, TimelineObservation> {
-    this.normalizer.observeFor(ms);
-    return this.normalizer.activityTimes();
+  /** When this chat's replies streamed, for its Timeline (bounded, kept across process restarts). */
+  activityTimes(): ReadonlyMap<string, TimelineObservation> {
+    return this.timing;
   }
 
   /**
@@ -1684,6 +1686,8 @@ export class LiveSession {
     const sentImages = this.deps.sentImages;
     return new Normalizer({
       now: this.deps.now,
+      observe: true,
+      observations: this.timing,
       ...(sentImages
         ? { imageNumbers: (uuid) => this.guard('sentImages.get', () => sentImages.get(uuid)) }
         : {}),

@@ -65,6 +65,9 @@ const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
 const NONE: PushResult = { items: [], replace: false };
+/** Timeline timing kept for at most this many items (a live chat runs for weeks). */
+export const MAX_OBSERVATIONS = 20_000;
+const MAX_MINUTES = 1440;
 
 /** A copy of `call` no longer marked as waiting on its permission check. */
 const unchecked = (call: Item<'toolCall'>): Item<'toolCall'> => {
@@ -84,11 +87,17 @@ export type NormalizerOptions = {
   /** The tag numbers of the images a message was sent with from here, by its uuid. */
   imageNumbers?: (uuid: string) => readonly number[] | undefined;
   /**
-   * Record when each reply and reasoning block was seen (`activityTimes`) from
-   * the start: only the Timeline's own reads ask for it. Otherwise nothing is
-   * recorded unless `observeFor` asks for a while (a live chat shown in the Timeline).
+   * Record when each reply and reasoning block was seen (`activityTimes`), for
+   * the Timeline: its own history reads, and live sessions (cheap, as messages
+   * stream in, so a live chat's Timeline is complete whenever it is opened).
+   * A plain history read records nothing.
    */
   observe?: boolean;
+  /**
+   * Where to record (a live session passes one map to each process's
+   * normalizer, so a restart keeps what was recorded). Default: its own.
+   */
+  observations?: Map<string, TimelineObservation>;
 };
 
 /** The last main-thread reply, for the chat header when no process reports one. */
@@ -142,11 +151,9 @@ export class Normalizer {
   private readonly aliases = new Map<string, string>();
   /** Every item id emitted so far. */
   private readonly known = new Set<string>();
-  /** Timeline timing per reply/reasoning item; kept only while observing (see `observeFor`). */
-  private readonly observations = new Map<string, TimelineObservation>();
-  private readonly observeAlways: boolean;
-  /** `now()` until which observations are recorded (a live chat's Timeline is shown). */
-  private observeUntil = -Infinity;
+  /** Timeline timing per reply/reasoning item (only with `observe`). */
+  private readonly observations: Map<string, TimelineObservation>;
+  private readonly observing: boolean;
   /** A `compact_boundary` was shown and its summary message has not arrived yet. */
   private compactPending = false;
   private readonly turnEnds: boolean;
@@ -160,7 +167,8 @@ export class Normalizer {
     this.now = opts.now ?? Date.now;
     this.turnEnds = opts.turnEnds ?? false;
     this.imageNumbers = opts.imageNumbers;
-    this.observeAlways = opts.observe ?? false;
+    this.observing = opts.observe ?? false;
+    this.observations = opts.observations ?? new Map();
   }
 
   push(m: SDKMessage | SessionMessage): PushResult {
@@ -188,27 +196,9 @@ export class Normalizer {
     return this.last ? { ...this.last } : undefined;
   }
 
-  /** Timeline timing recorded so far (empty unless observing). */
+  /** Timeline timing recorded so far (empty unless `observe`). */
   activityTimes(): ReadonlyMap<string, TimelineObservation> {
     return this.observations;
-  }
-
-  /**
-   * Records timing for the next `ms` (renewed by every Timeline read of a live
-   * chat). When it lapses, recording stops and what was kept is dropped, so a
-   * chat nobody shows in the Timeline costs nothing.
-   */
-  observeFor(ms: number): void {
-    this.observeUntil = this.now() + ms;
-  }
-
-  private observing(): boolean {
-    if (this.observeAlways) return true;
-    if (this.observeUntil === -Infinity) return false;
-    if (this.now() < this.observeUntil) return true;
-    this.observeUntil = -Infinity;
-    this.observations.clear();
-    return false;
   }
 
   /**
@@ -236,7 +226,7 @@ export class Normalizer {
   }
 
   private remember(m: unknown, items: ChatItem[]): void {
-    if (isRec(m) && items.length > 0 && this.observing()) this.observe(m, items);
+    if (this.observing && isRec(m) && items.length > 0) this.observe(m, items);
     for (const item of items) this.known.add(item.id);
     const uuid = isRec(m) ? str(m.uuid) : undefined;
     if (!uuid || items.length === 0 || this.known.has(uuid) || this.aliases.has(uuid)) return;
@@ -265,13 +255,19 @@ export class Normalizer {
       if (item.kind !== 'assistantText' && item.kind !== 'thinking') continue;
       const previous = this.observations.get(item.id);
       const minutes = previous?.minutes instanceof Set ? previous.minutes : new Set<number>();
-      minutes.add(Math.floor(at / 60000) * 60000);
+      // A day of minutes at most: the strips have at most 1,440 samples anyway.
+      if (minutes.size < MAX_MINUTES) minutes.add(Math.floor(at / 60000) * 60000);
       const from = num(m.codex_item_started_at_ms);
       const to = num(m.codex_item_completed_at_ms);
       const knownInterval =
         from !== undefined && to !== undefined && from > 0 && to >= from
           ? { from, to }
           : previous?.knownInterval;
+      if (!previous && this.observations.size >= MAX_OBSERVATIONS) {
+        // Bounded: the oldest item's timing goes first.
+        const oldest = this.observations.keys().next().value;
+        if (oldest !== undefined) this.observations.delete(oldest);
+      }
       this.observations.set(item.id, {
         firstAt: Math.min(previous?.firstAt ?? at, at),
         lastAt: Math.max(previous?.lastAt ?? at, at),

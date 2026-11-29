@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatItem } from '@threadgarden/protocol';
-import { Normalizer, deriveStatus, type PushResult } from '../../src/chat/normalize.js';
+import {
+  MAX_OBSERVATIONS,
+  Normalizer,
+  deriveStatus,
+  type PushResult,
+} from '../../src/chat/normalize.js';
 import type { SDKMessage, SessionMessage } from '../../src/sdk/adapter.js';
 
 // Test fixtures are built as plain objects and cast: the SDK types reference the
@@ -1468,7 +1473,7 @@ describe('Normalizer: turn ends', () => {
 describe('Normalizer: timeline timing', () => {
   const reply = (uuid: string) => assistant(uuid, [{ type: 'text', text: `Reply ${uuid}` }]);
 
-  it('records nothing unless asked (a chat not shown in the Timeline pays nothing)', () => {
+  it('records nothing unless asked (a history chat opened in the Chat view pays nothing)', () => {
     const n = new Normalizer({ now: () => 120_000 });
     run(n, [reply('a'), reply('b')]);
     expect(n.activityTimes().size).toBe(0);
@@ -1483,16 +1488,18 @@ describe('Normalizer: timeline timing', () => {
     });
   });
 
-  it('live, records only while the Timeline keeps asking, and lets go when it stops', () => {
-    let clock = 600_000;
-    const n = new Normalizer({ now: () => clock });
-    n.push(reply('before'));
-    n.observeFor(30_000);
-    n.push(reply('shown'));
-    expect([...n.activityTimes().keys()]).toEqual(['shown']);
-    clock += 31_000;
-    n.push(reply('after'));
-    expect(n.activityTimes().size).toBe(0);
+  it('live, records into a map the session keeps, bounded', () => {
+    const kept = new Map();
+    const first = new Normalizer({ now: () => 600_000, observe: true, observations: kept });
+    first.push(reply('before'));
+    // The process restarted: a new normalizer keeps recording into the same map.
+    const next = new Normalizer({ now: () => 660_000, observe: true, observations: kept });
+    next.push(reply('after'));
+    expect([...kept.keys()]).toEqual(['before', 'after']);
+    const many = new Normalizer({ now: () => 600_000, observe: true });
+    for (let i = 0; i <= MAX_OBSERVATIONS; i++) many.push(reply(`r${i}`));
+    expect(many.activityTimes().size).toBe(MAX_OBSERVATIONS);
+    expect(many.activityTimes().has('r0')).toBe(false);
   });
 
   it('gives a history prompt saved without a timestamp no time; live, the time it was pushed', () => {

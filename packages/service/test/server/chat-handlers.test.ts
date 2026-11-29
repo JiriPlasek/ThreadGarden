@@ -336,30 +336,29 @@ it('agent inspection reads its own history through the SDK boundary, not the par
     expect.objectContaining({ kind: 'assistantText', markdown: 'Detailed child report' }),
   );
 });
-it('opening and running chats in the Chat view does no timeline work', async () => {
+it('a history chat opened in the Chat view records no timing; a live chat records it as it streams', async () => {
   const adapter = new FakeAdapter();
   addHistory(adapter, 'plain-history', 3);
   addHistory(adapter, 'plain-live', 1);
   const getSubagentMessages = vi.fn(async () => []);
   Object.assign(adapter, { getSubagentMessages });
-  // Observing is the Normalizer's only timeline work: it must not run without a Timeline read.
   const observe = vi.spyOn(Normalizer.prototype as unknown as { observe: () => void }, 'observe');
   await start(adapter);
   await ok('chat.open', { sessionId: 'plain-history', tail: 10 });
+  expect(observe).not.toHaveBeenCalled();
+  // Live, timing is recorded as the reply streams, before any Timeline is opened...
   await ok('chat.send', { sessionId: 'plain-live', text: 'go on' });
   streamedReply(adapter, 'A streamed answer');
   await settle();
   await ok('chat.open', { sessionId: 'plain-live', tail: 10 });
-  expect(observe).not.toHaveBeenCalled();
-  expect(getSubagentMessages).not.toHaveBeenCalled();
-  // The Timeline is shown: now it records, for the live chat too.
-  await ok('chat.timeline', { sessionId: 'plain-live' });
-  observe.mockClear();
-  await ok('chat.send', { sessionId: 'plain-live', text: 'and more' });
-  streamedReply(adapter, 'Another answer');
-  await settle();
   expect(observe).toHaveBeenCalled();
+  expect(getSubagentMessages).not.toHaveBeenCalled();
   observe.mockRestore();
+  // ...so the Timeline opened afterwards shows that turn's reply.
+  const { blocks } = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
+    sessionId: 'plain-live',
+  });
+  expect(blocks.at(-1)?.activity?.replies).toBeGreaterThan(0);
 });
 
 it('chat.open sends a history prompt without a timestamp in a shape older desktops can copy', async () => {
