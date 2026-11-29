@@ -717,6 +717,11 @@ totals and a `version`), `stats_days`, `stats_hours`, `stats_tools` and
 whenever the session is indexed again and deleted with it. The same
 transaction adds and subtracts them in `stats_all_*`, the sums over every
 session, so the all-projects view never scans per session.
+`stats_sessions.total_tokens` (all four kinds, summed when the row is
+written) is what the chat lists show beside a chat's age
+(`ChatSummary.totalTokens`): a page joins one row per chat, and the reads
+over every chat that never show it (the catalog's corpus, analytics titles)
+leave it out.
 
 Sessions indexed before statistics existed (`version` missing or older
 than `STATS_VERSION`) are *backfilled*: after a full sync the indexer

@@ -20,7 +20,7 @@ import {
 import { z, type ZodType } from 'zod';
 import type { LiveRegistry } from '../chat/live-session.js';
 import type { SDKSessionInfo } from '../sdk/adapter.js';
-import { migrate } from './migrations.js';
+import { ensureStatsTotals, migrate } from './migrations.js';
 import { localDay, type SessionStats } from './stats.js';
 
 const DraftImagesSchema = z.array(ImageRefSchema);
@@ -221,13 +221,22 @@ const WITH_BUCKET = `sessions s LEFT JOIN chat_buckets b ON b.session_id = s.ses
 /** A chat that moved away is kept for reading only: lists and counts leave it out. */
 const NOT_AWAY = `NOT EXISTS (SELECT 1 FROM moved_chats mv WHERE mv.session_id = s.session_id AND mv.state = 'away')`;
 
-const SESSION_SELECT = `SELECT s.*, m.custom_title AS custom_title, COALESCE(m.pinned, 0) AS pinned,
-    b.bucket AS bucket, b.hold_until AS hold_until, b.hold_note AS hold_note, b.back_at AS back_at,
-    ct.auto_title AS auto_title, ct.generated_title AS generated_title,
-    (SELECT SUM(d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_creation_tokens)
-      FROM stats_days d WHERE d.session_id = s.session_id) AS total_tokens
+/**
+ * Sessions with their title, pin and bucket. `tokens` adds each chat's token
+ * total, for the rows a chat list shows; the full reads (the catalog's corpus,
+ * analytics titles) leave it out: they run over every chat after every
+ * finished turn and never show it.
+ */
+const sessionSelect = (tokens: boolean): string => `SELECT s.*, m.custom_title AS custom_title,
+    COALESCE(m.pinned, 0) AS pinned, b.bucket AS bucket, b.hold_until AS hold_until,
+    b.hold_note AS hold_note, b.back_at AS back_at, ct.auto_title AS auto_title,
+    ct.generated_title AS generated_title${tokens ? ', st.total_tokens AS total_tokens' : ''}
   FROM ${WITH_BUCKET} LEFT JOIN meta m ON m.session_id = s.session_id
-  LEFT JOIN chat_titles ct ON ct.session_id = s.session_id`;
+  LEFT JOIN chat_titles ct ON ct.session_id = s.session_id
+  ${tokens ? 'LEFT JOIN stats_sessions st ON st.session_id = s.session_id' : ''}`;
+
+const SESSION_SELECT = sessionSelect(false);
+const SESSION_SELECT_WITH_TOKENS = sessionSelect(true);
 
 export class Db implements LiveRegistry {
   constructor(readonly raw: DatabaseSync) {}
@@ -266,15 +275,20 @@ export class Db implements LiveRegistry {
   }
 
   getSession(id: string): SessionRow | undefined {
-    const r = this.raw.prepare(`${SESSION_SELECT} WHERE s.session_id = ?`).get(id);
+    const r = this.raw.prepare(`${SESSION_SELECT_WITH_TOKENS} WHERE s.session_id = ?`).get(id);
     return r ? toSession(r) : undefined;
   }
 
-  /** Newest first. `cursor` is the opaque `nextCursor` of the previous page. */
+  /**
+   * Newest first. `cursor` is the opaque `nextCursor` of the previous page.
+   * `tokens: false` leaves out each chat's token total, for reads over every
+   * chat that never show it (see `sessionSelect`).
+   */
   listSessions(
     filter: SessionFilter,
     limit: number,
     cursor: string | undefined,
+    { tokens = true }: { tokens?: boolean } = {},
   ): { items: SessionRow[]; nextCursor?: string } {
     const where: string[] = [];
     const params: (string | number)[] = [];
@@ -297,7 +311,7 @@ export class Db implements LiveRegistry {
       where.push('(s.last_modified < ? OR (s.last_modified = ? AND s.session_id > ?))');
       params.push(modified, modified, id);
     }
-    const sql = `${SESSION_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+    const sql = `${tokens ? SESSION_SELECT_WITH_TOKENS : SESSION_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY s.last_modified DESC, s.session_id ASC LIMIT ?`;
     const rows = this.raw
       .prepare(sql)
@@ -506,15 +520,20 @@ export class Db implements LiveRegistry {
       const first = stats.firstAt;
       const last = stats.lastAt;
       const messages = stats.days.reduce((n, d) => n + d.userMessages + d.assistantMessages, 0);
+      // The chat lists show this total; kept here so they never sum `stats_days`.
+      const totalTokens = stats.days.reduce(
+        (n, d) => n + d.inputTokens + d.outputTokens + d.cacheReadTokens + d.cacheCreationTokens,
+        0,
+      );
       this.raw
         .prepare(
           `INSERT INTO stats_sessions (session_id, version, first_at, last_at, first_day,
-             last_day, messages)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+             last_day, messages, total_tokens)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET version = excluded.version,
              first_at = excluded.first_at, last_at = excluded.last_at,
              first_day = excluded.first_day, last_day = excluded.last_day,
-             messages = excluded.messages`,
+             messages = excluded.messages, total_tokens = excluded.total_tokens`,
         )
         .run(
           sessionId,
@@ -524,6 +543,7 @@ export class Db implements LiveRegistry {
           first === null ? null : localDay(first),
           last === null ? null : localDay(last),
           messages,
+          totalTokens,
         );
       const day = this.raw.prepare(
         `INSERT INTO stats_days (session_id, day, model, user_messages, assistant_messages,
@@ -1354,5 +1374,6 @@ export const openDb = (path: string): Db => {
   raw.exec('PRAGMA synchronous = NORMAL');
   raw.exec('PRAGMA busy_timeout = 5000');
   migrate(raw);
+  ensureStatsTotals(raw);
   return new Db(raw);
 };

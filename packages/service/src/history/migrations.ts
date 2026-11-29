@@ -1,10 +1,31 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
- * Ordered, append-only schema steps. `PRAGMA user_version` records how many
- * have run; every statement is also `IF NOT EXISTS`, so re-running is harmless.
+ * Each session's token total (input, output, cache reads and writes) on its
+ * `stats_sessions` row, so a chat list joins one row per chat instead of
+ * summing its `stats_days`. SQLite has no `ADD COLUMN IF NOT EXISTS`, so this
+ * checks first; it also runs at every open (`openDb`): a database whose
+ * `user_version` counted another branch's step at this index still gets the
+ * column, and one that already has it is left alone. Existing statistics are
+ * summed once, when the column is added.
  */
-const steps: string[] = [
+export const ensureStatsTotals = (db: DatabaseSync): void => {
+  const columns = db.prepare("PRAGMA table_info('stats_sessions')").all();
+  if (columns.length === 0 || columns.some((c) => c.name === 'total_tokens')) return;
+  db.exec(`
+    ALTER TABLE stats_sessions ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
+    UPDATE stats_sessions SET total_tokens = COALESCE((
+      SELECT SUM(d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_creation_tokens)
+      FROM stats_days d WHERE d.session_id = stats_sessions.session_id), 0);
+  `);
+};
+
+/**
+ * Ordered, append-only schema steps. `PRAGMA user_version` records how many
+ * have run; every statement is also `IF NOT EXISTS` (a function step checks
+ * first), so re-running is harmless.
+ */
+const steps: (string | ((db: DatabaseSync) => void))[] = [
   `
   CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -357,6 +378,8 @@ const steps: string[] = [
     mode TEXT NOT NULL
   );
   `,
+  // Each chat's token total, for the chat lists (`ensureStatsTotals`).
+  ensureStatsTotals,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
@@ -366,7 +389,9 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
   while (version < Math.min(upTo, steps.length)) {
     db.exec('BEGIN');
     try {
-      db.exec(steps[version] as string);
+      const step = steps[version]!;
+      if (typeof step === 'string') db.exec(step);
+      else step(db);
       version++;
       db.exec(`PRAGMA user_version = ${version}`);
       db.exec('COMMIT');
