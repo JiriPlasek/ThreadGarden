@@ -13,7 +13,7 @@ import {
 } from '@threadgarden/protocol';
 import type { ExternalSession } from '../external/poller.js';
 import { externalStatus } from '../external/resume-safety.js';
-import { ServiceError } from '../server/router.js';
+import { ServiceError } from '../errors.js';
 import type { BucketState, Db, SessionFilter, SessionRow } from './db.js';
 import { defaultGitCommonDir, projectIdFor, type GitCommonDir } from './projects.js';
 
