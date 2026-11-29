@@ -19,12 +19,15 @@
     revision = 0,
     load,
     detail,
+    onLeave,
   }: {
     sessionId: string;
     /** The chat's seq: when it moves, the timeline is read again (debounced). */
     revision?: number;
     load: () => Promise<{ blocks: TimelineBlock[]; pending?: true }>;
     detail: (blockId: string, offset: number) => Promise<{ items: ChatItem[]; hasMore: boolean }>;
+    /** The Timeline of chat `sessionId` is no longer shown: the machine stops its reads. */
+    onLeave?: (sessionId: string) => void;
   } = $props();
   let blocks = $state.raw<TimelineBlock[]>([]);
   let loading = $state(true);
@@ -51,6 +54,12 @@
   let generation = 0;
   let refreshGeneration = 0;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The last answer said agents were still being read. */
+  let pending = false;
+  /** When the selected block's details were last read. */
+  let detailReadAt = 0;
+  /** The block whose button has focus: kept in the DOM while it does. */
+  let focusedId = $state<string | null>(null);
   const selected = $derived(blocks.find((b) => b.id === selectedId));
   const running = $derived(blocks.some((b) => b.status === 'running'));
   // `now` is part of the layout only while a block runs (its end is "now"): otherwise the
@@ -64,8 +73,11 @@
     scrollTop + (viewportHeight || OVERSCAN) + Math.max(OVERSCAN, viewportHeight),
   );
   const near = (y: number, height = 0): boolean => y + height >= windowTop && y <= windowBottom;
-  const mainBlocks = $derived(layout.placed.filter((p) => p.lane === -1 && near(p.y, p.height)));
-  const laneBlocks = $derived(layout.placed.filter((p) => p.lane >= 0 && near(p.y, p.height)));
+  // The selected and the focused block stay drawn when scrolled away, so focus is not lost.
+  const drawn = (p: { block: TimelineBlock; y: number; height: number }): boolean =>
+    p.block.id === selectedId || p.block.id === focusedId || near(p.y, p.height);
+  const mainBlocks = $derived(layout.placed.filter((p) => p.lane === -1 && drawn(p)));
+  const laneBlocks = $derived(layout.placed.filter((p) => p.lane >= 0 && drawn(p)));
   const ticks = $derived(layout.ticks.filter((t) => near(t.y - 24, 24)));
   const waits = $derived(layout.waits.filter((w) => near(w.y, w.height)));
   const lanes = $derived(Array.from({ length: layout.lanes }, (_, i) => i));
@@ -169,6 +181,8 @@
   const refresh = async (id = sessionId): Promise<void> => {
     const token = ++refreshGeneration;
     clearTimeout(pendingTimer);
+    // Asked again for agents still being read: a failed attempt asks again too.
+    const comeBack = () => (pendingTimer = setTimeout(() => void refresh(id), 1500));
     try {
       const response = await load();
       if (id !== sessionId || token !== refreshGeneration) return;
@@ -180,10 +194,19 @@
       );
       error = null;
       // Some agents are still being read: come back for them while the Timeline is shown.
-      if (response.pending) pendingTimer = setTimeout(() => void refresh(id), 1500);
+      pending = response.pending === true;
+      if (pending) comeBack();
       const shown = selectedId ? blocks.find((b) => b.id === selectedId) : undefined;
-      if (shown && blockKey(shown) !== detailFor) void reloadDetails(shown);
+      // Read again when it changed, and every 10 s while it runs: a background agent's
+      // steps do not show in its block.
+      if (
+        shown &&
+        (blockKey(shown) !== detailFor ||
+          (shown.status === 'running' && Date.now() - detailReadAt >= 10_000))
+      )
+        void reloadDetails(shown);
     } catch (err) {
+      if (id === sessionId && token === refreshGeneration && pending) comeBack();
       if (id === sessionId && token === refreshGeneration)
         error =
           err instanceof RequestError && err.code === 'METHOD_NOT_FOUND'
@@ -209,6 +232,8 @@
       generation++;
       refreshGeneration++;
       clearTimeout(pendingTimer);
+      pending = false;
+      onLeave?.(id);
     };
   });
   $effect(() => {
@@ -249,6 +274,7 @@
     selectedId = id;
     const block = blocks.find((b) => b.id === id);
     detailFor = block ? blockKey(block) : '';
+    detailReadAt = Date.now();
     details = [];
     hasMore = false;
     detailError = null;
@@ -290,6 +316,7 @@
   const reloadDetails = async (block: TimelineBlock): Promise<void> => {
     const token = ++generation;
     detailFor = blockKey(block);
+    detailReadAt = Date.now();
     const want = Math.max(1, details.length);
     try {
       let items: ChatItem[] = [];
@@ -318,9 +345,19 @@
     void inspect(id, true);
   };
   const close = (): void => {
+    const id = selectedId;
     selectedId = null;
     generation++;
-    trigger?.focus();
+    // Back to the block that opened it (kept drawn while selected); if it is gone
+    // (a refresh dropped it), to the timeline itself.
+    const button =
+      trigger?.isConnected === true
+        ? trigger
+        : [...(scrollArea?.querySelectorAll<HTMLButtonElement>('[data-block-id]') ?? [])].find(
+            (b) => b.dataset.blockId === id,
+          );
+    if (button) button.focus();
+    else scrollArea?.focus();
   };
   const zoom = (factor: number): void => {
     scale = Math.max(0.25, Math.min(256, scale * factor));
@@ -423,6 +460,7 @@
       bind:offsetWidth={outerWidth}
       bind:offsetHeight={outerHeight}
       data-timeline-scroll
+      tabindex="-1"
       class="min-h-0 flex-1 overflow-auto"
       onscroll={(e) => onScroll(e.currentTarget)}
       onwheel={(e) => {
@@ -482,7 +520,12 @@
               style:top="{p.y}px"
               style:height="{p.height}px"
               aria-label={label(p.block)}
+              data-block-id={p.block.id}
               aria-pressed={selectedId === p.block.id}
+              onfocus={() => (focusedId = p.block.id)}
+              onblur={() => {
+                if (focusedId === p.block.id) focusedId = null;
+              }}
               title={description(p.block)}
               aria-describedby={p.block.activity
                 ? `${activityDescriptionId}-${p.block.id}`
@@ -532,7 +575,12 @@
               style:top="{p.y}px"
               style:height="{p.height}px"
               aria-label={label(p.block)}
+              data-block-id={p.block.id}
               aria-pressed={selectedId === p.block.id}
+              onfocus={() => (focusedId = p.block.id)}
+              onblur={() => {
+                if (focusedId === p.block.id) focusedId = null;
+              }}
               title={description(p.block)}
               aria-describedby={p.block.activity
                 ? `${activityDescriptionId}-${p.block.id}`

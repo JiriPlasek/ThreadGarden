@@ -203,4 +203,75 @@ describe('timeline view', () => {
     expect(screen.getByText('Final a')).toBeTruthy();
     expect(screen.queryByText('Draft a')).toBeNull();
   });
+
+  it('tells the machine when the Timeline is left', async () => {
+    const onLeave = vi.fn();
+    const view = render(TimelineView, {
+      sessionId: 's',
+      load: async () => ({ blocks: [block] }),
+      detail: async () => ({ items: [], hasMore: false }),
+      onLeave,
+    });
+    await screen.findByRole('button', { name: /Turn: Port billing/ });
+    view.unmount();
+    expect(onLeave).toHaveBeenCalledWith('s');
+  });
+
+  it('reads a running block’s details again every 10 s though it looks the same', async () => {
+    let clock = Date.now();
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const running = { ...block, status: 'running' as const, endedAt: undefined };
+    const detail = vi.fn(async () => ({ items: [], hasMore: false }));
+    const load = vi.fn(async () => ({ blocks: [running] }));
+    render(TimelineView, { sessionId: 's', load, detail });
+    await userEvent.click(await screen.findByRole('button', { name: /Turn: Port billing/ }));
+    await waitFor(() => expect(detail).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(detail).toHaveBeenCalledTimes(1);
+    clock += 11_000;
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
+    now.mockRestore();
+  });
+
+  it('keeps asking for agents still being read after a failed attempt', async () => {
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce({ blocks: [block], pending: true })
+      .mockRejectedValueOnce(new Error('Disconnected'))
+      .mockResolvedValue({ blocks: [block] });
+    render(TimelineView, {
+      sessionId: 's',
+      load,
+      detail: async () => ({ items: [], hasMore: false }),
+    });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(3), { timeout: 5000 });
+  });
+
+  it('keeps the selected block drawn when it is scrolled far away, and focus returns to it', async () => {
+    const far: TimelineBlock = {
+      ...block,
+      id: 'turn:far',
+      title: 'Far later',
+      startedAt: T + 10 * 3600000,
+      promptAt: T + 10 * 3600000,
+      endedAt: T + 11 * 3600000,
+    };
+    render(TimelineView, {
+      sessionId: 's',
+      load: async () => ({ blocks: [block, far] }),
+      detail: async () => ({ items: [], hasMore: false }),
+    });
+    await userEvent.click(await screen.findByRole('button', { name: /Turn: Port billing/ }));
+    const area = document.querySelector<HTMLElement>('[data-timeline-scroll]')!;
+    area.scrollTop = 100_000;
+    area.dispatchEvent(new Event('scroll'));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /Turn: Far later/ })).toBeNull(),
+    );
+    expect(screen.getByRole('button', { name: /Turn: Port billing/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Close timeline details' }));
+    expect(document.activeElement?.getAttribute('aria-label')).toMatch(/Turn: Port billing/);
+  });
 });

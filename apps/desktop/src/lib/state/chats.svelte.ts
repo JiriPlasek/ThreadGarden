@@ -458,6 +458,14 @@ export class ChatsState {
     return this.api.request('chat.timeline', { sessionId });
   };
 
+  /**
+   * The chat's Timeline is no longer shown: the machine drops its waiting reads.
+   * Best effort: a machine without the method (METHOD_NOT_FOUND) lets them lapse.
+   */
+  timelineClose = (sessionId: string): void => {
+    if (this.api) quietly(this.api.request('chat.timelineClose', { sessionId }));
+  };
+
   timelineDetail = async (
     sessionId: string,
     blockId: string,

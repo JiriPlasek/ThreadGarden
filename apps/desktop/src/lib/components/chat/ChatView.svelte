@@ -1004,6 +1004,7 @@
             revision={chat.seq}
             load={() => chats.timeline(sessionId)}
             detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
+            onLeave={(id) => chats.timelineClose(id)}
           />
         {:else if chat.items.length === 0 && !shellBlock}
           <div
