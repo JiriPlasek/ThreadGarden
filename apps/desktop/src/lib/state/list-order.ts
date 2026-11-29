@@ -29,25 +29,33 @@ export type StatusUpdate<T> = {
   check?: boolean;
 };
 
+/** The places that list chats by status, and the status a chat not listed must have to enter one. */
+const ENTERS: Partial<Record<Place['kind'], string>> = { needsYou: 'needsYou', running: 'working' };
+
 /**
  * Applies `e` to `items` (a list in the service's order), where `index` is the
- * chat's row (-1: not listed). `byStatus`: the place lists chats by status
- * (Needs you, Running).
+ * chat's row (-1: not listed), in a list of `place`. `searching`: the list is a
+ * query's, which a chat not loaded joins through its text, not by rising.
  */
 export const applyStatus = <T extends ChatSummary>(
   items: readonly T[],
   index: number,
   e: Pick<ChatStatusEvent, 'status' | 'waitingFor' | 'sortAt'>,
-  byStatus: boolean,
+  place: Pick<Place, 'kind'>,
+  searching = false,
 ): StatusUpdate<T> => {
   const cur = items[index];
+  const enters = ENTERS[place.kind];
+  const byStatus = enters !== undefined;
   if (!cur) {
-    if (byStatus) return { refetch: true };
-    // Not loaded. The service puts `sortAt` only on the event of a rise, so a
-    // chat streaming elsewhere (header updates) asks nothing.
+    // Needs you and Running take in a chat that starts waiting or working (an
+    // unread one comes with `sessions.changed`); header updates of a chat
+    // streaming elsewhere ask nothing.
+    if (byStatus) return { refetch: e.status === enters };
+    // The service puts `sortAt` only on the event of a rise.
     const last = items.at(-1);
     const rose = e.sortAt !== undefined && (!last || e.sortAt > sidebarTime(last));
-    return rose ? { refetch: false, check: true } : { refetch: false };
+    return rose && !searching ? { refetch: false, check: true } : { refetch: false };
   }
   const sortAt =
     cur.sortAt !== undefined && e.sortAt !== undefined
@@ -93,10 +101,15 @@ const moveUp = <T extends ChatSummary>(items: readonly T[], index: number, next:
 
 /**
  * Whether `place` can list `chat`: its project and bucket (a project lists its
- * active chats and the buckets it includes). Hidden projects and a query are
- * not known here: such a chat may be listed, which costs one refetch.
+ * active chats and the buckets it includes); the other places leave out the
+ * `hidden` projects.
  */
-export const mayList = (place: Place, chat: Pick<ChatSummary, 'projectId' | 'bucket'>): boolean => {
+export const mayList = (
+  place: Place,
+  chat: Pick<ChatSummary, 'projectId' | 'bucket'>,
+  hidden: ReadonlySet<string> = new Set(),
+): boolean => {
+  if (place.kind !== 'project' && hidden.has(chat.projectId)) return false;
   switch (place.kind) {
     case 'project':
       return (
@@ -113,3 +126,36 @@ export const mayList = (place: Place, chat: Pick<ChatSummary, 'projectId' | 'buc
       return true;
   }
 };
+
+/**
+ * The rises (`chat.status` `sortAt`) a list heard while its pages were asked
+ * for. The service sends each rise once: an answer computed before it would
+ * put the chat back at its old place until the next change, so the list
+ * applies to the answer what it heard since that reload began.
+ */
+export class Raises {
+  private readonly heard = new Map<string, { at: number; generation: number }>();
+
+  /** A rise of the chat keyed `key` to `at`, heard during reload `generation`. */
+  note(key: string, at: number, generation: number): void {
+    const cur = this.heard.get(key);
+    if (!cur || at > cur.at) this.heard.set(key, { at, generation });
+  }
+
+  /**
+   * `items` (one page, in the stable order) with the rises heard since reload
+   * `generation` began applied, in order again. Older ones are forgotten: the
+   * answer has them.
+   */
+  apply<T extends ChatSummary>(items: T[], keyOf: (chat: T) => string, generation: number): T[] {
+    for (const [key, r] of this.heard) if (r.generation < generation) this.heard.delete(key);
+    let moved = false;
+    const out = items.map((c) => {
+      const r = this.heard.get(keyOf(c));
+      if (!r || c.sortAt === undefined || r.at <= c.sortAt) return c;
+      moved = true;
+      return { ...c, sortAt: r.at, lastActivity: Math.max(c.lastActivity, r.at) };
+    });
+    return moved ? out.sort(compareChats) : out;
+  }
+}

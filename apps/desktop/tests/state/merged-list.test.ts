@@ -151,6 +151,32 @@ describe('merged lists across machines', () => {
     stop();
   });
 
+  it('keeps a rise heard while another machine is still answering', async () => {
+    const { make, app, server, remote } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 }), at('l-2', 1, { sortAt: 30 })],
+      [at('r-1', 1, { sortAt: 60 })],
+    );
+    const list = make({ kind: 'active' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    // This PC answers at once; Ubuntu PC holds its page.
+    let answer: () => void = () => {};
+    const page = paged([at('r-1', 1, { sortAt: 60 })]);
+    remote.handlers['sessions.list'] = (p) =>
+      new Promise((resolve) => (answer = () => resolve(page(p))));
+    const reload = list.reload(true);
+    await flush();
+    // Meanwhile l-2 rises: its one event comes before the reload is done.
+    server.push('chat.status', { sessionId: 'l-2', seq: 1, status: 'working', sortAt: 95 });
+    await flush();
+    answer();
+    await reload;
+    expect(keys(list)).toEqual([`${LOCAL}/l-2`, `${LOCAL}/l-1`, `${M1}/r-1`]);
+    expect(list.items[0]?.sortAt).toBe(95);
+    stop();
+  });
+
   it('merges two machines by last activity and keeps both copies of one id', async () => {
     const { make } = await twoMachines([at('s1', 30), at('s2', 10)], [at('s1', 20)]);
     const list = make();

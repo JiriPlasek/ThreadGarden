@@ -13,7 +13,7 @@ import {
   type Result,
 } from '@threadgarden/protocol';
 import { quietly } from './api';
-import { applyStatus, mayList } from './list-order';
+import { applyStatus, mayList, Raises } from './list-order';
 import { machineLabel, type MachinesState } from './machines.svelte';
 import { wirePlace, type Place } from './places.svelte';
 import { chatKey } from './refs';
@@ -138,6 +138,8 @@ export class MergedList {
   private listed = $state.raw<ReadonlySet<string> | null>(null);
 
   private feeds = new Map<string, Feed>();
+  /** Rises heard while a reload is in flight (`Raises`). */
+  private readonly raises = new Raises();
   private generation = 0;
   private readonly order: Order;
   private readonly pageSize: number;
@@ -237,9 +239,15 @@ export class MergedList {
       };
       const feeds = new Map<string, Feed>();
       let failure: string | null = null;
+      const byStatus = this.place.kind === 'needsYou' || this.place.kind === 'running';
       for (const a of answers) {
         if ('err' in a) failure ??= message(a.err);
-        else if (current(a.id, a.live)) feeds.set(a.id, this.feed(a.id, a.page, a.live));
+        else if (current(a.id, a.live)) {
+          const feed = this.feed(a.id, a.page, a.live);
+          // A rise heard while another machine's page was still coming.
+          if (!byStatus) feed.buffer = this.raises.apply(feed.buffer, chatKey, gen);
+          feeds.set(a.id, feed);
+        }
       }
       this.feeds = feeds;
       this.items = [];
@@ -331,25 +339,26 @@ export class MergedList {
         api.on('external.changed', refetch),
         api.on('chat.status', (e) => {
           const id = scope.machineId;
+          if (e.sortAt !== undefined) {
+            const key = chatKey({ machineId: id, sessionId: e.sessionId });
+            this.raises.note(key, e.sortAt, this.generation);
+          }
           const index = this.items.findIndex(
             (c) => c.machineId === id && c.sessionId === e.sessionId,
           );
           // Entering or leaving Needs you / Running (or an older machine's
           // status order) takes a refetch; the stable order moves in place.
-          const kind = this.place.kind;
-          const change = applyStatus(
-            this.items,
-            index,
-            e,
-            kind === 'needsYou' || kind === 'running',
-          );
+          const change = applyStatus(this.items, index, e, this.place, !!this.query);
           if (change.items) this.items = change.items;
           if (change.refetch) refetch();
           else if (change.check) {
             void api
               .request('sessions.summaries', { sessionIds: [e.sessionId] })
               .then(({ items: [chat] }) => {
-                if (chat && mayList(wirePlace(this.place), chat)) refetch();
+                const hidden = new Set(
+                  scope.places.projects.filter((p) => p.hidden).map((p) => p.projectId),
+                );
+                if (chat && mayList(wirePlace(this.place), chat, hidden)) refetch();
               })
               .catch(() => {}); // the next change asks again
           }

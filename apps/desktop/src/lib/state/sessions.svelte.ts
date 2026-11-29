@@ -1,6 +1,6 @@
 import { STABLE_ORDER, type ChatSummary, type Result } from '@threadgarden/protocol';
 import { quietly, type Api } from './api';
-import { applyStatus, mayList } from './list-order';
+import { applyStatus, mayList, Raises } from './list-order';
 import { wirePlace, type Place, type PlacesState } from './places.svelte';
 
 export const PAGE_SIZE = 50;
@@ -31,23 +31,32 @@ export class SessionsState {
     api.on('external.changed', refetch);
     api.on('chat.status', (e) => {
       if (!this.lists(places.selected)) return; // a list across machines has it
-      const kind = places.selected.kind;
+      if (e.sortAt !== undefined) this.raises.note(e.sessionId, e.sortAt, this.generation);
       const index = this.items.findIndex((s) => s.sessionId === e.sessionId);
       // A chat enters or leaves "Needs you"/"Running" (and an older service's
       // status order changes) only through a refetch; the stable order moves in place.
-      const change = applyStatus(this.items, index, e, kind === 'needsYou' || kind === 'running');
+      const change = applyStatus(this.items, index, e, places.selected, !!this.query);
       if (change.items) this.items = change.items;
       if (change.refetch) refetch();
-      else if (change.check) quietly(this.refetchIfListed(api, places.selected, e.sessionId));
+      else if (change.check) quietly(this.refetchIfListed(api, places, e.sessionId));
     });
     api.onOpen(() => this.reload(true));
     if (api.status === 'open') refetch();
   };
 
+  /** Rises heard while a reload is in flight (`Raises`). */
+  private readonly raises = new Raises();
+
   /** A chat not loaded rose: refetch if the place lists it. */
-  private refetchIfListed = async (api: Api, place: Place, sessionId: string): Promise<void> => {
+  private refetchIfListed = async (
+    api: Api,
+    places: PlacesState,
+    sessionId: string,
+  ): Promise<void> => {
+    const place = places.selected;
     const [chat] = (await api.request('sessions.summaries', { sessionIds: [sessionId] })).items;
-    if (chat && mayList(wirePlace(place), chat)) await this.refetch();
+    const hidden = new Set(places.projects.filter((p) => p.hidden).map((p) => p.projectId));
+    if (chat && mayList(wirePlace(place), chat, hidden)) await this.refetch();
   };
 
   private refetching: Promise<void> | null = null;
@@ -132,7 +141,11 @@ export class SessionsState {
         ...(this.query ? { query: this.query } : {}),
       });
       if (gen !== this.generation) return;
-      this.items = r.items;
+      const kind = places.selected.kind;
+      this.items =
+        kind === 'needsYou' || kind === 'running'
+          ? r.items
+          : this.raises.apply(r.items, (c) => c.sessionId, gen);
       this.nextCursor = r.nextCursor;
       this.error = null;
     } catch (err) {
