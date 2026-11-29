@@ -281,27 +281,42 @@ describe('buckets (service)', () => {
     // A stand-in Claude config dir (temporary): the watcher reports the transcript append.
     const project = join(dir, 'claude', 'projects', 'p');
     await mkdir(project, { recursive: true });
-    const agents = JSON.stringify([
-      {
-        id: 'bg1',
-        sessionId: 'h1',
-        cwd: dir,
-        kind: 'background',
-        state: 'working',
-        startedAt: NOW - 5000,
-      },
-    ]);
+    const listing = (name: string) =>
+      JSON.stringify([
+        {
+          id: 'bg1',
+          sessionId: 'h1',
+          cwd: dir,
+          kind: 'background',
+          state: 'working',
+          startedAt: NOW - 5000,
+          name,
+        },
+      ]);
+    let agents = listing('first');
+    let polls = 0;
     const time = clock();
-    const c = await start(adapter, { ...time.opts, externalRun: async () => agents });
+    const c = await start(adapter, {
+      ...time.opts,
+      externalRun: async () => {
+        polls++;
+        return agents;
+      },
+    });
     await eventually(async () => (await summary(c, 'h1')).status === 'working');
     expect(await c.call('chat.setBucket', { sessionIds: ['h1'], bucket: 'archived' })).toEqual({
       updated: 1,
       skipped: [],
     });
-    // Polls that see the same listing leave it archived.
-    await c.call('ui.visibility', { visible: false });
-    await c.call('ui.visibility', { visible: true });
-    await new Promise((r) => setTimeout(r, 200));
+    // A poll whose listing changes only in a field the archive ignores runs the
+    // auto-unarchive (external.changed) and leaves the chat archived. A resume
+    // check polls on demand and returns once that poll is done.
+    const before = polls;
+    const changes = c.events.filter((e) => e.event === 'external.changed').length;
+    agents = listing('renamed');
+    await c.call('chat.resumeCheck', { sessionId: 'h1' });
+    expect(polls).toBeGreaterThan(before);
+    expect(c.events.filter((e) => e.event === 'external.changed').length).toBe(changes + 1);
     expect(await summary(c, 'h1')).toMatchObject({ bucket: 'archived' });
     // Its transcript grows: the index's sessions.changed brings it back, with no new listing.
     adapter.sessions.get('h1')!.info.lastModified = NOW + 1000;
