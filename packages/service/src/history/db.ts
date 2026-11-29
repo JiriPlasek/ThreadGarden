@@ -6,7 +6,7 @@
  * Claude Code's data.
  */
 import './sqlite-warning.js';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import {
   ImageRefSchema,
   SettingsSchema,
@@ -48,6 +48,12 @@ export type ThreadgardenTitles = {
   /** The small model's title, after the first turn. */
   generatedTitle: string | null;
 };
+
+/**
+ * A pid-less background session as the user archived it: its reported state and
+ * the time from which new history counts as new activity (`Buckets.unarchiveRunning`).
+ */
+export type ExternalArchive = { state: string; activityAt: number };
 
 /** v1.2: a chat's bucket (Threadgarden's own metadata). */
 export type BucketState = {
@@ -224,6 +230,9 @@ const SESSION_SELECT = `SELECT s.*, m.custom_title AS custom_title, COALESCE(m.p
   LEFT JOIN chat_titles ct ON ct.session_id = s.session_id`;
 
 export class Db implements LiveRegistry {
+  /** Prepared once: every 2 s poll asks it for each archived pid-less background session. */
+  private archiveOfStmt: StatementSync | undefined;
+
   constructor(readonly raw: DatabaseSync) {}
 
   close(): void {
@@ -791,6 +800,7 @@ export class Db implements LiveRegistry {
     bucket: Bucket,
     hold: { until?: number | undefined; note?: string | undefined } = {},
     seenAt?: number,
+    externalArchives: ReadonlyMap<string, ExternalArchive> = new Map(),
   ): void {
     if (sessionIds.length === 0) return;
     const onHold = bucket === 'onHold';
@@ -798,8 +808,38 @@ export class Db implements LiveRegistry {
     const until = onHold ? (hold.until ?? null) : null;
     this.inTransaction(() => {
       this.setBucketRows(sessionIds, bucket, until, note);
+      if (bucket === 'archived' && externalArchives.size) {
+        const save = this.raw.prepare(
+          'INSERT INTO external_archives (session_id, state, activity_at) VALUES (?, ?, ?)',
+        );
+        for (const id of sessionIds) {
+          const archived = externalArchives.get(id);
+          if (archived) save.run(id, archived.state, archived.activityAt);
+        }
+      }
       if (seenAt !== undefined) for (const id of sessionIds) this.markSeen(id, seenAt);
     });
+  }
+
+  /**
+   * The archived state of a pid-less background session, with its index row's
+   * last change (0 when not indexed); only while the chat is still archived.
+   */
+  externalArchiveOf(sessionId: string): (ExternalArchive & { lastModified: number }) | undefined {
+    this.archiveOfStmt ??= this.raw.prepare(
+      `SELECT e.state, e.activity_at, s.last_modified FROM external_archives e
+       JOIN chat_buckets b ON b.session_id = e.session_id AND b.bucket = 'archived'
+       LEFT JOIN sessions s ON s.session_id = e.session_id
+       WHERE e.session_id = ?`,
+    );
+    const row = this.archiveOfStmt.get(sessionId);
+    return row
+      ? {
+          state: row.state as string,
+          activityAt: row.activity_at as number,
+          lastModified: (row.last_modified as number | null) ?? 0,
+        }
+      : undefined;
   }
 
   /** Archived chats among `sessionIds` become active; returns those, in the given order. */
@@ -815,6 +855,7 @@ export class Db implements LiveRegistry {
         .all(...sessionIds)
         .map((r) => r.session_id as string),
     );
+    this.clearExternalArchives([...changed]);
     return sessionIds.filter((id) => changed.has(id));
   }
 
@@ -837,7 +878,18 @@ export class Db implements LiveRegistry {
         .all(...sessionIds)
         .map((r) => r.session_id as string),
     );
+    this.clearExternalArchives([...changed]);
     return sessionIds.filter((id) => changed.has(id));
+  }
+
+  /** A chat back from Archived forgets the state it was archived in; a new archive saves its own. */
+  private clearExternalArchives(sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    this.raw
+      .prepare(
+        `DELETE FROM external_archives WHERE session_id IN (${sessionIds.map(() => '?').join(',')})`,
+      )
+      .run(...sessionIds);
   }
 
   /**
@@ -933,7 +985,11 @@ export class Db implements LiveRegistry {
        ON CONFLICT(session_id) DO UPDATE SET bucket = excluded.bucket,
          hold_until = excluded.hold_until, hold_note = excluded.hold_note, back_at = NULL`,
     );
-    for (const id of sessionIds) upsert.run(id, bucket, until, note);
+    const clearArchive = this.raw.prepare('DELETE FROM external_archives WHERE session_id = ?');
+    for (const id of sessionIds) {
+      upsert.run(id, bucket, until, note);
+      clearArchive.run(id);
+    }
   }
 
   /** Runs `fn` in one transaction (rolled back if it throws). */
