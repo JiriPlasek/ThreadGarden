@@ -151,6 +151,25 @@ describe('stable sidebar order', () => {
     expect(t.pages(2, undefined, 'find')).toEqual(['b', 'e', 'c', 'a']);
   });
 
+  it("refuses another list's cursor instead of sending page one again", () => {
+    const t = setup();
+    const list = t.catalog.list({ kind: 'active' }, undefined, 1);
+    const query = t.catalog.list({ kind: 'active' }, 'find', 1);
+    const status = t.catalog.list({ kind: 'active' }, undefined, 1, undefined, 'status');
+    expect(status.nextCursor).toBeDefined();
+    for (const [cursor, q] of [
+      [query.nextCursor, undefined],
+      [list.nextCursor, 'find'],
+      [status.nextCursor, undefined],
+      ['sd:garbage', undefined],
+    ] as const) {
+      expect(() => t.catalog.list({ kind: 'active' }, q, 1, cursor)).toThrow(
+        expect.objectContaining({ code: 'INVALID_PARAMS' }),
+      );
+    }
+    expect(t.catalog.list({ kind: 'active' }, undefined, 1, list.nextCursor).items).toHaveLength(1);
+  });
+
   it('keeps the status-first order for callers that do not ask for the stable one', () => {
     const t = setup();
     t.db.raiseSortAt('a', 400);

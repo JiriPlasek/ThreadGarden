@@ -13,6 +13,7 @@ import {
 } from '@threadgarden/protocol';
 import type { ExternalSession } from '../external/poller.js';
 import { externalStatus } from '../external/resume-safety.js';
+import { ServiceError } from '../server/router.js';
 import type { BucketState, Db, SessionFilter, SessionRow } from './db.js';
 import { defaultGitCommonDir, projectIdFor, type GitCommonDir } from './projects.js';
 
@@ -127,13 +128,20 @@ export const listOrderOf = (order: string | undefined): ListOrder =>
  */
 const STABLE_KINDS = { list: 'sd', query: 'sq' } as const;
 
+/**
+ * A cursor of another list (the other order, a query's for a list or the
+ * reverse) is refused: read as no cursor, it would send page one again.
+ */
 const decodeStableCursor = (
   cursor: string | undefined,
   kind: string,
 ): { at: number; id: string } | undefined => {
-  if (!cursor?.startsWith(`${kind}:`)) return undefined;
-  const key = parseKey(cursor.slice(kind.length + 1));
-  return Number.isFinite(key.at) ? key : undefined;
+  if (cursor === undefined) return undefined;
+  const key = cursor.startsWith(`${kind}:`) ? parseKey(cursor.slice(kind.length + 1)) : undefined;
+  if (!key || !Number.isFinite(key.at) || !key.id) {
+    throw new ServiceError('INVALID_PARAMS', 'cursor does not belong to this list and order');
+  }
+  return key;
 };
 
 /** `status` cursor: `<kind>:<base64url JSON of overlay ids shown on page 1>.<keyset position>`. */
