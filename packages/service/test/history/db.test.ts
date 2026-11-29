@@ -43,6 +43,25 @@ describe('migrations', () => {
     db.close();
   });
 
+  it('re-creates external_archives when another build used its step number first', () => {
+    // A parallel branch appended its own step at the same index: the database is
+    // at (or past) that version, but the table this build reads was never made.
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw);
+    raw.exec('DROP TABLE external_archives');
+    const { user_version: version } = raw.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    raw.exec(`PRAGMA user_version = ${version + 1}`);
+    migrate(raw);
+    const db = new Db(raw);
+    expect(tables(db)).toContain('external_archives');
+    db.upsertSession(info('s1'), 'p');
+    db.setBucket(['s1'], 'archived', {}, 1, new Map([['s1', { state: '[]', activityAt: 5 }]]));
+    expect(db.externalArchiveOf('s1')).toEqual({ state: '[]', activityAt: 5, lastModified: 100 });
+    db.close();
+  });
+
   it('on upgrade, notifyOnFinish starts as the stored notifications setting (v1.1)', () => {
     /** A database as v1.1 found it: the first three steps, `notifications` maybe stored. */
     const before = (notifications: string | undefined) => {
@@ -382,7 +401,7 @@ describe('recentCwds (the push check before a shutdown)', () => {
 
 describe('sidebar order', () => {
   const page = (db: Db, cursor?: string, limit = 10) =>
-    db.listSessions({}, limit, cursor, 'sidebar');
+    db.listSessions({}, limit, cursor, { order: 'sidebar' });
   const ids = (db: Db) => page(db, undefined, 100).items.map((r) => r.sessionId);
 
   it('starts a chat at its last change, then only raises it', () => {
@@ -421,7 +440,9 @@ describe('sidebar order', () => {
     db.upsertSession(info('new', { lastModified: 100 }), 'p');
     expect(db.getSession('new')?.sortAt).toBe(700);
     expect(db.projectSortAts()).toEqual(new Map([['p', 700]]));
-    expect(db.listSessions({ projectId: 'p' }, 10, undefined, 'sidebar').items).toHaveLength(1);
+    expect(
+      db.listSessions({ projectId: 'p' }, 10, undefined, { order: 'sidebar' }).items,
+    ).toHaveLength(1);
     db.close();
   });
 
@@ -526,12 +547,9 @@ describe('sidebar order on upgrade', () => {
     const raw = before();
     migrate(raw);
     const db = new Db(raw);
-    expect(db.listSessions({}, 10, undefined, 'sidebar').items.map((r) => r.sessionId)).toEqual([
-      'old-but-recent',
-      'never-indexed',
-      'turn-ended',
-      'new-but-idle',
-    ]);
+    expect(
+      db.listSessions({}, 10, undefined, { order: 'sidebar' }).items.map((r) => r.sessionId),
+    ).toEqual(['old-but-recent', 'never-indexed', 'turn-ended', 'new-but-idle']);
     db.close();
   });
 
@@ -553,7 +571,7 @@ describe('sidebar order on upgrade', () => {
       raw.close();
       const db = open(path);
       expect(tables(db)).toContain('sidebar_order');
-      expect(db.listSessions({}, 10, undefined, 'sidebar').items[0]?.sessionId).toBe(
+      expect(db.listSessions({}, 10, undefined, { order: 'sidebar' }).items[0]?.sessionId).toBe(
         'old-but-recent',
       );
       // Rows an older Threadgarden indexed meanwhile are filled in at the next open, once.

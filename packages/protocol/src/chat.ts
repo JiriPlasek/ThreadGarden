@@ -56,6 +56,14 @@ export const ChatSummarySchema = z.object({
    * `lastActivity` is still what the row's time shows. Absent from older services.
    */
   sortAt: z.number().optional(),
+  /**
+   * Tokens the chat's replies processed: input, output, cache reads and cache
+   * writes summed (cache reads count again on every turn). From the indexed
+   * history, which the SDK gives as the main conversation only, so a
+   * subagent's own replies are not in it; changes when the chat is indexed
+   * again, after a turn. Absent when the history reports no usage.
+   */
+  totalTokens: z.number().int().nonnegative().optional(),
   pinned: z.boolean(),
   live: z.boolean(),
   external: ExternalInfoSchema.nullable(),

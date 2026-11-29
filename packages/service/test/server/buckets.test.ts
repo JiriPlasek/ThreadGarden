@@ -2,7 +2,7 @@
  * v1.2 buckets (design §3) through the real service wiring, a fake Claude
  * Code and a WebSocket client: auto-unarchive, the hold timer and restarts.
  */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EventMsg } from '@threadgarden/protocol';
@@ -273,6 +273,55 @@ describe('buckets (service)', () => {
     await c.call('ui.visibility', { visible: true });
     await eventually(async () => (await summary(c, 'h1')).bucket === 'active');
     expect(await summary(c, 'h1')).toMatchObject({ status: 'working', bucket: 'active' });
+  });
+
+  it('an archived pid-less background session returns when new history is indexed, though Claude Code reports it unchanged', async () => {
+    const adapter = new FakeAdapter();
+    addHistory(adapter, 'h1', dir, NOW - 1000);
+    // A stand-in Claude config dir (temporary): the watcher reports the transcript append.
+    const project = join(dir, 'claude', 'projects', 'p');
+    await mkdir(project, { recursive: true });
+    const listing = (name: string) =>
+      JSON.stringify([
+        {
+          id: 'bg1',
+          sessionId: 'h1',
+          cwd: dir,
+          kind: 'background',
+          state: 'working',
+          startedAt: NOW - 5000,
+          name,
+        },
+      ]);
+    let agents = listing('first');
+    let polls = 0;
+    const time = clock();
+    const c = await start(adapter, {
+      ...time.opts,
+      externalRun: async () => {
+        polls++;
+        return agents;
+      },
+    });
+    await eventually(async () => (await summary(c, 'h1')).status === 'working');
+    expect(await c.call('chat.setBucket', { sessionIds: ['h1'], bucket: 'archived' })).toEqual({
+      updated: 1,
+      skipped: [],
+    });
+    // A poll whose listing changes only in a field the archive ignores runs the
+    // auto-unarchive (external.changed) and leaves the chat archived. A resume
+    // check polls on demand and returns once that poll is done.
+    const before = polls;
+    const changes = c.events.filter((e) => e.event === 'external.changed').length;
+    agents = listing('renamed');
+    await c.call('chat.resumeCheck', { sessionId: 'h1' });
+    expect(polls).toBeGreaterThan(before);
+    expect(c.events.filter((e) => e.event === 'external.changed').length).toBe(changes + 1);
+    expect(await summary(c, 'h1')).toMatchObject({ bucket: 'archived' });
+    // Its transcript grows: the index's sessions.changed brings it back, with no new listing.
+    adapter.sessions.get('h1')!.info.lastModified = NOW + 1000;
+    await writeFile(join(project, 'h1.jsonl'), '{}');
+    await eventually(async () => (await summary(c, 'h1')).bucket === 'active');
   });
 
   it('a hold that runs out is announced once, listed under Needs you and cleared by markSeen', async () => {

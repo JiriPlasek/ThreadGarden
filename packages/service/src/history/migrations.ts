@@ -52,11 +52,50 @@ const SIDEBAR_ORDER = `
     LEFT JOIN turn_state t ON t.session_id = s.session_id;
 `;
 
+const EXTERNAL_ARCHIVES = `
+  CREATE TABLE IF NOT EXISTS external_archives (
+    session_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    activity_at INTEGER NOT NULL
+  );
+  `;
+
+/**
+ * Each session's token total (input, output, cache reads and writes) on its
+ * `stats_sessions` row, so a chat list joins one row per chat instead of
+ * summing its `stats_days`. SQLite has no `ADD COLUMN IF NOT EXISTS`, so this
+ * checks first; it also runs at every open (`openDb`): a database whose
+ * `user_version` counted another branch's step at this index still gets the
+ * column, and one that already has it is left alone. Existing statistics are
+ * summed once, when the column is added: in the same savepoint, so a crash
+ * between the two never leaves the column there with its totals unfilled (a
+ * savepoint, unlike BEGIN, also nests inside `migrate`'s transaction).
+ */
+export const ensureStatsTotals = (db: DatabaseSync): void => {
+  const columns = db.prepare("PRAGMA table_info('stats_sessions')").all();
+  if (columns.length === 0 || columns.some((c) => c.name === 'total_tokens')) return;
+  db.exec('SAVEPOINT stats_totals');
+  try {
+    db.exec(`
+      ALTER TABLE stats_sessions ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
+      UPDATE stats_sessions SET total_tokens = COALESCE((
+        SELECT SUM(d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_creation_tokens)
+        FROM stats_days d WHERE d.session_id = stats_sessions.session_id), 0);
+    `);
+    db.exec('RELEASE stats_totals');
+  } catch (e) {
+    db.exec('ROLLBACK TO stats_totals');
+    db.exec('RELEASE stats_totals');
+    throw e;
+  }
+};
+
 /**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
- * have run; every statement is also `IF NOT EXISTS`, so re-running is harmless.
+ * have run; every statement is also `IF NOT EXISTS` (a function step checks
+ * first), so re-running is harmless.
  */
-const steps: string[] = [
+const steps: (string | ((db: DatabaseSync) => void))[] = [
   `
   CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -409,9 +448,21 @@ const steps: string[] = [
     mode TEXT NOT NULL
   );
   `,
+  // The state a pid-less background session was archived in (see `ensured`).
+  EXTERNAL_ARCHIVES,
+  // Each chat's token total, for the chat lists (`ensureStatsTotals`).
+  ensureStatsTotals,
   // What the sidebar sorts by (`Db.raiseSortAt`); `ensureSidebarOrder` runs it at every open too.
   SIDEBAR_ORDER,
 ];
+
+/**
+ * Tables re-created (when missing) on every full migration. Steps are counted,
+ * so when two branches each append one at the same index, a database migrated by
+ * one build already has that `user_version` and the other build's step never
+ * runs. A table the service reads on every poll must not depend on that.
+ */
+const ensured: string[] = [EXTERNAL_ARCHIVES];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
 export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
@@ -420,7 +471,9 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
   while (version < Math.min(upTo, steps.length)) {
     db.exec('BEGIN');
     try {
-      db.exec(steps[version] as string);
+      const step = steps[version]!;
+      if (typeof step === 'string') db.exec(step);
+      else step(db);
       version++;
       db.exec(`PRAGMA user_version = ${version}`);
       db.exec('COMMIT');
@@ -429,6 +482,7 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
       throw e;
     }
   }
+  if (upTo >= steps.length) for (const sql of ensured) db.exec(sql);
 };
 
 /**

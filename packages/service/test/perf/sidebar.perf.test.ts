@@ -93,6 +93,10 @@ describe('sidebar order perf', () => {
       .prepare(
         `EXPLAIN QUERY PLAN SELECT o.session_id FROM sidebar_order o
          CROSS JOIN sessions s ON s.session_id = o.session_id
+         LEFT JOIN chat_buckets b ON b.session_id = s.session_id
+         LEFT JOIN meta m ON m.session_id = s.session_id
+         LEFT JOIN chat_titles ct ON ct.session_id = s.session_id
+         LEFT JOIN stats_sessions st ON st.session_id = s.session_id
          WHERE o.sort_at <= 1 ORDER BY o.sort_at DESC, o.session_id ASC LIMIT 51`,
       )
       .all()

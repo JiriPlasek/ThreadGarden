@@ -20,7 +20,7 @@ import {
 import { z, type ZodType } from 'zod';
 import type { LiveRegistry } from '../chat/live-session.js';
 import type { SDKSessionInfo } from '../sdk/adapter.js';
-import { ensureSidebarOrder, migrate, SORT_AT_AHEAD_MS } from './migrations.js';
+import { ensureSidebarOrder, ensureStatsTotals, migrate, SORT_AT_AHEAD_MS } from './migrations.js';
 import { localDay, type SessionStats } from './stats.js';
 
 const DraftImagesSchema = z.array(ImageRefSchema);
@@ -38,6 +38,7 @@ export type SessionRow = {
   /** What the sidebar sorts by (`sidebar_order`, see `Db.raiseSortAt`). */
   sortAt: number;
   fileSize: number | null;
+  totalTokens?: number;
   customTitle: string | null;
   pinned: boolean;
 } & BucketState &
@@ -50,6 +51,12 @@ export type ThreadgardenTitles = {
   /** The small model's title, after the first turn. */
   generatedTitle: string | null;
 };
+
+/**
+ * A pid-less background session as the user archived it: its reported state and
+ * the time from which new history counts as new activity (`Buckets.unarchiveRunning`).
+ */
+export type ExternalArchive = { state: string; activityAt: number };
 
 /** v1.2: a chat's bucket (Threadgarden's own metadata). */
 export type BucketState = {
@@ -197,6 +204,9 @@ const toSession = (r: Row): SessionRow => ({
   lastModified: r.last_modified as number,
   sortAt: (r.sort_at as number | null) ?? (r.last_modified as number),
   fileSize: (r.file_size as number | null) ?? null,
+  ...(typeof r.total_tokens === 'number' && r.total_tokens > 0
+    ? { totalTokens: r.total_tokens }
+    : {}),
   customTitle: (r.custom_title as string | null) ?? null,
   pinned: r.pinned === 1,
   ...toBucketState(r),
@@ -227,27 +237,41 @@ const NOT_AWAY = `NOT EXISTS (SELECT 1 FROM moved_chats mv WHERE mv.session_id =
 
 export { SORT_AT_AHEAD_MS };
 
-const SESSION_COLUMNS = `s.*, m.custom_title AS custom_title, COALESCE(m.pinned, 0) AS pinned,
-    b.bucket AS bucket, b.hold_until AS hold_until, b.hold_note AS hold_note, b.back_at AS back_at,
-    ct.auto_title AS auto_title, ct.generated_title AS generated_title, o.sort_at AS sort_at`;
-
-const SESSION_JOINS = `LEFT JOIN chat_buckets b ON b.session_id = s.session_id
-  LEFT JOIN meta m ON m.session_id = s.session_id
-  LEFT JOIN chat_titles ct ON ct.session_id = s.session_id`;
-
-const SESSION_SELECT = `SELECT ${SESSION_COLUMNS}
-  FROM sessions s LEFT JOIN sidebar_order o ON o.session_id = s.session_id ${SESSION_JOINS}`;
-
 /**
- * The same rows walked in sidebar order: `sidebar_order` drives the loop
- * (CROSS JOIN keeps it outside), so its index gives the order and the keyset
- * range, and a page reads only the rows it returns. Every session has a row
- * there (`upsertSession`, `ensureSidebarOrder`).
+ * Sessions with their title, pin, bucket and sidebar order. `tokens` adds each
+ * chat's token total, for the rows a chat list shows; the full reads (the
+ * catalog's corpus, analytics titles) leave it out: they run over every chat
+ * after every finished turn and never show it. `sidebar` walks the rows in
+ * sidebar order: `sidebar_order` drives the loop (CROSS JOIN keeps it
+ * outside), so its index gives the order and the keyset range, and a page
+ * reads only the rows it returns. Every session has a row there
+ * (`upsertSession`, `ensureSidebarOrder`).
  */
-const SIDEBAR_SELECT = `SELECT ${SESSION_COLUMNS}
-  FROM sidebar_order o CROSS JOIN sessions s ON s.session_id = o.session_id ${SESSION_JOINS}`;
+const sessionSelect = (sidebar: boolean, tokens: boolean): string => `SELECT s.*,
+    m.custom_title AS custom_title, COALESCE(m.pinned, 0) AS pinned, b.bucket AS bucket,
+    b.hold_until AS hold_until, b.hold_note AS hold_note, b.back_at AS back_at,
+    ct.auto_title AS auto_title, ct.generated_title AS generated_title,
+    o.sort_at AS sort_at${tokens ? ', st.total_tokens AS total_tokens' : ''}
+  FROM ${
+    sidebar
+      ? 'sidebar_order o CROSS JOIN sessions s ON s.session_id = o.session_id'
+      : 'sessions s LEFT JOIN sidebar_order o ON o.session_id = s.session_id'
+  }
+  LEFT JOIN chat_buckets b ON b.session_id = s.session_id
+  LEFT JOIN meta m ON m.session_id = s.session_id
+  LEFT JOIN chat_titles ct ON ct.session_id = s.session_id
+  ${tokens ? 'LEFT JOIN stats_sessions st ON st.session_id = s.session_id' : ''}`;
+
+const SESSION_SELECT = sessionSelect(false, false);
+const SELECTS = {
+  activity: { plain: SESSION_SELECT, tokens: sessionSelect(false, true) },
+  sidebar: { plain: sessionSelect(true, false), tokens: sessionSelect(true, true) },
+};
 
 export class Db implements LiveRegistry {
+  /** Prepared once: every 2 s poll asks it for each archived pid-less background session. */
+  private archiveOfStmt: StatementSync | undefined;
+
   /** `now`: the clock `raiseSortAt` caps times at (tests). */
   constructor(
     readonly raw: DatabaseSync,
@@ -338,16 +362,23 @@ export class Db implements LiveRegistry {
   }
 
   getSession(id: string): SessionRow | undefined {
-    const r = this.raw.prepare(`${SESSION_SELECT} WHERE s.session_id = ?`).get(id);
+    const r = this.raw.prepare(`${SELECTS.activity.tokens} WHERE s.session_id = ?`).get(id);
     return r ? toSession(r) : undefined;
   }
 
-  /** Newest first. `cursor` is the opaque `nextCursor` of the previous page. */
+  /**
+   * Newest first. `cursor` is the opaque `nextCursor` of the previous page.
+   * `tokens: false` leaves out each chat's token total, for reads over every
+   * chat that never show it (see `sessionSelect`).
+   */
   listSessions(
     filter: SessionFilter,
     limit: number,
     cursor: string | undefined,
-    order: 'activity' | 'sidebar' = 'activity',
+    {
+      order = 'activity',
+      tokens = true,
+    }: { order?: 'activity' | 'sidebar'; tokens?: boolean } = {},
   ): { items: SessionRow[]; nextCursor?: string } {
     const sidebar = order === 'sidebar';
     const key = sidebar ? 'o.sort_at' : 's.last_modified';
@@ -379,7 +410,7 @@ export class Db implements LiveRegistry {
       where.push(`${key} <= ? AND (${key} < ? OR ${id} > ?)`);
       params.push(time, time, cursor.slice(at + 1));
     }
-    const sql = `${sidebar ? SIDEBAR_SELECT : SESSION_SELECT}
+    const sql = `${SELECTS[order][tokens ? 'tokens' : 'plain']}
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY ${key} DESC, ${id} ASC LIMIT ?`;
     const rows = this.raw
@@ -628,15 +659,20 @@ export class Db implements LiveRegistry {
       const first = stats.firstAt;
       const last = stats.lastAt;
       const messages = stats.days.reduce((n, d) => n + d.userMessages + d.assistantMessages, 0);
+      // The chat lists show this total; kept here so they never sum `stats_days`.
+      const totalTokens = stats.days.reduce(
+        (n, d) => n + d.inputTokens + d.outputTokens + d.cacheReadTokens + d.cacheCreationTokens,
+        0,
+      );
       this.raw
         .prepare(
           `INSERT INTO stats_sessions (session_id, version, first_at, last_at, first_day,
-             last_day, messages)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+             last_day, messages, total_tokens)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id) DO UPDATE SET version = excluded.version,
              first_at = excluded.first_at, last_at = excluded.last_at,
              first_day = excluded.first_day, last_day = excluded.last_day,
-             messages = excluded.messages`,
+             messages = excluded.messages, total_tokens = excluded.total_tokens`,
         )
         .run(
           sessionId,
@@ -646,6 +682,7 @@ export class Db implements LiveRegistry {
           first === null ? null : localDay(first),
           last === null ? null : localDay(last),
           messages,
+          totalTokens,
         );
       const day = this.raw.prepare(
         `INSERT INTO stats_days (session_id, day, model, user_messages, assistant_messages,
@@ -927,6 +964,7 @@ export class Db implements LiveRegistry {
     bucket: Bucket,
     hold: { until?: number | undefined; note?: string | undefined } = {},
     seenAt?: number,
+    externalArchives: ReadonlyMap<string, ExternalArchive> = new Map(),
   ): void {
     if (sessionIds.length === 0) return;
     const onHold = bucket === 'onHold';
@@ -934,8 +972,38 @@ export class Db implements LiveRegistry {
     const until = onHold ? (hold.until ?? null) : null;
     this.inTransaction(() => {
       this.setBucketRows(sessionIds, bucket, until, note);
+      if (bucket === 'archived' && externalArchives.size) {
+        const save = this.raw.prepare(
+          'INSERT INTO external_archives (session_id, state, activity_at) VALUES (?, ?, ?)',
+        );
+        for (const id of sessionIds) {
+          const archived = externalArchives.get(id);
+          if (archived) save.run(id, archived.state, archived.activityAt);
+        }
+      }
       if (seenAt !== undefined) for (const id of sessionIds) this.markSeen(id, seenAt);
     });
+  }
+
+  /**
+   * The archived state of a pid-less background session, with its index row's
+   * last change (0 when not indexed); only while the chat is still archived.
+   */
+  externalArchiveOf(sessionId: string): (ExternalArchive & { lastModified: number }) | undefined {
+    this.archiveOfStmt ??= this.raw.prepare(
+      `SELECT e.state, e.activity_at, s.last_modified FROM external_archives e
+       JOIN chat_buckets b ON b.session_id = e.session_id AND b.bucket = 'archived'
+       LEFT JOIN sessions s ON s.session_id = e.session_id
+       WHERE e.session_id = ?`,
+    );
+    const row = this.archiveOfStmt.get(sessionId);
+    return row
+      ? {
+          state: row.state as string,
+          activityAt: row.activity_at as number,
+          lastModified: (row.last_modified as number | null) ?? 0,
+        }
+      : undefined;
   }
 
   /** Archived chats among `sessionIds` become active; returns those, in the given order. */
@@ -951,6 +1019,7 @@ export class Db implements LiveRegistry {
         .all(...sessionIds)
         .map((r) => r.session_id as string),
     );
+    this.clearExternalArchives([...changed]);
     return sessionIds.filter((id) => changed.has(id));
   }
 
@@ -973,7 +1042,18 @@ export class Db implements LiveRegistry {
         .all(...sessionIds)
         .map((r) => r.session_id as string),
     );
+    this.clearExternalArchives([...changed]);
     return sessionIds.filter((id) => changed.has(id));
+  }
+
+  /** A chat back from Archived forgets the state it was archived in; a new archive saves its own. */
+  private clearExternalArchives(sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    this.raw
+      .prepare(
+        `DELETE FROM external_archives WHERE session_id IN (${sessionIds.map(() => '?').join(',')})`,
+      )
+      .run(...sessionIds);
   }
 
   /**
@@ -1069,7 +1149,11 @@ export class Db implements LiveRegistry {
        ON CONFLICT(session_id) DO UPDATE SET bucket = excluded.bucket,
          hold_until = excluded.hold_until, hold_note = excluded.hold_note, back_at = NULL`,
     );
-    for (const id of sessionIds) upsert.run(id, bucket, until, note);
+    const clearArchive = this.raw.prepare('DELETE FROM external_archives WHERE session_id = ?');
+    for (const id of sessionIds) {
+      upsert.run(id, bucket, until, note);
+      clearArchive.run(id);
+    }
   }
 
   /** Runs `fn` in one transaction (rolled back if it throws). */
@@ -1490,6 +1574,7 @@ export const openDb = (path: string): Db => {
   raw.exec('PRAGMA synchronous = NORMAL');
   raw.exec('PRAGMA busy_timeout = 5000');
   migrate(raw);
+  ensureStatsTotals(raw);
   ensureSidebarOrder(raw);
   return new Db(raw);
 };

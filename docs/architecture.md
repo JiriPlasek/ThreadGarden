@@ -751,9 +751,11 @@ Code writes one entry per content block, each repeating the API message's
 id and usage, so a message id counts once, with its last usage); tool calls
 by name and Agent/Task calls by `input.subagent_type` (tool-use ids count
 once); messages per day and hour; and the first and last message time.
-Subagent replies add tokens and tool calls but are not counted as
-messages; tool results, `isMeta`/compaction entries, subagent prompts and
-CLI envelopes other than typed commands are not user messages; replies of
+`getSessionMessages` returns the main conversation only (a subagent's own
+replies are in a transcript of their own), so subagents' tokens, tool calls
+and messages are not in these figures. Tool results, `isMeta`/compaction
+entries, subagent prompts and CLI envelopes other than typed commands are
+not user messages; replies of
 the `<synthetic>` model are skipped. Unknown shapes count as absent. A
 message without a timestamp takes the previous one's, else the session's
 creation time. The rows live in Threadgarden's `stats_sessions` (per-session
@@ -762,6 +764,11 @@ totals and a `version`), `stats_days`, `stats_hours`, `stats_tools` and
 whenever the session is indexed again and deleted with it. The same
 transaction adds and subtracts them in `stats_all_*`, the sums over every
 session, so the all-projects view never scans per session.
+`stats_sessions.total_tokens` (all four kinds, summed when the row is
+written) is what the chat lists show beside a chat's age
+(`ChatSummary.totalTokens`): a page joins one row per chat, and the reads
+over every chat that never show it (the catalog's corpus, analytics titles)
+leave it out.
 
 Sessions indexed before statistics existed (`version` missing or older
 than `STATS_VERSION`) are *backfilled*: after a full sync the indexer
