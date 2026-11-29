@@ -138,18 +138,26 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
    * it, which Claude Code checks against the process's start time.
    */
   router.register('external.stop', async (p) => {
+    // A Codex thread is never stopped from here, and finding it needs no Claude
+    // Code: it is refused as not stoppable rather than reported as not running.
+    if (isCodexSession(p.sessionId)) {
+      const codex = poller ? await poller.current('codex') : null;
+      if (!codex)
+        throw new ServiceError('EXTERNAL_UNAVAILABLE', 'Codex’s shared runtime is not available.');
+      if (!codex.some((e) => e.sessionId === p.sessionId))
+        throw new ServiceError('NOT_EXTERNAL', 'This chat is not running outside Threadgarden.');
+      throw new ServiceError(
+        'NOT_STOPPABLE',
+        'Threadgarden cannot stop a Codex thread. Stop it in the application running it.',
+      );
+    }
     await deps.located?.();
     const usable = deps.externalUsable?.() ?? true;
-    // A Codex thread is looked up in Codex's list, so it is refused as not stoppable
-    // here rather than reported as not running.
-    const provider = isCodexSession(p.sessionId) ? 'codex' : 'claude';
-    const list = poller && deps.run && usable ? await poller.current(provider) : null;
+    const list = poller && deps.run && usable ? await poller.current('claude') : null;
     if (!list || !deps.run || !poller) {
       throw new ServiceError(
         'EXTERNAL_UNAVAILABLE',
-        provider === 'codex'
-          ? 'Codex’s shared runtime is not available.'
-          : 'Claude Code’s session list is not available.',
+        'Claude Code’s session list is not available.',
       );
     }
     // A session open in a terminal and as a background session at once: stop the

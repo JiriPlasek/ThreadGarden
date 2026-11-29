@@ -282,6 +282,45 @@ describe('external.stop', () => {
     expect(await t.stop('nope')).toMatchObject({ code: 'NOT_EXTERNAL' });
   });
 
+  it('answers for a Codex thread without Claude Code: not stoppable, or Codex unavailable', async () => {
+    const codexId = 'codex-0123abcd-0123-4567-89ab-0123456789ab';
+    const stopWithout = async (codex: () => Promise<ExternalSession[]>) => {
+      const poller = new ExternalPoller(
+        async () => {
+          throw new Error('Claude Code is not available');
+        },
+        () => new Set(),
+        () => {},
+        { codex, codexEnabled: () => true },
+      );
+      const router = new Router();
+      // No `run` and Claude Code not usable: only Codex's runtime answers.
+      registerExternalHandlers(router, {
+        poller,
+        externalUsable: () => false,
+        lastModifiedOf: () => undefined,
+        claude: () => undefined,
+        indexing: () => ({ done: 0, total: 0 }),
+      });
+      const r = await router.dispatch(
+        { id: 1, method: 'external.stop', params: { sessionId: codexId } } as never,
+        { clientId: 'c', origin: 'local' },
+      );
+      return 'error' in r ? { code: r.error.code, message: r.error.message } : { ok: r.result };
+    };
+    expect(
+      await stopWithout(async () => [
+        { sessionId: codexId, cwd: '/p', kind: 'codex', startedAt: 1, status: 'busy', raw: {} },
+      ]),
+    ).toMatchObject({ code: 'NOT_STOPPABLE', message: expect.stringMatching(/Codex thread/) });
+    expect(await stopWithout(async () => [])).toMatchObject({ code: 'NOT_EXTERNAL' });
+    expect(
+      await stopWithout(async () => {
+        throw new Error('Codex shared runtime is unavailable');
+      }),
+    ).toMatchObject({ code: 'EXTERNAL_UNAVAILABLE', message: expect.stringMatching(/Codex/) });
+  });
+
   it('accepts a background session disappearing after stop', async () => {
     const t = stopSetup(AGENTS, false, { backgroundDisappears: true });
     expect(await t.stop('bg')).toEqual({ ok: {} });
