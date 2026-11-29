@@ -145,6 +145,17 @@ type CacheEntry = {
   chars: number;
 };
 
+/**
+ * Items as `chat.open` / `chat.older` send them: a history prompt saved without a
+ * timestamp has no `ts` here, but a desktop from before the Timeline requires
+ * one on user items (its local service rejects a copy without it, `copies.saveChat`).
+ * It never shows it, so it gets 0, which every newer reader takes as unknown.
+ */
+const onWire = (items: ChatItem[]): ChatItem[] =>
+  items.some((i) => i.kind === 'user' && i.ts === undefined)
+    ? items.map((i) => (i.kind === 'user' && i.ts === undefined ? { ...i, ts: 0 } : i))
+    : items;
+
 /** A turn is under way: the history's last turn has not ended. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
 
@@ -676,7 +687,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const summary = catalog.summary(p.sessionId)!;
     const shell = host.get(p.sessionId)?.command();
     const n = Math.max(0, Math.floor(p.tail));
-    const items = n === 0 ? [] : v.items.slice(-n);
+    const items = onWire(n === 0 ? [] : v.items.slice(-n));
     return {
       summary,
       header: v.header,
@@ -696,7 +707,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const end = items.findIndex((i) => i.id === p.beforeItemId);
     if (end < 0) throw new ServiceError('NOT_FOUND', `No item ${p.beforeItemId} in this chat`);
     const start = Math.max(0, end - Math.max(1, Math.floor(p.limit)));
-    return { items: items.slice(start, end), hasMore: start > 0 };
+    return { items: onWire(items.slice(start, end)), hasMore: start > 0 };
   });
 
   router.register('chat.since', async (p) => {

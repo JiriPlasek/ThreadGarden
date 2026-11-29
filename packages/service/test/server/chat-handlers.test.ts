@@ -3,7 +3,13 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { PROTOCOL_VERSION, type ChatItem, type TimelineBlock } from '@threadgarden/protocol';
+import {
+  CopyItemSchema,
+  PROTOCOL_VERSION,
+  type ChatItem,
+  type TimelineBlock,
+} from '@threadgarden/protocol';
+import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/logger.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
@@ -354,6 +360,22 @@ it('opening and running chats in the Chat view does no timeline work', async () 
   await settle();
   expect(observe).toHaveBeenCalled();
   observe.mockRestore();
+});
+
+it('chat.open sends a history prompt without a timestamp in a shape older desktops can copy', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'no-stamp', 1);
+  await start(adapter);
+  const opened = await ok<Opened>('chat.open', { sessionId: 'no-stamp', tail: 10 });
+  const prompt = opened.items.find((i) => i.kind === 'user')!;
+  // A desktop from before the Timeline copies items with `ts` required.
+  const legacy = CopyItemSchema.options[0].extend({ ts: z.number() });
+  expect(legacy.safeParse(prompt).success).toBe(true);
+  expect(prompt).toMatchObject({ ts: 0 });
+  // A newer desktop's copy takes it with or without.
+  const withoutTs: Record<string, unknown> = { ...prompt };
+  delete withoutTs.ts;
+  expect(CopyItemSchema.safeParse(withoutTs).success).toBe(true);
 });
 
 it('timeline pages reuse the built timeline and read nothing again while the chat is unchanged', async () => {
