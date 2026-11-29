@@ -30,6 +30,8 @@ import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
 import { FileIndex } from './files/file-index.js';
 import { ExternalPoller, makeClaudeRunner, type ExternalSession } from './external/poller.js';
+import { externalSortTimes } from './external/sort-times.js';
+import { externalStatus } from './external/resume-safety.js';
 import { Buckets } from './history/buckets.js';
 import { Catalog, UNTITLED_TITLE, titleFor, type LiveChat } from './history/catalog.js';
 import { openDb, type Db } from './history/db.js';
@@ -982,6 +984,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           ...(project ? { projectName: project.displayName } : {}),
         };
       };
+      const catalogRef: { current?: Catalog } = {};
       const mcpRef: { current?: { refresh(id: string): Promise<void> } } = {};
       const shellLineOf =
         opts.shell?.line ??
@@ -1027,8 +1030,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           if (isCodexSession(id)) titlesRef.current?.forget(id);
           else titlesRef.current?.turnEnded(id);
         },
-        // v1.1 §4: live activity may reorder the projects.
-        onActivity: () => projectOrderRef.current?.notify(),
+        // The sidebar moves a chat on the user's messages and on handoffs (the
+        // turn's end above, a request or question here), never on streamed
+        // output. The `chat.status` that follows carries the new `sortAt`, so
+        // lists move the chat without asking for their pages again.
+        onUserMessage: (id, at) => opened.raiseSortAt(id, at),
+        onNeedsYou: (id, at) => opened.raiseSortAt(id, at),
         // Ruling R29: running background tasks put a chat under Running, idle or not.
         onRunningTasks: (id) => emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } }),
         // v1.3 B: usage limits, and the scheduled send whose turn this was.
@@ -1139,7 +1146,6 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       usageTracker.autoRefresh(() => sessionHost.usageReader());
       codexUsageTracker.autoRefresh(() => sessionHost.usageReader('codex'));
 
-      const catalogRef: { current?: Catalog } = {};
       // Chats moved here live in Threadgarden's own store. Every history read
       // of a session (index, chat view, resume) goes through `historyOf`.
       const chatStore = new ChatStore(opened, (id) => {
@@ -1172,6 +1178,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             const s = sessionHost.get(id);
             return s !== undefined && s.live && s.status !== 'idle';
           },
+          // A reply still streaming is no handoff: the chat stays at its last message.
+          running: (id) => {
+            const s = sessionHost.get(id);
+            if (s?.live) return s.status === 'working' || s.status === 'unknown';
+            const e = (opts.externals?.() ?? poller?.snapshot() ?? []).find(
+              (x) => x.sessionId === id,
+            );
+            return e !== undefined && ['working', 'unknown'].includes(externalStatus(e));
+          },
           historyOf,
           // An away copy that lived here in the store stays indexed: `chat.open` shows it.
           storeBacked: () => [
@@ -1183,6 +1198,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       indexer = index;
       /** Chat events go to clients; a turn that ended lets deferred indexing run. */
       const emitChat = (e: EventMsg): void => {
+        // Projects sort by their chats' `sortAt`, which a user message or a
+        // handoff raises (both come with one of these); throttled.
+        if (e.event === 'sessions.changed' || e.event === 'chat.status') {
+          projectOrderRef.current?.notify();
+        }
         broadcastRef.fn(e);
         if (e.event === 'chat.status') {
           const { sessionId, status } = e.data as { sessionId: string; status: ChatStatus };
@@ -1253,7 +1273,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       buckets = bucketList;
       const externalsNow = opts.externals ?? (() => poller?.snapshot() ?? []);
-      bucketsRef.onExternals = () => bucketList.unarchiveRunning(externalsNow());
+      const sortExternals = externalSortTimes((id, at) => opened.raiseSortAt(id, at), clock);
+      bucketsRef.onExternals = () => {
+        const entries = externalsNow();
+        // `external.changed` follows (lists refetch on it); projects re-sort here.
+        if (sortExternals(entries)) projectOrderRef.current?.notify();
+        bucketList.unarchiveRunning(entries);
+      };
       projectOrder = new ProjectOrderNotifier({
         changed: () => cat.projectOrderChanged(),
         emit: projectsChanged,

@@ -1558,6 +1558,64 @@ describe('LiveSession turn ends and activity (v1.1)', () => {
     expect(finished(ctx.events)).toHaveLength(1); // still announced
   });
 
+  it('records sidebar user sends and first attention transitions, without streaming bumps', async () => {
+    const user = vi.fn();
+    const attention = vi.fn();
+    const ctx = setup({ onUserMessage: user, onNeedsYou: attention });
+    const session = LiveSession.create('/p', { text: 'go' }, ctx.opts);
+    expect(user).toHaveBeenCalledTimes(1);
+    const sentAt = ctx.timers.now();
+    expect(user).toHaveBeenLastCalledWith(session.sessionId, sentAt);
+    ctx.timers.advance(100);
+    const fake = ctx.adapter.lastSession();
+    const decision = fake.requestPermission('Read', { file_path: 'a' }, { requestId: 'a' });
+    await settle();
+    expect(attention).toHaveBeenCalledTimes(1);
+    expect(attention).toHaveBeenLastCalledWith(session.sessionId, sentAt + 100);
+    ctx.timers.advance(100);
+    fake.emit(assistantText('stream', 'still waiting'));
+    await settle();
+    expect(user).toHaveBeenCalledTimes(1);
+    expect(attention).toHaveBeenCalledTimes(1);
+    session.respond('a', { decision: 'allow' });
+    await decision;
+    session.send({ text: 'follow up' });
+    expect(user).toHaveBeenCalledTimes(2);
+  });
+
+  it('puts a raised sortAt on the one chat.status that follows the rise', async () => {
+    const ctx = setup({});
+    const statuses = () =>
+      ctx.events
+        .filter((e) => e.event === 'chat.status')
+        .map((e) => (e.data as { sortAt?: number }).sortAt);
+    const raised = () => statuses().filter((at) => at !== undefined);
+    const session = LiveSession.create('/p', { text: 'go' }, ctx.opts);
+    const sentAt = ctx.timers.now();
+    expect(raised()).toEqual([sentAt]);
+    ctx.timers.advance(100);
+    const fake = ctx.adapter.lastSession();
+    const decision = fake.requestPermission('Read', { file_path: 'a' }, { requestId: 'a' });
+    await settle();
+    expect(raised()).toEqual([sentAt, sentAt + 100]);
+    // Answering hands the turn back to Claude: no rise. Nor does streamed output,
+    // whose header updates carry no sortAt.
+    ctx.timers.advance(100);
+    session.respond('a', { decision: 'allow' });
+    await decision;
+    fake.emit(assistantText('r1', 'streaming'));
+    await settle();
+    const before = statuses().length;
+    fake.emit(assistantText('r2', 'more'));
+    await settle();
+    expect(statuses().length).toBeGreaterThanOrEqual(before);
+    expect(raised()).toEqual([sentAt, sentAt + 100]);
+    // A message queued while Claude works rises (its status alone would not change).
+    ctx.timers.advance(100);
+    expect(session.send({ text: 'queued' })).toEqual({ queued: true });
+    expect(raised()).toEqual([sentAt, sentAt + 100, sentAt + 300]);
+  });
+
   it('tracks the time of the last real activity (sends and SDK messages) and reports it', async () => {
     const activity = vi.fn();
     const ctx = setup({ onActivity: activity });
@@ -1976,7 +2034,9 @@ describe('LiveSession login failure', () => {
 
   it('a bad API key shows Claude Code’s own error, not the sign-in line', async () => {
     const calls: string[] = [];
-    const { adapter, events, opts, timers } = setup({ onLogin: (id, ok) => calls.push(`${id} ${ok}`) });
+    const { adapter, events, opts, timers } = setup({
+      onLogin: (id, ok) => calls.push(`${id} ${ok}`),
+    });
     const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
     const fake = adapter.lastSession();
     fake.account = { apiKeySource: 'ANTHROPIC_API_KEY' };
@@ -2078,7 +2138,9 @@ describe('LiveSession login failure', () => {
 
   it('other errors are unchanged', async () => {
     const calls: string[] = [];
-    const { adapter, events, opts, timers } = setup({ onLogin: (id, ok) => calls.push(`${id} ${ok}`) });
+    const { adapter, events, opts, timers } = setup({
+      onLogin: (id, ok) => calls.push(`${id} ${ok}`),
+    });
     const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
     const fake = adapter.lastSession();
     fake.emit(init('s'));

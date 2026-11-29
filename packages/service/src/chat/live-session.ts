@@ -162,6 +162,17 @@ export type LiveSessionDeps = {
    */
   onTurnEnded?: (sessionId: string, at: number) => void;
   /**
+   * The user sent a message (queued or not), at `at`: the chat moves up the
+   * sidebar. Streamed output never calls it. A throw is reported.
+   */
+  onUserMessage?: (sessionId: string, at: number) => void;
+  /**
+   * The chat started waiting on the user (a permission request or a
+   * question), at `at`: a handoff, which moves it up like a turn that ended.
+   * A throw is reported.
+   */
+  onNeedsYou?: (sessionId: string, at: number) => void;
+  /**
    * Ruling R29: the number of running background tasks changed (published
    * with the `chat.tasks` event that changed it), or a `!` command started or
    * ended; `count` includes a running command. A throw is reported and
@@ -396,6 +407,14 @@ export class LiveSession {
   /** The user stopped the turn in progress from Threadgarden (Stop, Esc): its result is not a finish. */
   private interruptRequested = false;
   private published = '';
+  /**
+   * The newest user message or handoff of this run, and whether the next
+   * `chat.status` is the first since it rose: only that one carries it as
+   * `sortAt`, so a list moves (or refetches for) the chat once per rise and
+   * not on every header update of a streaming turn.
+   */
+  private sortAtValue: number | undefined;
+  private sortAtRaised = false;
   private firstText: string | undefined;
   private contextUsed: number | undefined;
   private startupFailureValue: StartupFailure | undefined;
@@ -701,6 +720,8 @@ export class LiveSession {
       ...(images.length > 0 ? { images } : {}),
       ts: this.deps.now(),
     };
+    this.raiseSortAt(item.ts);
+    this.guard('onUserMessage', () => this.deps.onUserMessage?.(this.id, item.ts));
     this.noteActivity();
     if (queued) {
       this.waiting.set(uuid, item);
@@ -1531,6 +1552,7 @@ export class LiveSession {
   /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   private turnEnded(): void {
     const at = this.deps.now();
+    // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.
     this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at));
     this.out({ event: 'chatFinished', data: this.describeChat() });
   }
@@ -1573,8 +1595,20 @@ export class LiveSession {
     }
     if (next === 'idle') this.idleSinceValue ??= this.deps.now();
     else this.idleSinceValue = null;
+    const previous = this.statusValue;
     this.statusValue = next;
+    if (next === 'needsYou' && previous !== next) {
+      const at = this.deps.now();
+      this.raiseSortAt(at);
+      this.guard('onNeedsYou', () => this.deps.onNeedsYou?.(this.id, at));
+    }
     this.publishStatus();
+  }
+
+  private raiseSortAt(at: number): void {
+    if (this.sortAtValue !== undefined && at <= this.sortAtValue) return;
+    this.sortAtValue = at;
+    this.sortAtRaised = true;
   }
 
   /** Emits `chat.status` when status, waitingFor, header, prediction or the queue changed. */
@@ -1587,11 +1621,14 @@ export class LiveSession {
       this.headerValue,
       this.promptSuggestion,
       [...this.waiting.keys()],
+      this.sortAtValue,
     ]);
     if (key === this.published) return;
     this.published = key;
     this.flush(); // items emitted before this status stay before it
     this.flushTasks();
+    const sortAt = this.sortAtRaised ? this.sortAtValue : undefined;
+    this.sortAtRaised = false;
     this.record({
       event: 'chat.status',
       data: {
@@ -1601,6 +1638,7 @@ export class LiveSession {
         promptSuggestion: this.promptSuggestion,
         ...(waitingFor === undefined ? {} : { waitingFor }),
         queued: this.queued(),
+        ...(sortAt === undefined ? {} : { sortAt }),
       },
     });
   }

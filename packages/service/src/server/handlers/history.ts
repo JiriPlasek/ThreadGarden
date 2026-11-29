@@ -5,7 +5,7 @@
 import type { EventMsg, SettingsPatch } from '@threadgarden/protocol';
 import { queryAnalytics } from '../../history/analytics.js';
 import { Buckets } from '../../history/buckets.js';
-import type { Catalog } from '../../history/catalog.js';
+import { listOrderOf, type Catalog } from '../../history/catalog.js';
 import type { Db } from '../../history/db.js';
 import { ProjectIcons } from '../../history/project-icons.js';
 import type { QuickHit } from '../../history/search.js';
@@ -61,7 +61,13 @@ export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps
   });
 
   router.register('sessions.list', async (p) =>
-    catalog.list(p.place, p.query, Math.max(1, Math.floor(p.limit)), p.cursor),
+    catalog.list(
+      p.place,
+      p.query,
+      Math.max(1, Math.floor(p.limit)),
+      p.cursor,
+      listOrderOf(p.order),
+    ),
   );
 
   router.register('sessions.summaries', async (p) => ({

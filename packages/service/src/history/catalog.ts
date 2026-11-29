@@ -1,6 +1,9 @@
 import {
+  STABLE_ORDER,
   compareChats,
+  compareChatsByStatus,
   messagePreview,
+  sidebarTime,
   type Bucket,
   type ChatStatus,
   type ChatSummary,
@@ -10,6 +13,7 @@ import {
 } from '@threadgarden/protocol';
 import type { ExternalSession } from '../external/poller.js';
 import { externalStatus } from '../external/resume-safety.js';
+import { ServiceError } from '../errors.js';
 import type { BucketState, Db, SessionFilter, SessionRow } from './db.js';
 import { defaultGitCommonDir, projectIdFor, type GitCommonDir } from './projects.js';
 
@@ -100,12 +104,47 @@ export type CatalogOptions = {
 };
 
 type Entry = { summary: ChatSummary; indexed: boolean };
+/** Whether a query keeps a chat (`Catalog.matcher`). */
+type Keep = (sessionId: string, title: string, projectId: string) => boolean;
 type Snapshot = { names: Map<string, string>; hidden: string[]; rows: CorpusRow[] };
 
 /** Most full-text content hits a query list merges in. Queries under 3 characters have none. */
 export const CONTENT_HIT_CAP = 2000;
 
-/** Cursor: `<kind>:<base64url JSON of overlay ids shown on page 1>.<keyset position>`. */
+/**
+ * How `sessions.list` orders a place: `stable` by `sortAt` (`compareChats`,
+ * what current UIs ask for), `status` status first (`compareChatsByStatus`,
+ * for UIs that predate it and merge machines' pages in that order).
+ */
+export type ListOrder = 'stable' | 'status';
+
+/** The order a `sessions.list` caller asked for (`order` param). */
+export const listOrderOf = (order: string | undefined): ListOrder =>
+  order === STABLE_ORDER ? 'stable' : 'status';
+
+/**
+ * A `stable` cursor: `<kind>:<sortAt>:<session id>` of the last chat sent. No
+ * ids: live, external and indexed chats share the one keyset.
+ */
+const STABLE_KINDS = { list: 'sd', query: 'sq' } as const;
+
+/**
+ * A cursor of another list (the other order, a query's for a list or the
+ * reverse) is refused: read as no cursor, it would send page one again.
+ */
+const decodeStableCursor = (
+  cursor: string | undefined,
+  kind: string,
+): { at: number; id: string } | undefined => {
+  if (cursor === undefined) return undefined;
+  const key = cursor.startsWith(`${kind}:`) ? parseKey(cursor.slice(kind.length + 1)) : undefined;
+  if (!key || !Number.isFinite(key.at) || !key.id) {
+    throw new ServiceError('INVALID_PARAMS', 'cursor does not belong to this list and order');
+  }
+  return key;
+};
+
+/** `status` cursor: `<kind>:<base64url JSON of overlay ids shown on page 1>.<keyset position>`. */
 const encodeCursor = (kind: string, ids: string[], key: string): string =>
   `${kind}:${Buffer.from(JSON.stringify(ids)).toString('base64url')}.${key}`;
 
@@ -232,6 +271,7 @@ const fromRow = (r: SessionRow, unread = false): ChatSummary => ({
   status: 'history',
   preview: previewOf(r),
   lastActivity: r.lastModified,
+  sortAt: r.sortAt,
   ...(r.totalTokens === undefined ? {} : { totalTokens: r.totalTokens }),
   pinned: r.pinned,
   live: false,
@@ -254,7 +294,8 @@ export type CorpusRow = {
 /**
  * Merges the history index (DB rows), the session host's chats and external
  * sessions into the lists behind the places (spec §6.1–§6.2). Live and
- * external sessions are a small overlay that sorts above the DB rows.
+ * external sessions are a small overlay: in the `stable` order they take their
+ * index rows' place (the same `sortAt`), in the `status` order they sort above them.
  */
 export class Catalog {
   private readonly db: Db;
@@ -308,21 +349,105 @@ export class Catalog {
   }
 
   /**
-   * One page of a place. The first page (no cursor) starts with the whole
-   * live/external overlay; later pages are DB rows only, keyset-paged and
-   * excluding the overlay ids captured in the cursor (Ruling R15), so a status
-   * change between pages can neither duplicate nor skip a row.
+   * One page of a place, in `order` (see `stablePage` and `statusPage`). A
+   * query keeps the chats whose title or project name has it, or (3
+   * characters or more) whose text does (at most `CONTENT_HIT_CAP`).
    */
-  list(place: Place, query: string | undefined, limit: number, cursor?: string): Page {
+  list(
+    place: Place,
+    query: string | undefined,
+    limit: number,
+    cursor?: string,
+    order: ListOrder = 'stable',
+  ): Page {
     const snap = this.snapshot();
     const q = query?.trim();
-    if (q) return this.searchList(place, q, snap, limit, cursor);
+    const keep = q ? this.matcher(q, snap) : undefined;
+    if (order === 'stable') return this.stablePage(place, snap, limit, cursor, keep);
+    return keep
+      ? this.statusSearch(place, keep, snap, limit, cursor)
+      : this.statusPage(place, snap, limit, cursor);
+  }
 
+  /**
+   * One page in the `stable` order: every chat by its `sortAt`, whatever its
+   * status, keyset-paged on `sidebar_order`'s index. A live or external chat
+   * that is indexed comes at its index row's place with its live summary; one
+   * not indexed yet is merged in by the same key. A status change moves
+   * nothing, and `sortAt` only rises, so a chat can move above a cursor (it
+   * shows on the next reload, which its change event brings) but never shows
+   * twice or drops out of the pages still to come.
+   */
+  private stablePage(
+    place: Place,
+    snap: Snapshot,
+    limit: number,
+    cursor: string | undefined,
+    keep: Keep | undefined,
+  ): Page {
+    const turns = this.db.unreadTurns();
+    const overlay = this.overlay(turns);
+    const matches = (s: ChatSummary): boolean => !keep || keep(s.sessionId, s.title, s.projectId);
+    if (place.kind === 'needsYou') {
+      return { items: cursor ? [] : this.needsYouList(overlay, turns, 'stable').filter(matches) };
+    }
+    if (place.kind === 'running') {
+      return {
+        items: cursor ? [] : this.overlayFor(place, overlay, snap.hidden, 'stable').filter(matches),
+      };
+    }
+    const kind = keep ? STABLE_KINDS.query : STABLE_KINDS.list;
+    const after = decodeStableCursor(cursor, kind);
+    const filter = this.dbFilter(place, [], snap.hidden);
+    if (keep) {
+      filter.matching = snap.rows
+        .filter(
+          (r) =>
+            this.inPlace(place, r.projectId, r.bucket, snap.hidden) &&
+            keep(r.sessionId, r.title, r.projectId),
+        )
+        .map((r) => r.sessionId);
+    }
+    const rows = this.db.listSessions(filter, limit, after && `${after.at}:${after.id}`, {
+      order: 'sidebar',
+    });
+    const indexed = rows.items.map(
+      (r) => overlay.get(r.sessionId)?.summary ?? fromRow(r, turns.has(r.sessionId)),
+    );
+    const beyond = (s: ChatSummary): boolean =>
+      !after ||
+      sidebarTime(s) < after.at ||
+      (sidebarTime(s) === after.at && s.sessionId > after.id);
+    const unindexed = [...overlay.values()].flatMap((e) =>
+      !e.indexed &&
+      this.inPlace(place, e.summary.projectId, e.summary.bucket, snap.hidden) &&
+      matches(e.summary) &&
+      beyond(e.summary)
+        ? [e.summary]
+        : [],
+    );
+    const merged = unindexed.length ? [...unindexed, ...indexed].sort(compareChats) : indexed;
+    const items = merged.slice(0, limit);
+    const last = items.at(-1);
+    return last && (rows.nextCursor !== undefined || merged.length > limit)
+      ? { items, nextCursor: `${kind}:${sidebarTime(last)}:${last.sessionId}` }
+      : { items };
+  }
+
+  /**
+   * One page in the `status` order. The first page (no cursor) starts with
+   * the whole live/external overlay; later pages are DB rows only,
+   * keyset-paged and excluding the overlay ids captured in the cursor (Ruling
+   * R15), so a status change between pages can neither duplicate nor skip a row.
+   */
+  private statusPage(place: Place, snap: Snapshot, limit: number, cursor?: string): Page {
     const turns = this.db.unreadTurns();
     const first = cursor === undefined;
     const overlay = first ? this.overlay(turns) : new Map<string, Entry>();
-    if (place.kind === 'needsYou') return { items: first ? this.needsYouList(overlay, turns) : [] };
-    const over = first ? this.overlayFor(place, overlay, snap.hidden) : [];
+    if (place.kind === 'needsYou') {
+      return { items: first ? this.needsYouList(overlay, turns, 'status') : [] };
+    }
+    const over = first ? this.overlayFor(place, overlay, snap.hidden, 'status') : [];
     if (place.kind === 'running') return { items: over };
 
     const page = decodeCursor(cursor, 'd');
@@ -378,7 +503,7 @@ export class Catalog {
       // Indexed chats are counted by the query, with the same bucket.
       if (!e.indexed && !hidden.includes(e.summary.projectId)) buckets[e.summary.bucket]++;
     }
-    const needsYou = this.needsYouList(overlay, turns).length;
+    const needsYou = this.needsYouList(overlay, turns, 'status').length;
     return { needsYou, running, all: buckets.active, ...buckets };
   }
 
@@ -388,25 +513,30 @@ export class Catalog {
   }
 
   /**
-   * Pinned first, then most recent activity (spec 6.1, v1.1 §4). Activity
-   * includes the live chats' last activity, so a project rises as soon as a
-   * chat in it is active. `counts.needsYou` includes unread chats.
+   * Pinned first, then the newest `sortAt` of their chats (spec 6.1, v1.1 §4):
+   * a project rises when the user writes in one of its chats or one hands over,
+   * not while replies stream. `lastActivity` is the newest activity, live
+   * chats included. `counts.needsYou` includes unread chats.
    */
   projects(): Project[] {
     const activity = this.db.projectActivity();
+    const sortAts = this.db.projectSortAts();
     const turns = this.db.unreadTurns();
     const byId = this.overlay(turns);
-    const overlay = [...byId.values()].map((e) => e.summary);
+    const overlay = [...byId.values()];
     const needsYouBy = new Map<string, number>();
-    for (const s of this.needsYouList(byId, turns)) {
+    for (const s of this.needsYouList(byId, turns, 'status')) {
       needsYouBy.set(s.projectId, (needsYouBy.get(s.projectId) ?? 0) + 1);
     }
     const list = this.db.listProjects().map((p) => {
       let lastActivity = activity.get(p.projectId) ?? 0;
+      let sortAt = sortAts.get(p.projectId) ?? 0;
       let running = 0;
-      for (const s of overlay) {
+      for (const { summary: s, indexed } of overlay) {
         if (s.projectId !== p.projectId) continue;
         lastActivity = Math.max(lastActivity, s.lastActivity);
+        // An indexed chat's `sortAt` is in `sortAts` already.
+        if (!indexed) sortAt = Math.max(sortAt, sidebarTime(s));
         if (isRunning(s)) running++;
       }
       return {
@@ -416,6 +546,7 @@ export class Catalog {
         pinned: p.pinned,
         hidden: p.hidden,
         lastActivity,
+        sortAt,
         counts: { needsYou: needsYouBy.get(p.projectId) ?? 0, running },
         exists: this.folderExists(p.path),
       };
@@ -423,7 +554,7 @@ export class Catalog {
     list.sort(
       (a, b) =>
         Number(b.pinned) - Number(a.pinned) ||
-        b.lastActivity - a.lastActivity ||
+        sidebarTime(b) - sidebarTime(a) ||
         a.displayName.localeCompare(b.displayName),
     );
     this.lastProjectOrder = list.map((p) => p.projectId).join('\n');
@@ -519,6 +650,8 @@ export class Catalog {
     const rows = new Map(
       this.db.listSessions({ ids }, ids.length, undefined).items.map((r) => [r.sessionId, r]),
     );
+    // A chat not indexed yet may have a `sortAt` already (its first message).
+    const sortAts = this.db.sortAtsOf(ids.filter((id) => !rows.has(id)));
     for (const l of live) {
       const row = rows.get(l.sessionId);
       const summary: ChatSummary = {
@@ -532,6 +665,7 @@ export class Catalog {
         // Only a chat with a process has tasks.
         ...(l.live && (l.runningTasks ?? 0) > 0 ? { runningTasks: l.runningTasks } : {}),
       };
+      summary.sortAt = row?.sortAt ?? sortAts.get(l.sessionId) ?? summary.lastActivity;
       flag(summary, turns);
       out.set(l.sessionId, { indexed: row !== undefined, summary });
     }
@@ -545,6 +679,7 @@ export class Catalog {
         lastActivity: Math.max(row?.lastModified ?? 0, e.startedAt) || base.lastActivity,
         ...(e.waitingFor === undefined ? {} : { waitingFor: e.waitingFor }),
       };
+      summary.sortAt = row?.sortAt ?? sortAts.get(e.sessionId) ?? summary.lastActivity;
       flag(summary, turns);
       out.set(e.sessionId, { indexed: row !== undefined, summary });
     }
@@ -583,11 +718,11 @@ export class Catalog {
    * the index; unknown ids are left out. Every bucket counts: an archived chat
    * that waits on the user stays here, even a pid-less background one.
    */
-  private needsYouList(overlay: Map<string, Entry>, turns: Turns): ChatSummary[] {
+  private needsYouList(overlay: Map<string, Entry>, turns: Turns, order: ListOrder): ChatSummary[] {
     const waiting = [...overlay.values()]
       .map((e) => e.summary)
       .filter((s) => s.status === 'needsYou')
-      .sort(compareChats);
+      .sort(order === 'stable' ? compareChats : compareChatsByStatus);
     const backs = this.db.backFromHold();
     if (turns.size === 0 && backs.size === 0) return waiting;
     const since = new Map(turns);
@@ -600,18 +735,26 @@ export class Catalog {
             .listSessions({ ids: missing }, missing.length, undefined)
             .items.map((r) => [r.sessionId, r]),
     );
-    const order = [...since].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    const flagged = order.flatMap(([id]) => {
+    const recent = [...since].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const flagged = recent.flatMap(([id]) => {
       const o = overlay.get(id);
       if (o) return o.summary.unread || o.summary.backFromHold ? [o.summary] : [];
       const row = rows.get(id);
       return row ? [fromRow(row, turns.has(id))] : [];
     });
-    return [...waiting, ...flagged];
+    if (order === 'status') return [...waiting, ...flagged];
+    // Machines' lists merge on `sortAt`: a chat back from hold counts from its return.
+    for (const s of flagged) s.sortAt = Math.max(sidebarTime(s), backs.get(s.sessionId) ?? 0);
+    return [...waiting, ...flagged.sort(compareChats)];
   }
 
   /** The overlay rows that belong to `place`, in display order. */
-  private overlayFor(place: Place, overlay: Map<string, Entry>, hidden: string[]): ChatSummary[] {
+  private overlayFor(
+    place: Place,
+    overlay: Map<string, Entry>,
+    hidden: string[],
+    order: ListOrder,
+  ): ChatSummary[] {
     const picked = [...overlay.values()]
       .map((e) => e.summary)
       .filter((s) => {
@@ -624,7 +767,7 @@ export class Catalog {
             return this.inPlace(place, s.projectId, s.bucket, hidden);
         }
       });
-    return picked.sort(compareChats);
+    return picked.sort(order === 'stable' ? compareChats : compareChatsByStatus);
   }
 
   /**
@@ -650,34 +793,39 @@ export class Catalog {
   }
 
   /**
-   * A query matches titles and project names (substring, from the cached
+   * What a query keeps: titles and project names (substring, from the cached
    * corpus) plus full-text content hits (at most `CONTENT_HIT_CAP`; queries
-   * under 3 characters have no content hits). Paging follows the same rules
-   * as `list`: overlay on the first page, then corpus rows by keyset.
+   * under 3 characters have no content hits).
    */
-  private searchList(
+  private matcher(q: string, snap: Snapshot): Keep {
+    const needle = q.toLowerCase();
+    const fts = new Set(this.db.searchFts(q, CONTENT_HIT_CAP).map((h) => h.sessionId));
+    return (id, title, projectId) =>
+      title.toLowerCase().includes(needle) ||
+      (snap.names.get(projectId) ?? '').toLowerCase().includes(needle) ||
+      fts.has(id);
+  }
+
+  /**
+   * A query's page in the `status` order, with the same rules as `statusPage`:
+   * overlay on the first page, then corpus rows by keyset.
+   */
+  private statusSearch(
     place: Place,
-    q: string,
+    keep: Keep,
     snap: Snapshot,
     limit: number,
     cursor: string | undefined,
   ): Page {
-    const needle = q.toLowerCase();
-    const fts = new Set(this.db.searchFts(q, CONTENT_HIT_CAP).map((h) => h.sessionId));
-    const keep = (id: string, title: string, projectId: string): boolean =>
-      title.toLowerCase().includes(needle) ||
-      (snap.names.get(projectId) ?? '').toLowerCase().includes(needle) ||
-      fts.has(id);
-
     const turns = this.db.unreadTurns();
     const first = cursor === undefined;
     const overlay = first ? this.overlay(turns) : new Map<string, Entry>();
     if (place.kind === 'needsYou') {
-      const all = first ? this.needsYouList(overlay, turns) : [];
+      const all = first ? this.needsYouList(overlay, turns, 'status') : [];
       return { items: all.filter((s) => keep(s.sessionId, s.title, s.projectId)) };
     }
     const over = first
-      ? this.overlayFor(place, overlay, snap.hidden).filter((s) =>
+      ? this.overlayFor(place, overlay, snap.hidden, 'status').filter((s) =>
           keep(s.sessionId, s.title, s.projectId),
         )
       : [];

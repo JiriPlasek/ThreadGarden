@@ -453,6 +453,11 @@ service and the UI; the service validates every request.
   them gets `METHOD_NOT_FOUND`, shows "Timeline needs a newer service" and
   ignores it for `chat.timelineClose`), timing fields on tool calls and system
   items, and an optional `ts` on user items ("Timeline" under Data flows).
+  The stable sidebar order adds `sortAt` to chat summaries, projects and
+  `chat.status`, and `order: 'stable'` to `sessions.list` (no protocol bump:
+  a service that predates it ignores the param and sends no `sortAt`, and a
+  caller that does not ask gets the status-first order; "Sidebar order"
+  under Data flows).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -643,6 +648,48 @@ tab of a focused window (at once on `chatFinished`, otherwise after the tab
 has been shown for a moment, so tabs only passed through stay unread), and it
 posts the "finished — your turn" notification only for chats not on screen.
 
+**Sidebar order.** Chats and projects sort by `sortAt`: a chat's last user
+message or handoff (a turn that ended, a permission request or a question),
+never by streamed output or tool activity, which only the row's time label
+(`lastActivity`) shows. It is kept in Threadgarden's own `sidebar_order` table,
+raised and never lowered (`Db.raiseSortAt`), so opening a "Your turn" chat or
+answering its request leaves it where it is. What raises it: a message sent
+from Threadgarden (queued or not), a turn's end, a chat starting to wait on the
+user, a newer user message in a transcript the indexer reads again (one typed
+in a terminal) or, when no turn of the chat runs that Threadgarden or the
+poller knows of and the reply is a minute old, the reply that ended its last
+turn (a handoff Threadgarden did not see; an error reply counts), and what the poller sees of an
+external chat (it starts working from idle, it stops working, it starts
+waiting, it goes from waiting to idle; first seen, it counts from when its
+process started). A time more than a minute ahead of the clock is ignored,
+so a machine whose clock runs ahead cannot pin a chat at the top. A chat new to the index starts at its last
+change; on upgrade, chats start where their last turn ended as Threadgarden
+recorded it, else at their last message (statistics), else their last
+change, with no transcript read again. `sidebar_seen` keeps the statistics
+and turn end this build took into account per chat, so an open acts once on
+what an older Threadgarden changed since: its recorded turn ends raise their
+chats, the chats it read again get their statistics read again by these
+rules, and the rows of chats it deleted go. The table carries each chat's project
+and is indexed by `(sort_at, id)` and `(project, sort_at, id)`: `sessions.list`
+with `order: 'stable'` keyset-pages on it, a live or external chat taking its
+index row's place with its live summary and one not indexed yet merged in by
+its key, so the cursor holds no ids and a status change moves nothing (a
+cursor of another list or order is refused with `INVALID_PARAMS`). A chat
+raised above a cursor shows at the next reload. The project list takes each
+project's newest `sortAt` with one index lookup. The first `chat.status`
+after a message or a request carries the chat's new `sortAt` (only that one,
+not the header updates of a streaming turn), so the UI patches the row and
+moves it up in place. It refetches only for Needs you and Running (which list
+by status), for a machine that predates `sortAt`, and for a chat not loaded
+that rose above the last loaded one, after asking its summary whether the
+place lists it (project, bucket, hidden projects; a query's results take no
+chat in because it rose). Rises heard while a reload waits on a machine are
+applied to its answer, since each comes once. Across machines, the page of such a machine
+(its live chats first, by status) is sorted before it is merged, and a desktop
+that predates `sortAt` gets the status-first order it merges by. The agents
+strip asks for that order too: its first page of a bucket carries every live
+and external chat.
+
 **Buckets** (v1.2). Every chat is Active, On hold or Archived, stored in
 Threadgarden's own `chat_buckets` table. `sessions.list` takes the places `active`,
 `onHold` and `archived` (`all` is an alias of `active`), and a project place
@@ -655,9 +702,7 @@ whose time runs out (checked at startup and every 60 s) returns the chat to
 Active as `backFromHold`: listed under Needs you, announced with
 `chatBackFromHold`, and cleared by `chat.markSeen` (which the UI sends when the
 chat is viewed, as for unread chats) or a message. Bucket and project lists
-keep it at its recency position, like an unread history chat (Ruling R34), so
-the UI's Now section (which counts "Your turn" only for live and external
-chats) does not claim it. A hold that ends while its chat works or waits on
+keep it at its place in the sidebar order, like an unread history chat (Ruling R34). A hold that ends while its chat works or waits on
 the user is not flagged until the chat is idle, and so is not announced then;
 the UI announces it at its next connect. The UI announces holds that end
 together in one notification, and, once per hold, the ones that ended while no
@@ -1617,6 +1662,8 @@ CI runs them with `THREADGARDEN_PERF_SLACK=3`. Measured on the development machi
 | Gathering statistics of the 2,000-message (20 MB) session | 20 ms | 3.6 ms collect, 0.8 ms write |
 | Event-loop delay while backfilling statistics (the 20 MB session and 200 others) | 50 ms | max 5.8 ms (144 ms total) |
 | Search / `analytics.get` while 1,000 sessions are backfilled | 150 / 50 ms | max 25.0 / 4.9 ms |
+| A sidebar page over 10,000 chats (first, 100 pages deep, a project's, after a chat moved) / the project list | 5 / 5 ms | max 1.6 / 2.4 ms |
+| A query's sidebar page over 10,000 chats | 50 ms | 6.3 ms |
 | Switching to an open tab | 50 ms | median 9.5 ms |
 | Opening a history chat | 150 ms | median 22.0 ms |
 | Ctrl+K, per keystroke (UI, end to end) | 50 ms | max 22.5 ms |

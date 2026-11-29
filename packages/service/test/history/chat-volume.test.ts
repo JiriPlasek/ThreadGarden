@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Catalog, type LiveChat } from '../../src/history/catalog.js';
 import { Db, openDb } from '../../src/history/db.js';
 import { Indexer } from '../../src/history/indexer.js';
-import { ensureStatsTotals, migrate } from '../../src/history/migrations.js';
+import { ensureSidebarOrder, ensureStatsTotals, migrate } from '../../src/history/migrations.js';
 import type { SessionStats } from '../../src/history/stats.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
@@ -137,6 +137,26 @@ describe('the stored token total', () => {
       .prepare("PRAGMA table_info('stats_sessions')")
       .all()
       .some((c) => c.name === 'total_tokens');
+  /** The schema steps before the one that adds the column (later steps may follow it). */
+  const beforeTotals = (): number => {
+    let n = 0;
+    for (;;) {
+      const raw = new DatabaseSync(':memory:');
+      migrate(raw, n + 1);
+      const added = hasColumn(raw);
+      raw.close();
+      if (added) return n;
+      n++;
+    }
+  };
+  /**
+   * A database of the build before the totals. `sidebar_order`, which the Db's
+   * writes need, is ensured at every open whatever the schema step.
+   */
+  const olderDb = (raw: DatabaseSync): void => {
+    migrate(raw, beforeTotals());
+    ensureSidebarOrder(raw);
+  };
 
   it('is replaced with the statistics and left out of full reads that never show it', () => {
     const db = openDb(':memory:');
@@ -159,7 +179,7 @@ describe('the stored token total', () => {
 
   it('is summed from the existing statistics when an older database is upgraded', () => {
     const raw = new DatabaseSync(':memory:');
-    migrate(raw, latest() - 1);
+    olderDb(raw);
     expect(hasColumn(raw)).toBe(false);
     const old = new Db(raw);
     addSession(old, 'a');
@@ -179,7 +199,7 @@ describe('the stored token total', () => {
 
   it('is added together with its backfill or not at all', () => {
     const raw = new DatabaseSync(':memory:');
-    migrate(raw, latest() - 1);
+    olderDb(raw);
     new Db(raw).upsertSession({ sessionId: 'a', summary: 'a', lastModified: 1 }, 'p');
     raw.exec(`INSERT INTO stats_sessions (session_id, version, messages) VALUES ('a', 1, 2)`);
     // The backfill fails after the column was added (here: its source is gone).
@@ -201,7 +221,7 @@ describe('the stored token total', () => {
       const path = join(dir, 'threadgarden.db');
       // A database whose user_version already counts every step, without the column.
       const raw = new DatabaseSync(path);
-      migrate(raw, latest() - 1);
+      olderDb(raw);
       raw.exec(`PRAGMA user_version = ${latest()}`);
       new Db(raw).upsertSession({ sessionId: 'a', summary: 'a', lastModified: 1 }, 'p');
       raw.exec(`INSERT INTO stats_sessions (session_id, version, messages) VALUES ('a', 1, 2)`);
@@ -213,7 +233,7 @@ describe('the stored token total', () => {
       expect(totalOf(db, 'a')).toBe(7);
       // One that has the column but an older user_version (it ran this step at an
       // earlier index on another branch) runs the step again without failing.
-      db.raw.exec(`PRAGMA user_version = ${latest() - 1}`);
+      db.raw.exec(`PRAGMA user_version = ${beforeTotals()}`);
       db.close();
       const again = openDb(path);
       expect(totalOf(again, 'a')).toBe(7);

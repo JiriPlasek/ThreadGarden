@@ -94,6 +94,10 @@ export type SessionHostDeps = {
   // ── v1.1 T2 ──
   /** Handed to every session (see `LiveSessionDeps.onTurnEnded`). */
   onTurnEnded?: LiveSessionDeps['onTurnEnded'];
+  /** Handed to every session (see `LiveSessionDeps.onUserMessage`). */
+  onUserMessage?: LiveSessionDeps['onUserMessage'];
+  /** Handed to every session (see `LiveSessionDeps.onNeedsYou`). */
+  onNeedsYou?: LiveSessionDeps['onNeedsYou'];
   /** Handed to every session (see `LiveSessionDeps.onActivity`). */
   onActivity?: LiveSessionDeps['onActivity'];
   /** Handed to every session (see `LiveSessionDeps.onRunningTasks`, Ruling R29). */
@@ -553,6 +557,8 @@ export class SessionHost {
       describe,
       onError,
       onTurnEnded,
+      onUserMessage,
+      onNeedsYou,
       onActivity,
       onRunningTasks,
       onRateLimit,
@@ -586,6 +592,8 @@ export class SessionHost {
           this.retryRestart(id, false);
         }
       },
+      ...(onUserMessage ? { onUserMessage } : {}),
+      ...(onNeedsYou ? { onNeedsYou } : {}),
       ...(onActivity ? { onActivity } : {}),
       ...(onRunningTasks ? { onRunningTasks } : {}),
       ...(onRateLimit ? { onRateLimit } : {}),
