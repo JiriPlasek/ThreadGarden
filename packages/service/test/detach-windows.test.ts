@@ -11,7 +11,8 @@ const run = promisify(execFile);
 it.skipIf(process.platform !== 'win32')(
   'Windows targets survive the launching Node process and retain their arguments',
   async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "tg detach ' space "));
+    // A typographic apostrophe too: PowerShell ends a quoted literal at ’ as well as at '.
+    const root = await mkdtemp(path.join(tmpdir(), "tg detach ' O’Brien space "));
     try {
       const marker = path.join(root, 'result.json');
       const target = path.join(root, 'target.cjs');
@@ -64,7 +65,9 @@ it.skipIf(process.platform !== 'win32')(
         .poll(() => readFile(psMarker, 'utf8'), { timeout: 10000 })
         .toBe(result.stdout.trim());
     } finally {
-      await rm(root, { recursive: true, force: true });
+      // A target still running after a failed assertion holds the folder; retry
+      // so EBUSY does not hide the real failure.
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   },
   45000,
