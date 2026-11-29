@@ -7,17 +7,27 @@ import type { DatabaseSync } from 'node:sqlite';
  * checks first; it also runs at every open (`openDb`): a database whose
  * `user_version` counted another branch's step at this index still gets the
  * column, and one that already has it is left alone. Existing statistics are
- * summed once, when the column is added.
+ * summed once, when the column is added: in the same savepoint, so a crash
+ * between the two never leaves the column there with its totals unfilled (a
+ * savepoint, unlike BEGIN, also nests inside `migrate`'s transaction).
  */
 export const ensureStatsTotals = (db: DatabaseSync): void => {
   const columns = db.prepare("PRAGMA table_info('stats_sessions')").all();
   if (columns.length === 0 || columns.some((c) => c.name === 'total_tokens')) return;
-  db.exec(`
-    ALTER TABLE stats_sessions ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
-    UPDATE stats_sessions SET total_tokens = COALESCE((
-      SELECT SUM(d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_creation_tokens)
-      FROM stats_days d WHERE d.session_id = stats_sessions.session_id), 0);
-  `);
+  db.exec('SAVEPOINT stats_totals');
+  try {
+    db.exec(`
+      ALTER TABLE stats_sessions ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
+      UPDATE stats_sessions SET total_tokens = COALESCE((
+        SELECT SUM(d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_creation_tokens)
+        FROM stats_days d WHERE d.session_id = stats_sessions.session_id), 0);
+    `);
+    db.exec('RELEASE stats_totals');
+  } catch (e) {
+    db.exec('ROLLBACK TO stats_totals');
+    db.exec('RELEASE stats_totals');
+    throw e;
+  }
 };
 
 /**

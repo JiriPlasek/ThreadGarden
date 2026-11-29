@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Catalog, type LiveChat } from '../../src/history/catalog.js';
 import { Db, openDb } from '../../src/history/db.js';
 import { Indexer } from '../../src/history/indexer.js';
-import { migrate } from '../../src/history/migrations.js';
+import { ensureStatsTotals, migrate } from '../../src/history/migrations.js';
 import type { SessionStats } from '../../src/history/stats.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
@@ -175,6 +175,24 @@ describe('the stored token total', () => {
     expect(totalOf(db, 'a')).toBe(470);
     expect(totalOf(db, 'b')).toBeUndefined();
     db.close();
+  });
+
+  it('is added together with its backfill or not at all', () => {
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw, latest() - 1);
+    new Db(raw).upsertSession({ sessionId: 'a', summary: 'a', lastModified: 1 }, 'p');
+    raw.exec(`INSERT INTO stats_sessions (session_id, version, messages) VALUES ('a', 1, 2)`);
+    // The backfill fails after the column was added (here: its source is gone).
+    raw.exec('ALTER TABLE stats_days RENAME TO stats_days_away');
+    expect(() => ensureStatsTotals(raw)).toThrow();
+    expect(hasColumn(raw)).toBe(false);
+    // So the next open adds it again and fills it.
+    raw.exec('ALTER TABLE stats_days_away RENAME TO stats_days');
+    raw.exec(`INSERT INTO stats_days (session_id, day, model, input_tokens) VALUES
+      ('a', '2026-11-01', 'm', 7)`);
+    ensureStatsTotals(raw);
+    expect(totalOf(new Db(raw), 'a')).toBe(7);
+    raw.close();
   });
 
   it("is added at open when another branch's step took this one's place, and never twice", async () => {
