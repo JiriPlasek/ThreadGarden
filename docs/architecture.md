@@ -706,9 +706,12 @@ Code writes one entry per content block, each repeating the API message's
 id and usage, so a message id counts once, with its last usage); tool calls
 by name and Agent/Task calls by `input.subagent_type` (tool-use ids count
 once); messages per day and hour; and the first and last message time.
-Subagent replies add tokens and tool calls but are not counted as
-messages; tool results, `isMeta`/compaction entries, subagent prompts and
-CLI envelopes other than typed commands are not user messages; replies of
+`getSessionMessages` returns the main conversation only (a subagent's own
+replies are in a transcript of their own), so subagents' tokens and tool
+calls are not in these figures; a sidechain reply that does reach the
+collector adds tokens and tool calls but is not counted as a message.
+Tool results, `isMeta`/compaction entries, subagent prompts and CLI
+envelopes other than typed commands are not user messages; replies of
 the `<synthetic>` model are skipped. Unknown shapes count as absent. A
 message without a timestamp takes the previous one's, else the session's
 creation time. The rows live in Threadgarden's `stats_sessions` (per-session

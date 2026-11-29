@@ -11,45 +11,50 @@ import type { SessionStats } from '../../src/history/stats.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 
-const reply = (id: string, usage?: Record<string, number>, extra = {}): SessionMessage =>
+/**
+ * An assistant reply as the SDK's `getSessionMessages` returns it: the main
+ * chain only, so `parent_tool_use_id` is always null and no subagent (sidechain)
+ * reply is ever among them (those live in separate transcripts).
+ */
+let entries = 0;
+const reply = (id: string, usage?: Record<string, number>, content: unknown[] = []) =>
   ({
-    uuid: id,
+    uuid: `${id}-${entries++}`,
     type: 'assistant',
     session_id: 's',
     parent_tool_use_id: null,
+    parent_agent_id: null,
     timestamp: '2026-11-23T10:00:00Z',
-    message: { id, role: 'assistant', model: 'test-model', content: [], usage },
-    ...extra,
+    message: { id, role: 'assistant', model: 'test-model', content, usage },
   }) as unknown as SessionMessage;
+
+const usage = (input: number, output: number, cacheRead: number, cacheWrite: number) => ({
+  input_tokens: input,
+  output_tokens: output,
+  cache_read_input_tokens: cacheRead,
+  cache_creation_input_tokens: cacheWrite,
+});
 
 it('carries indexed token totals through history, project and live summaries without rereading history', async () => {
   const db = openDb(':memory:');
   try {
     const adapter = new FakeAdapter();
-    const main = {
-      input_tokens: 100,
-      output_tokens: 20,
-      cache_read_input_tokens: 300,
-      cache_creation_input_tokens: 40,
-    };
-    const child = {
-      input_tokens: 10,
-      output_tokens: 20,
-      cache_read_input_tokens: 30,
-      cache_creation_input_tokens: 40,
-    };
     adapter.sessions.set('s', {
       info: {
         sessionId: 's',
         summary: 'Chat',
         cwd: '/work',
         lastModified: Date.now(),
-        fileSize: 100,
+        fileSize: 1,
       },
       messages: [
+        // Two entries of one streamed API message: the later, complete usage counts once.
         reply('main', { output_tokens: 5 }),
-        reply('main', main),
-        reply('child', child, { parent_tool_use_id: 'agent' }),
+        reply('main', usage(100, 20, 300, 40), [
+          { type: 'tool_use', id: 'agent', name: 'Agent', input: { prompt: 'look' } },
+        ]),
+        // The parent's turn after the subagent: its own tokens only.
+        reply('after', usage(10, 20, 30, 40)),
       ],
     });
     const read = vi.spyOn(adapter, 'getSessionMessages');
@@ -66,6 +71,7 @@ it('carries indexed token totals through history, project and live summaries wit
     expect(catalog.list({ kind: 'project', projectId }, undefined, 50).items[0]?.totalTokens).toBe(
       560,
     );
+    expect(catalog.list({ kind: 'active' }, 'Chat', 50).items[0]?.totalTokens).toBe(560);
     live = [{ sessionId: 's', cwd: '/work', status: 'working', live: true }];
     expect(catalog.summaries(['s'])[0]?.totalTokens).toBe(560);
     expect(catalog.list({ kind: 'running' }, undefined, 50).items[0]?.totalTokens).toBe(560);
