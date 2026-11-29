@@ -28,8 +28,13 @@ export const withoutAnthropicCredentials = (env: NodeJS.ProcessEnv): NodeJS.Proc
   Object.fromEntries(Object.entries(env).filter(([key]) => !ANTHROPIC_CREDENTIAL.test(key)));
 
 /** Dispatch by explicit provider, never by a guessed GPT/Claude model-name pattern. */
+/** How long one whole read of a Codex child thread serves the Timeline's pages of it. */
+const CHILD_READ_MS = 30_000;
+
 export class MultiAdapter implements AgentAdapter {
   private catalog?: { until: number; models: ModelInfo[] };
+  /** The last Codex child thread read (one, so memory stays bounded). */
+  private childRead?: { key: string; at: number; messages: SessionMessage[] };
   private settings: Pick<Settings, 'codexPath' | 'codexHome'> = {};
   constructor(
     private readonly claude: AgentAdapter,
@@ -178,7 +183,18 @@ export class MultiAdapter implements AgentAdapter {
     options?: PageOptions & HistoryOptions,
   ): Promise<SessionMessage[]> {
     if (isCodexSession(id)) {
-      const messages = await this.codex.history.subagentMessages(id, agentId);
+      // Codex reads a child thread whole; the Timeline's pages of it share one read.
+      const key = `${id}
+${agentId}`;
+      const now = Date.now();
+      let messages =
+        this.childRead?.key === key && now - this.childRead.at < CHILD_READ_MS
+          ? this.childRead.messages
+          : undefined;
+      if (!messages) {
+        messages = await this.codex.history.subagentMessages(id, agentId);
+        this.childRead = { key, at: now, messages };
+      }
       return messages.slice(
         options?.offset ?? 0,
         options?.limit === undefined ? undefined : (options.offset ?? 0) + options.limit,
