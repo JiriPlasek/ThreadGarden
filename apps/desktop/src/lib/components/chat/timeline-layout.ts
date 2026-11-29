@@ -5,14 +5,52 @@ const IDLE = 30 * MINUTE;
 const MIN_BLOCK_HEIGHT = 56;
 export type PlacedBlock = { block: TimelineBlock; y: number; height: number; lane: number };
 
-const clockStep = (scale: number): number =>
-  ([1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440].find((m) => m * scale >= 64) ?? 1440) *
-  MINUTE;
+/** Clock-tick steps in minutes; whole days beyond the last. */
+const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
+/** Ticks on the whole axis at most: thinned beyond it (a long block at a high zoom). */
+export const MAX_TICKS = 1500;
 
-/** Local clock boundaries, including fractional-hour timezones. */
+/** The tick step (minutes) that keeps ticks about 64 px apart and at most `MAX_TICKS` in `active` ms. */
+const clockStep = (scale: number, active: number): number => {
+  let step = STEPS.find((m) => m * scale >= 64) ?? 1440;
+  while (active / (step * MINUTE) > MAX_TICKS) step = STEPS.find((m) => m > step) ?? step * 2;
+  return step;
+};
+
+/**
+ * The local clock boundary of `step` minutes at or before `at`. Local calendar
+ * arithmetic, so ticks stay on the hour across a daylight-saving change and in
+ * fractional-hour time zones.
+ */
 const floorClock = (at: number, step: number): number => {
-  const offset = new Date(at).getTimezoneOffset() * MINUTE;
-  return Math.floor((at - offset) / step) * step + offset;
+  const d = new Date(at);
+  d.setSeconds(0, 0);
+  if (step < 60) d.setMinutes(Math.floor(d.getMinutes() / step) * step);
+  else if (step < 1440) {
+    const hours = step / 60;
+    d.setMinutes(0);
+    d.setHours(Math.floor(d.getHours() / hours) * hours);
+  } else d.setHours(0, 0);
+  return d.getTime();
+};
+
+/** The next local clock boundary after `at` (always later, even inside a repeated hour). */
+const nextClock = (at: number, step: number): number => {
+  const d = new Date(at);
+  if (step < 60) d.setMinutes(d.getMinutes() + step);
+  else if (step < 1440) d.setHours(d.getHours() + step / 60);
+  else d.setDate(d.getDate() + step / 1440);
+  const next = d.getTime();
+  return next > at ? next : at + step * MINUTE;
+};
+
+/** An idle gap's length, accurate to the hour ("14 days 5h", "2 weeks" only when exact). */
+export const gapDuration = (ms: number, elapsed: (ms: number) => string): string => {
+  const days = Math.floor(ms / 86_400_000);
+  const hours = Math.floor(ms / 3_600_000) % 24;
+  if (days === 0) return elapsed(ms);
+  if (hours === 0 && days % 7 === 0) return days === 7 ? '1 week' : `${days / 7} weeks`;
+  return `${days} ${days === 1 ? 'day' : 'days'}${hours > 0 ? ` ${hours}h` : ''}`;
 };
 
 /**
@@ -39,7 +77,10 @@ export const layoutTimeline = (blocks: readonly TimelineBlock[], now: number, sc
   const gaps: { start: number; end: number; y: number }[] = [];
   const ticks: { at: number; y: number }[] = [];
   const segments: { start: number; end: number; points: { at: number; y: number }[] }[] = [];
-  const step = clockStep(scale);
+  const step = clockStep(
+    scale,
+    spans.reduce((sum, s) => sum + (s.end - s.start), 0),
+  );
   let height = 28;
   let expanded = false;
   for (let i = 0; i < spans.length; i++) {
@@ -79,16 +120,31 @@ export const layoutTimeline = (blocks: readonly TimelineBlock[], now: number, sc
     }
     const segment = { start: axisStart, end: span.end, points };
     segments.push(segment);
-    for (let at = floorClock(axisStart, step); at <= span.end; at += step) {
-      if (at >= axisStart) ticks.push({ at, y: interpolate(points, at) });
+    for (let at = floorClock(axisStart, step); at <= span.end; at = nextClock(at, step)) {
+      // A span may start on the boundary the previous one ended on: one tick for it.
+      if (at >= axisStart && at > (ticks.at(-1)?.at ?? -Infinity))
+        ticks.push({ at, y: interpolate(points, at) });
     }
     const last = points.at(-1)!;
     if (instants.has(last.at)) expanded = true;
     height = last.y + (instants.has(last.at) ? MIN_BLOCK_HEIGHT : 0) + 14;
   }
+  // Segments are in time order: find the one holding `at` by binary search.
+  const segmentAt = (at: number): number => {
+    let lo = 0;
+    let hi = segments.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (segments[mid]!.start <= at) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
   const yOf = (at: number): number => {
-    const segment = segments.find((s) => at >= s.start && at <= s.end);
-    return segment ? interpolate(segment.points, at) : height;
+    const segment = segments[segmentAt(at)];
+    return segment && at >= segment.start && at <= segment.end
+      ? interpolate(segment.points, at)
+      : height;
   };
   const laneEnds: number[] = [];
   const placed: PlacedBlock[] = timed.map(({ block, start, end }) => {
@@ -106,17 +162,21 @@ export const layoutTimeline = (blocks: readonly TimelineBlock[], now: number, sc
     };
   });
   const turns = timed.filter((t) => t.block.kind === 'turn');
-  const waits = turns.flatMap((turn, i) => {
-    const next = turns[i + 1];
-    if (!next || turn.block.endedAt === undefined || next.start <= turn.end) return [];
-    return segments.flatMap((s) => {
+  const waits: { start: number; y: number; height: number; duration: number }[] = [];
+  for (let i = 0; i + 1 < turns.length; i++) {
+    const turn = turns[i]!;
+    const next = turns[i + 1]!;
+    if (turn.block.endedAt === undefined || next.start <= turn.end) continue;
+    // Only the segments the wait overlaps (a folded gap splits it), not all of them.
+    for (let k = segmentAt(turn.end); k < segments.length; k++) {
+      const s = segments[k]!;
+      if (s.start >= next.start) break;
       const start = Math.max(turn.end, s.start);
       const end = Math.min(next.start, s.end);
-      return end > start
-        ? [{ y: yOf(start), height: yOf(end) - yOf(start), duration: end - start }]
-        : [];
-    });
-  });
+      if (end > start)
+        waits.push({ start, y: yOf(start), height: yOf(end) - yOf(start), duration: end - start });
+    }
+  }
   return {
     placed,
     gaps,

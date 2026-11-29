@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { TimelineBlock } from '@threadgarden/protocol';
-import { layoutTimeline } from '../../src/lib/components/chat/timeline-layout';
+import { afterEach } from 'vitest';
+import {
+  MAX_TICKS,
+  gapDuration,
+  layoutTimeline,
+} from '../../src/lib/components/chat/timeline-layout';
 
 const M = 60000;
 const block = (
@@ -88,8 +93,69 @@ describe('timeline layout', () => {
   it('hatches the wait between completed turns without counting it as work', () => {
     const l = layoutTimeline([block('one', M, 5 * M), block('two', 15 * M, 20 * M)], 30 * M);
     expect(l.waits).toEqual([
-      { y: l.placed[0]!.y + l.placed[0]!.height, height: 20, duration: 10 * M },
+      { start: 5 * M, y: l.placed[0]!.y + l.placed[0]!.height, height: 20, duration: 10 * M },
     ]);
     expect(l.gaps).toHaveLength(0);
+  });
+
+  describe('across a daylight-saving change', () => {
+    const tz = process.env.TZ;
+    afterEach(() => {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    });
+    it('keeps every tick on the local hour', () => {
+      process.env.TZ = 'Europe/Prague';
+      // Clocks go back from 03:00 to 02:00 on 25 October 2026.
+      const start = Date.parse('2026-10-24T20:10:00Z');
+      const l = layoutTimeline([block('night', start, start + 12 * 60 * M)], start, 0.5);
+      expect(l.ticks.length).toBeGreaterThan(3);
+      expect(l.ticks.every((t) => new Date(t.at).getMinutes() === 0)).toBe(true);
+      const hours = l.ticks.map((t) => new Date(t.at).getHours());
+      expect(hours.every((h) => h % 3 === 0 || h === 2)).toBe(true);
+      expect(l.ticks.every((t, i) => i === 0 || t.at > l.ticks[i - 1]!.at)).toBe(true);
+    });
+  });
+
+  it('thins ticks on a long block at a high zoom instead of making tens of thousands', () => {
+    const l = layoutTimeline([block('days', M, 3 * 1440 * M)], 0, 256);
+    expect(l.ticks.length).toBeLessThanOrEqual(MAX_TICKS);
+    expect(l.ticks.length).toBeGreaterThan(100);
+  });
+
+  it('finds positions in many folded spans', () => {
+    const blocks = Array.from({ length: 2000 }, (_, i) =>
+      block(`b${i}`, i * 120 * M, i * 120 * M + 10 * M),
+    );
+    const l = layoutTimeline(blocks, 0);
+    expect(l.gaps).toHaveLength(1999);
+    expect(l.placed.every((p, i) => i === 0 || p.y > l.placed[i - 1]!.y)).toBe(true);
+    const last = l.placed[1999]!;
+    const mid = l.yOf(1999 * 120 * M + 5 * M);
+    expect(mid).toBeGreaterThan(last.y);
+    expect(mid).toBeLessThan(last.y + last.height);
+  });
+
+  it('gives a boundary shared by two spans one tick', () => {
+    const ten = new Date(2026, 10, 21, 10, 0).getTime();
+    const l = layoutTimeline(
+      [block('one', ten - 60 * M, ten), block('two', ten + 45 * M, ten + 105 * M)],
+      0,
+      2, // hourly ticks: 10:00 ends the first span and starts the second's axis
+    );
+    const ats = l.ticks.map((t) => t.at);
+    expect(new Set(ats).size).toBe(ats.length);
+  });
+});
+
+describe('idle gap length', () => {
+  const elapsed = (ms: number) => `${Math.round(ms / 60_000)} min`;
+  it('stays accurate to the hour', () => {
+    expect(gapDuration((14 * 24 + 5) * 3_600_000, elapsed)).toBe('14 days 5h');
+    expect(gapDuration(14 * 24 * 3_600_000, elapsed)).toBe('2 weeks');
+    expect(gapDuration(7 * 24 * 3_600_000, elapsed)).toBe('1 week');
+    expect(gapDuration(25 * 3_600_000, elapsed)).toBe('1 day 1h');
+    expect(gapDuration(3 * 24 * 3_600_000, elapsed)).toBe('3 days');
+    expect(gapDuration(90 * 60_000, elapsed)).toBe('90 min');
   });
 });
