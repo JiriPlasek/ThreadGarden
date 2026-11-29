@@ -12,6 +12,9 @@ import type { DatabaseSync } from 'node:sqlite';
  * else their last change. That keeps a chat used recently near the top after the
  * upgrade, with no transcript read again.
  */
+/** Now, in ms, plus the minute `Db.raiseSortAt` allows ahead of the clock (`SORT_AT_AHEAD_MS`). */
+const CAP = `(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) + 60000)`;
+
 const SIDEBAR_ORDER = `
   CREATE TABLE IF NOT EXISTS sidebar_order (
     session_id TEXT PRIMARY KEY,
@@ -23,7 +26,7 @@ const SIDEBAR_ORDER = `
     ON sidebar_order (project_id, sort_at DESC, session_id);
   INSERT INTO sidebar_order (session_id, project_id, sort_at)
     SELECT s.session_id, s.project_id,
-      MAX(COALESCE(st.last_at, s.last_modified), COALESCE(t.last_turn_ended_at, 0))
+      MIN(MAX(COALESCE(st.last_at, s.last_modified), COALESCE(t.last_turn_ended_at, 0)), ${CAP})
     FROM sessions s
     LEFT JOIN stats_sessions st ON st.session_id = s.session_id
     LEFT JOIN turn_state t ON t.session_id = s.session_id
@@ -410,11 +413,31 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
 };
 
 /**
+ * What an older Threadgarden, run on this database since, left behind: rows of
+ * chats it deleted (they would keep their project ranked), and chats it
+ * continued, whose last message (statistics) or turn end it recorded but not
+ * here. Rows without a project are chats not indexed yet: kept.
+ */
+const SIDEBAR_CATCH_UP = `
+  DELETE FROM sidebar_order WHERE project_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = sidebar_order.session_id);
+  UPDATE sidebar_order SET sort_at = MIN(st.last_at, ${CAP})
+    FROM stats_sessions st
+    WHERE st.session_id = sidebar_order.session_id AND MIN(st.last_at, ${CAP}) > sidebar_order.sort_at;
+  UPDATE sidebar_order SET sort_at = MIN(t.last_turn_ended_at, ${CAP})
+    FROM turn_state t
+    WHERE t.session_id = sidebar_order.session_id
+      AND MIN(t.last_turn_ended_at, ${CAP}) > sidebar_order.sort_at;
+`;
+
+/**
  * Makes sure `sidebar_order` exists and has a row for every chat, whatever
  * `user_version` says: another branch's step may have taken this one's number
  * (both run at most once per database), or an older Threadgarden may have
- * indexed chats since. Cheap when nothing is missing.
+ * indexed chats since. Then catches up with what an older Threadgarden did
+ * meanwhile (`SIDEBAR_CATCH_UP`). A few milliseconds at 10,000 chats.
  */
 export const ensureSidebarOrder = (db: DatabaseSync): void => {
   db.exec(SIDEBAR_ORDER);
+  db.exec(SIDEBAR_CATCH_UP);
 };

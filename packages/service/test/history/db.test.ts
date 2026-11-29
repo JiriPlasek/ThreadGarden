@@ -550,13 +550,29 @@ describe('sidebar order on upgrade', () => {
         .prepare('INSERT INTO sessions (session_id, project_id, last_modified) VALUES (?, ?, ?)')
         .run('later', 'p', 1);
       db.raiseSortAt('old-but-recent', 1_790_000_000_000);
+      // An older Threadgarden continued a chat (its statistics and turn end) and
+      // deleted another, leaving its order row behind.
+      db.raw
+        .prepare('UPDATE stats_sessions SET last_at = ? WHERE session_id = ?')
+        .run(1_790_000_000_100, 'old-but-recent');
+      db.raw
+        .prepare('INSERT INTO turn_state (session_id, last_turn_ended_at) VALUES (?, ?)')
+        .run('new-but-idle', 1_790_000_000_200);
+      db.raw.prepare('DELETE FROM sessions WHERE session_id = ?').run('never-indexed');
+      db.raiseSortAt('never-indexed', 1_790_000_000_300);
+      db.raiseSortAt('not-indexed-yet', 1_790_000_000_400); // a live chat's first message
       db.close();
       const again = openDb(path);
-      expect(again.sortAtsOf(['later', 'old-but-recent'])).toEqual(
+      expect(again.sortAtsOf(['later', 'old-but-recent', 'new-but-idle'])).toEqual(
         new Map([
           ['later', 1],
-          ['old-but-recent', 1_790_000_000_000],
+          ['old-but-recent', 1_790_000_000_100],
+          ['new-but-idle', 1_790_000_000_200],
         ]),
+      );
+      // The orphan no longer ranks its project; a chat not indexed yet keeps its row.
+      expect(again.sortAtsOf(['never-indexed', 'not-indexed-yet'])).toEqual(
+        new Map([['not-indexed-yet', 1_790_000_000_400]]),
       );
       again.close();
     } finally {

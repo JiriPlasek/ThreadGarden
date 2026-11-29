@@ -435,6 +435,7 @@ export class Db implements LiveRegistry {
          SELECT o.sort_at FROM sidebar_order o
          WHERE o.project_id = p.project_id AND NOT EXISTS (SELECT 1 FROM moved_chats mv
            WHERE mv.session_id = o.session_id AND mv.state = 'away')
+           AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = o.session_id)
          ORDER BY o.sort_at DESC LIMIT 1) AS at
        FROM projects p`,
     ).all();
