@@ -140,11 +140,16 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
   router.register('external.stop', async (p) => {
     await deps.located?.();
     const usable = deps.externalUsable?.() ?? true;
-    const list = poller && deps.run && usable ? await poller.current('claude') : null;
+    // A Codex thread is looked up in Codex's list, so it is refused as not stoppable
+    // here rather than reported as not running.
+    const provider = isCodexSession(p.sessionId) ? 'codex' : 'claude';
+    const list = poller && deps.run && usable ? await poller.current(provider) : null;
     if (!list || !deps.run || !poller) {
       throw new ServiceError(
         'EXTERNAL_UNAVAILABLE',
-        'Claude Code’s session list is not available.',
+        provider === 'codex'
+          ? 'Codex’s shared runtime is not available.'
+          : 'Claude Code’s session list is not available.',
       );
     }
     const entry = list.find((e) => e.sessionId === p.sessionId);

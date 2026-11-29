@@ -255,6 +255,22 @@ describe('external.stop', () => {
     expect(t.endProcess).not.toHaveBeenCalled();
   });
 
+  it('refuses a Codex thread as not stoppable here, not as not running', async () => {
+    const codexId = 'codex-0123abcd-0123-4567-89ab-0123456789ab';
+    const t = stopSetup(AGENTS, false, {
+      codex: [
+        { sessionId: codexId, cwd: '/p', kind: 'codex', startedAt: 1, status: 'waiting', raw: {} },
+      ],
+    });
+    expect(await t.stop(codexId)).toMatchObject({
+      code: 'NOT_STOPPABLE',
+      message: expect.stringMatching(/Stop it in the application running it/),
+    });
+    expect(t.run).not.toHaveBeenCalledWith(expect.arrayContaining(['stop']));
+    // A Claude session id is still looked up in Claude Code's list only.
+    expect(await t.stop('nope')).toMatchObject({ code: 'NOT_EXTERNAL' });
+  });
+
   it('accepts a background session disappearing after stop', async () => {
     const t = stopSetup(AGENTS, false, { backgroundDisappears: true });
     expect(await t.stop('bg')).toEqual({ ok: {} });
