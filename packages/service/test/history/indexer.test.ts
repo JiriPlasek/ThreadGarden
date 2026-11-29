@@ -569,7 +569,8 @@ describe('Indexer statistics', () => {
     expect(db.getSession('session-1')?.sortAt).toBe(settled.lastReplyAt);
   });
 
-  it('takes a fresh reply as the end of the turn only once it has settled', async () => {
+  /** One chat written to just now: a prompt 20 s ago and a reply `replyAge` ms ago. */
+  const freshReply = async (replyAge: number, o: { turnEnded?: boolean } = {}) => {
     const adapter = generateCorpus({
       sessions: 1,
       projects: 1,
@@ -577,7 +578,7 @@ describe('Indexer statistics', () => {
       recent: { now: NOW, days: 30 },
     });
     const db = openDb(':memory:');
-    let now = NOW + 3_600_000;
+    const t = { now: NOW + 3_600_000, busy: false };
     const pending: (() => void)[] = [];
     const changed: string[][] = [];
     const indexer = new Indexer(
@@ -591,39 +592,65 @@ describe('Indexer statistics', () => {
       {
         platform: 'linux',
         gitCommonDir: () => null,
-        now: () => now,
-        timers: {
-          setTimeout: (fn) => pending.push(fn),
-          clearTimeout: () => {},
-        },
+        now: () => t.now,
+        deferWhile: () => t.busy,
+        timers: { setTimeout: (fn) => pending.push(fn), clearTimeout: () => {} },
       },
     );
     await indexer.fullSync();
-    // Written to in a terminal nothing watches: a prompt, then a reply seconds ago.
     const s = adapter.sessions.get('session-0')!;
-    const at = (t: number) => new Date(t).toISOString();
+    const at = (ms: number) => new Date(ms).toISOString();
     s.messages.push(
-      {
-        ...sm('user', { role: 'user', content: 'go on' }),
-        timestamp: at(now - 20_000),
-      } as SessionMessage,
-      {
-        ...sm('assistant', { role: 'assistant', id: 'fresh', model: 'm', content: [] }),
-        timestamp: at(now - 10_000),
-      } as SessionMessage,
+      ...([
+        { ...sm('user', { role: 'user', content: 'go on' }), timestamp: at(t.now - 20_000) },
+        {
+          ...sm('assistant', { role: 'assistant', id: 'fresh', model: 'm', content: [] }),
+          timestamp: at(t.now - replyAge),
+        },
+      ] as unknown as SessionMessage[]),
     );
+    // Threadgarden saw that turn end (its own chat): it raised the chat already.
+    if (o.turnEnded) db.setTurnEnded('session-0', t.now);
     s.info = { ...s.info, lastModified: s.info.lastModified + 1 };
+    const reads = vi.spyOn(adapter, 'getSessionMessages');
     await indexer.refresh(['session-0']);
-    // It may still be streaming: the prompt counts, the reply waits.
-    expect(db.getSession('session-0')?.sortAt).toBe(now - 20_000);
-    expect(pending).toHaveLength(1);
     changed.length = 0;
-    now += 60_000;
-    pending[0]!();
-    await indexer.backfillStats(); // waits for the queue
-    await new Promise((r) => setTimeout(r, 0));
-    expect(db.getSession('session-0')?.sortAt).toBe(now - 70_000);
-    expect(changed).toEqual([['session-0']]);
+    const sortAt = () => db.getSession('session-0')?.sortAt;
+    return { t, pending, changed, reads, sortAt, replyAt: t.now - replyAge };
+  };
+
+  it('raises a quiet chat to a fresh reply once it settled, with no second read', async () => {
+    const c = await freshReply(10_000);
+    // It may still be streaming: the prompt counts, the reply waits.
+    expect(c.sortAt()).toBe(c.t.now - 20_000);
+    expect(c.pending).toHaveLength(1);
+    c.t.now += 60_000;
+    c.pending[0]!();
+    expect(c.sortAt()).toBe(c.replyAt);
+    expect(c.changed).toEqual([['session-0']]);
+    expect(c.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers nothing for a turn end Threadgarden saw: one read per turn', async () => {
+    const c = await freshReply(10_000, { turnEnded: true });
+    expect(c.pending).toEqual([]);
+    expect(c.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a fresh reply to the new turn when one began before it settled', async () => {
+    const c = await freshReply(10_000);
+    c.t.busy = true; // the user wrote again
+    c.t.now += 60_000;
+    c.pending[0]!();
+    expect(c.sortAt()).toBe(c.t.now - 80_000);
+    expect(c.changed).toEqual([]);
+    expect(c.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('never waits for a reply ahead of the clock', async () => {
+    const c = await freshReply(-600_000);
+    expect(c.pending).toEqual([]);
+    expect(c.sortAt()).toBe(c.t.now - 20_000);
   });
 
   it('lets a refresh run between backfill batches', async () => {

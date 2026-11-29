@@ -5,7 +5,7 @@ import type {
   SDKSessionInfo,
   SessionMessage,
 } from '../sdk/adapter.js';
-import { chunkText, type Db } from './db.js';
+import { chunkText, SORT_AT_AHEAD_MS, type Db } from './db.js';
 import {
   defaultGitCommonDir,
   displayNames,
@@ -302,20 +302,34 @@ export class Indexer {
    * (`Db.replaceStats`): no turn of it runs that we know of (Threadgarden's
    * own, one the poller sees working), and the reply is older than
    * `REPLY_SETTLE_MS`, since a chat nothing watches (Codex in a terminal, a
-   * Claude Code without `claude agents`) may still be streaming. A reply too
-   * fresh is looked at again once it has settled, when nothing else changed.
+   * Claude Code without `claude agents`) may still be streaming.
+   *
+   * A reply too fresh that would still move the chat is remembered: if the
+   * transcript does not change for `REPLY_SETTLE_MS` (a change re-reads it and
+   * drops this), the chat is raised to it then, with no second read. Nothing
+   * is remembered when the chat already sits at or above it (a turn end
+   * Threadgarden saw), or for a reply ahead of the clock (`Db.raiseSortAt`
+   * would never take it).
    */
   private settled(sessionId: string, stats: SessionStats): boolean {
     this.clearSettle(sessionId);
-    if (this.turnRuns(sessionId) || stats.lastReplyAt === undefined) return false;
-    if (this.now() - stats.lastReplyAt >= REPLY_SETTLE_MS) return true;
+    const reply = stats.lastReplyAt;
+    if (this.turnRuns(sessionId) || reply === undefined) return false;
+    const now = this.now();
+    if (reply > now + SORT_AT_AHEAD_MS) return false;
+    if (now - reply >= REPLY_SETTLE_MS) return true;
+    if ((this.db.sortAtsOf([sessionId]).get(sessionId) ?? -Infinity) >= reply) return false;
     const timer = this.timers.setTimeout(() => {
       this.settleTimers.delete(sessionId);
-      void this.serial(async () => {
-        if (await this.gatherStats(sessionId)) {
+      // A new turn began meanwhile: its end raises the chat, and its re-read decides.
+      if (this.stopped || this.deferWhile(sessionId) || this.turnRuns(sessionId)) return;
+      try {
+        if (this.db.raiseSortAt(sessionId, reply)) {
           this.emit({ event: 'sessions.changed', data: { sessionIds: [sessionId] } });
         }
-      }).catch((e: unknown) => this.onError(e, { sessionId, step: 'stats' }));
+      } catch (e) {
+        this.onError(e, { sessionId, step: 'stats' });
+      }
     }, REPLY_SETTLE_MS);
     this.settleTimers.set(sessionId, timer);
     return false;
