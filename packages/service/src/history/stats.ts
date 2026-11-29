@@ -30,6 +30,11 @@ export type DayModelStats = {
 export type SessionStats = {
   /** When the user last wrote (by the message's own time); raises the chat in the sidebar. */
   lastUserAt?: number;
+  /**
+   * The last reply after the user's last message (its own time): where the
+   * last turn handed back, if it is over. Absent when no reply followed.
+   */
+  lastReplyAt?: number;
   firstAt: number | null;
   lastAt: number | null;
   days: DayModelStats[];
@@ -117,6 +122,7 @@ type Reply = {
  */
 export class StatsCollector {
   private lastUserAt: number | undefined;
+  private lastReplyAt: number | undefined;
   private lastTime: number | undefined;
   private firstAt: number | null = null;
   private lastAt: number | null = null;
@@ -188,6 +194,10 @@ export class StatsCollector {
     };
     return {
       ...(this.lastUserAt === undefined ? {} : { lastUserAt: this.lastUserAt }),
+      ...(this.lastReplyAt === undefined ||
+      (this.lastUserAt !== undefined && this.lastReplyAt < this.lastUserAt)
+        ? {}
+        : { lastReplyAt: this.lastReplyAt }),
       firstAt: this.firstAt,
       lastAt: this.lastAt,
       days: [...days.values()],
@@ -212,6 +222,9 @@ export class StatsCollector {
     const t = this.time(r);
     const day = this.dayOf(t);
     const main = r.isSidechain !== true && (r.parent_tool_use_id ?? null) === null;
+    const actual = timeOf(r);
+    if (main && actual !== undefined)
+      this.lastReplyAt = Math.max(this.lastReplyAt ?? actual, actual);
     const id = str(r.codex_turn_id) ?? str(msg.id);
     const key = id ? `id:${id}` : `anon:${this.anonymous++}`;
     const usage = isRec(msg.usage) ? msg.usage : undefined;

@@ -31,6 +31,7 @@ import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discover
 import { FileIndex } from './files/file-index.js';
 import { ExternalPoller, makeClaudeRunner, type ExternalSession } from './external/poller.js';
 import { externalSortTimes } from './external/sort-times.js';
+import { externalStatus } from './external/resume-safety.js';
 import { Buckets } from './history/buckets.js';
 import { Catalog, UNTITLED_TITLE, titleFor, type LiveChat } from './history/catalog.js';
 import { openDb, type Db } from './history/db.js';
@@ -1169,6 +1170,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           deferWhile: (id) => {
             const s = sessionHost.get(id);
             return s !== undefined && s.live && s.status !== 'idle';
+          },
+          // A reply still streaming is no handoff: the chat stays at its last message.
+          running: (id) => {
+            const s = sessionHost.get(id);
+            if (s?.live) return s.status === 'working' || s.status === 'unknown';
+            const e = (opts.externals?.() ?? poller?.snapshot() ?? []).find(
+              (x) => x.sessionId === id,
+            );
+            return e !== undefined && ['working', 'unknown'].includes(externalStatus(e));
           },
           historyOf,
           // An away copy that lived here in the store stays indexed: `chat.open` shows it.

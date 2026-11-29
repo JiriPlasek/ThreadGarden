@@ -13,12 +13,14 @@ import { externalStatus } from './resume-safety.js';
 /**
  * What a status change says about the user. Answering a request
  * (`needsYou` → `working`) is not a message: like in Threadgarden's own chats,
- * it leaves the chat where it is.
+ * it leaves the chat where it is; the turn's end that follows is a handoff.
  */
 const meaningful = (before: ChatStatus, after: ChatStatus): boolean =>
   (after === 'needsYou' && before !== 'needsYou') ||
   (after === 'working' && (before === 'idle' || before === 'history')) ||
-  (before === 'working' && after !== 'working' && after !== 'unknown');
+  (before === 'working' && after !== 'working' && after !== 'unknown') ||
+  // Answered and finished between two readings: the turn's end is a handoff.
+  (before === 'needsYou' && (after === 'idle' || after === 'history'));
 
 /**
  * Returns a function to call with every reading of the external sessions; it

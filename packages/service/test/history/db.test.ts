@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { Db, openDb } from '../../src/history/db.js';
+import { Db, openDb, SORT_AT_AHEAD_MS } from '../../src/history/db.js';
 import { migrate } from '../../src/history/migrations.js';
 import type { SDKSessionInfo } from '../../src/sdk/adapter.js';
 
@@ -462,6 +462,24 @@ describe('sidebar order', () => {
     expect(db.replaceStats('s', { ...stats, lastUserAt: 50 }, 1)).toBe(false);
     expect(db.replaceStats('s', { ...stats, lastUserAt: 800 }, 1)).toBe(true);
     expect(db.getSession('s')?.sortAt).toBe(800);
+    // Settled, the reply that ended its last turn is a handoff; while a turn runs, not.
+    const replied = { ...stats, lastUserAt: 800, lastReplyAt: 850 };
+    expect(db.replaceStats('s', replied, 1, false)).toBe(false);
+    expect(db.replaceStats('s', replied, 1)).toBe(true);
+    expect(db.getSession('s')?.sortAt).toBe(850);
+    db.close();
+  });
+
+  it('never raises a chat ahead of the clock (a machine whose clock runs ahead)', () => {
+    let now = 10_000_000;
+    const db = new Db(openDb(':memory:').raw, () => now);
+    db.upsertSession(info('s', { lastModified: 100 }), 'p');
+    expect(db.raiseSortAt('s', now + 3_600_000)).toBe(true);
+    expect(db.getSession('s')?.sortAt).toBe(now + SORT_AT_AHEAD_MS);
+    // Later messages still move it once the clock is past.
+    now += 3_600_000;
+    expect(db.raiseSortAt('s', now)).toBe(true);
+    expect(db.getSession('s')?.sortAt).toBe(now);
     db.close();
   });
 });
@@ -478,7 +496,7 @@ describe('sidebar order on upgrade', () => {
     migrate(raw, steps - 1);
     expect(tables(new Db(raw))).not.toContain('sidebar_order');
     const day = 86_400_000;
-    const now = 1_800_000_000_000;
+    const now = 1_780_000_000_000;
     const add = raw.prepare(
       'INSERT INTO sessions (session_id, project_id, created_at, last_modified) VALUES (?, ?, ?, ?)',
     );
@@ -531,13 +549,13 @@ describe('sidebar order on upgrade', () => {
       db.raw
         .prepare('INSERT INTO sessions (session_id, project_id, last_modified) VALUES (?, ?, ?)')
         .run('later', 'p', 1);
-      db.raiseSortAt('old-but-recent', 2_000_000_000_000);
+      db.raiseSortAt('old-but-recent', 1_790_000_000_000);
       db.close();
       const again = openDb(path);
       expect(again.sortAtsOf(['later', 'old-but-recent'])).toEqual(
         new Map([
           ['later', 1],
-          ['old-but-recent', 2_000_000_000_000],
+          ['old-but-recent', 1_790_000_000_000],
         ]),
       );
       again.close();

@@ -193,5 +193,11 @@ describe('stable sidebar order', () => {
     now = 8000;
     expect(sortExternals([ext('busy')])).toBe(false);
     expect(t.catalog.summary('a')?.sortAt).toBe(7000);
+    // Asked, answered and done between two readings: the turn's end is a handoff.
+    now = 9000;
+    expect(sortExternals([ext('waiting')])).toBe(true);
+    now = 9500;
+    expect(sortExternals([ext('idle')])).toBe(true);
+    expect(t.catalog.summary('a')?.sortAt).toBe(9500);
   });
 });

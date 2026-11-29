@@ -81,6 +81,12 @@ export type IndexerOptions = {
   storeBacked?: () => string[];
   /** The clock that throttles the backfill's change events (tests); default `Date.now`. */
   now?: () => number;
+  /**
+   * A turn of the chat runs right now (Threadgarden's own, or one the poller
+   * sees working): its last reply is streamed output, not a handoff, so it
+   * does not raise the chat's `sortAt` (`Db.replaceStats`). Default: none.
+   */
+  running?: (sessionId: string) => boolean;
 };
 
 /** Thrown inside a sync that `stop()` ended; never reported. */
@@ -108,6 +114,7 @@ export class Indexer {
   private readonly moved = new Set<string>();
   private movedAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
+  private readonly turnRuns: (sessionId: string) => boolean;
 
   constructor(
     private readonly adapter: AgentAdapter,
@@ -123,6 +130,7 @@ export class Indexer {
     this.historyOf = options.historyOf ?? ((): HistoryOptions => ({}));
     this.storeBacked = options.storeBacked ?? (() => []);
     this.now = options.now ?? Date.now;
+    this.turnRuns = options.running ?? (() => false);
   }
 
   /**
@@ -266,7 +274,12 @@ export class Indexer {
     this.check();
     // A session deleted meanwhile keeps no statistics.
     if (!this.db.getSession(sessionId)) return false;
-    return this.db.replaceStats(sessionId, stats.result(), STATS_VERSION);
+    return this.db.replaceStats(
+      sessionId,
+      stats.result(),
+      STATS_VERSION,
+      !this.turnRuns(sessionId),
+    );
   }
 
   /**
@@ -440,7 +453,7 @@ export class Indexer {
       await yieldLoop();
     }
     this.check();
-    this.db.replaceStats(id, stats.result(), STATS_VERSION);
+    this.db.replaceStats(id, stats.result(), STATS_VERSION, !this.turnRuns(id));
     const stage = this.db.stageFts(id);
     try {
       for (const chunk of chunkText(parts.join('\n'))) {

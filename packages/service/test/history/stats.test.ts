@@ -309,4 +309,17 @@ describe('sidebar user timestamp', () => {
       collect([raw({ type: 'user', message: { content: 'unknown' } })], 999).lastUserAt,
     ).toBeUndefined();
   });
+
+  it('takes the last main reply after the last prompt as the turn handing back', () => {
+    const stats = collect([
+      user(30, 'go'),
+      assistant(100, { id: 'a1' }),
+      assistant(150, { id: 'sub', extra: { parent_tool_use_id: 'tool' } }),
+      assistant(120, { id: 'a2' }),
+    ]);
+    expect(stats.lastReplyAt).toBe(120);
+    // A prompt with no reply yet: no handoff after it.
+    expect(collect([assistant(100), user(200, 'next')]).lastReplyAt).toBeUndefined();
+    expect(collect([assistant(100)]).lastReplyAt).toBe(100);
+  });
 });

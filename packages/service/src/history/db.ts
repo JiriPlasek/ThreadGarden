@@ -225,6 +225,9 @@ const WITH_BUCKET = `sessions s LEFT JOIN chat_buckets b ON b.session_id = s.ses
 /** A chat that moved away is kept for reading only: lists and counts leave it out. */
 const NOT_AWAY = `NOT EXISTS (SELECT 1 FROM moved_chats mv WHERE mv.session_id = s.session_id AND mv.state = 'away')`;
 
+/** How far ahead of the clock a `sortAt` may be (`Db.raiseSortAt`). */
+export const SORT_AT_AHEAD_MS = 60_000;
+
 const SESSION_COLUMNS = `s.*, m.custom_title AS custom_title, COALESCE(m.pinned, 0) AS pinned,
     b.bucket AS bucket, b.hold_until AS hold_until, b.hold_note AS hold_note, b.back_at AS back_at,
     ct.auto_title AS auto_title, ct.generated_title AS generated_title, o.sort_at AS sort_at`;
@@ -246,7 +249,11 @@ const SIDEBAR_SELECT = `SELECT ${SESSION_COLUMNS}
   FROM sidebar_order o CROSS JOIN sessions s ON s.session_id = o.session_id ${SESSION_JOINS}`;
 
 export class Db implements LiveRegistry {
-  constructor(readonly raw: DatabaseSync) {}
+  /** `now`: the clock `raiseSortAt` caps times at (tests). */
+  constructor(
+    readonly raw: DatabaseSync,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   private readonly statements = new Map<string, StatementSync>();
 
@@ -309,11 +316,14 @@ export class Db implements LiveRegistry {
    */
   raiseSortAt(sessionId: string, at: number): boolean {
     if (!Number.isFinite(at)) return false;
+    // A time ahead of this clock (a transcript written on a machine whose clock
+    // runs ahead, one bad timestamp) would pin the chat at the top for good.
+    const capped = Math.min(at, this.now() + SORT_AT_AHEAD_MS);
     const r = this.stmt(
       `INSERT INTO sidebar_order (session_id, sort_at) VALUES (?, ?)
        ON CONFLICT(session_id) DO UPDATE SET sort_at = excluded.sort_at
        WHERE excluded.sort_at > sidebar_order.sort_at`,
-    ).run(sessionId, at);
+    ).run(sessionId, capped);
     return Number(r.changes) > 0;
   }
 
@@ -600,15 +610,20 @@ export class Db implements LiveRegistry {
   /** Replaces the session's statistics and marks them gathered at `version`. */
   /**
    * Also raises the chat's `sortAt` to its last user message (one typed in a
-   * terminal, say); true when that moved it.
+   * terminal, say) and, when `settled` (no turn of it runs anywhere we know
+   * of), to the reply that ended its last turn: a handoff Threadgarden did not
+   * see (a chat run with no poller to watch it, or moved back). True when that
+   * moved it.
    */
-  replaceStats(sessionId: string, stats: SessionStats, version: number): boolean {
+  replaceStats(sessionId: string, stats: SessionStats, version: number, settled = true): boolean {
     let moved = false;
     this.inTransaction(() => {
       this.deleteStatsRows(sessionId);
-      if (stats.lastUserAt !== undefined) {
-        moved = this.raiseSortAt(sessionId, stats.lastUserAt);
-      }
+      const at = Math.max(
+        stats.lastUserAt ?? -Infinity,
+        (settled ? stats.lastReplyAt : undefined) ?? -Infinity,
+      );
+      if (at > -Infinity) moved = this.raiseSortAt(sessionId, at);
       const first = stats.firstAt;
       const last = stats.lastAt;
       const messages = stats.days.reduce((n, d) => n + d.userMessages + d.assistantMessages, 0);

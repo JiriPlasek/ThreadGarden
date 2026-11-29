@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { openDb, STATS_TABLES } from '../../src/history/db.js';
 import { BACKFILL_BATCH, Indexer, extractText, MAX_TEXT_CHARS } from '../../src/history/indexer.js';
+import { StatsCollector } from '../../src/history/stats.js';
 import { generateCorpus } from '../../src/testing/corpus.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 
@@ -518,6 +519,53 @@ describe('Indexer statistics', () => {
     changed.length = 0;
     await indexer.backfillStats();
     expect(changed).toEqual([]);
+  });
+
+  it('raises a re-read chat to its last reply only when no turn of it runs', async () => {
+    const adapter = generateCorpus({
+      sessions: 2,
+      projects: 1,
+      bigSessionMessages: 0,
+      recent: { now: NOW, days: 30 },
+    });
+    const db = openDb(':memory:');
+    const running = new Set(['session-0']);
+    const indexer = new Indexer(adapter, db, () => {}, {
+      platform: 'linux',
+      gitCommonDir: () => null,
+      running: (id) => running.has(id),
+    });
+    await indexer.fullSync();
+    db.raw.exec('UPDATE sidebar_order SET sort_at = 0');
+    const expected = (id: string) => {
+      const s = adapter.sessions.get(id)!;
+      // The user wrote, and a reply followed.
+      const last = Date.parse(String((s.messages.at(-1) as { timestamp?: string }).timestamp));
+      s.messages.push(
+        {
+          ...sm('user', { role: 'user', content: 'one more' }),
+          timestamp: new Date(last + 1000).toISOString(),
+        } as SessionMessage,
+        {
+          ...sm('assistant', {
+            role: 'assistant',
+            id: `r-${id}`,
+            model: 'm',
+            content: [{ type: 'text', text: 'done' }],
+          }),
+          timestamp: new Date(last + 5000).toISOString(),
+        } as SessionMessage,
+      );
+      s.info = { ...s.info, lastModified: s.info.lastModified + 1 };
+      const c = new StatsCollector(0);
+      c.add(s.messages);
+      return c.result();
+    };
+    const [busy, settled] = [expected('session-0'), expected('session-1')];
+    expect(settled.lastReplyAt).toBeGreaterThan(settled.lastUserAt!);
+    await indexer.refresh(['session-0', 'session-1']);
+    expect(db.getSession('session-0')?.sortAt).toBe(busy.lastUserAt);
+    expect(db.getSession('session-1')?.sortAt).toBe(settled.lastReplyAt);
   });
 
   it('lets a refresh run between backfill batches', async () => {
