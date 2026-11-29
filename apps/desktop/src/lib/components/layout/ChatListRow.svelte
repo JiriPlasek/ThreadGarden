@@ -17,7 +17,7 @@
   import { fullTime, relativeTime } from '#lib/format/time.js';
   import { compactNumber } from '#lib/format/numbers.js';
   import { cn } from '#lib/utils.js';
-  import { externalLabel, previewLine, rawStatus } from './chat-info';
+  import { externalLabel, previewLine, rawStatus, volumeTitle } from './chat-info';
   import RunningBadge from './RunningBadge.svelte';
   import ScheduledBadge from './ScheduledBadge.svelte';
   import StatusIcon, { isYourTurn } from './StatusIcon.svelte';
@@ -139,10 +139,13 @@
             )}
           >
             {#if chat.totalTokens !== undefined && chat.totalTokens > 0}
+              <!-- Named like the row's other marks (role="img"): a plain span cannot carry
+                   a name, and the short "650K tokens" keeps each row quick to listen to. -->
               <span
                 data-chat-volume
-                title={`${chat.totalTokens.toLocaleString('en-US')} recorded tokens (input, output and cache; includes available subagent usage)`}
-                aria-label={`${chat.totalTokens.toLocaleString('en-US')} recorded tokens`}
+                role="img"
+                title={volumeTitle(chat.totalTokens)}
+                aria-label={`${compactNumber(chat.totalTokens)} tokens`}
                 >{compactNumber(chat.totalTokens)}</span
               >
               <span aria-hidden="true">·</span>

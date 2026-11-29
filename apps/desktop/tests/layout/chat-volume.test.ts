@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import { expect, it } from 'vitest';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import { setup, summary } from './harness';
@@ -35,8 +35,13 @@ it('shows compact volume before the unchanged relative time and hides missing to
     expect(count.textContent?.trim()).toBe(volume);
     expect(count.parentElement?.textContent?.replace(/\s+/g, ' ').trim()).toBe(`${volume} · 1m`);
     expect(row.querySelector('time')?.getAttribute('title')).toBeTruthy();
-    expect(count.getAttribute('title')).toContain('includes available subagent usage');
   }
+  // Every digit and what it counts in the tooltip; a short name for screen readers.
+  const large = rows.find((r) => r.dataset.sessionId === 'large')!;
+  expect(large.querySelector('[data-chat-volume]')?.getAttribute('title')).toBe(
+    '1,200,000 tokens processed, including cache reads. Updated after each turn.',
+  );
+  expect(within(large).getByRole('img', { name: '1.2M tokens' }).textContent).toBe('1.2M');
   for (const id of ['unknown', 'zero']) {
     const row = rows.find((r) => r.dataset.sessionId === id)!;
     expect(row.querySelector('[data-chat-volume]')).toBeNull();

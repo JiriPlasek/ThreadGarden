@@ -36,7 +36,8 @@ test('token volume sits before the time in Active and project chat lists', async
     maximumFractionDigits: 1,
   }).format(total);
   await expect(volume).toHaveText(label);
-  await expect(volume).toHaveAttribute('title', /recorded tokens/);
+  await expect(volume).toHaveAttribute('title', /tokens processed, including cache reads/);
+  await expect(row.getByRole('img', { name: `${label} tokens` })).toBeVisible();
   const countBox = (await volume.boundingBox())!;
   const runningBox = (await row.getByText('2 running', { exact: true }).boundingBox())!;
   expect(runningBox.x + runningBox.width).toBeLessThan(countBox.x);
