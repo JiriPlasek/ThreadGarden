@@ -855,6 +855,7 @@ export class Db implements LiveRegistry {
         .all(...sessionIds)
         .map((r) => r.session_id as string),
     );
+    this.clearExternalArchives([...changed]);
     return sessionIds.filter((id) => changed.has(id));
   }
 
@@ -877,7 +878,18 @@ export class Db implements LiveRegistry {
         .all(...sessionIds)
         .map((r) => r.session_id as string),
     );
+    this.clearExternalArchives([...changed]);
     return sessionIds.filter((id) => changed.has(id));
+  }
+
+  /** A chat back from Archived forgets the state it was archived in; a new archive saves its own. */
+  private clearExternalArchives(sessionIds: readonly string[]): void {
+    if (sessionIds.length === 0) return;
+    this.raw
+      .prepare(
+        `DELETE FROM external_archives WHERE session_id IN (${sessionIds.map(() => '?').join(',')})`,
+      )
+      .run(...sessionIds);
   }
 
   /**

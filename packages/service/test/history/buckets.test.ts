@@ -633,6 +633,30 @@ describe('buckets: auto-unarchive', () => {
     },
   );
 
+  it('re-archiving after an auto-unarchive remembers the new state, not the old one', async () => {
+    const t = await setup();
+    const rows = () =>
+      t.db.raw
+        .prepare('SELECT state FROM external_archives')
+        .all()
+        .map((r) => r.state);
+    const blocked = stuck('blocked');
+    const working = stuck('working');
+    t.setExternals([blocked]);
+    await t.setBucket(['session-5'], 'archived');
+    expect(rows()).toHaveLength(1);
+    t.setExternals([working]);
+    t.buckets.unarchiveRunning([working]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('active');
+    expect(rows()).toEqual([]); // the old archive is forgotten with the move back
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    expect(rows()).toEqual([expect.stringContaining('working')]);
+    t.buckets.unarchiveRunning([working]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
+    t.buckets.unarchiveRunning([blocked]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('active');
+  });
+
   it.each([
     ['its start time', BASE],
     ['no start time', 0],
