@@ -1,13 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
-import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { FakeAdapter, type FakeSession } from '../../src/testing/fake-adapter.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
-import { eventually } from '../e2e/ws-client.js';
+import type { EventMsg } from '@threadgarden/protocol';
+import { TestClient, eventually } from '../e2e/ws-client.js';
 import { sdk, settle, started as taskStarted, ManualTimers } from '../chat/live-helpers.js';
 
 let dir: string;
@@ -81,6 +82,15 @@ const start = async (
 };
 const readyAdapter = () =>
   Object.assign(new FakeAdapter(), { requireCodex: vi.fn(async () => {}) });
+/** The first message a session was sent, as text. */
+const promptOf = (session: FakeSession): string => {
+  const content = session.sent[0]!.message.content;
+  return typeof content === 'string'
+    ? content
+    : content.map((b) => ('text' in b ? b.text : '')).join('');
+};
+const handoff = (target: string) => join(dir, 'data', 'handoffs', target, 'history.md');
+const exists = async (p: string) => (await stat(p).catch(() => null)) !== null;
 
 it.each(['claude', 'codex'] as const)(
   'continues %s in the opposite runtime with history and reciprocal links',
@@ -97,9 +107,14 @@ it.each(['claude', 'codex'] as const)(
     expect(session.options.resume).toBeUndefined();
     expect(session.options.model).toBe(provider === 'claude' ? 'codex:default' : undefined);
     expect(session.options.permissionMode).not.toBe('bypassPermissions');
-    const prompt = JSON.stringify(session.sent);
-    const file = join(dir, 'data', 'handoffs', target + '.md');
-    expect(prompt).toContain(JSON.stringify(JSON.stringify(file)).slice(1, -1));
+    const folder = join(dir, 'data', 'handoffs', target);
+    const file = join(folder, 'history.md');
+    // A Claude target may read exactly its history's folder; Codex reads it as it is.
+    expect(session.options.additionalDirectories).toEqual(
+      provider === 'codex' ? [folder] : undefined,
+    );
+    const prompt = promptOf(session);
+    expect(prompt).toContain(`\n${file}\n`);
     expect(prompt).toContain('inspect');
     const exported = await readFile(file, 'utf8');
     expect(exported).toContain('Fix the Safari login redirect');
@@ -146,12 +161,14 @@ it('ends an owned source process before starting the target and exports its live
     expect(old.closed).toBe(true);
     return originalStart(options);
   });
+  const indexed = vi.spyOn(adapter, 'getSessionInfo');
   await ok('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true });
   expect(old.closed).toBe(true);
+  // Ended the way chat.end ends a chat: the host lets it go and it is indexed.
+  expect(svc!.host!.get(source)).toBeUndefined();
+  expect(indexed.mock.calls.some(([id]) => id === source)).toBe(true);
   expect(adapter.lastSession().options.permissionMode).not.toBe('bypassPermissions');
-  expect(await readFile(join(dir, 'data', 'handoffs', target + '.md'), 'utf8')).toContain(
-    'Unfinished live investigation',
-  );
+  expect(await readFile(handoff(target), 'utf8')).toContain('Unfinished live investigation');
 });
 
 it('refuses a missing destination runtime before ending the source', async () => {
@@ -225,13 +242,11 @@ it('replaces an orphan handoff export left before target creation', async () => 
   history(adapter, 'source');
   await start(adapter);
   const target = 'codex-' + randomUUID();
-  await mkdir(join(dir, 'data', 'handoffs'), { recursive: true });
-  await writeFile(join(dir, 'data', 'handoffs', target + '.md'), 'Incomplete old export');
+  await mkdir(join(dir, 'data', 'handoffs', target), { recursive: true });
+  await writeFile(handoff(target), 'Incomplete old export');
   await ok('chat.continue', { sessionId: 'source', targetSessionId: target, stopSource: true });
   expect(adapter.started).toHaveLength(1);
-  expect(await readFile(join(dir, 'data', 'handoffs', target + '.md'), 'utf8')).toContain(
-    'Fix the Safari login redirect',
-  );
+  expect(await readFile(handoff(target), 'utf8')).toContain('Fix the Safari login redirect');
 });
 
 it('fails instead of silently exporting only live items when established history cannot be read', async () => {
@@ -244,13 +259,21 @@ it('fails instead of silently exporting only live items when established history
     if (id === 'source') throw new Error('History unavailable');
     return read(id, options);
   });
+  const target = 'codex-' + randomUUID();
   const result = await call('chat.continue', {
     sessionId: 'source',
-    targetSessionId: 'codex-' + randomUUID(),
+    targetSessionId: target,
     stopSource: true,
   });
   expect(result.error).toBeDefined();
   expect(adapter.started).toHaveLength(1);
+  // The history is read before anything stops: the source keeps running, untouched.
+  const running = adapter.lastSession();
+  expect(running.closed).toBe(false);
+  expect(running.interrupted).toBe(0);
+  expect(svc!.host!.get('source')?.live).toBe(true);
+  expect(await exists(handoff(target))).toBe(false);
+  expect(svc!.moveLocks.isLocked('source')).toBe(false);
 });
 
 it('coalesces retries, rejects a conflicting source and locks source messages until the handoff ends', async () => {
@@ -382,4 +405,207 @@ it('keeps reciprocal links and retry identity after a service restart', async ()
     tail: 1,
   });
   expect(continued.continuationLinks.from).toBe('source');
+});
+
+it('hands queued messages to the target as pending instructions', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const { sessionId: source } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Fix login',
+  });
+  const old = adapter.lastSession();
+  old.emit(
+    sdk({
+      type: 'assistant',
+      uuid: 'live-a',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Looking into it' }] },
+    }),
+  );
+  await settle();
+  // Sent while the first turn runs: queued, never read by the source.
+  expect(await ok('chat.send', { sessionId: source, text: 'Also update the changelog' })).toEqual({
+    queued: true,
+  });
+  const target = 'codex-' + randomUUID();
+  await ok('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true });
+  const exported = await readFile(handoff(target), 'utf8');
+  expect(exported).toContain('Pending instructions');
+  expect(exported).toContain('Also update the changelog');
+  expect(exported.indexOf('Also update the changelog')).toBeLessThan(
+    exported.indexOf('Looking into it'),
+  );
+});
+
+it('refuses a source holding a /loop wake-up without stopping it', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const { sessionId } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Watch the deploy',
+  });
+  const old = adapter.lastSession();
+  vi.spyOn(svc!.host!.get(sessionId)!, 'scheduled', 'get').mockReturnValue(true);
+  const result = await call('chat.continue', {
+    sessionId,
+    targetSessionId: 'codex-' + randomUUID(),
+    stopSource: true,
+  });
+  expect(result.error?.code).toBe('TASKS_RUNNING');
+  expect(result.error?.message).toContain('/loop');
+  expect(old.closed).toBe(false);
+  expect(old.interrupted).toBe(0);
+  expect(adapter.started).toHaveLength(1);
+});
+
+it('refuses a Claude target while Claude Code is signed out, before stopping the source', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  // A Claude chat's turn fails on login: this machine's sign-in is known to have expired.
+  await ok('chat.create', { cwd: dir, text: 'Hello' });
+  const claudeChat = adapter.lastSession();
+  claudeChat.emit({
+    type: 'assistant',
+    uuid: 'a-login',
+    session_id: 's',
+    parent_tool_use_id: null,
+    error: 'authentication_failed',
+    message: {
+      id: 'msg_login',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Not logged in. Please run /login' }],
+    },
+  } as never);
+  claudeChat.emit(
+    sdk({
+      type: 'result',
+      subtype: 'success',
+      uuid: 'r-login',
+      session_id: 's',
+      is_error: true,
+      result: 'Not logged in. Please run /login',
+      duration_ms: 1,
+      total_cost_usd: 0,
+    }),
+  );
+  await settle();
+  const { sessionId: source } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Fix login',
+    model: 'codex:default',
+  });
+  const codexChat = adapter.lastSession();
+  const result = await call('chat.continue', {
+    sessionId: source,
+    targetSessionId: randomUUID(),
+    stopSource: true,
+  });
+  expect(result.error?.code).toBe('SIGNED_OUT');
+  expect(codexChat.closed).toBe(false);
+  expect(adapter.started).toHaveLength(2);
+});
+
+it("deletes the handoff once the target's first turn ends", async () => {
+  const adapter = readyAdapter();
+  history(adapter, 'source');
+  await start(adapter);
+  const target = 'codex-' + randomUUID();
+  await ok('chat.continue', { sessionId: 'source', targetSessionId: target, stopSource: true });
+  expect(await exists(handoff(target))).toBe(true);
+  adapter.lastSession().emit(
+    sdk({
+      type: 'result',
+      subtype: 'success',
+      uuid: 'r1',
+      session_id: target,
+      is_error: false,
+      duration_ms: 1,
+      total_cost_usd: 0,
+    }),
+  );
+  await eventually(async () => !(await exists(join(dir, 'data', 'handoffs', target))));
+});
+
+it("sends both chats' links when the target starts, and never shows one to a chat that is gone", async () => {
+  const adapter = readyAdapter();
+  history(adapter, 'source');
+  await start(adapter);
+  const client = await TestClient.connect(svc!.port, svc!.token);
+  try {
+    const target = 'codex-' + randomUUID();
+    await ok('chat.continue', { sessionId: 'source', targetSessionId: target, stopSource: true });
+    const linked = (id: string) => (e: EventMsg) =>
+      e.event === 'chat.continuation' && (e.data as { sessionId: string }).sessionId === id;
+    expect((await client.waitFor(linked('source'))).data).toEqual({
+      sessionId: 'source',
+      links: { to: [target] },
+    });
+    expect((await client.waitFor(linked(target))).data).toEqual({
+      sessionId: target,
+      links: { from: 'source', to: [] },
+    });
+  } finally {
+    await client.close();
+  }
+  // Links whose target this machine doesn't know (it failed to start, then a restart).
+  const raw = new DatabaseSync(join(dir, 'data', 'threadgarden.db'));
+  const insert = raw.prepare(
+    'INSERT INTO chat_continuations (session_id, source_session_id, at) VALUES (?, ?, ?)',
+  );
+  insert.run('codex-' + randomUUID(), 'source', Date.now());
+  const old = 'codex-' + randomUUID();
+  insert.run(old, 'source', Date.now() - 2 * 24 * 60 * 60_000);
+  raw.close();
+  const opened = await ok<{ continuationLinks: { to: string[] } }>('chat.open', {
+    sessionId: 'source',
+    tail: 10,
+  });
+  expect(opened.continuationLinks.to).toHaveLength(1);
+  // One unknown for more than a day is forgotten; a recent one waits for the index.
+  const check = new DatabaseSync(join(dir, 'data', 'threadgarden.db'));
+  const rows = check
+    .prepare('SELECT session_id FROM chat_continuations WHERE source_session_id = ?')
+    .all('source') as { session_id: string }[];
+  check.close();
+  expect(rows.map((r) => r.session_id)).not.toContain(old);
+  expect(rows).toHaveLength(2);
+});
+
+it('records no link when the target fails to start', async () => {
+  const adapter = readyAdapter();
+  history(adapter, 'source');
+  await start(adapter);
+  const target = 'codex-' + randomUUID();
+  vi.spyOn(svc!.host!, 'create').mockImplementation(() => {
+    throw new Error('spawn failed');
+  });
+  const result = await call('chat.continue', {
+    sessionId: 'source',
+    targetSessionId: target,
+    stopSource: true,
+  });
+  expect(result.error).toBeDefined();
+  const opened = await ok<{ continuationLinks: { to: string[] } }>('chat.open', {
+    sessionId: 'source',
+    tail: 10,
+  });
+  expect(opened.continuationLinks.to).toEqual([]);
+  expect(await exists(join(dir, 'data', 'handoffs', target))).toBe(false);
+});
+
+it('gives a Claude target its history folder for its first process only', async () => {
+  const adapter = readyAdapter();
+  const source = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  const target = randomUUID();
+  await ok('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true });
+  expect(adapter.lastSession().options.additionalDirectories).toEqual([
+    join(dir, 'data', 'handoffs', target),
+  ]);
+  history(adapter, target);
+  await ok('chat.end', { sessionId: target });
+  await ok('chat.send', { sessionId: target, text: 'Carry on' });
+  expect(adapter.lastSession().options.resume).toBe(target);
+  expect(adapter.lastSession().options.additionalDirectories).toBeUndefined();
 });

@@ -311,12 +311,19 @@ export class Db implements LiveRegistry {
     return { ...(from === undefined ? {} : { from }), to: rows.map((r) => r.session_id as string) };
   }
 
+  /** Records that `target` continues `source`; a target started again keeps one row. */
   recordContinuation(source: string, target: string, at: number): void {
     this.raw
       .prepare(
-        'INSERT INTO chat_continuations (session_id, source_session_id, at) VALUES (?, ?, ?)',
+        'INSERT OR REPLACE INTO chat_continuations (session_id, source_session_id, at) VALUES (?, ?, ?)',
       )
       .run(target, source, at);
+  }
+
+  /** When `target` was recorded as a continuation; undefined when it is not one. */
+  continuationAt(target: string): number | undefined {
+    return this.raw.prepare('SELECT at FROM chat_continuations WHERE session_id = ?').get(target)
+      ?.at as number | undefined;
   }
 
   forgetContinuation(target: string): void {

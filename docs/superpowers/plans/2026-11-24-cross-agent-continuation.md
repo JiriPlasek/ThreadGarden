@@ -14,3 +14,5 @@
 - [x] Run focused service/protocol/UI proofs, typecheck/lint and native method contract. Review boundaries and failure paths, commit and launch isolated preview. No PR until requested.
 
 Review: independent reviewer found and re-reviewed fixes for interrupted prepared handoffs, orphan exports and strict established-history reads. Regression tests reproduce all three. Stop timeout guards prevent a late interrupt from closing a source after the handoff has failed. UI tests cover opposite-provider labels, remote routing, explicit confirmation, retries and read-only hiding.
+
+Review follow-up (owner decision): the export is no longer complete. Tool input and output are trimmed to their first and last lines, turns are listed newest first within a size cap (the oldest left out, saying so), queued messages go along as pending instructions, and the file is deleted after the target's first turn. See "Continue with another agent" in docs/architecture.md.

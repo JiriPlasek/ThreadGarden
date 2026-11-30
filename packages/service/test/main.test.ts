@@ -100,6 +100,7 @@ describe('startService', () => {
         'away',
         'mcp',
         'mcp-config',
+        'continuation',
         'claude-login',
         'shell',
       ],

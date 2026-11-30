@@ -391,6 +391,7 @@ describe('power on a service', () => {
       'away',
       'mcp',
       'mcp-config',
+      'continuation',
       'claude-login',
       'power',
     ]);
@@ -404,6 +405,7 @@ describe('power on a service', () => {
       'away',
       'mcp',
       'mcp-config',
+      'continuation',
       'claude-login',
     ]);
     await d.close();
@@ -424,6 +426,7 @@ describe('power on a service', () => {
         'away',
         'mcp',
         'mcp-config',
+        'continuation',
         'claude-login',
       ]);
       const power = await svc.router.dispatch(

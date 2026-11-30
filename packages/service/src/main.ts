@@ -7,6 +7,7 @@ import {
   AWAY_CAPABILITY,
   CAPABILITIES,
   CLAUDE_LOGIN_CAPABILITY,
+  CONTINUATION_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -24,6 +25,7 @@ import { nextSeqEpoch, seqBaseForEpoch } from './chat/event-log.js';
 import { realTimers, type Timers } from './chat/live-session.js';
 import { SessionHost } from './chat/session-host.js';
 import { ClaudeLogin, envRefusal, removeTranscript } from './claude-login/login.js';
+import { Handoffs } from './chat/handoffs.js';
 import { RoutingSettingsCheck, routingSettingsPaths } from './chat/title-routing.js';
 import { ChatTitles } from './chat/titles.js';
 import { resolveClaudeConfigDir } from './config.js';
@@ -419,6 +421,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             AWAY_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
+            CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
@@ -429,6 +432,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             AWAY_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
+            CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
           ],
@@ -997,6 +1001,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             which: whichOnPath,
             exists: existsSync,
           }));
+      // Protocol 15: the history files `chat.continue` hands over, gone after their first turn.
+      const handoffs = new Handoffs({
+        dir: path.join(dataDir, 'handoffs'),
+        now: clock,
+        onError,
+        inUse: (id) => sessionHost.get(id)?.live === true,
+      });
       const sessionHost = new SessionHost({
         adapter,
         registry: opened,
@@ -1027,6 +1038,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // v1.1 "Your turn": Threadgarden's own record of the turn end; lists show the chat unread.
         onTurnEnded: (id, at) => {
           opened.setTurnEnded(id, at);
+          handoffs.turnEnded(id);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
           // v1.2 C1: a new chat's first turn is over: it gets its generated title.
           if (isCodexSession(id)) titlesRef.current?.forget(id);
@@ -1309,8 +1321,14 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
         },
       });
+      handoffs.start();
       const chatHandlers = registerChatHandlers(router, {
-        continuationDir: path.join(dataDir, 'handoffs'),
+        handoffs,
+        // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
+        signInProblem: (runtime) =>
+          runtime === 'claude' && loginRef.current?.state().expired
+            ? `Claude Code isn't signed in on ${machineOf(opened).name}. Sign in, then continue.`
+            : undefined,
         transferLocks: moveLocks,
         host: sessionHost,
         adapter,
@@ -1448,6 +1466,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         close: () => {
           claudeWatcher?.close();
           claudeLogin.dispose();
+          handoffs.dispose();
           clearInterval(codexTimer);
           codexUsageTracker.dispose();
           adapter.dispose?.();
