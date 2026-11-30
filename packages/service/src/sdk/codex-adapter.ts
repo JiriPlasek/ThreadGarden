@@ -1,5 +1,6 @@
 /** Codex's thread/turn protocol translated at the existing chat event boundary. */
 import { CODEX_COMMANDS, codexCommand, isBareCompact } from './codex-commands.js';
+import { OUTPUT_TAIL, PARTIAL_MS, SummaryText, TailText } from './codex-partials.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,6 +108,9 @@ class MessageQueue implements AsyncIterable<SDKMessage> {
   }
 }
 
+/** Where a child agent's message nests: its spawn call, its thread, its turn. */
+type ChildContext = { parent_tool_use_id: string; parent_agent_id: string; codex_turn_id?: string };
+
 export class CodexSession implements AgentSession {
   readonly messages = new MessageQueue();
   private client: CodexConnection;
@@ -127,8 +131,20 @@ export class CodexSession implements AgentSession {
   >();
   private streamed = new Map<string, string>();
   private tools = new Set<string>();
-  private output = new Map<string, string>();
-  private reasoning = new Map<string, Map<number, string>>();
+  /**
+   * Running items' growing text (tool output, reasoning), by item id, with the
+   * thread it belongs to: sent throttled, dropped when the item or its turn ends.
+   */
+  private partials = new Map<
+    string,
+    {
+      thread: string;
+      text: TailText | SummaryText;
+      context: ChildContext | undefined;
+      sentAt: number;
+      timer?: ReturnType<typeof setTimeout>;
+    }
+  >();
   private children = new Map<
     string,
     {
@@ -143,8 +159,8 @@ export class CodexSession implements AgentSession {
   >();
   private childCapacityNotified = false;
   private taskRun = 0;
-  private context?: { parent_tool_use_id: string; parent_agent_id: string; codex_turn_id?: string };
-  private streamContexts = new Map<string, typeof this.context>();
+  private context?: ChildContext;
+  private streamContexts = new Map<string, ChildContext | undefined>();
   private approvals = new Map<number | string, AbortController>();
   private approvalThreads = new Map<number | string, string>();
   private turnUsage?: Rec;
@@ -593,6 +609,7 @@ export class CodexSession implements AgentSession {
     for (const controller of this.approvals.values()) controller.abort();
     this.approvals.clear();
     this.approvalThreads.clear();
+    for (const id of [...this.partials.keys()]) this.dropPartial(id);
     this.client.close();
     this.messages.end();
   }
@@ -711,6 +728,7 @@ export class CodexSession implements AgentSession {
         if (message.method === 'turn/completed') {
           child.terminal = true;
           this.finishStreams(str(p.threadId));
+          this.endPartials(str(p.threadId));
           const status = str(rec(p.turn).status);
           this.emit({
             type: 'system',
@@ -781,49 +799,25 @@ export class CodexSession implements AgentSession {
           break;
         }
         case 'item/reasoning/summaryTextDelta': {
-          const id = str(p.itemId);
-          const index = typeof p.summaryIndex === 'number' ? p.summaryIndex : 0;
-          const summary = this.reasoning.get(id) ?? new Map<number, string>();
-          summary.set(index, (summary.get(index) ?? '') + str(p.delta));
-          this.reasoning.set(id, summary);
-          this.assistant(
-            id,
-            [
-              {
-                type: 'thinking',
-                thinking: [...summary]
-                  .sort(([a], [b]) => a - b)
-                  .map(([, text]) => text)
-                  .join('\n'),
-              },
-            ],
-            false,
-          );
+          const text = this.partial(str(p.itemId), str(p.threadId), () => new SummaryText());
+          if (text instanceof SummaryText)
+            text.append(typeof p.summaryIndex === 'number' ? p.summaryIndex : 0, str(p.delta));
+          this.schedulePartial(str(p.itemId));
           break;
         }
         case 'item/commandExecution/outputDelta':
         case 'item/fileChange/outputDelta':
         case 'item/mcpToolCall/progress': {
-          const id = str(p.itemId);
-          const text =
-            (this.output.get(id) ?? '') +
-            (message.method === 'item/mcpToolCall/progress' ? `${str(p.message)}\n` : str(p.delta));
-          this.output.set(id, text.slice(0, 20_001));
-          this.emit({
-            type: 'user',
-            uuid: `${id}-result`,
-            message: {
-              role: 'user',
-              content: [
-                {
-                  type: 'tool_result',
-                  tool_use_id: id,
-                  content: this.output.get(id),
-                  is_partial: true,
-                },
-              ],
-            },
-          });
+          const text = this.partial(
+            str(p.itemId),
+            str(p.threadId),
+            () => new TailText(OUTPUT_TAIL),
+          );
+          if (text instanceof TailText)
+            text.append(
+              message.method === 'item/mcpToolCall/progress' ? `${str(p.message)}\n` : str(p.delta),
+            );
+          this.schedulePartial(str(p.itemId));
           break;
         }
         case 'item/agentMessage/delta': {
@@ -862,6 +856,7 @@ export class CodexSession implements AgentSession {
           this.compacting = false;
           this.completedWhileStarting = this.starting;
           this.finishStreams();
+          this.endPartials(this.record.threadId!);
           const turn = rec(p.turn);
           for (const [message, submitted] of this.submitted) {
             if (submitted.turnId !== str(turn.id)) continue;
@@ -943,10 +938,14 @@ export class CodexSession implements AgentSession {
       this.streamContexts.delete(id);
     }
     if (completed) {
-      this.reasoning.delete(id);
-      if (this.output.has(id) && !str(item.aggregatedOutput) && item.type === 'commandExecution')
-        item = { ...item, aggregatedOutput: this.output.get(id) };
-      this.output.delete(id);
+      const partial = this.partials.get(id);
+      if (
+        partial?.text instanceof TailText &&
+        !str(item.aggregatedOutput) &&
+        item.type === 'commandExecution'
+      )
+        item = { ...item, aggregatedOutput: partial.text.text() };
+      this.dropPartial(id);
     }
     if (item.type === 'subAgentActivity' && item.kind !== 'started') {
       const child = this.children.get(str(item.agentThreadId));
@@ -1126,6 +1125,87 @@ export class CodexSession implements AgentSession {
       this.assistant(id, content);
       this.streamed.delete(id);
       this.streamContexts.delete(id);
+    }
+  }
+
+  private partial(
+    id: string,
+    threadId: string,
+    create: () => TailText | SummaryText,
+  ): TailText | SummaryText {
+    let partial = this.partials.get(id);
+    if (!partial) {
+      partial = {
+        thread: threadId || this.record.threadId!,
+        text: create(),
+        context: this.context,
+        sentAt: 0,
+      };
+      this.partials.set(id, partial);
+    }
+    return partial.text;
+  }
+
+  /**
+   * Each send carries the item's whole text (the normalizer replaces it), so a
+   * fast stream is sent at most every PARTIAL_MS: the first delta at once, the
+   * rest together once that much time has passed.
+   */
+  private schedulePartial(id: string): void {
+    const partial = this.partials.get(id);
+    if (!partial || partial.timer) return;
+    const wait = partial.sentAt + PARTIAL_MS - Date.now();
+    if (wait <= 0) this.sendPartial(id);
+    else partial.timer = setTimeout(() => this.sendPartial(id), wait);
+  }
+
+  private sendPartial(id: string): void {
+    const partial = this.partials.get(id);
+    if (!partial || this.closed) return;
+    clearTimeout(partial.timer);
+    partial.timer = undefined;
+    partial.sentAt = Date.now();
+    const previous = this.context;
+    // A timer fires outside onMessage: the item's own thread decides where it nests.
+    this.context = partial.context;
+    try {
+      if (partial.text instanceof SummaryText)
+        this.assistant(id, [{ type: 'thinking', thinking: partial.text.text() }], false);
+      else
+        this.emit({
+          type: 'user',
+          uuid: `${id}-result`,
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: id,
+                content: partial.text.text(),
+                is_partial: true,
+              },
+            ],
+          },
+        });
+    } finally {
+      this.context = previous;
+    }
+  }
+
+  private dropPartial(id: string): void {
+    clearTimeout(this.partials.get(id)?.timer);
+    this.partials.delete(id);
+  }
+
+  /**
+   * A turn ended (finished, interrupted, failed): its items that never
+   * completed show their last text and are forgotten.
+   */
+  private endPartials(threadId: string): void {
+    for (const [id, partial] of [...this.partials]) {
+      if (partial.thread !== threadId) continue;
+      if (partial.timer) this.sendPartial(id);
+      this.dropPartial(id);
     }
   }
 

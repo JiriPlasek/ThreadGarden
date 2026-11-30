@@ -6,7 +6,10 @@ import { settingsDefaults, type ChatItem } from '@threadgarden/protocol';
 import { LiveSession, type LiveSessionDeps } from '../../src/chat/live-session.js';
 import { SessionHost } from '../../src/chat/session-host.js';
 import { Normalizer } from '../../src/chat/normalize.js';
-import { CodexAdapter, codexPermissions } from '../../src/sdk/codex-adapter.js';
+import { CodexAdapter, CodexSession, codexPermissions } from '../../src/sdk/codex-adapter.js';
+import { OUTPUT_CUT_MARKER } from '../../src/sdk/codex-partials.js';
+import { RESULT_TEXT_LIMIT } from '../../src/chat/normalize.js';
+import { rec } from '../../src/sdk/codex-events.js';
 import {
   CodexRpcError,
   type CodexConnection,
@@ -94,6 +97,14 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
   };
   const claude = new FakeAdapter();
   const codex = new CodexAdapter(dir, connect);
+  // The runtime sessions behind the chats, for what only the adapter sees.
+  const runtimes: CodexSession[] = [];
+  const start = codex.start.bind(codex);
+  vi.spyOn(codex, 'start').mockImplementation((options) => {
+    const runtime = start(options);
+    runtimes.push(runtime);
+    return runtime;
+  });
   const adapter = new MultiAdapter(claude, codex);
   const create = (
     permissionMode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'auto' = 'default',
@@ -124,7 +135,7 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
     );
     return connections.at(-1)!;
   };
-  return { adapter, claude, codex, create, running, connections, connect };
+  return { adapter, claude, codex, create, running, connections, connect, runtimes };
 };
 
 describe('Codex provider', () => {
@@ -804,6 +815,72 @@ describe('Codex provider', () => {
       ),
     );
     expect(session.snapshot(100).items.filter((item) => item.id === 'reason')).toHaveLength(1);
+  });
+
+  it('streams long output as its newest part, sent throttled rather than once per delta', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const runtime = h.runtimes.at(-1)!;
+    const sent: string[] = [];
+    const push = runtime.messages.push.bind(runtime.messages);
+    vi.spyOn(runtime.messages, 'push').mockImplementation((message) => {
+      const block = rec((rec(rec(message).message).content as unknown[] | undefined)?.[0]);
+      if (block.is_partial === true) sent.push(String(block.content));
+      if (block.type === 'thinking') sent.push(String(block.thinking));
+      push(message);
+    });
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'yes' } });
+    // 5,000 deltas, 55 KB: more than the UI keeps.
+    for (let i = 0; i < 5_000; i++)
+      c.event('item/commandExecution/outputDelta', {
+        itemId: 'shell',
+        delta: `line ${String(i).padStart(5, '0')}\n`,
+      });
+    for (let i = 0; i < 2_000; i++)
+      c.event('item/reasoning/summaryTextDelta', { itemId: 'think', summaryIndex: 0, delta: 'x' });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          toolUseId: 'shell',
+          status: 'running',
+          resultText: expect.stringMatching(/line 04999\n$/),
+        }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({ kind: 'thinking', id: 'think', text: 'x'.repeat(2_000) }),
+      ),
+    );
+    const shown = session
+      .snapshot(100)
+      .items.find((item) => item.kind === 'toolCall' && item.toolUseId === 'shell');
+    expect(shown).toMatchObject({ resultTruncated: false });
+    const text = (shown as { resultText: string }).resultText;
+    expect(text.startsWith(OUTPUT_CUT_MARKER)).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(RESULT_TEXT_LIMIT);
+    // The first delta of each shows at once, the rest together: not 7,000 sends.
+    expect(sent.length).toBeLessThan(20);
+  });
+
+  it('forgets the text of items a turn left unfinished, after showing its last state', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const runtime = h.runtimes.at(-1)!;
+    const partials = () => (runtime as unknown as { partials: Map<string, unknown> }).partials;
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'sleep' } });
+    c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'first ' });
+    c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'second' });
+    c.event('item/reasoning/summaryTextDelta', { itemId: 'think', delta: 'pondering' });
+    expect(partials().size).toBe(2);
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    expect(partials().size).toBe(0);
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({ toolUseId: 'shell', resultText: 'first second' }),
+    );
   });
 
   it('nests early child and grandchild content beneath their native spawn calls without ending the main turn', async () => {
