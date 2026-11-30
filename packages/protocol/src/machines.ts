@@ -15,9 +15,6 @@ export const acceptsRemoteProtocol = (v: number): boolean =>
  */
 export const CAPABILITIES = ['remote', 'projects', 'move'] as const;
 
-/** Advertised by a service that forks Codex chats (`chat.fork` on a `codex-` chat). */
-export const CODEX_FORK_CAPABILITY = 'codex-fork';
-
 export const MachineInfoSchema = z.object({
   id: z.string(),
   name: z.string(),

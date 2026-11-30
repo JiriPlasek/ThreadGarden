@@ -51,6 +51,7 @@
   import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
+  import { forkableMessages } from './forkable';
   import RequestCard from './items/RequestCard.svelte';
   import MessageList from './MessageList.svelte';
   import TimelineView from './TimelineView.svelte';
@@ -282,19 +283,8 @@
    * the chat's service can fork Codex chats at all.
    */
   const forkOn = $derived(!readOnly && (!isCodexChat(sessionId) || supportsCodexFork(entry)));
-  const codexForkable = $derived.by(() => {
-    if (!chat || !isCodexChat(sessionId)) return undefined;
-    const done = new Set<string>();
-    let turn: string[] = [];
-    for (const item of chat.items) {
-      if (item.kind === 'user' && !item.parentToolUseId) turn.push(item.id);
-      else if (item.kind === 'result') {
-        if (!item.isError) for (const id of turn) done.add(id);
-        turn = [];
-      }
-    }
-    return done;
-  });
+  const forkableOf = $derived.by(() => (isCodexChat(sessionId) ? forkableMessages() : undefined));
+  const codexForkable = $derived(chat && forkableOf?.(chat.items));
   const canFork = $derived(codexForkable && ((id: string) => codexForkable.has(id)));
 
   const requests: RequestActions = {
