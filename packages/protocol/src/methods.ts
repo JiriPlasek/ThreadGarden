@@ -66,6 +66,7 @@ import {
   RepoSchema,
 } from './projects.js';
 import { ChatTaskSchema } from './tasks.js';
+import { RegenerateTitleResultSchema } from './titles.js';
 import { TimelineBlockSchema } from './timeline.js';
 import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
 import { ScheduledSendSchema, UsageAccountSchema, UsageStateSchema } from './usage.js';
@@ -398,11 +399,6 @@ export const methods = {
         isDefault: z.boolean().optional(),
       }),
     ),
-  ),
-  /** Explicitly regenerates a chat name, including a name supplied by the user. */
-  'chat.regenerateTitle': def(
-    sessionIdOnly.extend({ apply: z.boolean().optional() }),
-    z.object({ title: z.string(), changed: z.boolean() }),
   ),
   'chat.resumeCommand': def(sessionIdOnly, z.object({ command: z.string() })),
   /**
@@ -898,6 +894,20 @@ export const methods = {
     z.object({ account: UsageAccountSchema.nullable() }),
   ),
   'claude.signInCancel': def(empty, empty),
+  // ── chat names (protocol 15) ───────────────────────────────────────────────
+  // Behind the `title-suggest` capability. Errors: `TITLE_ERRORS`, plus
+  // `NOT_FOUND` and `MOVE_ERRORS.moving` / `.moved`.
+  /**
+   * Asks the chat's own provider for a fresh name (a small model), on request
+   * only. Suggests by default; `apply: true` also saves it: as the generated
+   * name of a chat named automatically, or as the custom name of one the user
+   * named (so automatic naming stays off for it). Answers the current name with
+   * `changed: false` when nothing new came.
+   */
+  'chat.regenerateTitle': def(
+    sessionIdOnly.extend({ apply: z.boolean().optional() }),
+    RegenerateTitleResultSchema,
+  ),
   /** Claude Code's `/logout`: signs it out on the machine (and ends a sign-in in progress). */
   'claude.signOut': def(empty, empty),
   // ── the phone (no protocol bump: local to the phone's core only) ──────────

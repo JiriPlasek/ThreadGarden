@@ -51,8 +51,8 @@ const sampleItems = [
 
 describe('protocol schemas', () => {
   it('exposes the protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([
+    expect(PROTOCOL_VERSION).toBe(15);
+    expect([13, 14, 15, 16, 17].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,
