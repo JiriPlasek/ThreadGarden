@@ -1699,6 +1699,46 @@ it('rejects unsupported Codex slash commands instead of treating them as model p
   expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
 });
 
+/** A chat idle after its first turn, with `/compact` sent and accepted by Codex. */
+const compacting = async (timing: { compactStartMs: number; stopCompactMs: number }) => {
+  const h = harness();
+  h.codex.timing = timing;
+  const session = h.create();
+  const c = await h.running();
+  c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  session.send({ text: '/compact' });
+  await vi.waitFor(() =>
+    expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(true),
+  );
+  await vi.waitFor(() => expect(session.status).toBe('working'));
+  return { session, c };
+};
+
+it('ends a /compact Codex accepted but never started, so later messages still run', async () => {
+  const { session, c } = await compacting({ compactStartMs: 50, stopCompactMs: 2_000 });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  expect(JSON.stringify(session.snapshot(100).items)).toContain('never started');
+  session.send({ text: 'next' });
+  await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
+});
+
+it('Stop finishes while /compact has not reported its turn', async () => {
+  const { session, c } = await compacting({ compactStartMs: 60_000, stopCompactMs: 30 });
+  await session.interrupt();
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  expect(c.calls.some((x) => x.method === 'turn/interrupt')).toBe(false);
+  session.send({ text: 'after stop' });
+  await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
+});
+
+it('Stop interrupts a compaction by the turn id Codex reports', async () => {
+  const { session, c } = await compacting({ compactStartMs: 60_000, stopCompactMs: 60_000 });
+  c.event('turn/started', { turn: { id: 'compact-1' } });
+  await session.interrupt();
+  expect(c.calls.find((x) => x.method === 'turn/interrupt')?.params.turnId).toBe('compact-1');
+});
+
 it('does not reuse the preceding reply or usage when compacting', async () => {
   const h = harness();
   const session = h.create();

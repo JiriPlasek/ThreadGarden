@@ -108,6 +108,18 @@ class MessageQueue implements AsyncIterable<SDKMessage> {
   }
 }
 
+/** The running turn's id while a compaction Codex accepted has not reported its own. */
+const COMPACTING = 'compact';
+
+/** How long Threadgarden waits on Codex around `/compact` (tests shorten them). */
+export type CodexTiming = {
+  /** For a compaction's `turn/started`, before it stops waiting and the chat goes on. */
+  compactStartMs: number;
+  /** For that id when Stop is pressed, before Stop lets the compaction go. */
+  stopCompactMs: number;
+};
+export const CODEX_TIMING: CodexTiming = { compactStartMs: 15_000, stopCompactMs: 2_000 };
+
 /** The text of a message's content: a string, or its text blocks. */
 const textOf = (content: unknown): string =>
   typeof content === 'string'
@@ -126,6 +138,7 @@ export class CodexSession implements AgentSession {
   private closed = false;
   private activeTurn?: string;
   private compacting = false;
+  private compactTimer?: ReturnType<typeof setTimeout>;
   /** The newest turn this runtime started: the idle checkpoint's turn id (`HistoryRevision`). */
   private lastTurn?: string;
   private starting = false;
@@ -196,6 +209,7 @@ export class CodexSession implements AgentSession {
     private readonly record: CodexRecord,
     private readonly store: CodexStore,
     connect: ConnectCodex,
+    private readonly timing: CodexTiming = CODEX_TIMING,
   ) {
     if (!record.preservePermissions) codexPermissions(record.permissionMode);
     this.client = connect(
@@ -388,6 +402,31 @@ export class CodexSession implements AgentSession {
     }
   }
 
+  /**
+   * Stops waiting for a compaction that never reported its turn: the chat ends
+   * the turn (an error after a timeout, a plain stop for Stop) and goes on.
+   */
+  private dropCompaction(timedOut?: string): void {
+    clearTimeout(this.compactTimer);
+    this.compactTimer = undefined;
+    if (this.activeTurn !== COMPACTING || this.closed) return;
+    this.compacting = false;
+    this.activeTurn = undefined;
+    const id = randomUUID();
+    if (timedOut) this.turnError(id, timedOut);
+    this.emit(
+      {
+        type: 'result',
+        uuid: `${id}-result`,
+        subtype: timedOut ? 'error_during_execution' : 'success',
+        is_error: timedOut !== undefined,
+        ...(timedOut ? { errors: [timedOut] } : { result: '' }),
+      },
+      true,
+    );
+    void this.drain().catch((error: unknown) => this.fail(error));
+  }
+
   private settings(): string {
     const r = this.record;
     return JSON.stringify([r.model, r.effort, r.permissionMode, r.preservePermissions === true]);
@@ -478,7 +517,7 @@ export class CodexSession implements AgentSession {
       // The native compaction emits turn/started and turn/completed asynchronously.
       // Keep subsequent input queued even before its started notification arrives.
       this.compacting = true;
-      this.activeTurn = 'compact';
+      this.activeTurn = COMPACTING;
       try {
         await this.client.request('thread/compact/start', { threadId: this.record.threadId });
       } catch (error) {
@@ -486,6 +525,12 @@ export class CodexSession implements AgentSession {
         this.activeTurn = undefined;
         throw error;
       }
+      // A compaction whose turn never shows would hold every later message, and Stop.
+      if (this.activeTurn === COMPACTING)
+        this.compactTimer = setTimeout(
+          () => this.dropCompaction('Codex accepted /compact but never started it.'),
+          this.timing.compactStartMs,
+        );
       return;
     }
     const input = this.input(messages);
@@ -543,8 +588,12 @@ export class CodexSession implements AgentSession {
         if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
       await this.ready;
       // A click while turn/start is pending still interrupts the turn it creates.
-      while ((this.starting || this.activeTurn === 'compact') && !this.closed)
+      while (this.starting && !this.closed) await new Promise((resolve) => setTimeout(resolve, 10));
+      // A compaction is interrupted by its turn id; without one soon, Stop still ends.
+      const until = Date.now() + this.timing.stopCompactMs;
+      while (this.activeTurn === COMPACTING && !this.closed && Date.now() < until)
         await new Promise((resolve) => setTimeout(resolve, 10));
+      if (this.activeTurn === COMPACTING) this.dropCompaction();
       if (this.activeTurn)
         await this.client.request('turn/interrupt', {
           threadId: this.record.threadId,
@@ -650,6 +699,7 @@ export class CodexSession implements AgentSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.compactTimer);
     this.taskSource?.close();
     for (const controller of this.approvals.values()) controller.abort();
     this.approvals.clear();
@@ -794,7 +844,11 @@ export class CodexSession implements AgentSession {
       } else this.context = undefined;
       switch (message.method) {
         case 'turn/started':
+          clearTimeout(this.compactTimer);
           this.activeTurn = str(rec(p.turn).id);
+          // A compaction's turn counts too. Should Codex leave it out of
+          // thread/turns/list, the idle checkpoint no longer matches the newest
+          // turn and resuming asks first: the safe side.
           this.lastTurn = this.activeTurn || this.lastTurn;
           break;
         case 'thread/tokenUsage/updated': {
@@ -898,6 +952,7 @@ export class CodexSession implements AgentSession {
           this.item(rec(p.item), true);
           break;
         case 'turn/completed': {
+          clearTimeout(this.compactTimer);
           this.compacting = false;
           this.completedWhileStarting = this.starting;
           this.finishStreams();
@@ -1382,6 +1437,8 @@ export class CodexAdapter {
     this.store = new CodexStore(dir);
     this.history = new CodexHistory(this.store, env, connect, shared);
   }
+  /** Waits around `/compact` for the sessions started from now on. */
+  timing: CodexTiming = CODEX_TIMING;
   start(options: StartOptions): CodexSession {
     const id = options.resume ?? options.sessionId;
     if (!id) throw new Error('Codex needs a session id');
@@ -1407,6 +1464,7 @@ export class CodexAdapter {
       record,
       this.store,
       this.connect,
+      this.timing,
     );
   }
   async models(env: NodeJS.ProcessEnv): Promise<ModelInfo[]> {
