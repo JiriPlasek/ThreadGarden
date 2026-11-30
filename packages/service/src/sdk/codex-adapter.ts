@@ -119,6 +119,13 @@ export class CodexSession implements AgentSession {
   private turnUsage?: Rec;
   private previousUsageTotal?: Rec;
   private nativeCollaboration?: Rec;
+  /**
+   * The effort Codex reported for this thread (its config's, else the model's
+   * default) while none is chosen. Every turn's collaboration mode names it, as
+   * `null` there would mean the model's catalog default instead; a model
+   * switch drops it. Never stored: it is not the user's choice.
+   */
+  private reportedEffort?: string;
   private lastAssistant?: { id: string; content: Rec[] };
   private taskSource?: CodexTasks;
 
@@ -164,6 +171,7 @@ export class CodexSession implements AgentSession {
     this.record.historyMode = str(rec(result.thread).historyMode) || this.record.historyMode;
     this.record.runtimeVersion = str(rec(result.thread).cliVersion) || this.record.runtimeVersion;
     this.record.modelProvider = str(result.modelProvider) || this.record.modelProvider;
+    this.reportedEffort = str(result.reasoningEffort) || undefined;
     if (this.record.preservePermissions) {
       if (result.collaborationMode) this.nativeCollaboration = rec(result.collaborationMode);
       const sandbox = rec(result.sandbox);
@@ -198,7 +206,7 @@ export class CodexSession implements AgentSession {
       model: this.record.model,
       permissionMode:
         this.record.permissionMode ?? (this.record.preservePermissions ? 'custom' : 'default'),
-      effort: this.record.effort ?? (str(result.reasoningEffort) || undefined),
+      effort: this.record.effort ?? this.reportedEffort,
       runtime: 'codex',
       runtimeVersion: this.record.runtimeVersion,
       contextUsage: this.record.contextUsage,
@@ -314,7 +322,7 @@ export class CodexSession implements AgentSession {
           mode: this.record.permissionMode === 'plan' ? 'plan' : 'default',
           settings: {
             model,
-            reasoning_effort: this.record.effort ?? null,
+            reasoning_effort: this.record.effort ?? this.reportedEffort ?? null,
             developer_instructions: null,
           },
         };
@@ -377,8 +385,9 @@ export class CodexSession implements AgentSession {
     const changed = this.record.model !== model;
     this.record.model = model;
     this.store.save(this.record);
-    // A reported default belongs to the old model; an explicit effort carries across models.
-    // Codex then uses the new model's default: named from the catalog when it lists one.
+    // A reported effort belongs to the old model; an explicit effort carries across models.
+    // Turns then send `null`, which Codex runs at the new model's catalog default.
+    if (changed) this.reportedEffort = undefined;
     if (changed && this.record.effort === undefined) {
       const fallback = selected?.defaultEffort;
       this.emit(

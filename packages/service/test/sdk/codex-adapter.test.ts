@@ -134,8 +134,9 @@ describe('Codex provider', () => {
       expect(session.header).toMatchObject({ effort: '', effortState: 'default' }),
     );
   });
-  it("shows the new model's catalog default effort after a model switch", async () => {
+  it('runs and shows the effort Codex reports, then the new model default after a switch', async () => {
     const h = harness({
+      // Codex's config sets `high`; the catalog's default for the model is `low`.
       'thread/start': { thread: { id: 'thread-1' }, model: 'test-model', reasoningEffort: 'high' },
       'model/list': {
         data: [
@@ -143,7 +144,7 @@ describe('Codex provider', () => {
             model: 'test-model',
             displayName: 'Test model',
             supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
-            defaultReasoningEffort: 'high',
+            defaultReasoningEffort: 'low',
           },
           {
             model: 'other-model',
@@ -157,6 +158,12 @@ describe('Codex provider', () => {
     });
     const session = h.create();
     const c = await h.running();
+    const turns = () => c.calls.filter((call) => call.method === 'turn/start');
+    // The header and the turn agree on Codex's report, not the catalog default.
+    expect(session.header.effort).toBe('high');
+    expect(turns()[0]?.params).toMatchObject({
+      collaborationMode: { settings: { reasoning_effort: 'high' } },
+    });
     c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
     await vi.waitFor(() => expect(session.status).toBe('idle'));
     await session.setModel('codex:other-model');
@@ -164,6 +171,13 @@ describe('Codex provider', () => {
       expect(session.header).toMatchObject({ effort: 'medium', effortState: '' }),
     );
     expect(h.codex.store.read(session.sessionId)?.effort).toBeUndefined();
+    // After the switch `null`, which Codex runs at the new model's default (the header's).
+    session.send({ text: 'again' });
+    await vi.waitFor(() => expect(turns()).toHaveLength(2));
+    expect(turns()[1]?.params).toMatchObject({
+      model: 'other-model',
+      collaborationMode: { settings: { model: 'other-model', reasoning_effort: null } },
+    });
   });
   it('uses native Plan mode and switches to editing only after the user chooses it', async () => {
     const h = harness();
