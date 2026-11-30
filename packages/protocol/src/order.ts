@@ -18,12 +18,32 @@ export const statusRank = (s: ChatStatus): number => {
 };
 
 /**
- * The order `sessions.list` lists a place's chats in: by status
- * (`statusRank`), then most recent first, then by session id. The index rows
- * after the live and external ones are all history, so a whole page follows it.
- * The UI merges several machines' pages with it.
+ * The time a chat or project sorts by: its `sortAt` (the last user message or
+ * handoff, which streamed output never moves), else, from a service that
+ * predates it, its last activity.
  */
+export const sidebarTime = (value: { lastActivity: number; sortAt?: number }): number =>
+  value.sortAt ?? value.lastActivity;
+
+/**
+ * `sessions.list` with `order: 'stable'`: most recent `sidebarTime` first,
+ * then by session id, whatever the status. Live and history chats share one
+ * keyset, so every page follows it; the UI merges several machines' pages with it.
+ */
+export const STABLE_ORDER = 'stable';
+
 export const compareChats = (
+  a: Pick<ChatSummary, 'lastActivity' | 'sortAt' | 'sessionId'>,
+  b: Pick<ChatSummary, 'lastActivity' | 'sortAt' | 'sessionId'>,
+): number => sidebarTime(b) - sidebarTime(a) || a.sessionId.localeCompare(b.sessionId);
+
+/**
+ * The order `sessions.list` keeps for a caller that does not ask for
+ * `STABLE_ORDER` (desktops that predate it, which merge pages with it): by
+ * status (`statusRank`), then most recent activity, then session id. The live
+ * and external chats all come on the first page.
+ */
+export const compareChatsByStatus = (
   a: Pick<ChatSummary, 'status' | 'lastActivity' | 'sessionId'>,
   b: Pick<ChatSummary, 'status' | 'lastActivity' | 'sessionId'>,
 ): number =>
