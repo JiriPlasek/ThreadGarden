@@ -18,6 +18,7 @@ import type {
   AgentSession,
   CanUseTool,
   HistoryOptions,
+  HistoryRevision,
   ImportOptions,
   LoginControls,
   McpControls,
@@ -100,6 +101,7 @@ export class FakeSession implements AgentSession {
   account: AccountInfo = {};
   /** v1.3 B: the experimental usage reading; absent unless a test (or the mock) sets one. */
   usage?: () => Promise<unknown>;
+  historyInfo?: () => HistoryRevision | undefined;
   /** Protocol 12: what `mcp.status()` answers. */
   mcpServers: McpServerStatus[] = [];
   /** Every MCP control call, in order (`status` has no name: ''). */
@@ -326,6 +328,21 @@ export class FakeAdapter implements AgentAdapter {
   async getSessionInfo(id: string, o?: HistoryOptions): Promise<SDKSessionInfo | undefined> {
     if (o?.sessionStore) return storeInfo(id, await storeEntries(o.sessionStore, id, o.dir), o.dir);
     return this.sessions.get(id)?.info;
+  }
+
+  /** The newest turn id per chat, as `historyRevision` reports it; unset: none. */
+  readonly newestTurns = new Map<string, string>();
+
+  /** A fingerprint from the session's info (Codex's `HistoryRevision`). */
+  async historyRevision(id: string): Promise<HistoryRevision | undefined> {
+    const info = this.sessions.get(id)?.info;
+    if (!info) return undefined;
+    const lastTurnId = this.newestTurns.get(id);
+    return {
+      lastModified: info.lastModified,
+      fileSize: info.fileSize ?? 0,
+      ...(lastTurnId === undefined ? {} : { lastTurnId }),
+    };
   }
 
   async getSessionMessages(

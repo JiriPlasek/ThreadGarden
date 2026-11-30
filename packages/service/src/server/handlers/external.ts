@@ -22,6 +22,13 @@ export type ExternalHandlerDeps = {
   externalUsable?: () => boolean;
   /** `SDKSessionInfo.lastModified` from the history index; never a transcript stat. */
   lastModifiedOf: (sessionId: string) => number | undefined;
+  /**
+   * A Codex chat was paused here by idle reclaim and its freshly read history
+   * is unchanged (`SessionHost.canResumeAutomatically`).
+   */
+  canResumeAutomatically?: (sessionId: string) => Promise<boolean>;
+  /** Where a failed history read for that shortcut is reported (default: not at all). */
+  onError?: (err: unknown, context: string) => void;
   /** Where `claude` was found, or why not; undefined while unknown. */
   claude: () => ClaudeFound | ClaudeProblem | undefined;
   /** Settles once a search for `claude` in progress has finished (answers wait for it). */
@@ -49,22 +56,59 @@ const SHORT_ID = /^[A-Za-z0-9][A-Za-z0-9_]*$/;
  * Resume safety (§4.4) for `sessionId`, with a fresh `claude agents` answer
  * (not the up to 10 s old poll); `unverified` when the command is unusable.
  * Shared by `chat.resumeCheck` and the server-side gate in `chat.send`.
+ * `shortcut: false` skips the idle-reclaim shortcut for a caller that only
+ * needs `blocked` (it costs Codex history reads).
  */
 export const makeResumeChecker =
   (
     deps: Pick<
       ExternalHandlerDeps,
-      'poller' | 'externalUsable' | 'lastModifiedOf' | 'now' | 'located'
+      | 'poller'
+      | 'externalUsable'
+      | 'lastModifiedOf'
+      | 'now'
+      | 'located'
+      | 'canResumeAutomatically'
+      | 'onError'
     >,
   ) =>
-  async (sessionId: string): Promise<ResumeCheck> => {
-    if (isCodexSession(sessionId))
-      return checkResume({
+  async (sessionId: string, o: { shortcut?: boolean } = {}): Promise<ResumeCheck> => {
+    if (isCodexSession(sessionId)) {
+      // Read the history alongside the runtime poll rather than after it; the answer
+      // (and a failed read) matters only if the poll allows the shortcut (below).
+      const read: Promise<{ unchanged: boolean; failed?: unknown }> =
+        o.shortcut === false || !deps.poller || !deps.canResumeAutomatically
+          ? Promise.resolve({ unchanged: false })
+          : deps.canResumeAutomatically(sessionId).then(
+              (unchanged) => ({ unchanged }),
+              (failed: unknown) => ({ unchanged: false, failed: failed ?? 'failed' }),
+            );
+      const external = (await deps.poller?.current('codex')) ?? null;
+      const check = checkResume({
         sessionId,
-        external: (await deps.poller?.current('codex')) ?? null,
+        external,
         lastModified: deps.lastModifiedOf(sessionId) ?? 0,
         now: (deps.now ?? Date.now)(),
       });
+      // The handoff shortcut after an idle reclaim needs all three: the shared runtime
+      // answered (unreachable: we know nothing, so ask), it doesn't hold the chat, and
+      // the history (including its newest turn) is unchanged since the reclaim. Blind
+      // spots, neither in the shared runtime nor in the history: an independent `codex
+      // resume` in a terminal that is open but has not run a turn yet, or whose last
+      // turn came before this chat's own last turn and that is still open.
+      if (external !== null && check.status !== 'blocked') {
+        const { unchanged, failed } = await read;
+        if (failed !== undefined)
+          deps.onError?.(failed, `check paused history (session ${sessionId})`);
+        if (unchanged)
+          return {
+            status: 'ok',
+            reason: 'This chat was automatically paused here and its history is unchanged.',
+            recentlyModified: false,
+          };
+      }
+      return check;
+    }
     await deps.located?.();
     return checkResume({
       sessionId,

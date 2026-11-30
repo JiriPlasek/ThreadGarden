@@ -66,6 +66,7 @@ import type {
   CanUseTool,
   McpControls,
   Effort,
+  HistoryRevision,
   PermissionMode,
   PermissionResult,
   PermissionUpdate,
@@ -378,6 +379,8 @@ export class LiveSession {
   private readonly pending = new Map<string, Pending>();
   private statusValue: ChatStatus = 'history';
   private headerValue: ChatHeaderInfo = {};
+  /** Set only by `reclaim`: the history fingerprint the chat's own runtime left. */
+  private idleResumeValue: HistoryRevision | undefined;
   private idleSinceValue: number | null = null;
   private lastActivityValue: number | null = null;
   /**
@@ -526,6 +529,14 @@ export class LiveSession {
   /** When this chat last sent or received anything (null: nothing yet in this instance). */
   get lastActivity(): number | null {
     return this.lastActivityValue;
+  }
+
+  /**
+   * A Codex chat's history fingerprint from its idle reclaim (`HistoryRevision`);
+   * undefined after any other stop, or when its runtime could not give one.
+   */
+  get idleResumeInfo(): HistoryRevision | undefined {
+    return this.idleResumeValue && { ...this.idleResumeValue };
   }
 
   /** True while the Claude Code process exists. */
@@ -845,8 +856,39 @@ export class LiveSession {
     this.stop('history');
   }
 
-  /** Closes the process after idle reclaim; the next message resumes it. */
+  /**
+   * Closes the process between turns; the next message resumes it. Used for a
+   * restart, which must not leave an idle-resume checkpoint behind (`reclaim`).
+   */
   pause(): void {
+    this.idleResumeValue = undefined;
+    this.stop('paused');
+  }
+
+  /**
+   * Closes the process after idle reclaim; the next message resumes it. An idle
+   * Codex chat first records its history fingerprint, so resuming it unchanged
+   * need not ask "Continue this chat here?" again (`SessionHost.canResumeAutomatically`).
+   */
+  reclaim(): void {
+    this.idleResumeValue = undefined;
+    if (this.statusValue === 'idle')
+      this.guard('idle resume checkpoint', () => {
+        const info = this.session?.historyInfo?.();
+        if (
+          info &&
+          Number.isFinite(info.lastModified) &&
+          info.lastModified > 0 &&
+          Number.isFinite(info.fileSize) &&
+          info.fileSize >= 0
+        ) {
+          this.idleResumeValue = {
+            lastModified: info.lastModified,
+            fileSize: info.fileSize,
+            ...(typeof info.lastTurnId === 'string' ? { lastTurnId: info.lastTurnId } : {}),
+          };
+        }
+      });
     this.stop('paused');
   }
 

@@ -11,6 +11,7 @@ import {
   RESTART_QUIET_MS,
   RESTARTED_AFTER_SIGN_IN_NOTE,
   RESTARTED_AFTER_SIGN_OUT_NOTE,
+  RESUME_VERIFIED_MS,
   ROOT_BYPASS_NOTE,
   SessionHost,
   type SessionHostDeps,
@@ -125,6 +126,100 @@ describe('SessionHost', () => {
     expect(host.liveCount()).toBe(0);
     expect(registry.live.has(s.sessionId)).toBe(false);
     expect(statuses(events, s.sessionId).at(-1)).toBe('paused');
+  });
+
+  it('remembers an idle reclaim only while a fresh history read is unchanged', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    // The runtime's own view at reclaim and the fresh read are separate objects, as in
+    // production: the comparison must be by value, not one shared reference.
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100, lastTurnId: 'turn-1' });
+    const info = { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 };
+    ctx.adapter.sessions.set(s.sessionId, { info, messages: [] });
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-1');
+    /** Past the reuse window, so every check reads afresh. */
+    const check = () => {
+      ctx.timers.advance(RESUME_VERIFIED_MS);
+      return ctx.host.canResumeAutomatically(s.sessionId);
+    };
+    expect(await check()).toBe(false);
+    ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
+    expect(fake.closed).toBe(true);
+    expect(await check()).toBe(true);
+    info.fileSize++;
+    expect(await check()).toBe(false);
+    info.fileSize--;
+    info.lastModified++;
+    expect(await check()).toBe(false);
+    info.lastModified--;
+    // A turn made elsewhere while the clock stepped back: same time and size, newer turn.
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-2');
+    expect(await check()).toBe(false);
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-1');
+    expect(await check()).toBe(true);
+    ctx.host.end(s.sessionId);
+    expect(await check()).toBe(false);
+  });
+
+  it('reuses a matched read for the send right after the resume check, not longer', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
+    const info = { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 };
+    ctx.adapter.sessions.set(s.sessionId, { info, messages: [] });
+    ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
+    const read = vi.spyOn(ctx.adapter, 'historyRevision');
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
+    ctx.timers.advance(RESUME_VERIFIED_MS - 1);
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    info.fileSize++;
+    ctx.timers.advance(1);
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+    expect(read).toHaveBeenCalledTimes(2);
+    // A mismatch is never reused.
+    info.fileSize--;
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
+    // Nor is a match once the chat ran again: its next reclaim is a new checkpoint.
+    ctx.host.ensureLive(s.sessionId, '/proj');
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+  });
+
+  it('rejects a failed history read for the caller to report, and asks without an adapter read', async () => {
+    const errors: string[] = [];
+    const ctx = setup({ onError: (_err, context) => errors.push(context) });
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
+    ctx.adapter.sessions.set(s.sessionId, {
+      info: { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 },
+      messages: [],
+    });
+    ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
+    const read = vi
+      .spyOn(ctx.adapter, 'historyRevision')
+      .mockRejectedValueOnce(new Error('Codex history is unavailable'));
+    await expect(ctx.host.canResumeAutomatically(s.sessionId)).rejects.toThrow(
+      'Codex history is unavailable',
+    );
+    // Reporting is the resume check's: only when the answer mattered.
+    expect(errors).toEqual([]);
+    read.mockRestore();
+    Object.assign(ctx.adapter, { historyRevision: undefined });
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+  });
+
+  it('keeps no idle checkpoint after a pause that is not an idle reclaim (a restart)', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
+    ctx.adapter.sessions.set(s.sessionId, {
+      info: { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 },
+      messages: [],
+    });
+    s.pause();
+    expect(s.status).toBe('paused');
+    expect(s.idleResumeInfo).toBeUndefined();
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
   });
 
   it('runs reclaim every 60 s once started, using the minutes from settings', async () => {
