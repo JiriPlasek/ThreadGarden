@@ -28,7 +28,7 @@
   import ProjectIcon from '#lib/components/layout/ProjectIcon.svelte';
   import StatusIcon from '#lib/components/layout/StatusIcon.svelte';
   import { copyText, isPhone } from '#lib/native.js';
-  import { supportsMove } from '#lib/projects.js';
+  import { supportsMove, supportsTitleSuggest } from '#lib/projects.js';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
   import { taskRunning, type ChatState } from '#lib/state/chats.svelte.js';
   import { useApp, useScope } from '#lib/state/context.js';
@@ -191,13 +191,28 @@
   );
 
   let error = $state<string | null>(null);
+  /** Names on request: the chat's machine has a service that answers them (protocol 15). */
+  const titleSuggest = $derived(
+    !readOnly && !chat.movedTo && supportsTitleSuggest(machines.get(machineId)),
+  );
   let regenerating = $state(false);
+  /** Said for a few seconds when Regenerate name found no new name, so the click is seen. */
+  let notice = $state<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const say = (text: string | null): void => {
+    clearTimeout(noticeTimer);
+    notice = text;
+    if (text) noticeTimer = setTimeout(() => (notice = null), 5000);
+  };
+  $effect(() => () => clearTimeout(noticeTimer));
   const regenerateName = async (): Promise<void> => {
-    if (regenerating || readOnly || chat.movedTo) return;
+    if (regenerating || !titleSuggest) return;
     regenerating = true;
     error = null;
+    say(null);
     try {
-      await chats.regenerateTitle(sessionId);
+      const { changed } = await chats.regenerateTitle(sessionId, true);
+      if (!changed) say('No new name came up; the name stays.');
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -346,7 +361,7 @@
           <PencilIcon /> Rename…
           {#if !isPhone}<ShortcutHint combos={shortcut('chat-rename').combos} />{/if}
         </DropdownMenu.Item>
-        {#if !readOnly && !chat.movedTo}
+        {#if titleSuggest}
           <DropdownMenu.Item
             class="py-1 text-xs"
             disabled={regenerating}
@@ -526,6 +541,8 @@
       </div>{/if}
     {#if error}
       <p class="text-destructive px-3 pb-1 text-xs" role="alert">{error}</p>
+    {:else if notice}
+      <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">{notice}</p>
     {/if}
   </header>
 {:else}
@@ -634,6 +651,10 @@
 
       {#if error}
         <span class="text-destructive min-w-0 truncate" role="alert" title={error}>{error}</span>
+      {:else if notice}
+        <span class="text-muted-foreground min-w-0 truncate" role="status" title={notice}
+          >{notice}</span
+        >
       {/if}
 
       <div class="ml-auto flex shrink-0 items-center gap-3">
@@ -698,7 +719,7 @@
 <RenameDialog
   chat={renaming ? summary : null}
   onSubmit={rename}
-  onSuggest={!readOnly && !chat.movedTo
+  onSuggest={titleSuggest
     ? async (id) => (await chats.regenerateTitle(id, false)).title
     : undefined}
   onClose={() => (renaming = false)}

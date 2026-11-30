@@ -9,7 +9,7 @@
   import { Button } from '#lib/components/ui/button/index.js';
   import { isCodexChat } from '#lib/runtime.js';
   import { rowPx } from '#lib/interface-scale.js';
-  import { supportsMove } from '#lib/projects.js';
+  import { supportsMove, supportsTitleSuggest } from '#lib/projects.js';
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
   import { ARCHIVE_OLDER_DAYS } from '#lib/state/buckets.svelte.js';
@@ -735,7 +735,7 @@
 <RenameDialog
   chat={renaming}
   onSubmit={renameRenaming}
-  onSuggest={renaming
+  onSuggest={renaming && supportsTitleSuggest(machines.get(renaming.machineId))
     ? async (id) => {
         if (!renaming || renaming.sessionId !== id) throw new Error('Chat is no longer selected');
         return (await scopeOf(renaming.machineId).chats.regenerateTitle(id, false)).title;

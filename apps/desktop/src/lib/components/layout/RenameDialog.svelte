@@ -27,6 +27,8 @@
   let suggesting = $state(false);
   let generation = 0;
   let error = $state<string | null>(null);
+  /** The wand found nothing new: said, so the click is seen to have done something. */
+  let notice = $state<string | null>(null);
   let input = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
@@ -35,6 +37,7 @@
     if (chat) {
       value = chat.title;
       error = null;
+      notice = null;
       queueMicrotask(() => input?.select());
     }
   });
@@ -45,9 +48,11 @@
     const request = ++generation;
     suggesting = true;
     error = null;
+    notice = null;
     try {
       const title = await onSuggest(target.sessionId);
       if (generation !== request || chat !== target) return;
+      if (title === value.trim()) notice = 'No new name came up.';
       value = title;
       suggesting = false;
       await tick();
@@ -109,7 +114,8 @@
           </Button>
         {/if}
       </div>
-      {#if error}<p class="text-destructive text-xs" role="alert">{error}</p>{/if}
+      {#if error}<p class="text-destructive text-xs" role="alert">{error}</p>
+      {:else if notice}<p class="text-muted-foreground text-xs" role="status">{notice}</p>{/if}
       <Dialog.Footer>
         <Button variant="outline" size="sm" onclick={onClose} disabled={busy}>Cancel</Button>
         <Button type="submit" size="sm" disabled={busy || suggesting}>Rename</Button>

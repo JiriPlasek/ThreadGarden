@@ -9,6 +9,7 @@ import {
   MOVE_CAPABILITY,
   PROJECTS_CAPABILITY,
   SHELL_CAPABILITY,
+  TITLE_SUGGEST_CAPABILITY,
   ProjectNameSchema,
   type CloneJob,
   type FolderListing,
@@ -58,6 +59,10 @@ export const supportsClaudeLogin = (m: MachineEntry | undefined): boolean =>
 /** The machine's service can run `!` commands in a chat. */
 export const supportsShell = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(SHELL_CAPABILITY);
+
+/** The machine's service suggests chat names on request (the Rename wand, Regenerate name). */
+export const supportsTitleSuggest = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(TITLE_SUGGEST_CAPABILITY);
 
 export const projectsApi = (api: Api) => ({
   list: (path: string): Promise<FolderListing> => api.request('folders.list', { path }),

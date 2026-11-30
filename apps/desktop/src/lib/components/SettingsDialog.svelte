@@ -339,8 +339,8 @@
           <!-- Ruling R33: titles never go around the provider the user's settings choose. -->
           <p id="settings-auto-titles-hint" class="text-muted-foreground pl-6 text-xs">
             Names chats from conversation context and occasionally refreshes automatic names. Names
-            you set are left alone. Uses a small model for Claude and the conversation's model for
-            Codex. Claude titles are skipped when your settings route requests elsewhere (env,
+            you set are left alone. Uses a small, fast model of the chat's own provider (Claude or
+            Codex). Claude titles are skipped when your settings route requests elsewhere (env,
             apiKeyHelper, cloud credentials).
           </p>
         </div>

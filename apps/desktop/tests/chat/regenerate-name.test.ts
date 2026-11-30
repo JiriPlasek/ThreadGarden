@@ -1,10 +1,30 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { PROTOCOL_VERSION, TITLE_SUGGEST_CAPABILITY } from '@threadgarden/protocol';
 import ChatHeader from '../../src/lib/components/chat/ChatHeader.svelte';
 import { SCOPE_CONTEXT } from '../../src/lib/state/context';
-import { M1, setupTwoMachines, setup, summary } from '../layout/harness';
-import { RpcFail } from '../service/fake-ws';
+import {
+  LOCAL,
+  M1,
+  machineInfo,
+  setupTwoMachines,
+  setup as setupAny,
+  summary,
+} from '../layout/harness';
+import { RpcFail, type FakeServer } from '../service/fake-ws';
+
+const NAMES = ['remote', TITLE_SUGGEST_CAPABILITY];
+/** A service that names chats on request (protocol 15), unless `capabilities` says otherwise. */
+const setup = (configure?: (s: FakeServer) => void, capabilities = NAMES) =>
+  setupAny((s) => {
+    s.handlers.hello = () => ({
+      serviceVersion: '0.1.0',
+      protocolVersion: PROTOCOL_VERSION,
+      machine: machineInfo(LOCAL, 'my-host', capabilities),
+    });
+    configure?.(s);
+  });
 
 const openMenu = async () => {
   const trigger = screen.getByRole('button', { name: 'Chat state' });
@@ -31,7 +51,35 @@ describe('regenerate chat name', () => {
     render(ChatHeader, { context, props: { chat: app.chats.get('a')! } });
     await userEvent.click(await menu());
     await waitFor(() => expect(app.chats.get('a')?.summary?.title).toBe('Useful new name'));
-    expect(server.calls('chat.regenerateTitle')[0]?.params).toEqual({ sessionId: 'a' });
+    // The header saves the name; the service only suggests unless asked to.
+    expect(server.calls('chat.regenerateTitle')[0]?.params).toEqual({
+      sessionId: 'a',
+      apply: true,
+    });
+  });
+
+  it('says so when no new name came up', async () => {
+    const { app, context } = await setup((s) => {
+      s.handlers['chat.regenerateTitle'] = () => ({ title: 'Chat a', changed: false });
+    });
+    await app.chats.open('a');
+    render(ChatHeader, { context, props: { chat: app.chats.get('a')! } });
+    await userEvent.click(await menu());
+    expect((await screen.findByRole('status')).textContent).toContain('No new name came up');
+  });
+
+  it('is not offered by a machine whose service predates it (no title-suggest)', async () => {
+    const { app, server, context } = await setup(undefined, ['remote']);
+    await app.chats.open('a');
+    render(ChatHeader, { context, props: { chat: app.chats.get('a')! } });
+    await openMenu();
+    await screen.findByRole('menuitem', { name: /Rename/ });
+    expect(screen.queryByRole('menuitem', { name: 'Regenerate name' })).toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await fireEvent.keyDown(window, { key: 'F2' });
+    await screen.findByRole('textbox', { name: 'Chat title' });
+    expect(screen.queryByRole('button', { name: 'Suggest chat name' })).toBeNull();
+    expect(server.calls('chat.regenerateTitle')).toHaveLength(0);
   });
 
   it('keeps the old name on failure and presents the existing error UI', async () => {
@@ -65,6 +113,11 @@ describe('regenerate chat name', () => {
     await app.chats.open('a');
     render(ChatHeader, { context, props: { chat: app.chats.get('a')! } });
     await userEvent.click(await menu());
+    // The closing menu keeps the page inert for a moment; reopen once it is gone.
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.body.style.pointerEvents).not.toBe('none');
+    });
     await openMenu();
     const pending = await screen.findByRole('menuitem', { name: /Regenerating name/ });
     expect(pending.getAttribute('aria-disabled')).toBe('true');
@@ -75,6 +128,7 @@ describe('regenerate chat name', () => {
 
   it('sends the action to the remote chat scope', async () => {
     const { app, server, remote, context } = await setupTwoMachines({
+      m1Capabilities: NAMES,
       configureRemote: (s) => {
         s.handlers['chat.regenerateTitle'] = () => ({ title: 'Chat a', changed: false });
       },
@@ -160,6 +214,7 @@ it('blocks duplicate suggestions and ignores a late result after closing and reo
 
 it('routes rename suggestions to the remote chat machine', async () => {
   const { app, server, remote, context } = await setupTwoMachines({
+    m1Capabilities: NAMES,
     configureRemote: (s) => {
       s.handlers['chat.regenerateTitle'] = () => ({ title: 'Remote suggestion', changed: true });
     },
@@ -177,4 +232,28 @@ it('routes rename suggestions to the remote chat machine', async () => {
   );
   expect(remote.calls('chat.regenerateTitle')[0]?.params).toEqual({ sessionId: 'a', apply: false });
   expect(server.calls('chat.regenerateTitle')).toHaveLength(0);
+});
+
+it('says so when the wand finds no new name', async () => {
+  const { app, context } = await setup((s) => {
+    s.handlers['chat.regenerateTitle'] = () => ({ title: 'Chat a', changed: false });
+  });
+  await app.chats.open('a');
+  const old = app.chats.get('a')!.summary!.title;
+  render(ChatHeader, { context, props: { chat: app.chats.get('a')! } });
+  await fireEvent.keyDown(window, { key: 'F2' });
+  await userEvent.click(await screen.findByRole('button', { name: 'Suggest chat name' }));
+  expect((await screen.findByRole('status')).textContent).toContain('No new name came up');
+  expect((screen.getByRole('textbox', { name: 'Chat title' }) as HTMLInputElement).value).toBe(old);
+});
+
+it('offers no wand for a remote machine whose service predates it', async () => {
+  const { app, context } = await setupTwoMachines();
+  const scope = app.scopes.get(M1)!;
+  await scope.chats.open('a');
+  context.set(SCOPE_CONTEXT, scope);
+  render(ChatHeader, { context, props: { chat: scope.chats.get('a')! } });
+  await fireEvent.keyDown(window, { key: 'F2' });
+  await screen.findByRole('textbox', { name: 'Chat title' });
+  expect(screen.queryByRole('button', { name: 'Suggest chat name' })).toBeNull();
 });
