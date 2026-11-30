@@ -12,6 +12,7 @@ import {
   type ChatSummary,
   type ChatTask,
   type ChatTasksEvent,
+  type ContinuationLinks,
   type MovePeer,
   type QueuedMessage,
   type Result,
@@ -203,7 +204,8 @@ export class ChatState {
   /** `chat.items` events received but not yet applied (applied once per frame). */
   queued: ChatItemsEvent[] = [];
 
-  continuationLinks = $state<{ from?: string; to: string[] }>({ to: [] });
+  /** The chats this one continued from and in, on its machine (protocol 15). */
+  continuationLinks = $state<ContinuationLinks>({ to: [] });
 
   constructor(readonly sessionId: string) {}
 }
@@ -267,6 +269,11 @@ export class ChatsState {
     api.on('chat.tasks', (e) => this.onTasks(e));
     api.on('shell.run', (e) => this.onShellRun(e));
     api.on('shell.output', (e) => this.onShellOutput(e));
+    // Protocol 15: a continuation started from or into an open chat (here or on another device).
+    api.on('chat.continuation', (e) => {
+      const chat = this.byId.get(e.sessionId);
+      if (chat) chat.continuationLinks = e.links;
+    });
     // v1.2: the bucket (and hold) of an open chat shows in its header.
     api.on('sessions.changed', (e) => this.refreshSummaries(e.sessionIds));
     api.onReconnect(() => this.resync());
