@@ -43,55 +43,66 @@ const setup = (run: () => Promise<string>, withPoller = true) => {
 };
 
 describe('external handlers', () => {
-  it('resumes an unchanged automatically paused Codex chat without repeating the unavailable-runtime dialog', async () => {
+  const CODEX_ID = 'codex-11111111-2222-4333-8444-555555555555';
+  /** A poller whose shared Codex runtime answers `codex()` (a throw: unreachable). */
+  const codexPoller = (codex: () => Promise<ExternalSession[]>) =>
+    new ExternalPoller(
+      async () => '[]',
+      () => new Set(),
+      () => {},
+      { codexEnabled: () => true, codex },
+    );
+
+  it('resumes an unchanged idle-reclaimed Codex chat without asking when the shared runtime answered', async () => {
     const unchanged = vi.fn(async () => true);
     const check = makeResumeChecker({
+      poller: codexPoller(async () => []),
       lastModifiedOf: () => NOW - 1,
       now: () => NOW,
       canResumeAutomatically: unchanged,
     });
-    expect(await check('codex-11111111-2222-4333-8444-555555555555')).toMatchObject({
-      status: 'ok',
-      recentlyModified: false,
-    });
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'ok', recentlyModified: false });
     unchanged.mockResolvedValue(false);
-    expect(await check('codex-11111111-2222-4333-8444-555555555555')).toMatchObject({
-      status: 'unverified',
-      recentlyModified: true,
-    });
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'unverified', recentlyModified: true });
+  });
+
+  it('asks as usual when the shared Codex runtime cannot be reached, even with unchanged history', async () => {
+    const unchanged = vi.fn(async () => true);
+    for (const poller of [
+      undefined,
+      codexPoller(async () => {
+        throw new Error('socket refused');
+      }),
+    ]) {
+      const check = makeResumeChecker({
+        ...(poller ? { poller } : {}),
+        lastModifiedOf: () => NOW - 1,
+        now: () => NOW,
+        canResumeAutomatically: unchanged,
+      });
+      expect(await check(CODEX_ID)).toMatchObject({
+        status: 'unverified',
+        reason: expect.stringContaining('cannot access the shared Codex runtime'),
+        recentlyModified: true,
+      });
+    }
+    expect(unchanged).not.toHaveBeenCalled();
   });
 
   it('still blocks a Codex chat reported in another process before considering an idle checkpoint', async () => {
     const unchanged = vi.fn(async () => true);
-    const poller = new ExternalPoller(
-      async () => '[]',
-      () => new Set(),
-      () => {},
-      {
-        codexEnabled: () => true,
-        codex: async () => [
-          {
-            sessionId: 'codex-11111111-2222-4333-8444-555555555555',
-            cwd: '/p',
-            kind: 'codex',
-            startedAt: 1,
-            status: 'busy',
-            raw: {},
-          },
-        ],
-      },
-    );
     const check = makeResumeChecker({
-      poller,
+      poller: codexPoller(async () => [
+        { sessionId: CODEX_ID, cwd: '/p', kind: 'codex', startedAt: 1, status: 'busy', raw: {} },
+      ]),
       lastModifiedOf: () => 1,
       now: () => NOW,
       canResumeAutomatically: unchanged,
     });
-    expect(await check('codex-11111111-2222-4333-8444-555555555555')).toMatchObject({
-      status: 'blocked',
-    });
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'blocked' });
     expect(unchanged).not.toHaveBeenCalled();
   });
+
   it('chat.resumeCheck polls fresh and blocks live sessions', async () => {
     const run = vi.fn(async () => JSON.stringify(AGENTS));
     const t = setup(run);

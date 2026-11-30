@@ -22,7 +22,10 @@ export type ExternalHandlerDeps = {
   externalUsable?: () => boolean;
   /** `SDKSessionInfo.lastModified` from the history index; never a transcript stat. */
   lastModifiedOf: (sessionId: string) => number | undefined;
-  /** An owned runtime was automatically paused and its freshly read history is unchanged. */
+  /**
+   * A Codex chat was paused here by idle reclaim and its freshly read history
+   * is unchanged (`SessionHost.canResumeAutomatically`).
+   */
   canResumeAutomatically?: (sessionId: string) => Promise<boolean>;
   /** Where `claude` was found, or why not; undefined while unknown. */
   claude: () => ClaudeFound | ClaudeProblem | undefined;
@@ -61,13 +64,23 @@ export const makeResumeChecker =
   ) =>
   async (sessionId: string): Promise<ResumeCheck> => {
     if (isCodexSession(sessionId)) {
+      const external = (await deps.poller?.current('codex')) ?? null;
       const check = checkResume({
         sessionId,
-        external: (await deps.poller?.current('codex')) ?? null,
+        external,
         lastModified: deps.lastModifiedOf(sessionId) ?? 0,
         now: (deps.now ?? Date.now)(),
       });
-      if (check.status !== 'blocked' && (await deps.canResumeAutomatically?.(sessionId))) {
+      // The handoff shortcut after an idle reclaim needs all three: the shared runtime
+      // answered (unreachable: we know nothing, so ask), it doesn't hold the chat, and
+      // the history is unchanged since the reclaim. Blind spot: an independent
+      // `codex resume` in a terminal that is open but has not run a turn yet is neither
+      // in the shared runtime nor in the history, so it is not detected.
+      if (
+        external !== null &&
+        check.status !== 'blocked' &&
+        (await deps.canResumeAutomatically?.(sessionId))
+      ) {
         return {
           status: 'ok',
           reason: 'This chat was automatically paused here and its history is unchanged.',

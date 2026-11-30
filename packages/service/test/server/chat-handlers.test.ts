@@ -1702,7 +1702,11 @@ describe('ids from a client that retries (a machine that is away)', () => {
 });
 
 it('does not repeat the unverified Codex handoff after an unchanged automatic idle pause', async () => {
-  const adapter = Object.assign(new FakeAdapter(), { requireCodex: async () => {} });
+  // The shared runtime answers (and doesn't hold the chat): the shortcut needs that.
+  const adapter = Object.assign(new FakeAdapter(), {
+    requireCodex: async () => {},
+    externalSessions: async () => [],
+  });
   const id = 'codex-11111111-2222-4333-8444-555555555555';
   addHistory(adapter, id, 1);
   await start(adapter);
