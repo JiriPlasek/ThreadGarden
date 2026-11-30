@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { openDb, STATS_TABLES } from '../../src/history/db.js';
-import { BACKFILL_BATCH, Indexer, extractText, MAX_TEXT_CHARS } from '../../src/history/indexer.js';
+import {
+  BACKFILL_BATCH,
+  Indexer,
+  extractText,
+  isAutomaticNativeName,
+  MAX_TEXT_CHARS,
+} from '../../src/history/indexer.js';
 import { StatsCollector } from '../../src/history/stats.js';
 import { generateCorpus } from '../../src/testing/corpus.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
@@ -382,6 +388,51 @@ describe('Indexer and Threadgarden titles', () => {
     expect(db.getSession(id)?.generatedTitle).toBeNull();
     expect(db.getSession(id)?.autoTitle).toBeNull();
     expect(db.getSession(other)?.generatedTitle).toBe('Kept');
+  });
+});
+
+describe('native names no one chose', () => {
+  const codexId = 'codex-22222222-2222-4222-8222-222222222222';
+  const row = { firstPrompt: 'Fix the Safari login redirect\nIt fails after the callback' };
+
+  it("a Codex thread named after its first message (the TUI's interim name) is no rename", () => {
+    expect(isAutomaticNativeName(codexId, 'Fix the Safari login redirect', row)).toBe(true);
+    expect(isAutomaticNativeName(codexId, 'Fix the Safari login…', row)).toBe(true);
+    expect(isAutomaticNativeName(codexId, 'Safari redirect work', row)).toBe(false);
+    // A Claude chat's terminal rename to its first words is still the user's.
+    expect(isAutomaticNativeName('claude-chat', 'Fix the Safari login redirect', row)).toBe(false);
+  });
+
+  it("Threadgarden's own names are no rename either", () => {
+    const own = { ...row, autoTitle: 'Provisional', generatedTitle: 'Generated name' };
+    expect(isAutomaticNativeName('claude-chat', 'Generated name', own)).toBe(true);
+    expect(isAutomaticNativeName('claude-chat', 'Provisional', own)).toBe(true);
+  });
+
+  it('keeps naming a Codex chat its own client named after its first message', async () => {
+    const { adapter, db, indexer } = setup(1);
+    const [first] = [...adapter.sessions.values()];
+    adapter.sessions.clear();
+    const s = {
+      ...first!,
+      info: { ...first!.info, sessionId: codexId, firstPrompt: 'Fix the Safari login redirect' },
+    };
+    adapter.sessions.set(codexId, s);
+    await indexer.fullSync();
+    db.setAutoTitle(codexId, 'Fix the Safari login redirect');
+    db.setGeneratedTitle(codexId, 'Safari login repair');
+    s.info = {
+      ...s.info,
+      customTitle: 'Fix the Safari login redirect',
+      lastModified: s.info.lastModified + 1000,
+    };
+    await indexer.refresh([codexId]);
+    expect(db.getSession(codexId)?.generatedTitle).toBe('Safari login repair');
+    // A name of the user's own in Codex wins as before.
+    s.info = { ...s.info, customTitle: 'My Codex name', lastModified: s.info.lastModified + 1000 };
+    await indexer.refresh([codexId]);
+    expect(db.getSession(codexId)?.generatedTitle).toBeNull();
+    expect(db.getSession(codexId)?.autoTitle).toBeNull();
   });
 });
 

@@ -14,6 +14,7 @@ import {
   type GitCommonDir,
 } from './projects.js';
 import { STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
+import { isCodexSession } from '../sdk/providers.js';
 
 /**
  * Cap on indexed text per session, in characters (~2 MB of mostly-ASCII text).
@@ -24,6 +25,28 @@ import { STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
  * unaffected: it reads messages from the SDK, not from the index.
  */
 export const MAX_TEXT_CHARS = 2 * 1024 * 1024;
+
+/**
+ * A native name that is no one's choice: Threadgarden's own title, or, for a
+ * Codex thread, its first message. Codex's app-server never names a thread by
+ * itself, but its own clients do: the TUI names a thread after its first
+ * message until its generated title arrives (`tui/src/app/thread_title.rs`).
+ * That generated title can't be told from a `/rename` (the thread has no mark
+ * for it), so it counts as Codex's newer name like any other.
+ */
+export const isAutomaticNativeName = (
+  sessionId: string,
+  name: string,
+  row: { firstPrompt: string | null; autoTitle?: string | null; generatedTitle?: string | null },
+): boolean => {
+  const flat = (s: string): string => s.replace(/\s+/g, ' ').trim();
+  const shown = flat(name)
+    .replace(/(\.\.\.|…)$/, '')
+    .trim();
+  if (!shown) return true;
+  if (shown === flat(row.autoTitle ?? '') || shown === flat(row.generatedTitle ?? '')) return true;
+  return isCodexSession(sessionId) && flat(row.firstPrompt ?? '').startsWith(shown);
+};
 
 const BATCH = 20;
 /** Messages extracted between event-loop yields. */
@@ -460,13 +483,15 @@ export class Indexer {
       this.db.markIndexed(info);
     }
     const after = this.db.getSession(info.sessionId);
-    // v1.2 C1: a new Claude Code title (e.g. a /rename in the terminal) is the
-    // user's newer choice; Threadgarden's generated title would otherwise outrank it.
+    // v1.2 C1: a new Claude Code or Codex title (e.g. a /rename in the terminal)
+    // is the user's newer choice; Threadgarden's generated title would otherwise
+    // outrank it, and naming the chat stops. A name no one chose leaves both be.
     if (
       before &&
       after?.sdkTitle &&
       before.sdkTitle !== after.sdkTitle &&
-      (after.generatedTitle || after.autoTitle)
+      (after.generatedTitle || after.autoTitle) &&
+      !isAutomaticNativeName(info.sessionId, after.sdkTitle, after)
     ) {
       this.db.setGeneratedTitle(info.sessionId, null);
       this.db.setAutoTitle(info.sessionId, null);
