@@ -501,8 +501,10 @@
                 <div
                   class="text-muted-foreground mt-0.5 flex items-center justify-end gap-2 text-[0.6875rem]"
                 >
-                  <span class="opacity-50">Queued</span>
-                  {#if onWithdraw}
+                  <span class="opacity-50"
+                    >{row.message.delivering ? `Sending to ${agentName}…` : 'Queued'}</span
+                  >
+                  {#if onWithdraw && !row.message.delivering}
                     {@const id = row.message.id}
                     <button
                       type="button"

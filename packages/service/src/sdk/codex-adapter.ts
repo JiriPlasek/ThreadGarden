@@ -368,6 +368,8 @@ export class CodexSession implements AgentSession {
           for (const message of messages)
             this.steers.set(message, { turnId: expectedTurnId, accepted: false, shown: false });
           this.steersInFlight++;
+          for (const message of messages)
+            if (message.uuid) this.lifecycle(message.uuid, 'delivering');
           try {
             await this.client.request('turn/steer', {
               threadId: this.record.threadId,
@@ -397,7 +399,11 @@ export class CodexSession implements AgentSession {
               if (this.stopping || this.stoppedTurn === expectedTurnId) {
                 for (const message of unshown)
                   if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
-              } else this.inputs.unshift(...unshown);
+              } else {
+                for (const message of unshown)
+                  if (message.uuid) this.lifecycle(message.uuid, 'queued');
+                this.inputs.unshift(...unshown);
+              }
               return;
             }
             // A definite refusal is given back. A timeout or a lost answer may have
@@ -856,8 +862,13 @@ export class CodexSession implements AgentSession {
   /**
    * Claude Code's frame for a message sent while it works, which LiveSession
    * follows to show the message as queued: a turn took it up, or it was dropped.
+   * `delivering` and `queued` are this adapter's own: a `turn/steer` is under
+   * way (no taking it back), or the turn refused it and it waits again.
    */
-  private lifecycle(uuid: string, state: 'started' | 'completed' | 'cancelled'): void {
+  private lifecycle(
+    uuid: string,
+    state: 'delivering' | 'queued' | 'started' | 'completed' | 'cancelled',
+  ): void {
     this.emit({ type: 'command_lifecycle', command_uuid: uuid, state });
   }
 

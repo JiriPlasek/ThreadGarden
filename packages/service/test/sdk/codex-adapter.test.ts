@@ -1451,8 +1451,12 @@ describe('Codex provider', () => {
     const { session, c, answers, steered, users, returned } = await steering();
     session.send({ text: 'second' });
     await vi.waitFor(() => expect(steered()).toHaveLength(1));
-    // In flight: neither the queue's nor yet the transcript's, so it can't be taken back.
-    expect(session.queued().map((m) => m.text)).toEqual(['second']);
+    // In flight: still listed, marked as on its way, so it can't be taken back.
+    await vi.waitFor(() =>
+      expect(session.queued()).toEqual([
+        expect.objectContaining({ text: 'second', delivering: true }),
+      ]),
+    );
     await expect(session.withdraw(session.queued()[0]!.id)).rejects.toMatchObject({
       code: 'NOT_QUEUED',
     });
@@ -1641,6 +1645,17 @@ describe('Codex provider', () => {
     expect(
       session.snapshot(100).items.filter((item) => item.kind === 'user' && item.text === 'race'),
     ).toHaveLength(1);
+  });
+
+  it('puts a message the turn could not take back in the queue, where it can be taken back', async () => {
+    const { session, answers } = await steering();
+    session.send({ text: 'back in line' });
+    await vi.waitFor(() => expect(session.queued()[0]?.delivering).toBe(true));
+    answers[0]!.reject(new CodexRpcError('no active turn to steer', -32600));
+    await vi.waitFor(() => expect(session.queued()[0]?.delivering).toBeUndefined());
+    await expect(session.withdraw(session.queued()[0]!.id)).resolves.toMatchObject({
+      text: 'back in line',
+    });
   });
 
   it('Stop interrupts at once, without waiting for an in-flight steer, and settles it after', async () => {

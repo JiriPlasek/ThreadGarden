@@ -30,6 +30,22 @@ describe('message list', () => {
     expect(screen.queryByRole('button', { name: 'Fork from this message' })).toBeNull();
   });
 
+  it('offers no Remove for a queued message already being handed to the agent', async () => {
+    render(MessageList, {
+      items: [user('u1')],
+      agentName: 'Codex',
+      queued: [
+        { id: 'q1', text: 'waiting', ts: 1 },
+        { id: 'q2', text: 'on its way', ts: 2, delivering: true },
+      ],
+      onWithdraw: vi.fn(),
+    });
+    const rows = await screen.findAllByRole('group', { name: 'Queued message' });
+    expect(within(rows[0]!).getByRole('button', { name: /Remove/ })).toBeTruthy();
+    expect(within(rows[1]!).queryByRole('button', { name: /Remove/ })).toBeNull();
+    expect(within(rows[1]!).getByText('Sending to Codex…')).toBeTruthy();
+  });
+
   it('renders 5,000 items with fewer than 120 DOM rows', async () => {
     const { container } = render(MessageList, { items: manyItems(5000) });
     await waitFor(() => expect(rows(container).length).toBeGreaterThan(0));

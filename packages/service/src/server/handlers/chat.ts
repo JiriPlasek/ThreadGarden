@@ -865,7 +865,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.withdraw', async (p) => {
     const s = host.get(p.sessionId);
-    if (!s) throw new ServiceError('NOT_QUEUED', 'Claude has already read this message');
+    if (!s) throw new ServiceError('NOT_QUEUED', 'The agent has already received this message');
     return s.withdraw(p.messageId);
   });
 
