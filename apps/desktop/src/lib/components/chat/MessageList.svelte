@@ -300,7 +300,11 @@
     if (Math.abs(top - expected) < 1) return;
     expected = -1;
     scrollTop = top;
-    mem.stick = total - (top + height) <= STICK_PX;
+    // The viewport's own height, not `height`: when the list grows taller (a line under
+    // it goes away), the browser pulls the scroll back at once, and this event comes
+    // before the ResizeObserver behind `height` reports it. Judged by the old height,
+    // that pull reads as the user scrolling up and following would stop.
+    mem.stick = total - (top + (viewport.clientHeight || height)) <= STICK_PX;
     stuck = mem.stick;
     remember();
     maybeLoadOlder();
