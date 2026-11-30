@@ -1950,14 +1950,17 @@ Decisions made during the build that change behaviour described in the design:
   upkeep as Claude Code changes.
 - **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
   also saves the pick as the model's default and it outlives a restart, an
-  update, a fork or a move. The command waits behind the running turn and
-  anything queued before it, so until it has run (its `completed` frame, the
-  `result` listing it, or on a CLI that reports neither, its own turn's
-  `result`) a reading can only confirm the pick; a model change ends the wait.
-  The header shows the level Claude Code applies, read with `get_settings`
-  (`applied.effort`) on the session's first `system/init`, after every
-  `result` and after a model change. A CLI that answers the read with an
-  unsupported-request error, or fails it three times in a row, is not asked
+  update, a fork or a move. The command waits behind the running turn,
+  anything queued and earlier picks, so until the last pick's command has run
+  (its `completed` frame, the `result` listing it, or on a CLI that reports
+  neither, its own turn's `result` by count, ended at the latest by the turn of
+  a message sent after it) a reading can only confirm the pick; a model change
+  ends the wait. A Stop that cancels the command takes the pick back, also from
+  the effort a restart would pass. The header shows the level Claude Code
+  applies, read with `get_settings` (`applied.effort`) on the session's first
+  `system/init`, after every `result` and after a model change. A CLI that
+  answers the read with "Unsupported control request subtype", or fails it
+  three times in a row, is not asked
   again; any other failure skips that reading. `null` shows as "No effort" and
   a numeric thinking budget as "Custom effort". `Query.getSettings` exists at
   run time but is not in SDK 0.3.314's `Query` type, so it is looked up by

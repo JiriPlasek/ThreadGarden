@@ -1836,7 +1836,7 @@ describe('effective effort synchronization', () => {
     const fake = adapter.lastSession();
     const read = vi
       .fn<() => Promise<string | null | undefined>>()
-      .mockRejectedValueOnce(new Error('Session closed'))
+      .mockRejectedValueOnce(new Error('Unknown error'))
       .mockResolvedValueOnce('high')
       .mockRejectedValue(new Error('Query closed before response received'));
     fake.getEffort = read;
@@ -1912,6 +1912,135 @@ describe('effective effort synchronization', () => {
     await settle();
     expect(session.header.effort).toBe('low');
   });
+  describe('two picks in a row', () => {
+    /** Picks `medium` then `high`; Claude Code answers the level last applied. */
+    const twoPicks = async (busy: boolean) => {
+      const { adapter, opts } = setup();
+      const session = LiveSession.create('/p', { text: 'go' }, opts);
+      const fake = adapter.lastSession();
+      let applied = 'low';
+      fake.getEffort = async () => applied;
+      fake.emit(init(session.sessionId));
+      if (!busy) fake.emit(result('r0'));
+      else fake.emit(assistantText('a1', 'working'));
+      await settle();
+      await session.setEffort('medium');
+      const first = fake.sent.at(-1)!.uuid!;
+      await session.setEffort('high');
+      const second = fake.sent.at(-1)!.uuid!;
+      const ran = async (level: string, ...frames: SDKMessage[]) => {
+        applied = level;
+        for (const f of frames) fake.emit(f);
+        await settle();
+      };
+      return { session, first, second, ran };
+    };
+    for (const busy of [false, true]) {
+      const when = busy ? 'mid-turn' : 'idle';
+      it(`keeps the second pick through the first one's turn, with lifecycle frames (${when})`, async () => {
+        const { session, first, second, ran } = await twoPicks(busy);
+        if (busy) await ran('low', result('r1'));
+        expect(session.header.effort).toBe('high');
+        await ran(
+          'medium',
+          lifecycle(first, 'started'),
+          lifecycle(first, 'completed'),
+          result('e1', { num_turns: 0, user_message_uuids: [first] }),
+        );
+        expect(session.header.effort).toBe('high');
+        await ran(
+          'high',
+          lifecycle(second, 'started'),
+          lifecycle(second, 'completed'),
+          result('e2', { num_turns: 0, user_message_uuids: [second] }),
+        );
+        expect(session.header.effort).toBe('high');
+        // The wait is over: a later level shows.
+        await ran('low', result('r9'));
+        expect(session.header.effort).toBe('low');
+      });
+      it(`keeps the second pick through the first one's turn, counting results (${when})`, async () => {
+        const { session, ran } = await twoPicks(busy);
+        if (busy) await ran('low', result('r1'));
+        expect(session.header.effort).toBe('high');
+        await ran('medium', result('e1', { num_turns: 0 }));
+        expect(session.header.effort).toBe('high');
+        // Capped for the model: what took effect shows once both have run.
+        await ran('xhigh', result('e2', { num_turns: 0 }));
+        expect(session.header.effort).toBe('xhigh');
+        await ran('low', result('r9'));
+        expect(session.header.effort).toBe('low');
+      });
+    }
+  });
+  it('counts the messages queued ahead of a pick on a CLI without lifecycle frames', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    let applied = 'low';
+    fake.getEffort = async () => applied;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    expect(session.send({ text: 'and this' })).toEqual({ queued: true });
+    await session.setEffort('max');
+    for (const id of ['r1', 'r2']) {
+      fake.emit(result(id));
+      await settle();
+      expect(session.header.effort).toBe('max');
+    }
+    applied = 'high';
+    fake.emit(result('e1', { num_turns: 0 }));
+    await settle();
+    expect(session.header.effort).toBe('high');
+  });
+  it('ends an over-counted wait by the turns of messages sent after the pick', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    let applied = 'low';
+    fake.getEffort = async () => applied;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    // Three follow-ups that Claude reads during the turn: no result of their own.
+    for (const text of ['one', 'two', 'three']) session.send({ text });
+    await session.setEffort('max');
+    fake.emit(result('r1'));
+    applied = 'high';
+    fake.emit(result('e1', { num_turns: 0 }));
+    await settle();
+    expect(session.header.effort).toBe('max');
+    // Each later message runs after the command: the wait cannot outlast them.
+    for (const [text, id] of [
+      ['next', 'r2'],
+      ['after', 'r3'],
+    ]) {
+      session.send({ text: text! });
+      fake.emit(result(id!));
+      await settle();
+    }
+    expect(session.header.effort).toBe('high');
+  });
+  it('takes a cancelled pick back from the header and from what a restart would use', async () => {
+    const { adapter, opts } = setup({ effort: 'medium' });
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    fake.getEffort = async () => 'medium';
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    await session.setEffort('high');
+    const command = fake.sent.at(-1)!.uuid!;
+    fake.emit(lifecycle(command, 'queued'));
+    expect(session.choices.effort).toBe('high');
+    // Stop: Claude Code cancels the queued command, which never runs.
+    fake.emit(lifecycle(command, 'cancelled'));
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header.effort).toBe('medium');
+    expect(session.choices.effort).toBe('medium');
+  });
   it('does not let a stale read replace a newer runtime report or explicit choice', async () => {
     const { adapter, opts } = setup();
     const session = LiveSession.create('/p', { text: 'go' }, opts);
@@ -1934,7 +2063,7 @@ describe('effective effort synchronization', () => {
     const session = LiveSession.create('/p', { text: 'go' }, opts);
     const fake = adapter.lastSession();
     const read = vi.fn(async () => {
-      throw new Error('Unknown control request');
+      throw new Error('Unsupported control request subtype: get_settings');
     });
     fake.getEffort = read;
     fake.emit(init(session.sessionId));
