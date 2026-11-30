@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Db } from '../../src/history/db.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import { FakeAdapter, type FakeSession } from '../../src/testing/fake-adapter.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
@@ -608,4 +609,156 @@ it('gives a Claude target its history folder for its first process only', async 
   await ok('chat.send', { sessionId: target, text: 'Carry on' });
   expect(adapter.lastSession().options.resume).toBe(target);
   expect(adapter.lastSession().options.additionalDirectories).toBeUndefined();
+});
+
+it('keeps the handoff through a failed first turn and deletes it after a good one', async () => {
+  const adapter = readyAdapter();
+  history(adapter, 'source');
+  await start(adapter);
+  const target = 'codex-' + randomUUID();
+  await ok('chat.continue', { sessionId: 'source', targetSessionId: target, stopSource: true });
+  const session = adapter.lastSession();
+  const end = (uuid: string, extra: Record<string, unknown>) =>
+    session.emit(
+      sdk({
+        type: 'result',
+        subtype: 'success',
+        uuid,
+        session_id: target,
+        is_error: false,
+        duration_ms: 1,
+        total_cost_usd: 0,
+        ...extra,
+      }),
+    );
+  // A usage limit or an overloaded API: the target never read the file.
+  end('r-limit', { subtype: 'error_during_execution', is_error: true });
+  await settle();
+  end('r-error', { is_error: true, result: 'API Error: 529 Overloaded' });
+  await settle();
+  expect(await exists(handoff(target))).toBe(true);
+  end('r-ok', {});
+  await eventually(async () => !(await exists(join(dir, 'data', 'handoffs', target))));
+});
+
+it('exports what the turn adds while it is being stopped exactly once', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const { sessionId: source } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Fix login',
+  });
+  const old = adapter.lastSession();
+  old.emit(
+    sdk({
+      type: 'assistant',
+      uuid: 'live-a',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'EARLIER WORDS' }] },
+    }),
+  );
+  await settle();
+  const interrupt = old.interrupt.bind(old);
+  vi.spyOn(old, 'interrupt').mockImplementation(async () => {
+    // Written after the first export, before the turn stops.
+    old.emit(
+      sdk({
+        type: 'assistant',
+        uuid: 'live-b',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'LATE WORDS' }] },
+      }),
+    );
+    await settle();
+    await interrupt();
+  });
+  const target = 'codex-' + randomUUID();
+  await ok('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true });
+  const exported = await readFile(handoff(target), 'utf8');
+  expect(exported.split('LATE WORDS')).toHaveLength(2);
+  expect(exported.split('EARLIER WORDS')).toHaveLength(2);
+});
+
+it('refuses nothing once the turn is stopped: a task started meanwhile does not undo it', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const { sessionId: source } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Fix login',
+  });
+  const old = adapter.lastSession();
+  const interrupt = old.interrupt.bind(old);
+  vi.spyOn(old, 'interrupt').mockImplementation(async () => {
+    old.emit(taskStarted('late-task'));
+    await settle();
+    await interrupt();
+  });
+  const target = 'codex-' + randomUUID();
+  expect(
+    await ok('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true }),
+  ).toEqual({ sessionId: target });
+  expect(old.closed).toBe(true);
+  expect(adapter.lastSession().options.sessionId).toBe(target);
+});
+
+it('says plainly that nothing else changed when the turn does not stop in time', async () => {
+  const timers = new ManualTimers();
+  const adapter = readyAdapter();
+  await start(adapter, async () => '[]', { sessionTimers: timers });
+  const { sessionId } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Fix login',
+  });
+  const stopping = vi
+    .spyOn(adapter.lastSession(), 'interrupt')
+    .mockImplementation(() => new Promise(() => {}));
+  const pending = call('chat.continue', {
+    sessionId,
+    targetSessionId: 'codex-' + randomUUID(),
+    stopSource: true,
+  });
+  await eventually(() => stopping.mock.calls.length > 0);
+  await settle();
+  timers.advance(10_000);
+  const result = await pending;
+  expect(result.error?.code).toBe('STOP_FAILED');
+  expect(result.error?.message).toContain('Nothing else changed');
+  expect(svc!.host!.get(sessionId)?.live).toBe(true);
+});
+
+it('a link that failed to record fails before the target starts, and a retry works', async () => {
+  const adapter = readyAdapter();
+  history(adapter, 'source');
+  await start(adapter);
+  const target = 'codex-' + randomUUID();
+  vi.spyOn(Db.prototype, 'recordContinuation').mockImplementationOnce(() => {
+    throw new Error('disk full');
+  });
+  const params = { sessionId: 'source', targetSessionId: target, stopSource: true };
+  expect((await call('chat.continue', params)).error).toBeDefined();
+  expect(adapter.started).toHaveLength(0);
+  expect(await ok('chat.continue', params)).toEqual({ sessionId: target });
+  expect(adapter.started).toHaveLength(1);
+  const opened = await ok<{ continuationLinks: { to: string[] } }>('chat.open', {
+    sessionId: 'source',
+    tail: 10,
+  });
+  expect(opened.continuationLinks.to).toEqual([target]);
+});
+
+it('once the target runs, a later failure neither fails the request nor breaks a retry', async () => {
+  const adapter = readyAdapter();
+  history(adapter, 'source');
+  await start(adapter);
+  const target = 'codex-' + randomUUID();
+  vi.spyOn(Db.prototype, 'markSeen').mockImplementationOnce(() => {
+    throw new Error('database is locked');
+  });
+  const params = { sessionId: 'source', targetSessionId: target, stopSource: true };
+  expect(await ok('chat.continue', params)).toEqual({ sessionId: target });
+  expect(await ok('chat.continue', params)).toEqual({ sessionId: target });
+  expect(adapter.started).toHaveLength(1);
+  const opened = await ok<{ continuationLinks: { to: string[] } }>('chat.open', {
+    sessionId: 'source',
+    tail: 10,
+  });
+  expect(opened.continuationLinks.to).toEqual([target]);
 });

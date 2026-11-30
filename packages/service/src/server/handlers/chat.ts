@@ -872,6 +872,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         throw new ServiceError(MOVE_ERRORS.moving, 'This chat is already being transferred');
       deps.transferLocks.lock(id, target);
       let wrote = false;
+      let recorded = false;
       let created = false;
       try {
         await requireRunnable(toCodex ? 'codex:default' : undefined);
@@ -910,12 +911,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
         let items = before.items;
         if (source?.live) {
+          // Nothing refuses past this point: every check ran above.
           if (!(await within(source.interrupt(), STOP_WAIT_MS)))
             throw new ServiceError(
               'STOP_FAILED',
-              'The source chat has not stopped yet. Try again once it has.',
+              "The source chat's turn was asked to stop but hasn't yet. Nothing else changed: the chat still runs. Try again once its turn has stopped.",
             );
-          refuseBusy(source); // a task may have started in the turn's last moments
           try {
             // What the stopped turn added: the same reads, so the same item ids.
             items = withTail(items, (await view(id)).items);
@@ -929,6 +930,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         const file = await deps.handoffs.write(target, exported(items));
         if (knownCwd(target) !== undefined)
           throw new ServiceError('INVALID_PARAMS', 'The target chat already exists');
+        // Recorded first, so a retry after anything below finds its target; `linksOf`
+        // shows the link only once the target exists, and a failed start forgets it.
+        db.recordContinuation(id, target, clock());
+        recorded = true;
         host.create(
           cwd,
           { text: continuationPrompt(agent, file) },
@@ -938,15 +943,19 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           toCodex ? undefined : [deps.handoffs.dirOf(target)],
         );
         created = true;
-        // Recorded once the target exists, so no link ever names a chat that never started.
-        db.recordContinuation(id, target, clock());
-        nameChat(target, cwd, summary.title, false);
-        markSeen(target);
-        changed([id, target]);
-        for (const s of [id, target])
-          deps.emit({ event: 'chat.continuation', data: { sessionId: s, links: linksOf(s) } });
+        // The target runs: nothing after this may fail the request.
+        try {
+          nameChat(target, cwd, summary.title, false);
+          markSeen(target);
+          changed([id, target]);
+          for (const s of [id, target])
+            deps.emit({ event: 'chat.continuation', data: { sessionId: s, links: linksOf(s) } });
+        } catch (err) {
+          deps.onError(err, `after continuing ${id} in ${target}`);
+        }
         return { sessionId: target };
       } catch (error) {
+        if (recorded && !created) db.forgetContinuation(target);
         if (wrote && !created) await deps.handoffs.remove(target);
         throw error;
       } finally {
