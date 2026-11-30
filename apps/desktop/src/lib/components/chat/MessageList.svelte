@@ -58,6 +58,7 @@
     loadingOlder = false,
     onLoadOlder,
     onFork,
+    canFork,
     onSignIn,
     onWithdraw,
     requests,
@@ -78,6 +79,8 @@
     loadingOlder?: boolean;
     onLoadOlder?: () => void;
     onFork?: (itemId: string) => void;
+    /** Whether a user message offers fork; absent, every one with `onFork` does. */
+    canFork?: (itemId: string) => boolean;
     /** Opens the sign-in for the chat's machine (the sign-in line's button). */
     onSignIn?: () => void;
     /** Removes a queued message before Claude reads it (by its id). */
@@ -116,6 +119,9 @@
     },
     get fork() {
       return onFork;
+    },
+    get canFork() {
+      return canFork;
     },
     get signIn() {
       return onSignIn;

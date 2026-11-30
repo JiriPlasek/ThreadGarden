@@ -476,14 +476,19 @@ export class CodexHistory {
     const source = this.store.read(id);
     if (!source?.threadId) throw new Error('No saved Codex thread to fork');
     return this.inHome(source.home, async (client) => {
+      const read = await client.request('thread/read', { threadId: source.threadId });
+      const turns = await this.turns(
+        client,
+        source.threadId!,
+        rec(read.thread).historyMode === 'paginated' || source.historyMode === 'paginated',
+      );
       let lastTurnId: string | undefined;
+      if (!options.upToMessageId && rec(turns.at(-1)).status === 'inProgress') {
+        // The whole chat, but not a turn still running: its copy would stop halfway.
+        lastTurnId = str(turns.map(rec).findLast((turn) => turn.status === 'completed')?.id);
+        if (!lastTurnId) throw new Error('This Codex chat has no finished turn to fork yet.');
+      }
       if (options.upToMessageId) {
-        const result = await client.request('thread/read', { threadId: source.threadId });
-        const turns = await this.turns(
-          client,
-          source.threadId!,
-          rec(result.thread).historyMode === 'paginated' || source.historyMode === 'paginated',
-        );
         for (const value of turns) {
           const turn = rec(value);
           const messages = turnMessages(id, turn).filter(

@@ -66,7 +66,7 @@
   {:else if item.imageCount}
     <div class="text-muted-foreground mt-1 text-xs">{imageCountText(item.imageCount)}</div>
   {/if}
-  {#if !nested && actions.fork && !fromThreadgarden}
+  {#if !nested && actions.fork && !fromThreadgarden && (actions.canFork?.(item.id) ?? true)}
     <button
       type="button"
       class="text-muted-foreground hover:text-foreground hover:bg-background absolute top-1.5 right-1.5 rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"

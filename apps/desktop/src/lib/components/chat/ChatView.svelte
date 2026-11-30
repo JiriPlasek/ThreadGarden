@@ -30,6 +30,7 @@
     supportsClaudeLogin,
     supportsMcp,
     supportsMcpConfig,
+    supportsCodexFork,
     supportsShell,
   } from '#lib/projects.js';
   import { copyText } from '#lib/native.js';
@@ -274,6 +275,27 @@
         forkError = err instanceof Error ? err.message : String(err);
       });
   };
+
+  /**
+   * Codex forks through a finished turn: only the messages of turns that ended
+   * without an error offer it (one still running would fail), and only where
+   * the chat's service can fork Codex chats at all.
+   */
+  const forkOn = $derived(!readOnly && (!isCodexChat(sessionId) || supportsCodexFork(entry)));
+  const codexForkable = $derived.by(() => {
+    if (!chat || !isCodexChat(sessionId)) return undefined;
+    const done = new Set<string>();
+    let turn: string[] = [];
+    for (const item of chat.items) {
+      if (item.kind === 'user' && !item.parentToolUseId) turn.push(item.id);
+      else if (item.kind === 'result') {
+        if (!item.isError) for (const id of turn) done.add(id);
+        turn = [];
+      }
+    }
+    return done;
+  });
+  const canFork = $derived(codexForkable && ((id: string) => codexForkable.has(id)));
 
   const requests: RequestActions = {
     respond: (p, answers) => chats.respond(sessionId, p, answers),
@@ -1030,7 +1052,8 @@
             hasMore={chat.hasMore}
             loadingOlder={chat.loadingOlder}
             onLoadOlder={() => void chats.loadOlder(sessionId)}
-            onFork={readOnly ? undefined : fork}
+            onFork={forkOn ? fork : undefined}
+            {canFork}
             onSignIn={signInOn ? () => (signInOpen = true) : undefined}
             requests={readOnly ? undefined : requests}
             requestsDocked={!readOnly}

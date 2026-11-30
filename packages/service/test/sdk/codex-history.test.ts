@@ -194,6 +194,25 @@ describe('native Codex history', () => {
     expect(h.calls.some((call) => call.method === 'thread/fork')).toBe(false);
   });
 
+  it('forks a whole chat through its newest finished turn, never the one still running', async () => {
+    const turns = [
+      { id: 'done', status: 'completed', items: [] },
+      { id: 'busy', status: 'inProgress', items: [] },
+    ];
+    const h = setup((method) => {
+      if (method === 'thread/read') return { thread: thread(A) };
+      if (method === 'thread/turns/list') return { data: turns, nextCursor: null };
+      if (method === 'thread/fork') return { thread: thread(B) };
+      return {};
+    });
+    h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
+    await h.history.fork(OWN, {});
+    expect(h.calls.find((call) => call.method === 'thread/fork')?.params.lastTurnId).toBe('done');
+    // Nothing finished yet: nothing to fork.
+    turns.shift();
+    await expect(h.history.fork(OWN, {})).rejects.toThrow('no finished turn');
+  });
+
   it.each([A, 'bad-id'])(
     'does not save a fork when Codex returns invalid new thread id %s',
     async (id) => {

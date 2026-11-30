@@ -408,8 +408,8 @@ service and the UI; the service validates every request.
   only with `projects`, a machine as a target of Move to… only with `move`, and
   a waiting message for a machine only with `away`, and the MCP servers banner,
   dialog and menu item only with `mcp`, Add server and Remove only with
-  `mcp-config`, `!` only with `shell`, and Sign in, `/login` and `/logout` only
-  with `claude-login`. A worker in
+  `mcp-config`, `!` only with `shell`, Sign in, `/login` and `/logout` only
+  with `claude-login`, and Fork in a Codex chat only with `codex-fork`. A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
   as Windows (WSL). On an older machine the New project and Clone tabs and
@@ -998,7 +998,10 @@ gone out): it becomes `failed` for the user to check.
 session file next to the original and leaves the original untouched; the
 fork is indexed at once so it can be opened. `forkSession` reads a local
 transcript, which a chat moved here does not have, so forking one answers
-`FORK_FAILED` "Not available for a moved chat yet".
+`FORK_FAILED` "Not available for a moved chat yet". A Codex chat forks with
+Codex's `thread/fork` through the chosen message's whole turn, reply
+included, so only messages of turns that ended without an error offer it;
+a fork of the whole chat while a turn runs stops at the newest finished turn.
 
 ## Machines
 

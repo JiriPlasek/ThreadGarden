@@ -98,6 +98,7 @@ describe('startService', () => {
         'projects',
         'move',
         'away',
+        'codex-fork',
         'mcp',
         'mcp-config',
         'claude-login',

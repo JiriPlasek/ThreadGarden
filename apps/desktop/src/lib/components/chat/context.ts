@@ -14,6 +14,8 @@ export type ChatActions = {
   agentName?: string;
   /** Forks up to this user message (Codex: through its completed turn, including the reply). */
   fork?: (itemId: string) => void;
+  /** Whether this user message can be forked; absent, every one can. */
+  canFork?: (itemId: string) => boolean;
   /** Undefined where requests cannot be answered (read-only renderings). */
   requests?: RequestActions;
   /** Waiting requests are answered elsewhere (in the composer's place): the list shows a line. */

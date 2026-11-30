@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AWAY_CAPABILITY,
+  CODEX_FORK_CAPABILITY,
   CAPABILITIES,
   CLAUDE_LOGIN_CAPABILITY,
   MCP_CAPABILITY,
@@ -412,11 +413,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       home: os.homedir(),
       // `away` is every service's (This PC too): it takes message and chat ids. It is added
       // here, not to `CAPABILITIES`, since a service of this build answers for it, like `power`.
+      // `codex-fork` likewise: older services refuse to fork a Codex chat.
       // Native Windows has no power controller; WSL keeps the Linux power path.
       capabilities: headless
         ? [
             ...CAPABILITIES,
             AWAY_CAPABILITY,
+            CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             ...claudeLoginCapability,
@@ -427,6 +430,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         : [
             ...CAPABILITIES,
             AWAY_CAPABILITY,
+            CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             ...claudeLoginCapability,
