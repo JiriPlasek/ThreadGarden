@@ -1822,6 +1822,24 @@ it('ends a /compact Codex accepted but never started, so later messages still ru
   await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
 });
 
+it('treats a compaction that starts after the wait as compaction: not steered, ended quietly', async () => {
+  const { session, c } = await compacting({ compactStartMs: 50 });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  const results = () => session.snapshot(100).items.filter((item) => item.kind === 'result');
+  const before = results().length;
+  c.event('turn/started', { turn: { id: 'late-compact' } });
+  session.send({ text: 'during the late compaction' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(c.calls.some((x) => x.method === 'turn/steer')).toBe(false);
+  expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
+  c.event('turn/completed', { turn: { id: 'late-compact', status: 'completed' } });
+  await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
+  expect(c.calls.filter((x) => x.method === 'turn/start')[1]?.params.input).toEqual([
+    { type: 'text', text: 'during the late compaction', text_elements: [] },
+  ]);
+  expect(results()).toHaveLength(before);
+});
+
 it('Stop finishes while /compact has not reported its turn', async () => {
   const { session, c } = await compacting({ compactStartMs: 60_000, stopCompactMs: 30 });
   await session.interrupt();

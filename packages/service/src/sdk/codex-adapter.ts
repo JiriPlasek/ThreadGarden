@@ -148,6 +148,13 @@ export class CodexSession implements AgentSession {
   private activeTurn?: string;
   private compacting = false;
   private compactTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * A compaction Threadgarden stopped waiting for may still start: the next turn
+   * that starts without a turn/start of ours is it, and runs `quietTurn`:
+   * not steerable, and its end is not another turn end in the chat.
+   */
+  private lateCompaction = false;
+  private quietTurn?: string;
   /** The newest turn this runtime started: the idle checkpoint's turn id (`HistoryRevision`). */
   private lastTurn?: string;
   private starting = false;
@@ -449,6 +456,7 @@ export class CodexSession implements AgentSession {
     if (this.activeTurn !== COMPACTING || this.closed) return;
     this.compacting = false;
     this.activeTurn = undefined;
+    this.lateCompaction = true;
     const id = randomUUID();
     if (timedOut) this.turnError(id, timedOut);
     this.emit(
@@ -694,6 +702,8 @@ export class CodexSession implements AgentSession {
       ...(collaborationMode ? { collaborationMode } : {}),
     });
     if (!this.completedWhileStarting) this.activeTurn = str(rec(result.turn).id) || undefined;
+    // Codex took a turn of ours: no compaction is pending behind it any more.
+    this.lateCompaction = false;
     this.lastTurn = str(rec(result.turn).id) || this.lastTurn;
   }
 
@@ -970,6 +980,11 @@ export class CodexSession implements AgentSession {
         case 'turn/started':
           clearTimeout(this.compactTimer);
           this.activeTurn = str(rec(p.turn).id);
+          if (this.lateCompaction && !this.starting) {
+            this.lateCompaction = false;
+            this.quietTurn = this.activeTurn;
+            this.compacting = true;
+          }
           // A compaction's turn counts too. Should Codex leave it out of
           // thread/turns/list, the idle checkpoint no longer matches the newest
           // turn and resuming asks first: the safe side.
@@ -1077,6 +1092,20 @@ export class CodexSession implements AgentSession {
           break;
         case 'turn/completed': {
           clearTimeout(this.compactTimer);
+          const late =
+            str(rec(p.turn).id) === this.quietTurn ||
+            (this.lateCompaction && !this.activeTurn && !this.starting);
+          if (late) {
+            // The chat already ended this compaction's turn when it stopped waiting.
+            this.quietTurn = undefined;
+            this.lateCompaction = false;
+            this.compacting = false;
+            this.activeTurn = undefined;
+            this.finishStreams();
+            this.endPartials(this.record.threadId!);
+            void this.drain().catch((error: unknown) => this.fail(error));
+            break;
+          }
           this.compacting = false;
           this.completedWhileStarting = this.starting;
           this.finishStreams();
