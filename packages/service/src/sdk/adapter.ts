@@ -92,10 +92,10 @@ export type HistoryOptions = { dir?: string; sessionStore?: SessionStore };
 
 /**
  * A Codex chat's history fingerprint, compared before and after an idle
- * reclaim so an unchanged chat can resume without asking again. When the
- * history lives only in Codex's database (no rollout file to stat), the
- * modification time rests on `updatedAt` stamps a clock step back can hide,
- * so the newest turn id joins the fingerprint.
+ * reclaim so an unchanged chat can resume without asking again. Size and
+ * time alone miss a turn made elsewhere before the reclaim (the checkpoint
+ * then includes it) or hidden by a clock step back, so the newest turn id
+ * joins them (`CodexStore.revision`).
  */
 export type HistoryRevision = { lastModified: number; fileSize: number; lastTurnId?: string };
 

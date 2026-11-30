@@ -269,18 +269,32 @@ export class CodexHistory {
     return this.inHome(record.home, async (client) => {
       const result = await client.request('thread/read', { threadId });
       this.remember(rec(result.thread), record.home);
-      if (this.store.hasRolloutFile(id)) return this.store.revision(id, undefined);
-      // History only in Codex's database: the newest turn, whoever ran it, shows a turn
-      // made elsewhere even when a clock step hid it from `updatedAt`.
+      return this.store.revision(id, await this.newestTurn(client, threadId));
+    });
+  }
+
+  /**
+   * The thread's newest turn, whoever ran it, or undefined when that can't be
+   * told. Codex lists turns in append order (`rollout_ordinal`), so a clock
+   * step can't reorder them. A Codex that ignored `sortDirection` would answer
+   * the same turn both ways; with more than one turn that is ambiguous.
+   */
+  private async newestTurn(client: CodexConnection, threadId: string): Promise<string | undefined> {
+    const first = async (sortDirection: 'asc' | 'desc') => {
       const page = await client.request('thread/turns/list', {
         threadId,
         limit: 1,
-        sortDirection: 'desc',
+        sortDirection,
         itemsView: 'notLoaded',
       });
-      const newest = rec((Array.isArray(page.data) ? page.data : [])[0]);
-      return this.store.revision(id, str(newest.id) || undefined);
-    });
+      const turn = rec((Array.isArray(page.data) ? page.data : [])[0]);
+      return { id: str(turn.id), more: !!str(page.nextCursor) };
+    };
+    const newest = await first('desc');
+    if (!newest.id) return undefined;
+    if (!newest.more) return newest.id; // the only turn
+    const oldest = await first('asc');
+    return oldest.id && oldest.id !== newest.id ? newest.id : undefined;
   }
 
   async messages(id: string): Promise<SessionMessage[]> {

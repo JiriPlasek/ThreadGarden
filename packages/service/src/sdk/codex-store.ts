@@ -102,7 +102,7 @@ export class CodexStore {
   /** Size and modification time of Threadgarden's journal plus Codex's rollout file, if readable. */
   private stats(
     id: string,
-  ): { record: CodexRecord; lastModified: number; fileSize: number; native: boolean } | undefined {
+  ): { record: CodexRecord; lastModified: number; fileSize: number } | undefined {
     const record = this.read(id);
     if (!record) return undefined;
     let fileSize = 0;
@@ -112,38 +112,32 @@ export class CodexStore {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     let lastModified = record.updatedAt;
-    let native = false;
     if (record.nativePath) {
       try {
         const stat = statSync(record.nativePath);
         fileSize += stat.size;
         lastModified = Math.max(lastModified, stat.mtimeMs);
-        native = true;
       } catch {
         // Paginated history can exist only in Codex's database; the native listing is authoritative.
       }
     }
-    return { record, lastModified, fileSize, native };
-  }
-
-  /** Whether the fingerprint can rest on Codex's rollout file, or needs the newest turn id. */
-  hasRolloutFile(id: string): boolean {
-    return this.stats(id)?.native ?? false;
+    return { record, lastModified, fileSize };
   }
 
   /**
-   * The idle-resume fingerprint (`HistoryRevision`). Without a readable rollout
-   * file a turn made elsewhere shows only in `updatedAt`, which a clock step
-   * back (NTP, WSL drift) can hide, so `newestTurn` must be known too: the
-   * last turn the chat's own runtime ran, or the newest turn Codex lists.
-   * Not known: no fingerprint, so the normal handoff check asks.
+   * The idle-resume fingerprint (`HistoryRevision`): size and modification time,
+   * plus `newestTurn`, the newest turn of the thread (the chat's own runtime's
+   * last turn for the checkpoint, Codex's newest listed turn for a fresh read).
+   * The turn id is what catches a turn made elsewhere before the reclaim, when
+   * the checkpoint's size already includes it, and one a clock step back hides
+   * from `updatedAt` in history kept only in Codex's database. Not known: no
+   * fingerprint, so the normal handoff check asks.
    */
   revision(id: string, newestTurn: string | undefined): HistoryRevision | undefined {
+    if (!newestTurn) return undefined;
     const stats = this.stats(id);
     if (!stats) return undefined;
-    const { lastModified, fileSize } = stats;
-    if (stats.native) return { lastModified, fileSize };
-    return newestTurn ? { lastModified, fileSize, lastTurnId: newestTurn } : undefined;
+    return { lastModified: stats.lastModified, fileSize: stats.fileSize, lastTurnId: newestTurn };
   }
 
   info(id: string): SDKSessionInfo | undefined {

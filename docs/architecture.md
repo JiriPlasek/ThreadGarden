@@ -160,12 +160,13 @@ chat that is idle (no turn running, nothing waiting on the user) for 15 minutes
 paused, and the next message resumes it transparently. Pinned chats, chats
 waiting on the user and chats with a running background task (Ruling R29:
 closing the process would kill it) are never reclaimed. Closing a tab never
-ends a session. A Codex chat reclaimed this way keeps a history fingerprint
-(size and modification time of its journal and Codex's rollout file; when the
-history lives only in Codex's database, the newest turn id too, since a clock
-step back can hide a newer `updatedAt`). The next send skips "Continue this chat
-here?" only when Codex's shared runtime answered, does not report the chat open,
-and a fresh read matches the fingerprint. An unreachable runtime, changed
+ends a session. A Codex chat reclaimed this way keeps a history fingerprint:
+size and modification time of its journal and Codex's rollout file, and the id
+of the last turn its own Codex process ran. The next send skips "Continue this
+chat here?" only when Codex's shared runtime answered and does not report the
+chat open, and a fresh read matches: same size and time, and Codex's newest turn
+is still that own turn. So a turn made in a terminal, even before the reclaim
+or after a clock step back, makes it ask. An unreachable runtime, changed
 history, End and a service restart all ask as usual. Blind spot: an
 independent `codex resume` in a terminal that is open but has not run a turn
 yet is invisible to the shared-runtime poll and leaves the history unchanged,

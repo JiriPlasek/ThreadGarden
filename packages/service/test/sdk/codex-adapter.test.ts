@@ -27,7 +27,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const harness = (responses: Record<string, Rec> = {}) => {
+const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) => {
   const connections: {
     client: CodexConnection;
     event(method: string, params?: Rec, id?: number): void;
@@ -42,7 +42,9 @@ const harness = (responses: Record<string, Rec> = {}) => {
     const client: CodexConnection = {
       request: vi.fn(async (method, params): Promise<Rec> => {
         calls.push({ method, params });
-        if (responses[method]) return responses[method]!;
+        const response = responses[method];
+        if (typeof response === 'function') return response(params as Rec);
+        if (response) return response;
         if (method === 'thread/start' || method === 'thread/resume')
           return { thread: { id: 'thread-123' }, model: 'test-model' };
         if (method === 'turn/start') return { turn: { id: `turn-${++turns}` } };
@@ -116,38 +118,61 @@ const harness = (responses: Record<string, Rec> = {}) => {
 };
 
 describe('Codex provider', () => {
+  /** The Codex home the history reads when the environment names none. */
+  const currentHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+
   /** A Codex chat in a SessionHost over the real Codex history, idle after its first turn. */
-  const idleCodexChat = async (h: ReturnType<typeof harness>) => {
+  const idleCodexChat = async (h: ReturnType<typeof harness>, home = currentHome()) => {
+    const errors: string[] = [];
     const host = new SessionHost({
       adapter: h.adapter,
       registry: new MemoryRegistry(),
       claudePath: () => '',
-      env: () => ({}),
+      env: () => ({ CODEX_HOME: home }),
       emit: () => {},
       now: Date.now,
       isPinned: () => false,
       getSettings: () => ({ ...settingsDefaults }),
-      onError: () => {},
+      onError: (_err, context) => errors.push(context),
     });
     const session = host.create(dir, { text: 'hello' }, { model: 'codex:test-model' });
     sessions.push(session);
     const c = await h.running();
     c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
     await vi.waitFor(() => expect(session.status).toBe('idle'));
-    return { host, session };
+    return { host, session, errors };
+  };
+
+  /**
+   * `thread/turns/list` over `turns` (append order, oldest first), one turn per
+   * page as Threadgarden asks; `ignoreDirection` answers oldest first regardless.
+   */
+  const turnList =
+    (turns: string[], o: { ignoreDirection?: boolean } = {}) =>
+    (params: Rec): Rec => {
+      const ordered =
+        params.sortDirection === 'asc' || o.ignoreDirection ? turns : [...turns].reverse();
+      return {
+        data: ordered.slice(0, 1).map((id) => ({ id })),
+        nextCursor: ordered.length > 1 ? 'next' : null,
+      };
+    };
+
+  const THREAD_ID = '11111111-2222-4333-8444-555555555555';
+  /** A thread with a rollout file at `nativePath`, last updated a minute ago. */
+  const rolloutThread = (nativePath: string) => {
+    writeFileSync(nativePath, 'fixture');
+    return { id: THREAD_ID, path: nativePath, updatedAt: Math.floor(Date.now() / 1000) - 60 };
   };
 
   it('resumes an idle-reclaimed chat unchanged, but not after its rollout file grew elsewhere', async () => {
     const nativePath = path.join(dir, 'native-history.jsonl');
-    writeFileSync(nativePath, 'fixture');
-    const thread = {
-      id: '11111111-2222-4333-8444-555555555555',
-      path: nativePath,
-      updatedAt: Math.floor(Date.now() / 1000) - 60,
-    };
+    const thread = rolloutThread(nativePath);
+    const turns = ['turn-1'];
     const h = harness({
       'thread/start': { thread, model: 'test-model' },
       'thread/read': { thread },
+      'thread/turns/list': turnList(turns),
     });
     const { host, session } = await idleCodexChat(h);
     // No history listing ran: the rollout path must come from starting the thread.
@@ -156,41 +181,101 @@ describe('Codex provider', () => {
     expect(session.idleResumeInfo).toEqual({
       lastModified: expect.any(Number),
       fileSize: expect.any(Number),
+      lastTurnId: 'turn-1',
     });
     expect(await host.canResumeAutomatically(session.sessionId)).toBe(true);
     // A turn made in a terminal appends to the rollout file.
     writeFileSync(nativePath, 'fixture + a turn made elsewhere');
+    turns.push('turn-from-a-terminal');
+    expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
+  });
+
+  it('asks after a turn made in a terminal while the chat was still held idle, before the reclaim', async () => {
+    const nativePath = path.join(dir, 'native-history.jsonl');
+    const thread = rolloutThread(nativePath);
+    const turns = ['turn-1'];
+    const h = harness({
+      'thread/start': { thread, model: 'test-model' },
+      'thread/read': { thread },
+      'thread/turns/list': turnList(turns),
+    });
+    const { host, session } = await idleCodexChat(h);
+    // `codex resume` in a terminal runs a turn and stays open; the checkpoint's size and
+    // time then already include it, so only the chat's own last turn tells.
+    writeFileSync(nativePath, 'fixture + a turn made in a terminal');
+    turns.push('turn-from-a-terminal');
+    host.reclaimIdle(Date.now() + 16 * 60_000);
+    expect(session.idleResumeInfo).toMatchObject({ lastTurnId: 'turn-1' });
     expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
   });
 
   it("fingerprints history kept only in Codex's database by its newest turn too", async () => {
     const thread = {
-      id: '11111111-2222-4333-8444-555555555555',
+      id: THREAD_ID,
       historyMode: 'paginated',
       updatedAt: Math.floor(Date.now() / 1000) - 60,
     };
-    const newest = { data: [{ id: 'turn-1' }] as Rec[] };
+    const turns = ['turn-0', 'turn-1'];
     const h = harness({
       'thread/start': { thread, model: 'test-model' },
       'thread/read': { thread },
-      'thread/turns/list': newest,
+      'thread/turns/list': turnList(turns),
     });
     const { host, session } = await idleCodexChat(h);
     host.reclaimIdle(Date.now() + 16 * 60_000);
     expect(session.idleResumeInfo).toMatchObject({ lastTurnId: 'turn-1' });
     expect(await host.canResumeAutomatically(session.sessionId)).toBe(true);
-    const reads = h.connections.flatMap((c) => c.calls);
-    expect(reads.filter((c) => c.method === 'thread/turns/list').at(-1)?.params).toMatchObject({
-      threadId: thread.id,
-      limit: 1,
-      sortDirection: 'desc',
-    });
+    const lists = h.connections
+      .flatMap((c) => c.calls)
+      .filter((c) => c.method === 'thread/turns/list')
+      .map((c) => c.params);
+    expect(lists.slice(-2)).toEqual([
+      expect.objectContaining({ threadId: THREAD_ID, limit: 1, sortDirection: 'desc' }),
+      expect.objectContaining({ threadId: THREAD_ID, limit: 1, sortDirection: 'asc' }),
+    ]);
     // A turn made elsewhere after the clock stepped back: `updatedAt` and Threadgarden's
     // journal look unchanged, only the newest turn tells.
-    newest.data = [{ id: 'turn-from-a-terminal' }];
+    turns.push('turn-from-a-terminal');
     expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
-    newest.data = [];
+    turns.splice(0);
     expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
+  });
+
+  it('asks when Codex answers the same turn in both directions of a multi-turn thread', async () => {
+    const nativePath = path.join(dir, 'native-history.jsonl');
+    const thread = rolloutThread(nativePath);
+    // A Codex that ignored `sortDirection` would show the chat's own (first) turn as the
+    // newest even with a terminal's turn after it.
+    const h = harness({
+      'thread/start': { thread, model: 'test-model' },
+      'thread/read': { thread },
+      'thread/turns/list': turnList(['turn-1', 'turn-from-a-terminal'], {
+        ignoreDirection: true,
+      }),
+    });
+    const { host, session } = await idleCodexChat(h);
+    host.reclaimIdle(Date.now() + 16 * 60_000);
+    expect(session.idleResumeInfo).toMatchObject({ lastTurnId: 'turn-1' });
+    expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
+  });
+
+  it('reports a failed history read and asks', async () => {
+    const nativePath = path.join(dir, 'native-history.jsonl');
+    const thread = rolloutThread(nativePath);
+    let failRead = false;
+    const h = harness({
+      'thread/start': { thread, model: 'test-model' },
+      'thread/read': () => {
+        if (failRead) throw new Error('Codex history is unavailable');
+        return { thread };
+      },
+      'thread/turns/list': turnList(['turn-1']),
+    });
+    const { host, session, errors } = await idleCodexChat(h);
+    host.reclaimIdle(Date.now() + 16 * 60_000);
+    failRead = true;
+    expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
+    expect(errors).toContain(`check paused history (session ${session.sessionId})`);
   });
 
   it('uses native Plan mode and switches to editing only after the user chooses it', async () => {
