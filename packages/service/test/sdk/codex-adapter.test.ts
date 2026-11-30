@@ -1686,17 +1686,36 @@ it('executes compact natively instead of sending slash text to the model', async
   expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
 });
 
-it('rejects unsupported Codex slash commands instead of treating them as model prompts', async () => {
+it.each(['/tmp is full', '/etc', '/unknown command'])(
+  'sends %j to the model as text: only Codex commands run natively',
+  async (text) => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    session.send({ text });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2),
+    );
+    expect(c.calls.filter((x) => x.method === 'turn/start')[1]?.params.input).toEqual([
+      { type: 'text', text, text_elements: [] },
+    ]);
+  },
+);
+
+it('refuses /compact with arguments instead of sending it to the model', async () => {
   const h = harness();
   const session = h.create();
   const c = await h.running();
-  c.event('turn/completed', {
-    threadId: 'thread-123',
-    turn: { id: 'turn-1', status: 'completed' },
-  });
-  session.send({ text: '/unknown' });
+  c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
   await vi.waitFor(() => expect(session.status).toBe('idle'));
+  session.send({ text: '/compact now please' });
+  await vi.waitFor(() =>
+    expect(JSON.stringify(session.snapshot(100).items)).toContain('Send /compact alone'),
+  );
   expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
+  expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(false);
 });
 
 /** A chat idle after its first turn, with `/compact` sent and accepted by Codex. */

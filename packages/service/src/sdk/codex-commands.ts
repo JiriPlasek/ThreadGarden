@@ -5,7 +5,11 @@ export const CODEX_COMMANDS: SlashCommand[] = [
   { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
 ];
 
-/** A slash token is a command; an absolute path such as /home/me/file.ts is ordinary text. */
+/**
+ * The command a message runs, when it starts with one of `CODEX_COMMANDS`.
+ * Any other slash word (a path such as `/tmp is full`, a command Codex does not
+ * run here) is text for the model.
+ */
 export const codexCommand = (message: SDKUserMessage): string | undefined => {
   const content = message.message.content;
   const text =
@@ -14,7 +18,8 @@ export const codexCommand = (message: SDKUserMessage): string | undefined => {
       : Array.isArray(content) && content[0]?.type === 'text'
         ? content[0].text
         : '';
-  return /^\/([a-z][\w-]*)(?=\s|$)/i.exec(text.trim())?.[1];
+  const name = /^\/([a-z][\w-]*)(?=\s|$)/i.exec(text.trim())?.[1];
+  return CODEX_COMMANDS.some((command) => command.name === name) ? name : undefined;
 };
 
 export const isBareCompact = (message: SDKUserMessage): boolean => {

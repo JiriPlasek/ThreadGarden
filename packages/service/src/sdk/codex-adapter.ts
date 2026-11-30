@@ -506,9 +506,7 @@ export class CodexSession implements AgentSession {
   private async startTurn(messages: SDKUserMessage[], shown: Set<SDKUserMessage>): Promise<void> {
     if (messages.some((message) => codexCommand(message))) {
       if (messages.length !== 1 || !isBareCompact(messages[0]!))
-        throw new Error(
-          'Unsupported Codex command. Send /compact alone, without arguments or attachments.',
-        );
+        throw new Error('Send /compact alone, without arguments or attachments.');
       this.completedWhileStarting = false;
       this.turnUsage = undefined;
       this.lastAssistant = undefined;
