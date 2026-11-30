@@ -12,10 +12,10 @@ import {
 } from '../src/index.js';
 
 describe('protocol 10 (update)', () => {
-  it('PROTOCOL_VERSION is 11 and the remote range is 10..12', () => {
-    expect(PROTOCOL_VERSION).toBe(11);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 10, max: 12 });
-    expect([9, 10, 11, 12, 13].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
+  it('PROTOCOL_VERSION is 14 and the remote range is 13..15', () => {
+    expect(PROTOCOL_VERSION).toBe(14);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
+    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
   });
 
   it('has the update capability and error codes', () => {

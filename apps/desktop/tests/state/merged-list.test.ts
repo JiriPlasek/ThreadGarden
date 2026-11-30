@@ -57,6 +57,146 @@ const twoMachines = async (local: ChatSummary[], remote: ChatSummary[], kind = '
 };
 
 describe('merged lists across machines', () => {
+  it('merges by stable sidebar time despite streamed activity and status differences', async () => {
+    const { make } = await twoMachines(
+      [at('older', 1000, { sortAt: 10, status: 'working' })],
+      [at('newer', 20, { sortAt: 20, status: 'history' })],
+    );
+    const list = make();
+    await list.reload();
+    expect(keys(list)).toEqual([`${M1}/newer`, `${LOCAL}/older`]);
+  });
+
+  it('sorts the page of a machine that predates the stable order before merging it', async () => {
+    // That machine lists its live chats first, by status; this one by sortAt.
+    const { make } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 }), at('l-2', 1, { sortAt: 30 })],
+      [
+        at('r-wait', 10, { status: 'needsYou' }),
+        at('r-work', 50, { status: 'working' }),
+        at('r-recent', 100),
+        at('r-older', 40),
+      ],
+    );
+    const list = make();
+    await list.reload();
+    expect(keys(list)).toEqual([
+      `${M1}/r-recent`,
+      `${LOCAL}/l-1`,
+      `${M1}/r-work`,
+      `${M1}/r-older`,
+      `${LOCAL}/l-2`,
+      `${M1}/r-wait`,
+    ]);
+  });
+
+  it('moves a chat on chat.status in place, without asking any machine again', async () => {
+    const { make, app, server, remote } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 }), at('l-2', 1, { sortAt: 30 })],
+      [at('r-1', 1, { sortAt: 60 })],
+    );
+    const list = make({ kind: 'active' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    // Its own page size tells its requests from those of the machines' other stores.
+    const mine = () =>
+      [...server.calls('sessions.list'), ...remote.calls('sessions.list')].filter(
+        (c) => (c.params as ListParams).limit === 7,
+      ).length;
+    const asked = mine();
+    server.push('chat.status', { sessionId: 'l-2', seq: 1, status: 'working', sortAt: 95 });
+    await vi.waitFor(() => expect(keys(list)[0]).toBe(`${LOCAL}/l-2`));
+    expect(keys(list)).toEqual([`${LOCAL}/l-2`, `${LOCAL}/l-1`, `${M1}/r-1`]);
+    expect(list.items[0]?.status).toBe('working');
+    await flush();
+    expect(mine()).toBe(asked);
+    stop();
+  });
+
+  it('asks again for a chat elsewhere only once per rise, and only if it is listed here', async () => {
+    const { make, app, server } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 })],
+      [at('r-1', 1, { sortAt: 60 })],
+    );
+    const buckets: Record<string, string> = { held: 'onHold', fresh: 'active' };
+    server.handlers['sessions.summaries'] = (p) => ({
+      items: (p as { sessionIds: string[] }).sessionIds.map((id) =>
+        summary(id, { bucket: buckets[id] as ChatSummary['bucket'], sortAt: 100 }),
+      ),
+    });
+    const list = make({ kind: 'active' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    const mine = () =>
+      server.calls('sessions.list').filter((c) => (c.params as ListParams).limit === 7).length;
+    const asked = mine();
+    // A chat on hold streams: header updates (no sortAt), then one rise.
+    for (let seq = 1; seq <= 5; seq++) {
+      server.push('chat.status', { sessionId: 'held', seq, status: 'working' });
+    }
+    server.push('chat.status', { sessionId: 'held', seq: 6, status: 'working', sortAt: 100 });
+    await flush();
+    expect(mine()).toBe(asked);
+    expect(server.calls('sessions.summaries')).toHaveLength(1);
+    // An active one rises: one refetch, and its streaming after that asks nothing.
+    server.push('chat.status', { sessionId: 'fresh', seq: 1, status: 'working', sortAt: 100 });
+    await vi.waitFor(() => expect(mine()).toBe(asked + 1));
+    for (let seq = 2; seq <= 5; seq++) {
+      server.push('chat.status', { sessionId: 'fresh', seq, status: 'working' });
+    }
+    await flush();
+    expect(mine()).toBe(asked + 1);
+    stop();
+  });
+
+  it('keeps a rise heard while another machine is still answering', async () => {
+    const { make, app, server, remote } = await twoMachines(
+      [at('l-1', 1, { sortAt: 90 }), at('l-2', 1, { sortAt: 30 })],
+      [at('r-1', 1, { sortAt: 60 })],
+    );
+    const list = make({ kind: 'active' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    // This PC answers at once; Ubuntu PC holds its page.
+    let answer: () => void = () => {};
+    const page = paged([at('r-1', 1, { sortAt: 60 })]);
+    remote.handlers['sessions.list'] = (p) =>
+      new Promise((resolve) => (answer = () => resolve(page(p))));
+    const reload = list.reload(true);
+    await flush();
+    // Meanwhile l-2 rises: its one event comes before the reload is done.
+    server.push('chat.status', { sessionId: 'l-2', seq: 1, status: 'working', sortAt: 95 });
+    await flush();
+    answer();
+    await reload;
+    expect(keys(list)).toEqual([`${LOCAL}/l-2`, `${LOCAL}/l-1`, `${M1}/r-1`]);
+    expect(list.items[0]?.sortAt).toBe(95);
+    stop();
+  });
+
+  it('takes into Running an idle chat whose background tasks start (sessions.changed)', async () => {
+    const { make, app, server } = await twoMachines([], [], 'running');
+    const list = make({ kind: 'running' }, 7);
+    const stop = list.watch(app.scopes);
+    await list.reload();
+    await flush();
+    const mine = () =>
+      server.calls('sessions.list').filter((c) => (c.params as ListParams).limit === 7).length;
+    const asked = mine();
+    // Its status stays idle: chat.status alone does not take it in...
+    server.push('chat.status', { sessionId: 'bg', seq: 1, status: 'idle' });
+    await flush();
+    expect(mine()).toBe(asked);
+    // ...the service's sessions.changed for its tasks does.
+    server.handlers['sessions.list'] = paged([at('bg', 1, { runningTasks: 1 })], 'running');
+    server.push('sessions.changed', { sessionIds: ['bg'] });
+    await vi.waitFor(() => expect(keys(list)).toEqual([`${LOCAL}/bg`]));
+    stop();
+  });
+
   it('merges two machines by last activity and keeps both copies of one id', async () => {
     const { make } = await twoMachines([at('s1', 30), at('s2', 10)], [at('s1', 20)]);
     const list = make();
