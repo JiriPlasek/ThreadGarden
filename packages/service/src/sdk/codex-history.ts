@@ -15,6 +15,8 @@ import { CodexStore, type CodexRecord } from './codex-store.js';
 
 const SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'unknown'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Codex's turn ids: UUIDv7, which sort by creation time as text. */
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 /** Ancestors checked before a child thread is refused as not the chat's own (nesting depth). */
 const MAX_AGENT_DEPTH = 8;
 /** Child threads remembered as descendants of a chat (each check costs Codex reads). */
@@ -281,26 +283,26 @@ export class CodexHistory {
 
   /**
    * The thread's newest turn, whoever ran it, or undefined when that can't be
-   * told. Codex lists turns in append order (`rollout_ordinal`), so a clock
-   * step can't reorder them. A Codex that ignored `sortDirection` would answer
-   * the same turn both ways; with more than one turn that is ambiguous.
+   * told. Codex lists turns in append order (`rollout_ordinal`), newest first
+   * here, so a clock step can't reorder them. The answer is trusted only when it
+   * proves it obeyed: one turn (the thread has no other), or exactly two where
+   * the first is the later UUIDv7 (time-ordered ids). A Codex that ignored the
+   * direction or the limit, or ids that aren't UUIDv7, give undefined, and the
+   * handoff check asks: otherwise its oldest turn, the chat's own first one,
+   * could pass for the newest while a terminal's turn follows it.
    */
   private async newestTurn(client: CodexConnection, threadId: string): Promise<string | undefined> {
-    const first = async (sortDirection: 'asc' | 'desc') => {
-      const page = await client.request('thread/turns/list', {
-        threadId,
-        limit: 1,
-        sortDirection,
-        itemsView: 'notLoaded',
-      });
-      const turn = rec((Array.isArray(page.data) ? page.data : [])[0]);
-      return { id: str(turn.id), more: !!str(page.nextCursor) };
-    };
-    const newest = await first('desc');
-    if (!newest.id) return undefined;
-    if (!newest.more) return newest.id; // the only turn
-    const oldest = await first('asc');
-    return oldest.id && oldest.id !== newest.id ? newest.id : undefined;
+    const page = await client.request('thread/turns/list', {
+      threadId,
+      limit: 2,
+      sortDirection: 'desc',
+      itemsView: 'notLoaded',
+    });
+    const ids = (Array.isArray(page.data) ? page.data : []).map((turn) => str(rec(turn).id));
+    if (ids.length === 1) return ids[0] || undefined;
+    const [newest, previous] = ids.map((id) => id.toLowerCase());
+    if (ids.length !== 2 || !UUID_V7.test(newest!) || !UUID_V7.test(previous!)) return undefined;
+    return newest! > previous! ? ids[0] : undefined;
   }
 
   async messages(id: string): Promise<SessionMessage[]> {
