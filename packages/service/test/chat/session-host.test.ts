@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { WAKE_GRACE_MS } from '../../src/chat/schedule.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   settingsDefaults,
   type ChatItem,
@@ -7,11 +8,17 @@ import {
 } from '@threadgarden/protocol';
 import { MAX_SEQ_EPOCH, nextSeqEpoch, seqBaseForEpoch } from '../../src/chat/event-log.js';
 import {
+  RESTART_QUIET_MS,
+  RESTARTED_AFTER_SIGN_IN_NOTE,
+  RESTARTED_AFTER_SIGN_OUT_NOTE,
+  RESUME_VERIFIED_MS,
   ROOT_BYPASS_NOTE,
   SessionHost,
   type SessionHostDeps,
 } from '../../src/chat/session-host.js';
+import type { SessionStore } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { fakePtyFactory } from '../../src/testing/fake-pty.js';
 import {
   init,
   ManualTimers,
@@ -23,6 +30,15 @@ import {
   statuses,
   sys,
 } from './live-helpers.js';
+
+/** `OTHERS_PICK_UP` as a test sets it (the real one is a constant `false`). */
+const login = vi.hoisted(() => ({ othersPickUp: false }));
+vi.mock('../../src/claude-login/login.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  get OTHERS_PICK_UP() {
+    return login.othersPickUp;
+  },
+}));
 
 class ThrowingRegistry extends MemoryRegistry {
   override markEnded(sessionId: string): void {
@@ -112,6 +128,100 @@ describe('SessionHost', () => {
     expect(statuses(events, s.sessionId).at(-1)).toBe('paused');
   });
 
+  it('remembers an idle reclaim only while a fresh history read is unchanged', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    // The runtime's own view at reclaim and the fresh read are separate objects, as in
+    // production: the comparison must be by value, not one shared reference.
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100, lastTurnId: 'turn-1' });
+    const info = { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 };
+    ctx.adapter.sessions.set(s.sessionId, { info, messages: [] });
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-1');
+    /** Past the reuse window, so every check reads afresh. */
+    const check = () => {
+      ctx.timers.advance(RESUME_VERIFIED_MS);
+      return ctx.host.canResumeAutomatically(s.sessionId);
+    };
+    expect(await check()).toBe(false);
+    ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
+    expect(fake.closed).toBe(true);
+    expect(await check()).toBe(true);
+    info.fileSize++;
+    expect(await check()).toBe(false);
+    info.fileSize--;
+    info.lastModified++;
+    expect(await check()).toBe(false);
+    info.lastModified--;
+    // A turn made elsewhere while the clock stepped back: same time and size, newer turn.
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-2');
+    expect(await check()).toBe(false);
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-1');
+    expect(await check()).toBe(true);
+    ctx.host.end(s.sessionId);
+    expect(await check()).toBe(false);
+  });
+
+  it('reuses a matched read for the send right after the resume check, not longer', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
+    const info = { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 };
+    ctx.adapter.sessions.set(s.sessionId, { info, messages: [] });
+    ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
+    const read = vi.spyOn(ctx.adapter, 'historyRevision');
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
+    ctx.timers.advance(RESUME_VERIFIED_MS - 1);
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    info.fileSize++;
+    ctx.timers.advance(1);
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+    expect(read).toHaveBeenCalledTimes(2);
+    // A mismatch is never reused.
+    info.fileSize--;
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
+    // Nor is a match once the chat ran again: its next reclaim is a new checkpoint.
+    ctx.host.ensureLive(s.sessionId, '/proj');
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+  });
+
+  it('rejects a failed history read for the caller to report, and asks without an adapter read', async () => {
+    const errors: string[] = [];
+    const ctx = setup({ onError: (_err, context) => errors.push(context) });
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
+    ctx.adapter.sessions.set(s.sessionId, {
+      info: { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 },
+      messages: [],
+    });
+    ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
+    const read = vi
+      .spyOn(ctx.adapter, 'historyRevision')
+      .mockRejectedValueOnce(new Error('Codex history is unavailable'));
+    await expect(ctx.host.canResumeAutomatically(s.sessionId)).rejects.toThrow(
+      'Codex history is unavailable',
+    );
+    // Reporting is the resume check's: only when the answer mattered.
+    expect(errors).toEqual([]);
+    read.mockRestore();
+    Object.assign(ctx.adapter, { historyRevision: undefined });
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+  });
+
+  it('keeps no idle checkpoint after a pause that is not an idle reclaim (a restart)', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
+    ctx.adapter.sessions.set(s.sessionId, {
+      info: { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 },
+      messages: [],
+    });
+    s.pause();
+    expect(s.status).toBe('paused');
+    expect(s.idleResumeInfo).toBeUndefined();
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+  });
+
   it('runs reclaim every 60 s once started, using the minutes from settings', async () => {
     const ctx = setup();
     const { host, timers, settings } = ctx;
@@ -184,6 +294,78 @@ describe('SessionHost', () => {
     expect(host.reclaimIdle(timers.now() + 60 * MIN)).toBe(1);
     expect(fake.closed).toBe(true);
     expect(host.get(s.sessionId)?.status).toBe('paused');
+  });
+
+  it('reclaimIdle and restartWhenIdle spare a chat holding a /loop wake-up', async () => {
+    const ctx = setup();
+    const { host, timers } = ctx;
+    const { s, fake } = await idleChat(ctx);
+    const wake = (id: string, input: unknown, out: unknown) => {
+      fake.emit({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id, name: 'ScheduleWakeup', input }],
+        },
+        parent_tool_use_id: null,
+      } as never);
+      fake.emit({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }],
+        },
+        parent_tool_use_id: null,
+        tool_use_result: out,
+      } as never);
+    };
+    wake(
+      'w1',
+      { delaySeconds: 3600, prompt: '/loop check' },
+      { scheduledFor: timers.now() + 60 * MIN },
+    );
+    fake.emit(result('r-wake'));
+    await settle();
+    expect(s.status).toBe('idle');
+    expect(s.scheduled).toBe(true);
+    expect(host.list().find((c) => c.sessionId === s.sessionId)?.scheduled).toBe(true);
+
+    expect(host.reclaimIdle(timers.now() + 30 * MIN)).toBe(0);
+    expect(host.restartWhenIdle(s.sessionId)).toBe(false);
+    expect(fake.closed).toBe(false);
+
+    // The loop stops: the waiting restart runs when that turn ends.
+    wake('w2', { stop: true }, { stopped: true, cancelledWakeups: 1 });
+    await settle();
+    expect(s.scheduled).toBe(false);
+    expect(fake.closed).toBe(false);
+    fake.emit(result('r-stop'));
+    await settle();
+    expect(fake.closed).toBe(true);
+    expect(s.scheduled).toBe(false);
+  });
+
+  it('reclaimIdle closes a chat once its /loop wake-up is long past', async () => {
+    const ctx = setup();
+    const { host, timers } = ctx;
+    const { s, fake } = await idleChat(ctx);
+    fake.emit({
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'w1', name: 'ScheduleWakeup', input: { delaySeconds: 60 } },
+        ],
+      },
+      parent_tool_use_id: null,
+    } as never);
+    fake.emit(result('r-wake'));
+    await settle();
+    expect(s.scheduled).toBe(true);
+    timers.advance(60_000 + WAKE_GRACE_MS);
+    expect(s.scheduled).toBe(false);
+    expect(host.reclaimIdle(timers.now() + 60 * MIN)).toBe(1);
+    expect(fake.closed).toBe(true);
   });
 
   it('reclaimIdle never closes needsYou or pinned', async () => {
@@ -603,5 +785,538 @@ describe('SessionHost', () => {
       [s.sessionId, 1],
       [s.sessionId, 0],
     ]);
+  });
+});
+
+describe('SessionHost: ! commands', () => {
+  const SIZE = { cols: 80, rows: 24 };
+  const shellSetup = () => {
+    const pty = fakePtyFactory();
+    const ctx = setup({
+      shell: { pty: pty.factory, line: (c) => ({ file: 'sh', args: ['-c', c] }) },
+    });
+    return { ...ctx, pty };
+  };
+
+  it('reclaim spares a chat running a command', async () => {
+    const ctx = shellSetup();
+    const { host, timers } = ctx;
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('sleep 100', SIZE);
+    expect(host.reclaimIdle(timers.now() + 60 * MIN)).toBe(0);
+    expect(fake.closed).toBe(false);
+
+    // A long command: the idle wait counts from its end, not from before it ran.
+    timers.advance(60 * MIN);
+    ctx.pty.last().exit(0);
+    const wait = ctx.settings.idleReclaimMinutes * MIN;
+    expect(host.reclaimIdle(timers.now() + wait - 1)).toBe(0);
+    expect(fake.closed).toBe(false);
+    expect(host.reclaimIdle(timers.now() + wait)).toBe(1);
+    expect(fake.closed).toBe(true);
+  });
+
+  it('list counts a running command in runningTasks and runningAgents', async () => {
+    const ctx = shellSetup();
+    const { s } = await idleChat(ctx);
+    s.startCommand('sleep 100', SIZE);
+    expect(ctx.host.list()).toEqual([
+      expect.objectContaining({ sessionId: s.sessionId, runningTasks: 1, runningAgents: 1 }),
+    ]);
+    ctx.pty.last().exit(0);
+    expect(ctx.host.list()[0]).not.toHaveProperty('runningTasks');
+    expect(ctx.host.list()[0]).not.toHaveProperty('runningAgents');
+  });
+
+  it('stopAll stops commands', async () => {
+    const ctx = shellSetup();
+    const { s, fake } = await idleChat(ctx);
+    const run = s.startCommand('sleep 100', SIZE);
+    expect(ctx.host.stopAll()).toBe(1);
+    expect(ctx.pty.last().kills).toHaveLength(1);
+    expect(s.command()?.run).toMatchObject({ runId: run.runId, endReason: 'session' });
+    expect(fake.sent.filter((m) => m.shouldQuery === false)).toEqual([]);
+  });
+
+  it('restartWhenIdle waits for a running command, then for quiet after it', async () => {
+    const ctx = shellSetup();
+    ctx.host.start();
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('sleep 100', SIZE);
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    ctx.timers.advance(MIN);
+    expect(fake.closed).toBe(false);
+
+    // The command ends 10 s before a tick; its entries were just appended.
+    ctx.timers.advance(MIN - 10_000);
+    ctx.pty.last().exit(0);
+    expect(fake.sent.filter((m) => m.shouldQuery === false)).toHaveLength(2);
+    ctx.timers.advance(10_000);
+    expect(fake.closed).toBe(false);
+    ctx.timers.advance(MIN);
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    expect(ctx.adapter.lastSession().options.resume).toBe(s.sessionId);
+    ctx.host.dispose();
+  });
+
+  it('restartWhenIdle right after a command waits until its entries can be saved', async () => {
+    const ctx = shellSetup();
+    ctx.host.start();
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('echo hi', SIZE);
+    ctx.pty.last().exit(0);
+    expect(s.appending).toBe(true);
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    expect(fake.closed).toBe(false);
+    // No answer ever comes: the tick restarts it after the quiet time.
+    ctx.timers.advance(MIN);
+    ctx.timers.advance(MIN);
+    expect(fake.closed).toBe(true);
+    ctx.host.dispose();
+  });
+
+  it('commandRun finds a run by id', async () => {
+    const ctx = shellSetup();
+    const { s } = await idleChat(ctx, '/a');
+    await idleChat(ctx, '/b');
+    const run = s.startCommand('sleep 100', SIZE);
+    expect(ctx.host.commandRun(run.runId)).toBe(s.commandRun(run.runId));
+    expect(ctx.host.commandRun(run.runId)?.info.runId).toBe(run.runId);
+    expect(ctx.host.commandRun('nope')).toBeUndefined();
+  });
+});
+
+describe('SessionHost.restartWhenIdle', () => {
+  it('restartWhenIdle restarts an idle chat with the same session id', async () => {
+    const ctx = setup();
+    const s = ctx.host.create('/proj', { text: 'hi' }, { model: 'claude-opus-5-5' });
+    const fake = ctx.adapter.lastSession();
+    fake.emit(result('r1'));
+    await settle();
+    ctx.pinned.add(s.sessionId); // not a reclaim: pinned chats restart too
+    const seqBefore = s.seq;
+
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(true);
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    expect(ctx.adapter.lastSession().options).toMatchObject({
+      resume: s.sessionId,
+      cwd: '/proj',
+      model: 'claude-opus-5-5',
+    });
+    const again = ctx.host.get(s.sessionId)!;
+    expect(again.live).toBe(true);
+    expect(again.status).toBe('idle');
+    expect(again.since(seqBefore)).not.toBe('gap');
+    // Done: the next turn end starts nothing new.
+    again.send({ text: 'more' });
+    ctx.adapter.lastSession().emit(result('r2'));
+    await settle();
+    expect(ctx.adapter.started).toHaveLength(2);
+  });
+
+  it('restartWhenIdle waits for the turn to end', async () => {
+    const turns: string[] = [];
+    const ctx = setup({ onTurnEnded: (id) => turns.push(id) });
+    const s = ctx.host.create('/proj', { text: 'hi' });
+    const fake = ctx.adapter.lastSession();
+    expect(s.status).toBe('working');
+
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    expect(ctx.adapter.started).toHaveLength(1);
+    expect(fake.closed).toBe(false);
+
+    fake.emit(result('r1'));
+    await settle();
+    expect(turns).toEqual([s.sessionId]);
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    expect(ctx.adapter.lastSession().options.resume).toBe(s.sessionId);
+    expect(ctx.host.get(s.sessionId)!.live).toBe(true);
+  });
+
+  it('restartWhenIdle waits for permission requests and background tasks', async () => {
+    const ctx = setup();
+    ctx.host.start();
+    const s = ctx.host.create('/proj', { text: 'do it' });
+    const fake = ctx.adapter.lastSession();
+    const pending = fake.requestPermission('Bash', { command: 'x' }, { requestId: 'w1' });
+    await settle();
+    expect(s.status).toBe('needsYou');
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    ctx.timers.advance(MIN); // a reclaim tick changes nothing while the request is open
+    expect(fake.closed).toBe(false);
+
+    s.respond('w1', { decision: 'allow' });
+    await pending;
+    // A background task started in this turn outlives it.
+    fake.emit(started('b1', { task_type: 'local_bash', is_backgrounded: true }));
+    fake.emit(result('r1'));
+    await settle();
+    expect(s.status).toBe('idle');
+    expect(s.runningTasks).toBe(1); // published with the status change
+    expect(fake.closed).toBe(false);
+    ctx.timers.advance(MIN);
+    expect(s.runningTasks).toBe(1);
+    expect(fake.closed).toBe(false);
+    expect(ctx.adapter.started).toHaveLength(1);
+
+    fake.emit(notification('b1', 'completed'));
+    await settle();
+    ctx.timers.advance(33);
+    expect(s.runningTasks).toBe(0);
+    expect(fake.closed).toBe(false); // waits for the next reclaim tick
+    ctx.timers.advance(MIN); // the tick comes 60 s after the last activity: quiet enough
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    expect(ctx.adapter.lastSession().options.resume).toBe(s.sessionId);
+    expect(ctx.host.get(s.sessionId)!.live).toBe(true);
+    ctx.host.dispose();
+  });
+
+  it('restartWhenIdle waits for queued messages', async () => {
+    const ctx = setup();
+    const s = ctx.host.create('/proj', { text: 'hi' });
+    const fake = ctx.adapter.lastSession();
+    expect(s.send({ text: 'and then' })).toEqual({ queued: true });
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    // Claude Code goes straight on to the queued message: not a turn end yet.
+    fake.emit({ type: 'command_lifecycle', command_uuid: 'x', state: 'started' } as never);
+    fake.emit(result('r1'));
+    await settle();
+    const [queued] = s.queued();
+    expect(queued).toBeDefined();
+    expect(fake.closed).toBe(false);
+    expect(ctx.adapter.started).toHaveLength(1);
+    // The queued message's own turn ends: now it restarts.
+    fake.emit({ type: 'command_lifecycle', command_uuid: queued!.id, state: 'started' } as never);
+    await settle();
+    expect(fake.closed).toBe(false);
+    fake.emit(result('r2'));
+    await settle();
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    expect(ctx.adapter.lastSession().options.resume).toBe(s.sessionId);
+  });
+
+  it('a reclaim tick restarts only once the chat has been quiet for RESTART_QUIET_MS', async () => {
+    const ctx = setup();
+    ctx.host.start();
+    const { s, fake } = await idleChat(ctx);
+    fake.emit(started('b1', { task_type: 'local_bash', is_backgrounded: true }));
+    await settle();
+    ctx.timers.advance(33);
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    // The task ends 10 s before the tick; Claude Code may be starting a turn on
+    // its notification without having reported it yet.
+    ctx.timers.advance(MIN - 33 - 10_000);
+    fake.emit(notification('b1', 'completed'));
+    await settle();
+    ctx.timers.advance(10_000); // first tick: 10 s quiet
+    expect(s.status).toBe('idle');
+    expect(s.runningTasks).toBe(0);
+    expect(fake.closed).toBe(false);
+    ctx.timers.advance(MIN); // second tick: 70 s quiet
+    expect(RESTART_QUIET_MS).toBeLessThanOrEqual(70_000);
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.lastSession().options.resume).toBe(s.sessionId);
+    ctx.host.dispose();
+  });
+
+  it("carries a moved chat's session store over to the new process", async () => {
+    const ctx = setup();
+    const sessionStore = { moved: true } as unknown as SessionStore;
+    const s = ctx.host.ensureLive('moved-1', '/proj', { sessionStore });
+    expect(s.status).toBe('idle');
+    expect(ctx.host.restartWhenIdle('moved-1')).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    expect(ctx.adapter.lastSession().options).toMatchObject({ resume: 'moved-1' });
+    expect(ctx.adapter.lastSession().options.sessionStore).toBe(sessionStore);
+  });
+
+  it('waits while the chat is being moved', async () => {
+    const moving = new Set<string>();
+    const ctx = setup({ isMoving: (id) => moving.has(id) });
+    ctx.host.start();
+    const { s, fake } = await idleChat(ctx);
+    moving.add(s.sessionId);
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    ctx.timers.advance(MIN);
+    expect(fake.closed).toBe(false);
+    moving.delete(s.sessionId);
+    ctx.timers.advance(MIN);
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    ctx.host.dispose();
+  });
+
+  it('reports a restart that fails at a turn end', async () => {
+    const errors: string[] = [];
+    const ctx = setup({ onError: (_err, context) => errors.push(context) });
+    const s = ctx.host.create('/proj', { text: 'hi' });
+    const fake = ctx.adapter.lastSession();
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    ctx.adapter.start = () => {
+      throw new Error('cannot start');
+    };
+    fake.emit(result('r1'));
+    await settle();
+    expect(errors).toEqual([`restart (session ${s.sessionId})`]);
+    // The next message resumes it as after an idle reclaim.
+    expect(ctx.host.get(s.sessionId)?.status).toBe('paused');
+  });
+
+  it('an ended chat is not restarted later', async () => {
+    const ctx = setup();
+    ctx.host.start();
+    const s = ctx.host.create('/proj', { text: 'hi' });
+    expect(ctx.host.restartWhenIdle(s.sessionId)).toBe(false);
+    ctx.host.end(s.sessionId);
+
+    const again = ctx.host.ensureLive(s.sessionId, '/proj');
+    expect(ctx.adapter.started).toHaveLength(2);
+    again.send({ text: 'back' });
+    ctx.adapter.lastSession().emit(result('r1'));
+    await settle();
+    ctx.timers.advance(MIN);
+    expect(ctx.adapter.started).toHaveLength(2);
+    expect(ctx.adapter.lastSession().closed).toBe(false);
+    ctx.host.dispose();
+  });
+
+  it('a Codex chat is never restarted', async () => {
+    const ctx = setup();
+    const id = 'codex-cccccccc-cccc-cccc-cccc-cccccccccccc';
+    ctx.host.create('/proj', { text: 'hi' }, { model: 'codex:default' }, id);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(result('r1'));
+    await settle();
+    expect(ctx.host.get(id)!.status).toBe('idle');
+    expect(ctx.host.restartWhenIdle(id)).toBe(false);
+    expect(fake.closed).toBe(false);
+    expect(ctx.adapter.started).toHaveLength(1);
+  });
+});
+
+describe('SessionHost.liveIn', () => {
+  it('liveIn lists live Claude chats in the same folder', async () => {
+    const ctx = setup();
+    const a = ctx.host.create('/p', { text: 'a' }, {}, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+    const b = ctx.host.create('/p/', { text: 'b' }, {}, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+    ctx.host.create('/other', { text: 'c' });
+    ctx.host.create(
+      '/p',
+      { text: 'x' },
+      { model: 'codex:default' },
+      'codex-cccccccc-cccc-cccc-cccc-cccccccccccc',
+    );
+    const paused = ctx.host.create('/p', { text: 'd' });
+    paused.pause();
+    expect(
+      ctx.host
+        .liveIn('/p')
+        .map((s) => s.sessionId)
+        .sort(),
+    ).toEqual([a.sessionId, b.sessionId]);
+    if (process.platform === 'win32') {
+      const w = ctx.host.create('C:\\Win\\P', { text: 'w' });
+      expect(ctx.host.liveIn('c:\\win\\p\\').map((s) => s.sessionId)).toEqual([w.sessionId]);
+    }
+  });
+});
+
+describe('SessionHost.restartAfterLoginChange', () => {
+  afterEach(() => {
+    login.othersPickUp = false;
+  });
+  const wake = (fake: ReturnType<FakeAdapter['lastSession']>, id: string, at: number) => {
+    fake.emit({
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id,
+            name: 'ScheduleWakeup',
+            input: { delaySeconds: 3600, prompt: '/loop check' },
+          },
+        ],
+      },
+      parent_tool_use_id: null,
+    } as never);
+    fake.emit({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] },
+      parent_tool_use_id: null,
+      tool_use_result: { scheduledFor: at },
+    } as never);
+  };
+  /** A turn Claude Code refuses because it is not signed in (spike L3). */
+  const failOnLogin = async (
+    s: { send(m: { text: string }): void },
+    fake: ReturnType<FakeAdapter['lastSession']>,
+    n: string,
+  ) => {
+    s.send({ text: 'go' });
+    fake.emit({
+      type: 'assistant',
+      uuid: `a-${n}`,
+      session_id: 's',
+      parent_tool_use_id: null,
+      error: 'authentication_failed',
+      message: {
+        id: `msg_${n}`,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Not logged in · Please run /login' }],
+      },
+    } as never);
+    fake.emit(result(`r-${n}`, { is_error: true, result: 'Not logged in · Please run /login' }));
+    await settle();
+  };
+  const notes = (ctx: ReturnType<typeof setup>, id: string) =>
+    ctx.host
+      .get(id)!
+      .snapshot(100)
+      .items.filter((i: ChatItem) => i.kind === 'system')
+      .map((i) => (i as { text: string }).text);
+
+  it('a sign-in waits for a turn but not for a /loop in a chat that failed on login', async () => {
+    const ctx = setup();
+    // A chat whose last turn failed on login, holding a /loop wake-up and a background task.
+    const { s: failed, fake: failedFake } = await idleChat(ctx, '/a');
+    wake(failedFake, 'w1', ctx.timers.now() + 60 * MIN);
+    failedFake.emit(result('r-wake'));
+    failedFake.emit(started('b1', { task_type: 'local_bash', is_backgrounded: true }));
+    await settle();
+    await failOnLogin(failed, failedFake, 'f');
+    ctx.timers.advance(33);
+    expect(failed.failedOnLogin).toBe(true);
+    expect(failed.scheduled).toBe(true);
+    expect(failed.runningTasks).toBe(1);
+    expect(failed.status).toBe('idle');
+    // A chat that works, holding a /loop wake-up.
+    const { s: looping, fake: loopingFake } = await idleChat(ctx, '/b');
+    wake(loopingFake, 'w2', ctx.timers.now() + 60 * MIN);
+    loopingFake.emit(result('r-wake2'));
+    await settle();
+    expect(looping.scheduled).toBe(true);
+    // A chat with nothing going on.
+    const { s: quiet, fake: quietFake } = await idleChat(ctx, '/c');
+
+    ctx.host.restartAfterLoginChange('signIn');
+
+    expect(failedFake.closed).toBe(true);
+    const again = ctx.host.get(failed.sessionId)!;
+    expect(again.live).toBe(true);
+    expect(again.failedOnLogin).toBe(false);
+    expect(notes(ctx, failed.sessionId)).toContain(RESTARTED_AFTER_SIGN_IN_NOTE);
+    expect(RESTARTED_AFTER_SIGN_IN_NOTE).toBe(
+      'Restarted after signing in. Start /loop again if you need it.',
+    );
+    expect(quietFake.closed).toBe(true);
+    expect(notes(ctx, quiet.sessionId)).not.toContain(RESTARTED_AFTER_SIGN_IN_NOTE);
+    // The working chat's /loop is kept: its restart waits as usual.
+    expect(loopingFake.closed).toBe(false);
+    expect(ctx.host.get(looping.sessionId)).toBe(looping);
+  });
+
+  it('a sign-in never restarts a chat that failed on login while a request is open', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    await failOnLogin(s, fake, 'f');
+    expect(s.failedOnLogin).toBe(true);
+    s.send({ text: 'again' });
+    const pending = fake.requestPermission('Bash', { command: 'x' }, { requestId: 'p1' });
+    await settle();
+    expect(s.status).toBe('needsYou');
+    ctx.host.restartAfterLoginChange('signIn');
+    expect(fake.closed).toBe(false);
+    s.respond('p1', { decision: 'deny' });
+    await pending;
+    fake.emit(result('r-again'));
+    await settle();
+    expect(fake.closed).toBe(true);
+    expect(ctx.host.get(s.sessionId)!.live).toBe(true);
+  });
+
+  it('a sign-in during a turn restarts that chat only after it', async () => {
+    const ctx = setup();
+    const { s: failed, fake: failedFake } = await idleChat(ctx, '/a');
+    await failOnLogin(failed, failedFake, 'f');
+    // Sent again before the sign-in finished: a turn is running.
+    failed.send({ text: 'retry' });
+    const working = ctx.host.create('/b', { text: 'long task' });
+    const workingFake = ctx.adapter.lastSession();
+    expect(failed.status).toBe('working');
+    expect(working.status).toBe('working');
+
+    ctx.host.restartAfterLoginChange('signIn');
+    expect(failedFake.closed).toBe(false);
+    expect(workingFake.closed).toBe(false);
+
+    failedFake.emit(result('r-retry'));
+    await settle();
+    expect(failedFake.closed).toBe(true);
+    expect(ctx.host.get(failed.sessionId)!.live).toBe(true);
+    expect(workingFake.closed).toBe(false);
+
+    workingFake.emit(result('r-long'));
+    await settle();
+    expect(workingFake.closed).toBe(true);
+    expect(ctx.adapter.lastSession().options.resume).toBe(working.sessionId);
+  });
+
+  it('a sign-in leaves Codex chats alone', async () => {
+    const ctx = setup();
+    const codex = ctx.host.create('/p', { text: 'hi' }, { model: 'codex:gpt-5.5' });
+    const fake = ctx.adapter.lastSession();
+    fake.emit(result('r1'));
+    await settle();
+    expect(codex.sessionId.startsWith('codex-')).toBe(true);
+    ctx.host.restartAfterLoginChange('signIn');
+    expect(fake.closed).toBe(false);
+  });
+
+  it('a sign-out restarts every live Claude chat, also when others pick up a login', async () => {
+    login.othersPickUp = true;
+    const ctx = setup();
+    const { s: quiet, fake: quietFake } = await idleChat(ctx, '/a');
+    const working = ctx.host.create('/b', { text: 'long task' });
+    const workingFake = ctx.adapter.lastSession();
+    // After a sign-in, a chat that works keeps its process when others pick up the login.
+    ctx.host.restartAfterLoginChange('signIn');
+    expect(quietFake.closed).toBe(false);
+
+    ctx.host.restartAfterLoginChange('signOut');
+    expect(quietFake.closed).toBe(true);
+    expect(ctx.host.get(quiet.sessionId)!.live).toBe(true);
+    // Never mid-turn: the working chat restarts when its turn ends.
+    expect(workingFake.closed).toBe(false);
+    workingFake.emit(result('r-long'));
+    await settle();
+    expect(workingFake.closed).toBe(true);
+    expect(ctx.adapter.lastSession().options.resume).toBe(working.sessionId);
+  });
+
+  it('a sign-out that drops a /loop says so in its own words', async () => {
+    const ctx = setup();
+    const { s: failed, fake: failedFake } = await idleChat(ctx, '/a');
+    wake(failedFake, 'w1', ctx.timers.now() + 60 * MIN);
+    failedFake.emit(result('r-wake'));
+    await settle();
+    await failOnLogin(failed, failedFake, 'f');
+    ctx.timers.advance(33);
+    expect(failed.scheduled).toBe(true);
+
+    ctx.host.restartAfterLoginChange('signOut');
+
+    expect(failedFake.closed).toBe(true);
+    expect(notes(ctx, failed.sessionId)).toContain(RESTARTED_AFTER_SIGN_OUT_NOTE);
+    expect(notes(ctx, failed.sessionId)).not.toContain(RESTARTED_AFTER_SIGN_IN_NOTE);
+    expect(RESTARTED_AFTER_SIGN_OUT_NOTE).toBe(
+      'Restarted after signing out. Start /loop again if you need it.',
+    );
   });
 });

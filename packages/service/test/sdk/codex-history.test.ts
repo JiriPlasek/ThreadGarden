@@ -63,6 +63,106 @@ const setup = (request: (method: string, params: Rec) => Promise<Rec> | Rec) => 
 };
 
 describe('native Codex history', () => {
+  it('reads descendant activity through native history without importing children as top-level chats', async () => {
+    const h = setup((method, p) =>
+      method === 'thread/read'
+        ? {
+            thread: thread(String(p.threadId), {
+              parentThreadId: p.threadId === B ? A : undefined,
+            }),
+          }
+        : method === 'thread/turns/list'
+          ? {
+              data: [
+                {
+                  id: 'turn',
+                  startedAt: 100,
+                  completedAt: 200,
+                  status: 'completed',
+                  items: [
+                    {
+                      id: 'user',
+                      type: 'userMessage',
+                      content: [{ type: 'text', text: 'Child prompt' }],
+                    },
+                    { id: 'reply', type: 'agentMessage', text: 'Child report' },
+                  ],
+                },
+              ],
+              nextCursor: null,
+            }
+          : {},
+    );
+    h.store.save({
+      id: OWN,
+      threadId: A,
+      cwd: dir,
+      createdAt: 100000,
+      updatedAt: 200000,
+      native: true,
+    });
+    const messages = await h.history.subagentMessages(OWN, `codex-agent-${B}`);
+    expect(messages.some((m) => JSON.stringify(m.message).includes('Child report'))).toBe(true);
+    expect(h.store.recordForThread(B)).toBeUndefined();
+    expect(await h.history.subagentMessages(OWN, C)).toEqual([]);
+    expect(
+      h.calls.filter((c) => c.method === 'thread/turns/list').every((c) => c.params.threadId === B),
+    ).toBe(true);
+  });
+  it('reads a thread paginated when either Codex or the saved record says it is', async () => {
+    const h = setup((method) =>
+      method === 'thread/read'
+        ? { thread: thread(A, { historyMode: 'legacy', turns: [] }) }
+        : { data: [], nextCursor: null },
+    );
+    h.store.save({
+      id: OWN,
+      threadId: A,
+      cwd: dir,
+      native: true,
+      historyMode: 'paginated',
+      createdAt: 100000,
+      updatedAt: 200000,
+    });
+    await h.history.messages(OWN);
+    expect(h.calls.some((c) => c.method === 'thread/turns/list')).toBe(true);
+  });
+
+  it('checks a child thread’s ancestry once, within a bounded depth, on one connection per home', async () => {
+    // A chain deeper than any real nesting: refused without walking it all.
+    const deep = Array.from(
+      { length: 20 },
+      (_, i) => `55555555-5555-4555-8555-${String(i).padStart(12, '0')}`,
+    );
+    const h = setup((method, p) => {
+      if (method !== 'thread/read') return { data: [], nextCursor: null };
+      const id = String(p.threadId);
+      const at = deep.indexOf(id);
+      const parentThreadId =
+        id === B ? C : id === C ? A : at >= 0 ? (deep[at + 1] ?? A) : undefined;
+      return { thread: thread(id, { parentThreadId }) };
+    });
+    h.store.save({
+      id: OWN,
+      threadId: A,
+      cwd: dir,
+      home: '/other-home',
+      native: true,
+      createdAt: 100000,
+      updatedAt: 200000,
+    });
+    await h.history.subagentMessages(OWN, `codex-agent-${B}`);
+    await h.history.subagentMessages(OWN, `codex-agent-${B}`);
+    const reads = h.calls.filter((c) => c.method === 'thread/read');
+    // The child itself twice, its ancestry (B → C → A) checked the first time only.
+    expect(reads.map((c) => c.params.threadId)).toEqual([B, C, B]);
+    expect(await h.history.subagentMessages(OWN, `codex-agent-${deep[0]}`)).toEqual([]);
+    expect(
+      h.calls.filter((c) => c.method === 'thread/read').length - reads.length,
+    ).toBeLessThanOrEqual(9);
+    expect(h.envs.filter((e) => e.CODEX_HOME === '/other-home')).toHaveLength(1);
+  });
+
   it('imports every page including archives, excludes child threads, and keeps existing Threadgarden ids', async () => {
     const h = setup((method, p) =>
       method === 'thread/list'

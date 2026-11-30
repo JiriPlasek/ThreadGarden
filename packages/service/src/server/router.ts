@@ -6,16 +6,10 @@ import {
   type Response,
   type Result,
 } from '@threadgarden/protocol';
+import { ServiceError } from '../errors.js';
 
-export class ServiceError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'ServiceError';
-  }
-}
+/** Re-exported: most of the service throws it from here. */
+export { ServiceError };
 
 /**
  * Who is calling. `origin` has no default on purpose: a caller that forgot it

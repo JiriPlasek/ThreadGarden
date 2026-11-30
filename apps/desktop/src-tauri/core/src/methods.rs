@@ -361,6 +361,9 @@ pub const REFUSED: &[&str] = &[
     // Only for a chat of This PC (none on the phone); each call site handles the error.
     "chat.open",
     "chat.older",
+    "chat.timeline",
+    "chat.timelineDetail",
+    "chat.timelineClose",
     "chat.since",
     "chat.create",
     "chat.continue",
@@ -420,6 +423,27 @@ pub const REFUSED: &[&str] = &[
     "away.queue",
     "away.cancel",
     "away.retry",
+    // A chat's MCP servers: the phone's own core has no chats.
+    "mcp.list",
+    "mcp.approve",
+    "mcp.signIn",
+    "mcp.submitCallback",
+    "mcp.act",
+    "mcp.add",
+    "mcp.remove",
+    "chat.wake",
+    // A chat's `!` commands: the phone's own core has no chats.
+    "shell.start",
+    "shell.input",
+    "shell.resize",
+    "shell.stop",
+    "shell.get",
+    // Signing in to Claude happens on a machine's own Claude Code: the phone's own core has none.
+    "claude.account",
+    "claude.signIn",
+    "claude.signInCode",
+    "claude.signInCancel",
+    "claude.signOut",
     // The desktop's plug setup dialog (finding and naming a plug): the phone takes typed details.
     "power.probe",
     "power.pairPlug",

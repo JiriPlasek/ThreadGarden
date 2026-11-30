@@ -25,6 +25,15 @@ export const baseName = (path: string): string =>
 export const externalLabel = (s: Pick<ChatSummary, 'external'>): string =>
   s.external ? `Running outside Threadgarden (${s.external.kind})` : '';
 
+/**
+ * The token count's tooltip, in plain words. The count includes cache reads,
+ * which count again on every turn, so it says so rather than look like what
+ * was typed and read; and it is the indexed history's, so it moves after a
+ * turn, not during one.
+ */
+export const volumeTitle = (tokens: number): string =>
+  `${tokens.toLocaleString('en-US')} tokens processed, including cache reads. Updated after each turn.`;
+
 /** DOM id of a chat's tab, from its chat key (the chat panel is labelled by it). */
 export const tabId = (key: string): string => `tab-${key}`;
 

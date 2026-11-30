@@ -1,10 +1,101 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+/** How far ahead of the clock a `sortAt` source may be; later times are ignored (`Db.raiseSortAt`). */
+export const SORT_AT_AHEAD_MS = 60_000;
+
+/** Now, in ms, plus `SORT_AT_AHEAD_MS`: source times past it are ignored. */
+const CAP = `(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) + ${SORT_AT_AHEAD_MS})`;
+
+/**
+ * What the sidebar sorts by: each chat's last user message or handoff, raised
+ * and never lowered (`Db.raiseSortAt`), with the chat's project copied in so a
+ * project's page walks its own index. A table of its own, kept apart from
+ * `sessions` (which re-indexing rewrites), and every statement is safe to run
+ * again: `ensureSidebarOrder` runs it at each open whatever the step count says.
+ *
+ * Chats new to it start where their last turn ended, as well as it is known:
+ * Threadgarden's own record of it, else their last message (statistics), else
+ * their last change. That keeps a chat used recently near the top after the
+ * upgrade, with no transcript read again.
+ *
+ * `sidebar_seen` holds the statistics' last message and the recorded turn end
+ * this build last took into account for each chat (`Db.replaceStats`,
+ * `Db.setTurnEnded`), so an open can tell what an older build changed since
+ * (`SIDEBAR_CATCH_UP`).
+ */
+const SIDEBAR_ORDER = `
+  CREATE TABLE IF NOT EXISTS sidebar_order (
+    session_id TEXT PRIMARY KEY,
+    project_id TEXT,
+    sort_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS sidebar_order_at ON sidebar_order (sort_at DESC, session_id);
+  CREATE INDEX IF NOT EXISTS sidebar_order_project
+    ON sidebar_order (project_id, sort_at DESC, session_id);
+  CREATE TABLE IF NOT EXISTS sidebar_seen (
+    session_id TEXT PRIMARY KEY,
+    stats_at INTEGER,
+    turn_at INTEGER
+  );
+  INSERT INTO sidebar_order (session_id, project_id, sort_at)
+    SELECT s.session_id, s.project_id, MAX(
+      COALESCE(CASE WHEN st.last_at <= ${CAP} THEN st.last_at END, MIN(s.last_modified, ${CAP})),
+      COALESCE(CASE WHEN t.last_turn_ended_at <= ${CAP} THEN t.last_turn_ended_at END, 0))
+    FROM sessions s
+    LEFT JOIN stats_sessions st ON st.session_id = s.session_id
+    LEFT JOIN turn_state t ON t.session_id = s.session_id
+    WHERE NOT EXISTS (SELECT 1 FROM sidebar_order o WHERE o.session_id = s.session_id);
+  INSERT OR IGNORE INTO sidebar_seen (session_id, stats_at, turn_at)
+    SELECT s.session_id, st.last_at, t.last_turn_ended_at
+    FROM sessions s
+    LEFT JOIN stats_sessions st ON st.session_id = s.session_id
+    LEFT JOIN turn_state t ON t.session_id = s.session_id;
+`;
+
+const EXTERNAL_ARCHIVES = `
+  CREATE TABLE IF NOT EXISTS external_archives (
+    session_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    activity_at INTEGER NOT NULL
+  );
+  `;
+
+/**
+ * Each session's token total (input, output, cache reads and writes) on its
+ * `stats_sessions` row, so a chat list joins one row per chat instead of
+ * summing its `stats_days`. SQLite has no `ADD COLUMN IF NOT EXISTS`, so this
+ * checks first; it also runs at every open (`openDb`): a database whose
+ * `user_version` counted another branch's step at this index still gets the
+ * column, and one that already has it is left alone. Existing statistics are
+ * summed once, when the column is added: in the same savepoint, so a crash
+ * between the two never leaves the column there with its totals unfilled (a
+ * savepoint, unlike BEGIN, also nests inside `migrate`'s transaction).
+ */
+export const ensureStatsTotals = (db: DatabaseSync): void => {
+  const columns = db.prepare("PRAGMA table_info('stats_sessions')").all();
+  if (columns.length === 0 || columns.some((c) => c.name === 'total_tokens')) return;
+  db.exec('SAVEPOINT stats_totals');
+  try {
+    db.exec(`
+      ALTER TABLE stats_sessions ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;
+      UPDATE stats_sessions SET total_tokens = COALESCE((
+        SELECT SUM(d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_creation_tokens)
+        FROM stats_days d WHERE d.session_id = stats_sessions.session_id), 0);
+    `);
+    db.exec('RELEASE stats_totals');
+  } catch (e) {
+    db.exec('ROLLBACK TO stats_totals');
+    db.exec('RELEASE stats_totals');
+    throw e;
+  }
+};
+
 /**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
- * have run; every statement is also `IF NOT EXISTS`, so re-running is harmless.
+ * have run; every statement is also `IF NOT EXISTS` (a function step checks
+ * first), so re-running is harmless.
  */
-const steps: string[] = [
+const steps: (string | ((db: DatabaseSync) => void))[] = [
   `
   CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -357,6 +448,12 @@ const steps: string[] = [
     mode TEXT NOT NULL
   );
   `,
+  // The state a pid-less background session was archived in (see `ensured`).
+  EXTERNAL_ARCHIVES,
+  // Each chat's token total, for the chat lists (`ensureStatsTotals`).
+  ensureStatsTotals,
+  // What the sidebar sorts by (`Db.raiseSortAt`); `ensureSidebarOrder` runs it at every open too.
+  SIDEBAR_ORDER,
   `
   CREATE TABLE IF NOT EXISTS chat_continuations (
     session_id TEXT PRIMARY KEY,
@@ -367,6 +464,14 @@ const steps: string[] = [
   `,
 ];
 
+/**
+ * Tables re-created (when missing) on every full migration. Steps are counted,
+ * so when two branches each append one at the same index, a database migrated by
+ * one build already has that `user_version` and the other build's step never
+ * runs. A table the service reads on every poll must not depend on that.
+ */
+const ensured: string[] = [EXTERNAL_ARCHIVES];
+
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
 export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined;
@@ -374,7 +479,9 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
   while (version < Math.min(upTo, steps.length)) {
     db.exec('BEGIN');
     try {
-      db.exec(steps[version] as string);
+      const step = steps[version]!;
+      if (typeof step === 'string') db.exec(step);
+      else step(db);
       version++;
       db.exec(`PRAGMA user_version = ${version}`);
       db.exec('COMMIT');
@@ -383,4 +490,49 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
       throw e;
     }
   }
+  if (upTo >= steps.length) for (const sql of ensured) db.exec(sql);
+};
+
+/**
+ * What an older Threadgarden, run on this database since, left behind (once
+ * per change: `sidebar_seen` then matches again):
+ * - rows of chats it deleted, which would keep their project ranked (rows
+ *   without a project are chats not indexed yet: kept);
+ * - chats it read again: their statistics are marked out of date, so the
+ *   backfill reads them with this build's rules (`Db.replaceStats`: the last
+ *   user message, the reply that ended a turn not running);
+ * - turn ends it recorded: Threadgarden's own clock, a handoff as they come.
+ * Times past the clock are never taken, so nothing climbs again at each start.
+ */
+const SIDEBAR_CATCH_UP = `
+  DELETE FROM sidebar_order WHERE project_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = sidebar_order.session_id);
+  DELETE FROM sidebar_seen
+    WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = sidebar_seen.session_id)
+      AND NOT EXISTS (SELECT 1 FROM turn_state t WHERE t.session_id = sidebar_seen.session_id);
+  UPDATE stats_sessions SET version = 0 WHERE session_id IN (
+    SELECT st.session_id FROM stats_sessions st
+    JOIN sidebar_seen v ON v.session_id = st.session_id
+    WHERE st.last_at IS NOT v.stats_at);
+  UPDATE sidebar_order SET sort_at = t.last_turn_ended_at
+    FROM turn_state t JOIN sidebar_seen v ON v.session_id = t.session_id
+    WHERE t.session_id = sidebar_order.session_id
+      AND t.last_turn_ended_at IS NOT v.turn_at
+      AND t.last_turn_ended_at <= ${CAP}
+      AND t.last_turn_ended_at > sidebar_order.sort_at;
+  UPDATE sidebar_seen SET turn_at = t.last_turn_ended_at
+    FROM turn_state t
+    WHERE t.session_id = sidebar_seen.session_id AND t.last_turn_ended_at IS NOT sidebar_seen.turn_at;
+`;
+
+/**
+ * Makes sure `sidebar_order` exists and has a row for every chat, whatever
+ * `user_version` says: another branch's step may have taken this one's number
+ * (both run at most once per database), or an older Threadgarden may have
+ * indexed chats since. Then catches up with what an older Threadgarden did
+ * meanwhile (`SIDEBAR_CATCH_UP`). A few milliseconds at 10,000 chats.
+ */
+export const ensureSidebarOrder = (db: DatabaseSync): void => {
+  db.exec(SIDEBAR_ORDER);
+  db.exec(SIDEBAR_CATCH_UP);
 };
