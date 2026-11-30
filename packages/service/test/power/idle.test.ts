@@ -15,7 +15,13 @@ import { Router } from '../../src/server/router.js';
 import { startService } from '../../src/main.js';
 import { generateCorpus } from '../../src/testing/corpus.js';
 
-type S = { live: boolean; status: ChatStatus; runningAgents?: number; lastActivity?: number };
+type S = {
+  live: boolean;
+  status: ChatStatus;
+  runningAgents?: number;
+  scheduled?: boolean;
+  lastActivity?: number;
+};
 type E = { status?: string; state?: string };
 
 const MIN = 60_000;
@@ -37,6 +43,16 @@ const rig = (o: { minutes?: number | null } = {}) => {
 };
 
 describe('idle: what is busy', () => {
+  it('a live idle chat holding a /loop timer is busy', () => {
+    const { s, m } = rig();
+    s.sessions = [{ live: true, status: 'idle', scheduled: true }];
+    m.tick();
+    expect(m.busy).toBe(true);
+    s.sessions = [{ live: false, status: 'paused', scheduled: true }];
+    m.tick();
+    expect(m.busy).toBe(false);
+  });
+
   it('needsYou without running tasks is idle; working is busy; an external busy session is busy', () => {
     const { s, m } = rig();
     s.sessions = [{ live: true, status: 'needsYou' }];
@@ -331,6 +347,7 @@ describe('power on a service', () => {
       installSignalHandlers: false,
       headless,
       host: null,
+      shell: { pty: null }, // the capability list below doesn't depend on the PTY module
       ...(headless ? { remote: { addresses: ['127.0.0.1'], port: 0 } } : {}),
       logger: { debug() {}, info() {}, warn() {}, error() {}, flush: async () => {} },
     });
@@ -372,6 +389,9 @@ describe('power on a service', () => {
       'projects',
       'move',
       'away',
+      'mcp',
+      'mcp-config',
+      'claude-login',
       'power',
     ]);
     await h.close();
@@ -382,6 +402,9 @@ describe('power on a service', () => {
       'projects',
       'move',
       'away',
+      'mcp',
+      'mcp-config',
+      'claude-login',
     ]);
     await d.close();
   });
@@ -394,7 +417,15 @@ describe('power on a service', () => {
         { clientId: 't', origin: 'local' },
       )) as { result: { machine: { platform: string; capabilities: string[] } } };
       expect(hello.result.machine.platform).toBe('win32');
-      expect(hello.result.machine.capabilities).toEqual(['remote', 'projects', 'move', 'away']);
+      expect(hello.result.machine.capabilities).toEqual([
+        'remote',
+        'projects',
+        'move',
+        'away',
+        'mcp',
+        'mcp-config',
+        'claude-login',
+      ]);
       const power = await svc.router.dispatch(
         { id: 2, method: 'power.status', params: {} },
         { clientId: 't', origin: 'local' },

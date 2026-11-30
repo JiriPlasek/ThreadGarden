@@ -33,6 +33,9 @@ import {
   type UserInput,
 } from '../../chat/live-session.js';
 import { Normalizer, type LastReply } from '../../chat/normalize.js';
+import { projectTimeline, type TimelineProjection } from '../../chat/timeline.js';
+import { observationChars, type TimelineObservation } from '../../chat/timeline-activity.js';
+import { createTimelineReads } from '../../chat/timeline-reads.js';
 import type { SessionHost } from '../../chat/session-host.js';
 import type { ChatTitles } from '../../chat/titles.js';
 import type { ResumeCheck } from '../../external/resume-safety.js';
@@ -136,10 +139,25 @@ type CacheEntry = {
   /** For history-only chats: the indexed `lastModified:fileSize` at read time. */
   key: string | undefined;
   items: ChatItem[];
+  /** Reply timing, only once the Timeline read this chat (counted in `chars`). */
+  observations?: ReadonlyMap<string, TimelineObservation>;
+  /** The Timeline built from this history (counted in `chars`), for one `revision`. */
+  timeline?: { revision: string; minute?: number; projection: TimelineProjection; chars: number };
   /** The history's last main-thread reply (the header's fallback). */
   lastReply: LastReply | undefined;
   chars: number;
 };
+
+/**
+ * Items as `chat.open` / `chat.older` send them: a history prompt saved without a
+ * timestamp has no `ts` here, but a desktop from before the Timeline requires
+ * one on user items (its local service rejects a copy without it, `copies.saveChat`).
+ * It never shows it, so it gets 0, which every newer reader takes as unknown.
+ */
+const onWire = (items: ChatItem[]): ChatItem[] =>
+  items.some((i) => i.kind === 'user' && i.ts === undefined)
+    ? items.map((i) => (i.kind === 'user' && i.ts === undefined ? { ...i, ts: 0 } : i))
+    : items;
 
 /** A turn is under way: the history's last turn has not ended. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
@@ -260,6 +278,21 @@ const storedModels = (value: unknown): Model[] | undefined => {
   return ok ? (value as Model[]) : undefined;
 };
 
+/** Where the last slash-command list is kept: overall, and per project (`:` + cwd). */
+const COMMANDS_KEY = 'claudeCommands';
+const storedCommands = (value: unknown): Command[] | undefined => {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const ok = value.every(
+    (c: unknown) =>
+      !!c &&
+      typeof c === 'object' &&
+      typeof (c as Command).name === 'string' &&
+      typeof (c as Command).description === 'string' &&
+      typeof (c as Command).argumentHint === 'string',
+  );
+  return ok ? (value as Command[]) : undefined;
+};
+
 export type ChatHandlers = {
   /** What `chat.send` does (scheduled sends go out through it). */
   send: (p: {
@@ -274,6 +307,10 @@ export type ChatHandlers = {
    * drops its cached view, so the next read starts afresh (a move).
    */
   release: (sessionId: string) => void;
+  /** The chat's live session, resuming it first when Threadgarden is not running it. */
+  resumedOrLive: (sessionId: string) => Promise<LiveSession>;
+  /** Returns an archived or held chat to Active (a send or a command uses it). */
+  activate: (sessionId: string) => void;
 };
 
 export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): ChatHandlers => {
@@ -289,7 +326,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     historyCache.delete(sessionId);
   };
   const commandsByCwd = new Map<string, Command[]>();
-  let lastCommands: Command[] | undefined;
+  let lastCommands: Command[] | undefined = storedCommands(db.getUiState(COMMANDS_KEY));
   let lastModels: Model[] | undefined = storedModels(db.getUiState(CLAUDE_MODELS_KEY));
 
   const changed = (sessionIds: string[]) =>
@@ -381,7 +418,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const historyItems = async (
     sessionId: string,
-  ): Promise<{ items: ChatItem[]; lastReply: LastReply | undefined }> => {
+    observe = false,
+  ): Promise<{
+    items: ChatItem[];
+    lastReply: LastReply | undefined;
+    observations?: ReadonlyMap<string, TimelineObservation> | undefined;
+  }> => {
     const owner = host.get(sessionId);
     const row = owner ? undefined : db.getSession(sessionId);
     const key = row ? `${row.lastModified}:${row.fileSize}` : undefined;
@@ -389,43 +431,58 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const valid = owner
       ? hit?.owner === owner
       : hit?.owner === undefined && key !== undefined && hit?.key === key;
-    if (hit && valid) {
+    // The Timeline needs reply timing, which a plain read does not record: it reads once more.
+    if (hit && valid && (!observe || hit.observations)) {
       historyCache.delete(sessionId); // most recently used last
       historyCache.set(sessionId, hit);
       return hit;
     }
     const messages = await adapter.getSessionMessages(sessionId, historyOf(sessionId));
     deps.onHistoryRead?.(sessionId, messages);
-    const normalizer = new Normalizer({ turnEnds: true, imageNumbers: (u) => db.imageNumbers(u) });
+    const normalizer = new Normalizer({
+      turnEnds: true,
+      imageNumbers: (u) => db.imageNumbers(u),
+      observe,
+    });
     const byId = new Map<string, ChatItem>();
     for (const m of messages) for (const item of normalizer.push(m).items) byId.set(item.id, item);
     for (const item of normalizer.finish().items) byId.set(item.id, item);
     const items = [...byId.values()];
     const lastReply = normalizer.lastReply();
+    const observations = observe ? normalizer.activityTimes() : undefined;
     forget(sessionId);
     // Only cache what has a validity window; and only if the chat was not
     // taken over or released while the read ran.
     if ((owner && host.get(sessionId) === owner) || (!owner && key !== undefined)) {
-      const chars = items.reduce((n, i) => n + itemChars(i), 0);
-      historyCache.set(sessionId, { owner, key, items, lastReply, chars });
+      const chars =
+        items.reduce((n, i) => n + itemChars(i), 0) +
+        (observations ? observationChars(observations) : 0);
+      historyCache.set(sessionId, {
+        owner,
+        key,
+        items,
+        lastReply,
+        chars,
+        ...(observations ? { observations } : {}),
+      });
       cachedChars += chars;
       for (const old of historyCache.keys()) {
         if (cachedChars <= cacheBudget || old === sessionId) break;
         forget(old);
       }
     }
-    return { items, lastReply };
+    return { items, lastReply, observations };
   };
 
   /**
    * What the history says for the header, beneath whatever a process reports:
-   * the last reply (when, the cache's lifetime) and the context it left, with
+   * the mode the chat continues in, the last reply (when, the cache's
+   * lifetime) and the context it left, with
    * the window size a run of this chat (or of its model) last reported when
    * there is one that fits.
    */
   const historyHeader = (sessionId: string, last: LastReply | undefined): ChatHeaderInfo => {
-    const mode = db.getPermissionMode(sessionId);
-    const permissions = mode === undefined ? {} : { permissionMode: mode };
+    const permissions = { permissionMode: host.permissionModeOf(sessionId) };
     if (!last) return permissions;
     const max = db.contextWindow(sessionId, last.model);
     const used = last.contextTokens;
@@ -457,6 +514,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const view = async (
     sessionId: string,
+    timeline = false,
   ): Promise<{
     items: ChatItem[];
     seq: number;
@@ -464,11 +522,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     tasks: ChatTask[];
     promptSuggestion?: PromptSuggestion | null;
     queued: QueuedMessage[];
+    /** Reply timing, for the Timeline (`timeline`) only. */
+    observations?: ReadonlyMap<string, TimelineObservation> | undefined;
   }> => {
     let history: ChatItem[];
     let lastReply: LastReply | undefined;
+    let observations: ReadonlyMap<string, TimelineObservation> | undefined;
     try {
-      ({ items: history, lastReply } = await historyItems(sessionId));
+      ({ items: history, lastReply, observations } = await historyItems(sessionId, timeline));
     } catch (err) {
       // A chat Threadgarden runs may not have a transcript yet; a history-only chat needs one.
       if (!host.get(sessionId)) throw err;
@@ -491,6 +552,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         header: fallback,
         tasks: [],
         queued: [],
+        observations,
       };
     }
     const snap = s.snapshot(Number.MAX_SAFE_INTEGER);
@@ -508,8 +570,117 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       tasks: snap.tasks,
       promptSuggestion: snap.promptSuggestion,
       queued: snap.queued,
+      ...(timeline
+        ? {
+            observations: new Map([...(observations ?? []), ...s.activityTimes()]),
+          }
+        : {}),
     };
   };
+
+  // ── Timeline: all of it runs only for Timeline reads (`chat.timeline*`) ──
+  const clock = deps.now ?? Date.now;
+  const timelineReads = createTimelineReads({
+    adapter,
+    historyOf,
+    now: clock,
+    onError: deps.onError,
+    itemChars,
+  });
+  const ownerIds = new WeakMap<LiveSession, number>();
+  let owners = 0;
+  /**
+   * What the chat's Timeline is built from, as a string: who holds it (or its
+   * indexed file), its event seq (items, tasks) and its status. Same string,
+   * same Timeline.
+   */
+  const timelineRevision = (sessionId: string): string => {
+    const s = host.get(sessionId);
+    let owner = 0;
+    if (s) {
+      owner = ownerIds.get(s) ?? ++owners;
+      ownerIds.set(s, owner);
+    }
+    const row = s ? undefined : db.getSession(sessionId);
+    const status = s?.status ?? catalog.summary(sessionId)?.status ?? '';
+    return `${owner}|${row ? `${row.lastModified}:${row.fileSize}` : ''}|${host.seqOf(sessionId)}|${status}`;
+  };
+  /** Rough memory weight of a built Timeline beyond the items it shares with the history. */
+  const projectionChars = (p: TimelineProjection): number => {
+    let refs = 0;
+    for (const items of p.items.values()) refs += items.length;
+    return p.blocks.length * 400 + refs * 16;
+  };
+
+  /**
+   * The chat's Timeline, built from its view only when something it shows
+   * changed: kept on the history cache entry (and its memory counted there),
+   * rebuilt each minute while a block runs (its activity reaches "now").
+   */
+  const timelineOf = async (
+    sessionId: string,
+  ): Promise<{ projection: TimelineProjection; revision: string }> => {
+    if (!catalog.summary(sessionId))
+      throw new ServiceError('NOT_FOUND', `Unknown chat ${sessionId}`);
+    timelineReads.touch(sessionId);
+    const revision = timelineRevision(sessionId);
+    const now = clock();
+    const minute = Math.floor(now / 60_000);
+    const cached = historyCache.get(sessionId)?.timeline;
+    if (
+      cached &&
+      cached.revision === revision &&
+      (cached.minute === undefined || cached.minute === minute)
+    ) {
+      return { projection: cached.projection, revision };
+    }
+    const v = await view(sessionId, true);
+    const status = host.get(sessionId)?.status;
+    const projection = projectTimeline(
+      v.items,
+      v.tasks,
+      status === 'working' || status === 'needsYou',
+      v.observations,
+      now,
+    );
+    const entry = historyCache.get(sessionId);
+    if (entry) {
+      const chars = projectionChars(projection);
+      cachedChars += chars - (entry.timeline?.chars ?? 0);
+      entry.chars += chars - (entry.timeline?.chars ?? 0);
+      entry.timeline = {
+        revision,
+        ...(projection.blocks.some((b) => b.status === 'running') ? { minute } : {}),
+        projection,
+        chars,
+      };
+      for (const old of historyCache.keys()) {
+        if (cachedChars <= cacheBudget || old === sessionId) break;
+        forget(old);
+      }
+    }
+    return { projection, revision };
+  };
+
+  router.register('chat.timeline', async (p) => {
+    const { projection, revision } = await timelineOf(p.sessionId);
+    const { blocks, pending } = await timelineReads.withAgentActivity(
+      p.sessionId,
+      projection,
+      revision,
+    );
+    return { blocks, ...(pending ? { pending: true as const } : {}) };
+  });
+  router.register('chat.timelineDetail', async (p) => {
+    const { projection } = await timelineOf(p.sessionId);
+    if (!projection.items.has(p.blockId))
+      throw new ServiceError('NOT_FOUND', 'This timeline block is no longer available');
+    return timelineReads.detail(p.sessionId, projection, p.blockId, p.offset);
+  });
+  router.register('chat.timelineClose', async (p) => {
+    timelineReads.close(p.sessionId);
+    return {};
+  });
 
   router.register('chat.open', async (p) => {
     if (!catalog.summary(p.sessionId)) {
@@ -518,8 +689,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const v = await view(p.sessionId);
     // Read after the view so a status change during the history read is reflected.
     const summary = catalog.summary(p.sessionId)!;
+    const shell = host.get(p.sessionId)?.command();
     const n = Math.max(0, Math.floor(p.tail));
-    const items = n === 0 ? [] : v.items.slice(-n);
+    const items = onWire(n === 0 ? [] : v.items.slice(-n));
     return {
       summary,
       header: v.header,
@@ -530,6 +702,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       promptSuggestion: v.promptSuggestion ?? null,
       queued: v.queued,
       movedTo: deps.awayTo?.(p.sessionId) ?? null,
+      ...(shell ? { shell } : {}),
     };
   });
 
@@ -538,7 +711,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const end = items.findIndex((i) => i.id === p.beforeItemId);
     if (end < 0) throw new ServiceError('NOT_FOUND', `No item ${p.beforeItemId} in this chat`);
     const start = Math.max(0, end - Math.max(1, Math.floor(p.limit)));
-    return { items: items.slice(start, end), hasMore: start > 0 };
+    return { items: onWire(items.slice(start, end)), hasMore: start > 0 };
   });
 
   router.register('chat.since', async (p) => {
@@ -671,6 +844,16 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return s;
   };
   router.register('chat.send', send);
+  // Protocol 12: starts the chat's process without a message (the MCP panel needs one to ask).
+  router.register('chat.wake', async (p) => {
+    if (deps.isMoving?.(p.sessionId)) {
+      throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being moved to another machine');
+    }
+    const away = deps.awayTo?.(p.sessionId);
+    if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
+    await resumedOrLive(p.sessionId);
+    return {};
+  });
 
   router.register('chat.markSeen', async (p) => {
     markSeen(p.sessionId);
@@ -691,6 +874,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   const release = (sessionId: string): void => {
     forget(sessionId); // the next read sees the live turns, or the chat's new history
+    timelineReads.forget(sessionId);
     if (!host.get(sessionId)) return;
     host.end(sessionId);
     changed([sessionId]);
@@ -814,12 +998,20 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         const list = (await s.supportedCommands()).map(toCommand);
         commandsByCwd.set(s.cwd, list);
         lastCommands = list;
+        if (list.length > 0) {
+          db.setUiState(`${COMMANDS_KEY}:${s.cwd}`, list);
+          db.setUiState(COMMANDS_KEY, list);
+        }
         return list;
       } catch (err) {
         deps.onError(err, `supportedCommands (session ${s.sessionId})`);
       }
     }
-    return (cwd === undefined ? undefined : commandsByCwd.get(cwd)) ?? lastCommands ?? [];
+    const own =
+      cwd === undefined
+        ? undefined
+        : (commandsByCwd.get(cwd) ?? storedCommands(db.getUiState(`${COMMANDS_KEY}:${cwd}`)));
+    return own ?? lastCommands ?? [];
   });
 
   router.register('chat.models', async (p) => {
@@ -849,5 +1041,5 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return [...(lastModels ?? []), ...codex];
   });
 
-  return { send, requireRunnable, release };
+  return { send, requireRunnable, release, resumedOrLive, activate };
 };

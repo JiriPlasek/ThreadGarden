@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
-import { markAllSeen, phoneCall, remoteCall } from './helpers';
+import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
 
 /**
  * The phone layout (phone plan, Task 12) at a phone's viewport with touch,
@@ -43,7 +43,8 @@ const openProject = async (page: Page): Promise<void> => {
 /** From the places: chat `sessionId` of tg-cli. */
 const openChat = async (page: Page, sessionId: string): Promise<void> => {
   await openProject(page);
-  await row(page, sessionId).tap();
+  // The list draws only the rows in view: scroll to it, as chats other specs made sit above.
+  await (await chatRow(page, sessionId)).tap();
   await expect(composer(page)).toBeVisible();
 };
 
@@ -495,4 +496,184 @@ test("the update notice opens the release's APK", async ({ page }) => {
   expect((await opened).url()).toMatch(
     /^https:\/\/github\.com\/JiriPlasek\/ThreadGarden\/releases\/download\/v.+\/threadgarden-.+\.apk$/,
   );
+});
+
+test('a chat row keeps its title and time beside both badges and a long token count', async ({
+  page,
+}) => {
+  // The widest row: 2 running, a scheduled message and "999.9K" (999,949 rounds no
+  // higher), made up on the way from Ubuntu's relay so nothing runs or gets sent.
+  const scheduled = {
+    id: 'phone-row-scheduled',
+    sessionId: 'session-3',
+    text: 'Carry on later',
+    imageCount: 0,
+    sendAt: Date.now() + 3_600_000,
+    createdAt: Date.now(),
+    state: 'pending',
+    afterLimitReset: false,
+    rescheduled: false,
+  };
+  await page.routeWebSocket(/127\.0\.0\.1/, (socket) => {
+    const server = socket.connectToServer();
+    const methods = new Map<unknown, string>();
+    socket.onMessage((data) => {
+      if (typeof data === 'string') {
+        const request = JSON.parse(data);
+        if (request.id !== undefined) methods.set(request.id, request.method);
+      }
+      server.send(data);
+    });
+    server.onMessage((data) => {
+      if (typeof data !== 'string') {
+        socket.send(data);
+        return;
+      }
+      const frame = JSON.parse(data);
+      const method = methods.get(frame.id);
+      if (method === 'scheduled.list' && Array.isArray(frame.result?.items)) {
+        frame.result.items = [...frame.result.items, scheduled];
+      } else if (frame.event === 'scheduled.changed' && Array.isArray(frame.data?.items)) {
+        frame.data.items = [...frame.data.items, scheduled];
+      } else if (Array.isArray(frame.result?.items)) {
+        frame.result.items = frame.result.items.map((item: { sessionId?: string }) =>
+          item.sessionId === 'session-3'
+            ? { ...item, runningTasks: 2, totalTokens: 999_949 }
+            : item,
+        );
+      } else {
+        socket.send(data);
+        return;
+      }
+      socket.send(JSON.stringify(frame));
+    });
+  });
+  await openPhone(page);
+  await openProject(page);
+  // Scrolled to: chats other specs made sit above it.
+  const chat = await chatRow(page, 'session-3');
+  const volume = chat.getByRole('img', { name: '999.9K tokens' });
+  await expect(volume).toHaveText('999.9K');
+  const badge = chat.getByRole('img', { name: /^1 scheduled message/ });
+  const running = chat.getByText('2 running', { exact: true });
+  const time = chat.locator('time');
+  const title = chat.getByText(await titleOf('session-3'), { exact: true });
+  for (const part of [badge, running, volume, time, title]) await expect(part).toBeVisible();
+  await expect(time).not.toHaveText('');
+
+  // In order on one line, all inside the screen: badges, count, time.
+  const box = async (l: Locator) => (await l.boundingBox())!;
+  const titleBox = await box(title);
+  const badgeBox = await box(badge);
+  const runningBox = await box(running);
+  const countBox = await box(volume);
+  const timeBox = await box(time);
+  expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(badgeBox.x);
+  expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(runningBox.x);
+  expect(runningBox.x + runningBox.width).toBeLessThan(countBox.x);
+  expect(countBox.x + countBox.width).toBeLessThan(timeBox.x);
+  expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  // The title gives way (truncated) but still shows a few letters.
+  const natural = await title.evaluate((e) => e.scrollWidth);
+  expect(titleBox.width).toBeGreaterThanOrEqual(Math.min(40, natural - 1));
+  await page.screenshot({ path: 'test-results/chat-volume-phone.png' });
+});
+
+test('timeline is available on the phone and opens turn details', async ({ page }) => {
+  await openPhone(page);
+  await openChat(page, 'session-3');
+  const picker = page.getByRole('group', { name: 'Chat view', exact: true });
+  await picker.getByRole('button', { name: 'Timeline', exact: true }).tap();
+  const timeline = page.getByRole('region', { name: 'Chat timeline' });
+  await expect(timeline).toBeVisible();
+  await expect(composer(page)).toBeHidden();
+  await expect(timeline.getByRole('group', { name: 'Color meanings' })).toBeVisible();
+  const turn = timeline.getByRole('button', { name: /^Turn:/ }).first();
+  await expect(turn).toBeVisible();
+  await page.screenshot({ path: 'test-results/timeline-phone.png' });
+  await turn.tap();
+  const details = page.getByRole('complementary', { name: 'Timeline details' });
+  await expect(details).toBeVisible();
+  await details.getByRole('button', { name: 'Close timeline details' }).tap();
+  await picker.getByRole('button', { name: 'Chat', exact: true }).tap();
+  await expect(composer(page)).toBeVisible();
+});
+
+test("the phone layout opens the MCP servers dialog from the chat's menu", async ({ page }) => {
+  await remoteCall('mock.mcpReset', {});
+  await openPhone(page);
+  await openChat(page, 'session-16');
+  await send(page, 'Hello from the MCP test');
+  await expect(page.getByText('This is the Threadgarden mock service answering.')).toBeVisible();
+  await page.getByRole('button', { name: 'Chat state' }).tap();
+  await page.getByRole('menuitem', { name: 'MCP servers…' }).tap();
+  const dialog = page.getByRole('dialog', { name: 'MCP servers (this chat)' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('mcp-row').filter({ hasText: 'github' })).toContainText(
+    'Connected',
+  );
+  await expect(dialog.getByTestId('mcp-row').filter({ hasText: 'mock-etoro' })).toContainText(
+    'Not approved',
+  );
+  await expect(dialog.getByRole('button', { name: '+ Add server' })).toBeVisible();
+  // Fits the screen.
+  const box = await dialog.boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(412);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});
+
+test('signs in a paired machine from the phone', async ({ page }) => {
+  // Ubuntu's mock starts with its sign-in expired (claude-login.spec.ts covers the rest);
+  // session-2 is its chat that fails on login, opened here without sending.
+  await remoteCall('mock.claudeLoginReset', {});
+  try {
+    await openPhone(page);
+    await openChat(page, 'session-2');
+    await send(page, '/login');
+
+    const dialog = page.getByRole('dialog', { name: `Sign in to Claude (${MACHINE})` });
+    await expect(dialog.getByTestId('claude-sign-in-link')).toHaveText(
+      'https://claude.ai/oauth/authorize?mock=1',
+    );
+    // Fits the screen.
+    const box = await dialog.boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(412);
+    await dialog.getByLabel('Paste the code claude.ai shows you').fill('MOCK-CODE');
+    await dialog.getByRole('button', { name: 'Sign in', exact: true }).tap();
+    await expect(dialog.getByRole('status')).toHaveText('Signed in as other@example.com.');
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(
+        async () =>
+          (await remoteCall<{ account: { email?: string } | null }>('claude.account', {})).account
+            ?.email,
+      )
+      .toBe('other@example.com');
+  } finally {
+    await remoteCall('mock.claudeLoginReset', {});
+    await remoteCall('chat.end', { sessionId: 'session-2' }).catch(() => undefined);
+  }
+});
+
+test('the phone layout runs a command and stops it with the button', async ({ page }) => {
+  await openPhone(page);
+  await openChat(page, 'session-15');
+  await send(page, 'Hello from the shell test');
+  await expect(page.getByText('This is the Threadgarden mock service answering.')).toBeVisible();
+  await send(page, '! sleep 60');
+  const block = page.locator('[data-shell-block]');
+  await expect(block).toBeVisible();
+  await expect(block).toContainText('Running ·');
+  // Fits the screen.
+  const box = await block.boundingBox();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(412);
+  // Tapped until it takes: a tap on the button while the chat still scrolls can miss it.
+  const stop = block.getByRole('button', { name: 'Stop' });
+  await expect(async () => {
+    if (await stop.isEnabled().catch(() => false)) await stop.tap({ timeout: 2_000 });
+    await expect(block).toContainText(/Stopping…|Stopped ·/, { timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
+  await expect(block).toContainText('Stopped ·');
+  await expect(block.getByRole('button', { name: 'Stop' })).toHaveCount(0);
 });

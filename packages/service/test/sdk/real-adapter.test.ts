@@ -6,7 +6,13 @@ import type {
   SDKUserMessage,
   StartOptions,
 } from '../../src/sdk/adapter.js';
-import { RealAdapter, USAGE_METHOD, usageReader, type SdkApi } from '../../src/sdk/real-adapter.js';
+import {
+  RealAdapter,
+  USAGE_METHOD,
+  usageReader,
+  effortReader,
+  type SdkApi,
+} from '../../src/sdk/real-adapter.js';
 
 /** A stand-in for the SDK's `Query`: an async generator plus the control methods. */
 const fakeQuery = (messages: SDKMessage[]) => {
@@ -21,6 +27,22 @@ const fakeQuery = (messages: SDKMessage[]) => {
     supportedModels: vi.fn(async () => []),
     accountInfo: vi.fn(async () => ({ apiProvider: 'firstParty' as const })),
     stopTask: vi.fn<(taskId: string) => Promise<void>>(async () => {}),
+    mcpServerStatus: vi.fn(async () => [{ name: 'a', status: 'connected' as const }]),
+    reconnectMcpServer: vi.fn<(name: string) => Promise<void>>(async () => {}),
+    toggleMcpServer: vi.fn<(name: string, enabled: boolean) => Promise<void>>(async () => {}),
+    mcpAuthenticate: vi.fn<(name: string, redirectUri?: string) => Promise<unknown>>(async () => ({
+      authUrl: 'http://auth/x',
+    })),
+    mcpSubmitOAuthCallbackUrl: vi.fn<(name: string, url: string) => Promise<unknown>>(async () => ({
+      ok: true,
+    })),
+    mcpClearAuth: vi.fn<(name: string) => Promise<unknown>>(async () => ({})),
+    claudeAuthenticate: vi.fn<(loginWithClaudeAi: boolean) => Promise<unknown>>(async () => ({
+      manualUrl: 'http://m',
+      automaticUrl: 'http://a',
+    })),
+    claudeOAuthCallback: vi.fn<(code: string, state: string) => Promise<unknown>>(async () => ({})),
+    claudeOAuthWaitForCompletion: vi.fn<() => Promise<unknown>>(async () => ({ done: true })),
     close: vi.fn(),
   });
 };
@@ -114,6 +136,36 @@ describe('RealAdapter.start', () => {
     ]);
     await expect(s.supportedModels()).resolves.toEqual([]);
     await expect(s.accountInfo()).resolves.toEqual({ apiProvider: 'firstParty' });
+  });
+
+  it('forwards login controls to the query', async () => {
+    const { q, adapter } = setup();
+    const s = adapter.start({ cwd: '/p' } as never);
+    await expect(s.login!.start()).resolves.toEqual({
+      manualUrl: 'http://m',
+      automaticUrl: 'http://a',
+    });
+    expect(q.claudeAuthenticate).toHaveBeenCalledWith(true);
+    await s.login!.submit('c', 's');
+    expect(q.claudeOAuthCallback).toHaveBeenCalledWith('c', 's');
+    await expect(s.login!.wait()).resolves.toEqual({ done: true });
+    expect(q.claudeOAuthWaitForCompletion).toHaveBeenCalledWith();
+  });
+
+  it('forwards MCP controls to the query', async () => {
+    const { q, adapter } = setup();
+    const s = adapter.start(startOptions);
+    await expect(s.mcp!.status()).resolves.toEqual([{ name: 'a', status: 'connected' }]);
+    await s.mcp!.reconnect('a');
+    expect(q.reconnectMcpServer).toHaveBeenCalledWith('a');
+    await s.mcp!.toggle('a', false);
+    expect(q.toggleMcpServer).toHaveBeenCalledWith('a', false);
+    await expect(s.mcp!.authenticate('a')).resolves.toEqual({ authUrl: 'http://auth/x' });
+    expect(q.mcpAuthenticate).toHaveBeenCalledWith('a', undefined);
+    await expect(s.mcp!.submitCallback('a', 'http://x/cb?code=1')).resolves.toEqual({ ok: true });
+    expect(q.mcpSubmitOAuthCallbackUrl).toHaveBeenCalledWith('a', 'http://x/cb?code=1');
+    await expect(s.mcp!.clearAuth('a')).resolves.toEqual({});
+    expect(q.mcpClearAuth).toHaveBeenCalledWith('a');
   });
 
   it('close ends the input stream and closes the query; later sends are dropped', async () => {
@@ -334,5 +386,32 @@ describe('RealAdapter usage reading', () => {
     const { adapter } = setup();
     expect(adapter.start(startOptions).usage).toBeUndefined();
     expect(usageReader({})).toBeUndefined();
+  });
+});
+
+describe('effective effort reading', () => {
+  it('reads the applied effort instead of the configured request', async () => {
+    const { q, adapter } = setup();
+    const read = vi.fn(async function (this: unknown) {
+      expect(this).toBe(q);
+      return { settings: { effortLevel: 'max' }, applied: { effort: 'high' } };
+    });
+    Object.assign(q, { getSettings: read });
+    await expect(adapter.start(startOptions).getEffort!()).resolves.toBe('high');
+    expect(read).toHaveBeenCalledWith();
+  });
+  it('distinguishes explicitly unapplied effort from an unsupported reader or response', async () => {
+    expect(effortReader({})).toBeUndefined();
+    await expect(
+      effortReader({ getSettings: async () => ({ applied: { effort: null } }) })!(),
+    ).resolves.toBeNull();
+    await expect(
+      effortReader({ getSettings: async () => ({ settings: { effortLevel: 'high' } }) })!(),
+    ).resolves.toBeUndefined();
+  });
+  it('reports a numeric budget as a number, so no old named level lingers', async () => {
+    await expect(
+      effortReader({ getSettings: async () => ({ applied: { effort: 31999 } }) })!(),
+    ).resolves.toBe(31999);
   });
 });

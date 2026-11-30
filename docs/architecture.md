@@ -50,7 +50,10 @@ flowchart TB
   because the Agent SDK, the only official programmatic interface to Claude
   Code, exists for TypeScript and Python only. Release builds run it as one
   esbuild bundle (`service.mjs`) on a Node.js runtime shipped as the Tauri
-  sidecar `threadgarden-node`.
+  sidecar `threadgarden-node`. The one native piece is the PTY module behind `!`
+  commands (`@lydell/node-pty`, prebuilt N-API binaries): esbuild leaves it
+  external and its files ship in `node_modules/` beside `service.mjs` (see
+  `!` commands under Live chats).
 - **Claude Code processes**: each live chat is one Agent SDK `query()` in
   streaming-input mode, which spawns the user's installed `claude`
   (`pathToClaudeCodeExecutable`; no fallback to the SDK's bundled binary) with
@@ -99,7 +102,7 @@ them to the service it starts (`THREADGARDEN_DATA_DIR`,
 `THREADGARDEN_LEGACY_DATA_DIR`), so the two never disagree. It looks for
 `service.json` in the new dir first, then in the old one: a pahub service
 still running there is reached (both subprotocols are offered), its `hello`
-reports an older protocol than the app's (11), so the UI shows the
+reports an older protocol than the app's (12), so the UI shows the
 incompatible screen, and **Restart service** stops it (the shell stops a
 service recorded in either dir). At start, before it takes its own lock, the
 service migrates once (`src/migrate-data-dir.ts`): when the new dir has no
@@ -124,10 +127,10 @@ a burst of more than 10 uncaught exceptions in a minute ends the process.
 Shutdown runs every step even if one fails, and always releases the lock.
 
 **Versions.** `hello` exchanges the protocol version and the service version.
-The local service must speak exactly the app's protocol (11); any other
+The local service must speak exactly the app's protocol (13); any other
 version is incompatible: the UI shows a blocking screen that offers to
 restart the service. A paired machine's service is accepted one version
-either way (9–11, `REMOTE_PROTOCOL_RANGE`; see Versions across machines
+either way (12–14, `REMOTE_PROTOCOL_RANGE`; see Versions across machines
 under [Protocol](#protocol)). The same protocol with a different
 service version (an app update while the old service still runs) shows a thin
 "older version" bar instead; Threadgarden never restarts the service on its own,
@@ -157,7 +160,18 @@ chat that is idle (no turn running, nothing waiting on the user) for 15 minutes
 paused, and the next message resumes it transparently. Pinned chats, chats
 waiting on the user and chats with a running background task (Ruling R29:
 closing the process would kill it) are never reclaimed. Closing a tab never
-ends a session.
+ends a session. A Codex chat reclaimed this way keeps a history fingerprint:
+size and modification time of its journal and Codex's rollout file, and the id
+of the last turn its own Codex process ran. The next send skips "Continue this
+chat here?" only when Codex's shared runtime (of the chat's own Codex home)
+answered and does not report the chat open, and a fresh read matches: same size
+and time, and Codex's newest turn is still that own turn. So a turn made in a
+terminal after the chat's own last turn, even before the reclaim or after a
+clock step back, makes it ask. An unreachable runtime, changed history, End and
+a service restart all ask as usual. Two blind spots: an independent `codex
+resume` in a terminal that is still open is invisible to the shared-runtime poll,
+so it is not detected when it has not run a turn yet, or when its last turn came
+before the chat's own last turn (the checkpoint then already includes it).
 **Stop** (or Esc) interrupts only the current turn: Threadgarden declares the SDK's
 `perTaskStopAffordance` (it renders a Stop per task, wired to `stop_task`), so
 the CLI spares running background agents and processes, which are stopped one
@@ -165,6 +179,178 @@ at a time from the Activity panel. Without the declaration the CLI would kill
 them on every interrupt. End session ends them with the process.
 **Stop all work** interrupts and closes every live Threadgarden session; the service
 keeps running.
+
+**MCP servers** (protocol 12; the design is
+`docs/superpowers/specs/2026-11-22-mcp-servers-design.md`, with what the spike
+found in [the spike results](superpowers/specs/2026-11-22-mcp-servers-spike-results.md)). A Claude chat's dialog ("MCP servers (this
+chat)", also `/mcp` and the chat menu) lists the servers the live session
+reports (`mcpServerStatus`) and drives them with `reconnectMcpServer` and
+`toggleMcpServer`. An SDK session has no "waiting for approval" state: a
+project server it has never been asked about just connects, and the only one
+it hides is one rejected earlier in the CLI. So **Not approved** means named in
+`<cwd>/.mcp.json` and absent from the status list, and only that raises the
+banner. Threadgarden reads only the server names in `.mcp.json`. The one file it
+writes is `<cwd>/.claude/settings.local.json` (the two approval lists):
+**Approve** adds the name to `enabledMcpjsonServers` and removes it from
+`disabledMcpjsonServers` (merging, keeping every other key; the file and
+folder are made when missing), then reconnects the server in this chat and in
+every other live chat in that folder. There is no restart in place and
+nothing approves a server without a click. **Turn off** is saved per project
+by Claude Code itself in `~/.claude.json` (Threadgarden never writes to the
+Claude config dir). No SDK message reports a status change, so the dialog polls
+`mcp.list` while it is open and the service refreshes on `system/init`.
+Sign-in uses three methods the SDK implements but does not declare
+(`mcpAuthenticate`, `mcpSubmitOAuthCallbackUrl`, `mcpClearAuth`); they sit in
+one typed wrapper in `real-adapter.ts`, **recheck them on every SDK update**.
+Sign-in links, pasted addresses and tokens only pass through request params and
+results: never an event, the database or the log. On a remote machine the
+browser can't reach the sign-in callback, so the dialog asks for the address
+the browser ended up at ("Paste the address from your browser's address bar").
+Claude Code saves the token after a sign-in but does not reconnect the server,
+so the dialog reconnects it after a pasted address and, on This PC, offers
+"I've signed in" to do the same.
+**Add server and Remove** (`mcp.add`, `mcp.remove`; the capability `mcp-config`, added at runtime
+beside `mcp`; the design is `docs/superpowers/specs/2026-11-24-mcp-add-server-design.md`, with what
+the spike found in [the spike results](superpowers/specs/2026-11-24-mcp-add-server-spike-results.md)).
+The dialog's **+ Add server** form and each row's **Remove** (with a confirmation) are there only on
+a machine that offers `mcp-config`. Threadgarden never writes Claude Code's config itself: the
+service runs Claude Code's own CLI, the same `claude` the SDK uses, in the chat's folder and with the
+chat's environment (`claude mcp add-json ... -` with the JSON on stdin, `claude mcp remove`; the
+child gets no `CLAUDECODE` or `CLAUDE_CODE_*` variables except `CLAUDE_CODE_GIT_BASH_PATH`, or the CLI refuses stdin). The scopes are
+**Me, this project** (`local`, the default), **Me, every project** (`user`) and **Everyone**
+(`project`, saved in the project's `.mcp.json`, which is usually committed). Remove shows only for
+servers whose `source` is one of those three, and removes from that scope only; claude.ai
+connectors and plugin servers get none. Header and environment values (API keys) are masked in the
+form, go to the CLI only on stdin (never in process arguments), and are never logged or put in an
+event, an error or the database; a refusal from Claude Code is shown word for word with any such
+value replaced by `•••`. The status entries of http servers carry header values in `config`, so no
+status entry is ever passed on, only the fields the protocol defines. A live chat picks an added
+server up by reconnecting it (`reconnectMcpServer`), which works in every scope. A removed server
+stays in the live session until its process restarts, so the service restarts the chat's process
+between turns: it waits for the turn to end, for open requests, queued messages and running tasks,
+and for 30 s of quiet on its periodic retry; until then the dialog says it disappears when the chat
+restarts. The mock fakes both (a removal shows at once there, so the restart line isn't covered
+by the end-to-end tests).
+A chat that isn't running offers **Wake the chat** (`chat.wake`), which goes
+through the same resume-safety check as sending. Codex chats have none of this.
+
+**`!` commands** (protocol 13; the design is
+`docs/superpowers/specs/2026-11-22-shell-commands-design.md`, with what the spike
+found in [the spike results](superpowers/specs/2026-11-22-shell-commands-spike-results.md)).
+In a Claude chat that has a session, a message that starts with `!` runs the
+rest as a shell command on the chat's machine, in the chat's folder, as the
+CLI's own `!` does. Each command is its own fresh pseudo-terminal
+(`shell/run.ts`, `@lydell/node-pty`), so `cd`, `export` and sudo's cache don't
+carry over. The command goes to the shell as one argument: on Linux and macOS
+the user's `$SHELL` when it is bash or zsh, else `bash`, run as `-lic`; on
+Windows Git Bash (`CLAUDE_CODE_GIT_BASH_PATH`, else found next to `git`), else
+`pwsh.exe` or `powershell.exe` with `-NoLogo -NoProfile -EncodedCommand`
+(`shell/shell-line.ts`). A chat has one command at a time (`SHELL_BUSY`); a Codex
+chat, or a chat with no session, answers `SHELL_UNSUPPORTED` and a leading `!`
+there (and in New chat) stays plain text. The window shows the command as a live
+terminal block (xterm, 24 rows, 5,000 lines of its own scrollback): keystrokes go
+to the process, so a sudo password or a `[Y/n]` is typed in the block. The service
+keeps the last 256 KB of output (`SHELL_SCROLLBACK_CHARS`) for a window that opens
+the chat later (`chat.open` carries the run, `shell.get` the scrollback), coalesces
+output into one `shell.output` event per 50 ms (at most 64 KB each) and caps it at
+512 KB/s: past that the excess is dropped and the screen gets a single
+"output skipped here: too fast to show" marker, so a flood never stalls the link or
+the window. Closing a tab or window doesn't stop a command; it redraws from the
+scrollback when the chat is opened again.
+
+When the command ends (by itself or by **Stop**), the service appends it to the
+chat without starting a turn, in the CLI's format: two user messages sent with
+`shouldQuery: false`, `<bash-input>CMD</bash-input>`, then
+`<bash-stdout>OUT</bash-stdout><bash-stderr></bash-stderr>` (tag-like text
+inside is escaped as the CLI does). `OUT` is the terminal's text with escape
+codes removed; past 30,000 characters only the end is kept, behind the note
+`Output too large (‹N› characters); only the last 30000 are kept.` (the CLI
+keeps the start in a file under `~/.claude`, which Threadgarden never writes
+to). Claude sees it with the next user message (during a turn, at its next
+step). Appending never changes the chat's status and never emits `chatFinished`:
+each such message makes the CLI send a `result` with `num_turns: 0`, which
+`LiveSession` ignores. Stop sends Ctrl-C, then kills the process tree after 3 s
+if it still runs. End session, Stop all work, Move to… (a running command is a
+busy reason, `command`), service shutdown and a crashed Claude process end a
+running command too; one ended that way is not appended ("Stopped when the
+session ended · not added to the chat"). A running `!` keeps its session from
+idle reclaim and counts as busy for the machine's idle shutdown (unlike
+background shells), and shows in **Running**. The PTY module loads at start; if
+it can't, the service omits the capability `shell` and the window doesn't offer
+`!` there ("Update ‹machine› to run ! commands here.").
+
+**Signing in to Claude** (protocol 14; the design is
+`docs/superpowers/specs/2026-11-27-claude-sign-in-design.md`, with what the spike
+found in [the spike results](superpowers/specs/2026-11-27-claude-sign-in-spike-results.md)).
+Signing in and out happens only from a Claude chat, for that chat's machine, on
+the desktop and on the phone. `/login` (or **Sign in to Claude** under a turn
+that failed on login) opens the sign-in dialog: Claude Code's own link, then the
+pasted code, as running `claude` in a terminal on a machine that isn't logged
+in. `/logout` asks first ("Sign out of Claude on ‹machine›?") and then signs
+Claude Code out there. Switching account is `/logout`, then `/login`. Both
+commands are Threadgarden's own in Claude chats even when the SDK reports them;
+a Codex chat sends them as text. A machine with the capability `claude-login`
+answers `claude.account` (the account its chats last reported, read from
+usage's stored account, and whether its sign-in has expired or is in progress)
+and sends the event `claude.account` when that changes. It never starts Claude
+just to answer. A turn that fails on login (`authentication_failed` on the
+assistant message) marks the sign-in expired and shows "Claude Code isn't
+signed in on ‹machine›, or its sign-in expired." with **Sign in to Claude** under
+it. A turn that works clears it. A chat whose process reports an API key or a
+cloud provider shows Claude Code's own error instead (a bad key isn't a missing
+sign-in).
+
+The sign-in uses the SDK's undeclared login controls (`claudeAuthenticate`,
+`claudeOAuthCallback`, `claudeOAuthWaitForCompletion`; `ClaudeLogin` in
+`claude-login/login.ts`). `claude.signIn` starts it and answers the manual link,
+which works from any device. The owner approves on claude.ai and pastes the code
+it shows: `claude.signInCode` hands it over and answers the new account.
+`claude.signInCancel` ends it. Every sign-in runs on a short-lived helper
+process in the home folder that gets no prompt, denies every tool, stays out of
+the chat lists and is closed when the sign-in ends (success, failure, cancel, a
+newer start, or 10 minutes). The chat's id in `claude.signIn` only says which
+chat asked: a chat's own process could be reclaimed or restarted in the middle
+of a sign-in. One sign-in per machine at a time: a new start
+replaces the old one. A wrong code ends the sign-in in Claude Code itself, so
+the error is `LOGIN_FAILED` with Claude Code's words and the dialog offers
+**Start again**. A machine on an API key or a cloud provider (Threadgarden's API
+key setting, or a key or provider in the chats' environment) answers
+`LOGIN_UNSUPPORTED`, and the dialog offers no **Start again**; `/login` in a chat
+whose header reports an API key says "‹machine› uses an API key, so there's no
+Claude sign-in." without asking the machine. The API-key-only build
+(`THREADGARDEN_API_KEY_ONLY`) doesn't advertise `claude-login`, and its service
+answers `claude.signIn` and `claude.signOut` with `LOGIN_UNSUPPORTED`.
+Threadgarden never writes Claude Code's login files: Claude Code's own sign-in
+does.
+
+`claude.signOut` ends a sign-in still open, runs Claude Code's own
+`claude auth logout` on the machine, publishes `claude.account` with no account
+and restarts every live Claude chat there, so none keeps the old login. A failure is `LOGIN_FAILED` in Claude Code's words, shown in the
+confirmation. A machine on an API key or a cloud provider answers
+`LOGIN_UNSUPPORTED`; for an API key the chat says "‹machine› uses an API key, so
+there's nothing to sign out of." (without asking, when the chat's header already
+reports an API key).
+
+After a sign-in or a sign-out, running Claude Code processes keep the old login,
+so every live Claude chat on that machine restarts between turns
+(`restartAfterLoginChange`, the restart MCP removals use: it waits for the turn,
+open requests, queued messages, running tasks, a `!` command and a `/loop`
+timer). A sign-out restarts them all even if running processes turn out to pick
+up a new login (`OTHERS_PICK_UP`, which only narrows the restart after a
+sign-in). A chat whose last turn failed on login can do nothing useful, so it
+restarts without waiting for tasks or a `/loop` timer, and says so if a loop was
+dropped ("Restarted after signing in. Start /loop again if you need it.", or
+"signing out"). A sign-in that was replaced or cancelled restarts nothing.
+Codex chats are never touched.
+
+The code, the links and the sign-in's `state` are never logged, and never put in
+an event, an error or the database: errors are scrubbed of them (and of any
+address or long token) before they leave the service, and the window keeps them
+only in the open dialog. The `claude.*` methods aren't local only: a paired
+desktop or phone signs a machine in through the relay. The phone's own core
+refuses them (it runs no Claude). On an older machine without `claude-login`,
+`/login` and `/logout` say "Update ‹machine› to sign in from here." (or "to sign
+out").
 
 **Activity panel** (v1.1 §2, v1.3 §2). Each live session folds the SDK's
 `system/task_*` and `background_tasks_changed` messages into a task list
@@ -210,25 +396,28 @@ service and the UI; the service validates every request.
   `chat.since`); **1001** when the local service stops. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
-- **Versions across machines.** The protocol is 11 (v1.4 was 5; 6 added power
+- **Versions across machines.** The protocol is 14 (v1.4 was 5; 6 added power
   control, 7 projects, 8 the usage state's account, 9 moving a chat, 10
-  updating a machine, 11 a machine that's away). The
-  desktop and its local service still need the exact version; a remote
-  service is accepted one version either way (10, 11 or 12 for a desktop on 11,
-  `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its own copy of the version in
-  `src-tauri/src/service.rs`). What a machine can do is read from the
-  capabilities in its `hello`, not from its version: the desktop offers power
-  control only with `power`, New project, Clone and Browse… only with
-  `projects`, a machine as a target of Move to… only with `move`, and a waiting message
-  for a machine only with `away`. A worker in WSL on a Windows PC also says
-  `host: 'wsl'` in its `machine` (an optional field, no new version; its
-  platform stays `linux`), and the desktop shows it as Windows (WSL). On an
-  older machine the New project and Clone tabs and Browse… show disabled with
-  "Update ‹machine› to use this", and Move to… lists it disabled with "Update
-  ‹machine› to move chats there"; power control without `power` isn't offered
-  at all. A method a service lacks still answers `METHOD_NOT_FOUND` (it
-  surfaces as any failed request). A machine outside that window shows as
-  needing attention ("Different Threadgarden version").
+  updating a machine, 11 a machine that's away, 12 MCP servers in the chat, 13
+  `!` commands in the chat, 14 signing in to Claude). The desktop and its local
+  service still need the exact version; a remote service is accepted one version
+  either way (13, 14 or 15 for a desktop on 14, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
+  own copy of the version in `src-tauri/src/service.rs`). What a machine can do
+  is read from the capabilities in its `hello`, not from its version: the
+  desktop offers power control only with `power`, New project, Clone and Browse…
+  only with `projects`, a machine as a target of Move to… only with `move`, and
+  a waiting message for a machine only with `away`, and the MCP servers banner,
+  dialog and menu item only with `mcp`, Add server and Remove only with
+  `mcp-config`, `!` only with `shell`, and Sign in, `/login` and `/logout` only
+  with `claude-login`. A worker in
+  WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
+  field, no new version; its platform stays `linux`), and the desktop shows it
+  as Windows (WSL). On an older machine the New project and Clone tabs and
+  Browse… show disabled with "Update ‹machine› to use this", and Move to… lists
+  it disabled with "Update ‹machine› to move chats there"; power control without
+  `power` isn't offered at all. A method a service lacks still answers
+  `METHOD_NOT_FOUND` (it surfaces as any failed request). A machine outside that
+  window shows as needing attention ("Different Threadgarden version").
 - **Requests** `{id, method, params}` → `{id, result}` or `{id, error: {code,
   message}}`. Error codes the UI acts on include `GAP`, `RESUME_BLOCKED`,
   `CLAUDE_MISSING`, `NOT_LIVE`, `NOT_FOUND`, `FORK_FAILED` and
@@ -237,8 +426,9 @@ service and the UI; the service validates every request.
   `chat.older`, `chat.since`, `chat.create`, `chat.send`, `chat.respond`,
   `chat.fork`, `chat.end`, model/mode/effort controls, `chat.resumeCheck`),
   Threadgarden-side metadata, drafts, UI state, settings, `files.suggest`,
-  `work.stopAll`, `service.shutdown`, `system.status` and (v1.3) `analytics.get`. `chat.markSeen`
-  records that the user has seen a chat's latest turn ("Your turn", below).
+  `work.stopAll`, `service.shutdown`, `system.status` and (v1.3)
+  `analytics.get`. `chat.markSeen` records that the user has seen a chat's
+  latest turn ("Your turn", below).
   v1.3 (protocol 3) adds `usage.get` (the account's plan usage; `refresh`
   asks a running chat for a fresh reading) and `scheduled.create`, `.list`,
   `.get`, `.update`, `.cancel` and `.sendNow` (below).
@@ -256,7 +446,29 @@ service and the UI; the service validates every request.
   `.abort`, `.importPart`, `.commit` and `.markMoved`, `movedTo` on
   `chat.open`, an optional `id` on `scheduled.create`, and the error codes
   `MOVING`, `MOVED`, `BUSY`, `TOO_LARGE`, `EXPIRED` and `ALREADY_HERE`
-  ([Moving a chat](#moving-a-chat)).
+  ([Moving a chat](#moving-a-chat)). Protocol 12 adds `mcp.list`, `.approve`,
+  `.signIn`, `.submitCallback` and `.act`, `chat.wake`, the event `mcp.changed`
+  and the capability `mcp` ("MCP servers" under Lifecycle); it also adds
+  `mcp.add` and `mcp.remove` under the runtime capability `mcp-config` (no
+  protocol bump). Protocol 13 adds `shell.start`, `.input`, `.resize`, `.stop`
+  and `.get`, the events `shell.run` and `shell.output`, `shell` (the run) on
+  `chat.open`, `command` as a busy reason of `move.check`, the errors
+  `SHELL_UNSUPPORTED`, `SHELL_BUSY`, `SHELL_NOT_RUNNING` and `SHELL_FAILED`, and
+  the capability `shell` (`!` commands under Lifecycle). Protocol 14 adds
+  `claude.account`, `.signIn`, `.signInCode`, `.signInCancel` and `.signOut`,
+  the event `claude.account`, `signIn` on a system item, the errors `LOGIN_FAILED`,
+  `LOGIN_NOT_STARTED` and `LOGIN_UNSUPPORTED`, and the capability
+  `claude-login` ("Signing in to Claude" under Lifecycle).
+  The Timeline adds `chat.timeline`, `chat.timelineDetail` and
+  `chat.timelineClose` (no protocol bump: a desktop facing a machine without
+  them gets `METHOD_NOT_FOUND`, shows "Timeline needs a newer service" and
+  ignores it for `chat.timelineClose`), timing fields on tool calls and system
+  items, and an optional `ts` on user items ("Timeline" under Data flows).
+  The stable sidebar order adds `sortAt` to chat summaries, projects and
+  `chat.status`, and `order: 'stable'` to `sessions.list` (no protocol bump:
+  a service that predates it ignores the param and sends no `sortAt`, and a
+  caller that does not ask gets the status-first order; "Sidebar order"
+  under Data flows).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -447,6 +659,48 @@ tab of a focused window (at once on `chatFinished`, otherwise after the tab
 has been shown for a moment, so tabs only passed through stay unread), and it
 posts the "finished — your turn" notification only for chats not on screen.
 
+**Sidebar order.** Chats and projects sort by `sortAt`: a chat's last user
+message or handoff (a turn that ended, a permission request or a question),
+never by streamed output or tool activity, which only the row's time label
+(`lastActivity`) shows. It is kept in Threadgarden's own `sidebar_order` table,
+raised and never lowered (`Db.raiseSortAt`), so opening a "Your turn" chat or
+answering its request leaves it where it is. What raises it: a message sent
+from Threadgarden (queued or not), a turn's end, a chat starting to wait on the
+user, a newer user message in a transcript the indexer reads again (one typed
+in a terminal) or, when no turn of the chat runs that Threadgarden or the
+poller knows of and the reply is a minute old, the reply that ended its last
+turn (a handoff Threadgarden did not see; an error reply counts), and what the poller sees of an
+external chat (it starts working from idle, it stops working, it starts
+waiting, it goes from waiting to idle; first seen, it counts from when its
+process started). A time more than a minute ahead of the clock is ignored,
+so a machine whose clock runs ahead cannot pin a chat at the top. A chat new to the index starts at its last
+change; on upgrade, chats start where their last turn ended as Threadgarden
+recorded it, else at their last message (statistics), else their last
+change, with no transcript read again. `sidebar_seen` keeps the statistics
+and turn end this build took into account per chat, so an open acts once on
+what an older Threadgarden changed since: its recorded turn ends raise their
+chats, the chats it read again get their statistics read again by these
+rules, and the rows of chats it deleted go. The table carries each chat's project
+and is indexed by `(sort_at, id)` and `(project, sort_at, id)`: `sessions.list`
+with `order: 'stable'` keyset-pages on it, a live or external chat taking its
+index row's place with its live summary and one not indexed yet merged in by
+its key, so the cursor holds no ids and a status change moves nothing (a
+cursor of another list or order is refused with `INVALID_PARAMS`). A chat
+raised above a cursor shows at the next reload. The project list takes each
+project's newest `sortAt` with one index lookup. The first `chat.status`
+after a message or a request carries the chat's new `sortAt` (only that one,
+not the header updates of a streaming turn), so the UI patches the row and
+moves it up in place. It refetches only for Needs you and Running (which list
+by status), for a machine that predates `sortAt`, and for a chat not loaded
+that rose above the last loaded one, after asking its summary whether the
+place lists it (project, bucket, hidden projects; a query's results take no
+chat in because it rose). Rises heard while a reload waits on a machine are
+applied to its answer, since each comes once. Across machines, the page of such a machine
+(its live chats first, by status) is sorted before it is merged, and a desktop
+that predates `sortAt` gets the status-first order it merges by. The agents
+strip asks for that order too: its first page of a bucket carries every live
+and external chat.
+
 **Buckets** (v1.2). Every chat is Active, On hold or Archived, stored in
 Threadgarden's own `chat_buckets` table. `sessions.list` takes the places `active`,
 `onHold` and `archived` (`all` is an alias of `active`), and a project place
@@ -459,9 +713,7 @@ whose time runs out (checked at startup and every 60 s) returns the chat to
 Active as `backFromHold`: listed under Needs you, announced with
 `chatBackFromHold`, and cleared by `chat.markSeen` (which the UI sends when the
 chat is viewed, as for unread chats) or a message. Bucket and project lists
-keep it at its recency position, like an unread history chat (Ruling R34), so
-the UI's Now section (which counts "Your turn" only for live and external
-chats) does not claim it. A hold that ends while its chat works or waits on
+keep it at its place in the sidebar order, like an unread history chat (Ruling R34). A hold that ends while its chat works or waits on
 the user is not flagged until the chat is idle, and so is not announced then;
 the UI announces it at its next connect. The UI announces holds that end
 together in one notification, and, once per hold, the ones that ended while no
@@ -510,9 +762,11 @@ Code writes one entry per content block, each repeating the API message's
 id and usage, so a message id counts once, with its last usage); tool calls
 by name and Agent/Task calls by `input.subagent_type` (tool-use ids count
 once); messages per day and hour; and the first and last message time.
-Subagent replies add tokens and tool calls but are not counted as
-messages; tool results, `isMeta`/compaction entries, subagent prompts and
-CLI envelopes other than typed commands are not user messages; replies of
+`getSessionMessages` returns the main conversation only (a subagent's own
+replies are in a transcript of their own), so subagents' tokens, tool calls
+and messages are not in these figures. Tool results, `isMeta`/compaction
+entries, subagent prompts and CLI envelopes other than typed commands are
+not user messages; replies of
 the `<synthetic>` model are skipped. Unknown shapes count as absent. A
 message without a timestamp takes the previous one's, else the session's
 creation time. The rows live in Threadgarden's `stats_sessions` (per-session
@@ -521,6 +775,11 @@ totals and a `version`), `stats_days`, `stats_hours`, `stats_tools` and
 whenever the session is indexed again and deleted with it. The same
 transaction adds and subtracts them in `stats_all_*`, the sums over every
 session, so the all-projects view never scans per session.
+`stats_sessions.total_tokens` (all four kinds, summed when the row is
+written) is what the chat lists show beside a chat's age
+(`ChatSummary.totalTokens`): a page joins one row per chat, and the reads
+over every chat that never show it (the catalog's corpus, analytics titles)
+leave it out.
 
 Sessions indexed before statistics existed (`version` missing or older
 than `STATS_VERSION`) are *backfilled*: after a full sync the indexer
@@ -555,6 +814,39 @@ Threadgarden runs is working and nothing since the latest user message streams,
 runs a tool or waits on the user (`quietTail` in `chat/rows.ts`), the list
 ends with a "Waiting for Claude…" row and the seconds waited; it appears after
 400 ms of quiet, so back-to-back outputs never make it flicker.
+
+**Timeline.** A chat can be shown as its Timeline instead (the Chat/Timeline
+switch in its header, chosen per chat and remembered for the app's run; every
+chat opens as Chat): calendar blocks for its turns and agents on a shared,
+folded time axis, with a strip of recorded activity per block and a details
+panel. The rule is that it costs nothing unless it is shown:
+
+- Opening a chat in the Chat view builds no timing data. A history read records
+  reply timing (`Normalizer` `observe`) only for the Timeline's own reads; the
+  one exception is a live session, which records it as messages stream in (a
+  few numbers per reply, bounded, kept across process restarts), because the
+  transcript is read only once while Threadgarden holds the chat.
+- `chat.timeline` builds the projection (`chat/timeline.ts`) from the chat's
+  view and keeps it on the history cache entry, counted in its budget, for one
+  revision of the chat (holder or indexed file, seq, status; each minute while
+  a block runs). Agents' activity comes from their own transcripts
+  (`getSubagentMessages`; for Codex, the child thread after checking it
+  descends from the chat), cached apart within a memory budget and read again
+  only when an agent settled, or at most once a minute while it may still
+  change and runs live or its parent changed. Reads go two at a time,
+  round-robin between chats; the first answer waits at most 1 s and then says
+  `pending`, and the desktop asks again.
+- `chat.timelineDetail` pages a block's messages: a turn's from the
+  projection, an agent's through the SDK's `limit`/`offset`, kept normalized so
+  a further page reads only what follows (a running agent's at most every 10 s
+  for new steps). An earlier item a later page updated comes back with it; the
+  desktop upserts by id. An unreadable agent falls back to what the chat shows
+  of it.
+- The desktop reads once on open, again on a change of the chat's seq
+  (debounced) and every 5 s only while a block runs; it draws only the blocks
+  near the viewport. Leaving the Timeline sends `chat.timelineClose`, which
+  drops the chat's waiting reads and frees its paged details; a machine without
+  it lets them lapse within 30 s, once no Timeline read renews them.
 
 **Attachment tags.** The plain-text contenteditable editor renders `[Image #N]`
 and `[Pasted text #N +K lines]` as non-editable, atomic attachment chips. On
@@ -1300,6 +1592,14 @@ no Claude Code, and the app contains no Node.
   no GitHub token is stored. A move ([Moving a chat](#moving-a-chat)) only
   reads git, and makes at most the chat's new folder, empty, when it is
   missing.
+- **`!` input is forwarded, never recorded.** `shell.input` data goes to the PTY
+  and nowhere else: not into an event, the database, the event log, the service
+  log, an error message, the scrollback or the transcript text, and never to
+  Claude. A sudo password typed in the block is not echoed by the terminal, so
+  it is not in the output either. Commands themselves are shown in the chat, so
+  don't put a secret in one. Paired devices may use `shell.*` (as they may
+  `chat.send`): a paired device already runs Claude Code, with its Bash tool,
+  on the machine.
 - **Moved chats** live in Threadgarden's own data dir (`threadgarden.db`) on
   the machine they moved to. On the way a transcript passes through the
   desktop: over loopback for This PC's service, over the pinned TLS link for
@@ -1316,18 +1616,22 @@ no Claude Code, and the app contains no Node.
   switch to bypass. Root sessions omit this flag because the CLI refuses to start
   with it, and refuses bypass itself: on a root service a new chat asking for
   bypass (the saved default or an explicit choice) starts in `default`
-  instead, with a warning line in the chat saying why.
-  The default preference applies only to new chats. The `chat_permissions`
+  instead, with a warning line in the chat saying why, and a chat continued
+  there in bypass resumes in `default`.
+  The `chat_permissions`
   table records each chat's mode when its process starts, its picker changes,
   or the SDK reports a different mode in `system/init` or `system/status` (a
   repeated one is not written again). Resume, crash recovery, and history
   headers use that record; a fork inherits it. A chat's row goes when the chat
   is deleted (its transcript vanished) or moved away; Move to… does not carry
-  the mode over. No mode
-  is inferred for old chats without a record: they continue with Claude Code's
-  own settings until a mode is chosen or reported. Modes from before this
-  change cannot be recovered through the SDK's history API. Bypass is chosen
-  in a picker or inherited from a saved choice, and "always allow"
+  the mode over. A chat without a record (one from before modes were
+  recorded, begun in the terminal, or moved here) continues in the saved
+  default, and its header shows that mode until then; from its first start
+  here it has a record, so a later change of the default leaves it alone. Its
+  real earlier mode cannot be read: the SDK's history API drops the
+  transcript's `permissionMode`, and Threadgarden never reads transcripts
+  itself. Bypass is chosen in a picker or inherited from a saved choice
+  (including the saved default an unrecorded chat continues in), and "always allow"
   suggestions that would switch a session to bypass are filtered out.
 - **Capabilities.** The window gets only the Tauri permissions it uses: core
   defaults, notifications, the open-folder dialog, clipboard write, autostart
@@ -1369,6 +1673,8 @@ CI runs them with `THREADGARDEN_PERF_SLACK=3`. Measured on the development machi
 | Gathering statistics of the 2,000-message (20 MB) session | 20 ms | 3.6 ms collect, 0.8 ms write |
 | Event-loop delay while backfilling statistics (the 20 MB session and 200 others) | 50 ms | max 5.8 ms (144 ms total) |
 | Search / `analytics.get` while 1,000 sessions are backfilled | 150 / 50 ms | max 25.0 / 4.9 ms |
+| A sidebar page over 10,000 chats (first, 100 pages deep, a project's, after a chat moved) / the project list | 5 / 5 ms | max 1.6 / 2.4 ms |
+| A query's sidebar page over 10,000 chats | 50 ms | 6.3 ms |
 | Switching to an open tab | 50 ms | median 9.5 ms |
 | Opening a history chat | 150 ms | median 22.0 ms |
 | Ctrl+K, per keystroke (UI, end to end) | 50 ms | max 22.5 ms |
@@ -1598,6 +1904,27 @@ unless said otherwise:
   command's `task_started` (the shell takes a few seconds to start on
   Windows), it moved nothing.
 
+`test/real/shell.real.test.ts` (the spike, checks C1 to C5) ran against Claude Code 2.1.318
+and 2.1.330 with SDK 0.3.314 on Windows 11 (Linux and macOS are for the hardware
+check and CI; the full results are in [the spike results](superpowers/specs/2026-11-22-shell-commands-spike-results.md)):
+
+- The CLI writes a `!` command as two user entries, `<bash-input>…</bash-input>`
+  and `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>` (both tags
+  always), and escapes `<` and `>` in the output. Past 30,000 characters it keeps
+  the start and writes the rest to a file under its config dir; Threadgarden keeps
+  the end instead.
+- A message appended with `shouldQuery: false` starts no turn and reaches Claude
+  with the next user message (appended during a turn, it joins that turn's next
+  model call). It is not echoed on the stream, but each one brings
+  `command_lifecycle` frames, a `system` `init` and a `result` with `num_turns: 0`.
+- Claude Code's Bash tool uses Git Bash on Windows when it is installed (the
+  `CLAUDE_CODE_GIT_BASH_PATH` file must be `<Git>\bin\bash.exe`), else PowerShell;
+  on Unix the user's bash or zsh.
+- `@lydell/node-pty` 1.2.0-beta.18 runs under the bundled Node 22 with no rebuild
+  (N-API) on Windows x64 and Linux x64; Ctrl-C, resize and kill (the whole tree)
+  work. Its exit code can't tell Stop from a crash on Windows, so "stopped" comes
+  from the service's own state.
+
 `test/real/smoke.real.test.ts` covers the lower-level facts recorded under
 [Authentication](#authentication) (session id, no echo of sent messages,
 startup failures, which credential a session picks).
@@ -1632,8 +1959,28 @@ Decisions made during the build that change behaviour described in the design:
   `/terminal-setup`, `/ide`, `/resume`, `/exit`, `/theme`, `/status-line`, …)
   is shown greyed out with a reason and never sent as text. The list needs
   upkeep as Claude Code changes.
-- **Effort** has no SDK control call; Threadgarden sends `/effort <level>` as the CLI
-  does.
+- **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
+  also saves the pick as the model's default and it outlives a restart, an
+  update, a fork or a move. The command waits behind the running turn,
+  anything queued and earlier picks, so until the last pick's command has run
+  (its `completed` frame, the `result` listing it, or on a CLI that reports
+  neither, its own turn's `result` by count, ended at the latest by the turn of
+  a message sent after it) a reading can only confirm the pick; a model change
+  ends the wait. A Stop that cancels the command takes the pick back, also from
+  the effort a restart would pass. The header shows the level Claude Code
+  applies, read with `get_settings` (`applied.effort`) on the session's first
+  `system/init`, after every `result` and after a model change. A CLI that
+  answers the read with "Unsupported control request subtype", or fails it
+  three times in a row, is not asked
+  again; any other failure skips that reading. `null` shows as "No effort" and
+  a numeric thinking budget as "Custom effort". `Query.getSettings` exists at
+  run time but is not in SDK 0.3.314's `Query` type, so it is looked up by
+  name: recheck it on every SDK update. Codex: with no chosen effort a thread
+  runs, and the header shows, the effort `thread/start` reports (Codex's
+  config, else the model's default); after a model switch turns send `null`,
+  which Codex runs at the new model's `defaultReasoningEffort` from
+  `model/list`, shown in the header, or "Default effort" when the catalog
+  names none.
 - **`@` file index freshness.** The project file list is cached for 30 s and
   not watched, so a new file can take up to 30 s to appear in suggestions.
 - **Search index cap.** Each session's indexed text is capped at 2 Mi
@@ -1676,7 +2023,8 @@ Decisions made during the build that change behaviour described in the design:
   release also the old `PAHUB_API_KEY_ONLY=1`, with a deprecation note) at build time
   (Vite `define` in the UI, esbuild `define` in the service bundle) hides the
   inherit option; the service refuses to start or resume a chat without an
-  API key (`API_KEY_REQUIRED`).
+  API key (`API_KEY_REQUIRED`), and offers no Claude sign-in (no `claude-login`;
+  `claude.signIn` and `claude.signOut` answer `LOGIN_UNSUPPORTED`).
 - **Restored tabs** are not all loaded at launch: the active tab's chat is
   opened, the others show a title and status from `sessions.summaries` and
   load their history when first shown (a full transcript read each).

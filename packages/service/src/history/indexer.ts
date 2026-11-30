@@ -5,7 +5,7 @@ import type {
   SDKSessionInfo,
   SessionMessage,
 } from '../sdk/adapter.js';
-import { chunkText, type Db } from './db.js';
+import { chunkText, SORT_AT_AHEAD_MS, type Db } from './db.js';
 import {
   defaultGitCommonDir,
   displayNames,
@@ -13,7 +13,7 @@ import {
   projectPathFor,
   type GitCommonDir,
 } from './projects.js';
-import { STATS_VERSION, StatsCollector } from './stats.js';
+import { STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
 
 /**
  * Cap on indexed text per session, in characters (~2 MB of mostly-ASCII text).
@@ -31,6 +31,20 @@ const SLICE = 100;
 const DELETE_BATCH = 8;
 /** Sessions per turn of the statistics backfill (v1.3), between which refreshes may run. */
 export const BACKFILL_BATCH = 4;
+/** At most one `sessions.changed` per this many ms for the chats the backfill moved up. */
+export const BACKFILL_CHANGES_MS = 1_000;
+/** How old a chat's last reply must be to count as its turn's end on re-read (`Indexer.settled`). */
+export const REPLY_SETTLE_MS = 60_000;
+
+type Timers = {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+};
+
+const realTimers: Timers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+  clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+};
 const UNKNOWN_PROJECT = '(unknown)';
 
 const yieldLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -79,6 +93,16 @@ export type IndexerOptions = {
    * as vanished.
    */
   storeBacked?: () => string[];
+  /** The clock that throttles the backfill's change events (tests); default `Date.now`. */
+  now?: () => number;
+  /**
+   * A turn of the chat runs right now (Threadgarden's own, or one the poller
+   * sees working): its last reply is streamed output, not a handoff, so it
+   * does not raise the chat's `sortAt` (`Db.replaceStats`). Default: none.
+   */
+  running?: (sessionId: string) => boolean;
+  /** For the settle re-check (`REPLY_SETTLE_MS`; tests); default real, unref'd timers. */
+  timers?: Timers;
 };
 
 /** Thrown inside a sync that `stop()` ended; never reported. */
@@ -103,6 +127,14 @@ export class Indexer {
   private backfillDue = false;
   /** Sessions whose statistics could not be read; skipped by the backfill from then on. */
   private readonly statsFailed = new Set<string>();
+  /** Chats the backfill moved up the sidebar, not announced yet (`flushMoved`). */
+  private readonly moved = new Set<string>();
+  private movedAt = Number.NEGATIVE_INFINITY;
+  private readonly now: () => number;
+  private readonly turnRuns: (sessionId: string) => boolean;
+  private readonly timers: Timers;
+  /** Chats whose last reply is looked at again once settled (`settled`). */
+  private readonly settleTimers = new Map<string, unknown>();
 
   constructor(
     private readonly adapter: AgentAdapter,
@@ -118,6 +150,9 @@ export class Indexer {
     this.deferWhile = options.deferWhile ?? (() => false);
     this.historyOf = options.historyOf ?? ((): HistoryOptions => ({}));
     this.storeBacked = options.storeBacked ?? (() => []);
+    this.now = options.now ?? Date.now;
+    this.turnRuns = options.running ?? (() => false);
+    this.timers = options.timers ?? realTimers;
   }
 
   /**
@@ -126,6 +161,7 @@ export class Indexer {
    */
   stop(): Promise<void> {
     this.stopped = true;
+    for (const id of [...this.settleTimers.keys()]) this.clearSettle(id);
     return this.running;
   }
 
@@ -199,9 +235,11 @@ export class Indexer {
           await this.serial(async () => {
             more = await this.backfillBatch();
           });
+          this.flushMoved(more);
           await yieldLoop();
         }
       } finally {
+        this.flushMoved(false);
         this.backfilling = null;
       }
     })();
@@ -220,7 +258,7 @@ export class Indexer {
         continue;
       }
       try {
-        await this.gatherStats(id);
+        if (await this.gatherStats(id)) this.moved.add(id);
       } catch (e) {
         if (e instanceof Stopped) throw e;
         this.statsFailed.add(id); // not retried until the next service start
@@ -230,9 +268,25 @@ export class Indexer {
     return ids.length === BACKFILL_BATCH;
   }
 
-  private async gatherStats(sessionId: string): Promise<void> {
+  /**
+   * A chat a statistics pass moved up the sidebar (a user message newer than
+   * its `sortAt`) must show it: lists hear of those chats in batches,
+   * at most one event per `BACKFILL_CHANGES_MS` while `throttled`, the rest at the end.
+   */
+  private flushMoved(throttled: boolean): void {
+    if (this.moved.size === 0) return;
+    const now = this.now();
+    if (throttled && now - this.movedAt < BACKFILL_CHANGES_MS) return;
+    this.movedAt = now;
+    const sessionIds = [...this.moved];
+    this.moved.clear();
+    this.emit({ event: 'sessions.changed', data: { sessionIds } });
+  }
+
+  /** True when the statistics moved the chat up the sidebar (`Db.replaceStats`). */
+  private async gatherStats(sessionId: string): Promise<boolean> {
     const row = this.db.getSession(sessionId);
-    if (!row) return;
+    if (!row) return false;
     const messages = await this.adapter.getSessionMessages(sessionId, this.historyOf(sessionId));
     this.onHistoryRead(sessionId, messages);
     const stats = new StatsCollector(row.createdAt ?? row.lastModified);
@@ -243,9 +297,54 @@ export class Indexer {
     }
     this.check();
     // A session deleted meanwhile keeps no statistics.
-    if (this.db.getSession(sessionId)) {
-      this.db.replaceStats(sessionId, stats.result(), STATS_VERSION);
-    }
+    if (!this.db.getSession(sessionId)) return false;
+    const result = stats.result();
+    return this.db.replaceStats(sessionId, result, STATS_VERSION, this.settled(sessionId, result));
+  }
+
+  /**
+   * Whether the reply that ended the chat's last turn may raise it
+   * (`Db.replaceStats`): no turn of it runs that we know of (Threadgarden's
+   * own, one the poller sees working), and the reply is older than
+   * `REPLY_SETTLE_MS`, since a chat nothing watches (Codex in a terminal, a
+   * Claude Code without `claude agents`) may still be streaming.
+   *
+   * A reply too fresh that would still move the chat is remembered: if the
+   * transcript does not change for `REPLY_SETTLE_MS` (a change re-reads it and
+   * drops this), the chat is raised to it then, with no second read. Nothing
+   * is remembered when the chat already sits at or above it (a turn end
+   * Threadgarden saw), or for a reply ahead of the clock (`Db.raiseSortAt`
+   * would never take it).
+   */
+  private settled(sessionId: string, stats: SessionStats): boolean {
+    this.clearSettle(sessionId);
+    const reply = stats.lastReplyAt;
+    if (this.turnRuns(sessionId) || reply === undefined) return false;
+    const now = this.now();
+    if (reply > now + SORT_AT_AHEAD_MS) return false;
+    if (now - reply >= REPLY_SETTLE_MS) return true;
+    if ((this.db.sortAtsOf([sessionId]).get(sessionId) ?? -Infinity) >= reply) return false;
+    const timer = this.timers.setTimeout(() => {
+      this.settleTimers.delete(sessionId);
+      // A new turn began meanwhile: its end raises the chat, and its re-read decides.
+      if (this.stopped || this.deferWhile(sessionId) || this.turnRuns(sessionId)) return;
+      try {
+        if (this.db.raiseSortAt(sessionId, reply)) {
+          this.emit({ event: 'sessions.changed', data: { sessionIds: [sessionId] } });
+        }
+      } catch (e) {
+        this.onError(e, { sessionId, step: 'stats' });
+      }
+    }, REPLY_SETTLE_MS);
+    this.settleTimers.set(sessionId, timer);
+    return false;
+  }
+
+  private clearSettle(sessionId: string): void {
+    const timer = this.settleTimers.get(sessionId);
+    if (timer === undefined) return;
+    this.timers.clearTimeout(timer);
+    this.settleTimers.delete(sessionId);
   }
 
   /**
@@ -420,7 +519,8 @@ export class Indexer {
       await yieldLoop();
     }
     this.check();
-    this.db.replaceStats(id, stats.result(), STATS_VERSION);
+    const result = stats.result();
+    this.db.replaceStats(id, result, STATS_VERSION, this.settled(id, result));
     const stage = this.db.stageFts(id);
     try {
       for (const chunk of chunkText(parts.join('\n'))) {

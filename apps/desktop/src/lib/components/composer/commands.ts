@@ -9,13 +9,15 @@
 import type { SlashCommand } from '#lib/state/interaction.svelte.js';
 
 /** The chat header pickers a command can open. */
-export type Control = 'model' | 'effort' | 'permissionMode';
+export type Control = 'model' | 'effort' | 'permissionMode' | 'mcp' | 'login' | 'logout';
 
 export type MenuCommand = SlashCommand & {
   /** Opens a Threadgarden control instead of being sent. */
   control?: Control;
   /** Not available in Threadgarden; the reason shown. */
   unavailable?: string;
+  /** Threadgarden's own only in Claude chats: elsewhere it is neither listed nor intercepted. */
+  claudeOnly?: true;
 };
 
 const mapped: MenuCommand[] = [
@@ -37,15 +39,39 @@ const mapped: MenuCommand[] = [
     description: 'Choose the permission mode (opens the permission mode picker)',
     control: 'permissionMode',
   },
+  {
+    name: 'mcp',
+    argumentHint: '',
+    description: 'Manage MCP servers (opens the MCP servers dialog)',
+    control: 'mcp',
+  },
+  {
+    name: 'login',
+    argumentHint: '',
+    description: 'Sign in to Claude (opens the sign-in for this machine)',
+    control: 'login',
+    claudeOnly: true,
+  },
+  {
+    name: 'logout',
+    argumentHint: '',
+    description: 'Sign out of Claude (on this machine, after asking)',
+    control: 'logout',
+    claudeOnly: true,
+  },
 ];
+
+/**
+ * Commands Threadgarden handles itself even when the SDK reports them (`/mcp`
+ * is a terminal menu there, `/login` and `/logout` terminal flows).
+ */
+const ALWAYS_LOCAL = ['mcp', 'login', 'logout'];
 
 const terminalOnly: [name: string, reason: string][] = [
   [
     'config',
     "Claude Code's terminal settings screen; edit settings.json, or Threadgarden's own settings",
   ],
-  ['login', 'Sign in by running `claude` in a terminal; Threadgarden uses that sign-in'],
-  ['logout', 'Sign out by running `claude` in a terminal'],
   ['doctor', 'Run `claude doctor` in a terminal'],
   ['vim', 'Editor modes belong to the terminal prompt'],
   ['terminal-setup', 'Configures terminal keybindings; not needed in Threadgarden'],
@@ -75,23 +101,37 @@ export const LOCAL_COMMANDS: readonly MenuCommand[] = [
   })),
 ];
 
-/** The menu: what the SDK reports first, then table entries it does not report. */
-export const menuCommands = (reported: readonly SlashCommand[]): MenuCommand[] => {
-  const known = new Set(reported.map((c) => c.name));
-  return [...reported, ...LOCAL_COMMANDS.filter((c) => !known.has(c.name))];
+/** The table for a chat: without the Claude-only entries outside Claude chats. */
+const tableFor = (claude: boolean): readonly MenuCommand[] =>
+  claude ? LOCAL_COMMANDS : LOCAL_COMMANDS.filter((c) => !c.claudeOnly);
+
+/** Whether Threadgarden takes `name` over from the SDK in this chat. */
+const alwaysLocal = (name: string, claude: boolean): boolean =>
+  ALWAYS_LOCAL.includes(name) && tableFor(claude).some((c) => c.name === name);
+
+/**
+ * The menu: what the SDK reports first, then table entries it does not report.
+ * `claude`: a Claude chat (false: Codex, which has no Claude-only entries).
+ */
+export const menuCommands = (reported: readonly SlashCommand[], claude = true): MenuCommand[] => {
+  const shown = reported.filter((c) => !alwaysLocal(c.name, claude));
+  const known = new Set(shown.map((c) => c.name));
+  return [...shown, ...tableFor(claude).filter((c) => !known.has(c.name))];
 };
 
 /**
  * How a message that starts with `/name` is handled locally: the table entry
- * when the SDK does not report `name`, else null (send it).
+ * when the SDK does not report `name` (or always, for `ALWAYS_LOCAL`), else null (send it).
  */
 export const localCommand = (
   text: string,
   reported: readonly SlashCommand[],
+  claude = true,
 ): MenuCommand | null => {
   const name = /^\/([^\s/]+)/.exec(text.trim())?.[1];
-  if (!name || reported.some((c) => c.name === name)) return null;
-  return LOCAL_COMMANDS.find((c) => c.name === name) ?? null;
+  if (!name) return null;
+  if (!alwaysLocal(name, claude) && reported.some((c) => c.name === name)) return null;
+  return tableFor(claude).find((c) => c.name === name) ?? null;
 };
 
 export const unavailableNotice = (c: MenuCommand): string =>
