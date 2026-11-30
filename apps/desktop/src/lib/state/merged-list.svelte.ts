@@ -5,8 +5,15 @@
  * place's pages on its own (one cursor each), and the pages are merged in the
  * order the service lists a place in.
  */
-import { compareChats, type ChatSummary, type Result } from '@threadgarden/protocol';
+import {
+  STABLE_ORDER,
+  compareChats,
+  sidebarTime,
+  type ChatSummary,
+  type Result,
+} from '@threadgarden/protocol';
 import { quietly } from './api';
+import { applyStatus, mayList, Raises } from './list-order';
 import { machineLabel, type MachinesState } from './machines.svelte';
 import { wirePlace, type Place } from './places.svelte';
 import { chatKey } from './refs';
@@ -54,15 +61,25 @@ const waiting = (c: ChatSummary): number => (c.status === 'needsYou' ? 0 : 1);
  * How the heads of two machines' lists of `place` compare (each machine's own
  * order is kept). Needs you lists the chats waiting on the user first, then
  * unread chats and chats back from hold by their most recent turn end, which
- * is about their last activity; every other place follows `compareChats`.
+ * uses their sidebar recency; every other place follows `compareChats`.
  */
 export const mergeOrder = (place: Place): Order =>
   place.kind === 'needsYou'
     ? (a, b) =>
         waiting(a) - waiting(b) ||
-        b.lastActivity - a.lastActivity ||
+        sidebarTime(b) - sidebarTime(a) ||
         a.sessionId.localeCompare(b.sessionId)
     : compareChats;
+
+/**
+ * A page in `order`. A machine whose service predates the stable order (its
+ * chats have no `sortAt`) sends its live chats first, by status: merged as they
+ * come, its stale head would hold back the other machines' recent chats, so its
+ * page is sorted here. Only within the page: its live chats are all on the
+ * first one, which is enough to place them among the others.
+ */
+export const inOrder = <T extends ChatSummary>(items: T[], order: Order): T[] =>
+  items.some((c) => c.sortAt === undefined) ? [...items].sort(order) : items;
 
 /**
  * Merges lists that are each in `order` into one, keeping each list's own
@@ -121,6 +138,8 @@ export class MergedList {
   private listed = $state.raw<ReadonlySet<string> | null>(null);
 
   private feeds = new Map<string, Feed>();
+  /** Rises heard while a reload is in flight (`Raises`). */
+  private readonly raises = new Raises();
   private generation = 0;
   private readonly order: Order;
   private readonly pageSize: number;
@@ -171,6 +190,7 @@ export class MergedList {
   private params = (limit: number, cursor?: string) => ({
     place: wirePlace(this.place),
     limit,
+    order: STABLE_ORDER,
     ...(cursor === undefined ? {} : { cursor }),
     ...(this.query ? { query: this.query } : {}),
   });
@@ -219,9 +239,15 @@ export class MergedList {
       };
       const feeds = new Map<string, Feed>();
       let failure: string | null = null;
+      const byStatus = this.place.kind === 'needsYou' || this.place.kind === 'running';
       for (const a of answers) {
         if ('err' in a) failure ??= message(a.err);
-        else if (current(a.id, a.live)) feeds.set(a.id, this.feed(a.id, a.page, a.live));
+        else if (current(a.id, a.live)) {
+          const feed = this.feed(a.id, a.page, a.live);
+          // A rise heard while another machine's page was still coming.
+          if (!byStatus) feed.buffer = this.raises.apply(feed.buffer, chatKey, gen);
+          feeds.set(a.id, feed);
+        }
       }
       this.feeds = feeds;
       this.items = [];
@@ -264,7 +290,7 @@ export class MergedList {
           this.feeds.delete(f.machineId);
           continue;
         }
-        f.buffer.push(...this.stamp(f.machineId, page.items));
+        f.buffer.push(...this.stamp(f.machineId, inOrder(page.items, this.order)));
         f.cursor = page.nextCursor;
         f.loaded += page.items.length;
       }
@@ -313,17 +339,29 @@ export class MergedList {
         api.on('external.changed', refetch),
         api.on('chat.status', (e) => {
           const id = scope.machineId;
-          const cur = this.items.find((c) => c.machineId === id && c.sessionId === e.sessionId);
-          if (cur) {
-            // Header-only events (cost, model, …) change nothing the list shows.
-            if (cur.status === e.status && cur.waitingFor === e.waitingFor) return;
-            this.patch(cur, { status: e.status, waitingFor: e.waitingFor });
-          } else if (this.place.kind !== 'needsYou' && this.place.kind !== 'running') {
-            return;
+          if (e.sortAt !== undefined) {
+            const key = chatKey({ machineId: id, sessionId: e.sessionId });
+            this.raises.note(key, e.sortAt, this.generation);
           }
-          // Live changes come as chat.status only: refetch so the chat enters
-          // or leaves Needs you / Running and the status order is restored.
-          refetch();
+          const index = this.items.findIndex(
+            (c) => c.machineId === id && c.sessionId === e.sessionId,
+          );
+          // Entering or leaving Needs you / Running (or an older machine's
+          // status order) takes a refetch; the stable order moves in place.
+          const change = applyStatus(this.items, index, e, this.place, !!this.query);
+          if (change.items) this.items = change.items;
+          if (change.refetch) refetch();
+          else if (change.check) {
+            void api
+              .request('sessions.summaries', { sessionIds: [e.sessionId] })
+              .then(({ items: [chat] }) => {
+                const hidden = new Set(
+                  scope.places.projects.filter((p) => p.hidden).map((p) => p.projectId),
+                );
+                if (chat && mayList(wirePlace(this.place), chat, hidden)) refetch();
+              })
+              .catch(() => {}); // the next change asks again
+          }
         }),
         api.onOpen(refetch),
         api.onStatus((s) => {
@@ -351,15 +389,11 @@ export class MergedList {
 
   private feed = (machineId: string, page: Page, live: boolean): Feed => ({
     machineId,
-    buffer: this.stamp(machineId, page.items),
+    buffer: this.stamp(machineId, inOrder(page.items, this.order)),
     cursor: page.nextCursor,
     loaded: page.items.length,
     live,
   });
-
-  private patch = (chat: MachineChat, change: Partial<ChatSummary>): void => {
-    this.items = this.items.map((c) => (c === chat ? { ...c, ...change } : c));
-  };
 
   /**
    * Moves buffered chats to `items` in merge order while that order is

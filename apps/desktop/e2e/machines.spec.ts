@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
-import { chatRow, markAllSeen, openApp, resetTabs, serviceCall } from './helpers';
+import { chatRow, markAllSeen, openApp, remoteCall, resetTabs, serviceCall } from './helpers';
 
 /**
  * Remote machines (v1.4) end to end: This PC (the mock service) pairs with a
@@ -27,6 +27,8 @@ test.beforeEach(async () => {
 });
 
 test.afterEach(async () => {
+  // The remote chat stays live with an open permission request otherwise.
+  await remoteCall('chat.end', { sessionId: REMOTE_CHAT });
   await forgetMachines();
   await resetTabs();
 });
@@ -133,7 +135,7 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
 });
 
 test('a machine with a long name does not make Settings scroll sideways', async ({ page }) => {
-  const name = 'kumbal-machine-Z270-Gaming-K3';
+  const name = 'wobbletron-Q42-Turbo-X9';
   await page.setViewportSize({ width: 600, height: 900 });
   await openApp(page);
   await page

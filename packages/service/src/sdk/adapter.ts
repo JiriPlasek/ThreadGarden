@@ -12,6 +12,7 @@ import type {
   PermissionMode,
   SDKMessage,
   SDKSessionInfo,
+  McpServerStatus,
   SDKUserMessage,
   SessionMessage,
   SessionStore,
@@ -23,6 +24,7 @@ import type { ExternalSession } from '../external/poller.js';
 export type {
   AccountInfo,
   CanUseTool,
+  McpServerStatus,
   Options,
   PermissionMode,
   PermissionResult,
@@ -46,7 +48,15 @@ export type ModelInfo = Omit<ClaudeModelInfo, 'supportedEffortLevels'> & {
   supportedEffortLevels?: string[];
   /** The model its runtime uses when none is named (Codex's catalog and config). */
   isDefault?: boolean;
+  /** The effort the runtime uses with this model when none is chosen (Codex's catalog). */
+  defaultEffort?: string;
 };
+/**
+ * A runtime's effective effort: a named level; `null` when no effort is sent
+ * (a model without effort, or effort unset); a number for a numeric thinking
+ * budget, which names no level; `undefined` when it did not say.
+ */
+export type EffortReading = Effort | null | number | undefined;
 export const CLAUDE_EFFORT_LEVELS: readonly EffortLevel[] = [
   'low',
   'medium',
@@ -88,6 +98,15 @@ export type PageOptions = { limit?: number; offset?: number };
  */
 export type HistoryOptions = { dir?: string; sessionStore?: SessionStore };
 
+/**
+ * A Codex chat's history fingerprint, compared before and after an idle
+ * reclaim so an unchanged chat can resume without asking again. Size and
+ * time alone miss a turn made elsewhere before the reclaim (the checkpoint
+ * then includes it) or hidden by a clock step back, so the newest turn id
+ * joins them (`CodexStore.revision`).
+ */
+export type HistoryRevision = { lastModified: number; fileSize: number; lastTurnId?: string };
+
 /** Which local transcript `importSession` copies (SDK `importSessionToStore`). */
 export type ImportOptions = { dir?: string; includeSubagents: boolean };
 
@@ -117,6 +136,32 @@ export type OneShotOptions = {
   sessionId: string;
 };
 
+/**
+ * Protocol 12: a Claude session's MCP servers. The auth methods pass sign-in
+ * links and callback URLs through; callers never store or log them.
+ */
+export interface McpControls {
+  status(): Promise<McpServerStatus[]>;
+  reconnect(name: string): Promise<void>;
+  toggle(name: string, enabled: boolean): Promise<void>;
+  authenticate(name: string, redirectUri?: string): Promise<unknown>;
+  submitCallback(name: string, callbackUrl: string): Promise<unknown>;
+  clearAuth(name: string): Promise<unknown>;
+}
+
+/**
+ * Protocol 14: signing in to Claude. Results pass sign-in links through;
+ * callers never store or log them or the codes.
+ */
+export interface LoginControls {
+  /** claude_authenticate with `loginWithClaudeAi: true`. */
+  start(): Promise<unknown>;
+  /** claude_oauth_callback. */
+  submit(code: string, state: string): Promise<unknown>;
+  /** claude_oauth_wait_for_completion. */
+  wait(): Promise<unknown>;
+}
+
 export interface AgentSession {
   /** Single-consumer stream of everything the SDK emits; ends when the session ends. */
   readonly messages: AsyncIterable<SDKMessage>;
@@ -136,8 +181,10 @@ export interface AgentSession {
   cancelQueued(uuid: string): Promise<boolean>;
   setModel(m?: string): Promise<void>;
   setPermissionMode(m: PermissionMode): Promise<void>;
-  /** Runtimes with a native reasoning control use it instead of a Claude slash command. */
+  /** Runtimes with a native reasoning control (Codex) use it instead of Claude's `/effort`. */
   setEffort?(effort: Effort): Promise<void>;
+  /** Effective runtime effort (see `EffortReading`). */
+  getEffort?(): Promise<EffortReading>;
   /** Stops one task (SDK `Query.stopTask`); its `stopped` task_notification follows in `messages`. */
   stopTask(taskId: string): Promise<void>;
   supportedCommands(): Promise<SlashCommand[]>;
@@ -149,6 +196,12 @@ export interface AgentSession {
    * leniently and fall back to the rate-limit events on any failure.
    */
   usage?: () => Promise<unknown>;
+  /** Codex only: this chat's history fingerprint as its own runtime left it, taken at idle reclaim. */
+  historyInfo?(): HistoryRevision | undefined;
+  /** Claude sessions only (Codex has none). */
+  readonly mcp?: McpControls;
+  /** Claude sessions only (Codex has none). */
+  readonly login?: LoginControls;
   close(): void;
 }
 
@@ -168,7 +221,14 @@ export interface AgentAdapter {
   /** Histories without a filesystem watcher, refreshed separately from watched history. */
   listPolledSessions?(): Promise<SDKSessionInfo[]>;
   getSessionInfo(id: string, o?: HistoryOptions): Promise<SDKSessionInfo | undefined>;
+  /** Codex only: a freshly read history fingerprint, to compare with an idle checkpoint. */
+  historyRevision?(id: string): Promise<HistoryRevision | undefined>;
   getSessionMessages(id: string, o?: PageOptions & HistoryOptions): Promise<SessionMessage[]>;
+  getSubagentMessages?(
+    id: string,
+    agentId: string,
+    o?: PageOptions & HistoryOptions,
+  ): Promise<SessionMessage[]>;
   forkSession(id: string, o: { upToMessageId?: string }): Promise<{ sessionId: string }>;
   /**
    * Protocol 9: copies a chat's local transcript (and its subagents') into

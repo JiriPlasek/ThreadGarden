@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { openDb, STATS_TABLES } from '../../src/history/db.js';
 import { BACKFILL_BATCH, Indexer, extractText, MAX_TEXT_CHARS } from '../../src/history/indexer.js';
+import { StatsCollector } from '../../src/history/stats.js';
 import { generateCorpus } from '../../src/testing/corpus.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 
@@ -482,6 +483,176 @@ describe('Indexer statistics', () => {
     expect(reads).toHaveBeenCalledTimes(10);
     for (const [id, s] of adapter.sessions) expect(messagesOf(db, id)).toBe(s.messages.length);
     expect(db.searchFts('parity', 50).length).toBeGreaterThan(0);
+  });
+
+  it('tells lists about the chats the backfill moves up, a batch at a time', async () => {
+    const adapter = generateCorpus({
+      sessions: 3 * BACKFILL_BATCH,
+      projects: 2,
+      bigSessionMessages: 0,
+      recent: { now: NOW, days: 30 },
+    });
+    const db = openDb(':memory:');
+    const changed: string[][] = [];
+    const indexer = new Indexer(
+      adapter,
+      db,
+      (e) => {
+        if (e.event === 'sessions.changed')
+          changed.push((e.data as { sessionIds: string[] }).sessionIds);
+      },
+      // `running`: no reply counts, so only the user messages move these.
+      { platform: 'linux', gitCommonDir: () => null, now: () => 0, running: () => true },
+    );
+    await indexer.fullSync();
+    forgetStats(db);
+    // As if their order came from before their last messages were known.
+    db.raw.exec('UPDATE sidebar_order SET sort_at = 0');
+    changed.length = 0;
+    await indexer.backfillStats();
+    // The first batch at once, the rest (same clock: throttled) when it is done.
+    expect(changed).toHaveLength(2);
+    expect(changed[0]).toHaveLength(BACKFILL_BATCH);
+    expect(new Set(changed.flat())).toEqual(new Set(adapter.sessions.keys()));
+    for (const id of adapter.sessions.keys()) {
+      expect(db.getSession(id)?.sortAt).toBeGreaterThan(0);
+    }
+    // Nothing moved, nothing said.
+    forgetStats(db);
+    changed.length = 0;
+    await indexer.backfillStats();
+    expect(changed).toEqual([]);
+  });
+
+  it('raises a re-read chat to its last reply only when no turn of it runs', async () => {
+    const adapter = generateCorpus({
+      sessions: 2,
+      projects: 1,
+      bigSessionMessages: 0,
+      recent: { now: NOW, days: 30 },
+    });
+    const db = openDb(':memory:');
+    const running = new Set(['session-0']);
+    const indexer = new Indexer(adapter, db, () => {}, {
+      platform: 'linux',
+      gitCommonDir: () => null,
+      running: (id) => running.has(id),
+    });
+    await indexer.fullSync();
+    db.raw.exec('UPDATE sidebar_order SET sort_at = 0');
+    const expected = (id: string) => {
+      const s = adapter.sessions.get(id)!;
+      // The user wrote, and a reply followed.
+      const last = Date.parse(String((s.messages.at(-1) as { timestamp?: string }).timestamp));
+      s.messages.push(
+        {
+          ...sm('user', { role: 'user', content: 'one more' }),
+          timestamp: new Date(last + 1000).toISOString(),
+        } as SessionMessage,
+        {
+          ...sm('assistant', {
+            role: 'assistant',
+            id: `r-${id}`,
+            model: 'm',
+            content: [{ type: 'text', text: 'done' }],
+          }),
+          timestamp: new Date(last + 5000).toISOString(),
+        } as SessionMessage,
+      );
+      s.info = { ...s.info, lastModified: s.info.lastModified + 1 };
+      const c = new StatsCollector(0);
+      c.add(s.messages);
+      return c.result();
+    };
+    const [busy, settled] = [expected('session-0'), expected('session-1')];
+    expect(settled.lastReplyAt).toBeGreaterThan(settled.lastUserAt!);
+    await indexer.refresh(['session-0', 'session-1']);
+    expect(db.getSession('session-0')?.sortAt).toBe(busy.lastUserAt);
+    expect(db.getSession('session-1')?.sortAt).toBe(settled.lastReplyAt);
+  });
+
+  /** One chat written to just now: a prompt 20 s ago and a reply `replyAge` ms ago. */
+  const freshReply = async (replyAge: number, o: { turnEnded?: boolean } = {}) => {
+    const adapter = generateCorpus({
+      sessions: 1,
+      projects: 1,
+      bigSessionMessages: 0,
+      recent: { now: NOW, days: 30 },
+    });
+    const db = openDb(':memory:');
+    const t = { now: NOW + 3_600_000, busy: false };
+    const pending: (() => void)[] = [];
+    const changed: string[][] = [];
+    const indexer = new Indexer(
+      adapter,
+      db,
+      (e) => {
+        if (e.event === 'sessions.changed') {
+          changed.push((e.data as { sessionIds: string[] }).sessionIds);
+        }
+      },
+      {
+        platform: 'linux',
+        gitCommonDir: () => null,
+        now: () => t.now,
+        deferWhile: () => t.busy,
+        timers: { setTimeout: (fn) => pending.push(fn), clearTimeout: () => {} },
+      },
+    );
+    await indexer.fullSync();
+    const s = adapter.sessions.get('session-0')!;
+    const at = (ms: number) => new Date(ms).toISOString();
+    s.messages.push(
+      ...([
+        { ...sm('user', { role: 'user', content: 'go on' }), timestamp: at(t.now - 20_000) },
+        {
+          ...sm('assistant', { role: 'assistant', id: 'fresh', model: 'm', content: [] }),
+          timestamp: at(t.now - replyAge),
+        },
+      ] as unknown as SessionMessage[]),
+    );
+    // Threadgarden saw that turn end (its own chat): it raised the chat already.
+    if (o.turnEnded) db.setTurnEnded('session-0', t.now);
+    s.info = { ...s.info, lastModified: s.info.lastModified + 1 };
+    const reads = vi.spyOn(adapter, 'getSessionMessages');
+    await indexer.refresh(['session-0']);
+    changed.length = 0;
+    const sortAt = () => db.getSession('session-0')?.sortAt;
+    return { t, pending, changed, reads, sortAt, replyAt: t.now - replyAge };
+  };
+
+  it('raises a quiet chat to a fresh reply once it settled, with no second read', async () => {
+    const c = await freshReply(10_000);
+    // It may still be streaming: the prompt counts, the reply waits.
+    expect(c.sortAt()).toBe(c.t.now - 20_000);
+    expect(c.pending).toHaveLength(1);
+    c.t.now += 60_000;
+    c.pending[0]!();
+    expect(c.sortAt()).toBe(c.replyAt);
+    expect(c.changed).toEqual([['session-0']]);
+    expect(c.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers nothing for a turn end Threadgarden saw: one read per turn', async () => {
+    const c = await freshReply(10_000, { turnEnded: true });
+    expect(c.pending).toEqual([]);
+    expect(c.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a fresh reply to the new turn when one began before it settled', async () => {
+    const c = await freshReply(10_000);
+    c.t.busy = true; // the user wrote again
+    c.t.now += 60_000;
+    c.pending[0]!();
+    expect(c.sortAt()).toBe(c.t.now - 80_000);
+    expect(c.changed).toEqual([]);
+    expect(c.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('never waits for a reply ahead of the clock', async () => {
+    const c = await freshReply(-600_000);
+    expect(c.pending).toEqual([]);
+    expect(c.sortAt()).toBe(c.t.now - 20_000);
   });
 
   it('lets a refresh run between backfill batches', async () => {

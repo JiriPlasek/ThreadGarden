@@ -26,6 +26,21 @@ import {
   ReturnedMessageSchema,
 } from './items.js';
 import {
+  MCP_LIMITS,
+  MCP_SERVER_NAME,
+  McpScopeSchema,
+  McpServerConfigSchema,
+  McpStateSchema,
+} from './mcp.js';
+import { ClaudeAccountSchema } from './claude-login.js';
+import {
+  ShellRunSchema,
+  ShellSizeSchema,
+  ShellViewSchema,
+  SHELL_COMMAND_MAX,
+  SHELL_INPUT_MAX,
+} from './shell.js';
+import {
   DeviceSchema,
   DeviceTokenSchema,
   MachineAddressSchema,
@@ -51,8 +66,9 @@ import {
   RepoSchema,
 } from './projects.js';
 import { ChatTaskSchema } from './tasks.js';
+import { TimelineBlockSchema } from './timeline.js';
 import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
-import { ScheduledSendSchema, UsageStateSchema } from './usage.js';
+import { ScheduledSendSchema, UsageAccountSchema, UsageStateSchema } from './usage.js';
 
 const empty = z.object({});
 const sessionIdOnly = z.object({ sessionId: z.string() });
@@ -201,6 +217,12 @@ export const methods = {
       query: z.string().optional(),
       limit: z.number(),
       cursor: z.string().optional(),
+      /**
+       * `STABLE_ORDER` lists by `sortAt` (`compareChats`); absent (or a value
+       * this service does not know), the status-first order of older desktops
+       * (`compareChatsByStatus`). A service that predates it ignores it.
+       */
+      order: z.string().optional(),
     }),
     z.object({ items: z.array(ChatSummarySchema), nextCursor: z.string().optional() }),
   ),
@@ -246,12 +268,39 @@ export const methods = {
       queued: z.array(QueuedMessageSchema).optional(),
       /** Protocol 9: where the chat went when it was moved away; absent or null otherwise. */
       movedTo: MovePeerSchema.nullable().optional(),
+      /** Protocol 13: the chat's `!` command, running or the last one that ended; absent when none. */
+      shell: ShellViewSchema.optional(),
     }),
   ),
   'chat.older': def(
     z.object({ sessionId: z.string(), beforeItemId: z.string(), limit: z.number() }),
     z.object({ items: z.array(ChatItemSchema), hasMore: z.boolean() }),
   ),
+  'chat.timeline': def(
+    sessionIdOnly,
+    z.object({
+      blocks: z.array(TimelineBlockSchema),
+      /**
+       * Some agents' activity is still being read: ask again shortly (while the
+       * Timeline is shown) for the rest. Absent when everything is in.
+       */
+      pending: z.literal(true).optional(),
+    }),
+  ),
+  'chat.timelineDetail': def(
+    z.object({
+      sessionId: z.string(),
+      blockId: z.string(),
+      offset: z.number().int().nonnegative().default(0),
+    }),
+    z.object({ items: z.array(ChatItemSchema), hasMore: z.boolean() }),
+  ),
+  /**
+   * The user left the chat's Timeline: its agent reads still waiting are
+   * dropped and its paged details freed. A machine without it answers
+   * METHOD_NOT_FOUND, which the desktop ignores (its reads stop within 30 s).
+   */
+  'chat.timelineClose': def(sessionIdOnly, empty),
   'chat.since': def(
     z.object({ sessionId: z.string(), seq: z.number() }),
     z.object({
@@ -778,6 +827,79 @@ export const methods = {
   'away.cancel': def(z.object({ id: z.string() }), empty),
   /** Tries the machine's failed messages again. */
   'away.retry': def(machineIdOnly, empty),
+  // ── MCP servers in the chat (protocol 12) ──────────────────────────────────
+  // Open to paired devices. Errors: `MCP_ERRORS`, plus `NOT_LIVE`, `NOT_FOUND`,
+  // `INVALID_PARAMS` and `RESUME_BLOCKED`.
+  'mcp.list': def(sessionIdOnly, McpStateSchema),
+  /** Approves a project server (`unapproved`) for this chat's folder. */
+  'mcp.approve': def(z.object({ sessionId: z.string(), name: z.string() }), empty),
+  /** The sign-in URL to open; null when there is nothing to open (already signed in). */
+  'mcp.signIn': def(
+    z.object({ sessionId: z.string(), name: z.string() }),
+    z.object({ url: z.string().nullable() }),
+  ),
+  /** Hands over the address the browser ended up at after sign-in. */
+  'mcp.submitCallback': def(
+    z.object({ sessionId: z.string(), name: z.string(), url: z.string().url() }),
+    empty,
+  ),
+  'mcp.act': def(
+    z.object({
+      sessionId: z.string(),
+      name: z.string(),
+      action: z.enum(['reconnect', 'enable', 'disable', 'clearAuth']),
+    }),
+    empty,
+  ),
+  // Behind the `mcp-config` capability. Refusals are `MCP_FAILED`, in Claude Code's words.
+  'mcp.add': def(
+    z.object({
+      sessionId: z.string(),
+      name: z.string().max(MCP_LIMITS.name).regex(MCP_SERVER_NAME),
+      scope: McpScopeSchema,
+      config: McpServerConfigSchema,
+    }),
+    z.object({ restartPending: z.boolean() }),
+  ),
+  'mcp.remove': def(
+    z.object({
+      sessionId: z.string(),
+      name: z.string().min(1).max(MCP_LIMITS.name),
+      scope: McpScopeSchema,
+    }),
+    z.object({ restartPending: z.boolean() }),
+  ),
+  /** Starts the chat's Claude Code process (resumes it) without sending a message. */
+  'chat.wake': def(sessionIdOnly, empty),
+  // ── ! commands (protocol 13) ───────────────────────────────────────────────
+  // Open to paired devices. Errors: `SHELL_ERRORS`, plus `NOT_FOUND` and `INVALID_PARAMS`.
+  'shell.start': def(
+    z
+      .object({ sessionId: z.string(), command: z.string().trim().min(1).max(SHELL_COMMAND_MAX) })
+      .merge(ShellSizeSchema),
+    ShellRunSchema,
+  ),
+  /** Keystrokes for the running command; goes to the PTY and nowhere else. */
+  'shell.input': def(z.object({ runId: z.string(), data: z.string().max(SHELL_INPUT_MAX) }), empty),
+  'shell.resize': def(z.object({ runId: z.string() }).merge(ShellSizeSchema), empty),
+  'shell.stop': def(z.object({ runId: z.string() }), empty),
+  /** The chat's command (running or the last one that ended) with its scrollback; null when none. */
+  'shell.get': def(sessionIdOnly, z.object({ view: ShellViewSchema.nullable() })),
+  // ── sign in to Claude (protocol 14) ────────────────────────────────────────
+  // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
+  'claude.account': def(empty, ClaudeAccountSchema),
+  /** Starts a sign-in; `sessionId` runs it on that chat's process. */
+  'claude.signIn': def(
+    z.object({ sessionId: z.string().optional() }),
+    z.object({ url: z.string() }),
+  ),
+  'claude.signInCode': def(
+    z.object({ code: z.string().min(1).max(4096) }),
+    z.object({ account: UsageAccountSchema.nullable() }),
+  ),
+  'claude.signInCancel': def(empty, empty),
+  /** Claude Code's `/logout`: signs it out on the machine (and ends a sign-in in progress). */
+  'claude.signOut': def(empty, empty),
   // ── the phone (no protocol bump: local to the phone's core only) ──────────
   /**
    * The chat on the phone's screen, which the core's alert links leave out;
