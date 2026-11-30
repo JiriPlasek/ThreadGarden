@@ -9,14 +9,14 @@ import {
   methods,
 } from '../src/index.js';
 
-const peer = { machineId: 'm', name: 'kumbal-machine' };
+const peer = { machineId: 'm', name: 'wobbletron' };
 const entry = { type: 'user', uuid: 'u', anything: { nested: [1, 2] } };
 
 describe('protocol 9', () => {
-  it('is protocol 11 and accepts remotes at 10 to 12', () => {
-    expect(PROTOCOL_VERSION).toBe(11);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 10, max: 12 });
-    expect([9, 10, 11, 12, 13].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
+  it('is protocol 14 and accepts remotes at 13 to 15', () => {
+    expect(PROTOCOL_VERSION).toBe(14);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
+    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
   });
 
   it('has the move capability and error codes', () => {

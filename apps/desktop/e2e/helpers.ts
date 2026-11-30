@@ -201,25 +201,50 @@ export const median = (xs: number[]): number => {
 export const fmt = (xs: number[]): string => xs.map((x) => x.toFixed(1)).join(', ');
 
 /**
- * The chat list row of `sessionId`, scrolled into the DOM first: the list is
- * virtual (and has section headers), so a row further down is not rendered
- * until the list scrolls near it. Scrolls down a viewport at a time.
+ * `target` inside the chat list, scrolled into the DOM first: the list is virtual
+ * (and has section headers), so anything further down is not rendered until the
+ * list scrolls near it. Scrolls down a viewport at a time.
  */
-export const chatRow = async (page: Page, sessionId: string): Promise<Locator> => {
-  const list = page.getByRole('region', { name: 'Chat list' });
-  const row = list.locator(`[role="option"][data-session-id="${sessionId}"]`);
-  const box = list.getByRole('listbox');
+const drawnInList = async (page: Page, target: Locator, what: string): Promise<Locator> => {
+  const box = page.getByRole('region', { name: 'Chat list' }).getByRole('listbox');
   await expect(box).toBeVisible();
-  await expect
-    .poll(
-      async () => {
-        if ((await row.count()) > 0) return true;
-        await box.evaluate((el) => (el.scrollTop += el.clientHeight * 0.8));
-        return false;
-      },
-      { message: `chat list row ${sessionId}`, intervals: [50] },
-    )
-    .toBe(true);
-  await row.scrollIntoViewIfNeeded();
-  return row;
+  // Find and scroll in one retry: the list can redraw in between, and the target then
+  // leaves the drawn window again.
+  await expect(async () => {
+    if ((await target.count()) === 0) {
+      await box.evaluate((el) => {
+        // Past the end: start over, as a row that arrives late lands above where we scrolled to.
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) el.scrollTop = 0;
+        else el.scrollTop += el.clientHeight * 0.8;
+      });
+      throw new Error(`${what} is not drawn`);
+    }
+    await target.scrollIntoViewIfNeeded({ timeout: 1_000 });
+  }).toPass({ intervals: [50], timeout: 45_000 });
+  return target;
 };
+
+/** The chat list row of `sessionId`, scrolled into the DOM first (see `drawnInList`). */
+export const chatRow = (page: Page, sessionId: string): Promise<Locator> =>
+  drawnInList(
+    page,
+    page
+      .getByRole('region', { name: 'Chat list' })
+      .locator(`[role="option"][data-session-id="${sessionId}"]`),
+    `chat list row ${sessionId}`,
+  );
+
+/**
+ * The chat list's first section header of `kind` ("hour", "day", …), scrolled into
+ * the DOM first: how many chats sit in the sections above it depends on what earlier
+ * specs touched, so it may start outside the drawn window.
+ */
+export const sectionHeader = (page: Page, kind: string): Promise<Locator> =>
+  drawnInList(
+    page,
+    page
+      .getByRole('region', { name: 'Chat list' })
+      .locator(`[data-section-header="${kind}"]`)
+      .first(),
+    `chat list section header ${kind}`,
+  );

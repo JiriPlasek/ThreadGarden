@@ -1,6 +1,8 @@
 <script lang="ts">
   import {
+    CLAUDE_LOGIN_ERRORS,
     messagePreview,
+    SHELL_DEFAULT_SIZE,
     type AwayItem,
     type ImageRef,
     type ReturnedMessage,
@@ -10,10 +12,12 @@
   import CheckIcon from '@lucide/svelte/icons/check';
   import GaugeIcon from '@lucide/svelte/icons/gauge';
   import HandIcon from '@lucide/svelte/icons/hand';
+  import ServerIcon from '@lucide/svelte/icons/server';
   import SquareIcon from '@lucide/svelte/icons/square';
   import XIcon from '@lucide/svelte/icons/x';
   import { tick, untrack } from 'svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import { type Control } from '#lib/components/composer/commands.js';
   import { agentNameOf, isCodexChat, runtimeOfChat } from '#lib/runtime.js';
   import Composer from '#lib/components/composer/Composer.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
@@ -23,10 +27,18 @@
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { retryOldCopy } from '#lib/move/move-chat.svelte.js';
   import { isThreadgardenNote } from '#lib/move/note.js';
+  import {
+    supportsClaudeLogin,
+    supportsMcp,
+    supportsMcpConfig,
+    supportsShell,
+  } from '#lib/projects.js';
   import { copyText } from '#lib/native.js';
   import { RequestError } from '#lib/service/client.js';
   import type { ResumeCheck } from '#lib/state/chats.svelte.js';
+  import { quietly } from '#lib/state/api.js';
   import { useApp, useScope } from '#lib/state/context.js';
+  import { ChatMcp } from '#lib/state/mcp.svelte.js';
   import { holdsBack } from '#lib/state/away.svelte.js';
   import { awayRefusal } from '#lib/state/copy-api.js';
   import { machineAway as isAway, machineNameOf } from '#lib/state/machines.svelte.js';
@@ -35,10 +47,13 @@
   import ActivityPanel from './ActivityPanel.svelte';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
+  import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
+  import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import RequestCard from './items/RequestCard.svelte';
   import MessageList from './MessageList.svelte';
+  import TimelineView from './TimelineView.svelte';
   import ScheduledSends from './ScheduledSends.svelte';
 
   /**
@@ -76,6 +91,11 @@
    * until the machine makes it: "Starting ‹machine›…" with its first message
    * waiting. Once that message has gone out and the machine is connected, the
    * same tab reads the machine's own chat (its id was chosen on this device).
+   *
+   * A Claude chat runs `!` commands (the composer's command mode): on its
+   * machine, in its folder, behind the same resume-safety check as a message.
+   * The command shows as a live terminal block in the messages; the window
+   * that started it focuses it.
    */
   let { ref }: { ref: ChatRef } = $props();
 
@@ -303,7 +323,7 @@
 
   let confirmOpen = $state(false);
   let confirmText = $state('');
-  let pendingSend: { text: string; images: ImageRef[] } | null = null;
+  let pendingRun: (() => Promise<boolean>) | null = null;
   let settle: ((sent: boolean) => void) | null = null;
 
   const describe = (check: ResumeCheck): string => {
@@ -324,21 +344,26 @@
     return parts.join(' ');
   };
 
-  /** Resolves once the user confirmed (and the message went out) or cancelled. */
-  const askToResume = (check: ResumeCheck, text: string, images: ImageRef[]): Promise<boolean> =>
+  /** Resolves once the user confirmed (and `run` went through) or cancelled. */
+  const askToResume = (check: ResumeCheck, run: () => Promise<boolean>): Promise<boolean> =>
     new Promise((resolve) => {
       settle?.(false);
       settle = resolve;
-      pendingSend = { text, images };
+      pendingRun = run;
       confirmText = describe(check);
       confirmOpen = true;
     });
 
   const confirmResume = async (): Promise<void> => {
-    const p = pendingSend;
-    pendingSend = null;
-    const sent = p ? await deliver(p.text, p.images) : false;
-    settle?.(sent);
+    const run = pendingRun;
+    pendingRun = null;
+    let done = false;
+    try {
+      done = run ? await run() : false;
+    } catch (err) {
+      sendError = err instanceof Error ? err.message : String(err);
+    }
+    settle?.(done);
     settle = null;
   };
 
@@ -346,15 +371,19 @@
     if (!confirmOpen && settle) {
       settle(false);
       settle = null;
-      pendingSend = null;
+      pendingRun = null;
     }
   });
 
-  const submit = async (text: string, images: ImageRef[]): Promise<boolean> => {
+  /**
+   * Runs `run` (a send, or Wake the chat) in this chat: at once while
+   * Threadgarden's own process runs it, else behind the resume-safety check.
+   */
+  const withResumeCheck = async (run: () => Promise<boolean>): Promise<boolean> => {
     sendError = null;
     const c = chats.get(sessionId);
     if (!c) return false;
-    if (c.ownedLive) return deliver(text, images);
+    if (c.ownedLive) return run();
     let check: ResumeCheck;
     try {
       check = await chats.resumeCheck(sessionId);
@@ -368,9 +397,72 @@
     }
     blocked = null;
     if (check.status === 'unverified' || check.recentlyModified) {
-      return askToResume(check, text, images);
+      return askToResume(check, run);
     }
-    return deliver(text, images);
+    return run();
+  };
+
+  const submit = (text: string, images: ImageRef[]): Promise<boolean> =>
+    withResumeCheck(() => deliver(text, images));
+
+  // ── ! commands ──────────────────────────────────────────────────────────
+
+  /** `!` runs commands in Claude chats this machine holds (not a moved-away copy, nor a first message). */
+  const commandsOn = $derived(!isCodexChat(sessionId) && !movedTo && !fromQueue);
+  const commandLabel = $derived(`Runs in a terminal on ${machineName}, in this chat's folder`);
+  /** A command is starting from here: its block takes focus when it appears. */
+  let starting = $state(false);
+  /** The run this window started; its block takes focus once (cleared when it has). */
+  let focusRun = $state<string | null>(null);
+
+  const runCommand = async (command: string): Promise<boolean> => {
+    if (machineAway) throw new Error(`${awayAs}, so the command can't run there.`);
+    if (!supportsShell(entry)) throw new Error(`Update ${machineName} to run ! commands here.`);
+    return withResumeCheck(async () => {
+      starting = true;
+      try {
+        const run = await chats.startCommand(sessionId, command, SHELL_DEFAULT_SIZE);
+        focusRun = run.runId;
+        blocked = null;
+        return true;
+      } catch (err) {
+        if (err instanceof RequestError && err.code === 'RESUME_BLOCKED') {
+          blocked = { reason: err.message, command: null, copied: false };
+          return false;
+        }
+        throw err;
+      } finally {
+        starting = false;
+      }
+    });
+  };
+
+  /** The chat's command as a terminal block (none while its machine is away). */
+  const shellBlock = $derived.by(() => {
+    const run = chat?.shell;
+    if (!chat || !run || machineAway) return undefined;
+    const runId = run.runId;
+    return {
+      run,
+      output: chat.shellOutput,
+      machineName,
+      home: entry?.info?.home ?? '',
+      autofocus: run.state !== 'ended' && (starting || focusRun === runId),
+      onInput: (data: string) => quietly(chats.commandInput(runId, data)),
+      onResize: (size: { cols: number; rows: number }) => quietly(chats.commandResize(runId, size)),
+      onStop: () => {
+        chats.commandStop(runId).catch((err: unknown) => {
+          sendError = err instanceof Error ? err.message : String(err);
+        });
+      },
+    };
+  });
+
+  /** The started block took focus: a block drawn again later (scrolled back to) doesn't take it. */
+  const onfocusin = (e: FocusEvent): void => {
+    if (focusRun && e.target instanceof Element && e.target.closest('[data-shell-block]')) {
+      focusRun = null;
+    }
   };
 
   const copyResume = async (): Promise<void> => {
@@ -650,8 +742,12 @@
   let drawerOpen = $state(false);
   let drawer = $state<HTMLElement | null>(null);
 
+  let timelineActivityOpen = $state(false);
+  /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
+  const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
   const activityShown = $derived(
-    chat?.loaded === true && (overlay ? drawerOpen : settings.activityOpen),
+    chat?.loaded === true &&
+      (overlay ? drawerOpen : timelineShown ? timelineActivityOpen : settings.activityOpen),
   );
 
   const activityToggle = (): HTMLElement | null =>
@@ -674,6 +770,7 @@
   const toggleActivity = (): void => {
     if (!chats.get(sessionId)) return;
     if (overlay) void (drawerOpen ? closeDrawer() : openDrawer());
+    else if (timelineShown) timelineActivityOpen = !timelineActivityOpen;
     else settings.setActivityOpen(!settings.activityOpen);
   };
 
@@ -693,6 +790,121 @@
     if (item) list?.scrollToItem(item.id);
   };
 
+  // ── MCP servers ─────────────────────────────────────────────────────────
+
+  /** A Claude chat on a machine that manages MCP servers, and is run from here. */
+  const mcpOn = $derived(!isCodexChat(sessionId) && supportsMcp(entry) && !readOnly);
+  let mcp = $state.raw<ChatMcp | null>(null);
+  let mcpOpen = $state(false);
+  /** The waiting names the banner was dismissed for, by chat (a different set shows it again). */
+  let mcpDismissed = $state<Record<string, string>>({});
+
+  $effect(() => {
+    if (!mcpOn) return;
+    const made = new ChatMcp(scope.api, sessionId);
+    mcp = made;
+    return () => {
+      made.stop();
+      mcp = null;
+    };
+  });
+
+  // The banner needs the servers once the chat runs, with the dialog closed.
+  $effect(() => {
+    if (mcp && chat?.ownedLive) quietly(mcp.load());
+  });
+
+  const mcpWaiting = $derived(mcpOn && chat?.ownedLive ? (mcp?.state?.waiting ?? []) : []);
+  const mcpBanner = $derived(
+    mcpWaiting.length > 0 && mcpDismissed[sessionId] !== mcpWaiting.join('\n'),
+  );
+  const mcpBannerText = $derived(
+    mcpWaiting.length === 1
+      ? `MCP server "${mcpWaiting[0]}" (from this project) isn't approved.`
+      : `MCP server "${mcpWaiting[0]}" and ${mcpWaiting.length - 1} more (from this project) aren't approved.`,
+  );
+
+  const approveWaiting = async (): Promise<void> => {
+    const name = mcpWaiting[0];
+    if (!mcp || name === undefined) return;
+    sendError = null;
+    try {
+      await mcp.approve(name);
+    } catch (err) {
+      sendError = err instanceof Error ? err.message : String(err);
+    }
+  };
+
+  /** Wake the chat (the dialog's button): a resume like sending one, behind the same check. */
+  const wakeChat = async (): Promise<void> => {
+    let failure: string | null = null;
+    const ok = await withResumeCheck(async () => {
+      try {
+        await chats.wake(sessionId);
+        return true;
+      } catch (err) {
+        if (err instanceof RequestError && err.code === 'RESUME_BLOCKED') {
+          blocked = { reason: err.message, command: null, copied: false };
+        } else {
+          failure = err instanceof Error ? err.message : String(err);
+        }
+        return false;
+      }
+    });
+    if (ok) return;
+    // A failure shows in the dialog (`wakeError`); a block shows as the banner behind it.
+    const problem = failure ?? sendError;
+    if (problem !== null) {
+      sendError = null;
+      throw new Error(problem);
+    }
+    if (blocked) mcpOpen = false;
+  };
+
+  // ── Sign in to Claude (the sign-in line, /login) ────────────────────────
+
+  /** A Claude chat on a machine that signs in from here, and is run from here. */
+  const signInOn = $derived(!isCodexChat(sessionId) && supportsClaudeLogin(entry) && !readOnly);
+  let signInOpen = $state(false);
+  /** Which chat asked, while it runs here (the machine signs in on a helper process either way). */
+  const signInSession = $derived(chat?.ownedLive ? sessionId : undefined);
+  $effect(() => {
+    if (!signInOn) signInOpen = false;
+  });
+
+  // ── Sign out of Claude (/logout) ────────────────────────────────────────
+
+  /** The /logout confirmation is open. */
+  let signOutOpen = $state(false);
+  $effect(() => {
+    if (!signInOn) signOutOpen = false;
+  });
+  const apiKeyNotice = (name: string): string =>
+    `${name} uses an API key, so there's nothing to sign out of.`;
+  /** `/login` in a chat whose header says the machine uses an API key. */
+  const apiKeySignInNotice = (name: string): string =>
+    `${name} uses an API key, so there's no Claude sign-in.`;
+
+  /** Signs the chat's machine out; a failure stays in the confirmation, in Claude Code's words. */
+  const signOutNow = async (): Promise<void> => {
+    const name = machineName;
+    try {
+      await app.claudeAccounts.signOut(scope.machineId);
+    } catch (err) {
+      // The machine refuses because of its API key: nothing to sign out of, not a failure.
+      if (
+        err instanceof RequestError &&
+        err.code === CLAUDE_LOGIN_ERRORS.unsupported &&
+        /\bAPI key\b/.test(err.message)
+      ) {
+        composer?.say(apiKeyNotice(name));
+        return;
+      }
+      throw err;
+    }
+    composer?.say(`Signed out of Claude on ${name}. Type /login to sign in again.`);
+  };
+
   // ── /model, /effort, /permissions (ruling R25) ──────────────────────────
 
   const CONTROL_LABELS = {
@@ -702,7 +914,31 @@
   } as const;
 
   /** Focuses (and opens, where the webview allows) the header picker; else says why not. */
-  const onControl = (control: keyof typeof CONTROL_LABELS): string | null => {
+  const onControl = (control: Control): string | null => {
+    if (control === 'mcp') {
+      if (isCodexChat(sessionId)) return 'MCP servers are for Claude chats.';
+      if (!supportsMcp(entry)) return `Update ${machineName} to manage MCP servers from here.`;
+      if (readOnly) return `MCP servers can't be managed while ${machineName} is away.`;
+      mcpOpen = true;
+      return null;
+    }
+    if (control === 'login') {
+      if (isCodexChat(sessionId)) return 'Signing in to Claude is for Claude chats.';
+      // Also on a machine that offers no sign-in at all (the API-key-only build).
+      if (chat?.header.auth?.kind === 'apiKey') return apiKeySignInNotice(machineName);
+      if (!supportsClaudeLogin(entry)) return `Update ${machineName} to sign in from here.`;
+      if (readOnly) return `Signing in to Claude needs ${machineName} connected.`;
+      signInOpen = true;
+      return null;
+    }
+    if (control === 'logout') {
+      if (isCodexChat(sessionId)) return 'Signing out of Claude is for Claude chats.';
+      if (chat?.header.auth?.kind === 'apiKey') return apiKeyNotice(machineName);
+      if (!supportsClaudeLogin(entry)) return `Update ${machineName} to sign out from here.`;
+      if (readOnly) return `Signing out of Claude needs ${machineName} connected.`;
+      signOutOpen = true;
+      return null;
+    }
     const label = CONTROL_LABELS[control];
     const select = root?.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
     if (!select) {
@@ -727,9 +963,17 @@
 
 <!-- Esc anywhere in the chat stops a working turn; the controls inside handle their own keys. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="flex min-h-0 flex-1 flex-col" bind:this={root} {onkeydown}>
+<div class="flex min-h-0 flex-1 flex-col" bind:this={root} {onkeydown} {onfocusin}>
   {#if chat}
-    <ChatHeader {chat} {readOnly} activityOpen={activityShown} onToggleActivity={toggleActivity} />
+    <ChatHeader
+      {chat}
+      {readOnly}
+      activityOpen={activityShown}
+      onToggleActivity={toggleActivity}
+      viewMode={chats.viewOf(sessionId)}
+      onViewModeChange={(mode) => chats.setView(sessionId, mode)}
+      onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
+    />
   {/if}
   {#if forkError}
     <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
@@ -780,7 +1024,15 @@
         {#if fromQueue}
           <!-- Its first message waits below, with what happens next. -->
           <div class="min-h-0 flex-1"></div>
-        {:else if chat.items.length === 0}
+        {:else if timelineShown}
+          <TimelineView
+            {sessionId}
+            revision={chat.seq}
+            load={() => chats.timeline(sessionId)}
+            detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
+            onLeave={(id) => chats.timelineClose(id)}
+          />
+        {:else if chat.items.length === 0 && !shellBlock}
           <div
             class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm"
           >
@@ -797,12 +1049,14 @@
             loadingOlder={chat.loadingOlder}
             onLoadOlder={() => void chats.loadOlder(sessionId)}
             onFork={readOnly || isCodexChat(sessionId) ? undefined : fork}
+            onSignIn={signInOn ? () => (signInOpen = true) : undefined}
             requests={readOnly ? undefined : requests}
             requestsDocked={!readOnly}
             tasks={machineAway ? [] : chat.tasks}
             {working}
             memory={chat.view}
             stickRequests={chat.stickRequests}
+            shell={shellBlock}
           />
         {/if}
 
@@ -954,6 +1208,33 @@
                 </div>
               </div>
             {/if}
+            {#if mcpBanner}
+              <div
+                class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
+                role="status"
+                aria-label="MCP server not approved"
+              >
+                <ServerIcon class="size-4 shrink-0" aria-hidden="true" />
+                <span class="min-w-0 flex-1">{mcpBannerText}</span>
+                <button
+                  type="button"
+                  class="font-medium underline-offset-2 hover:underline"
+                  onclick={() => void approveWaiting()}>Approve</button
+                >
+                <button
+                  type="button"
+                  class="font-medium underline-offset-2 hover:underline"
+                  onclick={() => (mcpOpen = true)}>MCP servers…</button
+                >
+                <button
+                  type="button"
+                  class="hover:bg-muted inline-flex size-5 shrink-0 items-center justify-center rounded"
+                  aria-label="Dismiss"
+                  onclick={() => (mcpDismissed[sessionId] = mcpWaiting.join('\n'))}
+                  ><XIcon class="size-3.5" aria-hidden="true" /></button
+                >
+              </div>
+            {/if}
             {#if refusal}
               <div
                 class="flex items-center gap-2 rounded-md bg-red-500/10 px-3 py-1 text-xs text-red-900 dark:text-red-200"
@@ -1054,7 +1335,7 @@
               </div>
             {/if}
             <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
-            <div class="contents" hidden={docked !== undefined}>
+            <div class="contents" hidden={docked !== undefined || timelineShown}>
               <Composer
                 bind:this={composer}
                 bind:editorElement={composerBox}
@@ -1072,6 +1353,8 @@
                 onRecall={recallQueued}
                 onRecallPrevious={recallPrevious}
                 {onControl}
+                onCommand={commandsOn ? runCommand : undefined}
+                {commandLabel}
                 onSchedule={machineAway || heldBack ? undefined : schedule}
                 {resetAt}
                 limited={refusal !== undefined}
@@ -1106,6 +1389,35 @@
     {/if}
   </div>
 </div>
+
+{#if mcp}
+  <McpServersDialog
+    bind:open={mcpOpen}
+    {mcp}
+    live={chat?.ownedLive === true}
+    canConfigure={supportsMcpConfig(entry)}
+    remote={!entry?.local}
+    {machineName}
+    onWake={wakeChat}
+  />
+{/if}
+
+{#if signInOn}
+  <ClaudeSignInDialog
+    bind:open={signInOpen}
+    machineId={scope.machineId}
+    {machineName}
+    sessionId={signInSession}
+  />
+  <ConfirmDialog
+    bind:open={signOutOpen}
+    title={`Sign out of Claude on ${machineName}?`}
+    description={`Chats on ${machineName} can't answer until you sign in again with /login.`}
+    confirmLabel="Sign out"
+    destructive
+    onConfirm={signOutNow}
+  />
+{/if}
 
 <ConfirmDialog
   bind:open={confirmEndHolder}
