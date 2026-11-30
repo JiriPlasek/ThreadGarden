@@ -579,23 +579,19 @@ describe.skipIf(!enabled)('real Codex workflows', () => {
     expect(await imported.history.list()).toContainEqual(
       expect.objectContaining({ sessionId: importedId }),
     );
+    // History reads the chat's own thread; the Timeline reads the child's on demand.
+    const spawned = rec(spawn?.params?.item);
+    const childThread =
+      str(spawned.agentThreadId) ||
+      str(Array.isArray(spawned.receiverThreadIds) ? spawned.receiverThreadIds[0] : undefined);
     const normalizer = new Normalizer();
     const items = new Map<string, ChatItem>();
-    for (const message of await imported.history.messages(importedId))
+    for (const message of await imported.history.subagentMessages(importedId, childThread))
       for (const item of normalizer.push(message).items) items.set(item.id, item);
-    expect([...items.values()]).toContainEqual(
-      expect.objectContaining({
-        kind: 'assistantText',
-        markdown: expect.stringContaining('CHILD_CONVERSATION_DONE'),
-        parentToolUseId: spawnId,
-      }),
-    );
     expect(
       [...items.values()].filter(
         (item) =>
-          item.kind === 'assistantText' &&
-          item.markdown.includes('CHILD_CONVERSATION_DONE') &&
-          item.parentToolUseId === spawnId,
+          item.kind === 'assistantText' && item.markdown.includes('CHILD_CONVERSATION_DONE'),
       ),
     ).toHaveLength(1);
   });
