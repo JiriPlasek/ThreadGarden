@@ -52,6 +52,15 @@ const TOOLS_RARE = ['TodoWrite', 'WebFetch', 'MultiEdit', 'NotebookEdit'];
 const SUBAGENTS = ['Explore', 'Explore', 'general-purpose', 'Plan', 'code-reviewer'];
 
 /**
+ * The weekday and hour the weighting below treats `now` as: a Wednesday at 07:30
+ * UTC. Read from the machine's clock, the shape of the history moved with the time
+ * and zone the e2e run started in (one night no chat fell in "Last hour", the next
+ * morning seven did, and the lists' section checks broke). Anchored, every run sees
+ * the same history relative to now: a quiet last hour and a busy day before it.
+ */
+const WEIGHT_ANCHOR = Date.UTC(2026, 0, 7, 7, 30);
+
+/**
  * Start times of `n` sessions within the last `days` days before `now`, in
  * ascending order (session i stays older than session i + 1, as in the plain
  * corpus): mostly on weekdays and in working hours, more of them recently.
@@ -61,9 +70,9 @@ const startTimes = (n: number, recent: { now: number; days: number }, next: () =
   const out: number[] = [];
   while (out.length < n) {
     const t = recent.now - span * next() ** 1.4;
-    const d = new Date(t);
-    const weekend = d.getDay() === 0 || d.getDay() === 6;
-    const hour = d.getHours();
+    const d = new Date(WEIGHT_ANCHOR - (recent.now - t));
+    const weekend = d.getUTCDay() === 0 || d.getUTCDay() === 6;
+    const hour = d.getUTCHours();
     const busy = hour >= 9 && hour < 19 ? 1 : hour >= 7 && hour < 23 ? 0.35 : 0.05;
     if (next() < busy * (weekend ? 0.3 : 1)) out.push(Math.floor(t));
   }

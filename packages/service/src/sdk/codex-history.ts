@@ -1,7 +1,7 @@
 import type { ExternalSession } from '../external/poller.js';
 import os from 'node:os';
 import path from 'node:path';
-import type { SDKSessionInfo, SessionMessage } from './adapter.js';
+import type { HistoryRevision, SDKSessionInfo, SessionMessage } from './adapter.js';
 import {
   connectCodex,
   CodexNotFoundError,
@@ -15,6 +15,8 @@ import { CodexStore, type CodexRecord } from './codex-store.js';
 
 const SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'unknown'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Codex's turn ids: UUIDv7, which sort by creation time as text. */
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 /** Ancestors checked before a child thread is refused as not the chat's own (nesting depth). */
 const MAX_AGENT_DEPTH = 8;
 /** Child threads remembered as descendants of a chat (each check costs Codex reads). */
@@ -259,6 +261,48 @@ export class CodexHistory {
       this.remember(rec(result.thread), record.home);
       return this.store.info(id);
     });
+  }
+
+  /**
+   * A fresh idle-resume fingerprint (`CodexStore.revision`), read from Codex
+   * itself. Undefined (so the handoff check asks) for a chat in another Codex
+   * home than the current one: the shared-runtime poll only sees the current
+   * home's daemon, so "not open there" would say nothing about this chat.
+   */
+  async revision(id: string): Promise<HistoryRevision | undefined> {
+    const record = this.store.read(id);
+    if (!record?.threadId || !record.native) return undefined;
+    if (record.home && record.home !== this.home()) return undefined;
+    const threadId = record.threadId;
+    return this.use(async (client) => {
+      const result = await client.request('thread/read', { threadId });
+      this.remember(rec(result.thread), record.home);
+      return this.store.revision(id, await this.newestTurn(client, threadId));
+    });
+  }
+
+  /**
+   * The thread's newest turn, whoever ran it, or undefined when that can't be
+   * told. Codex lists turns in append order (`rollout_ordinal`), newest first
+   * here, so a clock step can't reorder them. The answer is trusted only when it
+   * proves it obeyed: one turn (the thread has no other), or exactly two where
+   * the first is the later UUIDv7 (time-ordered ids). A Codex that ignored the
+   * direction or the limit, or ids that aren't UUIDv7, give undefined, and the
+   * handoff check asks: otherwise its oldest turn, the chat's own first one,
+   * could pass for the newest while a terminal's turn follows it.
+   */
+  private async newestTurn(client: CodexConnection, threadId: string): Promise<string | undefined> {
+    const page = await client.request('thread/turns/list', {
+      threadId,
+      limit: 2,
+      sortDirection: 'desc',
+      itemsView: 'notLoaded',
+    });
+    const ids = (Array.isArray(page.data) ? page.data : []).map((turn) => str(rec(turn).id));
+    if (ids.length === 1) return ids[0] || undefined;
+    const [newest, previous] = ids.map((id) => id.toLowerCase());
+    if (ids.length !== 2 || !UUID_V7.test(newest!) || !UUID_V7.test(previous!)) return undefined;
+    return newest! > previous! ? ids[0] : undefined;
   }
 
   async messages(id: string): Promise<SessionMessage[]> {

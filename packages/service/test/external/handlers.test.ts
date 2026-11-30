@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ExternalPoller, type ExternalSession } from '../../src/external/poller.js';
-import { registerExternalHandlers } from '../../src/server/handlers/external.js';
+import { registerExternalHandlers, makeResumeChecker } from '../../src/server/handlers/external.js';
 import { Router } from '../../src/server/router.js';
 
 const NOW = 5_000_000;
@@ -43,6 +43,99 @@ const setup = (run: () => Promise<string>, withPoller = true) => {
 };
 
 describe('external handlers', () => {
+  const CODEX_ID = 'codex-11111111-2222-4333-8444-555555555555';
+  /** A poller whose shared Codex runtime answers `codex()` (a throw: unreachable). */
+  const codexPoller = (codex: () => Promise<ExternalSession[]>) =>
+    new ExternalPoller(
+      async () => '[]',
+      () => new Set(),
+      () => {},
+      { codexEnabled: () => true, codex },
+    );
+
+  it('resumes an unchanged idle-reclaimed Codex chat without asking when the shared runtime answered', async () => {
+    const unchanged = vi.fn(async () => true);
+    const check = makeResumeChecker({
+      poller: codexPoller(async () => []),
+      lastModifiedOf: () => NOW - 1,
+      now: () => NOW,
+      canResumeAutomatically: unchanged,
+    });
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'ok', recentlyModified: false });
+    unchanged.mockResolvedValue(false);
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'unverified', recentlyModified: true });
+  });
+
+  it('asks as usual when the shared Codex runtime cannot be reached, even with unchanged history', async () => {
+    const unchanged = vi.fn(async () => true);
+    for (const poller of [
+      undefined,
+      codexPoller(async () => {
+        throw new Error('socket refused');
+      }),
+    ]) {
+      const check = makeResumeChecker({
+        ...(poller ? { poller } : {}),
+        lastModifiedOf: () => NOW - 1,
+        now: () => NOW,
+        canResumeAutomatically: unchanged,
+      });
+      expect(await check(CODEX_ID)).toMatchObject({
+        status: 'unverified',
+        reason: expect.stringContaining('cannot access the shared Codex runtime'),
+        recentlyModified: true,
+      });
+    }
+    // The history is read alongside the poll, but only where a poll can answer.
+    expect(unchanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('still blocks a Codex chat reported in another process despite an unchanged idle checkpoint', async () => {
+    const unchanged = vi.fn(async () => true);
+    const check = makeResumeChecker({
+      poller: codexPoller(async () => [
+        { sessionId: CODEX_ID, cwd: '/p', kind: 'codex', startedAt: 1, status: 'busy', raw: {} },
+      ]),
+      lastModifiedOf: () => 1,
+      now: () => NOW,
+      canResumeAutomatically: unchanged,
+    });
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'blocked' });
+  });
+
+  it('skips the idle shortcut for a caller that only needs blocked', async () => {
+    const unchanged = vi.fn(async () => true);
+    const check = makeResumeChecker({
+      poller: codexPoller(async () => []),
+      lastModifiedOf: () => 1,
+      now: () => NOW,
+      canResumeAutomatically: unchanged,
+    });
+    expect(await check(CODEX_ID, { shortcut: false })).toMatchObject({ status: 'unverified' });
+    expect(unchanged).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed history read only when the shortcut was possible', async () => {
+    const errors: string[] = [];
+    let open: ExternalSession[] = [];
+    const check = makeResumeChecker({
+      poller: codexPoller(async () => open),
+      lastModifiedOf: () => 1,
+      now: () => NOW,
+      canResumeAutomatically: async () => {
+        throw new Error('history read failed');
+      },
+      onError: (_err, context) => errors.push(context),
+    });
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'unverified' });
+    expect(errors).toEqual([`check paused history (session ${CODEX_ID})`]);
+    open = [
+      { sessionId: CODEX_ID, cwd: '/p', kind: 'codex', startedAt: 1, status: 'busy', raw: {} },
+    ];
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'blocked' });
+    expect(errors).toHaveLength(1);
+  });
+
   it('chat.resumeCheck polls fresh and blocks live sessions', async () => {
     const run = vi.fn(async () => JSON.stringify(AGENTS));
     const t = setup(run);

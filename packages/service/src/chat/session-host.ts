@@ -42,6 +42,13 @@ export const RECLAIM_INTERVAL_MS = 60_000;
  * task's notification, say) that it has not reported yet.
  */
 export const RESTART_QUIET_MS = 30_000;
+
+/**
+ * How long a matched idle checkpoint stands without another read: long enough
+ * for the send that follows `chat.resumeCheck`, short against a turn made
+ * elsewhere meanwhile (the check and the send have that window anyway).
+ */
+export const RESUME_VERIFIED_MS = 5_000;
 export const INTERRUPTED_TEXT =
   'Interrupted when the Threadgarden service stopped — send a message to resume';
 export const ROOT_BYPASS_NOTE =
@@ -136,6 +143,8 @@ export class SessionHost {
   private readonly seqFloor = new Map<string, number>();
   /** Live chats whose process must restart once nothing is in progress (`restartWhenIdle`). */
   private readonly restartDue = new Set<string>();
+  /** Idle checkpoints a fresh read just matched (`canResumeAutomatically`), by chat. */
+  private readonly verified = new Map<string, { session: LiveSession; at: number }>();
   /**
    * Chats among `restartDue` that failed on login when a sign-in or a sign-out
    * finished (with which one): they can do nothing useful, so their restart does
@@ -251,7 +260,36 @@ export class SessionHost {
     this.sessions.set(sessionId, s);
     this.seqFloor.delete(sessionId);
     this.dropRestart(sessionId); // a new process reads the config afresh
+    this.verified.delete(sessionId);
     return s;
+  }
+
+  /**
+   * True when a Codex chat was paused by idle reclaim (`LiveSession.reclaim`)
+   * and a fresh read of its history matches the fingerprint taken then, so no
+   * turn was made elsewhere since. Only half of the handoff shortcut: the
+   * resume check also needs Codex's shared runtime to answer (`makeResumeChecker`).
+   * Rejects when the history can't be read; the caller reports it only if the
+   * answer mattered. A match answers again without a read for
+   * `RESUME_VERIFIED_MS`: `chat.resumeCheck` and the send that follows it.
+   */
+  async canResumeAutomatically(sessionId: string): Promise<boolean> {
+    const current = this.sessions.get(sessionId);
+    const checkpoint = current?.idleResumeInfo;
+    if (!current || current.live || current.status !== 'paused' || !checkpoint) return false;
+    const seen = this.verified.get(sessionId);
+    if (seen?.session === current && this.deps.now() - seen.at < RESUME_VERIFIED_MS) return true;
+    this.verified.delete(sessionId);
+    const info = await this.deps.adapter.historyRevision?.(sessionId);
+    const same =
+      this.sessions.get(sessionId) === current &&
+      !current.live &&
+      current.status === 'paused' &&
+      info?.lastModified === checkpoint.lastModified &&
+      info.fileSize === checkpoint.fileSize &&
+      info.lastTurnId === checkpoint.lastTurnId;
+    if (same) this.verified.set(sessionId, { session: current, at: this.deps.now() });
+    return same;
   }
 
   /**
@@ -391,7 +429,7 @@ export class SessionHost {
         if (now - s.idleSince < limit) continue;
         if (s.pendingRequests().length > 0 || this.deps.isPinned(id)) continue;
         if (s.runningTasks > 0 || s.scheduled) continue;
-        s.pause();
+        s.reclaim();
         count++;
       } catch (err) {
         this.report(err, `idle reclaim (session ${id})`);

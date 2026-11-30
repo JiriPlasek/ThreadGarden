@@ -98,6 +98,15 @@ export type PageOptions = { limit?: number; offset?: number };
  */
 export type HistoryOptions = { dir?: string; sessionStore?: SessionStore };
 
+/**
+ * A Codex chat's history fingerprint, compared before and after an idle
+ * reclaim so an unchanged chat can resume without asking again. Size and
+ * time alone miss a turn made elsewhere before the reclaim (the checkpoint
+ * then includes it) or hidden by a clock step back, so the newest turn id
+ * joins them (`CodexStore.revision`).
+ */
+export type HistoryRevision = { lastModified: number; fileSize: number; lastTurnId?: string };
+
 /** Which local transcript `importSession` copies (SDK `importSessionToStore`). */
 export type ImportOptions = { dir?: string; includeSubagents: boolean };
 
@@ -185,6 +194,8 @@ export interface AgentSession {
    * leniently and fall back to the rate-limit events on any failure.
    */
   usage?: () => Promise<unknown>;
+  /** Codex only: this chat's history fingerprint as its own runtime left it, taken at idle reclaim. */
+  historyInfo?(): HistoryRevision | undefined;
   /** Claude sessions only (Codex has none). */
   readonly mcp?: McpControls;
   /** Claude sessions only (Codex has none). */
@@ -208,6 +219,8 @@ export interface AgentAdapter {
   /** Histories without a filesystem watcher, refreshed separately from watched history. */
   listPolledSessions?(): Promise<SDKSessionInfo[]>;
   getSessionInfo(id: string, o?: HistoryOptions): Promise<SDKSessionInfo | undefined>;
+  /** Codex only: a freshly read history fingerprint, to compare with an idle checkpoint. */
+  historyRevision?(id: string): Promise<HistoryRevision | undefined>;
   getSessionMessages(id: string, o?: PageOptions & HistoryOptions): Promise<SessionMessage[]>;
   getSubagentMessages?(
     id: string,

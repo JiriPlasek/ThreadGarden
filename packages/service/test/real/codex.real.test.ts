@@ -98,4 +98,48 @@ describe('installed Codex CLI', () => {
       }
     },
   );
+
+  it.skipIf(process.env.THREADGARDEN_TEST_CODEX_INFERENCE !== '1')(
+    "fingerprints a thread by its own last turn, as Codex's turn list names it",
+    async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'tg-codex-revision-'));
+      const codex = new CodexAdapter(path.join(dir, 'journal'));
+      const adapter = new MultiAdapter(new FakeAdapter(), codex);
+      let session: LiveSession | undefined;
+      try {
+        session = LiveSession.create(
+          dir,
+          { text: 'Reply only CODEX_OK. Do not use tools.' },
+          {
+            adapter,
+            registry: new MemoryRegistry(),
+            claudePath: '',
+            env: process.env,
+            now: Date.now,
+            emit: () => {},
+            model: 'codex:default',
+            onError: () => {},
+          },
+        );
+        const deadline = Date.now() + 120_000;
+        while (Date.now() < deadline && !['idle', 'failed'].includes(session.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        expect(session.status).toBe('idle');
+        session.reclaim();
+        const checkpoint = session.idleResumeInfo;
+        expect(checkpoint?.lastTurnId).toBeTruthy();
+        // `thread/turns/list` must answer (rollout or paginated history; Codex 0.171
+        // starts threads paginated) with the turn id the running process reported; and
+        // size and time must not move after the process closed, or the shortcut would
+        // never fire.
+        expect(await adapter.historyRevision(session.sessionId)).toEqual(checkpoint);
+      } finally {
+        session?.end();
+        await session?.whenEnded();
+        adapter.dispose();
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      }
+    },
+  );
 });

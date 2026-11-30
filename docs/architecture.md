@@ -160,7 +160,18 @@ chat that is idle (no turn running, nothing waiting on the user) for 15 minutes
 paused, and the next message resumes it transparently. Pinned chats, chats
 waiting on the user and chats with a running background task (Ruling R29:
 closing the process would kill it) are never reclaimed. Closing a tab never
-ends a session.
+ends a session. A Codex chat reclaimed this way keeps a history fingerprint:
+size and modification time of its journal and Codex's rollout file, and the id
+of the last turn its own Codex process ran. The next send skips "Continue this
+chat here?" only when Codex's shared runtime (of the chat's own Codex home)
+answered and does not report the chat open, and a fresh read matches: same size
+and time, and Codex's newest turn is still that own turn. So a turn made in a
+terminal after the chat's own last turn, even before the reclaim or after a
+clock step back, makes it ask. An unreachable runtime, changed history, End and
+a service restart all ask as usual. Two blind spots: an independent `codex
+resume` in a terminal that is still open is invisible to the shared-runtime poll,
+so it is not detected when it has not run a turn yet, or when its last turn came
+before the chat's own last turn (the checkpoint then already includes it).
 **Stop** (or Esc) interrupts only the current turn: Threadgarden declares the SDK's
 `perTaskStopAffordance` (it renders a Stop per task, wired to `stop_task`), so
 the CLI spares running background agents and processes, which are stopped one

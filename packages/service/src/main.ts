@@ -909,6 +909,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       );
     }
     const resumeCheck = makeResumeChecker({
+      canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
+      onError: (err, context) => log.error(`${context}: ${errorText(err)}`),
       ...(poller ? { poller } : {}),
       located: whenLocated,
       externalUsable,
@@ -1371,7 +1373,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         index,
         release: chatHandlers.release,
         changed: (sessionIds) => emitChat({ event: 'sessions.changed', data: { sessionIds } }),
-        resumeCheck,
+        // A move only asks whether the chat is `blocked`; the idle shortcut is not needed.
+        resumeCheck: (id) => resumeCheck(id, { shortcut: false }),
         machineName: () => machineOf(opened).name,
         claudeConfigDir: claudeDir,
         now: clock,
@@ -1464,6 +1467,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
 
     registerFileHandlers(router, { index: new FileIndex() });
     registerExternalHandlers(router, {
+      canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
+      onError: (err, context) => log.error(`${context}: ${errorText(err)}`),
       ...(poller ? { poller } : {}),
       ...(run ? { run } : {}),
       located: whenLocated,
