@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/logger.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import type { PermissionUpdate, SessionMessage } from '../../src/sdk/adapter.js';
+import type { ExternalSession } from '../../src/external/poller.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import {
@@ -1701,39 +1702,49 @@ describe('ids from a client that retries (a machine that is away)', () => {
   });
 });
 
-it('does not repeat the unverified Codex handoff after an unchanged automatic idle pause', async () => {
-  // The shared runtime answers (and doesn't hold the chat): the shortcut needs that.
+it('does not repeat the Codex handoff after an unchanged idle reclaim while the shared runtime answers', async () => {
+  let runtime: () => Promise<ExternalSession[]> = async () => [];
   const adapter = Object.assign(new FakeAdapter(), {
     requireCodex: async () => {},
-    externalSessions: async () => [],
+    externalSessions: () => runtime(),
   });
   const id = 'codex-11111111-2222-4333-8444-555555555555';
   addHistory(adapter, id, 1);
   await start(adapter);
+  // Not loaded in the shared runtime still can't rule out a standalone Codex process.
   expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
   // First handoff is explicitly accepted, as the UI's Continue here action does.
   await ok('chat.send', { sessionId: id, text: 'Take over here' });
-  const fake = adapter.lastSession();
   const info = adapter.sessions.get(id)!.info;
   info.lastModified = Date.now();
   info.fileSize = 100;
-  fake.historyInfo = () => info;
-  fake.emit(result('done'));
+  // The runtime's own view at reclaim is a separate object from the fresh read.
+  const ownView = { lastModified: info.lastModified, fileSize: 100 };
+  adapter.lastSession().historyInfo = () => ({ ...ownView });
+  adapter.lastSession().emit(result('done'));
   await settle();
   expect(svc!.host!.reclaimIdle(Date.now() + 16 * 60_000)).toBe(1);
   expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({
     status: 'ok',
     recentlyModified: false,
   });
+  // The runtime can't be reached: nothing is known about other clients, so ask.
+  runtime = async () => {
+    throw new Error('socket refused');
+  };
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
+  runtime = async () => [];
   await ok('chat.send', { sessionId: id, text: 'Back after a break' });
   expect(adapter.started).toHaveLength(2);
-  const resumed = adapter.lastSession();
-  resumed.historyInfo = () => info;
-  resumed.emit(result('done-again'));
+  adapter.lastSession().historyInfo = () => ({ ...ownView });
+  adapter.lastSession().emit(result('done-again'));
   await settle();
   svc!.host!.reclaimIdle(Date.now() + 16 * 60_000);
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'ok' });
+  // A turn made elsewhere since the reclaim.
   info.lastModified++;
   expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
+  info.lastModified--;
   await ok('chat.end', { sessionId: id });
   expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
 });

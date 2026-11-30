@@ -2,6 +2,7 @@ import type {
   AgentAdapter,
   AgentSession,
   HistoryOptions,
+  HistoryRevision,
   ImportOptions,
   OneShotOptions,
   PageOptions,
@@ -162,6 +163,9 @@ export class MultiAdapter implements AgentAdapter {
     return isCodexSession(id)
       ? this.codex.history.info(id)
       : this.claude.getSessionInfo(id, options);
+  }
+  async historyRevision(id: string): Promise<HistoryRevision | undefined> {
+    return isCodexSession(id) ? this.codex.history.revision(id) : undefined;
   }
   async getSessionMessages(
     id: string,

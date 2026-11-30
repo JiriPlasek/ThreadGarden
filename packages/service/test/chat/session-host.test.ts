@@ -127,12 +127,15 @@ describe('SessionHost', () => {
     expect(statuses(events, s.sessionId).at(-1)).toBe('paused');
   });
 
-  it('remembers an owned idle pause only while fresh SDK history metadata is unchanged', async () => {
+  it('remembers an idle reclaim only while a fresh history read is unchanged', async () => {
     const ctx = setup();
     const { s, fake } = await idleChat(ctx);
+    // The runtime's own view at reclaim and the fresh read are separate objects, as in
+    // production: the comparison must be by value, not one shared reference.
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100, lastTurnId: 'turn-1' });
     const info = { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 };
     ctx.adapter.sessions.set(s.sessionId, { info, messages: [] });
-    fake.historyInfo = () => info;
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-1');
     expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
     ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
     expect(fake.closed).toBe(true);
@@ -142,6 +145,12 @@ describe('SessionHost', () => {
     info.fileSize--;
     info.lastModified++;
     expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+    info.lastModified--;
+    // A turn made elsewhere while the clock stepped back: same time and size, newer turn.
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-2');
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+    ctx.adapter.newestTurns.set(s.sessionId, 'turn-1');
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
     ctx.host.end(s.sessionId);
     expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
   });
@@ -149,12 +158,7 @@ describe('SessionHost', () => {
   it('keeps no idle checkpoint after a pause that is not an idle reclaim (a restart)', async () => {
     const ctx = setup();
     const { s, fake } = await idleChat(ctx);
-    fake.historyInfo = () => ({
-      sessionId: s.sessionId,
-      summary: 'Owned',
-      lastModified: 1000,
-      fileSize: 100,
-    });
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
     ctx.adapter.sessions.set(s.sessionId, {
       info: { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 },
       messages: [],

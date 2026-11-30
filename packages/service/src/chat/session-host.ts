@@ -254,19 +254,25 @@ export class SessionHost {
     return s;
   }
 
-  /** Reuse a previous handoff only after an automatic pause and a fresh, matching SDK revision. */
+  /**
+   * True when a Codex chat was paused by idle reclaim (`LiveSession.reclaim`)
+   * and a fresh read of its history matches the fingerprint taken then, so no
+   * turn was made elsewhere since. Only half of the handoff shortcut: the
+   * resume check also needs Codex's shared runtime to answer (`makeResumeChecker`).
+   */
   async canResumeAutomatically(sessionId: string): Promise<boolean> {
     const current = this.sessions.get(sessionId);
     const checkpoint = current?.idleResumeInfo;
     if (!current || current.live || current.status !== 'paused' || !checkpoint) return false;
     try {
-      const info = await this.deps.adapter.getSessionInfo(sessionId);
+      const info = await this.deps.adapter.historyRevision?.(sessionId);
       return (
         this.sessions.get(sessionId) === current &&
         !current.live &&
         current.status === 'paused' &&
         info?.lastModified === checkpoint.lastModified &&
-        info.fileSize === checkpoint.fileSize
+        info.fileSize === checkpoint.fileSize &&
+        info.lastTurnId === checkpoint.lastTurnId
       );
     } catch (err) {
       this.report(err, `check paused history (session ${sessionId})`);

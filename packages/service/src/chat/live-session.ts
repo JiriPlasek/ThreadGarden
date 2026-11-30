@@ -66,6 +66,7 @@ import type {
   CanUseTool,
   McpControls,
   Effort,
+  HistoryRevision,
   PermissionMode,
   PermissionResult,
   PermissionUpdate,
@@ -378,8 +379,8 @@ export class LiveSession {
   private readonly pending = new Map<string, Pending>();
   private statusValue: ChatStatus = 'history';
   private headerValue: ChatHeaderInfo = {};
-  /** Set only by `reclaim`: the history metadata the chat's own runtime left. */
-  private idleResumeValue: { lastModified: number; fileSize: number } | undefined;
+  /** Set only by `reclaim`: the history fingerprint the chat's own runtime left. */
+  private idleResumeValue: HistoryRevision | undefined;
   private idleSinceValue: number | null = null;
   private lastActivityValue: number | null = null;
   /**
@@ -531,10 +532,10 @@ export class LiveSession {
   }
 
   /**
-   * A Codex chat's history metadata from its idle reclaim; undefined after
-   * any other stop, or when its runtime could not give it.
+   * A Codex chat's history fingerprint from its idle reclaim (`HistoryRevision`);
+   * undefined after any other stop, or when its runtime could not give one.
    */
-  get idleResumeInfo(): { lastModified: number; fileSize: number } | undefined {
+  get idleResumeInfo(): HistoryRevision | undefined {
     return this.idleResumeValue && { ...this.idleResumeValue };
   }
 
@@ -866,7 +867,7 @@ export class LiveSession {
 
   /**
    * Closes the process after idle reclaim; the next message resumes it. An idle
-   * Codex chat first records its history metadata, so resuming it unchanged
+   * Codex chat first records its history fingerprint, so resuming it unchanged
    * need not ask "Continue this chat here?" again (`SessionHost.canResumeAutomatically`).
    */
   reclaim(): void {
@@ -878,11 +879,14 @@ export class LiveSession {
           info &&
           Number.isFinite(info.lastModified) &&
           info.lastModified > 0 &&
-          typeof info.fileSize === 'number' &&
           Number.isFinite(info.fileSize) &&
           info.fileSize >= 0
         ) {
-          this.idleResumeValue = { lastModified: info.lastModified, fileSize: info.fileSize };
+          this.idleResumeValue = {
+            lastModified: info.lastModified,
+            fileSize: info.fileSize,
+            ...(typeof info.lastTurnId === 'string' ? { lastTurnId: info.lastTurnId } : {}),
+          };
         }
       });
     this.stop('paused');

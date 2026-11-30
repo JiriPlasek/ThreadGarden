@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import type { SDKMessage, SDKSessionInfo, SessionMessage } from './adapter.js';
+import type { HistoryRevision, SDKMessage, SDKSessionInfo, SessionMessage } from './adapter.js';
 import { isCodexSession } from './providers.js';
 
 export type CodexRecord = {
@@ -99,7 +99,10 @@ export class CodexStore {
       .map((line) => JSON.parse(line) as SessionMessage);
   }
 
-  info(id: string): SDKSessionInfo | undefined {
+  /** Size and modification time of Threadgarden's journal plus Codex's rollout file, if readable. */
+  private stats(
+    id: string,
+  ): { record: CodexRecord; lastModified: number; fileSize: number; native: boolean } | undefined {
     const record = this.read(id);
     if (!record) return undefined;
     let fileSize = 0;
@@ -109,15 +112,44 @@ export class CodexStore {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     let lastModified = record.updatedAt;
+    let native = false;
     if (record.nativePath) {
       try {
-        const native = statSync(record.nativePath);
-        fileSize += native.size;
-        lastModified = Math.max(lastModified, native.mtimeMs);
+        const stat = statSync(record.nativePath);
+        fileSize += stat.size;
+        lastModified = Math.max(lastModified, stat.mtimeMs);
+        native = true;
       } catch {
         // Paginated history can exist only in Codex's database; the native listing is authoritative.
       }
     }
+    return { record, lastModified, fileSize, native };
+  }
+
+  /** Whether the fingerprint can rest on Codex's rollout file, or needs the newest turn id. */
+  hasRolloutFile(id: string): boolean {
+    return this.stats(id)?.native ?? false;
+  }
+
+  /**
+   * The idle-resume fingerprint (`HistoryRevision`). Without a readable rollout
+   * file a turn made elsewhere shows only in `updatedAt`, which a clock step
+   * back (NTP, WSL drift) can hide, so `newestTurn` must be known too: the
+   * last turn the chat's own runtime ran, or the newest turn Codex lists.
+   * Not known: no fingerprint, so the normal handoff check asks.
+   */
+  revision(id: string, newestTurn: string | undefined): HistoryRevision | undefined {
+    const stats = this.stats(id);
+    if (!stats) return undefined;
+    const { lastModified, fileSize } = stats;
+    if (stats.native) return { lastModified, fileSize };
+    return newestTurn ? { lastModified, fileSize, lastTurnId: newestTurn } : undefined;
+  }
+
+  info(id: string): SDKSessionInfo | undefined {
+    const stats = this.stats(id);
+    if (!stats) return undefined;
+    const { record, lastModified, fileSize } = stats;
     return {
       sessionId: id,
       cwd: record.cwd,

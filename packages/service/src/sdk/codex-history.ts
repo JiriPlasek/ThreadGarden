@@ -1,7 +1,7 @@
 import type { ExternalSession } from '../external/poller.js';
 import os from 'node:os';
 import path from 'node:path';
-import type { SDKSessionInfo, SessionMessage } from './adapter.js';
+import type { HistoryRevision, SDKSessionInfo, SessionMessage } from './adapter.js';
 import {
   connectCodex,
   CodexNotFoundError,
@@ -258,6 +258,28 @@ export class CodexHistory {
       const result = await client.request('thread/read', { threadId: record.threadId });
       this.remember(rec(result.thread), record.home);
       return this.store.info(id);
+    });
+  }
+
+  /** A fresh idle-resume fingerprint (`CodexStore.revision`), read from Codex itself. */
+  async revision(id: string): Promise<HistoryRevision | undefined> {
+    const record = this.store.read(id);
+    if (!record?.threadId || !record.native) return undefined;
+    const threadId = record.threadId;
+    return this.inHome(record.home, async (client) => {
+      const result = await client.request('thread/read', { threadId });
+      this.remember(rec(result.thread), record.home);
+      if (this.store.hasRolloutFile(id)) return this.store.revision(id, undefined);
+      // History only in Codex's database: the newest turn, whoever ran it, shows a turn
+      // made elsewhere even when a clock step hid it from `updatedAt`.
+      const page = await client.request('thread/turns/list', {
+        threadId,
+        limit: 1,
+        sortDirection: 'desc',
+        itemsView: 'notLoaded',
+      });
+      const newest = rec((Array.isArray(page.data) ? page.data : [])[0]);
+      return this.store.revision(id, str(newest.id) || undefined);
     });
   }
 

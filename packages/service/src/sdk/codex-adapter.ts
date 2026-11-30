@@ -6,6 +6,7 @@ import type {
   AccountInfo,
   AgentSession,
   Effort,
+  HistoryRevision,
   ModelInfo,
   PermissionMode,
   SDKMessage,
@@ -110,6 +111,8 @@ export class CodexSession implements AgentSession {
   private ready: Promise<void>;
   private closed = false;
   private activeTurn?: string;
+  /** The newest turn this runtime started: the idle checkpoint's turn id (`HistoryRevision`). */
+  private lastTurn?: string;
   private starting = false;
   private completedWhileStarting = false;
   private inputs: SDKUserMessage[] = [];
@@ -338,6 +341,7 @@ export class CodexSession implements AgentSession {
       ...(collaborationMode ? { collaborationMode } : {}),
     });
     if (!this.completedWhileStarting) this.activeTurn = str(rec(result.turn).id) || undefined;
+    this.lastTurn = str(rec(result.turn).id) || this.lastTurn;
   }
 
   /** As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn. */
@@ -443,8 +447,8 @@ export class CodexSession implements AgentSession {
     this.messages.end();
   }
 
-  historyInfo() {
-    return this.store.info(this.record.id);
+  historyInfo(): HistoryRevision | undefined {
+    return this.store.revision(this.record.id, this.lastTurn);
   }
 
   private fail(error: unknown): void {
@@ -513,6 +517,7 @@ export class CodexSession implements AgentSession {
       switch (message.method) {
         case 'turn/started':
           this.activeTurn = str(rec(p.turn).id);
+          this.lastTurn = this.activeTurn || this.lastTurn;
           break;
         case 'thread/tokenUsage/updated': {
           const usage = rec(p.tokenUsage);
