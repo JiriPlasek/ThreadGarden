@@ -964,6 +964,23 @@ describe('Codex provider', () => {
     );
   });
 
+  it("keeps the chat's own newest turn as the idle checkpoint when a child agent starts one", async () => {
+    const h = harness();
+    h.create();
+    const c = await h.running();
+    const runtime = h.runtimes.at(-1)!;
+    c.event('turn/started', { threadId: 'thread-123', turn: { id: 'turn-1' } });
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: { id: 'spawn', type: 'subAgentActivity', kind: 'started', agentThreadId: 'child' },
+    });
+    expect(runtime.historyInfo()?.lastTurnId).toBe('turn-1');
+    c.event('turn/started', { threadId: 'child', turn: { id: 'child-turn' } });
+    expect(runtime.historyInfo()?.lastTurnId).toBe('turn-1');
+    c.event('turn/started', { threadId: 'thread-123', turn: { id: 'turn-2' } });
+    expect(runtime.historyInfo()?.lastTurnId).toBe('turn-2');
+  });
+
   it('maps modern sub-agent activity to its child conversation and completes the original call', async () => {
     const h = harness();
     const session = h.create();
