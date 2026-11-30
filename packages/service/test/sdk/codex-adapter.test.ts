@@ -6,7 +6,13 @@ import { settingsDefaults, type ChatItem } from '@threadgarden/protocol';
 import { LiveSession, type LiveSessionDeps } from '../../src/chat/live-session.js';
 import { SessionHost } from '../../src/chat/session-host.js';
 import { Normalizer } from '../../src/chat/normalize.js';
-import { CodexAdapter, CodexSession, codexPermissions } from '../../src/sdk/codex-adapter.js';
+import {
+  CODEX_TIMING,
+  CodexAdapter,
+  CodexSession,
+  codexPermissions,
+  type CodexTiming,
+} from '../../src/sdk/codex-adapter.js';
 import { OUTPUT_CUT_MARKER } from '../../src/sdk/codex-partials.js';
 import { RESULT_TEXT_LIMIT } from '../../src/chat/normalize.js';
 import { rec } from '../../src/sdk/codex-events.js';
@@ -1413,9 +1419,13 @@ describe('Codex provider', () => {
   });
 
   /** A harness whose `turn/steer` waits for the test to answer it. */
-  const steering = async (deps: Partial<LiveSessionDeps> = {}) => {
+  const steering = async (
+    deps: Partial<LiveSessionDeps> = {},
+    timing: Partial<CodexTiming> = {},
+  ) => {
     const returned: string[] = [];
     const h = harness();
+    h.codex.timing = { ...CODEX_TIMING, unreadSteerMs: 50, ...timing };
     const session = h.create('default', {
       onReturned: (_id, messages) => returned.push(...messages.map((m) => m.text)),
       ...deps,
@@ -1486,17 +1496,73 @@ describe('Codex provider', () => {
     expect(users('echoed without an id')).toHaveLength(1);
   });
 
-  it('never gives back an accepted message whose turn ended before Codex echoed it', async () => {
-    const { session, c, answers, users, returned } = await steering();
-    session.send({ text: 'carried over' });
+  it.each([
+    ['after its turn ended', true],
+    ['before its turn ended without reading it', false],
+  ])(
+    'sends an accepted message again in a turn of its own when Codex answered %s',
+    async (_when, answerLate) => {
+      const { session, c, answers, users, returned } = await steering();
+      session.send({ text: 'unread' });
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      if (!answerLate) {
+        answers[0]!.resolve({ turnId: 'turn-1' });
+        await vi.waitFor(() => expect(session.queued()).toEqual([]));
+      }
+      // No echo: the model never read it in this turn.
+      c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+      if (answerLate) answers[0]!.resolve({ turnId: 'turn-1' });
+      await vi.waitFor(() =>
+        expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+      );
+      expect(c.calls.filter((call) => call.method === 'turn/start')[1]?.params).toMatchObject({
+        input: [{ type: 'text', text: 'unread', text_elements: [] }],
+        clientUserMessageId: c.calls.find((call) => call.method === 'turn/steer')?.params
+          .clientUserMessageId,
+      });
+      expect(session.status).toBe('working');
+      c.event('turn/completed', { turn: { id: 'turn-2', status: 'completed' } });
+      await vi.waitFor(() => expect(session.status).toBe('idle'));
+      expect(users('unread')).toHaveLength(1);
+      expect(returned).toEqual([]);
+    },
+  );
+
+  it('leaves an unread accepted message to a turn Codex starts for it by itself', async () => {
+    const { session, c, answers, steered, users } = await steering({}, { unreadSteerMs: 100 });
+    session.send({ text: 'carried' });
     await vi.waitFor(() => expect(answers).toHaveLength(1));
     answers[0]!.resolve({ turnId: 'turn-1' });
-    // Codex may read it only in its next turn: no echo in this one.
+    await vi.waitFor(() => expect(session.queued()).toEqual([]));
     c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    c.event('turn/started', { turn: { id: 'turn-auto' } });
+    c.event('item/started', {
+      item: { type: 'userMessage', id: 'echo', clientId: steered()[0]?.params.clientUserMessageId },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    c.event('turn/completed', { turn: { id: 'turn-auto', status: 'completed' } });
     await vi.waitFor(() => expect(session.status).toBe('idle'));
-    expect(returned).toEqual([]);
-    expect(users('carried over')).toHaveLength(1);
     expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+    expect(users('carried')).toHaveLength(1);
+  });
+
+  it("does not take an echo carrying another message's id for a pending one with the same text", async () => {
+    const { session, c, answers, users, returned } = await steering();
+    session.send({ text: 'same words' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    c.event('item/started', {
+      item: {
+        type: 'userMessage',
+        id: 'other',
+        clientId: 'someone-elses-id',
+        content: [{ type: 'text', text: 'same words' }],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(session.queued().map((m) => m.text)).toEqual(['same words']);
+    answers[0]!.reject(new CodexRpcError('input too large', -32602));
+    await vi.waitFor(() => expect(returned).toEqual(['same words']));
+    expect(users('same words')).toHaveLength(0);
   });
 
   it('shows an unconfirmed steered message with a note, neither given back nor sent again', async () => {
@@ -1577,41 +1643,38 @@ describe('Codex provider', () => {
     ).toHaveLength(1);
   });
 
-  it('Stop returns only unsubmitted messages and waits for in-flight steering before interrupting', async () => {
-    const returned: string[] = [];
-    const h = harness();
-    const session = h.create('default', {
-      onReturned: (_id, messages) => returned.push(...messages.map((m) => m.text)),
-    });
-    const c = await h.running();
-    const original = vi.mocked(c.client.request).getMockImplementation()!;
-    let accept!: (value: Rec) => void;
-    vi.spyOn(c.client, 'request').mockImplementation((method, params) => {
-      if (method === 'turn/steer') {
-        c.calls.push({ method, params });
-        return new Promise<Rec>((resolve) => {
-          accept = resolve;
-        });
-      }
-      return original(method, params);
-    });
-    session.send({ text: 'submitted' });
-    await vi.waitFor(() => expect(accept).toBeTypeOf('function'));
+  it('Stop interrupts at once, without waiting for an in-flight steer, and settles it after', async () => {
+    const { session, c, answers, steered, returned } = await steering();
+    session.send({ text: 'in flight' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
     session.send({ text: 'unsent' });
-    const stop = session.interrupt();
-    expect(c.calls.some((call) => call.method === 'turn/interrupt')).toBe(false);
-    c.event('item/started', {
-      item: {
-        type: 'userMessage',
-        id: 'native-user',
-        clientId: c.calls.find((call) => call.method === 'turn/steer')?.params.clientUserMessageId,
-      },
-    });
-    accept({ turnId: 'turn-1' });
-    await stop;
-    await vi.waitFor(() => expect(returned).toEqual(['unsent']));
+    // The steer is never answered before Stop is done.
+    await session.interrupt();
     expect(c.calls.find((call) => call.method === 'turn/interrupt')?.params.turnId).toBe('turn-1');
-    expect(c.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(1);
+    await vi.waitFor(() => expect(returned).toEqual(['unsent']));
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    // Codex refuses it now that its turn is over: it is given back, not sent to a new turn.
+    answers[0]!.reject(new CodexRpcError('no active turn to steer', -32600));
+    await vi.waitFor(() => expect(returned).toEqual(['unsent', 'in flight']));
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+    expect(steered()).toHaveLength(1);
+  });
+
+  it('says so when Codex accepted a message but Stop ended its turn before it was read', async () => {
+    const { session, c, answers, users, returned } = await steering();
+    session.send({ text: 'too late' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await session.interrupt();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    answers[0]!.resolve({ turnId: 'turn-1' });
+    await vi.waitFor(() =>
+      expect(JSON.stringify(session.snapshot(100).items)).toContain('stopped before reading'),
+    );
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(users('too late')).toHaveLength(1);
+    expect(returned).toEqual([]);
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
   });
 
   it('steers messages sent during initialization once the first turn is active', async () => {
@@ -1736,9 +1799,9 @@ it('refuses /compact with arguments instead of sending it to the model', async (
 });
 
 /** A chat idle after its first turn, with `/compact` sent and accepted by Codex. */
-const compacting = async (timing: { compactStartMs: number; stopCompactMs: number }) => {
+const compacting = async (timing: Partial<CodexTiming>) => {
   const h = harness();
-  h.codex.timing = timing;
+  h.codex.timing = { ...CODEX_TIMING, ...timing };
   const session = h.create();
   const c = await h.running();
   c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });

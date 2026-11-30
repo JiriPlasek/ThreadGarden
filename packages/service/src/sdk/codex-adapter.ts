@@ -111,14 +111,23 @@ class MessageQueue implements AsyncIterable<SDKMessage> {
 /** The running turn's id while a compaction Codex accepted has not reported its own. */
 const COMPACTING = 'compact';
 
-/** How long Threadgarden waits on Codex around `/compact` (tests shorten them). */
+/** How long Threadgarden waits on Codex (tests shorten them). */
 export type CodexTiming = {
   /** For a compaction's `turn/started`, before it stops waiting and the chat goes on. */
   compactStartMs: number;
   /** For that id when Stop is pressed, before Stop lets the compaction go. */
   stopCompactMs: number;
+  /**
+   * For Codex to take up, in a turn of its own, a steered message its turn
+   * accepted but ended without reading, before Threadgarden sends it again.
+   */
+  unreadSteerMs: number;
 };
-export const CODEX_TIMING: CodexTiming = { compactStartMs: 15_000, stopCompactMs: 2_000 };
+export const CODEX_TIMING: CodexTiming = {
+  compactStartMs: 15_000,
+  stopCompactMs: 2_000,
+  unreadSteerMs: 1_500,
+};
 
 /** The text of a message's content: a string, or its text blocks. */
 const textOf = (content: unknown): string =>
@@ -153,10 +162,26 @@ export class CodexSession implements AgentSession {
   private completedWhileStarting = false;
   private inputs: SDKUserMessage[] = [];
   /**
-   * Messages sent to the running turn (`turn/steer`) that are not shown yet:
-   * the first of Codex's echo and its answer to the request shows each.
+   * Messages sent to a running turn (`turn/steer`), from the request until
+   * Codex echoes them or their turn ends. The first of the echo and Codex's
+   * acceptance shows each; one accepted but never echoed is settled at its
+   * turn's end (`unread`).
    */
-  private steered = new Set<SDKUserMessage>();
+  private steers = new Map<
+    SDKUserMessage,
+    { turnId: string; accepted: boolean; shown: boolean; carried?: boolean }
+  >();
+  /** `turn/steer` requests awaiting an answer; Stop does not wait for them. */
+  private steersInFlight = 0;
+  /** How recent turns ended, by id: a steer can be answered after its turn's end. */
+  private endedTurns = new Map<string, string>();
+  /** The turn Stop interrupted: input still bound for it is not sent again. */
+  private stoppedTurn?: string;
+  /** Accepted steers their turn ended without reading, while Codex may still take them up. */
+  private unreadSteers: SDKUserMessage[] = [];
+  private unreadTimer?: ReturnType<typeof setTimeout>;
+  /** Steers sent again in a turn of their own: already in the transcript. */
+  private resent = new Set<SDKUserMessage>();
   private streamed = new Map<string, string>();
   private tools = new Set<string>();
   /**
@@ -303,7 +328,14 @@ export class CodexSession implements AgentSession {
   }
 
   private async drain(): Promise<void> {
-    if (this.starting || this.stopping || this.compacting || this.closed || !this.inputs.length)
+    if (
+      this.starting ||
+      this.stopping ||
+      this.compacting ||
+      this.closed ||
+      this.unreadTimer ||
+      !this.inputs.length
+    )
       return;
     if (
       this.activeTurn &&
@@ -326,7 +358,9 @@ export class CodexSession implements AgentSession {
         if (this.activeTurn) {
           steering = true;
           const expectedTurnId = this.activeTurn;
-          for (const message of messages) this.steered.add(message);
+          for (const message of messages)
+            this.steers.set(message, { turnId: expectedTurnId, accepted: false, shown: false });
+          this.steersInFlight++;
           try {
             await this.client.request('turn/steer', {
               threadId: this.record.threadId,
@@ -334,14 +368,15 @@ export class CodexSession implements AgentSession {
               input: this.input(messages),
               ...(messages[0]?.uuid ? { clientUserMessageId: messages[0].uuid } : {}),
             });
-            // Codex holds the input now. Whether it echoes it, and in which turn the
-            // model reads it, it is delivered: never given back, so never sent twice.
-            for (const message of messages) {
-              this.showSteered(message);
-              this.delivered(message);
-            }
+            // Codex holds the input now: never given back, so never sent twice
+            // while its turn may still read it (an echo or the turn's end settles it).
+            for (const message of messages) this.steerAccepted(message);
           } catch (error) {
-            const unshown = messages.filter((message) => this.steered.delete(message));
+            const unshown = messages.filter((message) => {
+              const steer = this.steers.get(message);
+              this.steers.delete(message);
+              return !steer?.shown;
+            });
             // A rejected precondition means none of this input was consumed.
             if (
               error instanceof CodexRpcError &&
@@ -352,7 +387,7 @@ export class CodexSession implements AgentSession {
               // Completion may arrive after this rejection. Wait for that native
               // event instead of racing another turn/start against the old turn.
               this.steeringBlockedTurn = expectedTurnId;
-              if (this.stopping) {
+              if (this.stopping || this.stoppedTurn === expectedTurnId) {
                 for (const message of unshown)
                   if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
               } else this.inputs.unshift(...unshown);
@@ -365,7 +400,7 @@ export class CodexSession implements AgentSession {
                 if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
               } else {
                 this.show(message);
-                this.delivered(message);
+                this.completeIfIdle(message);
               }
             }
             if (error instanceof CodexRpcError) throw error;
@@ -373,6 +408,8 @@ export class CodexSession implements AgentSession {
               `Codex did not confirm it received the message sent while it worked (${error instanceof Error ? error.message : String(error)}).`,
               { cause: error },
             );
+          } finally {
+            this.steersInFlight--;
           }
         } else await this.startTurn(messages, shown);
       } catch (error) {
@@ -432,31 +469,113 @@ export class CodexSession implements AgentSession {
     return JSON.stringify([r.model, r.effort, r.permissionMode, r.preservePermissions === true]);
   }
 
-  private showSteered(message: SDKUserMessage): void {
-    if (this.steered.delete(message)) this.show(message);
+  /** Shows a steered message once, whichever of its echo and its acceptance comes first. */
+  private showSteer(message: SDKUserMessage): void {
+    const steer = this.steers.get(message);
+    if (!steer || steer.shown) return;
+    steer.shown = true;
+    this.show(message);
+  }
+
+  private steerAccepted(message: SDKUserMessage): void {
+    const steer = this.steers.get(message);
+    if (!steer) return; // Echoed and settled already.
+    steer.accepted = true;
+    this.showSteer(message);
+    // Codex answered after the turn ended: that end could not settle it.
+    const ended = this.endedTurns.get(steer.turnId);
+    if (ended !== undefined) this.steerUnread(message, ended);
   }
 
   /**
-   * A steered message, shown, reached Codex. Its turn may have ended meanwhile,
-   * and no result of its own follows: it is complete, or the chat would wait for it.
+   * Codex accepted a steered message but its turn ended without echoing it:
+   * the model never read it. A stopped turn says so (the text stays in the
+   * transcript); otherwise Codex gets a moment to take it up in a turn of its
+   * own, then it is sent again in one, so it is not left unanswered.
    */
-  private delivered(message: SDKUserMessage): void {
+  private steerUnread(message: SDKUserMessage, status: string): void {
+    const steer = this.steers.get(message);
+    this.steers.delete(message);
+    if (status === 'interrupted' || steer?.turnId === this.stoppedTurn) {
+      this.emit(
+        {
+          type: 'system',
+          subtype: 'informational',
+          level: 'warning',
+          content:
+            'Codex stopped before reading a message sent while it worked; it was not answered.',
+        },
+        true,
+      );
+      this.completeIfIdle(message);
+      return;
+    }
+    if (steer?.carried) {
+      // Codex already had its chance: a turn of its own did not read it either.
+      this.resend([message]);
+      return;
+    }
+    this.unreadSteers.push(message);
+    this.unreadTimer ??= setTimeout(() => this.unreadExpired(), this.timing.unreadSteerMs);
+  }
+
+  private unreadExpired(): void {
+    this.unreadTimer = undefined;
+    const unread = this.unreadSteers.splice(0);
+    if (this.closed || unread.length === 0) return;
+    if (this.activeTurn && this.activeTurn !== COMPACTING) {
+      // Codex started a turn by itself: it may carry them. Its echo or its end decides.
+      for (const message of unread)
+        this.steers.set(message, {
+          turnId: this.activeTurn,
+          accepted: true,
+          shown: true,
+          carried: true,
+        });
+      void this.drain().catch((error: unknown) => this.fail(error));
+      return;
+    }
+    this.resend(unread);
+  }
+
+  private resend(messages: SDKUserMessage[]): void {
+    for (const message of messages) this.resent.add(message);
+    this.running();
+    this.inputs.unshift(...messages);
+    void this.drain().catch((error: unknown) => this.fail(error));
+  }
+
+  /** The chat works on, though the last turn ended: a message waits for a turn of its own. */
+  private running(): void {
+    this.emit({ type: 'system', subtype: 'session_state_changed', state: 'running' });
+  }
+
+  /**
+   * A steered message, shown, reached Codex after its turn ended, and no result
+   * of its own follows: it is complete, or the chat would wait for it.
+   */
+  private completeIfIdle(message: SDKUserMessage): void {
     if (!this.activeTurn && message.uuid) this.lifecycle(message.uuid, 'completed');
   }
 
   /**
-   * Codex's echo of a steered message: by the id it was sent under, else (a
-   * Codex that drops the id) the oldest unshown message with the same text.
+   * Codex's echo of a steered message: the model has it. Matched by the id it
+   * was sent under; only an echo without one (an older Codex) falls back to
+   * the oldest pending message with the same text.
    */
-  private steeredEcho(item: Rec): void {
-    if (this.steered.size === 0) return;
+  private steerEcho(item: Rec): void {
+    if (this.steers.size === 0 && this.unreadSteers.length === 0) return;
     const clientId = str(item.clientId);
-    const text = textOf(item.content);
-    const steered = [...this.steered];
-    const message =
-      (clientId ? steered.find((m) => m.uuid === clientId) : undefined) ??
-      steered.find((m) => textOf(m.message.content) === text);
-    if (message) this.showSteered(message);
+    const pending = [...this.steers.keys(), ...this.unreadSteers];
+    const message = clientId
+      ? pending.find((m) => m.uuid === clientId)
+      : pending.find((m) => textOf(m.message.content) === textOf(item.content));
+    if (!message) return;
+    // An unread one Codex took up in a turn of its own: nothing to send again.
+    const unread = this.unreadSteers.indexOf(message);
+    if (unread >= 0) this.unreadSteers.splice(unread, 1);
+    this.showSteer(message);
+    if (this.steers.get(message)?.accepted) this.steers.delete(message);
   }
 
   private show(message: SDKUserMessage): void {
@@ -533,7 +652,7 @@ export class CodexSession implements AgentSession {
     }
     const input = this.input(messages);
     for (const message of messages) {
-      this.show(message);
+      if (!this.resent.delete(message)) this.show(message);
       shown.add(message);
     }
     const policy = codexPermissions(this.record.permissionMode);
@@ -585,13 +704,19 @@ export class CodexSession implements AgentSession {
       for (const message of this.inputs.splice(0))
         if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
       await this.ready;
-      // A click while turn/start is pending still interrupts the turn it creates.
-      while (this.starting && !this.closed) await new Promise((resolve) => setTimeout(resolve, 10));
+      // A click while turn/start is pending still interrupts the turn it creates. An
+      // in-flight turn/steer is not waited for: its answer is settled against this stop.
+      while (this.starting && !this.steersInFlight && !this.closed)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      clearTimeout(this.unreadTimer);
+      this.unreadTimer = undefined;
+      for (const message of this.unreadSteers.splice(0)) this.steerUnread(message, 'interrupted');
       // A compaction is interrupted by its turn id; without one soon, Stop still ends.
       const until = Date.now() + this.timing.stopCompactMs;
       while (this.activeTurn === COMPACTING && !this.closed && Date.now() < until)
         await new Promise((resolve) => setTimeout(resolve, 10));
       if (this.activeTurn === COMPACTING) this.dropCompaction();
+      if (this.activeTurn) this.stoppedTurn = this.activeTurn;
       if (this.activeTurn)
         await this.client.request('turn/interrupt', {
           threadId: this.record.threadId,
@@ -698,6 +823,7 @@ export class CodexSession implements AgentSession {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.compactTimer);
+    clearTimeout(this.unreadTimer);
     this.taskSource?.close();
     for (const controller of this.approvals.values()) controller.abort();
     this.approvals.clear();
@@ -956,6 +1082,14 @@ export class CodexSession implements AgentSession {
           this.finishStreams();
           this.endPartials(this.record.threadId!);
           const turn = rec(p.turn);
+          this.endedTurns.set(str(turn.id), str(turn.status));
+          for (const old of this.endedTurns.keys()) {
+            if (this.endedTurns.size <= 8) break;
+            this.endedTurns.delete(old);
+          }
+          for (const [message, steer] of [...this.steers])
+            if (steer.turnId === str(turn.id) && steer.accepted)
+              this.steerUnread(message, str(turn.status));
           const failed = turn.status === 'failed';
           if (this.lastAssistant && this.turnUsage)
             this.assistant(this.lastAssistant.id, this.lastAssistant.content, true, this.turnUsage);
@@ -983,6 +1117,7 @@ export class CodexSession implements AgentSession {
             true,
           );
           this.activeTurn = undefined;
+          if (this.unreadSteers.length) this.running();
           void this.taskSource?.refresh();
           void this.drain().catch((error: unknown) => this.fail(error));
           break;
@@ -998,7 +1133,7 @@ export class CodexSession implements AgentSession {
   private item(item: Rec, completed: boolean): void {
     if (item.type === 'userMessage' && !this.context) {
       // Main input is shown under the client's own UUID, never from the echo.
-      this.steeredEcho(item);
+      this.steerEcho(item);
       return;
     }
     if (item.type === 'subAgentActivity' && item.kind === 'interacted') {
@@ -1435,7 +1570,7 @@ export class CodexAdapter {
     this.store = new CodexStore(dir);
     this.history = new CodexHistory(this.store, env, connect, shared);
   }
-  /** Waits around `/compact` for the sessions started from now on. */
+  /** Waits on Codex for the sessions started from now on. */
   timing: CodexTiming = CODEX_TIMING;
   start(options: StartOptions): CodexSession {
     const id = options.resume ?? options.sessionId;
