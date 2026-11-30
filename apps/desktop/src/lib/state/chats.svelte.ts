@@ -17,11 +17,16 @@ import {
   type Result,
   type PromptSuggestion,
   type ReturnedMessage,
+  type ShellRun,
+  type ShellSize,
+  type ShellView,
+  type EventData,
 } from '@threadgarden/protocol';
 import { SvelteMap } from 'svelte/reactivity';
 import { RequestError } from '../service/client';
 import { quietly, type Api } from './api';
 import { copiedAtOf } from './copy-api';
+import { ShellOutput } from './shell-output';
 
 export const OPEN_TAIL = 200;
 export const OLDER_PAGE = 200;
@@ -145,8 +150,18 @@ export class ChatState {
    * message has gone out (`ChatsState.made`).
    */
   fromQueue = $state(false);
-  /** Running tasks, for the "N running" badges. */
-  running = $derived(runningTasks(this.tasks));
+  /** The chat's `!` command, running or the last one that ended (protocol 13); null when none. */
+  shell = $state.raw<ShellRun | null>(null);
+  /** The shown command's output; replaced for each run (a plain field: the terminal listens to it). */
+  shellOutput = new ShellOutput();
+  /** A `shell.get` is in flight (one read at a time). */
+  shellSyncing = false;
+  /** Ids of the runs this chat has shown: late news of one that was replaced is ignored. */
+  knownRuns = new Set<string>();
+  /** Running tasks and a running command, for the "N running" badges. */
+  running = $derived(
+    runningTasks(this.tasks) + (this.shell && this.shell.state !== 'ended' ? 1 : 0),
+  );
   /** Message list geometry, kept while the chat is resident. */
   view: ListMemory = { heights: new Map(), stick: true, anchor: null };
   conciseView: ListMemory = { heights: new Map(), stick: true, anchor: null };
@@ -212,6 +227,9 @@ const defaultSchedule: Schedule = (cb) => {
   else setTimeout(cb, 16);
 };
 
+/** Chat (the conversation), Turns (each turn condensed) or Timeline. */
+export type ChatViewMode = 'conversation' | 'concise' | 'timeline';
+
 export class ChatsState {
   readonly byId = new SvelteMap<string, ChatState>();
   /**
@@ -231,6 +249,12 @@ export class ChatsState {
   private readonly offline = new Set<string>();
   /** The open tabs' chats, as the last `sync` named them. */
   private wanted = new Set<string>();
+  /**
+   * Chats shown as Turns or their Timeline instead of the conversation,
+   * remembered for this run of the app. Per chat: switching one does not
+   * change the others, and a chat opens as Chat unless it was switched.
+   */
+  private readonly views = new SvelteMap<string, Exclude<ChatViewMode, 'conversation'>>();
 
   private api: Api | null = null;
   private schedule: Schedule = defaultSchedule;
@@ -242,6 +266,8 @@ export class ChatsState {
     api.on('chat.items', (e) => this.onItems(e));
     api.on('chat.status', (e) => this.onStatus(e));
     api.on('chat.tasks', (e) => this.onTasks(e));
+    api.on('shell.run', (e) => this.onShellRun(e));
+    api.on('shell.output', (e) => this.onShellOutput(e));
     // v1.2: the bucket (and hold) of an open chat shows in its header.
     api.on('sessions.changed', (e) => this.refreshSummaries(e.sessionIds));
     api.onReconnect(() => this.resync());
@@ -385,6 +411,7 @@ export class ChatsState {
       // One that predates the queue list shows a queued message in the transcript at once.
       chat.queuedMessages = r.queued ?? [];
       chat.movedTo = r.movedTo ?? null;
+      this.applyShellView(chat, r.shell ?? null);
       chat.seq = r.seq;
       chat.loaded = true;
       // Queued items at or below the snapshot are already part of it; applying a stale
@@ -420,9 +447,25 @@ export class ChatsState {
     if (again) await this.open(sessionId);
   };
 
+  /** How chat `sessionId` is shown: its conversation (the default), Turns or its Timeline. */
+  viewOf = (sessionId: string): ChatViewMode => this.views.get(sessionId) ?? 'conversation';
+
+  setView = (sessionId: string, view: ChatViewMode): void => {
+    if (view === 'conversation') this.views.delete(sessionId);
+    else this.views.set(sessionId, view);
+  };
+
   timeline = async (sessionId: string): Promise<Result<'chat.timeline'>> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     return this.api.request('chat.timeline', { sessionId });
+  };
+
+  /**
+   * The chat's Timeline is no longer shown: the machine drops its waiting reads.
+   * Best effort: a machine without the method (METHOD_NOT_FOUND) lets them lapse.
+   */
+  timelineClose = (sessionId: string): void => {
+    if (this.api) quietly(this.api.request('chat.timelineClose', { sessionId }));
   };
 
   timelineDetail = async (
@@ -463,6 +506,12 @@ export class ChatsState {
     if (this.byId.get(sessionId) === chat) chat.models = models;
   };
 
+  /** Starts a chat's Claude Code process without sending a message (MCP dialog's Wake the chat). */
+  wake = async (sessionId: string): Promise<void> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    await this.api.request('chat.wake', { sessionId });
+  };
+
   /** Stops one background task (Activity panel); its `stopped` status arrives as `chat.tasks`. */
   stopTask = async (sessionId: string, taskId: string): Promise<void> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
@@ -479,7 +528,13 @@ export class ChatsState {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     await this.api.request(method, { sessionId, value });
     const chat = this.byId.get(sessionId);
-    if (chat) chat.header = { ...chat.header, [field]: value };
+    if (!chat) return;
+    // A picked level names itself: no "No effort"/"Custom" state may outlive it.
+    chat.header = {
+      ...chat.header,
+      [field]: value,
+      ...(field === 'effort' ? { effortState: '' } : {}),
+    };
   };
 
   setModel = (sessionId: string, value: string): Promise<void> =>
@@ -665,6 +720,10 @@ export class ChatsState {
           chat.buffered = [];
           for (const e of buffered) this.dispatch(chat, e);
           this.flush();
+          // A command may have started, or its output moved on, while we were away.
+          if (chat.live || (chat.shell && chat.shell.state !== 'ended')) {
+            await this.syncShell(chat);
+          }
         } catch (err) {
           chat.resyncing = false;
           if (err instanceof RequestError && err.code === 'DISCONNECTED') {
@@ -681,6 +740,96 @@ export class ChatsState {
         }
       }),
     );
+  };
+
+  /** Makes `view` (the service's command and scrollback, or none) the chat's. */
+  private applyShellView = (chat: ChatState, view: ShellView | null): void => {
+    if (!view) {
+      chat.shell = null;
+      chat.shellOutput = new ShellOutput();
+      return;
+    }
+    if (chat.shell?.runId !== view.run.runId) {
+      // A view of an older run must not replace a newer one.
+      if (chat.shell && view.run.startedAt < chat.shell.startedAt) return;
+      chat.shellOutput = new ShellOutput();
+    }
+    chat.knownRuns.add(view.run.runId);
+    chat.shell = view.run;
+    chat.shellOutput.reset(view.output, view.offset);
+  };
+
+  /** Reads the chat's command and scrollback again (after a gap or a reconnect); one read at a time. */
+  private syncShell = async (chat: ChatState): Promise<void> => {
+    if (!this.api || chat.shellSyncing) return;
+    chat.shellSyncing = true;
+    try {
+      const { view } = await this.api.request('shell.get', { sessionId: chat.sessionId });
+      if (this.byId.get(chat.sessionId) === chat) this.applyShellView(chat, view);
+    } catch {
+      // The next gap or reconnect reads it again.
+    } finally {
+      chat.shellSyncing = false;
+    }
+  };
+
+  /** A command started or changed; a different run replaces the shown one and its output. */
+  private setShellRun = (chat: ChatState, run: ShellRun): void => {
+    if (chat.shell?.runId !== run.runId) {
+      // An older run's late news must not replace a newer one.
+      if (chat.shell && run.startedAt < chat.shell.startedAt) {
+        chat.knownRuns.add(run.runId);
+        return;
+      }
+      chat.shellOutput = new ShellOutput();
+    } else if (chat.shell?.state === 'ended' && run.state !== 'ended') {
+      // A late `shell.start` reply must not bring an ended run back to life.
+      return;
+    }
+    chat.knownRuns.add(run.runId);
+    chat.shell = run;
+  };
+
+  private onShellRun = (run: EventData<'shell.run'>): void => {
+    const chat = this.byId.get(run.sessionId);
+    if (chat) this.setShellRun(chat, run);
+  };
+
+  private onShellOutput = (e: EventData<'shell.output'>): void => {
+    const chat = this.byId.get(e.sessionId);
+    if (!chat) return;
+    if (chat.shell?.runId !== e.runId) {
+      if (chat.knownRuns.has(e.runId)) return;
+      // A run we haven't been told about (started while away, or elsewhere): load it.
+      quietly(this.syncShell(chat));
+      return;
+    }
+    if (chat.shellOutput.push(e.offset, e.data) === 'gap') quietly(this.syncShell(chat));
+  };
+
+  /** Runs `command` (a `!` line) in the chat's folder; the terminal is `size` big. */
+  startCommand = async (sessionId: string, command: string, size: ShellSize): Promise<ShellRun> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    const run = await this.api.request('shell.start', { sessionId, command, ...size });
+    const chat = this.byId.get(sessionId);
+    if (chat) this.setShellRun(chat, run);
+    return run;
+  };
+
+  /** Keystrokes for the running command (a password too: it goes nowhere else). */
+  commandInput = async (runId: string, data: string): Promise<void> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    await this.api.request('shell.input', { runId, data });
+  };
+
+  commandResize = async (runId: string, size: ShellSize): Promise<void> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    await this.api.request('shell.resize', { runId, ...size });
+  };
+
+  commandStop = async (runId: string): Promise<void> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    await this.api.request('shell.stop', { runId });
   };
 
   private onItems = (e: ChatItemsEvent): void => {

@@ -3,12 +3,21 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { PROTOCOL_VERSION, type ChatItem, type TimelineBlock } from '@threadgarden/protocol';
+import {
+  CopyItemSchema,
+  PROTOCOL_VERSION,
+  type ChatItem,
+  type TimelineBlock,
+} from '@threadgarden/protocol';
+import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/logger.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import type { PermissionUpdate, SessionMessage } from '../../src/sdk/adapter.js';
+import type { ExternalSession } from '../../src/external/poller.js';
+import { RESUME_VERIFIED_MS } from '../../src/chat/session-host.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { Normalizer } from '../../src/chat/normalize.js';
 import {
   lifecycle,
   notification,
@@ -122,7 +131,9 @@ it('timeline covers history beyond the conversation tail and validates detail me
     sessionId: 'timeline-history',
     blockId: timeline.blocks[0]!.id,
   });
-  expect(detail.items[0]).toMatchObject({ kind: 'user', text: 'question 0', ts: 0 });
+  expect(detail.items[0]).toMatchObject({ kind: 'user', text: 'question 0' });
+  // Saved without a timestamp: no time, rather than a made-up one.
+  expect(detail.items[0]).not.toHaveProperty('ts');
   expect(detail.hasMore).toBe(false);
   expect(
     await code('chat.timelineDetail', {
@@ -161,7 +172,7 @@ it('timeline detail pages a long turn without returning every message at once', 
   );
 });
 
-it('refreshes unresolved child activity once per minute even without a live task', async () => {
+it('reads an unsettled background agent once while its history-only chat stays the same', async () => {
   const adapter = new FakeAdapter();
   addHistory(adapter, 'unresolved-agent', 1);
   const T = Date.parse('2026-11-20T09:00:00Z');
@@ -205,13 +216,14 @@ it('refreshes unresolved child activity once per minute even without a live task
   });
   await ok('chat.timeline', { sessionId: 'unresolved-agent' });
   expect(getSubagentMessages).toHaveBeenCalledTimes(1);
-  clock += 60000;
+  // Nothing says it changed (the chat's file is the same, nothing runs): not read again.
+  clock += 10 * 60000;
   latest += 60000;
   const next = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
     sessionId: 'unresolved-agent',
   });
-  expect(getSubagentMessages).toHaveBeenCalledTimes(2);
-  expect(next.blocks.find((b) => b.kind === 'agent')?.activity?.endedAt).toBeGreaterThan(
+  expect(getSubagentMessages).toHaveBeenCalledTimes(1);
+  expect(next.blocks.find((b) => b.kind === 'agent')?.activity?.endedAt).toBe(
     first.blocks.find((b) => b.kind === 'agent')!.activity!.endedAt,
   );
 });
@@ -289,12 +301,17 @@ it('agent inspection reads its own history through the SDK boundary, not the par
     ])
     .mockRejectedValueOnce(new Error('Child history temporarily unavailable'));
   Object.assign(adapter, { getSubagentMessages });
-  await start(adapter);
+  let clock = T + 200 * 60000;
+  await start(adapter, { clock: () => clock });
   const incomplete = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
     sessionId: 'agents-history',
   });
   expect(incomplete.blocks).toHaveLength(2);
   expect(incomplete.blocks.find((b) => b.kind === 'agent')?.activity).toBeUndefined();
+  // A failed read is tried again a minute later, not on every refresh.
+  await ok('chat.timeline', { sessionId: 'agents-history' });
+  expect(getSubagentMessages).toHaveBeenCalledTimes(1);
+  clock += 60000;
   const complete = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
     sessionId: 'agents-history',
   });
@@ -312,15 +329,203 @@ it('agent inspection reads its own history through the SDK boundary, not the par
     sessionId: 'agents-history',
     blockId: 'agent:call-agent',
   });
-  expect(getSubagentMessages).toHaveBeenCalledWith(
+  expect(getSubagentMessages).toHaveBeenLastCalledWith(
     'agents-history',
     'agent-one',
-    expect.anything(),
+    expect.objectContaining({ offset: 0, limit: 250 }),
   );
   expect(detail.items).toContainEqual(
     expect.objectContaining({ kind: 'assistantText', markdown: 'Detailed child report' }),
   );
 });
+it('a history chat opened in the Chat view records no timing; a live chat records it as it streams', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'plain-history', 3);
+  addHistory(adapter, 'plain-live', 1);
+  const getSubagentMessages = vi.fn(async () => []);
+  Object.assign(adapter, { getSubagentMessages });
+  const observe = vi.spyOn(Normalizer.prototype as unknown as { observe: () => void }, 'observe');
+  await start(adapter);
+  await ok('chat.open', { sessionId: 'plain-history', tail: 10 });
+  expect(observe).not.toHaveBeenCalled();
+  // Live, timing is recorded as the reply streams, before any Timeline is opened...
+  await ok('chat.send', { sessionId: 'plain-live', text: 'go on' });
+  streamedReply(adapter, 'A streamed answer');
+  await settle();
+  await ok('chat.open', { sessionId: 'plain-live', tail: 10 });
+  expect(observe).toHaveBeenCalled();
+  expect(getSubagentMessages).not.toHaveBeenCalled();
+  observe.mockRestore();
+  // ...so the Timeline opened afterwards shows that turn's reply.
+  const { blocks } = await ok<{ blocks: TimelineBlock[] }>('chat.timeline', {
+    sessionId: 'plain-live',
+  });
+  expect(blocks.at(-1)?.activity?.replies).toBeGreaterThan(0);
+});
+
+it('chat.open sends a history prompt without a timestamp in a shape older desktops can copy', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'no-stamp', 1);
+  await start(adapter);
+  const opened = await ok<Opened>('chat.open', { sessionId: 'no-stamp', tail: 10 });
+  const prompt = opened.items.find((i) => i.kind === 'user')!;
+  // A desktop from before the Timeline copies items with `ts` required.
+  const legacy = CopyItemSchema.options[0].extend({ ts: z.number() });
+  expect(legacy.safeParse(prompt).success).toBe(true);
+  expect(prompt).toMatchObject({ ts: 0 });
+  // A newer desktop's copy takes it with or without.
+  const withoutTs: Record<string, unknown> = { ...prompt };
+  delete withoutTs.ts;
+  expect(CopyItemSchema.safeParse(withoutTs).success).toBe(true);
+});
+
+it('chat.timelineClose from one client drops the queued reads, and another client still showing it reads them', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'two-clients', 1);
+  const T = Date.parse('2026-11-20T09:00:00Z');
+  const row = adapter.sessions.get('two-clients')!;
+  row.messages = [{ ...row.messages[0]!, timestamp: new Date(T).toISOString() } as SessionMessage];
+  for (let i = 0; i < 3; i++) {
+    row.messages.push(
+      {
+        ...msg('two-clients', `launch-${i}`, 'assistant', ''),
+        timestamp: new Date(T + 1000).toISOString(),
+        message: {
+          content: [
+            { type: 'tool_use', id: `call-${i}`, name: 'Agent', input: { description: `A${i}` } },
+          ],
+        },
+      } as SessionMessage,
+      {
+        ...msg('two-clients', `done-${i}`, 'user', ''),
+        timestamp: new Date(T + 60000).toISOString(),
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: `call-${i}`,
+              content: `Done.\nagentId: agent-${i} (for resuming to continue this agent)`,
+            },
+          ],
+        },
+      } as SessionMessage,
+    );
+  }
+  const gates: (() => void)[] = [];
+  const getSubagentMessages = vi.fn(async () => {
+    await new Promise<void>((r) => gates.push(r));
+    return [
+      {
+        ...msg('two-clients', 'child', 'assistant', 'Step'),
+        timestamp: new Date(T + 2000).toISOString(),
+      },
+    ];
+  });
+  Object.assign(adapter, { getSubagentMessages });
+  await start(adapter);
+  const as = (clientId: string, method: string, params: unknown) =>
+    svc!.router.dispatch(
+      { id: nextId++, method, params },
+      { clientId, origin: 'local' },
+    ) as Promise<{
+      result?: { blocks?: TimelineBlock[]; pending?: true };
+    }>;
+  const desktop = as('desktop', 'chat.timeline', { sessionId: 'two-clients' });
+  await eventually(async () => gates.length === 2);
+  expect((await as('phone', 'chat.timelineClose', { sessionId: 'two-clients' })).result).toEqual(
+    {},
+  );
+  while (gates.length) gates.shift()!();
+  // The desktop still shows it: told to ask again, and the dropped agent is read then.
+  expect((await desktop).result?.pending).toBe(true);
+  expect(getSubagentMessages).toHaveBeenCalledTimes(2);
+  const again = as('desktop', 'chat.timeline', { sessionId: 'two-clients' });
+  await eventually(async () => gates.length === 1);
+  gates.shift()!();
+  const done = (await again).result!;
+  expect(done.pending).toBeUndefined();
+  expect(getSubagentMessages).toHaveBeenCalledTimes(3);
+  expect(done.blocks!.filter((b) => b.kind === 'agent').every((b) => b.activity)).toBe(true);
+});
+
+it('timeline pages reuse the built timeline and read nothing again while the chat is unchanged', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'paged-turn', 1);
+  adapter.sessions
+    .get('paged-turn')!
+    .messages.push(
+      ...Array.from({ length: 250 }, (_, i) =>
+        msg('paged-turn', `more-${i}`, 'assistant', `Step ${i}`),
+      ),
+    );
+  await start(adapter);
+  await ok('chat.open', { sessionId: 'paged-turn', tail: 5 });
+  const reads = vi.spyOn(adapter, 'getSessionMessages');
+  await ok('chat.timeline', { sessionId: 'paged-turn' });
+  // The Timeline's one read (with reply timing), then none for its pages or refreshes.
+  expect(reads).toHaveBeenCalledTimes(1);
+  const seen = new Set<string>();
+  for (let offset = 0, more = true; more;) {
+    const page = await ok<{ items: ChatItem[]; hasMore: boolean }>('chat.timelineDetail', {
+      sessionId: 'paged-turn',
+      blockId: 'turn:paged-turn-u0',
+      offset,
+    });
+    for (const item of page.items) seen.add(item.id);
+    offset += page.items.length;
+    more = page.hasMore;
+  }
+  await ok('chat.timeline', { sessionId: 'paged-turn' });
+  await ok('chat.open', { sessionId: 'paged-turn', tail: 5 });
+  expect(seen.size).toBeGreaterThan(250);
+  expect(reads).toHaveBeenCalledTimes(1);
+});
+
+it('agent details fall back to what the chat shows when the agent cannot be read', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'lost-agent', 1);
+  const row = adapter.sessions.get('lost-agent')!;
+  const T = Date.parse('2026-11-20T09:00:00Z');
+  row.messages = [
+    { ...row.messages[0]!, timestamp: new Date(T).toISOString() } as SessionMessage,
+    {
+      ...msg('lost-agent', 'launch', 'assistant', ''),
+      timestamp: new Date(T + 1000).toISOString(),
+      message: {
+        content: [
+          { type: 'tool_use', id: 'call-agent', name: 'Agent', input: { description: 'Gone' } },
+        ],
+      },
+    } as SessionMessage,
+    {
+      ...msg('lost-agent', 'done', 'user', ''),
+      timestamp: new Date(T + 60000).toISOString(),
+      message: {
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'call-agent',
+            content: 'Done.\nagentId: agent-gone (for resuming to continue this agent)',
+          },
+        ],
+      },
+    } as SessionMessage,
+  ];
+  const getSubagentMessages = vi.fn(async () => {
+    throw new Error('Transcript is gone');
+  });
+  Object.assign(adapter, { getSubagentMessages });
+  await start(adapter);
+  const detail = await ok<{ items: ChatItem[]; hasMore: boolean }>('chat.timelineDetail', {
+    sessionId: 'lost-agent',
+    blockId: 'agent:call-agent',
+  });
+  expect(detail.items).toEqual([
+    expect.objectContaining({ kind: 'toolCall', toolUseId: 'call-agent' }),
+  ]);
+  expect(detail.hasMore).toBe(false);
+});
+
 const ids = (items: ChatItem[]) => items.map((i) => i.id);
 
 it('chat.open and chat.since expose transient prompt predictions without adding history items', async () => {
@@ -507,13 +712,22 @@ describe('chat handlers', () => {
     },
   );
 
-  it('does not apply the new-chat default to history with no remembered mode', async () => {
+  it('continues history with no remembered mode in the new-chat default, then keeps that mode', async () => {
     const adapter = new FakeAdapter();
     addHistory(adapter, 'old', 1);
     await start(adapter);
     await ok('settings.set', { defaultPermissionMode: 'bypassPermissions' });
+    expect(await ok('chat.open', { sessionId: 'old', tail: 1 })).toMatchObject({
+      header: { permissionMode: 'bypassPermissions' },
+    });
     await ok('chat.send', { sessionId: 'old', text: 'continue' });
-    expect(adapter.lastSession().options.permissionMode).toBeUndefined();
+    expect(adapter.lastSession().options.permissionMode).toBe('bypassPermissions');
+
+    // Continued once, the chat remembers its mode: a later default does not change it.
+    await ok('chat.end', { sessionId: 'old' });
+    await ok('settings.set', { defaultPermissionMode: 'plan' });
+    await ok('chat.send', { sessionId: 'old', text: 'again' });
+    expect(adapter.lastSession().options.permissionMode).toBe('bypassPermissions');
   });
 
   it('forks inherit the source chat permission mode', async () => {
@@ -903,6 +1117,62 @@ describe('chat handlers', () => {
     expect(await ok('chat.commands', { cwd: dir })).toEqual(commands);
     expect(await ok('chat.commands', {})).toEqual(commands);
     expect(await ok('chat.models', {})).toEqual(models);
+  });
+
+  describe('slash commands before a chat wakes', () => {
+    const list = [
+      { name: 'compact', description: 'Compact the chat', argumentHint: '' },
+      { name: 'review', description: 'Review a PR', argumentHint: '<pr>' },
+    ];
+    const restart = async (adapter: FakeAdapter) => {
+      await svc!.close();
+      svc = undefined;
+      svc = await startService({
+        dataDir: join(dir, 'data'),
+        claudeConfigDir: join(dir, 'claude'),
+        adapter,
+        claude: { path: '/bin/claude', version: '2.1.314' },
+        externalRun: async () => '[]',
+        sessionEnv: { PATH: '/usr/bin' },
+        installSignalHandlers: false,
+      });
+    };
+    const recordInDir = async () => {
+      const adapter = new FakeAdapter();
+      await start(adapter);
+      const { sessionId } = await ok<{ sessionId: string }>('chat.create', { cwd: dir, text: 'x' });
+      adapter.lastSession().commands = list;
+      await ok('chat.commands', { sessionId });
+    };
+
+    it('a paused chat in a known project gets the list after a restart', async () => {
+      await recordInDir();
+      const adapter = new FakeAdapter();
+      addHistory(adapter, 'h1', 1, dir);
+      await restart(adapter);
+      const got = await ok<{ name: string }[]>('chat.commands', { sessionId: 'h1' });
+      expect(got).toEqual(list);
+      expect(got.map((c) => c.name)).toContain('compact');
+    }, 15_000);
+
+    it('a project never seen falls back to the most recent list', async () => {
+      await recordInDir();
+      await restart(new FakeAdapter());
+      expect(await ok('chat.commands', { cwd: join(dir, 'elsewhere') })).toEqual(list);
+    }, 15_000);
+
+    it('Codex chats stay empty', async () => {
+      await recordInDir();
+      await restart(new FakeAdapter());
+      expect(
+        await ok('chat.commands', { sessionId: 'codex-00000000-0000-4000-8000-000000000001' }),
+      ).toEqual([]);
+    }, 15_000);
+
+    it('is empty when nothing was ever recorded', async () => {
+      await start(new FakeAdapter());
+      expect(await ok('chat.commands', { cwd: dir })).toEqual([]);
+    });
   });
 
   describe("Claude's models in the picker", () => {
@@ -1394,6 +1664,35 @@ describe('ids from a client that retries (a machine that is away)', () => {
     expect(adapter.started).toHaveLength(1);
   });
 
+  it('chat.wake resumes without sending', async () => {
+    const adapter = new FakeAdapter();
+    addHistory(adapter, 'h1', 1);
+    await start(adapter);
+    expect(await ok('chat.wake', { sessionId: 'h1' })).toEqual({});
+    expect(adapter.lastSession().options.resume).toBe('h1');
+    expect(adapter.lastSession().sent).toEqual([]);
+  });
+
+  it('chat.wake honours a blocked resume check', async () => {
+    const adapter = new FakeAdapter();
+    addHistory(adapter, 'held', 1);
+    await start(adapter, {
+      externalRun: async () =>
+        JSON.stringify([
+          {
+            pid: 7,
+            cwd: dir,
+            kind: 'interactive',
+            startedAt: 1,
+            sessionId: 'held',
+            status: 'busy',
+          },
+        ]),
+    });
+    expect(await code('chat.wake', { sessionId: 'held' })).toBe('RESUME_BLOCKED');
+    expect(adapter.started).toHaveLength(0);
+  });
+
   it('the away capability is offered', async () => {
     await start(new FakeAdapter());
     const hello = await ok<{ machine: { capabilities: string[] } }>('hello', {
@@ -1402,4 +1701,53 @@ describe('ids from a client that retries (a machine that is away)', () => {
     });
     expect(hello.machine.capabilities).toContain('away');
   });
+});
+
+it('does not repeat the Codex handoff after an unchanged idle reclaim while the shared runtime answers', async () => {
+  let runtime: () => Promise<ExternalSession[]> = async () => [];
+  const adapter = Object.assign(new FakeAdapter(), {
+    requireCodex: async () => {},
+    externalSessions: () => runtime(),
+  });
+  const id = 'codex-11111111-2222-4333-8444-555555555555';
+  addHistory(adapter, id, 1);
+  let offset = 0;
+  await start(adapter, { clock: () => Date.now() + offset });
+  // Not loaded in the shared runtime still can't rule out a standalone Codex process.
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
+  // First handoff is explicitly accepted, as the UI's Continue here action does.
+  await ok('chat.send', { sessionId: id, text: 'Take over here' });
+  const info = adapter.sessions.get(id)!.info;
+  info.lastModified = Date.now();
+  info.fileSize = 100;
+  // The runtime's own view at reclaim is a separate object from the fresh read.
+  const ownView = { lastModified: info.lastModified, fileSize: 100 };
+  adapter.lastSession().historyInfo = () => ({ ...ownView });
+  adapter.lastSession().emit(result('done'));
+  await settle();
+  expect(svc!.host!.reclaimIdle(Date.now() + 16 * 60_000)).toBe(1);
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({
+    status: 'ok',
+    recentlyModified: false,
+  });
+  // The runtime can't be reached: nothing is known about other clients, so ask.
+  runtime = async () => {
+    throw new Error('socket refused');
+  };
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
+  runtime = async () => [];
+  await ok('chat.send', { sessionId: id, text: 'Back after a break' });
+  expect(adapter.started).toHaveLength(2);
+  adapter.lastSession().historyInfo = () => ({ ...ownView });
+  adapter.lastSession().emit(result('done-again'));
+  await settle();
+  svc!.host!.reclaimIdle(Date.now() + 16 * 60_000);
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'ok' });
+  // A turn made elsewhere since the reclaim, seen once the matched read stops standing.
+  info.lastModified++;
+  offset += RESUME_VERIFIED_MS;
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
+  info.lastModified--;
+  await ok('chat.end', { sessionId: id });
+  expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
 });

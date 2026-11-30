@@ -43,6 +43,7 @@ import {
 } from '@threadgarden/protocol';
 import type { SDKMessage, SessionMessage } from '../sdk/adapter.js';
 import type { TimelineObservation } from './timeline-activity.js';
+import { TAGS_ESCAPED } from '../shell/terminal-text.js';
 import {
   NON_VISUAL_SYSTEM_SUBTYPES,
   NON_VISUAL_TYPES,
@@ -64,6 +65,9 @@ const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
 const NONE: PushResult = { items: [], replace: false };
+/** Timeline timing kept for at most this many items (a live chat runs for weeks). */
+export const MAX_OBSERVATIONS = 20_000;
+const MAX_MINUTES = 1440;
 
 /** A copy of `call` no longer marked as waiting on its permission check. */
 const unchecked = (call: Item<'toolCall'>): Item<'toolCall'> => {
@@ -82,6 +86,20 @@ export type NormalizerOptions = {
   turnEnds?: boolean;
   /** The tag numbers of the images a message was sent with from here, by its uuid. */
   imageNumbers?: (uuid: string) => readonly number[] | undefined;
+  /**
+   * Record when each reply and reasoning block was seen (`activityTimes`), for
+   * the Timeline: its own history reads, and live sessions (cheap, as messages
+   * stream in, so a live chat's Timeline is complete whenever it is opened).
+   * A plain history read records nothing.
+   */
+  observe?: boolean;
+  /**
+   * Where to record (a live session passes one map to each process's
+   * normalizer, so a restart keeps what was recorded). Default: its own.
+   */
+  observations?: Map<string, TimelineObservation>;
+  /** Minutes noted per item at most (default a day; a live session keeps fewer). */
+  maxMinutes?: number;
 };
 
 /** The last main-thread reply, for the chat header when no process reports one. */
@@ -135,7 +153,10 @@ export class Normalizer {
   private readonly aliases = new Map<string, string>();
   /** Every item id emitted so far. */
   private readonly known = new Set<string>();
-  private readonly observations = new Map<string, TimelineObservation>();
+  /** Timeline timing per reply/reasoning item (only with `observe`). */
+  private readonly observations: Map<string, TimelineObservation>;
+  private readonly observing: boolean;
+  private readonly maxMinutes: number;
   /** A `compact_boundary` was shown and its summary message has not arrived yet. */
   private compactPending = false;
   private readonly turnEnds: boolean;
@@ -149,6 +170,9 @@ export class Normalizer {
     this.now = opts.now ?? Date.now;
     this.turnEnds = opts.turnEnds ?? false;
     this.imageNumbers = opts.imageNumbers;
+    this.observing = opts.observe ?? false;
+    this.observations = opts.observations ?? new Map();
+    this.maxMinutes = opts.maxMinutes ?? MAX_MINUTES;
   }
 
   push(m: SDKMessage | SessionMessage): PushResult {
@@ -176,6 +200,7 @@ export class Normalizer {
     return this.last ? { ...this.last } : undefined;
   }
 
+  /** Timeline timing recorded so far (empty unless `observe`). */
   activityTimes(): ReadonlyMap<string, TimelineObservation> {
     return this.observations;
   }
@@ -205,48 +230,57 @@ export class Normalizer {
   }
 
   private remember(m: unknown, items: ChatItem[]): void {
-    if (isRec(m)) {
-      const at = this.timeOf(m);
-      const event = isRec(m.event) ? m.event : undefined;
-      const contentEvent =
-        m.type === 'assistant' ||
-        m.type === 'user' ||
-        (m.type === 'stream_event' &&
-          (event?.type === 'content_block_start' || event?.type === 'content_block_delta'));
-      if (at !== undefined && at > 0 && contentEvent) {
-        const message = isRec(m.message) ? m.message : undefined;
-        const sourceId =
-          str(message?.id) ??
-          (m.type === 'stream_event'
-            ? this.streamMessageId.get(str(m.parent_tool_use_id) ?? '')
-            : undefined) ??
-          str(m.uuid);
-        for (const item of items) {
-          if (item.kind !== 'assistantText' && item.kind !== 'thinking') continue;
-          const previous = this.observations.get(item.id);
-          const minutes = previous?.minutes instanceof Set ? previous.minutes : new Set<number>();
-          minutes.add(Math.floor(at / 60000) * 60000);
-          const from = num(m.codex_item_started_at_ms);
-          const to = num(m.codex_item_completed_at_ms);
-          const knownInterval =
-            from !== undefined && to !== undefined && from > 0 && to >= from
-              ? { from, to }
-              : previous?.knownInterval;
-          this.observations.set(item.id, {
-            firstAt: Math.min(previous?.firstAt ?? at, at),
-            lastAt: Math.max(previous?.lastAt ?? at, at),
-            sourceId: sourceId ?? item.id,
-            minutes,
-            ...(knownInterval ? { knownInterval } : {}),
-          });
-        }
-      }
-    }
+    if (this.observing && isRec(m) && items.length > 0) this.observe(m, items);
     for (const item of items) this.known.add(item.id);
     const uuid = isRec(m) ? str(m.uuid) : undefined;
     if (!uuid || items.length === 0 || this.known.has(uuid) || this.aliases.has(uuid)) return;
     const target = items.find((i) => i.id.startsWith(`${uuid}:`)) ?? items[0];
     if (target) this.aliases.set(uuid, target.id);
+  }
+
+  /** Notes the minute `m` was seen for each reply/reasoning item it carried. */
+  private observe(m: Rec, items: ChatItem[]): void {
+    const at = this.timeOf(m);
+    const event = isRec(m.event) ? m.event : undefined;
+    const contentEvent =
+      m.type === 'assistant' ||
+      m.type === 'user' ||
+      (m.type === 'stream_event' &&
+        (event?.type === 'content_block_start' || event?.type === 'content_block_delta'));
+    if (at === undefined || at <= 0 || !contentEvent) return;
+    const message = isRec(m.message) ? m.message : undefined;
+    const sourceId =
+      str(message?.id) ??
+      (m.type === 'stream_event'
+        ? this.streamMessageId.get(str(m.parent_tool_use_id) ?? '')
+        : undefined) ??
+      str(m.uuid);
+    for (const item of items) {
+      if (item.kind !== 'assistantText' && item.kind !== 'thinking') continue;
+      const previous = this.observations.get(item.id);
+      const minutes = previous?.minutes instanceof Set ? previous.minutes : new Set<number>();
+      // Bounded (the strips have at most 1,440 samples anyway); past it, firstAt/lastAt
+      // still cover the item.
+      if (minutes.size < this.maxMinutes) minutes.add(Math.floor(at / 60000) * 60000);
+      const from = num(m.codex_item_started_at_ms);
+      const to = num(m.codex_item_completed_at_ms);
+      const knownInterval =
+        from !== undefined && to !== undefined && from > 0 && to >= from
+          ? { from, to }
+          : previous?.knownInterval;
+      if (!previous && this.observations.size >= MAX_OBSERVATIONS) {
+        // Bounded: the oldest item's timing goes first.
+        const oldest = this.observations.keys().next().value;
+        if (oldest !== undefined) this.observations.delete(oldest);
+      }
+      this.observations.set(item.id, {
+        firstAt: Math.min(previous?.firstAt ?? at, at),
+        lastAt: Math.max(previous?.lastAt ?? at, at),
+        sourceId: sourceId ?? item.id,
+        minutes,
+        ...(knownInterval ? { knownInterval } : {}),
+      });
+    }
   }
 
   private dispatch(m: unknown): PushResult {
@@ -472,7 +506,8 @@ export class Normalizer {
    *   boundary message) → the boundary divider, shown once;
    * - a slash command entry (`<command-name>/x</command-name>…<command-args>`)
    *   → the user's `/x args`;
-   * - `<bash-input>` (a `!` shell command) → `! command`;
+   * - `<bash-input>` (a `!` shell command) → `! command`; with its output in the same
+   *   message, also the output line (`<id>:out`);
    * - local command and `!` shell output (`<local-command-stdout>`,
    *   `<bash-stderr>`, …) → a system line, or nothing when empty;
    * - a loaded skill's instructions (`isSynthetic` live; `isMeta` in the
@@ -515,6 +550,22 @@ export class Normalizer {
     }
     const command = parseCommand(text);
     if (command !== undefined) return this.one(this.userItem(m, id, command, []));
+    const entry = parseShellEntry(text);
+    if (entry) {
+      const items: ChatItem[] = [];
+      if (entry.command !== undefined) {
+        items.push(this.userItem(m, id, `! ${entry.command}`, []));
+      }
+      if (entry.output.text !== '') {
+        items.push({
+          kind: 'system',
+          id: entry.command === undefined ? id : `${id}:out`,
+          level: entry.output.error ? 'warning' : 'info',
+          text: entry.output.text,
+        });
+      }
+      return { items, replace: false };
+    }
     const shell = /^\s*<bash-input>([\s\S]*)<\/bash-input>\s*$/.exec(text);
     if (shell) return this.one(this.userItem(m, id, `! ${shell[1]!.trim()}`, []));
     const output = parseCommandOutput(text);
@@ -551,7 +602,8 @@ export class Normalizer {
       id,
       text,
       ...(images.length > 0 ? { images } : {}),
-      ts: Number.isNaN(parsed) ? (this.turnEnds ? 0 : this.now()) : parsed,
+      // History saved without a timestamp has no known time (live: when it was pushed).
+      ...(Number.isNaN(parsed) ? (this.turnEnds ? {} : { ts: this.now() }) : { ts: parsed }),
       ...this.parentOf(m),
     };
   }
@@ -907,6 +959,37 @@ const parseCommandOutput = (text: string): { text: string; error: boolean } | un
       .map((p) => p.text)
       .join('\n'),
     error: parts.some((p) => p.error && p.text),
+  };
+};
+
+/**
+ * A `!` command's output as the CLI writes it (`<bash-stdout>…</bash-stdout>`, then an optional
+ * `<bash-stderr>…</bash-stderr>`), optionally after its `<bash-input>` in the same message.
+ * The stdout match runs to the last `</bash-stdout>`, so output holding that tag stays whole.
+ */
+const SHELL_ENTRY =
+  /^\s*(?:<bash-input>([\s\S]*?)<\/bash-input>\s*)?<bash-stdout>([\s\S]*)<\/bash-stdout>\s*(?:<bash-stderr>([\s\S]*)<\/bash-stderr>)?\s*$/;
+
+/** Output text as shown: the CLI's `&lt;` / `&gt;` escapes undone, ANSI colours removed. */
+const shellText = (raw: string | undefined): string => {
+  const text = TAGS_ESCAPED ? (raw ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>') : (raw ?? '');
+  return text.replace(ANSI, '').trim();
+};
+
+/**
+ * A `!` entry: its command when the message holds it, and its output (stdout and stderr
+ * joined; `error` when stderr has text); else undefined.
+ */
+const parseShellEntry = (
+  text: string,
+): { command?: string; output: { text: string; error: boolean } } | undefined => {
+  const match = SHELL_ENTRY.exec(text);
+  if (!match) return undefined;
+  const stdout = shellText(match[2]);
+  const stderr = shellText(match[3]);
+  return {
+    ...(match[1] === undefined ? {} : { command: match[1].trim() }),
+    output: { text: [stdout, stderr].filter(Boolean).join('\n'), error: stderr !== '' },
   };
 };
 

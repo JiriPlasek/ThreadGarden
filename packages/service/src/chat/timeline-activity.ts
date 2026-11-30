@@ -8,6 +8,13 @@ export type TimelineObservation = {
   minutes?: ReadonlySet<number>;
   knownInterval?: { from: number; to: number };
 };
+/** Rough memory weight of recorded observations, counted against the history cache budget. */
+export const observationChars = (times: ReadonlyMap<string, TimelineObservation>): number => {
+  let chars = 0;
+  for (const o of times.values()) chars += 120 + 16 * (o.minutes?.size ?? 0);
+  return chars;
+};
+
 const known = (n: number | undefined): n is number =>
   n !== undefined && Number.isFinite(n) && n > 0;
 const MINUTE = 60000;

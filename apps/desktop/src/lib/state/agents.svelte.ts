@@ -145,6 +145,7 @@ export class AgentsState {
           // bucket. The first page of a bucket place starts with its live and
           // external sessions, which is where idle live chats come from: Active
           // and On hold, not Archived (v1.2 §3: archived chats leave the strip).
+          // That is the status order's first page, so these ask for no `order`.
           const [needsYou, running, active, onHold] = await Promise.all([
             api.request('sessions.list', { place: { kind: 'needsYou' }, limit: AGENTS_LIMIT }),
             api.request('sessions.list', { place: { kind: 'running' }, limit: AGENTS_LIMIT }),

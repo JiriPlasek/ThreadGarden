@@ -10,6 +10,7 @@
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import PowerIcon from '@lucide/svelte/icons/power';
+  import ServerIcon from '@lucide/svelte/icons/server';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import BypassPermissionsDialog from '#lib/components/BypassPermissionsDialog.svelte';
@@ -28,7 +29,7 @@
   import { copyText, isPhone } from '#lib/native.js';
   import { supportsMove } from '#lib/projects.js';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
-  import { taskRunning, type ChatState } from '#lib/state/chats.svelte.js';
+  import { taskRunning, type ChatState, type ChatViewMode } from '#lib/state/chats.svelte.js';
   import { useApp, useScope } from '#lib/state/context.js';
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
@@ -58,6 +59,7 @@
     onToggleActivity,
     viewMode = 'conversation',
     onViewModeChange,
+    onOpenMcp,
   }: {
     chat: ChatState;
     /**
@@ -68,10 +70,13 @@
     /** The Activity panel is shown. */
     activityOpen?: boolean;
     onToggleActivity?: () => void;
-    viewMode?: 'conversation' | 'concise' | 'timeline';
-    onViewModeChange?: (mode: 'conversation' | 'concise' | 'timeline') => void;
+    viewMode?: ChatViewMode;
+    onViewModeChange?: (mode: ChatViewMode) => void;
+    /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
+    onOpenMcp?: () => void;
   } = $props();
 
+  const VIEW_MODES: readonly ChatViewMode[] = ['conversation', 'concise', 'timeline'];
   const { machines, interaction, agents } = useApp();
   /** The chat's machine: its chat, project and bucket stores. */
   const { chats, places, buckets, sessions, machineId } = useScope();
@@ -168,6 +173,16 @@
       header.effort,
     ),
   );
+  // Without a named level, what the runtime said instead; an older service says nothing.
+  const noEffortLabel = $derived(
+    header.effortState === 'off'
+      ? 'No effort'
+      : header.effortState === 'custom'
+        ? 'Custom effort'
+        : header.effortState === 'default'
+          ? 'Default effort'
+          : 'Effort (unreported)',
+  );
   const modeOptions = $derived(
     withCurrent(PERMISSION_MODES, header.permissionMode).map((option) =>
       option.value === 'custom' ? { ...option, label: 'Custom (Codex configuration)' } : option,
@@ -224,19 +239,24 @@
   /** Background agents and processes that ending the session stops with the process. */
   const runningTasks = $derived(chat.tasks.filter(taskRunning));
   const busy = $derived(status === 'working' || status === 'needsYou');
+  /** A `!` command that ending the session stops. */
+  const command = $derived(
+    chat.shell && chat.shell.state !== 'ended' ? chat.shell.command : undefined,
+  );
   const endDescription = $derived(
     endSessionWarning({
       agentName: agent,
       busy,
       tasks: runningTasks.length,
       listed: true,
+      command,
     }) ?? undefined,
   );
   const endNow = async (): Promise<void> => {
     await chats.end(sessionId);
   };
   const end = (): void => {
-    if (busy || runningTasks.length > 0) {
+    if (busy || runningTasks.length > 0 || command !== undefined) {
       confirmEnd = true;
       return;
     }
@@ -348,6 +368,12 @@
             <ArrowRightLeftIcon /> Move to…
           </DropdownMenu.Item>
         {/if}
+        {#if onOpenMcp}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item class="py-1 text-xs" onSelect={onOpenMcp}>
+            <ServerIcon /> MCP servers…
+          </DropdownMenu.Item>
+        {/if}
         {#if isPhone}
           <!-- The phone's header has room for one row: these live here. -->
           <DropdownMenu.Separator />
@@ -403,7 +429,7 @@
       onchange={change(chats.setEffort, () => header.effort ?? '')}
     >
       {#if !header.effort}
-        <option value="">Effort</option>
+        <option value="">{noEffortLabel}</option>
       {/if}
       {#each effortOptions as o (o.value)}
         <option value={o.value}>{labelled('Effort', o.label)}</option>
@@ -433,7 +459,7 @@
       title="Choose chat view"
       class="inline-flex shrink-0 overflow-hidden rounded-md border text-xs"
     >
-      {#each ['conversation', 'concise', 'timeline'] as mode (mode)}
+      {#each VIEW_MODES as mode (mode)}
         <button
           type="button"
           aria-pressed={viewMode === mode}
@@ -443,7 +469,7 @@
             : ''} {viewMode === mode
             ? 'bg-accent text-accent-foreground'
             : 'bg-background text-muted-foreground hover:bg-muted'}"
-          onclick={() => onViewModeChange?.(mode as 'conversation' | 'concise' | 'timeline')}
+          onclick={() => onViewModeChange?.(mode)}
           >{mode === 'conversation' ? 'Chat' : mode === 'concise' ? 'Turns' : 'Timeline'}</button
         >
       {/each}

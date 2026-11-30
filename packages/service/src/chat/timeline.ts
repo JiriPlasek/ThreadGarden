@@ -48,6 +48,8 @@ export const projectTimeline = (
   const nativeAgents = new Map<string, TimelineBlock>();
   const countedAgents = new Set<string>();
   let turn: TimelineBlock | undefined;
+  /** The current turn has done something (a reply, reasoning or a tool) and not ended yet. */
+  let underWay = false;
   const countAgent = (id: string): void => {
     if (!turn) return;
     const key = `${turn.id}:${id}`;
@@ -69,17 +71,25 @@ export const projectTimeline = (
     };
     out.blocks.push(block);
     out.items.set(id, []);
+    underWay = false;
     return block;
   };
   for (const item of items) {
     const parent = 'parentToolUseId' in item ? item.parentToolUseId : undefined;
-    if (item.kind === 'user' && !parent) turn = newTurn(`turn:${item.id}`, item.text, item.ts);
+    // A prompt sent while the turn was under way is read by that same turn (Claude
+    // Code takes queued messages mid-turn; one `result` ends both), so it does not
+    // split it: only a prompt after a turn ended, or before it did anything, starts one.
+    if (item.kind === 'user' && !parent && !underWay)
+      turn = newTurn(`turn:${item.id}`, item.text, item.ts);
     if (!turn && !parent) turn = newTurn(`turn:${item.id}`, 'Earlier activity');
     if (turn && !parent) {
       out.items.get(turn.id)!.push(item);
+      if (item.kind === 'assistantText' || item.kind === 'thinking' || item.kind === 'toolCall')
+        underWay = true;
       if (item.kind === 'assistantText') turn.outcome = preview(item.markdown);
       if (item.kind === 'toolCall') turn.toolCount++;
       if (item.kind === 'result') {
+        underWay = false;
         const tokens = usageTokens(item.usage);
         if (tokens !== undefined) turn.tokens = tokens;
         turn.status = item.isError ? 'failed' : 'completed';

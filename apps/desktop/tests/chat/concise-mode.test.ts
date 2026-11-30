@@ -80,7 +80,7 @@ describe('Turns view integration', () => {
     app.chats.byId.get('s')!.copiedAt = Date.now() - 1000;
     await userEvent.click(screen.getByRole('button', { name: 'Turns' }));
     await screen.findByText('Found it');
-    expect(app.settings.chatView).toBe('concise');
+    expect(app.chats.viewOf('s')).toBe('concise');
     expect(server.calls('chat.timeline')).toHaveLength(0);
   });
 
@@ -90,7 +90,7 @@ describe('Turns view integration', () => {
     await userEvent.click(
       screen.getByRole('button', { name: 'Show Explore the parser in the chat' }),
     );
-    await waitFor(() => expect(app.settings.chatView).toBe('conversation'));
+    await waitFor(() => expect(app.chats.viewOf('s')).toBe('conversation'));
     await waitFor(() => expect(container.querySelector('[data-item-id="agent"]')).toBeTruthy());
   });
 });

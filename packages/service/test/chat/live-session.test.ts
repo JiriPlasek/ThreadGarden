@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatItem, ChatTask, EventMsg } from '@threadgarden/protocol';
+import type { ChatItem, ChatTask, EventMsg, ShellRun } from '@threadgarden/protocol';
 import { LiveSession, authLabel, type LiveSessionOptions } from '../../src/chat/live-session.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import { ServiceError } from '../../src/server/router.js';
 import type { PermissionUpdate, SDKMessage } from '../../src/sdk/adapter.js';
+import { bashEntry } from '../../src/shell/terminal-text.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { fakePtyFactory } from '../../src/testing/fake-pty.js';
 import {
   ManualTimers,
   MemoryRegistry,
   assistantText,
   init,
+  lifecycle,
   result,
   level,
   notification,
@@ -34,6 +37,7 @@ const setup = (over: Partial<LiveSessionOptions> = {}) => {
     registry,
     claudePath: '/bin/claude',
     env: { FOO: 'bar' },
+    machineName: () => 'Wobble',
     emit: (e) => {
       events.push(e);
       if (e.event === 'chat.items') itemEmitTimes.push(timers.now());
@@ -1554,6 +1558,64 @@ describe('LiveSession turn ends and activity (v1.1)', () => {
     expect(finished(ctx.events)).toHaveLength(1); // still announced
   });
 
+  it('records sidebar user sends and first attention transitions, without streaming bumps', async () => {
+    const user = vi.fn();
+    const attention = vi.fn();
+    const ctx = setup({ onUserMessage: user, onNeedsYou: attention });
+    const session = LiveSession.create('/p', { text: 'go' }, ctx.opts);
+    expect(user).toHaveBeenCalledTimes(1);
+    const sentAt = ctx.timers.now();
+    expect(user).toHaveBeenLastCalledWith(session.sessionId, sentAt);
+    ctx.timers.advance(100);
+    const fake = ctx.adapter.lastSession();
+    const decision = fake.requestPermission('Read', { file_path: 'a' }, { requestId: 'a' });
+    await settle();
+    expect(attention).toHaveBeenCalledTimes(1);
+    expect(attention).toHaveBeenLastCalledWith(session.sessionId, sentAt + 100);
+    ctx.timers.advance(100);
+    fake.emit(assistantText('stream', 'still waiting'));
+    await settle();
+    expect(user).toHaveBeenCalledTimes(1);
+    expect(attention).toHaveBeenCalledTimes(1);
+    session.respond('a', { decision: 'allow' });
+    await decision;
+    session.send({ text: 'follow up' });
+    expect(user).toHaveBeenCalledTimes(2);
+  });
+
+  it('puts a raised sortAt on the one chat.status that follows the rise', async () => {
+    const ctx = setup({});
+    const statuses = () =>
+      ctx.events
+        .filter((e) => e.event === 'chat.status')
+        .map((e) => (e.data as { sortAt?: number }).sortAt);
+    const raised = () => statuses().filter((at) => at !== undefined);
+    const session = LiveSession.create('/p', { text: 'go' }, ctx.opts);
+    const sentAt = ctx.timers.now();
+    expect(raised()).toEqual([sentAt]);
+    ctx.timers.advance(100);
+    const fake = ctx.adapter.lastSession();
+    const decision = fake.requestPermission('Read', { file_path: 'a' }, { requestId: 'a' });
+    await settle();
+    expect(raised()).toEqual([sentAt, sentAt + 100]);
+    // Answering hands the turn back to Claude: no rise. Nor does streamed output,
+    // whose header updates carry no sortAt.
+    ctx.timers.advance(100);
+    session.respond('a', { decision: 'allow' });
+    await decision;
+    fake.emit(assistantText('r1', 'streaming'));
+    await settle();
+    const before = statuses().length;
+    fake.emit(assistantText('r2', 'more'));
+    await settle();
+    expect(statuses().length).toBeGreaterThanOrEqual(before);
+    expect(raised()).toEqual([sentAt, sentAt + 100]);
+    // A message queued while Claude works rises (its status alone would not change).
+    ctx.timers.advance(100);
+    expect(session.send({ text: 'queued' })).toEqual({ queued: true });
+    expect(raised()).toEqual([sentAt, sentAt + 100, sentAt + 300]);
+  });
+
   it('tracks the time of the last real activity (sends and SDK messages) and reports it', async () => {
     const activity = vi.fn();
     const ctx = setup({ onActivity: activity });
@@ -1641,5 +1703,841 @@ describe('LiveSession usage limits', () => {
       level: 'info',
       text: 'Sent late',
     });
+  });
+});
+
+describe('effective effort synchronization', () => {
+  it('reads applied effort at init, after model changes and after turns', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('high');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    read.mockResolvedValue('medium');
+    await session.setModel('other-model');
+    await settle();
+    expect(session.header.effort).toBe('medium');
+    read.mockResolvedValue('low');
+    fake.emit(result('finished'));
+    await settle();
+    expect(session.header.effort).toBe('low');
+  });
+  it('takes fresh init/status values, clears explicit null, and ignores subagent effort', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    fake.emit(init(session.sessionId, { effort: 'high' }));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    fake.emit(sdk({ type: 'system', subtype: 'status', effort: 'low' }));
+    await settle();
+    expect(session.header.effort).toBe('low');
+    fake.emit(
+      sdk({ type: 'system', subtype: 'status', effort: 'max', parent_tool_use_id: 'agent' }),
+    );
+    await settle();
+    expect(session.header.effort).toBe('low');
+    fake.emit(sdk({ type: 'system', subtype: 'init', effort: null }));
+    await settle();
+    expect(session.header).toMatchObject({ effort: '', effortState: 'off' });
+    fake.emit(sdk({ type: 'system', subtype: 'status', effort: null, effort_is_default: true }));
+    await settle();
+    expect(session.header).toMatchObject({ effort: '', effortState: 'default' });
+    fake.emit(sdk({ type: 'system', subtype: 'status', effort: 'medium' }));
+    await settle();
+    expect(session.header).toMatchObject({ effort: 'medium', effortState: '' });
+  });
+  it('tells no effort and a numeric budget apart from an unreported level', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | number | null | undefined>>();
+    fake.getEffort = read;
+    read.mockResolvedValue('high');
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(session.header).toMatchObject({ effort: 'high', effortState: '' });
+    read.mockResolvedValue(null);
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header).toMatchObject({ effort: '', effortState: 'off' });
+    read.mockResolvedValue(31999);
+    fake.emit(result('r2'));
+    await settle();
+    expect(session.header).toMatchObject({ effort: '', effortState: 'custom' });
+    read.mockResolvedValue('low');
+    fake.emit(result('r3'));
+    await settle();
+    expect(session.header).toMatchObject({ effort: 'low', effortState: '' });
+  });
+  it('reads once at start and once per turn, not on per-turn inits or status frames', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('high');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    fake.emit(sdk({ type: 'system', subtype: 'status', permissionMode: 'default' }));
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    fake.emit(result('r1'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('ends a pick with its own turn on a CLI that reports neither lifecycle nor uuids', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('low');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    await session.setEffort('max');
+    expect(fake.sent.at(-1)!.message.content).toEqual([{ type: 'text', text: '/effort max' }]);
+    // The running turn's result: the command has not run yet.
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header.effort).toBe('max');
+    // The command's own result: what took effect (capped to `high`) wins.
+    read.mockResolvedValue('high');
+    fake.emit(result('r2', { num_turns: 0 }));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    // And later readings count again.
+    read.mockResolvedValue('medium');
+    fake.emit(result('r3'));
+    await settle();
+    expect(session.header.effort).toBe('medium');
+  });
+  it('lets a model change end a waiting pick', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    fake.getEffort = async () => 'low';
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    await session.setEffort('high');
+    await session.setModel('other-model');
+    await settle();
+    expect(session.header.effort).toBe('low');
+  });
+  it('skips a failed read and stops asking only once the CLI clearly cannot answer', async () => {
+    const errors: string[] = [];
+    const { adapter, opts } = setup({ onError: (_e, ctx) => errors.push(ctx) });
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi
+      .fn<() => Promise<string | null | undefined>>()
+      .mockRejectedValueOnce(new Error('Unknown error'))
+      .mockResolvedValueOnce('high')
+      .mockRejectedValue(new Error('Query closed before response received'));
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(session.header.effort).toBeUndefined();
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    for (const id of ['r2', 'r3', 'r4']) {
+      fake.emit(result(id));
+      await settle();
+    }
+    // Three failures in a row: reported once, then not asked again.
+    expect(errors.filter((e) => e.startsWith('read effort'))).toHaveLength(1);
+    fake.emit(result('r5'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(session.header.effort).toBe('high');
+  });
+  it('keeps a mid-turn /effort pick until the command has run', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('low');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    await session.setEffort('high');
+    const command = fake.sent.at(-1)!.uuid!;
+    // The running turn's result comes before Claude Code runs the queued command.
+    fake.emit(result('r1'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(session.header.effort).toBe('high');
+    fake.emit(lifecycle(command, 'started'));
+    fake.emit(lifecycle(command, 'completed'));
+    // Capped by the organization: what took effect wins once the command ran.
+    read.mockResolvedValue('medium');
+    fake.emit(result('r2', { num_turns: 0, user_message_uuids: [command] }));
+    await settle();
+    expect(session.header.effort).toBe('medium');
+  });
+  it('keeps an idle /effort pick through the per-turn init before the command runs', async () => {
+    const { adapter, events, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('low');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.status).toBe('idle');
+    await session.setEffort('high');
+    const command = fake.sent.at(-1)!.uuid!;
+    const from = events.length;
+    fake.emit(init(session.sessionId));
+    await settle();
+    const shown = events
+      .slice(from)
+      .filter((e) => e.event === 'chat.status')
+      .map((e) => (e.data as { header: { effort?: string } }).header.effort);
+    expect(shown.every((e) => e === 'high')).toBe(true);
+    expect(session.header.effort).toBe('high');
+    read.mockResolvedValue('high');
+    fake.emit(result('r2', { num_turns: 0, user_message_uuids: [command] }));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    // Confirmed: later reads count again.
+    read.mockResolvedValue('low');
+    fake.emit(result('r3'));
+    await settle();
+    expect(session.header.effort).toBe('low');
+  });
+  describe('two picks in a row', () => {
+    /** Picks `medium` then `high`; Claude Code answers the level last applied. */
+    const twoPicks = async (busy: boolean) => {
+      const { adapter, opts } = setup();
+      const session = LiveSession.create('/p', { text: 'go' }, opts);
+      const fake = adapter.lastSession();
+      let applied = 'low';
+      fake.getEffort = async () => applied;
+      fake.emit(init(session.sessionId));
+      if (!busy) fake.emit(result('r0'));
+      else fake.emit(assistantText('a1', 'working'));
+      await settle();
+      await session.setEffort('medium');
+      const first = fake.sent.at(-1)!.uuid!;
+      await session.setEffort('high');
+      const second = fake.sent.at(-1)!.uuid!;
+      const ran = async (level: string, ...frames: SDKMessage[]) => {
+        applied = level;
+        for (const f of frames) fake.emit(f);
+        await settle();
+      };
+      return { session, first, second, ran };
+    };
+    for (const busy of [false, true]) {
+      const when = busy ? 'mid-turn' : 'idle';
+      it(`keeps the second pick through the first one's turn, with lifecycle frames (${when})`, async () => {
+        const { session, first, second, ran } = await twoPicks(busy);
+        if (busy) await ran('low', result('r1'));
+        expect(session.header.effort).toBe('high');
+        await ran(
+          'medium',
+          lifecycle(first, 'started'),
+          lifecycle(first, 'completed'),
+          result('e1', { num_turns: 0, user_message_uuids: [first] }),
+        );
+        expect(session.header.effort).toBe('high');
+        await ran(
+          'high',
+          lifecycle(second, 'started'),
+          lifecycle(second, 'completed'),
+          result('e2', { num_turns: 0, user_message_uuids: [second] }),
+        );
+        expect(session.header.effort).toBe('high');
+        // The wait is over: a later level shows.
+        await ran('low', result('r9'));
+        expect(session.header.effort).toBe('low');
+      });
+      it(`keeps the second pick through the first one's turn, counting results (${when})`, async () => {
+        const { session, ran } = await twoPicks(busy);
+        if (busy) await ran('low', result('r1'));
+        expect(session.header.effort).toBe('high');
+        await ran('medium', result('e1', { num_turns: 0 }));
+        expect(session.header.effort).toBe('high');
+        // Capped for the model: what took effect shows once both have run.
+        await ran('xhigh', result('e2', { num_turns: 0 }));
+        expect(session.header.effort).toBe('xhigh');
+        await ran('low', result('r9'));
+        expect(session.header.effort).toBe('low');
+      });
+    }
+  });
+  it('counts the messages queued ahead of a pick on a CLI without lifecycle frames', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    let applied = 'low';
+    fake.getEffort = async () => applied;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    expect(session.send({ text: 'and this' })).toEqual({ queued: true });
+    await session.setEffort('max');
+    for (const id of ['r1', 'r2']) {
+      fake.emit(result(id));
+      await settle();
+      expect(session.header.effort).toBe('max');
+    }
+    applied = 'high';
+    fake.emit(result('e1', { num_turns: 0 }));
+    await settle();
+    expect(session.header.effort).toBe('high');
+  });
+  it('ends an over-counted wait by the turns of messages sent after the pick', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    let applied = 'low';
+    fake.getEffort = async () => applied;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    // Three follow-ups that Claude reads during the turn: no result of their own.
+    for (const text of ['one', 'two', 'three']) session.send({ text });
+    await session.setEffort('max');
+    fake.emit(result('r1'));
+    applied = 'high';
+    fake.emit(result('e1', { num_turns: 0 }));
+    await settle();
+    expect(session.header.effort).toBe('max');
+    // Each later message runs after the command: the wait cannot outlast them.
+    for (const [text, id] of [
+      ['next', 'r2'],
+      ['after', 'r3'],
+    ]) {
+      session.send({ text: text! });
+      fake.emit(result(id!));
+      await settle();
+    }
+    expect(session.header.effort).toBe('high');
+  });
+  it('takes a cancelled pick back from the header and from what a restart would use', async () => {
+    const { adapter, opts } = setup({ effort: 'medium' });
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    fake.getEffort = async () => 'medium';
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    await session.setEffort('high');
+    const command = fake.sent.at(-1)!.uuid!;
+    fake.emit(lifecycle(command, 'queued'));
+    expect(session.choices.effort).toBe('high');
+    // Stop: Claude Code cancels the queued command, which never runs.
+    fake.emit(lifecycle(command, 'cancelled'));
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header.effort).toBe('medium');
+    expect(session.choices.effort).toBe('medium');
+  });
+  it('does not let a stale read replace a newer runtime report or explicit choice', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    let finish!: (value: string) => void;
+    fake.getEffort = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    fake.emit(init(session.sessionId));
+    await settle();
+    await session.setEffort('high');
+    finish('low');
+    await settle();
+    expect(session.header.effort).toBe('high');
+  });
+  it('keeps the session usable when the runtime cannot report effort, and asks only once', async () => {
+    const errors: string[] = [];
+    const { adapter, opts } = setup({ onError: (_e, ctx) => errors.push(ctx) });
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn(async () => {
+      throw new Error('Unsupported control request subtype: get_settings');
+    });
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(session.header.effort).toBeUndefined();
+    expect(session.status).not.toBe('failed');
+    fake.emit(result('r1'));
+    fake.emit(result('r2'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(errors.filter((e) => e.startsWith('read effort'))).toHaveLength(1);
+  });
+});
+
+describe('LiveSession MCP', () => {
+  it('onMcpChange is called for each system/init, a throw is reported', async () => {
+    const changed: string[] = [];
+    const errors: string[] = [];
+    let boom = false;
+    const { adapter, opts } = setup({
+      onMcpChange: (id) => {
+        changed.push(id);
+        if (boom) throw new Error('nope');
+      },
+      onError: (_e, context) => errors.push(context),
+    });
+    LiveSession.create('/proj', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.emit(init('s'));
+    fake.emit(result('r1'));
+    fake.emit(init('s'));
+    await settle();
+    expect(changed).toEqual(['s', 's']);
+    boom = true;
+    fake.emit(init('s'));
+    await settle();
+    expect(changed).toHaveLength(3);
+    expect(errors).toEqual(['onMcpChange (session s)']);
+  });
+
+  it('mcpControls refuses without a process and for a session without mcp', () => {
+    const { adapter, opts } = setup();
+    const s = LiveSession.create('/proj', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    expect(s.mcpControls()).toBe(fake.mcp);
+    delete (fake as { mcp?: unknown }).mcp;
+    expect(() => s.mcpControls()).toThrowError(
+      expect.objectContaining({ code: 'MCP_UNSUPPORTED' }) as Error,
+    );
+    s.end();
+    expect(() => s.mcpControls()).toThrowError(
+      expect.objectContaining({ code: 'NOT_LIVE' }) as Error,
+    );
+  });
+});
+
+describe('LiveSession: ! commands', () => {
+  const SIZE = { cols: 80, rows: 24 };
+  const shellSetup = (over: Partial<LiveSessionOptions> = {}) => {
+    const pty = fakePtyFactory();
+    const ctx = setup({
+      shell: { pty: pty.factory, line: (c) => ({ file: 'sh', args: ['-c', c] }) },
+      ...over,
+    });
+    return { ...ctx, pty };
+  };
+  /** A chat whose first turn has ended. */
+  const idleChat = async (ctx: ReturnType<typeof shellSetup>) => {
+    const s = LiveSession.create('/p', { text: 'hi' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(init(s.sessionId));
+    fake.emit(result('r1'));
+    await settle();
+    expect(s.status).toBe('idle');
+    return { s, fake };
+  };
+  const appended = (fake: ReturnType<FakeAdapter['lastSession']>) =>
+    fake.sent.filter((m) => m.shouldQuery === false);
+  /** What Claude Code sends back for each `shouldQuery: false` message (spike: ECHOES). */
+  const echo = (sessionId: string, uuid: string): SDKMessage[] => [
+    lifecycle(uuid, 'queued'),
+    lifecycle(uuid, 'started'),
+    init(sessionId, { uuid: `init-${uuid}`, user_message_uuids: [uuid] }),
+    result(`echo-${uuid}`, {
+      num_turns: 0,
+      duration_api_ms: 0,
+      stop_reason: null,
+      total_cost_usd: 9,
+      user_message_uuids: [uuid],
+    }),
+    lifecycle(uuid, 'completed'),
+  ];
+  const runEvents = (events: EventMsg[]) =>
+    events.filter((e) => e.event === 'shell.run').map((e) => e.data as ShellRun);
+
+  it("a command's end appends its entries as shouldQuery false messages, and no turn", async () => {
+    const turnEnds: string[] = [];
+    const turnResults: string[] = [];
+    const ctx = shellSetup({
+      onTurnEnded: (id) => turnEnds.push(id),
+      onTurnResult: (id) => turnResults.push(id),
+    });
+    const { s, fake } = await idleChat(ctx);
+    const cost = s.header.costUsd;
+    const before = ctx.events.length;
+    const sentBefore = fake.sent.length;
+    s.startCommand('ls', SIZE);
+    ctx.pty.last().emit('a.txt\r\n');
+    ctx.pty.last().exit(0);
+
+    const entries = fake.sent.slice(sentBefore);
+    expect(entries.map((m) => m.message.content)).toEqual(
+      bashEntry('ls', 'a.txt').map((text) => [{ type: 'text', text }]),
+    );
+    for (const m of entries) {
+      expect(m).toMatchObject({ type: 'user', parent_tool_use_id: null, shouldQuery: false });
+      expect(m).not.toHaveProperty('priority');
+    }
+    for (const m of entries) for (const frame of echo(s.sessionId, m.uuid!)) fake.emit(frame);
+    await settle();
+    ctx.timers.advance(100);
+
+    const after = ctx.events.slice(before);
+    expect(s.status).toBe('idle');
+    expect(statuses(after)).not.toContain('working');
+    expect(after.some((e) => e.event === 'chatFinished')).toBe(false);
+    expect(turnEnds).toEqual([s.sessionId]); // the first turn only
+    expect(turnResults).toEqual([s.sessionId]);
+    expect(itemsOf(after).some((i) => i.kind === 'result')).toBe(false);
+    expect(s.header.costUsd).toBe(cost);
+    expect(s.queued()).toEqual([]);
+  });
+
+  it('the appended entry renders as ! command and an output line', async () => {
+    const ctx = shellSetup();
+    const { s, fake } = await idleChat(ctx);
+    const run = s.startCommand('ls', SIZE);
+    ctx.pty.last().emit('a.txt\r\nb.txt\r\n');
+    ctx.pty.last().exit(0);
+    ctx.timers.advance(100);
+    const [input, output] = appended(fake);
+    expect(latest(ctx.events, input!.uuid!)).toMatchObject({ kind: 'user', text: '! ls' });
+    expect(latest(ctx.events, output!.uuid!)).toEqual({
+      kind: 'system',
+      id: output!.uuid,
+      level: 'info',
+      text: 'a.txt\nb.txt',
+    });
+    expect(s.command()?.run).toMatchObject({
+      runId: run.runId,
+      state: 'ended',
+      exitCode: 0,
+      endReason: 'exit',
+      entryId: input!.uuid,
+      outputId: output!.uuid,
+    });
+    expect(runEvents(ctx.events).at(-1)).toMatchObject({
+      entryId: input!.uuid,
+      outputId: output!.uuid,
+    });
+    // History reads the same messages back the same way.
+    const history = new Normalizer();
+    const again = [input!, output!].flatMap((m) => history.push(m).items);
+    expect(again.map((i) => [i.id, i.kind])).toEqual([
+      [input!.uuid, 'user'],
+      [output!.uuid, 'system'],
+    ]);
+  });
+
+  it("runs in the chat's folder with the chat's environment, and shows its view", async () => {
+    const ctx = shellSetup();
+    const { s } = await idleChat(ctx);
+    const run = s.startCommand('make', { cols: 90, rows: 30 });
+    const { spawned } = ctx.pty.last();
+    expect(spawned).toMatchObject({ file: 'sh', args: ['-c', 'make'] });
+    expect(spawned.o).toMatchObject({ cwd: '/p', cols: 90, rows: 30 });
+    expect(spawned.o.env.FOO).toBe('bar');
+    expect(run).toMatchObject({ sessionId: s.sessionId, command: 'make', state: 'running' });
+    ctx.pty.last().emit('building');
+    ctx.timers.advance(100);
+    expect(s.command()).toEqual({
+      run: s.commandRun(run.runId)!.info,
+      output: 'building',
+      offset: 0,
+    });
+    expect(s.commandRun('other')).toBeUndefined();
+  });
+
+  it('a command during a turn leaves the turn alone', async () => {
+    const turnEnds: string[] = [];
+    const ctx = shellSetup({ onTurnEnded: (id) => turnEnds.push(id) });
+    const s = LiveSession.create('/p', { text: 'hi' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    const prompt = fake.sent[0]!.uuid!;
+    expect(s.status).toBe('working');
+    s.startCommand('ls', SIZE);
+    ctx.pty.last().exit(0);
+    const entries = appended(fake).map((m) => m.uuid!);
+    expect(entries).toHaveLength(2);
+    expect(s.status).toBe('working');
+    expect(s.queued()).toEqual([]);
+    for (const id of entries) fake.emit(lifecycle(id, 'queued'));
+    await settle();
+    expect(s.status).toBe('working');
+    expect(s.queued()).toEqual([]);
+    // Claude Code folds them into the running turn, whose one result lists them.
+    for (const id of entries) fake.emit(lifecycle(id, 'started'));
+    fake.emit(result('r1', { num_turns: 2, user_message_uuids: [prompt, ...entries] }));
+    await settle();
+    expect(s.status).toBe('idle');
+    expect(turnEnds).toEqual([s.sessionId]);
+    expect(ctx.events.filter((e) => e.event === 'chatFinished')).toHaveLength(1);
+  });
+
+  it('a running command counts as a running task and agent', async () => {
+    const counts: number[] = [];
+    const ctx = shellSetup({ onRunningTasks: (_id, n) => counts.push(n) });
+    const { s } = await idleChat(ctx);
+    expect(s.runningCommand).toBe(false);
+    s.startCommand('sleep 9', SIZE);
+    expect(s.runningCommand).toBe(true);
+    expect(s.runningTasks).toBe(1);
+    expect(s.runningAgents).toBe(1);
+    expect(counts).toEqual([1]);
+    ctx.pty.last().exit(0);
+    expect(s.runningCommand).toBe(false);
+    expect(s.runningTasks).toBe(0);
+    expect(s.runningAgents).toBe(0);
+    expect(counts).toEqual([1, 0]);
+  });
+
+  it('a running command adds to the background task count', async () => {
+    const counts: number[] = [];
+    const ctx = shellSetup({ onRunningTasks: (_id, n) => counts.push(n) });
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('sleep 9', SIZE);
+    fake.emit(started('b1', { task_type: 'local_bash', is_backgrounded: true }));
+    await settle();
+    ctx.timers.advance(33);
+    expect(s.runningTasks).toBe(2);
+    expect(s.runningAgents).toBe(1); // a background shell does not count
+    ctx.pty.last().exit(0);
+    expect(counts).toEqual([1, 2, 1]);
+  });
+
+  it('one command at a time', async () => {
+    const ctx = shellSetup();
+    const { s } = await idleChat(ctx);
+    s.startCommand('sleep 9', SIZE);
+    expect(() => s.startCommand('ls', SIZE)).toThrowError(
+      expect.objectContaining({
+        code: 'SHELL_BUSY',
+        message: 'A command is already running in this chat',
+      }) as Error,
+    );
+    ctx.pty.last().exit(0);
+    expect(s.startCommand('ls', SIZE).command).toBe('ls');
+  });
+
+  it('Codex chats and services without a PTY refuse', () => {
+    const refused = expect.objectContaining({
+      code: 'SHELL_UNSUPPORTED',
+      message: '! commands are for Claude chats',
+    }) as Error;
+    const id = '11111111-2222-3333-4444-555555555555';
+    const plain = setup();
+    const s = LiveSession.resume(id, '/p', plain.opts);
+    expect(() => s.startCommand('ls', SIZE)).toThrowError(refused);
+    const ctx = shellSetup();
+    const codex = LiveSession.resume(`codex-${id}`, '/p', ctx.opts);
+    expect(() => codex.startCommand('ls', SIZE)).toThrowError(refused);
+    const gone = LiveSession.restore(id, '/p', 'paused', ctx.opts);
+    expect(() => gone.startCommand('ls', SIZE)).toThrowError(
+      expect.objectContaining({ code: 'NOT_LIVE' }) as Error,
+    );
+  });
+
+  it('end stops the command and appends nothing', async () => {
+    const ctx = shellSetup();
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('sleep 9', SIZE);
+    s.end();
+    expect(ctx.pty.last().kills).toHaveLength(1);
+    expect(runEvents(ctx.events).at(-1)).toMatchObject({ state: 'ended', endReason: 'session' });
+    expect(appended(fake)).toEqual([]);
+    expect(s.runningCommand).toBe(false);
+  });
+
+  it('a crashed session stops its command', async () => {
+    const ctx = shellSetup();
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('sleep 9', SIZE);
+    fake.end(new Error('boom'));
+    await settle();
+    expect(s.status).toBe('failed');
+    expect(ctx.pty.last().kills).toHaveLength(1);
+    expect(runEvents(ctx.events).at(-1)).toMatchObject({ state: 'ended', endReason: 'session' });
+    expect(appended(fake)).toEqual([]);
+  });
+});
+
+// ── signing in to Claude ─────────────────────────────────────────────────────
+
+describe('LiveSession login failure', () => {
+  const notSignedIn = (uuid: string, text = 'Not logged in · Please run /login') =>
+    sdk({
+      type: 'assistant',
+      uuid,
+      session_id: 's',
+      parent_tool_use_id: null,
+      error: 'authentication_failed',
+      message: { id: `msg_${uuid}`, role: 'assistant', content: [{ type: 'text', text }] },
+    });
+  const failedResult = (uuid: string, text = 'Not logged in · Please run /login') =>
+    result(uuid, { subtype: 'success', is_error: true, result: text });
+  const systemErrors = (events: EventMsg[]) =>
+    itemsOf(events).filter((i) => i.kind === 'system' && i.level === 'error');
+
+  it('a login failure shows the sign-in line, not the raw error', async () => {
+    const { adapter, events, opts, timers } = setup();
+    const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.emit(init('s'));
+    await settle();
+    fake.emit(notSignedIn('a1'));
+    await settle();
+    fake.emit(failedResult('r1'));
+    await settle();
+
+    timers.advance(100);
+    const errors = systemErrors(events);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      text: "Claude Code isn't signed in on Wobble, or its sign-in expired.",
+      signIn: true,
+    });
+    expect(JSON.stringify(itemsOf(events))).not.toContain('Please run /login');
+    expect(s.failedOnLogin).toBe(true);
+  });
+
+  it('a bad API key shows Claude Code’s own error, not the sign-in line', async () => {
+    const calls: string[] = [];
+    const { adapter, events, opts, timers } = setup({
+      onLogin: (id, ok) => calls.push(`${id} ${ok}`),
+    });
+    const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.account = { apiKeySource: 'ANTHROPIC_API_KEY' };
+    fake.emit(init('s'));
+    await settle();
+    expect(s.header.auth?.kind).toBe('apiKey');
+    fake.emit(notSignedIn('a1', 'Invalid API key · Fix external API key'));
+    await settle();
+    fake.emit(failedResult('r1', 'Invalid API key · Fix external API key'));
+    await settle();
+    timers.advance(100);
+    expect(JSON.stringify(itemsOf(events))).toContain('Invalid API key');
+    expect(itemsOf(events).some((i) => i.kind === 'system' && i.signIn)).toBe(false);
+    expect(s.failedOnLogin).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('a cloud provider’s authentication failure shows its own error too', async () => {
+    const { adapter, events, opts, timers } = setup();
+    const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.account = { apiProvider: 'bedrock' };
+    fake.emit(init('s'));
+    await settle();
+    fake.emit(notSignedIn('a1', 'Bedrock credentials expired'));
+    await settle();
+    fake.emit(failedResult('r1', 'Bedrock credentials expired'));
+    await settle();
+    timers.advance(100);
+    expect(JSON.stringify(itemsOf(events))).toContain('Bedrock credentials expired');
+    expect(itemsOf(events).some((i) => i.kind === 'system' && i.signIn)).toBe(false);
+    expect(s.failedOnLogin).toBe(false);
+  });
+
+  it('a dead login is recognised the same way', async () => {
+    const { adapter, events, opts, timers } = setup();
+    const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.emit(init('s'));
+    await settle();
+    fake.emit(
+      notSignedIn('a1', 'Failed to authenticate: OAuth session expired and could not be refreshed'),
+    );
+    await settle();
+    fake.emit(failedResult('r1', 'Failed to authenticate: OAuth session expired'));
+    await settle();
+    timers.advance(100);
+    expect(systemErrors(events)).toHaveLength(1);
+    expect(JSON.stringify(itemsOf(events))).not.toContain('Failed to authenticate');
+    expect(s.failedOnLogin).toBe(true);
+  });
+
+  it('failedOnLogin clears on the next working turn', async () => {
+    const { adapter, opts } = setup();
+    const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.emit(init('s'));
+    await settle();
+    expect(s.failedOnLogin).toBe(false);
+    fake.emit(notSignedIn('a1'));
+    await settle();
+    fake.emit(failedResult('r1'));
+    await settle();
+    expect(s.failedOnLogin).toBe(true);
+    fake.emit(assistantText('a2', 'hello'));
+    await settle();
+    fake.emit(result('r2'));
+    await settle();
+    expect(s.failedOnLogin).toBe(false);
+  });
+
+  it('onLogin reports false then true, once each', async () => {
+    const calls: string[] = [];
+    const { adapter, opts } = setup({ onLogin: (id, ok) => calls.push(`${id} ${ok}`) });
+    LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.emit(init('s'));
+    await settle();
+    fake.emit(assistantText('a0', 'fine'));
+    await settle();
+    fake.emit(result('r0'));
+    await settle();
+    expect(calls).toEqual([]);
+    fake.emit(notSignedIn('a1'));
+    await settle();
+    fake.emit(failedResult('r1'));
+    await settle();
+    expect(calls).toEqual(['s false']);
+    fake.emit(assistantText('a2', 'hello'));
+    await settle();
+    fake.emit(result('r2'));
+    await settle();
+    fake.emit(assistantText('a3', 'again'));
+    await settle();
+    fake.emit(result('r3'));
+    await settle();
+    expect(calls).toEqual(['s false', 's true']);
+  });
+
+  it('other errors are unchanged', async () => {
+    const calls: string[] = [];
+    const { adapter, events, opts, timers } = setup({
+      onLogin: (id, ok) => calls.push(`${id} ${ok}`),
+    });
+    const s = LiveSession.create('/p', { text: 'hi' }, { ...opts, sessionId: 's' });
+    const fake = adapter.lastSession();
+    fake.emit(init('s'));
+    await settle();
+    fake.emit(
+      sdk({
+        type: 'assistant',
+        uuid: 'a1',
+        session_id: 's',
+        parent_tool_use_id: null,
+        error: 'rate_limit',
+        message: {
+          id: 'msg_a1',
+          role: 'assistant',
+          content: [{ type: 'text', text: "You've hit your limit" }],
+        },
+      }),
+    );
+    await settle();
+    fake.emit(result('r1', { subtype: 'success', is_error: true }));
+    await settle();
+    expect(s.failedOnLogin).toBe(false);
+    expect(calls).toEqual([]);
+    timers.advance(100);
+    expect(JSON.stringify(itemsOf(events))).toContain("You've hit your limit");
+    expect(itemsOf(events).some((i) => i.kind === 'system' && i.signIn)).toBe(false);
   });
 });

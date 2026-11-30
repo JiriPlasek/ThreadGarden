@@ -1,18 +1,20 @@
 <script lang="ts">
-  import type { ChatItem, ChatTask, QueuedMessage } from '@threadgarden/protocol';
+  import type { ChatItem, ChatTask, QueuedMessage, ShellRun } from '@threadgarden/protocol';
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
   import type { ListMemory } from '#lib/state/chats.svelte.js';
+  import type { ShellOutput } from '#lib/state/shell-output.js';
   import { setChatActions, type RequestActions } from './context';
   import { elapsed } from './format';
   import ItemBoundary from './items/ItemBoundary.svelte';
   import ItemView from './items/ItemView.svelte';
+  import ShellBlock from './items/ShellBlock.svelte';
   import ToolGroup from './items/ToolGroup.svelte';
   import UnknownItem from './items/UnknownItem.svelte';
   import UserItem from './items/UserItem.svelte';
-  import { buildRows, quietTail } from './rows';
+  import { buildRows, quietTail, withShell, type ShellRow } from './rows';
   import {
     buildConciseRows,
     groupConciseTurns,
@@ -42,7 +44,19 @@
    */
   type QueuedRow = { kind: 'queued'; key: string; message: QueuedMessage; itemIds: string[] };
   type WaitingRow = { kind: 'waiting'; key: string; itemIds: string[] };
-  type ListRow = ConciseRow | TurnRow | WaitingRow | QueuedRow;
+  type ListRow = ConciseRow | TurnRow | ShellRow | WaitingRow | QueuedRow;
+
+  /** The chat's `!` command: shown as a live terminal block (see `withShell`). */
+  type ShellProps = {
+    run: ShellRun;
+    output: ShellOutput;
+    machineName: string;
+    home: string;
+    autofocus?: boolean;
+    onInput: (data: string) => void;
+    onResize: (size: { cols: number; rows: number }) => void;
+    onStop: () => void;
+  };
 
   let {
     items,
@@ -53,6 +67,7 @@
     loadingOlder = false,
     onLoadOlder,
     onFork,
+    onSignIn,
     onWithdraw,
     requests,
     requestsDocked = false,
@@ -62,6 +77,7 @@
     fallbackHeight = 600,
     overscan = 6,
     stickRequests = 0,
+    shell,
   }: {
     items: readonly ChatItem[];
     agentName?: string;
@@ -72,6 +88,8 @@
     loadingOlder?: boolean;
     onLoadOlder?: () => void;
     onFork?: (itemId: string) => void;
+    /** Opens the sign-in for the chat's machine (the sign-in line's button). */
+    onSignIn?: () => void;
     /** Removes a queued message before Claude reads it (by its id). */
     onWithdraw?: (messageId: string) => void;
     /** Answers permission requests, questions and plans (cards are read-only without it). */
@@ -89,6 +107,8 @@
     overscan?: number;
     /** Each change jumps to the bottom and follows new output again (`ChatsState.stickToBottom`). */
     stickRequests?: number;
+    /** The chat's `!` command, when it has one to show. */
+    shell?: ShellProps;
   } = $props();
 
   /** Within this distance of the bottom the list sticks to new output. */
@@ -107,6 +127,9 @@
     get fork() {
       return onFork;
     },
+    get signIn() {
+      return onSignIn;
+    },
     get requests() {
       return requests;
     },
@@ -122,8 +145,10 @@
     anchor: null,
   };
 
-  const contentRows = $derived(
-    concise ? buildConciseRows(items, tasks, hasMore) : buildRows(items),
+  /** Chat's rows; Turns builds its own from the main thread (`buildConciseRows`). */
+  const chatRows = $derived(concise ? [] : buildRows(items));
+  const contentRows: ConciseRow[] = $derived(
+    concise ? buildConciseRows(items, tasks, hasMore) : chatRows,
   );
 
   let viewport = $state<HTMLDivElement | null>(null);
@@ -175,7 +200,15 @@
   // The waiting row sits between the conversation and the queued messages: it is
   // about the turn in progress, which they wait behind.
   const rows: ListRow[] = $derived([
-    ...(concise ? groupConciseTurns(contentRows) : contentRows),
+    ...(concise
+      ? groupConciseTurns(contentRows)
+      : shell
+        ? withShell(
+            chatRows,
+            shell.run,
+            items.map((it) => it.id),
+          )
+        : chatRows),
     ...(waitingShown ? [WAITING_ROW] : []),
     ...queued
       .filter((message) => !read.has(message.id))
@@ -221,6 +254,9 @@
         8
       );
     if (row.kind === 'taskSummary') return 28;
+    if (row.kind === 'shell')
+      // Title and footer, and a few lines of output (the block follows its content).
+      return 60 + 17 * 3 + 16;
     if (row.kind !== 'item') return 28;
     const it = row.item;
     switch (it.kind) {
@@ -552,7 +588,9 @@
               </div>
             {:else if row.kind === 'unknownGroup'}
               <ItemBoundary item={row.items}><UnknownItem items={row.items} /></ItemBoundary>
-            {:else}
+            {:else if row.kind === 'shell' && shell}
+              <ShellBlock {...shell} />
+            {:else if row.kind === 'toolGroup'}
               <ItemBoundary item={row.items}
                 ><ToolGroup name={row.name} items={row.items} /></ItemBoundary
               >

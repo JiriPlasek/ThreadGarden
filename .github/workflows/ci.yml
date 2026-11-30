@@ -1,17 +1,32 @@
 name: CI
 
 on:
+  # Once per commit: a branch is checked through its pull request, main on every push.
   push:
+    branches: [main]
   pull_request:
   # The release workflow runs these same checks before it builds anything.
   workflow_call:
 
+# A new push to a pull request cancels its older, now pointless run.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
+    # A release PR only changes version numbers; the tag's release run checks everything.
+    if: ${{ !startsWith(github.head_ref, 'chore/release-') }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-22.04]
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     env:
       # Perf budgets are measured on the owner's machine; CI runners get 3x slack (Ruling R3).
@@ -27,6 +42,18 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      # The `!` commands' PTY module, loaded by the Node that will run the service
+      # (the pinned sidecar), from the node_modules beside the built service.mjs.
+      # macOS arm64 is checked only here.
+      - name: PTY smoke under the sidecar Node
+        shell: bash
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          node_bin="$RUNNER_TEMP/pty-node/node$exe"
+          node scripts/fetch-node-sidecar.mjs --target "${{ matrix.target }}" --out "$node_bin"
+          pnpm --filter @threadgarden/service build
+          "$node_bin" scripts/pty-smoke.mjs packages/service/dist
       # The headless package (tarball + systemd user unit); its install test runs in `pnpm test` on Linux.
       - name: Build the headless Linux package
         if: runner.os == 'Linux'
@@ -36,6 +63,11 @@ jobs:
         run: |
           test "$(tar -tvzf dist-headless/*.tar.gz | grep -cE '^-rwx.*(bin/node|bin/threadgarden|install.sh)$')" = 3
           (cd dist-headless && sha256sum -c *.sha256)
+          # The PTY module ships beside service.mjs.
+          # (a list file, not grep -q in a pipe: pipefail would turn tar's SIGPIPE into a failure)
+          tar -tzf dist-headless/*.tar.gz > "$RUNNER_TEMP/headless.list"
+          grep -qE '/lib/node_modules/@lydell/node-pty-linux-x64/prebuilds/linux-x64/pty\.node$' "$RUNNER_TEMP/headless.list"
+          grep -qE '/lib/node_modules/@lydell/node-pty/index\.js$' "$RUNNER_TEMP/headless.list"
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
@@ -56,7 +88,8 @@ jobs:
           $expected = (Get-Content "$zip.sha256").Split(' ')[0]
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw 'Checksum mismatch' }
           $files = @(tar -tf $zip)
-          foreach ($file in @('VERSION', 'install.ps1', 'bin/node.exe', 'bin/threadgarden.cmd', 'lib/service.mjs')) {
+          $pty = 'lib/node_modules/@lydell/node-pty-win32-x64/prebuilds/win32-x64'
+          foreach ($file in @('VERSION', 'install.ps1', 'bin/node.exe', 'bin/threadgarden.cmd', 'lib/service.mjs', 'lib/node_modules/@lydell/node-pty/index.js', "$pty/conpty.node", "$pty/conpty/conpty.dll", "$pty/conpty/OpenConsole.exe")) {
             if ($files -notcontains "threadgarden-headless-$version/$file") { throw "Missing $file" }
           }
       - uses: actions/upload-artifact@v4
@@ -68,6 +101,8 @@ jobs:
           path: dist-headless/*.zip*
 
   rust:
+    # A release PR only changes version numbers; the tag's release run checks everything.
+    if: ${{ !startsWith(github.head_ref, 'chore/release-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -120,6 +155,8 @@ jobs:
   # Release bundles with the Node sidecar and the bundled service, then the UI's
   # end-to-end and performance specs (Playwright, Chromium) against the mock service.
   bundle:
+    # A release PR only changes version numbers; the tag's release run checks everything.
+    if: ${{ !startsWith(github.head_ref, 'chore/release-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -185,6 +222,8 @@ jobs:
   # The Android app: the same UI and shell with the desktop-only parts left out,
   # as a debug APK for 64-bit ARM phones.
   android:
+    # A release PR only changes version numbers; the tag's release run checks everything.
+    if: ${{ !startsWith(github.head_ref, 'chore/release-') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:

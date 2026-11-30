@@ -97,7 +97,11 @@ export const ChatItemSchema = z.discriminatedUnion('kind', [
     id: z.string(),
     text: z.string(),
     images: z.array(ImageRefSchema).optional(),
-    ts: z.number(),
+    /**
+     * When it was sent (epoch ms). Absent for a history message saved without a
+     * timestamp: unknown, never a made-up time (older desktops do not read it).
+     */
+    ts: z.number().optional(),
     ...parent,
   }),
   z.object({
@@ -152,6 +156,8 @@ export const ChatItemSchema = z.discriminatedUnion('kind', [
     text: z.string(),
     /** Set on a startup failure whose fix is installing or updating Claude Code (setup screen). */
     setup: z.boolean().optional(),
+    /** Set on a chat that failed because Claude Code is not signed in (offer sign-in). */
+    signIn: z.boolean().optional(),
     /**
      * Full text behind a collapsed item whose `text` is a short label (Ruling
      * R27: notifications and hand-backs the CLI injects as user turns; a

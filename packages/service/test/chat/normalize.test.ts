@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatItem } from '@threadgarden/protocol';
-import { Normalizer, deriveStatus, type PushResult } from '../../src/chat/normalize.js';
+import {
+  MAX_OBSERVATIONS,
+  Normalizer,
+  deriveStatus,
+  type PushResult,
+} from '../../src/chat/normalize.js';
 import type { SDKMessage, SessionMessage } from '../../src/sdk/adapter.js';
 
 // Test fixtures are built as plain objects and cast: the SDK types reference the
@@ -1037,6 +1042,68 @@ describe('Normalizer: user messages the CLI writes itself', () => {
     ]);
   });
 
+  it('renders the two entries a ! command appends as the line and its output', () => {
+    // As `bashEntry` writes them (ENTRY_SHAPE 'two'), each its own message.
+    const items = run(new Normalizer(), [
+      special('a1', [{ type: 'text', text: '<bash-input>ls</bash-input>' }]),
+      special('a2', [
+        {
+          type: 'text',
+          text: '<bash-stdout>a.txt\nb.txt</bash-stdout><bash-stderr></bash-stderr>',
+        },
+      ]),
+    ]);
+    expect(items).toEqual([
+      expect.objectContaining({ kind: 'user', id: 'a1', text: '! ls' }),
+      { kind: 'system', id: 'a2', level: 'info', text: 'a.txt\nb.txt' },
+    ]);
+  });
+
+  it('renders a ! entry with its output in one message', () => {
+    const items = run(new Normalizer(), [
+      special('e1', [
+        { type: 'text', text: '<bash-input>ls</bash-input>' },
+        { type: 'text', text: '<bash-stdout>a.txt</bash-stdout><bash-stderr>oops</bash-stderr>' },
+      ]),
+    ]);
+    expect(items).toEqual([
+      expect.objectContaining({ kind: 'user', id: 'e1', text: '! ls' }),
+      { kind: 'system', id: 'e1:out', level: 'warning', text: 'a.txt\noops' },
+    ]);
+  });
+
+  it('output containing </bash-stdout> is kept whole', () => {
+    const items = run(new Normalizer(), [
+      // Escaped, as the CLI and `bashEntry` write it.
+      special(
+        'x1',
+        '<bash-stdout>a &lt;/bash-stdout&gt; b</bash-stdout><bash-stderr></bash-stderr>',
+      ),
+      // Unescaped: the match still runs to the last </bash-stdout>.
+      special('x2', '<bash-stdout>c </bash-stdout> d</bash-stdout><bash-stderr></bash-stderr>'),
+      special('x3', '<bash-input>echo </bash-input></bash-input>'),
+      special('x4', '<bash-input>p</bash-input>\n<bash-stdout>e </bash-stdout> f</bash-stdout>'),
+    ]);
+    expect(items).toEqual([
+      { kind: 'system', id: 'x1', level: 'info', text: 'a </bash-stdout> b' },
+      { kind: 'system', id: 'x2', level: 'info', text: 'c </bash-stdout> d' },
+      expect.objectContaining({ kind: 'user', id: 'x3', text: '! echo </bash-input>' }),
+      expect.objectContaining({ kind: 'user', id: 'x4', text: '! p' }),
+      { kind: 'system', id: 'x4:out', level: 'info', text: 'e </bash-stdout> f' },
+    ]);
+  });
+
+  it('an empty output gives only the ! line', () => {
+    const items = run(new Normalizer(), [
+      special(
+        'y1',
+        '<bash-input>true</bash-input><bash-stdout></bash-stdout><bash-stderr></bash-stderr>',
+      ),
+      special('y2', '<bash-stdout>\n</bash-stdout><bash-stderr></bash-stderr>'),
+    ]);
+    expect(items).toEqual([expect.objectContaining({ kind: 'user', id: 'y1', text: '! true' })]);
+  });
+
   it('leaves ordinary text that merely contains such tags alone', () => {
     const text = 'Why does <local-command-stdout>x</local-command-stdout> show up?';
     const items = run(new Normalizer(), [special('u1', text)]);
@@ -1400,5 +1467,58 @@ describe('Normalizer: turn ends', () => {
       model: 'claude-test',
       cacheTtlMs: 3_600_000,
     });
+  });
+});
+
+describe('Normalizer: timeline timing', () => {
+  const reply = (uuid: string) => assistant(uuid, [{ type: 'text', text: `Reply ${uuid}` }]);
+
+  it('records nothing unless asked (a history chat opened in the Chat view pays nothing)', () => {
+    const n = new Normalizer({ now: () => 120_000 });
+    run(n, [reply('a'), reply('b')]);
+    expect(n.activityTimes().size).toBe(0);
+  });
+
+  it('records from the start for the Timeline’s own reads', () => {
+    const n = new Normalizer({ turnEnds: true, observe: true });
+    run(n, [sdk({ ...reply('a'), timestamp: '2026-11-20T09:00:30Z' })]);
+    expect(n.activityTimes().get('a')).toMatchObject({
+      firstAt: Date.parse('2026-11-20T09:00:30Z'),
+      minutes: new Set([Date.parse('2026-11-20T09:00:00Z')]),
+    });
+  });
+
+  it('live, records into a map the session keeps, bounded', () => {
+    const kept = new Map();
+    const first = new Normalizer({ now: () => 600_000, observe: true, observations: kept });
+    first.push(reply('before'));
+    // The process restarted: a new normalizer keeps recording into the same map.
+    const next = new Normalizer({ now: () => 660_000, observe: true, observations: kept });
+    next.push(reply('after'));
+    expect([...kept.keys()]).toEqual(['before', 'after']);
+    const many = new Normalizer({ now: () => 600_000, observe: true });
+    for (let i = 0; i <= MAX_OBSERVATIONS; i++) many.push(reply(`r${i}`));
+    expect(many.activityTimes().size).toBe(MAX_OBSERVATIONS);
+    expect(many.activityTimes().has('r0')).toBe(false);
+  });
+
+  it('keeps at most `maxMinutes` minutes per item', () => {
+    let clock = 600_000;
+    const n = new Normalizer({ now: () => clock, observe: true, maxMinutes: 3 });
+    for (let i = 0; i < 10; i++) {
+      n.push(reply('long'));
+      clock += 60_000;
+    }
+    const o = n.activityTimes().get('long')!;
+    expect(o.minutes?.size).toBe(3);
+    expect(o.lastAt).toBe(600_000 + 9 * 60_000);
+  });
+
+  it('gives a history prompt saved without a timestamp no time; live, the time it was pushed', () => {
+    const [saved] = run(new Normalizer({ turnEnds: true, now: () => 42 }), [user('u', 'Hello')]);
+    expect(saved).toMatchObject({ kind: 'user', text: 'Hello' });
+    expect(saved).not.toHaveProperty('ts');
+    const [live] = run(new Normalizer({ now: () => 42 }), [user('u', 'Hello')]);
+    expect(live).toMatchObject({ kind: 'user', ts: 42 });
   });
 });

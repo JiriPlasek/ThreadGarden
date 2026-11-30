@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import type { SDKMessage, SDKSessionInfo, SessionMessage } from './adapter.js';
+import type { HistoryRevision, SDKMessage, SDKSessionInfo, SessionMessage } from './adapter.js';
 import { isCodexSession } from './providers.js';
 
 export type CodexRecord = {
@@ -99,7 +99,10 @@ export class CodexStore {
       .map((line) => JSON.parse(line) as SessionMessage);
   }
 
-  info(id: string): SDKSessionInfo | undefined {
+  /** Size and modification time of Threadgarden's journal plus Codex's rollout file, if readable. */
+  private stats(
+    id: string,
+  ): { record: CodexRecord; lastModified: number; fileSize: number } | undefined {
     const record = this.read(id);
     if (!record) return undefined;
     let fileSize = 0;
@@ -111,13 +114,36 @@ export class CodexStore {
     let lastModified = record.updatedAt;
     if (record.nativePath) {
       try {
-        const native = statSync(record.nativePath);
-        fileSize += native.size;
-        lastModified = Math.max(lastModified, native.mtimeMs);
+        const stat = statSync(record.nativePath);
+        fileSize += stat.size;
+        lastModified = Math.max(lastModified, stat.mtimeMs);
       } catch {
         // Paginated history can exist only in Codex's database; the native listing is authoritative.
       }
     }
+    return { record, lastModified, fileSize };
+  }
+
+  /**
+   * The idle-resume fingerprint (`HistoryRevision`): size and modification time,
+   * plus `newestTurn`, the newest turn of the thread (the chat's own runtime's
+   * last turn for the checkpoint, Codex's newest listed turn for a fresh read).
+   * The turn id is what catches a turn made elsewhere before the reclaim, when
+   * the checkpoint's size already includes it, and one a clock step back hides
+   * from `updatedAt` in history kept only in Codex's database. Not known: no
+   * fingerprint, so the normal handoff check asks.
+   */
+  revision(id: string, newestTurn: string | undefined): HistoryRevision | undefined {
+    if (!newestTurn) return undefined;
+    const stats = this.stats(id);
+    if (!stats) return undefined;
+    return { lastModified: stats.lastModified, fileSize: stats.fileSize, lastTurnId: newestTurn };
+  }
+
+  info(id: string): SDKSessionInfo | undefined {
+    const stats = this.stats(id);
+    if (!stats) return undefined;
+    const { record, lastModified, fileSize } = stats;
     return {
       sessionId: id,
       cwd: record.cwd,

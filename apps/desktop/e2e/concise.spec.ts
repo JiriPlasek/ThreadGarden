@@ -6,15 +6,13 @@ const SID = 'session-998';
 
 test.beforeEach(async () => {
   await resetTabs();
-  await serviceCall('uiState.set', { key: 'chat.view', value: 'conversation' });
   await serviceCall('drafts.set', { key: SID, text: '' });
 });
 test.afterEach(async () => {
   await markAllSeen();
-  await serviceCall('uiState.set', { key: 'chat.view', value: 'conversation' });
 });
 
-test('Turns hides tool noise, bounds whole turns, preserves drafts and remembers the mode', async ({
+test('Turns hides tool noise, bounds whole turns, preserves drafts and opens as Chat again after a restart', async ({
   page,
 }) => {
   const long = (label: string) =>
@@ -107,19 +105,12 @@ test('Turns hides tool noise, bounds whole turns, preserves drafts and remembers
   expect(await turns.last().evaluate((el) => el.getBoundingClientRect().height)).toBeLessThan(cap);
   await expect(composer).toBeHidden();
   await page.screenshot({ path: 'test-results/concise-draft.png' });
-  await expect
-    .poll(
-      async () =>
-        (await serviceCall<{ value: unknown }>('uiState.get', { key: 'chat.view' })).value,
-    )
-    .toBe('concise');
+  // The view is chosen per chat for this run of the app: a restart opens it as Chat.
   await page.reload();
-  await expect(picker.getByRole('button', { name: 'Turns', exact: true })).toHaveAttribute(
+  await expect(picker.getByRole('button', { name: 'Chat', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
-  await expect(composer).toBeHidden();
-  await picker.getByRole('button', { name: 'Chat', exact: true }).click();
   await expect(composer).toHaveText('Draft survives Turns');
 });
 
