@@ -396,12 +396,13 @@ service and the UI; the service validates every request.
   `chat.since`); **1001** when the local service stops. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
-- **Versions across machines.** The protocol is 14 (v1.4 was 5; 6 added power
+- **Versions across machines.** The protocol is 15 (v1.4 was 5; 6 added power
   control, 7 projects, 8 the usage state's account, 9 moving a chat, 10
   updating a machine, 11 a machine that's away, 12 MCP servers in the chat, 13
-  `!` commands in the chat, 14 signing in to Claude). The desktop and its local
+  `!` commands in the chat, 14 signing in to Claude, 15 continuing a chat with
+  the other agent). The desktop and its local
   service still need the exact version; a remote service is accepted one version
-  either way (13, 14 or 15 for a desktop on 14, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
+  either way (14, 15 or 16 for a desktop on 15, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
   own copy of the version in `src-tauri/src/service.rs`). What a machine can do
   is read from the capabilities in its `hello`, not from its version: the
   desktop offers power control only with `power`, New project, Clone and Browse…
@@ -409,7 +410,7 @@ service and the UI; the service validates every request.
   a waiting message for a machine only with `away`, and the MCP servers banner,
   dialog and menu item only with `mcp`, Add server and Remove only with
   `mcp-config`, `!` only with `shell`, and Sign in, `/login` and `/logout` only
-  with `claude-login`. A worker in
+  with `claude-login`, and Continue in Codex / Claude only with `continuation`. A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
   as Windows (WSL). On an older machine the New project and Clone tabs and
@@ -458,7 +459,10 @@ service and the UI; the service validates every request.
   `claude.account`, `.signIn`, `.signInCode`, `.signInCancel` and `.signOut`,
   the event `claude.account`, `signIn` on a system item, the errors `LOGIN_FAILED`,
   `LOGIN_NOT_STARTED` and `LOGIN_UNSUPPORTED`, and the capability
-  `claude-login` ("Signing in to Claude" under Lifecycle).
+  `claude-login` ("Signing in to Claude" under Lifecycle). Protocol 15 adds `chat.continue`,
+  `continuationLinks` on `chat.open`, the event `chat.continuation`, the errors
+  `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT`, and the capability
+  `continuation` ("Continue with another agent" under Data flows).
   The Timeline adds `chat.timeline`, `chat.timelineDetail` and
   `chat.timelineClose` (no protocol bump: a desktop facing a machine without
   them gets `METHOD_NOT_FOUND`, shows "Timeline needs a newer service" and
@@ -728,30 +732,57 @@ search ranks archived matches after all others and flags them, keeping up to
 3 places for them (at most half the results), and the UI lists them in their
 own group.
 
-**Continue with another agent.** A chat's state menu offers **Continue in Codex**
-or **Continue in Claude**, on its own connected machine. Confirmation creates
-a distinct native session in the same working folder; the source stays readable.
-The service uses the same merged SDK/live history as the chat, with a strict
-history read for established sessions. It writes a readable Markdown export
-under its data directory, then gives the target a short instruction to read it,
-inspect the current working tree and pick up the latest unfinished request.
-This makes no inference request to the source agent and does not import its
-native session, credentials, permissions or prompt cache. Images are explicitly
-marked as not copied; thinking and opaque provider records are omitted.
+**Continue with another agent** (protocol 15, capability `continuation`). A
+chat's state menu offers **Continue in Codex** or **Continue in Claude**, on its
+own connected machine and only when that machine's `hello` lists `continuation`;
+Continue in Codex shows disabled, with the reason, where `chat.models` lists no
+Codex model for the chat's folder. Confirmation (`chat.continue`) ends the source
+session and starts a distinct native session of the other agent in the same
+folder; the source stays readable. No inference is asked of the source agent, and
+no native session, credentials, permissions or prompt cache is converted.
 
-The service checks the destination runtime and working folder before stopping
-anything. The source transfer lock excludes concurrent sends and moves. Tracked
-background tasks and known external processes block the operation; an unverified
-external check relies on the explicit stop confirmation, as resume already does.
-An owned source is interrupted, ended and awaited with a ten-second bound before
-the export and target creation. Queued messages return to the source draft by
-the normal stop path. The target uses its usual default model and permissions.
+Everything that can refuse runs while the source still runs: the target's runtime
+(`CODEX_MISSING`, `CLAUDE_MISSING`, `API_KEY_REQUIRED`) and, for a Claude target,
+a sign-in this machine knows has expired (`SIGNED_OUT`; Codex's sign-in can only
+be known by starting Codex), the folder, another process holding the chat
+(`RESUME_BLOCKED`), background tasks or a `/loop` wake-up the source holds
+(`TASKS_RUNNING`: ending would kill or drop them), and the strict history read of
+an established chat (`NO_HISTORY` when nothing is readable). The export is written
+once before anything stops, so a disk that refuses it refuses early. Only then is
+an owned source's turn stopped (bounded at ten seconds, `STOP_FAILED` leaves it
+running), what the stopped turn added read from the same session (same item ids),
+and the source ended exactly as `chat.end` ends it: the host lets it go, its
+cached history is dropped and it is indexed. The move lock is held throughout, so
+sends, wake-ups and moves wait (`MOVING`).
 
-A local `chat_continuations` relation links source and target in both directions.
-Client-chosen target ids make retries idempotent; an interrupted prepared
-handoff is recovered when its target does not yet exist. An orphan export can
-be replaced before target creation. The phone core refuses local `chat.continue`
-(it runs no agents); a remote machine's scope handles it normally.
+The export is `<dataDir>/handoffs/<target>/history.md` (folder 0700, file 0600),
+a folder per target so a Claude target gets exactly that folder as an additional
+directory of its first process (`additionalDirectories`) and reads it without a
+permission prompt; a resume or restart never gets it again. What it holds, as the
+confirmation says: user and assistant messages (one over 20,000 characters keeps
+its start and end), each tool call's input and output trimmed to its first and
+last 20 lines (lines and the whole capped), messages still queued as "Pending
+instructions" (they also return to the source's message box, as with any stop),
+turns newest first, and the oldest turns left out past 120,000 characters (the
+file says how many). Thinking, images and opaque provider records are not copied.
+Section headings carry a random marker and tool input and output sit in code
+fences longer than any backtick run inside them, so text from a tool or a file
+can't pass for a turn. The target's first message names the file's path as it is.
+The file is deleted when the target's first turn ends; a sweep at start and then
+hourly removes any left behind for an hour that no running target reads (and the
+single `<target>.md` files of the first build).
+
+A local `chat_continuations` row links source and target, written only once the
+target exists (`host.create` returned), so no link names a chat that never
+started. `chat.open` returns `continuationLinks` without chats this machine no
+longer knows (a target that failed to start, gone after a restart; such a row is
+forgotten after a day), and `chat.continuation` sends both chats' links when a
+target starts, so every open view updates. Links stay on their machine: a moved
+chat's links are not carried, and the moved-away copy left here still opens (it
+names where the chat went). Client-chosen target ids make retries idempotent; a
+recorded target this machine no longer knows is started again. The phone core
+refuses local `chat.continue` (it runs no agents); a remote machine's scope
+handles it normally.
 
 **Chat titles** (v1.2). Claude Code titles only its terminal sessions, so a
 chat Threadgarden starts gets a provisional title at once: the first sentence of the
