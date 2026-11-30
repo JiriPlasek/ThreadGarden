@@ -12,6 +12,7 @@ import type {
   PermissionMode,
   SDKMessage,
   SDKSessionInfo,
+  McpServerStatus,
   SDKUserMessage,
   SessionMessage,
   SessionStore,
@@ -23,6 +24,7 @@ import type { ExternalSession } from '../external/poller.js';
 export type {
   AccountInfo,
   CanUseTool,
+  McpServerStatus,
   Options,
   PermissionMode,
   PermissionResult,
@@ -115,6 +117,32 @@ export type OneShotOptions = {
   sessionId: string;
 };
 
+/**
+ * Protocol 12: a Claude session's MCP servers. The auth methods pass sign-in
+ * links and callback URLs through; callers never store or log them.
+ */
+export interface McpControls {
+  status(): Promise<McpServerStatus[]>;
+  reconnect(name: string): Promise<void>;
+  toggle(name: string, enabled: boolean): Promise<void>;
+  authenticate(name: string, redirectUri?: string): Promise<unknown>;
+  submitCallback(name: string, callbackUrl: string): Promise<unknown>;
+  clearAuth(name: string): Promise<unknown>;
+}
+
+/**
+ * Protocol 14: signing in to Claude. Results pass sign-in links through;
+ * callers never store or log them or the codes.
+ */
+export interface LoginControls {
+  /** claude_authenticate with `loginWithClaudeAi: true`. */
+  start(): Promise<unknown>;
+  /** claude_oauth_callback. */
+  submit(code: string, state: string): Promise<unknown>;
+  /** claude_oauth_wait_for_completion. */
+  wait(): Promise<unknown>;
+}
+
 export interface AgentSession {
   /** Single-consumer stream of everything the SDK emits; ends when the session ends. */
   readonly messages: AsyncIterable<SDKMessage>;
@@ -149,6 +177,10 @@ export interface AgentSession {
   usage?: () => Promise<unknown>;
   /** Current history metadata of this owned runtime, captured before an automatic idle pause. */
   historyInfo?(): SDKSessionInfo | undefined;
+  /** Claude sessions only (Codex has none). */
+  readonly mcp?: McpControls;
+  /** Claude sessions only (Codex has none). */
+  readonly login?: LoginControls;
   close(): void;
 }
 
@@ -169,6 +201,11 @@ export interface AgentAdapter {
   listPolledSessions?(): Promise<SDKSessionInfo[]>;
   getSessionInfo(id: string, o?: HistoryOptions): Promise<SDKSessionInfo | undefined>;
   getSessionMessages(id: string, o?: PageOptions & HistoryOptions): Promise<SessionMessage[]>;
+  getSubagentMessages?(
+    id: string,
+    agentId: string,
+    o?: PageOptions & HistoryOptions,
+  ): Promise<SessionMessage[]>;
   forkSession(id: string, o: { upToMessageId?: string }): Promise<{ sessionId: string }>;
   /**
    * Protocol 9: copies a chat's local transcript (and its subagents') into

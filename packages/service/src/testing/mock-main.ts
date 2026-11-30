@@ -95,6 +95,37 @@
  * listener is on 127.0.0.1:`<port>`, once that one answers, and holds its
  * token, as the core does: the UI never unlocks it. The port has no default,
  * so the mock never tries a real machine's.
+ *
+ * MCP servers in the chat (protocol 12): every Claude chat has fake servers in
+ * every state: `github` (Connected), `mock-notion` (a claude.ai connector, Needs
+ * sign-in), `mock-oauth` (http, Needs sign-in), `context7` (Failed: timeout),
+ * `mock-slow` (Connecting…) and `mock-off` (Off). Chats in `proj-0` (and the
+ * remote's `tg-cli`) also have `mock-etoro` in `.mcp.json`, unlisted until
+ * approved (in-memory files); approving reconnects it, so it reads Connecting…
+ * and then Connected. Signing in gives a link to the mock's own port; as in
+ * Claude Code, a finished sign-in only saves the token and the server stays
+ * Needs sign-in until `reconnect` (Connecting…, then Connected). On This PC's
+ * mock the sign-in finishes about 500 ms after the link; on the remote mock it
+ * waits for `submitCallback` with an address containing `code=` (anything else
+ * is refused: `Missing authorization code`). The mock-only method
+ * `mock.mcpReset` (local callers only) puts every chat's servers and the
+ * approvals back to the start.
+ *
+ * Adding and removing servers (`mcp.add` / `mcp.remove`): `MockMcpConfig` stands in for Claude
+ * Code's CLI, with its texts. An added server shows in the chat at once (`user` in every chat,
+ * `local` and `project` in that folder): http is Needs sign-in, stdio is Connected. A removed one
+ * is gone at once too, for `github` (user), `mock-off` (local) and `mock-etoro` (project) as well;
+ * the chat's process restarts between turns and a new one reads the same list. `mock.mcpReset`
+ * forgets every add and remove.
+ *
+ * `!` commands (protocol 13): both mocks run them in a fake terminal
+ * (`mock-pty.ts`) scripted by the command: `sudo …` asks for a password
+ * (never echoed), then `Do you want to continue? [Y/n]`, then draws a coloured
+ * progress bar for about 1.5 s (`n` aborts, exit 1); `sleep N` waits N s;
+ * `ignore-int` ignores Ctrl-C; `flood` writes 3 MB of numbered lines; `exit N`
+ * exits N; `ls` prints coloured names; anything else prints `mock: <command>`.
+ * The command's entries are appended without a turn, and the next reply
+ * begins `I can see the output of \`! <command>\`.`
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -103,10 +134,15 @@ import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  CLAUDE_LOGIN_CAPABILITY,
+  CLAUDE_LOGIN_ERRORS,
   UPDATE_ERRORS,
   UpdateFailureSchema,
   VERSION_PATTERN,
+  type ClaudeAccount,
   type GitState,
+  type McpScope,
+  type McpServerConfig,
   type UpdateFailure,
   type UpdateStage,
   type UpdateStartResult,
@@ -122,13 +158,18 @@ import {
   normalisePairingCode,
 } from '../machine/devices.js';
 import { startService, type ServiceHandle } from '../main.js';
+import type { McpConfig } from '../mcp/config.js';
+import type { McpProjectFiles } from '../mcp/project-files.js';
 import { CREATE_IN_KEY } from '../projects/maker.js';
+import { mockPty } from './mock-pty.js';
 import { startFakeTasmota, type FakeDevice, type FakeTasmota } from './fake-tasmota.js';
 import type { MoveGit } from '../server/handlers/move.js';
 import { ServiceError } from '../server/router.js';
 import type { Updater } from '../update/updater.js';
 import { REMOTE_PORT } from '../server/remote-server.js';
 import type {
+  McpControls,
+  McpServerStatus,
   OneShotOptions,
   PermissionResult,
   PermissionUpdate,
@@ -239,14 +280,292 @@ const withPastes = (text: string, pastes: readonly string[] = []): string => {
 /** The "agent" subagent's nested subagent: its task, its Agent call, its one tool call. */
 type NestedAgent = { taskId: string; toolUseId: string; parentToolUseId: string; grepId: string };
 
+/** How long a fake MCP server stays Connecting… before it is Connected. */
+const MCP_CONNECT_MS = 500;
+/** The `.mcp.json` server the mock's `proj-0` and `tg-cli` chats wait on until it is approved. */
+const MOCK_PROJECT_SERVER = 'mock-etoro';
+
+/** Whether `cwd` is a folder whose `.mcp.json` names `mock-etoro` (`proj-0`, `tg-cli`). */
+const hasProjectServer = (cwd: string): boolean => {
+  const repo = mockRepoOf(cwd);
+  return repo === 'proj-0' || repo === 'tg-cli';
+};
+
+/** A chat's fake servers at the start, one in every state (see the file comment). */
+const startServers = (): Map<string, McpServerStatus> => {
+  const server = (
+    name: string,
+    status: McpServerStatus['status'],
+    source: string,
+    type: string,
+    error?: string,
+  ): [string, McpServerStatus] => [
+    name,
+    {
+      name,
+      status,
+      source,
+      scope: source,
+      config: { type },
+      ...(error === undefined ? {} : { error }),
+    } as McpServerStatus,
+  ];
+  return new Map([
+    server('github', 'connected', 'user', 'stdio'),
+    server('mock-notion', 'needs-auth', 'claudeai', 'claudeai-proxy'),
+    server('mock-oauth', 'needs-auth', 'user', 'http'),
+    server('context7', 'failed', 'plugin', 'stdio', 'timeout'),
+    server('mock-slow', 'pending', 'user', 'stdio'),
+    server('mock-off', 'disabled', 'local', 'stdio'),
+  ]);
+};
+
+/**
+ * The mock's in-memory project files: `mock-etoro` is in `.mcp.json` for
+ * `proj-0` and `tg-cli`, and approving it is remembered per folder until
+ * `mock.mcpReset`.
+ */
+class MockMcpFiles implements McpProjectFiles {
+  private readonly enabled = new Map<string, Set<string>>();
+
+  async mcpJsonNames(cwd: string): Promise<string[]> {
+    return hasProjectServer(cwd) ? [MOCK_PROJECT_SERVER] : [];
+  }
+
+  async approve(cwd: string, name: string): Promise<void> {
+    this.enabled.set(cwd, (this.enabled.get(cwd) ?? new Set<string>()).add(name));
+  }
+
+  reset(): void {
+    this.enabled.clear();
+  }
+}
+
+/** Where the CLI keeps a server of each scope, as a server's `source` says it. */
+const SOURCE_OF_SCOPE = { local: 'local', user: 'user', project: 'project' } as const;
+/** Claude Code's words for a scope in a refusal (spike results). */
+const SCOPE_PLACE = { local: 'local config', user: 'user config', project: '.mcp.json' } as const;
+const NOT_FOUND_PLACE = { local: 'local scope', user: 'user scope', project: '.mcp.json' } as const;
+const DUPLICATE_ERROR = (name: string, scope: McpScope): string =>
+  `MCP server ${name} already exists in ${SCOPE_PLACE[scope]}`;
+const NOT_FOUND_ERROR = (name: string, scope: McpScope): string =>
+  `No MCP server named "${name}" in ${NOT_FOUND_PLACE[scope]}`;
+
+const SCOPES = ['local', 'user', 'project'] as const;
+
+type MockEntry = { cwd: string; scope: McpScope; name: string };
+
+/**
+ * The mock's fake `claude mcp add-json` / `remove`: in memory, until `mock.mcpReset`. Sessions
+ * read it, so a chat's new process sees the same servers as the old one.
+ */
+class MockMcpConfig implements McpConfig {
+  private added: (MockEntry & { type: 'http' | 'stdio' })[] = [];
+  private hidden: MockEntry[] = [];
+
+  /** Whether an entry of `scope` is seen from `cwd`: `user` by every chat, the rest by its folder. */
+  private seen(e: MockEntry, cwd: string, scope: McpScope): boolean {
+    return e.scope === scope && (scope === 'user' || e.cwd === cwd);
+  }
+
+  /** Fixed servers of `scope` that the chat in `cwd` has, not removed. */
+  private fixedNames(cwd: string, scope: McpScope): string[] {
+    const names = [...startServers().values()]
+      .filter((s) => s.source === SOURCE_OF_SCOPE[scope])
+      .map((s) => s.name);
+    if (scope === 'project' && hasProjectServer(cwd)) names.push(MOCK_PROJECT_SERVER);
+    return names.filter((n) => !this.isHidden(cwd, scope, n));
+  }
+
+  isHidden(cwd: string, scope: McpScope, name: string): boolean {
+    return this.hidden.some((h) => this.seen(h, cwd, scope) && h.name === name);
+  }
+
+  /** Servers added for the chat in `cwd`, as Claude Code lists them. */
+  addedFor(cwd: string): McpServerStatus[] {
+    return this.added
+      .filter((a) => this.seen(a, cwd, a.scope))
+      .map(
+        (a) =>
+          ({
+            name: a.name,
+            status: a.type === 'http' ? 'needs-auth' : 'connected',
+            source: SOURCE_OF_SCOPE[a.scope],
+            scope: SOURCE_OF_SCOPE[a.scope],
+            config: { type: a.type },
+          }) as McpServerStatus,
+      );
+  }
+
+  async add(o: {
+    cwd: string;
+    scope: McpScope;
+    name: string;
+    config: McpServerConfig;
+  }): Promise<void> {
+    const taken =
+      this.fixedNames(o.cwd, o.scope).includes(o.name) ||
+      this.added.some((a) => this.seen(a, o.cwd, o.scope) && a.name === o.name);
+    if (taken) throw new Error(DUPLICATE_ERROR(o.name, o.scope));
+    this.hidden = this.hidden.filter((h) => !(this.seen(h, o.cwd, o.scope) && h.name === o.name));
+    this.added.push({ cwd: o.cwd, scope: o.scope, name: o.name, type: o.config.type });
+  }
+
+  async remove(o: { cwd: string; scope: McpScope; name: string }): Promise<void> {
+    const i = this.added.findIndex((a) => this.seen(a, o.cwd, o.scope) && a.name === o.name);
+    if (i >= 0) this.added.splice(i, 1);
+    else if (this.fixedNames(o.cwd, o.scope).includes(o.name)) {
+      this.hidden.push({ cwd: o.cwd, scope: o.scope, name: o.name });
+    } else throw new Error(NOT_FOUND_ERROR(o.name, o.scope));
+  }
+
+  reset(): void {
+    this.added = [];
+    this.hidden = [];
+  }
+}
+
 /** A fake Claude Code session that answers every message with the script above. */
 class ScriptedSession extends FakeSession {
+  /** This chat's fake MCP servers, by name (`mock-etoro` joins once reconnected). */
+  private servers = startServers();
+  /** Servers whose sign-in finished (token saved); they still need a reconnect. */
+  private readonly tokens = new Set<string>();
+  /** Servers whose token was forgotten while connected: the next reconnect finds no sign-in. */
+  private readonly forgotten = new Set<string>();
+  private readonly mcpTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  /** Names in `servers` that came from `MockMcpConfig` (added through `mcp.add`). */
+  private readonly addedNames = new Set<string>();
+
+  /** Brings `servers` in line with the mock's added and removed servers (see `MockMcpConfig`). */
+  private sync(): void {
+    const cwd = this.options.cwd ?? '';
+    const config = this.adapter.mcpConfig;
+    const added = config.addedFor(cwd);
+    for (const [name, server] of [...this.servers]) {
+      const scope = SCOPES.find((sc) => SOURCE_OF_SCOPE[sc] === server.source);
+      const gone = this.addedNames.has(name)
+        ? !added.some((a) => a.name === name)
+        : scope !== undefined && config.isHidden(cwd, scope, name);
+      if (gone) {
+        this.servers.delete(name);
+        this.addedNames.delete(name);
+      }
+    }
+    for (const a of added) {
+      if (this.servers.has(a.name)) continue;
+      this.servers.set(a.name, a);
+      this.addedNames.add(a.name);
+    }
+  }
+
+  override readonly mcp: McpControls = {
+    status: async () => {
+      this.sync();
+      return [...this.servers.values()].map((s) => ({ ...s }));
+    },
+    reconnect: async (name) => {
+      this.sync();
+      // As Claude Code: a server that needs sign-in only comes up once its token is saved.
+      if (this.servers.get(name)?.status === 'needs-auth' && !this.tokens.has(name)) return;
+      // A connected server whose token was forgotten drops to Needs sign-in on reconnect.
+      if (this.forgotten.has(name) && !this.tokens.has(name)) {
+        this.setMcp(name, { status: 'needs-auth' });
+        return;
+      }
+      this.connecting(name);
+    },
+    toggle: async (name, enabled) => {
+      this.sync();
+      if (!this.servers.has(name)) throw new Error(`No MCP server named ${name}`);
+      if (enabled) this.connecting(name);
+      else this.setMcp(name, { status: 'disabled' });
+    },
+    authenticate: async (name) => {
+      this.sync();
+      const server = this.servers.get(name);
+      if (!server) throw new Error(`No MCP server named ${name}`);
+      // On This PC's mock the sign-in finishes by itself (the token is saved) but, as in Claude
+      // Code, the server stays Needs sign-in until reconnected; the remote's waits for a pasted address.
+      if (!this.adapter.remote) this.later(() => this.tokens.add(name));
+      return {
+        authUrl: `http://127.0.0.1:${this.adapter.port}/mock-oauth?server=${encodeURIComponent(name)}`,
+        requiresUserAction: true,
+        callbackExpected: true,
+        redirectScheme: 'localhost',
+        state: randomUUID(),
+        callbackPort: 0,
+      };
+    },
+    submitCallback: async (name, url) => {
+      this.sync();
+      if (!this.servers.has(name)) throw new Error(`No MCP server named ${name}`);
+      if (!/[?&]code=/.test(url)) throw new Error('Missing authorization code');
+      this.tokens.add(name);
+    },
+    clearAuth: async (name) => {
+      this.sync();
+      if (!this.servers.has(name)) throw new Error(`No MCP server named ${name}`);
+      // As Claude Code: the token goes, the live connection stays until a reconnect.
+      this.tokens.delete(name);
+      this.forgotten.add(name);
+    },
+  };
+
+  /** Back to the start: the servers as they were, `mock-etoro` unlisted again. */
+  resetMcp(): void {
+    for (const t of this.mcpTimers) clearTimeout(t);
+    this.mcpTimers.clear();
+    this.servers = startServers();
+    this.addedNames.clear();
+    this.tokens.clear();
+    this.forgotten.clear();
+  }
+
+  private later(fn: () => void): void {
+    const t = setTimeout(() => {
+      this.mcpTimers.delete(t);
+      if (!this.closed) fn();
+    }, MCP_CONNECT_MS);
+    t.unref();
+    this.mcpTimers.add(t);
+  }
+
+  private setMcp(name: string, patch: Partial<McpServerStatus>): void {
+    const server = this.servers.get(name);
+    if (!server) return;
+    const next = { ...server, ...patch } as McpServerStatus & { error?: string };
+    if (patch.status !== 'failed') delete next.error;
+    this.servers.set(name, next);
+  }
+
+  /** Connecting…, then Connected; `mock-etoro` is listed from the first reconnect. */
+  private connecting(name: string): void {
+    if (!this.servers.has(name) && name === MOCK_PROJECT_SERVER) {
+      this.servers.set(name, {
+        name,
+        status: 'pending',
+        source: 'project',
+        scope: 'project',
+        config: { type: 'stdio' },
+      } as McpServerStatus);
+    } else if (this.servers.has(name)) {
+      this.setMcp(name, { status: 'pending' });
+    } else {
+      throw new Error(`No MCP server named ${name}`);
+    }
+    this.later(() => this.setMcp(name, { status: 'connected' }));
+  }
+
   private turn: Promise<void> = Promise.resolve();
   private abort = new AbortController();
   /** Running "server" shell tasks: task id → command. */
   private readonly shells = new Map<string, string>();
   /** Running "agent" subagent tasks: task id → its stop signal. */
   private readonly agents = new Map<string, AbortController>();
+  /** The first `!` command appended since the last turn, which the next reply mentions. */
+  private seen: string | undefined;
   /** Messages sent that no turn has started yet. */
   private readonly waiting = new Set<string>();
 
@@ -298,6 +617,11 @@ class ScriptedSession extends FakeSession {
    */
   override send(m: SDKUserMessage): void {
     super.send(m);
+    if (m.shouldQuery === false) {
+      // An entry for the transcript (a `!` command's): no turn, no lifecycle; Claude sees it next turn.
+      this.seen ??= /<bash-input>([\s\S]*?)<\/bash-input>/.exec(textOf(m))?.[1];
+      return;
+    }
     const uuid = m.uuid;
     if (uuid !== undefined) {
       this.waiting.add(uuid);
@@ -418,8 +742,14 @@ class ScriptedSession extends FakeSession {
     }
     this.abort = new AbortController();
     const started = Date.now();
+    const seenNote = this.seen === undefined ? '' : `I can see the output of \`! ${this.seen}\`. `;
+    this.seen = undefined;
     // Threadgarden's first note in a moved chat gets the plain reply: it says "stop and ask".
     const lower = text.startsWith(THREADGARDEN_NOTE) ? '' : text.toLowerCase();
+    if (this.id === LOGIN_FAILING_CHAT && this.adapter.login.expired) {
+      await this.loginFailedTurn(started);
+      return;
+    }
     if (lower.includes('limit')) this.adapter.reachLimit();
     if (this.adapter.limited()) {
       await this.refusedTurn(started);
@@ -431,7 +761,7 @@ class ScriptedSession extends FakeSession {
     else if (lower.includes('plan')) await this.planTurn();
     else if (lower.includes('agent')) await this.agentTurn();
     else if (lower.includes('server')) await this.serverTurn();
-    else await this.say(SENTENCES.slice(0, 3).join(' '));
+    else await this.say(`${seenNote}${SENTENCES.slice(0, 3).join(' ')}`);
     const interrupted = this.abort.signal.aborted;
     this.out(
       msg({
@@ -459,6 +789,41 @@ class ScriptedSession extends FakeSession {
         }),
       );
     }
+  }
+
+  /** A turn Claude Code refuses because its sign-in expired; the real login-failure path takes it from here. */
+  private async loginFailedTurn(started: number): Promise<void> {
+    await sleep(DELTA_MS * 3);
+    const message = {
+      id: `msg_${randomUUID()}`,
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Not logged in · Please run /login' }],
+    };
+    this.out(
+      msg({
+        type: 'assistant',
+        uuid: randomUUID(),
+        session_id: this.id,
+        parent_tool_use_id: null,
+        error: 'authentication_failed',
+        message,
+      }),
+    );
+    this.out(
+      msg({
+        type: 'result',
+        subtype: 'success',
+        uuid: randomUUID(),
+        session_id: this.id,
+        is_error: true,
+        duration_ms: Date.now() - started,
+        total_cost_usd: 0,
+        usage: {},
+        modelUsage: {},
+        num_turns: 1,
+        result: message.content[0]!.text,
+      }),
+    );
   }
 
   /** A turn the usage limit refuses, as the CLI reports one. */
@@ -816,6 +1181,85 @@ class ScriptedSession extends FakeSession {
   }
 }
 
+/**
+ * The chat whose next turn fails on login while the remote mock's sign-in is expired:
+ * one no other end-to-end spec chats on (several chat on the remote's `session-19`, and
+ * a turn here would leave them a fresh transcript and a reply to trip over).
+ */
+const LOGIN_FAILING_CHAT = 'session-2';
+/** The fake sign-in link, and the one code the fake sign-in accepts. */
+const MOCK_SIGN_IN_URL = 'https://claude.ai/oauth/authorize?mock=1';
+const MOCK_SIGN_IN_CODE = 'MOCK-CODE';
+const MOCK_START_ACCOUNT = { kind: 'login', email: 'mock@example.com', plan: 'max' } as const;
+const MOCK_OTHER_ACCOUNT = { kind: 'login', email: 'other@example.com', plan: 'pro' } as const;
+
+/**
+ * The mock's fake Claude sign-in (protocol 14), in memory: `MOCK-CODE` signs in as
+ * `other@example.com`; the remote mock starts expired (its `session-2` fails on login).
+ * `mock.claudeLoginReset` puts it back to its start.
+ */
+class MockClaudeLogin {
+  private state: ClaudeAccount;
+  private svc: ServiceHandle | undefined;
+
+  constructor(private readonly startExpired: boolean) {
+    this.state = this.start();
+  }
+
+  private start(): ClaudeAccount {
+    return { account: { ...MOCK_START_ACCOUNT }, expired: this.startExpired, signingIn: false };
+  }
+
+  attach(svc: ServiceHandle): void {
+    this.svc = svc;
+  }
+
+  get expired(): boolean {
+    return this.state.expired;
+  }
+
+  get(): ClaudeAccount {
+    return { ...this.state };
+  }
+
+  signIn(): { url: string } {
+    this.set({ signingIn: true });
+    return { url: MOCK_SIGN_IN_URL };
+  }
+
+  /** The signed-in account; a wrong code ends the sign-in (as the real one does) and throws. */
+  signInCode(code: string): { account: ClaudeAccount['account'] } {
+    if (code.trim() !== MOCK_SIGN_IN_CODE) {
+      this.set({ signingIn: false });
+      throw new Error('Invalid code');
+    }
+    this.set({ account: { ...MOCK_OTHER_ACCOUNT }, expired: false, signingIn: false });
+    return { account: this.state.account };
+  }
+
+  cancel(): void {
+    this.set({ signingIn: false });
+  }
+
+  signOut(): void {
+    this.set({ account: null, expired: false, signingIn: false });
+  }
+
+  reset(): void {
+    this.state = this.start();
+    this.tell();
+  }
+
+  private set(patch: Partial<ClaudeAccount>): void {
+    this.state = { ...this.state, ...patch };
+    this.tell();
+  }
+
+  private tell(): void {
+    this.svc?.broadcast({ event: 'claude.account', data: this.get() });
+  }
+}
+
 /** FakeAdapter whose sessions follow the script and leave a history behind. */
 class ScriptedAdapter extends FakeAdapter {
   /** The mock account's 5-hour window (v1.3 B): used fraction and reset time. */
@@ -824,8 +1268,28 @@ class ScriptedAdapter extends FakeAdapter {
   /** Until when the mock account is refused ("limit"); 0 when it is not. */
   limitedUntil = 0;
 
-  constructor(private readonly claudeDir: string) {
+  /** The fake `claude mcp add-json` / `remove`; sessions read it, so a restarted chat agrees. */
+  readonly mcpConfig = new MockMcpConfig();
+
+  /** The mock service's port (the fake sign-in link points at it); set once it listens. */
+  port = 0;
+
+  constructor(
+    private readonly claudeDir: string,
+    /** The remote mock: its sign-in waits for a pasted address instead of finishing by itself. */
+    readonly remote = false,
+  ) {
     super();
+    this.login = new MockClaudeLogin(remote);
+  }
+
+  /** The fake Claude sign-in; the remote mock's starts expired. */
+  readonly login: MockClaudeLogin;
+
+  /** `mock.mcpReset`: every chat's fake servers back to the start. */
+  resetMcp(): void {
+    this.mcpConfig.reset();
+    for (const s of this.started) if (s instanceof ScriptedSession) s.resetMcp();
   }
 
   limited(): boolean {
@@ -1058,6 +1522,11 @@ const fixedPairingRandom = (code: string): ((n: number) => Buffer) => {
 /** The mock's own test reset (see the file comment); not a protocol method. */
 export const MOCK_FORGET_MOVES = 'mock.forgetMoves';
 
+/** MCP servers in the chat (protocol 12): every chat's servers and the approvals back to the start. */
+export const MOCK_MCP_RESET = 'mock.mcpReset';
+/** Local callers only: the fake Claude sign-in back to its start (the remote mock: expired). */
+export const MOCK_CLAUDE_LOGIN_RESET = 'mock.claudeLoginReset';
+
 /** A machine that's away (see the file comment): the remote mock goes off, and comes back. */
 export const MOCK_GO_AWAY = 'mock.goAway';
 export const MOCK_COME_BACK = 'mock.comeBack';
@@ -1268,11 +1737,55 @@ const addMockMethods = (
   svc: ServiceHandle,
   updater: MockUpdater,
   presence: MockPresence | undefined,
+  resetMcp: () => void,
+  login: MockClaudeLogin,
 ): void => {
   const dispatch = svc.router.dispatch.bind(svc.router);
   svc.router.dispatch = async (req, ctx) => {
+    // The fake sign-in answers every caller, as the real one will.
+    switch (req.method) {
+      case 'claude.account':
+        return { id: req.id, result: login.get() };
+      case 'claude.signIn':
+        return { id: req.id, result: login.signIn() };
+      case 'claude.signOut':
+        login.signOut();
+        return { id: req.id, result: {} };
+      case 'claude.signInCancel':
+        login.cancel();
+        return { id: req.id, result: {} };
+      case 'claude.signInCode': {
+        const code = (req.params as { code?: unknown } | undefined)?.code;
+        if (typeof code !== 'string' || code === '') return invalid(req.id, 'Missing code');
+        try {
+          return { id: req.id, result: login.signInCode(code) };
+        } catch (err) {
+          return {
+            id: req.id,
+            error: {
+              code: CLAUDE_LOGIN_ERRORS.failed,
+              message: err instanceof Error ? err.message : String(err),
+            },
+          };
+        }
+      }
+      case 'hello': {
+        const res = await dispatch(req, ctx);
+        const machine =
+          'result' in res
+            ? (res.result as { machine?: { capabilities?: string[] } }).machine
+            : undefined;
+        if (machine?.capabilities && !machine.capabilities.includes(CLAUDE_LOGIN_CAPABILITY)) {
+          machine.capabilities = [...machine.capabilities, CLAUDE_LOGIN_CAPABILITY];
+        }
+        return res;
+      }
+    }
     if (ctx.origin !== 'local') return dispatch(req, ctx);
     switch (req.method) {
+      case MOCK_CLAUDE_LOGIN_RESET:
+        login.reset();
+        return { id: req.id, result: {} };
       case MOCK_GO_AWAY:
         if (!presence) return dispatch(req, ctx);
         presence.goAway();
@@ -1283,6 +1796,9 @@ const addMockMethods = (
         return { id: req.id, result: {} };
       case MOCK_FORGET_MOVES:
         await svc.forgetMoves();
+        return { id: req.id, result: {} };
+      case MOCK_MCP_RESET:
+        resetMcp();
         return { id: req.id, result: {} };
       case MOCK_FAIL_NEXT_UPDATE: {
         const p = FailNextParams.safeParse(req.params);
@@ -1452,7 +1968,8 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
   const dataDir = join(root, 'data');
   const claudeDir = join(root, 'claude');
   await mkdir(join(claudeDir, 'projects'), { recursive: true });
-  const adapter = new ScriptedAdapter(claudeDir);
+  const adapter = new ScriptedAdapter(claudeDir, remote !== undefined);
+  const mcpFiles = new MockMcpFiles();
   const corpus = generateCorpus({
     // The phone runs no chats: it has none of its own.
     sessions: o.sessions ?? (phone ? 0 : remote ? REMOTE_SESSIONS : 1000),
@@ -1511,6 +2028,9 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       // The corpus's project folders (/work/proj-N) are not on disk: none is missing.
       folderStat: async () => true,
       moveGit: mockMoveGit,
+      mcpFiles,
+      shell: { pty: mockPty, line: (command) => ({ file: 'mock-sh', args: ['-c', command] }) },
+      mcpConfig: adapter.mcpConfig,
       projectIconSearch: async (projectPath) => {
         const dir = iconDirs.get(projectPath.replace(/\\/g, '/'));
         return dir ? findProjectIcon(dir) : null;
@@ -1539,7 +2059,18 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
     });
     updater.attach(svc);
     presence?.attach(svc);
-    addMockMethods(svc, updater, presence);
+    adapter.port = svc.port;
+    adapter.login.attach(svc);
+    addMockMethods(
+      svc,
+      updater,
+      presence,
+      () => {
+        mcpFiles.reset();
+        adapter.resetMcp();
+      },
+      adapter.login,
+    );
     const ownDispatch = phone ? answerLikeThePhone(svc) : undefined;
     if (remote) {
       // The real service retries a listener that failed to start; a test mock must say so at once.

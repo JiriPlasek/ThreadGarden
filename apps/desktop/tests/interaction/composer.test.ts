@@ -1,7 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import {
+  CLAUDE_LOGIN_CAPABILITY,
+  PROTOCOL_VERSION,
+  SHELL_CAPABILITY,
+} from '@threadgarden/protocol';
+import { describe, expect, it, vi } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
+import NewChatDialog from '../../src/lib/components/NewChatDialog.svelte';
 import {
   fitImages,
   imageProblem,
@@ -12,11 +18,15 @@ import {
   slashAt,
 } from '../../src/lib/components/composer/input';
 import { user } from '../chat/fixtures';
-import { LOCAL } from '../layout/harness';
+import { renderChat as renderMcpChat } from '../chat/mcp-harness';
+import { LOCAL, machineInfo, project, setup } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
 import { CWD, fill, pushItems, pushStatus, renderChat, SID } from './helpers';
 
 type SendParams = { sessionId: string; text: string; images?: unknown[] };
+
+vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
+vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
 
 describe('composer', () => {
   const offerReply = (server: Parameters<typeof pushStatus>[0], seq = 2) =>
@@ -435,6 +445,345 @@ describe('composer', () => {
     await waitFor(() =>
       expect(screen.queryByRole('list', { name: /attached images/i })).toBeNull(),
     );
+  });
+});
+
+describe('/mcp', () => {
+  const field = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+
+  it('/mcp opens the MCP dialog and is not sent', async () => {
+    const env = await renderMcpChat();
+    await userEvent.type(field(), '/mcp{Escape}{Enter}');
+    expect(await screen.findByText('MCP servers (this chat)')).toBeTruthy();
+    expect(field().textContent).toBe('');
+    expect(env.server.calls('chat.send')).toHaveLength(0);
+  });
+
+  it('/mcp is intercepted even when the SDK reports it', async () => {
+    const env = await renderMcpChat({
+      commands: [{ name: 'mcp', description: 'Manage MCP servers', argumentHint: '' }],
+    });
+    await userEvent.type(field(), '/mcp{Escape}{Enter}');
+    expect(await screen.findByText('MCP servers (this chat)')).toBeTruthy();
+    expect(env.server.calls('chat.send')).toHaveLength(0);
+  });
+
+  it('/mcp in a Codex chat says why', async () => {
+    const env = await renderMcpChat({ sessionId: 'codex-1' });
+    await userEvent.type(field(), '/mcp{Escape}{Enter}');
+    expect(await screen.findByText('MCP servers are for Claude chats.')).toBeTruthy();
+    expect(screen.queryByText('MCP servers (this chat)')).toBeNull();
+    expect(env.server.calls('chat.send')).toHaveLength(0);
+  });
+
+  it('/mcp on a machine without mcp says to update it', async () => {
+    await renderMcpChat({ capabilities: ['remote'] });
+    await userEvent.type(field(), '/mcp{Escape}{Enter}');
+    expect(await screen.findByText('Update This PC to manage MCP servers from here.')).toBeTruthy();
+  });
+});
+
+describe('/login', () => {
+  const field = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+  const loginChat = (sessionId?: string, o: { apiKey?: boolean; capabilities?: string[] } = {}) =>
+    renderMcpChat({
+      ...(sessionId ? { sessionId } : {}),
+      capabilities: o.capabilities ?? ['remote', CLAUDE_LOGIN_CAPABILITY],
+      // The SDK reports /login too: Threadgarden's own sign-in wins.
+      commands: [{ name: 'login', description: 'Sign in', argumentHint: '' }],
+      configure: (s) => {
+        s.handlers['claude.signIn'] = () => ({ url: 'https://claude.ai/oauth/authorize?x' });
+        s.handlers['claude.signInCancel'] = () => ({});
+        if (o.apiKey) {
+          const open = s.handlers['chat.open']!;
+          s.handlers['chat.open'] = (p) => ({
+            ...(open(p) as object),
+            header: { auth: { kind: 'apiKey', label: 'API key' } },
+          });
+        }
+      },
+    });
+
+  it("/login on a machine that uses an API key says there's no Claude sign-in", async () => {
+    // With the sign-in offered, and without it (the API-key-only build).
+    for (const capabilities of [['remote', CLAUDE_LOGIN_CAPABILITY], ['remote']]) {
+      const env = await loginChat(undefined, { apiKey: true, capabilities });
+      await userEvent.type(field(), '/login{Escape}{Enter}');
+      expect(
+        await screen.findByText("This PC uses an API key, so there's no Claude sign-in."),
+      ).toBeTruthy();
+      expect(screen.queryByRole('dialog', { name: /Sign in to Claude/ })).toBeNull();
+      expect(env.server.calls('claude.signIn')).toHaveLength(0);
+      expect(env.server.calls('chat.send')).toHaveLength(0);
+      cleanup();
+    }
+  });
+
+  it('/login is intercepted for a Claude chat and not for a Codex chat', async () => {
+    const claude = await loginChat();
+    await userEvent.type(field(), '/login{Escape}{Enter}');
+    expect(await screen.findByRole('dialog', { name: 'Sign in to Claude (This PC)' })).toBeTruthy();
+    expect(field().textContent).toBe('');
+    expect(claude.server.calls('chat.send')).toHaveLength(0);
+    await waitFor(() => expect(claude.server.calls('claude.signIn')).toHaveLength(1));
+    cleanup();
+
+    const codex = await loginChat('codex-1');
+    await userEvent.type(field(), '/login{Escape}{Enter}');
+    await waitFor(() => expect(codex.server.calls('chat.send')).toHaveLength(1));
+    expect(codex.server.calls('chat.send')[0]!.params).toMatchObject({ text: '/login' });
+    expect(screen.queryByRole('dialog', { name: /Sign in to Claude/ })).toBeNull();
+    expect(codex.server.calls('claude.signIn')).toHaveLength(0);
+  });
+
+  it('/login on a machine without claude-login says to update it', async () => {
+    await renderMcpChat();
+    await userEvent.type(field(), '/login{Escape}{Enter}');
+    expect(await screen.findByText('Update This PC to sign in from here.')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: /Sign in to Claude/ })).toBeNull();
+  });
+});
+
+describe('/logout', () => {
+  const field = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+  const ASK = 'Sign out of Claude on This PC?';
+  const logoutChat = (o: { sessionId?: string; apiKey?: boolean; signOut?: () => unknown } = {}) =>
+    renderMcpChat({
+      ...(o.sessionId ? { sessionId: o.sessionId } : {}),
+      capabilities: ['remote', CLAUDE_LOGIN_CAPABILITY],
+      // The SDK reports /logout too: Threadgarden's own sign-out wins.
+      commands: [{ name: 'logout', description: 'Sign out', argumentHint: '' }],
+      configure: (s) => {
+        s.handlers['claude.signOut'] = o.signOut ?? (() => ({}));
+        if (o.apiKey) {
+          const open = s.handlers['chat.open']!;
+          s.handlers['chat.open'] = (p) => ({
+            ...(open(p) as object),
+            header: { auth: { kind: 'apiKey', label: 'API key' } },
+          });
+        }
+      },
+    });
+
+  it('/logout is intercepted for a Claude chat and not for a Codex chat', async () => {
+    const claude = await logoutChat();
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    expect(await screen.findByRole('alertdialog', { name: ASK })).toBeTruthy();
+    expect(field().textContent).toBe('');
+    expect(claude.server.calls('chat.send')).toHaveLength(0);
+    cleanup();
+
+    const codex = await logoutChat({ sessionId: 'codex-1' });
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    await waitFor(() => expect(codex.server.calls('chat.send')).toHaveLength(1));
+    expect(codex.server.calls('chat.send')[0]!.params).toMatchObject({ text: '/logout' });
+    expect(screen.queryByRole('alertdialog', { name: /Sign out of Claude/ })).toBeNull();
+    expect(codex.server.calls('claude.signOut')).toHaveLength(0);
+  });
+
+  it("/logout asks first and signs out the chat's machine", async () => {
+    const env = await logoutChat();
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    const ask = within(await screen.findByRole('alertdialog', { name: ASK }));
+    expect(
+      ask.getByText("Chats on This PC can't answer until you sign in again with /login."),
+    ).toBeTruthy();
+    expect(env.server.calls('claude.signOut')).toHaveLength(0);
+    await userEvent.click(ask.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(env.server.calls('claude.signOut')).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: ASK })).toBeNull());
+    expect(screen.getByRole('status', { name: /command notice/i }).textContent?.trim()).toBe(
+      'Signed out of Claude on This PC. Type /login to sign in again.',
+    );
+  });
+
+  it('Cancel signs nothing out', async () => {
+    const env = await logoutChat();
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    const ask = within(await screen.findByRole('alertdialog', { name: ASK }));
+    await userEvent.click(ask.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: ASK })).toBeNull());
+    expect(env.server.calls('claude.signOut')).toHaveLength(0);
+    expect(screen.queryByRole('status', { name: /command notice/i })).toBeNull();
+  });
+
+  it("a failed sign-out shows Claude Code's words in the dialog", async () => {
+    await logoutChat({
+      signOut: () => {
+        throw new RpcFail('LOGIN_FAILED', 'Not logged in');
+      },
+    });
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    const ask = within(await screen.findByRole('alertdialog', { name: ASK }));
+    await userEvent.click(ask.getByRole('button', { name: 'Sign out' }));
+    expect((await ask.findByRole('alert')).textContent).toBe('Not logged in');
+  });
+
+  it("an API-key machine says there's nothing to sign out of", async () => {
+    const env = await logoutChat({ apiKey: true });
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    expect(
+      await screen.findByText("This PC uses an API key, so there's nothing to sign out of."),
+    ).toBeTruthy();
+    expect(screen.queryByRole('alertdialog', { name: ASK })).toBeNull();
+    expect(env.server.calls('claude.signOut')).toHaveLength(0);
+  });
+
+  it('a machine that refuses for its API key says the same, after asking', async () => {
+    await logoutChat({
+      signOut: () => {
+        throw new RpcFail(
+          'LOGIN_UNSUPPORTED',
+          'This machine uses an API key, so it has no Claude sign-in.',
+        );
+      },
+    });
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    const ask = within(await screen.findByRole('alertdialog', { name: ASK }));
+    await userEvent.click(ask.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: ASK })).toBeNull());
+    expect(screen.getByRole('status', { name: /command notice/i }).textContent?.trim()).toBe(
+      "This PC uses an API key, so there's nothing to sign out of.",
+    );
+  });
+
+  it('/logout on a machine without claude-login says to update it', async () => {
+    await renderMcpChat();
+    await userEvent.type(field(), '/logout{Escape}{Enter}');
+    expect(await screen.findByText('Update This PC to sign out from here.')).toBeTruthy();
+    expect(screen.queryByRole('alertdialog', { name: /Sign out of Claude/ })).toBeNull();
+  });
+});
+
+describe('! command mode', () => {
+  const field = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+  const LABEL = "Runs in a terminal on This PC, in this chat's folder";
+  const shellChat = (sessionId?: string) =>
+    renderMcpChat({
+      ...(sessionId ? { sessionId } : {}),
+      capabilities: ['remote', SHELL_CAPABILITY],
+      configure: (s) => {
+        s.handlers['shell.start'] = (p) => ({
+          runId: 'r1',
+          sessionId: 's1',
+          command: (p as { command: string }).command,
+          cwd: '/work/alpha',
+          cols: 100,
+          rows: 24,
+          startedAt: Date.now(),
+          state: 'running',
+        });
+      },
+    });
+  const started = (server: Parameters<typeof pushStatus>[0]) =>
+    server.calls('shell.start').map((c) => (c.params as { command: string }).command);
+
+  it('a leading ! turns on command mode and sends the command, not a message', async () => {
+    const env = await shellChat();
+    await userEvent.type(field(), '  ');
+    expect(field().closest('[data-command-mode]')).toBeNull();
+    await userEvent.type(field(), '!');
+    const box = field().closest('[data-command-mode]') as HTMLElement;
+    expect(box).not.toBeNull();
+    expect(within(box).getByTitle(LABEL).textContent?.trim()).toBe('!');
+    await userEvent.type(field(), ' git status{Enter}');
+    await waitFor(() => expect(started(env.server)).toEqual(['git status']));
+    expect(env.server.calls('chat.send')).toHaveLength(0);
+    await waitFor(() => expect(field().textContent).toBe(''));
+    expect(field().closest('[data-command-mode]')).toBeNull();
+  });
+
+  it('images and image tags are left out; pasted text runs', async () => {
+    const env = await shellChat();
+    const pasted = Array.from({ length: 9 }, (_, i) => `line ${i + 1}`).join('\n');
+    await fill(field(), '! cat');
+    const png = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
+    fireEvent.paste(field(), { clipboardData: { files: [png], items: [] } });
+    await waitFor(() => expect(field().textContent).toBe('! cat [Image #1]'));
+    fireEvent.paste(field(), {
+      clipboardData: {
+        files: [],
+        items: [],
+        getData: (type: string) => (type === 'text/plain' ? pasted : ''),
+      },
+    });
+    await waitFor(() => expect(field().textContent).toContain('[Pasted text #1 +9 lines]'));
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(started(env.server)).toHaveLength(1));
+    expect(started(env.server)[0]).toBe(`cat  ${pasted}`);
+    expect(env.server.calls('shell.start')[0]!.params).not.toHaveProperty('images');
+    await waitFor(() =>
+      expect(screen.queryByRole('list', { name: /attached images/i })).toBeNull(),
+    );
+  });
+
+  it('while Claude works, the button is Send for a command and Queue message for a message', async () => {
+    const env = await shellChat();
+    pushStatus(env.server, 2, 'working');
+    await fill(field(), 'next step');
+    expect(await screen.findByRole('button', { name: 'Queue message' })).toBeTruthy();
+    await fill(field(), '! ls');
+    await waitFor(() => expect(field().closest('[data-command-mode]')).not.toBeNull());
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Queue message' })).toBeNull();
+  });
+
+  it('! alone says Type a command after !', async () => {
+    const env = await shellChat();
+    await userEvent.type(field(), '!{Enter}');
+    expect(
+      (await screen.findByRole('status', { name: 'Command notice' })).textContent?.trim(),
+    ).toBe('Type a command after !');
+    expect(env.server.calls('shell.start')).toHaveLength(0);
+    expect(env.server.calls('chat.send')).toHaveLength(0);
+  });
+
+  it('without onCommand a leading ! is sent as text (Codex)', async () => {
+    const env = await shellChat('codex-1');
+    await userEvent.type(field(), '!');
+    expect(field().closest('[data-command-mode]')).toBeNull();
+    await userEvent.type(field(), ' ls{Enter}');
+    await waitFor(() => expect(env.server.calls('chat.send')).toHaveLength(1));
+    expect((env.server.calls('chat.send')[0]!.params as SendParams).text).toBe('! ls');
+    expect(env.server.calls('shell.start')).toHaveLength(0);
+  });
+
+  it('without onCommand a leading ! is sent as text (New chat)', async () => {
+    const { server, app, context } = await setup((s) => {
+      Object.assign(s.handlers, {
+        hello: () => ({
+          serviceVersion: '0.1.0',
+          protocolVersion: PROTOCOL_VERSION,
+          machine: machineInfo(LOCAL, 'my-host', ['remote', SHELL_CAPABILITY]),
+        }),
+        'projects.list': () => [project('p1', 'alpha')],
+        'chat.models': () => [],
+        'chat.commands': () => [],
+        'files.suggest': () => [],
+        'chat.create': () => ({ sessionId: 'new-1' }),
+      });
+    });
+    await app.places.refresh();
+    app.interaction.openNewChat('/work/alpha');
+    render(NewChatDialog, { context });
+    const dialog = await screen.findByRole('dialog', { name: /new chat/i });
+    const box = within(dialog).getByRole('textbox', { name: /message/i });
+    await userEvent.type(box, '! ls');
+    expect(box.closest('[data-command-mode]')).toBeNull();
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(server.calls('chat.create')).toHaveLength(1));
+    expect(server.calls('chat.create')[0]!.params).toMatchObject({ text: '! ls' });
+    expect(server.calls('shell.start')).toHaveLength(0);
+  });
+
+  it('/ inside a command opens no slash menu', async () => {
+    await shellChat();
+    await userEvent.type(field(), '!/');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('listbox')).toBeNull();
+    await fill(field(), '! /usr/bin/env');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('listbox')).toBeNull();
   });
 });
 

@@ -1,7 +1,12 @@
 /** Router handlers for external sessions, resume safety and system status. */
 import { endProcessTree } from '../../external/end-process.js';
-import type { ExternalPoller } from '../../external/poller.js';
-import { checkResume, resumeCommand, type ResumeCheck } from '../../external/resume-safety.js';
+import type { ExternalPoller, ExternalSession } from '../../external/poller.js';
+import {
+  checkResume,
+  isEnded,
+  resumeCommand,
+  type ResumeCheck,
+} from '../../external/resume-safety.js';
 import type { ClaudeFound, ClaudeProblem } from '../../sdk/claude-path.js';
 import { ServiceError, type Router } from '../router.js';
 import { isCodexSession } from '../../sdk/providers.js';
@@ -87,6 +92,21 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
   const { poller } = deps;
   const resumeCheck = makeResumeChecker(deps);
 
+  /** Exit zero only acknowledges a stop request; confirm its effect in the session list. */
+  const confirmStopped = async (
+    list: ExternalPoller,
+    stillRunning: (entry: ExternalSession) => boolean,
+    pending: string,
+  ): Promise<void> => {
+    const until = Date.now() + (deps.stopWaitMs ?? STOP_WAIT_MS);
+    for (;;) {
+      const current = await list.current('claude');
+      if (current && !current.some(stillRunning)) return;
+      if (Date.now() >= until) throw new ServiceError('STOP_PENDING', pending);
+      await new Promise((r) => setTimeout(r, STOP_POLL_MS));
+    }
+  };
+
   /** Ends the process holding `sessionId`, then waits until `claude agents` no longer lists it. */
   const endHolder = async (list: ExternalPoller, sessionId: string, pid: number): Promise<void> => {
     try {
@@ -97,18 +117,11 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
         `Ending process ${pid} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    const until = Date.now() + (deps.stopWaitMs ?? STOP_WAIT_MS);
-    for (;;) {
-      const now = await list.current();
-      if (now && !now.some((e) => e.sessionId === sessionId && e.pid === pid)) return;
-      if (Date.now() >= until) {
-        throw new ServiceError(
-          'STOP_PENDING',
-          `A stop signal was sent to process ${pid}, but its exit has not been confirmed yet. It may need more time; refresh before trying to continue here.`,
-        );
-      }
-      await new Promise((r) => setTimeout(r, STOP_POLL_MS));
-    }
+    await confirmStopped(
+      list,
+      (e) => e.sessionId === sessionId && e.pid === pid,
+      `A stop signal was sent to process ${pid}, but its exit has not been confirmed yet. It may need more time; refresh before trying to continue here.`,
+    );
   };
 
   router.register('ui.visibility', async (p) => {
@@ -136,16 +149,36 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
    * it, which Claude Code checks against the process's start time.
    */
   router.register('external.stop', async (p) => {
+    // A Codex thread is never stopped from here, and finding it needs no Claude
+    // Code: it is refused as not stoppable rather than reported as not running.
+    if (isCodexSession(p.sessionId)) {
+      const codex = poller ? await poller.current('codex') : null;
+      if (!codex)
+        throw new ServiceError('EXTERNAL_UNAVAILABLE', 'Codex’s shared runtime is not available.');
+      if (!codex.some((e) => e.sessionId === p.sessionId))
+        throw new ServiceError('NOT_EXTERNAL', 'This chat is not running outside Threadgarden.');
+      throw new ServiceError(
+        'NOT_STOPPABLE',
+        'Threadgarden cannot stop a Codex thread. Stop it in the application running it.',
+      );
+    }
     await deps.located?.();
     const usable = deps.externalUsable?.() ?? true;
-    const list = poller && deps.run && usable ? await poller.current() : null;
+    const list = poller && deps.run && usable ? await poller.current('claude') : null;
     if (!list || !deps.run || !poller) {
       throw new ServiceError(
         'EXTERNAL_UNAVAILABLE',
         'Claude Code’s session list is not available.',
       );
     }
-    const entry = list.find((e) => e.sessionId === p.sessionId);
+    // A session open in a terminal and as a background session at once: stop the
+    // background one with `claude stop`, never end the user's terminal for it,
+    // whatever order `claude agents` lists them in.
+    const listed = list.filter((e) => e.sessionId === p.sessionId);
+    const entry =
+      listed.find((e) => e.kind === 'background' && !isEnded(e)) ??
+      listed.find((e) => !isEnded(e)) ??
+      listed[0];
     if (!entry)
       throw new ServiceError('NOT_EXTERNAL', 'This chat is not running outside Threadgarden.');
     if (entry.kind !== 'background' && entry.pid !== undefined) {
@@ -166,7 +199,17 @@ export const registerExternalHandlers = (router: Router, deps: ExternalHandlerDe
         `claude stop ${entry.shortId} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    await poller.refresh();
+    // Only the entry stopped: the same session may also be open in a terminal.
+    const { shortId } = entry;
+    await confirmStopped(
+      poller,
+      (e) =>
+        e.sessionId === p.sessionId &&
+        e.kind === 'background' &&
+        e.shortId === shortId &&
+        !isEnded(e),
+      'Claude Code still reports this background session as running, or its session list is unavailable. Its stop has not been confirmed. Refresh before trying to continue here.',
+    );
     return {};
   });
 
