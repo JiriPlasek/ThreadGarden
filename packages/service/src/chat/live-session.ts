@@ -66,6 +66,7 @@ import type {
   CanUseTool,
   McpControls,
   Effort,
+  EffortReading,
   HistoryRevision,
   PermissionMode,
   PermissionResult,
@@ -348,6 +349,10 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** A turn is (or may be) in progress: new input is queued rather than starting a turn. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
+/** How Claude Code answers a control request it does not know (as of 2.1.330). */
+const UNSUPPORTED_CONTROL = /^Unsupported control request subtype\b/;
+/** Failed effort reads in a row after which the CLI counts as unable to answer. */
+const EFFORT_READ_ATTEMPTS = 3;
 /**
  * Minutes of reply timing kept per item live: with `MAX_OBSERVATIONS` items, the
  * map stays within a few MB (a reply streaming longer keeps its first/last time).
@@ -379,6 +384,38 @@ export class LiveSession {
   private readonly pending = new Map<string, Pending>();
   private statusValue: ChatStatus = 'history';
   private headerValue: ChatHeaderInfo = {};
+  /**
+   * Bumped by every effort change and runtime report: a `getEffort` read
+   * counts only if nothing newer arrived while it was under way.
+   */
+  private effortRevision = 0;
+  /**
+   * Picks whose `/effort` command has not run yet, oldest first. A command
+   * waits behind the running turn, queued messages and earlier picks, so reads
+   * in between still answer an older level: until the last command's
+   * `completed` frame or the `result` listing it, a read can only confirm it.
+   */
+  private effortWait:
+    | {
+        session: AgentSession;
+        commands: { uuid: string; value: string }[];
+        /** The chosen effort before the oldest of them, restored when they are cancelled. */
+        before: Effort | undefined;
+        /**
+         * A CLI that reports neither lifecycle frames nor uuids: `result`s still
+         * to come before the last command has run, and the queued messages
+         * already counted in them.
+         */
+        results: number;
+        counted: Set<string>;
+      }
+    | undefined;
+  /** A session whose CLI does not support `get_settings`: it is not asked again. */
+  private effortUnreadable: AgentSession | null = null;
+  /** Failed reads in a row, per process; a few in a row count as unsupported. */
+  private effortReadFailures: { session: AgentSession; count: number } | null = null;
+  /** The session whose first `system/init` was handled; later ones (one per turn) read nothing. */
+  private effortReadAtStart: AgentSession | null = null;
   /** Set only by `reclaim`: the history fingerprint the chat's own runtime left. */
   private idleResumeValue: HistoryRevision | undefined;
   private idleSinceValue: number | null = null;
@@ -719,6 +756,7 @@ export class LiveSession {
       this.guard('sentImages.set', () => sentImages.set(this.id, uuid, numbers));
     }
     session.send(toUserMessage(input, uuid));
+    this.capEffortWait(queued);
     onSubmitted?.(); // the message is with Claude; what follows is only our bookkeeping
     this.promptSuggestion = null;
     this.awaitingSuggestion = false;
@@ -930,6 +968,10 @@ export class LiveSession {
     this.chosen.model = value;
     this.headerValue.model = value;
     this.publishStatus();
+    // A model can change the effective effort (its own default, or no effort at
+    // all), so what Claude Code reports now outranks a pick still waiting.
+    this.effortWait = undefined;
+    void this.refreshEffort();
   }
 
   async setPermissionMode(value: string): Promise<void> {
@@ -939,13 +981,34 @@ export class LiveSession {
     this.publishStatus();
   }
 
-  /** Effort has no SDK control call; it is set with the `/effort` command, like the CLI. */
+  /**
+   * Codex has a native control. Claude's effort is set with the `/effort`
+   * command, like the terminal, so Claude Code also saves the pick as the
+   * model's default (it outlives this process, a restart, a fork or a move).
+   * It runs only after the current turn and anything queued before it.
+   */
   async setEffort(value: string): Promise<void> {
     const session = this.requireLive();
-    if (session.setEffort) await session.setEffort(value as Effort);
-    else session.send(toUserMessage({ text: `/effort ${value}` }, randomUUID()));
+    if (session.setEffort) {
+      await session.setEffort(value as Effort);
+      this.effortWait = undefined;
+    } else {
+      const uuid = randomUUID();
+      const wait = this.effortWait?.session === session ? this.effortWait : undefined;
+      const ahead = [...this.waiting.keys()].filter((id) => !wait?.counted.has(id));
+      session.send(toUserMessage({ text: `/effort ${value}` }, uuid));
+      this.effortWait = {
+        session,
+        commands: [...(wait?.commands ?? []), { uuid, value }],
+        before: wait ? wait.before : this.chosen.effort,
+        // Its own `result` follows those of everything ahead of it: the running
+        // turn and earlier picks (in `wait.results`), and queued messages.
+        results: (wait ? wait.results : BUSY.has(this.statusValue) ? 1 : 0) + ahead.length + 1,
+        counted: new Set([...(wait?.counted ?? []), ...ahead]),
+      };
+    }
     this.chosen.effort = value as Effort;
-    this.headerValue.effort = value;
+    this.showEffort(value);
     this.publishStatus();
   }
 
@@ -1096,6 +1159,8 @@ export class LiveSession {
       this.noteActivity();
       this.updateHeader(m);
       this.requestAuth(m);
+      this.noteEffortCommand(m);
+      this.requestEffort(m);
       this.noteSuggestion(m);
       // A login failure shows the sign-in line instead of the raw error text; on
       // an API key or a provider it is Claude Code's own error.
@@ -1248,7 +1313,6 @@ export class LiveSession {
       if (model !== undefined) h.model = model;
       if (mode !== undefined) this.rememberPermissionMode(mode);
       if (version !== undefined) h.claudeVersion = version;
-      if (str(x.effort) !== undefined) h.effort = str(x.effort)!;
     } else if (x.type === 'system' && x.subtype === 'status') {
       const mode = str(x.permissionMode);
       if (mode !== undefined) this.rememberPermissionMode(mode);
@@ -1286,6 +1350,147 @@ export class LiveSession {
         max = num(x.contextUsage.max);
       if (used !== undefined && max !== undefined && max > 0) h.contextUsage = { used, max };
     }
+    if (
+      x.type === 'system' &&
+      (x.subtype === 'init' || x.subtype === 'status') &&
+      !x.parent_tool_use_id &&
+      (typeof x.effort === 'string' || x.effort === null) &&
+      !this.effortStillPicked(x.effort)
+    ) {
+      // Codex marks the default of a model whose default it cannot name.
+      if (x.effort === null && x.effort_is_default === true) this.showEffort('', 'default');
+      else this.showEffort(x.effort);
+    }
+  }
+
+  /**
+   * Sets the header's effort and why it names no level. Both are always set:
+   * UIs merge headers, so a stale level or state would otherwise linger.
+   */
+  private showEffort(reading: EffortReading, state = ''): void {
+    const h = this.headerValue;
+    if (typeof reading === 'number') [h.effort, h.effortState] = ['', 'custom'];
+    else if (reading === null) [h.effort, h.effortState] = ['', 'off'];
+    else [h.effort, h.effortState] = [reading ?? '', state];
+    this.effortRevision++;
+  }
+
+  /**
+   * True while `/effort` commands wait and `reading` is not the last one's
+   * level: the reading predates it and must not replace the pick. With one
+   * command waiting, a reading equal to it confirms it; with more, it may
+   * still be the level from before the first.
+   */
+  private effortStillPicked(reading: EffortReading): boolean {
+    const wait = this.effortWait;
+    if (!wait || wait.session !== this.session) return false;
+    if (reading !== wait.commands.at(-1)?.value) return true;
+    if (wait.commands.length === 1) this.effortWait = undefined;
+    return false;
+  }
+
+  /**
+   * Follows the waiting `/effort` commands: each `completed` frame or `result`
+   * listing one means it and those before it have run. On a CLI that reports
+   * neither, `result`s are counted down instead. A cancelled command (Stop)
+   * never ran, so its pick is taken back, also from what a restart would use.
+   */
+  private noteEffortCommand(m: SDKMessage): void {
+    const wait = this.effortWait;
+    const x: unknown = m;
+    if (!wait || !isRec(x)) return;
+    let ran: unknown[] = [];
+    let cancelled: unknown;
+    if (x.type === 'command_lifecycle') {
+      if (x.state === 'completed') ran = [x.command_uuid];
+      else if (x.state === 'cancelled') cancelled = x.command_uuid;
+    } else if (x.type === 'result' && Array.isArray(x.user_message_uuids)) {
+      ran = x.user_message_uuids;
+    } else if (x.type === 'result' && !x.parent_tool_use_id && !this.lifecycleFrames) {
+      if (--wait.results <= 0) ran = wait.commands.map((c) => c.uuid);
+    }
+    const last = wait.commands.at(-1);
+    for (const id of ran) {
+      const at = wait.commands.findIndex((c) => c.uuid === id);
+      if (at < 0) continue;
+      wait.before = wait.commands[at]!.value as Effort;
+      wait.commands.splice(0, at + 1);
+    }
+    const at = wait.commands.findIndex((c) => c.uuid === cancelled);
+    if (at >= 0) wait.commands.splice(at, 1);
+    if (wait.commands.length > 0 && wait.commands.at(-1) === last) return;
+    this.effortWait = wait.commands.length > 0 ? wait : undefined;
+    if (at >= 0) {
+      const back = wait.commands.at(-1)?.value ?? wait.before;
+      if (back === undefined) delete this.chosen.effort;
+      else this.chosen.effort = back as Effort;
+      this.showEffort(back ?? '');
+      this.publishStatus();
+    }
+    // A `result` reads anyway; nothing may follow a lifecycle frame.
+    if (this.effortWait === undefined && x.type === 'command_lifecycle') void this.refreshEffort();
+  }
+
+  /**
+   * A message sent now runs after every waiting `/effort`, so on a CLI that
+   * reports neither lifecycle nor uuids the wait ends by its `result` at the
+   * latest: a count that took messages read mid-turn as turns of their own
+   * cannot keep an old pick shown.
+   */
+  private capEffortWait(queued: boolean): void {
+    const wait = this.effortWait;
+    if (!wait || this.lifecycleFrames) return;
+    // Before this message joins `waiting`; it adds its own result.
+    const bound = (queued ? 1 : 0) + this.waiting.size + wait.commands.length + 1;
+    wait.results = Math.min(wait.results, bound);
+  }
+
+  /**
+   * One read per turn, on its `result`, plus one on a session's first
+   * `system/init` so a new chat shows its level before the first turn ends.
+   * Later inits and status frames carry no effort outside Remote Control.
+   */
+  private requestEffort(m: SDKMessage): void {
+    const x: unknown = m;
+    if (!isRec(x) || x.parent_tool_use_id) return;
+    if (x.type === 'result') {
+      void this.refreshEffort();
+    } else if (
+      x.type === 'system' &&
+      x.subtype === 'init' &&
+      this.effortReadAtStart !== this.session
+    ) {
+      this.effortReadAtStart = this.session;
+      if (typeof x.effort !== 'string' && x.effort !== null) void this.refreshEffort();
+    }
+  }
+
+  private async refreshEffort(): Promise<void> {
+    const session = this.session;
+    if (!session?.getEffort || this.effortUnreadable === session) return;
+    const revision = ++this.effortRevision;
+    let effort: EffortReading;
+    try {
+      effort = await session.getEffort();
+      this.effortReadFailures = null;
+    } catch (err) {
+      // A CLI without this read is reported once and not asked again; any
+      // other failure (a session closing, say) only skips this reading.
+      if (this.effortUnreadable === session) return;
+      const unsupported = UNSUPPORTED_CONTROL.test(errorText(err));
+      const failures = this.effortReadFailures;
+      const count = (failures?.session === session ? failures.count : 0) + 1;
+      this.effortReadFailures = { session, count };
+      if (!unsupported && count < EFFORT_READ_ATTEMPTS) return;
+      this.effortUnreadable = session;
+      this.report(err, `read effort (session ${this.id})`);
+      return;
+    }
+    if (this.session !== session || revision !== this.effortRevision || effort === undefined)
+      return;
+    if (this.effortStillPicked(effort)) return;
+    this.showEffort(effort);
+    this.publishStatus();
   }
 
   /** The header's `lastReply` follows the normalizer's (when, and the cache's lifetime). */

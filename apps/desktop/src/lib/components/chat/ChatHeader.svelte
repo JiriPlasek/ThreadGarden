@@ -173,6 +173,16 @@
       header.effort,
     ),
   );
+  // Without a named level, what the runtime said instead; an older service says nothing.
+  const noEffortLabel = $derived(
+    header.effortState === 'off'
+      ? 'No effort'
+      : header.effortState === 'custom'
+        ? 'Custom effort'
+        : header.effortState === 'default'
+          ? 'Default effort'
+          : 'Effort (unreported)',
+  );
   const modeOptions = $derived(
     withCurrent(PERMISSION_MODES, header.permissionMode).map((option) =>
       option.value === 'custom' ? { ...option, label: 'Custom (Codex configuration)' } : option,
@@ -419,7 +429,7 @@
       onchange={change(chats.setEffort, () => header.effort ?? '')}
     >
       {#if !header.effort}
-        <option value="">Effort</option>
+        <option value="">{noEffortLabel}</option>
       {/if}
       {#each effortOptions as o (o.value)}
         <option value={o.value}>{labelled('Effort', o.label)}</option>

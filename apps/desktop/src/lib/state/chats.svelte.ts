@@ -526,7 +526,13 @@ export class ChatsState {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     await this.api.request(method, { sessionId, value });
     const chat = this.byId.get(sessionId);
-    if (chat) chat.header = { ...chat.header, [field]: value };
+    if (!chat) return;
+    // A picked level names itself: no "No effort"/"Custom" state may outlive it.
+    chat.header = {
+      ...chat.header,
+      [field]: value,
+      ...(field === 'effort' ? { effortState: '' } : {}),
+    };
   };
 
   setModel = (sessionId: string, value: string): Promise<void> =>

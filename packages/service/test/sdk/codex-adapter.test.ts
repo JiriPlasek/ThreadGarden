@@ -118,6 +118,71 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
 };
 
 describe('Codex provider', () => {
+  it('reports the runtime default effort without turning it into an explicit override', async () => {
+    const h = harness({
+      'thread/start': { thread: { id: 'thread-1' }, model: 'test-model', reasoningEffort: 'high' },
+    });
+    const session = h.create();
+    const c = await h.running();
+    expect(session.header.effort).toBe('high');
+    expect(c.calls.find((call) => call.method === 'turn/start')?.params).not.toHaveProperty(
+      'effort',
+    );
+    expect(h.codex.store.read(session.sessionId)?.effort).toBeUndefined();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    await session.setModel('codex:another-model');
+    // The catalog names no default for it: Codex uses one all the same.
+    await vi.waitFor(() =>
+      expect(session.header).toMatchObject({ effort: '', effortState: 'default' }),
+    );
+  });
+  it('runs and shows the effort Codex reports, then the new model default after a switch', async () => {
+    const h = harness({
+      // Codex's config sets `high`; the catalog's default for the model is `low`.
+      'thread/start': { thread: { id: 'thread-1' }, model: 'test-model', reasoningEffort: 'high' },
+      'model/list': {
+        data: [
+          {
+            model: 'test-model',
+            displayName: 'Test model',
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+            defaultReasoningEffort: 'low',
+          },
+          {
+            model: 'other-model',
+            displayName: 'Other model',
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+            defaultReasoningEffort: 'medium',
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    const turns = () => c.calls.filter((call) => call.method === 'turn/start');
+    // The header and the turn agree on Codex's report, not the catalog default.
+    expect(session.header.effort).toBe('high');
+    expect(turns()[0]?.params).toMatchObject({
+      collaborationMode: { settings: { reasoning_effort: 'high' } },
+    });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    await session.setModel('codex:other-model');
+    await vi.waitFor(() =>
+      expect(session.header).toMatchObject({ effort: 'medium', effortState: '' }),
+    );
+    expect(h.codex.store.read(session.sessionId)?.effort).toBeUndefined();
+    // After the switch `null`, which Codex runs at the new model's default (the header's).
+    session.send({ text: 'again' });
+    await vi.waitFor(() => expect(turns()).toHaveLength(2));
+    expect(turns()[1]?.params).toMatchObject({
+      model: 'other-model',
+      collaborationMode: { settings: { model: 'other-model', reasoning_effort: null } },
+    });
+  });
+
   /** The Codex home the history reads when the environment names none. */
   const currentHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 

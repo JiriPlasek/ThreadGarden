@@ -17,6 +17,7 @@ import type {
   AgentAdapter,
   AgentSession,
   CanUseTool,
+  EffortReading,
   HistoryOptions,
   HistoryRevision,
   ImportOptions,
@@ -101,6 +102,8 @@ export class FakeSession implements AgentSession {
   account: AccountInfo = {};
   /** v1.3 B: the experimental usage reading; absent unless a test (or the mock) sets one. */
   usage?: () => Promise<unknown>;
+  /** `get_settings` applied effort; absent unless a test sets one. */
+  getEffort?: () => Promise<EffortReading>;
   historyInfo?: () => HistoryRevision | undefined;
   /** Protocol 12: what `mcp.status()` answers. */
   mcpServers: McpServerStatus[] = [];

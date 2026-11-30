@@ -22,6 +22,7 @@ import type {
   AccountInfo,
   AgentAdapter,
   AgentSession,
+  EffortReading,
   HistoryOptions,
   ImportOptions,
   LoginControls,
@@ -263,6 +264,28 @@ export const usageReader = (q: object): (() => Promise<unknown>) | undefined => 
 };
 
 /**
+ * The effort Claude Code will send with the next message, from `get_settings`'s
+ * `applied.effort`. `Query.getSettings` exists at run time in SDK 0.3.314 but
+ * is not in its `Query` type, so it is looked up by name: recheck on every SDK
+ * update (a session whose SDK lacks it reports no effort, as before).
+ */
+export const effortReader = (q: object): (() => Promise<EffortReading>) | undefined => {
+  const read: unknown = (q as Record<string, unknown>).getSettings;
+  if (typeof read !== 'function') return undefined;
+  return async () => {
+    const response: unknown = await read.call(q);
+    if (!response || typeof response !== 'object') return undefined;
+    const applied = (response as Record<string, unknown>).applied;
+    if (!applied || typeof applied !== 'object') return undefined;
+    const effort = (applied as Record<string, unknown>).effort;
+    if (effort === null) return null;
+    // A numeric thinking budget names no level; reporting it keeps an old level from lingering.
+    if (typeof effort === 'number' && Number.isFinite(effort)) return effort;
+    return typeof effort === 'string' && effort ? effort : undefined;
+  };
+};
+
+/**
  * `Query` methods SDK 0.3.314 has but does not declare: `interrupt` takes
  * `cancelQueued`, and `cancelAsyncMessage` sends `cancel_async_message`
  * (both verified with Claude Code 2.1.319, docs/architecture.md).
@@ -300,6 +323,7 @@ type LoginUndeclared = {
 class RealSession implements AgentSession {
   private closed = false;
   readonly usage: (() => Promise<unknown>) | undefined;
+  readonly getEffort: (() => Promise<EffortReading>) | undefined;
   readonly mcp: McpControls;
   readonly login: LoginControls;
   private readonly queue: QueueControls;
@@ -309,6 +333,7 @@ class RealSession implements AgentSession {
     private readonly input: InputQueue,
   ) {
     this.usage = usageReader(q);
+    this.getEffort = effortReader(q);
     this.queue = q as unknown as QueueControls;
     const undeclared = q as unknown as McpUndeclared;
     this.mcp = {

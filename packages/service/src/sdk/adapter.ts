@@ -48,7 +48,15 @@ export type ModelInfo = Omit<ClaudeModelInfo, 'supportedEffortLevels'> & {
   supportedEffortLevels?: string[];
   /** The model its runtime uses when none is named (Codex's catalog and config). */
   isDefault?: boolean;
+  /** The effort the runtime uses with this model when none is chosen (Codex's catalog). */
+  defaultEffort?: string;
 };
+/**
+ * A runtime's effective effort: a named level; `null` when no effort is sent
+ * (a model without effort, or effort unset); a number for a numeric thinking
+ * budget, which names no level; `undefined` when it did not say.
+ */
+export type EffortReading = Effort | null | number | undefined;
 export const CLAUDE_EFFORT_LEVELS: readonly EffortLevel[] = [
   'low',
   'medium',
@@ -171,8 +179,10 @@ export interface AgentSession {
   cancelQueued(uuid: string): Promise<boolean>;
   setModel(m?: string): Promise<void>;
   setPermissionMode(m: PermissionMode): Promise<void>;
-  /** Runtimes with a native reasoning control use it instead of a Claude slash command. */
+  /** Runtimes with a native reasoning control (Codex) use it instead of Claude's `/effort`. */
   setEffort?(effort: Effort): Promise<void>;
+  /** Effective runtime effort (see `EffortReading`). */
+  getEffort?(): Promise<EffortReading>;
   /** Stops one task (SDK `Query.stopTask`); its `stopped` task_notification follows in `messages`. */
   stopTask(taskId: string): Promise<void>;
   supportedCommands(): Promise<SlashCommand[]>;
