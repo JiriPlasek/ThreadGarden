@@ -1528,66 +1528,6 @@ it('rejects unsupported Codex slash commands instead of treating them as model p
   expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
 });
 
-it('generates Codex titles in a tool-less ephemeral native thread without Claude', async () => {
-  const h = harness({ 'config/read': { config: { mcp_servers: { private: {} } } } });
-  const sourceSessionId = 'codex-11111111-1111-4111-8111-111111111111';
-  h.codex.store.save({
-    id: sourceSessionId,
-    cwd: dir,
-    home: '/source-login',
-    model: 'codex:test-model',
-    modelProvider: 'custom',
-    createdAt: 1,
-    updatedAt: 1,
-  });
-  h.adapter.configure({ ...settingsDefaults, codexHome: '/configured-login' });
-  const controller = new AbortController();
-  const answer = h.adapter.oneShot({
-    sourceSessionId,
-    prompt: 'Title this chat',
-    systemPrompt: 'Return only a title',
-    model: 'codex:default',
-    cwd: dir,
-    env: {},
-    claudePath: '',
-    sessionId: 'title-query',
-    signal: controller.signal,
-  });
-  await vi.waitFor(() =>
-    expect(h.connections.at(-1)?.calls.some((c) => c.method === 'turn/start')).toBe(true),
-  );
-  const c = h.connections.at(-1)!;
-  expect(c.env.CODEX_HOME).toBe('/source-login');
-  const start = c.calls.find((c) => c.method === 'thread/start')!.params;
-  expect(start).toMatchObject({
-    model: 'test-model',
-    modelProvider: 'custom',
-    ephemeral: true,
-    approvalPolicy: 'never',
-    dynamicTools: [],
-    environments: [],
-    selectedCapabilityRoots: [],
-    config: {
-      'features.shell_tool': false,
-      'features.unified_exec': false,
-      'tools.update_plan.enabled': false,
-      mcp_servers: { private: { enabled: false } },
-    },
-  });
-  c.event('item/completed', {
-    threadId: 'thread-123',
-    turnId: 'turn-1',
-    item: { id: 'answer', type: 'agentMessage', text: 'Native Codex chat titles' },
-  });
-  c.event('turn/completed', {
-    threadId: 'thread-123',
-    turn: { id: 'turn-1', status: 'completed' },
-  });
-  expect(await answer).toBe('Native Codex chat titles');
-  expect(h.claude.oneShots).toHaveLength(0);
-  expect(c.client.close).toHaveBeenCalled();
-});
-
 it('does not reuse the preceding reply or usage when compacting', async () => {
   const h = harness();
   const session = h.create();
@@ -1625,50 +1565,4 @@ it('sends absolute paths as normal Codex prompts and rejects compact attachments
   await vi.waitFor(() => expect(session.status).toBe('idle'));
   expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2);
   expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(false);
-});
-
-it.each([{ config: undefined }, { config: [] }])(
-  'fails closed before a Codex title turn with invalid configuration $config',
-  async ({ config }) => {
-    const h = harness({ 'config/read': { config } });
-    await expect(
-      h.adapter.oneShot({
-        prompt: 'Title',
-        systemPrompt: 'Title only',
-        model: 'codex:default',
-        cwd: dir,
-        env: {},
-        claudePath: '',
-        sessionId: 'title-query',
-        signal: new AbortController().signal,
-      }),
-    ).rejects.toThrow('effective configuration');
-    const c = h.connections.at(-1)!;
-    expect(c.calls.some((x) => x.method === 'thread/start' || x.method === 'turn/start')).toBe(
-      false,
-    );
-    expect(c.client.close).toHaveBeenCalled();
-  },
-);
-
-it('closes a Codex title query on cancellation', async () => {
-  const h = harness({ 'config/read': { config: {} } });
-  const controller = new AbortController();
-  const answer = h.adapter.oneShot({
-    prompt: 'Title',
-    systemPrompt: 'Title only',
-    model: 'codex:default',
-    cwd: dir,
-    env: {},
-    claudePath: '',
-    sessionId: 'title-query',
-    signal: controller.signal,
-  });
-  const rejected = expect(answer).rejects.toThrow('cancelled');
-  await vi.waitFor(() =>
-    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
-  );
-  controller.abort(new Error('cancelled'));
-  await rejected;
-  expect(h.connections.at(-1)!.client.close).toHaveBeenCalled();
 });

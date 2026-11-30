@@ -183,11 +183,13 @@ describe('settings dialog', () => {
     const env = await withSettings();
     const dialog = await openDialog(env);
     const toggle = within(dialog).getByLabelText(
-      /^name new chats automatically$/i,
+      /name new chats automatically \(Claude only; uses a small model\)/i,
     ) as HTMLInputElement;
     expect(toggle.checked).toBe(true);
     // Ruling R33: the toggle says when titles are skipped.
-    const hint = within(dialog).getByText(/Claude titles are skipped when your settings route/);
+    const hint = within(dialog).getByText(
+      'Skipped when your Claude settings route requests elsewhere (env, apiKeyHelper, cloud credentials).',
+    );
     expect(toggle.getAttribute('aria-describedby')).toBe(hint.id);
     expect(hint.id).not.toBe('');
     await userEvent.click(toggle);

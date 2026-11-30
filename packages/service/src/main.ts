@@ -1029,7 +1029,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           opened.setTurnEnded(id, at);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
           // v1.2 C1: a new chat's first turn is over: it gets its generated title.
-          titlesRef.current?.turnEnded(id);
+          if (isCodexSession(id)) titlesRef.current?.forget(id);
+          else titlesRef.current?.turnEnded(id);
         },
         // The sidebar moves a chat on the user's messages and on handoffs (the
         // turn's end above, a request or question here), never on streamed
@@ -1246,8 +1247,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         adapter,
         enabled: () => opened.getSettings().autoTitles,
         // Exactly when a chat could start (`API_KEY_REQUIRED`, `CLAUDE_MISSING`).
-        run: (id) => {
-          if (isCodexSession(id)) return { claudePath: '', env: sessionEnvOf() };
+        run: () => {
           const c = claude.current;
           if ((opts.apiKeyOnly === true && apiKey === null) || !c || !('path' in c)) {
             return undefined;
