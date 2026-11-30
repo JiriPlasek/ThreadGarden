@@ -1507,6 +1507,32 @@ describe('Codex provider', () => {
     expect(users('refused')).toHaveLength(0);
   });
 
+  it('keeps a message sent after an effort change for its own turn, where it can still be taken back', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    await session.setEffort('high');
+    session.send({ text: 'take it back' });
+    session.send({ text: 'at high effort' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(c.calls.some((call) => call.method === 'turn/steer')).toBe(false);
+    expect(session.queued().map((m) => m.text)).toEqual(['take it back', 'at high effort']);
+    await expect(session.withdraw(session.queued()[0]!.id)).resolves.toMatchObject({
+      text: 'take it back',
+    });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+    );
+    expect(c.calls.filter((call) => call.method === 'turn/start')[1]?.params).toMatchObject({
+      effort: 'high',
+      input: [{ type: 'text', text: 'at high effort', text_elements: [] }],
+    });
+    // The new turn runs at the new effort: later messages steer into it again.
+    session.send({ text: 'steered' });
+    await vi.waitFor(() => expect(c.calls.some((call) => call.method === 'turn/steer')).toBe(true));
+  });
+
   it('retries a rejected steering precondition once in the next turn without duplicating input', async () => {
     const h = harness();
     const session = h.create();

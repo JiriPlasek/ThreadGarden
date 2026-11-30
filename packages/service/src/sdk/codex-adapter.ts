@@ -131,6 +131,12 @@ export class CodexSession implements AgentSession {
   private starting = false;
   private stopping = false;
   private steeringBlockedTurn?: string;
+  /**
+   * The model, effort and mode the running turn started with. `turn/steer`
+   * carries none of them, so a message sent after one changed waits for a turn
+   * of its own instead of joining this one.
+   */
+  private turnSettings?: string;
   private completedWhileStarting = false;
   private inputs: SDKUserMessage[] = [];
   /**
@@ -287,7 +293,9 @@ export class CodexSession implements AgentSession {
       return;
     if (
       this.activeTurn &&
-      (this.steeringBlockedTurn === this.activeTurn || codexCommand(this.inputs[0]!))
+      (this.steeringBlockedTurn === this.activeTurn ||
+        codexCommand(this.inputs[0]!) ||
+        this.turnSettings !== this.settings())
     )
       return;
     this.starting = true;
@@ -378,6 +386,11 @@ export class CodexSession implements AgentSession {
       if (this.inputs.length && !this.closed && !this.stopping)
         void this.drain().catch((error: unknown) => this.fail(error));
     }
+  }
+
+  private settings(): string {
+    const r = this.record;
+    return JSON.stringify([r.model, r.effort, r.permissionMode, r.preservePermissions === true]);
   }
 
   private showSteered(message: SDKUserMessage): void {
@@ -502,6 +515,7 @@ export class CodexSession implements AgentSession {
     this.completedWhileStarting = false;
     this.turnUsage = undefined;
     this.lastAssistant = undefined;
+    this.turnSettings = this.settings();
     const result = await this.client.request('turn/start', {
       threadId: this.record.threadId,
       input,
