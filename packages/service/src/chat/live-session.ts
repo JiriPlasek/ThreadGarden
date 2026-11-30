@@ -160,9 +160,10 @@ export type LiveSessionDeps = {
    * A turn ended (a `result` that is not a startup failure and leaves no
    * queued user input, Ruling R28), at `at`; called
    * after the status changed and before `chatFinished` is emitted. A throw is
-   * reported through `onError`.
+   * reported through `onError`. `ok`: the `result` was a success (not an error,
+   * a limit or a failed sign-in).
    */
-  onTurnEnded?: (sessionId: string, at: number) => void;
+  onTurnEnded?: (sessionId: string, at: number, ok: boolean) => void;
   /**
    * The user sent a message (queued or not), at `at`: the chat moves up the
    * sidebar. Streamed output never calls it. A throw is reported.
@@ -1185,6 +1186,8 @@ export class LiveSession {
       } else {
         this.setStatus(this.nextStatus(m));
         if ((m as { type?: unknown }).type === 'result') {
+          const res = m as { is_error?: unknown; subtype?: unknown };
+          this.resultOk = res.is_error !== true && (res.subtype ?? 'success') === 'success';
           this.noteLoginRecovered(m);
           this.resultArrived();
         }
@@ -1809,10 +1812,13 @@ export class LiveSession {
   }
 
   /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
+  /** The last `result` was a success (`onTurnEnded`). */
+  private resultOk = true;
+
   private turnEnded(): void {
     const at = this.deps.now();
     // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.
-    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at));
+    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at, this.resultOk));
     this.out({ event: 'chatFinished', data: this.describeChat() });
   }
 

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { HANDOFF_STALE_MS, Handoffs } from '../../src/chat/handoffs.js';
+import { HANDOFF_MAX_MS, HANDOFF_STALE_MS, Handoffs } from '../../src/chat/handoffs.js';
 
 let dir: string;
 beforeEach(async () => {
@@ -38,28 +38,43 @@ it("deletes the history once the target's first turn ends, and only a target's",
   await vi.waitFor(async () => expect(await exists(h.dirOf('t1'))).toBe(false));
 });
 
-it('sweeps stale handoffs no running target reads, old single files too', async () => {
+it('sweeps handoffs of unknown targets after an hour and every one after a week', async () => {
   const onError = vi.fn();
-  const running = new Set(['busy']);
+  const known = new Set(['waiting', 'ancient']);
   const h = new Handoffs({
     dir: join(dir, 'handoffs'),
     onError,
-    inUse: (id) => running.has(id),
+    exists: (id) => known.has(id),
   });
   await h.write('stale', 'x');
   await h.write('fresh', 'x');
-  await h.write('busy', 'x');
+  await h.write('waiting', 'x');
+  await h.write('ancient', 'x');
   await age(h.dirOf('stale'), HANDOFF_STALE_MS + 60_000);
-  await age(h.dirOf('busy'), HANDOFF_STALE_MS + 60_000);
+  // A target that exists but whose turns keep failing keeps its history for the retry…
+  await age(h.dirOf('waiting'), 3 * HANDOFF_STALE_MS);
+  // …for a week.
+  await age(h.dirOf('ancient'), HANDOFF_MAX_MS + 60_000);
   const legacy = join(dir, 'handoffs', 'codex-old.md');
   await writeFile(legacy, 'x');
-  await age(legacy, HANDOFF_STALE_MS + 60_000);
   await h.sweep();
   expect(await exists(h.dirOf('stale'))).toBe(false);
+  expect(await exists(h.dirOf('ancient'))).toBe(false);
   expect(await exists(legacy)).toBe(false);
   expect(await exists(h.fileOf('fresh'))).toBe(true);
-  expect(await exists(h.fileOf('busy'))).toBe(true);
+  expect(await exists(h.fileOf('waiting'))).toBe(true);
   expect(onError).not.toHaveBeenCalled();
+});
+
+it('after a restart, a target found by the sweep loses its file on its first good turn', async () => {
+  const before = new Handoffs({ dir: join(dir, 'handoffs'), onError: vi.fn() });
+  await before.write('t1', 'history');
+  const after = new Handoffs({ dir: join(dir, 'handoffs'), onError: vi.fn(), exists: () => true });
+  after.turnEnded('t1');
+  expect(await exists(after.fileOf('t1'))).toBe(true);
+  await after.sweep();
+  after.turnEnded('t1');
+  await vi.waitFor(async () => expect(await exists(after.dirOf('t1'))).toBe(false));
 });
 
 it('sweeps at start and then on a schedule, quietly when there is nothing yet', async () => {

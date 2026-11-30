@@ -6,15 +6,20 @@
  * permission prompt, and without seeing any other chat's history.
  *
  * The file holds a copy of a conversation, so it is kept no longer than needed:
- * it goes once the target's first turn ends, and a sweep (at start, then hourly)
- * removes any left behind (a target that never started, a crash) after an hour.
+ * it goes once the target finishes a turn that succeeded. A turn that failed (a
+ * usage limit, a sign-in, an overloaded API) leaves it for the retry, since the
+ * target's first message still points at it. A sweep (at start, then hourly)
+ * removes a file whose target this machine doesn't know after an hour (it never
+ * started, or a crash came first), and any file after a week.
  */
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { realTimers, type Timers } from './live-session.js';
 
-/** A handoff no running target is reading is removed after this long. */
+/** A handoff whose target this machine doesn't know is removed after this long. */
 export const HANDOFF_STALE_MS = 60 * 60_000;
+/** Any handoff is removed after this long, its target's turns failing or not. */
+export const HANDOFF_MAX_MS = 7 * 24 * 60 * 60_000;
 /** How often the sweep runs while the service runs. */
 export const HANDOFF_SWEEP_MS = 60 * 60_000;
 
@@ -24,12 +29,12 @@ export type HandoffsDeps = {
   now?: () => number;
   timers?: Pick<Timers, 'setInterval' | 'clearInterval'>;
   onError: (err: unknown, context: string) => void;
-  /** True while the host runs the target: its file may still be read. */
-  inUse?: (target: string) => boolean;
+  /** This machine knows the chat (running, or indexed): it may still read its file. */
+  exists?: (target: string) => boolean;
 };
 
 export class Handoffs {
-  /** Targets whose first turn has not ended yet. */
+  /** Targets with a file on disk: written here, or found by a sweep. */
   private readonly waiting = new Set<string>();
   private sweeper: unknown;
 
@@ -44,7 +49,7 @@ export class Handoffs {
     return path.join(this.dirOf(target), 'history.md');
   }
 
-  /** Writes (or replaces) the target's file; it is removed after the target's first turn. */
+  /** Writes (or replaces) the target's file; it is removed after the target's first good turn. */
   async write(target: string, text: string): Promise<string> {
     await mkdir(this.deps.dir, { recursive: true, mode: 0o700 });
     await mkdir(this.dirOf(target), { recursive: true, mode: 0o700 });
@@ -62,14 +67,16 @@ export class Handoffs {
     );
   }
 
-  /** A chat's turn ended: a target that has read its history no longer needs the file. */
+  /** A chat finished a turn that succeeded: a target has read its history by then. */
   turnEnded(sessionId: string): void {
     if (this.waiting.has(sessionId)) void this.remove(sessionId);
   }
 
   /**
-   * Removes handoffs older than `HANDOFF_STALE_MS` that no running target holds,
-   * including the single files an earlier build wrote (`<target>.md`).
+   * Removes handoffs whose target this machine doesn't know, after
+   * `HANDOFF_STALE_MS`, and every one after `HANDOFF_MAX_MS`; the others are
+   * remembered, so a target's good turn removes its file after a restart too.
+   * Also removes the single files an earlier build wrote (`<target>.md`).
    */
   async sweep(): Promise<void> {
     const now = (this.deps.now ?? Date.now)();
@@ -81,15 +88,19 @@ export class Handoffs {
       return;
     }
     for (const name of names) {
-      const target = name.endsWith('.md') ? name.slice(0, -3) : name;
-      if (this.waiting.has(target) && this.deps.inUse?.(target)) continue;
+      const legacy = name.endsWith('.md');
+      const target = legacy ? name.slice(0, -3) : name;
       const full = path.join(this.deps.dir, name);
       const info = await stat(full).catch(() => null);
-      if (!info || now - info.mtimeMs < HANDOFF_STALE_MS) continue;
-      this.waiting.delete(target);
-      await rm(full, { recursive: true, force: true }).catch((err: unknown) =>
-        this.deps.onError(err, `remove stale handoff ${name}`),
-      );
+      if (!info) continue;
+      const age = now - info.mtimeMs;
+      const known = this.deps.exists?.(target) ?? false;
+      if (legacy || age >= HANDOFF_MAX_MS || (!known && age >= HANDOFF_STALE_MS)) {
+        this.waiting.delete(target);
+        await rm(full, { recursive: true, force: true }).catch((err: unknown) =>
+          this.deps.onError(err, `remove stale handoff ${name}`),
+        );
+      } else this.waiting.add(target);
     }
   }
 

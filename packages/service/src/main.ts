@@ -1006,7 +1006,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         dir: path.join(dataDir, 'handoffs'),
         now: clock,
         onError,
-        inUse: (id) => sessionHost.get(id)?.live === true,
+        exists: (id) => sessionHost.get(id) !== undefined || opened.getSession(id) !== undefined,
       });
       const sessionHost = new SessionHost({
         adapter,
@@ -1036,9 +1036,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         ...(pty ? { shell: { pty, line: shellLineOf } } : {}),
         seqBase: seqBaseForEpoch(epoch),
         // v1.1 "Your turn": Threadgarden's own record of the turn end; lists show the chat unread.
-        onTurnEnded: (id, at) => {
+        onTurnEnded: (id, at, ok) => {
           opened.setTurnEnded(id, at);
-          handoffs.turnEnded(id);
+          // A target that failed (a limit, a sign-in) keeps its history for the retry.
+          if (ok) handoffs.turnEnded(id);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
           // v1.2 C1: a new chat's first turn is over: it gets its generated title.
           if (isCodexSession(id)) titlesRef.current?.forget(id);

@@ -628,9 +628,9 @@ export class SessionHost {
       timers: this.timers,
       ...(describe ? { describe } : {}),
       ...(onError ? { onError } : {}),
-      onTurnEnded: (id, at) => {
+      onTurnEnded: (id, at, ok) => {
         try {
-          onTurnEnded?.(id, at);
+          onTurnEnded?.(id, at, ok);
         } finally {
           this.retryRestart(id, false);
         }
