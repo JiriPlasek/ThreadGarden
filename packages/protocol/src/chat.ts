@@ -49,6 +49,21 @@ export const ChatSummarySchema = z.object({
   status: ChatStatusSchema,
   preview: z.string(),
   lastActivity: z.number(),
+  /**
+   * What lists sort by (`sidebarTime`): the chat's last user message or
+   * handoff (a turn that ended, a permission request or question), never
+   * lowered by seeing or answering it and never moved by streamed output.
+   * `lastActivity` is still what the row's time shows. Absent from older services.
+   */
+  sortAt: z.number().optional(),
+  /**
+   * Tokens the chat's replies processed: input, output, cache reads and cache
+   * writes summed (cache reads count again on every turn). From the indexed
+   * history, which the SDK gives as the main conversation only, so a
+   * subagent's own replies are not in it; changes when the chat is indexed
+   * again, after a turn. Absent when the history reports no usage.
+   */
+  totalTokens: z.number().int().nonnegative().optional(),
   pinned: z.boolean(),
   live: z.boolean(),
   external: ExternalInfoSchema.nullable(),
@@ -88,6 +103,8 @@ export const ProjectSchema = z.object({
   pinned: z.boolean(),
   hidden: z.boolean(),
   lastActivity: z.number(),
+  /** The newest `sortAt` of its chats (what the project list sorts by); absent from older services. */
+  sortAt: z.number().optional(),
   counts: z.object({ needsYou: z.number(), running: z.number() }),
   /** v1.1: whether the project folder exists on disk (cached stat; "Missing folders" when false). */
   exists: z.boolean().default(true),
@@ -123,7 +140,16 @@ export const ChatHeaderInfoSchema = z.object({
   runtime: z.enum(['claude', 'codex']).optional(),
   runtimeVersion: z.string().optional(),
   model: z.string().optional(),
+  /** Effective named effort when reported; an empty string clears a previously reported level. */
   effort: z.string().optional(),
+  /**
+   * Why `effort` names no level, when the runtime said: `off` (no effort is
+   * sent: a model without effort, or effort unset), `custom` (a numeric
+   * thinking budget rather than a level) or `default` (the model's default,
+   * not reported by name). An empty string clears it. A plain string so a
+   * later value reads as unreported rather than failing an older UI.
+   */
+  effortState: z.string().optional(),
   permissionMode: z.string().optional(),
   claudeVersion: z.string().optional(),
   auth: z

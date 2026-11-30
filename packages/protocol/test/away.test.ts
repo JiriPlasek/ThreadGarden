@@ -17,10 +17,10 @@ import {
 const uuid = '0b0e6d8e-6f43-4f6c-9b0e-2f5b1f0a9c11';
 
 describe('protocol 11', () => {
-  it('PROTOCOL_VERSION is 11 and the remote range is 10..12', () => {
-    expect(PROTOCOL_VERSION).toBe(11);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 10, max: 12 });
-    expect([9, 10, 11, 12, 13].map(acceptsRemoteProtocol)).toEqual([
+  it('PROTOCOL_VERSION is 14 and the remote range is 13..15', () => {
+    expect(PROTOCOL_VERSION).toBe(14);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
+    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,

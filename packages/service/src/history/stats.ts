@@ -8,7 +8,9 @@ import type { SessionMessage } from '../sdk/adapter.js';
 
 /**
  * Bumped when the extraction changes: sessions with statistics of an older
- * version are gathered again by the background backfill.
+ * version are gathered again by the background backfill. Not for
+ * `lastUserAt`: it only ever raises the sidebar order, which already starts
+ * at a chat's last message, so reading every transcript again would move nothing.
  */
 export const STATS_VERSION = 1;
 
@@ -26,6 +28,13 @@ export type DayModelStats = {
 };
 
 export type SessionStats = {
+  /** When the user last wrote (by the message's own time); raises the chat in the sidebar. */
+  lastUserAt?: number;
+  /**
+   * The last reply after the user's last message (its own time): where the
+   * last turn handed back, if it is over. Absent when no reply followed.
+   */
+  lastReplyAt?: number;
   firstAt: number | null;
   lastAt: number | null;
   days: DayModelStats[];
@@ -112,6 +121,8 @@ type Reply = {
  * as many `add` calls (slices) as the caller likes.
  */
 export class StatsCollector {
+  private lastUserAt: number | undefined;
+  private lastReplyAt: number | undefined;
   private lastTime: number | undefined;
   private firstAt: number | null = null;
   private lastAt: number | null = null;
@@ -134,6 +145,8 @@ export class StatsCollector {
       if (!isRec(msg)) continue;
       if (r.type === 'user') {
         if (!isUserPrompt(r, msg)) continue;
+        const actual = timeOf(r);
+        if (actual !== undefined) this.lastUserAt = Math.max(this.lastUserAt ?? actual, actual);
         const t = this.time(r);
         const day = this.dayOf(t);
         this.userDays.set(day, (this.userDays.get(day) ?? 0) + 1);
@@ -180,6 +193,11 @@ export class StatsCollector {
       return [key.slice(0, at), key.slice(at + 1)];
     };
     return {
+      ...(this.lastUserAt === undefined ? {} : { lastUserAt: this.lastUserAt }),
+      ...(this.lastReplyAt === undefined ||
+      (this.lastUserAt !== undefined && this.lastReplyAt < this.lastUserAt)
+        ? {}
+        : { lastReplyAt: this.lastReplyAt }),
       firstAt: this.firstAt,
       lastAt: this.lastAt,
       days: [...days.values()],
@@ -200,10 +218,15 @@ export class StatsCollector {
 
   private reply(r: Rec, msg: Rec): void {
     const rawModel = str(msg.model)?.trim();
+    const main = r.isSidechain !== true && (r.parent_tool_use_id ?? null) === null;
+    const actual = timeOf(r);
+    // A synthetic reply (an API error, a usage limit) ends a turn too: a handoff.
+    if (main && actual !== undefined) {
+      this.lastReplyAt = Math.max(this.lastReplyAt ?? actual, actual);
+    }
     if (rawModel === SYNTHETIC_MODEL) return;
     const t = this.time(r);
     const day = this.dayOf(t);
-    const main = r.isSidechain !== true && (r.parent_tool_use_id ?? null) === null;
     const id = str(r.codex_turn_id) ?? str(msg.id);
     const key = id ? `id:${id}` : `anon:${this.anonymous++}`;
     const usage = isRec(msg.usage) ? msg.usage : undefined;
