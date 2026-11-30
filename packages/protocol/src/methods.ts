@@ -33,6 +33,7 @@ import {
   McpStateSchema,
 } from './mcp.js';
 import { ClaudeAccountSchema } from './claude-login.js';
+import { ContinuationLinksSchema } from './continuation.js';
 import {
   ShellRunSchema,
   ShellSizeSchema,
@@ -278,9 +279,8 @@ export const methods = {
       movedTo: MovePeerSchema.nullable().optional(),
       /** Protocol 13: the chat's `!` command, running or the last one that ended; absent when none. */
       shell: ShellViewSchema.optional(),
-      continuationLinks: z
-        .object({ from: z.string().optional(), to: z.array(z.string()) })
-        .optional(),
+      /** Protocol 15: the chats this one continued from and in (`chat.continue`); absent from older services. */
+      continuationLinks: ContinuationLinksSchema.optional(),
     }),
   ),
   'chat.older': def(
@@ -332,7 +332,11 @@ export const methods = {
     }),
     z.object({ sessionId: z.string() }),
   ),
-  /** Starts the other agent in the same folder using a readable export. Confirmation ends the source session. */
+  /**
+   * Protocol 15, behind the `continuation` capability: ends the source chat and
+   * starts the other agent in the same folder on a readable, trimmed export of it.
+   * `targetSessionId` is the client's, so a retry returns the same chat.
+   */
   'chat.continue': def(
     z.object({
       sessionId: z.string(),
