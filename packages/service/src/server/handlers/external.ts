@@ -54,6 +54,8 @@ const SHORT_ID = /^[A-Za-z0-9][A-Za-z0-9_]*$/;
  * Resume safety (§4.4) for `sessionId`, with a fresh `claude agents` answer
  * (not the up to 10 s old poll); `unverified` when the command is unusable.
  * Shared by `chat.resumeCheck` and the server-side gate in `chat.send`.
+ * `shortcut: false` skips the idle-reclaim shortcut for a caller that only
+ * needs `blocked` (it costs Codex history reads).
  */
 export const makeResumeChecker =
   (
@@ -62,8 +64,14 @@ export const makeResumeChecker =
       'poller' | 'externalUsable' | 'lastModifiedOf' | 'now' | 'located' | 'canResumeAutomatically'
     >,
   ) =>
-  async (sessionId: string): Promise<ResumeCheck> => {
+  async (sessionId: string, o: { shortcut?: boolean } = {}): Promise<ResumeCheck> => {
     if (isCodexSession(sessionId)) {
+      // Read the history alongside the runtime poll rather than after it; the answer
+      // is used only if the poll allows the shortcut (below).
+      const unchanged =
+        o.shortcut === false || !deps.poller || !deps.canResumeAutomatically
+          ? Promise.resolve(false)
+          : deps.canResumeAutomatically(sessionId).catch(() => false);
       const external = (await deps.poller?.current('codex')) ?? null;
       const check = checkResume({
         sessionId,
@@ -73,14 +81,10 @@ export const makeResumeChecker =
       });
       // The handoff shortcut after an idle reclaim needs all three: the shared runtime
       // answered (unreachable: we know nothing, so ask), it doesn't hold the chat, and
-      // the history is unchanged since the reclaim. Blind spot: an independent
-      // `codex resume` in a terminal that is open but has not run a turn yet is neither
-      // in the shared runtime nor in the history, so it is not detected.
-      if (
-        external !== null &&
-        check.status !== 'blocked' &&
-        (await deps.canResumeAutomatically?.(sessionId))
-      ) {
+      // the history (including its newest turn) is unchanged since the reclaim. Blind
+      // spot: an independent `codex resume` in a terminal that is open but has not run a
+      // turn yet is neither in the shared runtime nor in the history, so it is not detected.
+      if (external !== null && check.status !== 'blocked' && (await unchanged)) {
         return {
           status: 'ok',
           reason: 'This chat was automatically paused here and its history is unchanged.',

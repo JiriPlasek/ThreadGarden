@@ -1372,7 +1372,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         index,
         release: chatHandlers.release,
         changed: (sessionIds) => emitChat({ event: 'sessions.changed', data: { sessionIds } }),
-        resumeCheck,
+        // A move only asks whether the chat is `blocked`; the idle shortcut is not needed.
+        resumeCheck: (id) => resumeCheck(id, { shortcut: false }),
         machineName: () => machineOf(opened).name,
         claudeConfigDir: claudeDir,
         now: clock,

@@ -86,10 +86,11 @@ describe('external handlers', () => {
         recentlyModified: true,
       });
     }
-    expect(unchanged).not.toHaveBeenCalled();
+    // The history is read alongside the poll, but only where a poll can answer.
+    expect(unchanged).toHaveBeenCalledTimes(1);
   });
 
-  it('still blocks a Codex chat reported in another process before considering an idle checkpoint', async () => {
+  it('still blocks a Codex chat reported in another process despite an unchanged idle checkpoint', async () => {
     const unchanged = vi.fn(async () => true);
     const check = makeResumeChecker({
       poller: codexPoller(async () => [
@@ -100,7 +101,20 @@ describe('external handlers', () => {
       canResumeAutomatically: unchanged,
     });
     expect(await check(CODEX_ID)).toMatchObject({ status: 'blocked' });
+  });
+
+  it('skips the idle shortcut for a caller that only needs blocked, and survives a failed history read', async () => {
+    const unchanged = vi.fn(async () => true);
+    const check = makeResumeChecker({
+      poller: codexPoller(async () => []),
+      lastModifiedOf: () => 1,
+      now: () => NOW,
+      canResumeAutomatically: unchanged,
+    });
+    expect(await check(CODEX_ID, { shortcut: false })).toMatchObject({ status: 'unverified' });
     expect(unchanged).not.toHaveBeenCalled();
+    unchanged.mockRejectedValue(new Error('history read failed'));
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'unverified' });
   });
 
   it('chat.resumeCheck polls fresh and blocks live sessions', async () => {

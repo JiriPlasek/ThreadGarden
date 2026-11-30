@@ -155,6 +155,27 @@ describe('SessionHost', () => {
     expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
   });
 
+  it('asks when the fresh history read fails or the adapter cannot give one', async () => {
+    const errors: string[] = [];
+    const ctx = setup({ onError: (_err, context) => errors.push(context) });
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({ lastModified: 1000, fileSize: 100 });
+    ctx.adapter.sessions.set(s.sessionId, {
+      info: { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 },
+      messages: [],
+    });
+    ctx.host.reclaimIdle(ctx.timers.now() + 15 * MIN);
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(true);
+    const read = vi
+      .spyOn(ctx.adapter, 'historyRevision')
+      .mockRejectedValueOnce(new Error('Codex history is unavailable'));
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+    expect(errors).toEqual([`check paused history (session ${s.sessionId})`]);
+    read.mockRestore();
+    Object.assign(ctx.adapter, { historyRevision: undefined });
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+  });
+
   it('keeps no idle checkpoint after a pause that is not an idle reclaim (a restart)', async () => {
     const ctx = setup();
     const { s, fake } = await idleChat(ctx);
