@@ -256,6 +256,11 @@ export type LiveSessionOptions = LiveSessionDeps &
     log?: EventLog;
     /** For `resume`: the store a chat moved here lives in (`move/store.ts`). */
     sessionStore?: SessionStore;
+    /**
+     * For `create`: folders the first process may also read (`StartOptions`).
+     * Not a choice: a resume or restart never gets them again.
+     */
+    additionalDirectories?: string[];
   };
 
 export type LiveSnapshot = {
@@ -510,7 +515,12 @@ export class LiveSession {
     const s = new LiveSession(opts);
     s.id = opts.sessionId ?? `${isCodexModel(opts.model) ? 'codex-' : ''}${randomUUID()}`;
     s.dir = cwd;
-    s.startProcess({ sessionId: s.id });
+    s.startProcess({
+      sessionId: s.id,
+      ...(opts.additionalDirectories?.length
+        ? { additionalDirectories: opts.additionalDirectories }
+        : {}),
+    });
     s.send(firstMessage);
     return s;
   }
@@ -1064,7 +1074,9 @@ export class LiveSession {
 
   // ── process ─────────────────────────────────────────────────────────────
 
-  private startProcess(extra: Pick<StartOptions, 'sessionId' | 'resume' | 'sessionStore'>): void {
+  private startProcess(
+    extra: Pick<StartOptions, 'sessionId' | 'resume' | 'sessionStore' | 'additionalDirectories'>,
+  ): void {
     const { adapter, claudePath, env, promptSuggestions } = this.deps;
     const session = adapter.start({
       cwd: this.dir,

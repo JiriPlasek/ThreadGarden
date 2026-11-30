@@ -193,12 +193,16 @@ export class SessionHost {
     this.reclaimTimer = undefined;
   }
 
-  /** `sessionId` is the client's own id for the chat; none, and the session picks one. */
+  /**
+   * `sessionId` is the client's own id for the chat; none, and the session picks one.
+   * `additionalDirectories`: folders the first process may also read (Claude only).
+   */
   create(
     cwd: string,
     firstMessage: UserInput,
     choices: SessionChoices = {},
     sessionId?: string,
+    additionalDirectories?: string[],
   ): LiveSession {
     const asked = choices.permissionMode ?? this.deps.getSettings().defaultPermissionMode;
     const refused = asked === 'bypassPermissions' && this.deps.canBypass?.() === false;
@@ -209,6 +213,7 @@ export class SessionHost {
         ...choices,
         permissionMode: refused ? 'default' : asked,
         ...(sessionId === undefined ? {} : { sessionId }),
+        ...(additionalDirectories?.length ? { additionalDirectories } : {}),
       }),
     );
     if (refused) s.note('warning', ROOT_BYPASS_NOTE);

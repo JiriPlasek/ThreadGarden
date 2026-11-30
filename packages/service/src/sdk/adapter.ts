@@ -84,6 +84,12 @@ export type StartOptions = {
   permissionMode?: PermissionMode;
   /** The "Suggest my next reply" setting: the SDK's `promptSuggestions`, only when true. */
   promptSuggestions?: boolean;
+  /**
+   * Claude only, a new chat's first process only: folders beyond `cwd` it may
+   * read without asking (the SDK's `additionalDirectories`). `chat.continue`
+   * gives its target the one folder holding the history it hands over.
+   */
+  additionalDirectories?: string[];
   env: Record<string, string | undefined>;
   claudePath: string;
   canUseTool: CanUseTool;
