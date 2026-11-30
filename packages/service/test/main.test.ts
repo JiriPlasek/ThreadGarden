@@ -366,20 +366,42 @@ describe('startService', () => {
     await svc.close();
   });
 
-  it('service.shutdown stops the service', async () => {
-    const svc = await startService({ dataDir: dir, installSignalHandlers: false });
+  it('logs its port and pid when it has started', async () => {
+    const infos: string[] = [];
+    const svc = await startService({
+      dataDir: dir,
+      installSignalHandlers: false,
+      logger: { ...quietLogger(), info: (m) => void infos.push(m) },
+    });
+    expect(infos).toContain(`service started on 127.0.0.1:${svc.port} (pid ${process.pid})`);
+    await svc.close();
+  });
+
+  it('service.shutdown stops the service and logs why', async () => {
+    const infos: string[] = [];
+    const svc = await startService({
+      dataDir: dir,
+      installSignalHandlers: false,
+      logger: { ...quietLogger(), info: (m) => void infos.push(m) },
+    });
     const done = new Promise<void>((r) => svc.onClosed(r));
     await rpc(svc.port, svc.token, 'service.shutdown', { stopAll: true });
     await done;
     expect(await readDiscovery(dir)).toBeNull();
+    expect(infos.slice(-2)).toEqual([
+      'stopping: a local client asked it to shut down (service.shutdown)',
+      'stopped',
+    ]);
   });
 
   it('idle-exit timer fires after 30 min with no clients or live sessions', async () => {
     let now = 0;
     const timers: { fn: () => void; at: number }[] = [];
+    const infos: string[] = [];
     const svc = await startService({
       dataDir: dir,
       installSignalHandlers: false,
+      logger: { ...quietLogger(), info: (m) => void infos.push(m) },
       liveCount: () => 0,
       clock: () => now,
       setInterval: (fn) => {
@@ -395,6 +417,7 @@ describe('startService', () => {
     timers[0]!.fn();
     await done;
     expect(await readDiscovery(dir)).toBeNull();
+    expect(infos.slice(-2)).toEqual(['stopping: idle for 30 minutes', 'stopped']);
   });
 
   it('live sessions keep the service alive', async () => {
