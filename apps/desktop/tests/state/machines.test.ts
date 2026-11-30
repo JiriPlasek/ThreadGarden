@@ -233,12 +233,6 @@ describe('MachinesState', () => {
     expect(machines.get('m13')?.status).toBe('incompatible');
     expect(machines.get('m17')?.status).toBe('incompatible');
   });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(machines.get('m13')?.status).toBe('on');
-    expect(machines.get('m15')?.status).toBe('on');
-    expect(machines.get('m12')?.status).toBe('incompatible');
-    expect(machines.get('m16')?.status).toBe('incompatible');
-  });
 
   it('an incompatible hello still records version and updatability', async () => {
     remote(M1).handlers.hello = () => ({
