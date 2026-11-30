@@ -378,8 +378,15 @@ export class CodexSession implements AgentSession {
     this.record.model = model;
     this.store.save(this.record);
     // A reported default belongs to the old model; an explicit effort carries across models.
-    if (changed && this.record.effort === undefined)
-      this.emit({ type: 'system', subtype: 'status', effort: null });
+    // Codex then uses the new model's default: named from the catalog when it lists one.
+    if (changed && this.record.effort === undefined) {
+      const fallback = selected?.defaultEffort;
+      this.emit(
+        fallback
+          ? { type: 'system', subtype: 'status', effort: fallback }
+          : { type: 'system', subtype: 'status', effort: null, effort_is_default: true },
+      );
+    }
   }
 
   async setEffort(effort: Effort): Promise<void> {
@@ -764,11 +771,13 @@ export const readCodexModels = async (client: CodexConnection): Promise<ModelInf
         .map((e) => str(rec(e).reasoningEffort))
         .filter(Boolean);
       if (model.isDefault === true) catalogDefault ??= str(model.model);
+      const defaultEffort = str(model.defaultReasoningEffort);
       models.push({
         value: `codex:${str(model.model)}`,
         displayName: str(model.displayName) || str(model.model),
         description: str(model.description),
         supportedEffortLevels: efforts,
+        ...(defaultEffort ? { defaultEffort } : {}),
       });
     }
     cursor = str(result.nextCursor) || undefined;

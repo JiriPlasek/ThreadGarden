@@ -129,7 +129,41 @@ describe('Codex provider', () => {
     c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
     await vi.waitFor(() => expect(session.status).toBe('idle'));
     await session.setModel('codex:another-model');
-    await vi.waitFor(() => expect(session.header.effort).toBe(''));
+    // The catalog names no default for it: Codex uses one all the same.
+    await vi.waitFor(() =>
+      expect(session.header).toMatchObject({ effort: '', effortState: 'default' }),
+    );
+  });
+  it("shows the new model's catalog default effort after a model switch", async () => {
+    const h = harness({
+      'thread/start': { thread: { id: 'thread-1' }, model: 'test-model', reasoningEffort: 'high' },
+      'model/list': {
+        data: [
+          {
+            model: 'test-model',
+            displayName: 'Test model',
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+            defaultReasoningEffort: 'high',
+          },
+          {
+            model: 'other-model',
+            displayName: 'Other model',
+            supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+            defaultReasoningEffort: 'medium',
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    await session.setModel('codex:other-model');
+    await vi.waitFor(() =>
+      expect(session.header).toMatchObject({ effort: 'medium', effortState: '' }),
+    );
+    expect(h.codex.store.read(session.sessionId)?.effort).toBeUndefined();
   });
   it('uses native Plan mode and switches to editing only after the user chooses it', async () => {
     const h = harness();
