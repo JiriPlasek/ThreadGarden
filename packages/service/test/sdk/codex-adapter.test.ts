@@ -133,7 +133,7 @@ describe('Codex provider', () => {
     await vi.waitFor(() => expect(session.status).toBe('idle'));
     // No history-index refresh before reclaim: initialization must retain native metadata.
     const before = h.codex.store.info(session.sessionId);
-    session.pause();
+    session.reclaim();
     expect(session.idleResumeInfo).toEqual({
       lastModified: before!.lastModified,
       fileSize: before!.fileSize,

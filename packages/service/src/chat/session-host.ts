@@ -411,7 +411,7 @@ export class SessionHost {
         if (now - s.idleSince < limit) continue;
         if (s.pendingRequests().length > 0 || this.deps.isPinned(id)) continue;
         if (s.runningTasks > 0 || s.scheduled) continue;
-        s.pause();
+        s.reclaim();
         count++;
       } catch (err) {
         this.report(err, `idle reclaim (session ${id})`);

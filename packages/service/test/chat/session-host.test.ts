@@ -146,6 +146,25 @@ describe('SessionHost', () => {
     expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
   });
 
+  it('keeps no idle checkpoint after a pause that is not an idle reclaim (a restart)', async () => {
+    const ctx = setup();
+    const { s, fake } = await idleChat(ctx);
+    fake.historyInfo = () => ({
+      sessionId: s.sessionId,
+      summary: 'Owned',
+      lastModified: 1000,
+      fileSize: 100,
+    });
+    ctx.adapter.sessions.set(s.sessionId, {
+      info: { sessionId: s.sessionId, summary: 'Owned', lastModified: 1000, fileSize: 100 },
+      messages: [],
+    });
+    s.pause();
+    expect(s.status).toBe('paused');
+    expect(s.idleResumeInfo).toBeUndefined();
+    expect(await ctx.host.canResumeAutomatically(s.sessionId)).toBe(false);
+  });
+
   it('runs reclaim every 60 s once started, using the minutes from settings', async () => {
     const ctx = setup();
     const { host, timers, settings } = ctx;

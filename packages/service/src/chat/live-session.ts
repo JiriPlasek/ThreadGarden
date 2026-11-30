@@ -378,11 +378,8 @@ export class LiveSession {
   private readonly pending = new Map<string, Pending>();
   private statusValue: ChatStatus = 'history';
   private headerValue: ChatHeaderInfo = {};
+  /** Set only by `reclaim`: the history metadata the chat's own runtime left. */
   private idleResumeValue: { lastModified: number; fileSize: number } | undefined;
-
-  get idleResumeInfo(): { lastModified: number; fileSize: number } | undefined {
-    return this.idleResumeValue && { ...this.idleResumeValue };
-  }
   private idleSinceValue: number | null = null;
   private lastActivityValue: number | null = null;
   /**
@@ -531,6 +528,14 @@ export class LiveSession {
   /** When this chat last sent or received anything (null: nothing yet in this instance). */
   get lastActivity(): number | null {
     return this.lastActivityValue;
+  }
+
+  /**
+   * A Codex chat's history metadata from its idle reclaim; undefined after
+   * any other stop, or when its runtime could not give it.
+   */
+  get idleResumeInfo(): { lastModified: number; fileSize: number } | undefined {
+    return this.idleResumeValue && { ...this.idleResumeValue };
   }
 
   /** True while the Claude Code process exists. */
@@ -850,8 +855,21 @@ export class LiveSession {
     this.stop('history');
   }
 
-  /** Closes the process after idle reclaim; the next message resumes it. */
+  /**
+   * Closes the process between turns; the next message resumes it. Used for a
+   * restart, which must not leave an idle-resume checkpoint behind (`reclaim`).
+   */
   pause(): void {
+    this.idleResumeValue = undefined;
+    this.stop('paused');
+  }
+
+  /**
+   * Closes the process after idle reclaim; the next message resumes it. An idle
+   * Codex chat first records its history metadata, so resuming it unchanged
+   * need not ask "Continue this chat here?" again (`SessionHost.canResumeAutomatically`).
+   */
+  reclaim(): void {
     this.idleResumeValue = undefined;
     if (this.statusValue === 'idle')
       this.guard('idle resume checkpoint', () => {
