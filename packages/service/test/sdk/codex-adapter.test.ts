@@ -870,6 +870,35 @@ describe('Codex provider', () => {
     expect(sent.length).toBeLessThan(20);
   });
 
+  it('keeps the end of a long command output once it completes, as while it ran', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const output = Array.from({ length: 5_000 }, (_, i) => `line ${String(i).padStart(5, '0')}\n`);
+    c.event('item/completed', {
+      item: {
+        id: 'shell',
+        type: 'commandExecution',
+        command: 'yes',
+        aggregatedOutput: output.join(''),
+        status: 'completed',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({ toolUseId: 'shell', status: 'ok' }),
+      ),
+    );
+    const shown = session
+      .snapshot(100)
+      .items.find((item) => item.kind === 'toolCall' && item.toolUseId === 'shell') as {
+      resultText: string;
+    };
+    expect(shown.resultText.startsWith(OUTPUT_CUT_MARKER)).toBe(true);
+    expect(shown.resultText.endsWith('line 04999\n')).toBe(true);
+    expect(shown.resultText.length).toBeLessThanOrEqual(RESULT_TEXT_LIMIT);
+  });
+
   it('forgets the text of items a turn left unfinished, after showing its last state', async () => {
     const h = harness();
     const session = h.create();

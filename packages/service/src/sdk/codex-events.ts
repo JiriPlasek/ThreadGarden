@@ -1,5 +1,6 @@
 /** Codex wire items translated once for live output and imported history. */
 import type { SDKMessage, SessionMessage } from './adapter.js';
+import { OUTPUT_TAIL, TailText } from './codex-partials.js';
 
 export type Rec = Record<string, unknown>;
 export const rec = (value: unknown): Rec =>
@@ -25,6 +26,12 @@ export const envelope = (
     ...(timestamp ? { timestamp: new Date(timestamp).toISOString() } : {}),
     ...message,
   }) as unknown as SDKMessage;
+
+const tailOf = (text: string): string => {
+  const tail = new TailText(OUTPUT_TAIL);
+  tail.append(text);
+  return tail.text();
+};
 
 export const itemMessages = (
   sessionId: string,
@@ -156,8 +163,11 @@ export const itemMessages = (
         start,
       );
       if (!completed) return [call];
-      const output =
-        str(item.aggregatedOutput) || JSON.stringify(item.result ?? item.changes ?? item);
+      // A command's output keeps its end, as it did while running (`TailText`): the
+      // normalizer would keep a long text's start, and the end is where it failed or finished.
+      const output = str(item.aggregatedOutput)
+        ? tailOf(str(item.aggregatedOutput))
+        : JSON.stringify(item.result ?? item.changes ?? item);
       return [
         call,
         envelope(
