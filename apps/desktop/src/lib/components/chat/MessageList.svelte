@@ -14,7 +14,15 @@
   import ToolGroup from './items/ToolGroup.svelte';
   import UnknownItem from './items/UnknownItem.svelte';
   import UserItem from './items/UserItem.svelte';
-  import { buildRows, quietTail, withShell, type Row, type ShellRow } from './rows';
+  import { buildRows, quietTail, withShell, type ShellRow } from './rows';
+  import {
+    buildConciseRows,
+    groupConciseTurns,
+    type ConciseRow,
+    type ConciseTurn as TurnRow,
+  } from './concise';
+  import ConciseTurn from './ConciseTurn.svelte';
+  import CompletedTask from './CompletedTask.svelte';
   import { captureAnchor, computeOffsets, restoreAnchor, visibleRange } from './virtual';
 
   /**
@@ -36,7 +44,7 @@
    */
   type QueuedRow = { kind: 'queued'; key: string; message: QueuedMessage; itemIds: string[] };
   type WaitingRow = { kind: 'waiting'; key: string; itemIds: string[] };
-  type ListRow = Row | ShellRow | WaitingRow | QueuedRow;
+  type ListRow = ConciseRow | TurnRow | ShellRow | WaitingRow | QueuedRow;
 
   /** The chat's `!` command: shown as a live terminal block (see `withShell`). */
   type ShellProps = {
@@ -53,6 +61,7 @@
   let {
     items,
     agentName = 'Claude',
+    concise = false,
     queued = [],
     hasMore = false,
     loadingOlder = false,
@@ -72,6 +81,7 @@
   }: {
     items: readonly ChatItem[];
     agentName?: string;
+    concise?: boolean;
     /** Messages sent while Claude worked that it has not read yet, oldest first. */
     queued?: readonly QueuedMessage[];
     hasMore?: boolean;
@@ -135,6 +145,12 @@
     anchor: null,
   };
 
+  /** Chat's rows; Turns builds its own from the main thread (`buildConciseRows`). */
+  const chatRows = $derived(concise ? [] : buildRows(items));
+  const contentRows: ConciseRow[] = $derived(
+    concise ? buildConciseRows(items, tasks, hasMore) : chatRows,
+  );
+
   let viewport = $state<HTMLDivElement | null>(null);
   let content = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
@@ -150,7 +166,10 @@
   const WAITING_DELAY_MS = 400;
   const WAITING_ROW: WaitingRow = { kind: 'waiting', key: 'tg:waiting', itemIds: [] };
 
-  const quiet = $derived(working && quietTail(items));
+  const quiet = $derived(
+    working &&
+      quietTail(concise ? contentRows.flatMap((r) => (r.kind === 'item' ? [r.item] : [])) : items),
+  );
   /** When the tail went quiet; the row shows once WAITING_DELAY_MS have passed. */
   let quietSince = $state<number | null>(null);
   let waitingShown = $state(false);
@@ -181,13 +200,15 @@
   // The waiting row sits between the conversation and the queued messages: it is
   // about the turn in progress, which they wait behind.
   const rows: ListRow[] = $derived([
-    ...(shell
-      ? withShell(
-          buildRows(items),
-          shell.run,
-          items.map((it) => it.id),
-        )
-      : buildRows(items)),
+    ...(concise
+      ? groupConciseTurns(contentRows)
+      : shell
+        ? withShell(
+            chatRows,
+            shell.run,
+            items.map((it) => it.id),
+          )
+        : chatRows),
     ...(waitingShown ? [WAITING_ROW] : []),
     ...queued
       .filter((message) => !read.has(message.id))
@@ -202,7 +223,10 @@
   const anchorKeys = $derived(rows.map((r) => r.itemIds[0] ?? r.key));
   const rowOfItem = $derived.by(() => {
     const m = new Map<string, number>();
-    rows.forEach((r, i) => r.itemIds.forEach((id) => m.set(id, i)));
+    rows.forEach((r, i) => {
+      m.set(r.key, i);
+      r.itemIds.forEach((id) => m.set(id, i));
+    });
     return m;
   });
   /** Like `rowOfItem`, plus the subagent items nested inside a row (built on demand). */
@@ -220,6 +244,16 @@
 
   const estimate = (row: ListRow): number => {
     if (row.kind === 'queued') return userHeight(row.message.text) + 16;
+    if (row.kind === 'turn')
+      return (
+        Math.min(
+          340,
+          row.rows.reduce((height, child) => height + estimate(child), 0),
+        ) +
+        (row.user ? estimate(row.user) + 8 : 0) +
+        8
+      );
+    if (row.kind === 'taskSummary') return 28;
     if (row.kind === 'shell')
       // Title and footer, and a few lines of output (the block follows its content).
       return 60 + 17 * 3 + 16;
@@ -318,6 +352,7 @@
 
   /** The row key briefly highlighted after `scrollToItem`. */
   let flashed = $state<string | null>(null);
+  let revealedItem = $state<string | null>(null);
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
@@ -334,8 +369,12 @@
     remember();
     maybeLoadOlder();
     flashed = rows[row]!.key;
+    revealedItem = itemId;
     clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => (flashed = null), 1200);
+    flashTimer = setTimeout(() => {
+      flashed = null;
+      revealedItem = null;
+    }, 1200);
     return true;
   };
 
@@ -429,6 +468,18 @@
   });
 </script>
 
+{#snippet conciseItem(row: ConciseRow)}
+  {#if row.kind === 'taskSummary'}
+    <CompletedTask task={row.task} />
+  {:else if row.kind === 'item'}
+    <ItemView item={row.item} children={row.children} {concise} />
+  {:else if row.kind === 'unknownGroup'}
+    <ItemBoundary item={row.items}><UnknownItem items={row.items} /></ItemBoundary>
+  {:else}
+    <ItemBoundary item={row.items}><ToolGroup name={row.name} items={row.items} /></ItemBoundary>
+  {/if}
+{/snippet}
+
 <div class="relative flex min-h-0 flex-1 flex-col">
   <!-- Never a horizontal scrollbar: a row wider than the list would show one only while
        it is rendered, and the scrollbar moves the bottom, so following the bottom could
@@ -458,8 +509,34 @@
             class="mx-auto max-w-4xl rounded-md px-4 py-1 transition-colors duration-700 data-flash:bg-amber-500/10"
             {@attach observe}
           >
-            {#if row.kind === 'item'}
-              <ItemView item={row.item} children={row.children} />
+            {#if row.kind === 'turn'}
+              <div data-concise-turn class="space-y-2">
+                {#if row.user}
+                  {@render conciseItem(row.user)}
+                {/if}
+                {#if row.rows.length}
+                  <ConciseTurn
+                    revealKey={row.rows.find(
+                      (child) =>
+                        child.key === revealedItem ||
+                        (revealedItem !== null && child.itemIds.includes(revealedItem)),
+                    )?.key}
+                    initialScroll={mem.turnScroll?.get(row.key) ?? 0}
+                    onScroll={(top) => {
+                      mem.turnScroll ??= new Map();
+                      mem.turnScroll.set(row.key, top);
+                    }}
+                  >
+                    {#each row.rows as child (child.key)}
+                      <div data-concise-item={child.key}>
+                        {@render conciseItem(child)}
+                      </div>
+                    {/each}
+                  </ConciseTurn>
+                {/if}
+              </div>
+            {:else if row.kind === 'taskSummary' || row.kind === 'item'}
+              {@render conciseItem(row)}
             {:else if row.kind === 'waiting'}
               <div
                 class="text-muted-foreground flex items-center gap-1.5 px-2 py-1 text-xs"

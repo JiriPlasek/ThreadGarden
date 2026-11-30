@@ -8,6 +8,8 @@ describe('chat view per chat', () => {
     chats.setView('a', 'timeline');
     expect(chats.viewOf('a')).toBe('timeline');
     expect(chats.viewOf('b')).toBe('conversation');
+    chats.setView('a', 'concise');
+    expect(chats.viewOf('a')).toBe('concise');
     chats.setView('a', 'conversation');
     expect(chats.viewOf('a')).toBe('conversation');
   });

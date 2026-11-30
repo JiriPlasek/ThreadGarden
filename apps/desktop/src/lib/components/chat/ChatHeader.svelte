@@ -29,7 +29,7 @@
   import { copyText, isPhone } from '#lib/native.js';
   import { supportsMove } from '#lib/projects.js';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
-  import { taskRunning, type ChatState } from '#lib/state/chats.svelte.js';
+  import { taskRunning, type ChatState, type ChatViewMode } from '#lib/state/chats.svelte.js';
   import { useApp, useScope } from '#lib/state/context.js';
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
@@ -70,13 +70,13 @@
     /** The Activity panel is shown. */
     activityOpen?: boolean;
     onToggleActivity?: () => void;
-    viewMode?: 'conversation' | 'timeline';
-    onViewModeChange?: (mode: 'conversation' | 'timeline') => void;
+    viewMode?: ChatViewMode;
+    onViewModeChange?: (mode: ChatViewMode) => void;
     /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
     onOpenMcp?: () => void;
   } = $props();
 
-  const VIEW_MODES = ['conversation', 'timeline'] as const;
+  const VIEW_MODES: readonly ChatViewMode[] = ['conversation', 'concise', 'timeline'];
   const { machines, interaction, agents } = useApp();
   /** The chat's machine: its chat, project and bucket stores. */
   const { chats, places, buckets, sessions, machineId } = useScope();
@@ -463,14 +463,14 @@
         <button
           type="button"
           aria-pressed={viewMode === mode}
-          class="px-2.5 py-1 font-medium transition-colors focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring {mode ===
-          'timeline'
+          class="px-2.5 py-1 font-medium transition-colors focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring {mode !==
+          'conversation'
             ? 'border-l'
             : ''} {viewMode === mode
             ? 'bg-accent text-accent-foreground'
             : 'bg-background text-muted-foreground hover:bg-muted'}"
           onclick={() => onViewModeChange?.(mode)}
-          >{mode === 'conversation' ? 'Chat' : 'Timeline'}</button
+          >{mode === 'conversation' ? 'Chat' : mode === 'concise' ? 'Turns' : 'Timeline'}</button
         >
       {/each}
     </div>

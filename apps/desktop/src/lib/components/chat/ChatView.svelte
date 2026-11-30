@@ -719,6 +719,8 @@
   let timelineActivityOpen = $state(false);
   /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
   const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
+  /** This chat is shown as Turns: each turn condensed, nothing to send from. */
+  const conciseShown = $derived(chats.viewOf(sessionId) === 'concise');
   const activityShown = $derived(
     chat?.loaded === true &&
       (overlay ? drawerOpen : timelineShown ? timelineActivityOpen : settings.activityOpen),
@@ -759,9 +761,14 @@
   };
 
   /** Shows the tool call that started an agent, when it is among the loaded items. */
-  const showAgent = (toolUseId: string): void => {
+  const showAgent = async (toolUseId: string): Promise<void> => {
     const item = chat?.items.find((i) => i.kind === 'toolCall' && i.toolUseId === toolUseId);
-    if (item) list?.scrollToItem(item.id);
+    if (!item) return;
+    if (conciseShown) {
+      chats.setView(sessionId, 'conversation');
+      await tick();
+    }
+    list?.scrollToItem(item.id);
   };
 
   // ── MCP servers ─────────────────────────────────────────────────────────
@@ -1013,25 +1020,28 @@
             No messages yet.
           </div>
         {:else}
-          <MessageList
-            bind:this={list}
-            items={chat.items}
-            {agentName}
-            queued={chat.queuedMessages}
-            onWithdraw={readOnly ? undefined : removeQueued}
-            hasMore={chat.hasMore}
-            loadingOlder={chat.loadingOlder}
-            onLoadOlder={() => void chats.loadOlder(sessionId)}
-            onFork={readOnly || isCodexChat(sessionId) ? undefined : fork}
-            onSignIn={signInOn ? () => (signInOpen = true) : undefined}
-            requests={readOnly ? undefined : requests}
-            requestsDocked={!readOnly}
-            tasks={machineAway ? [] : chat.tasks}
-            {working}
-            memory={chat.view}
-            stickRequests={chat.stickRequests}
-            shell={shellBlock}
-          />
+          {#key conciseShown}
+            <MessageList
+              concise={conciseShown}
+              bind:this={list}
+              items={chat.items}
+              {agentName}
+              queued={chat.queuedMessages}
+              onWithdraw={readOnly ? undefined : removeQueued}
+              hasMore={chat.hasMore}
+              loadingOlder={chat.loadingOlder}
+              onLoadOlder={() => void chats.loadOlder(sessionId)}
+              onFork={readOnly || isCodexChat(sessionId) ? undefined : fork}
+              onSignIn={signInOn ? () => (signInOpen = true) : undefined}
+              requests={readOnly ? undefined : requests}
+              requestsDocked={!readOnly}
+              tasks={machineAway ? [] : chat.tasks}
+              {working}
+              memory={conciseShown ? chat.conciseView : chat.view}
+              stickRequests={chat.stickRequests}
+              shell={shellBlock}
+            />
+          {/key}
         {/if}
 
         {#if movedTo}
@@ -1309,7 +1319,7 @@
               </div>
             {/if}
             <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
-            <div class="contents" hidden={docked !== undefined || timelineShown}>
+            <div class="contents" hidden={docked !== undefined || timelineShown || conciseShown}>
               <Composer
                 bind:this={composer}
                 bind:editorElement={composerBox}
@@ -1333,7 +1343,7 @@
                 limited={refusal !== undefined}
                 {editing}
                 autofocus={focusComposer}
-                disabled={machineAway && queueRefusal !== null}
+                disabled={timelineShown || conciseShown || (machineAway && queueRefusal !== null)}
                 {cacheNotice}
               />
             </div>
