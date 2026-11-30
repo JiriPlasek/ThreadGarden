@@ -259,6 +259,23 @@ describe('Codex provider', () => {
     expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
   });
 
+  it("asks for a chat in another Codex home than the shared runtime's", async () => {
+    const nativePath = path.join(dir, 'native-history.jsonl');
+    const thread = rolloutThread(nativePath);
+    const h = harness({
+      'thread/start': { thread, model: 'test-model' },
+      'thread/read': { thread },
+      'thread/turns/list': turnList(['turn-1']),
+    });
+    const { host, session } = await idleCodexChat(h, path.join(dir, 'earlier-codex-home'));
+    host.reclaimIdle(Date.now() + 16 * 60_000);
+    expect(session.idleResumeInfo).toMatchObject({ lastTurnId: 'turn-1' });
+    const before = h.connections.length;
+    expect(await host.canResumeAutomatically(session.sessionId)).toBe(false);
+    // Decided without reading the history.
+    expect(h.connections).toHaveLength(before);
+  });
+
   it('reports a failed history read and asks', async () => {
     const nativePath = path.join(dir, 'native-history.jsonl');
     const thread = rolloutThread(nativePath);

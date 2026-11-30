@@ -163,8 +163,9 @@ closing the process would kill it) are never reclaimed. Closing a tab never
 ends a session. A Codex chat reclaimed this way keeps a history fingerprint:
 size and modification time of its journal and Codex's rollout file, and the id
 of the last turn its own Codex process ran. The next send skips "Continue this
-chat here?" only when Codex's shared runtime answered and does not report the
-chat open, and a fresh read matches: same size and time, and Codex's newest turn
+chat here?" only when Codex's shared runtime (of the chat's own
+Codex home) answered and does not report the chat open, and a fresh read
+matches: same size and time, and Codex's newest turn
 is still that own turn. So a turn made in a terminal, even before the reclaim
 or after a clock step back, makes it ask. An unreachable runtime, changed
 history, End and a service restart all ask as usual. Blind spot: an

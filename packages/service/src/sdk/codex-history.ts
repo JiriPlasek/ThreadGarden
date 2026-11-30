@@ -261,12 +261,18 @@ export class CodexHistory {
     });
   }
 
-  /** A fresh idle-resume fingerprint (`CodexStore.revision`), read from Codex itself. */
+  /**
+   * A fresh idle-resume fingerprint (`CodexStore.revision`), read from Codex
+   * itself. Undefined (so the handoff check asks) for a chat in another Codex
+   * home than the current one: the shared-runtime poll only sees the current
+   * home's daemon, so "not open there" would say nothing about this chat.
+   */
   async revision(id: string): Promise<HistoryRevision | undefined> {
     const record = this.store.read(id);
     if (!record?.threadId || !record.native) return undefined;
+    if (record.home && record.home !== this.home()) return undefined;
     const threadId = record.threadId;
-    return this.inHome(record.home, async (client) => {
+    return this.use(async (client) => {
       const result = await client.request('thread/read', { threadId });
       this.remember(rec(result.thread), record.home);
       return this.store.revision(id, await this.newestTurn(client, threadId));
