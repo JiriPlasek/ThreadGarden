@@ -65,12 +65,13 @@ it('says plainly what goes to the other provider before anything happens', async
   const dialog = await screen.findByRole('alertdialog');
   const text = dialog.textContent ?? '';
   expect(text).toContain("sent to Codex's provider");
-  expect(text).toContain("Your messages and Claude's replies");
-  expect(text).toContain('input and output trimmed to the first and last lines');
+  expect(text).toContain("The chat's title and folder path");
+  expect(text).toContain("subagents' too");
+  expect(text).toContain('task lists and notes, trimmed to their first and last lines');
   expect(text).toContain('Messages still waiting to be sent, as pending instructions');
-  expect(text).toContain('the oldest are left out');
+  expect(text).toContain('the oldest turns are left out');
   expect(text).toContain('Images and thinking are not copied');
-  expect(text).toContain("deleted after Codex's first turn");
+  expect(text).toContain("file is deleted after Codex's first good turn");
 });
 
 it('uses the opposite action for a Codex source and routes it to that machine', async () => {
@@ -173,4 +174,40 @@ it('updates the links when a continuation starts elsewhere, and opens a linked c
   // Another chat's links leave this one alone.
   server.push('chat.continuation', { sessionId: 'b', links: { to: ['x'] } });
   expect(chat.continuationLinks.to).toEqual(['codex-later']);
+});
+
+it('reuses the same target after a lost answer, even from a reopened dialog', async () => {
+  let fail = true;
+  const { app, server, context } = await setup((s) => {
+    offering(s);
+    s.handlers['chat.continue'] = (params) => {
+      if (fail) throw new RpcFail('UNAVAILABLE', 'The connection dropped');
+      return { sessionId: (params as { targetSessionId: string }).targetSessionId };
+    };
+  });
+  await app.chats.open('a');
+  render(ChatHeader, { context, props: { chat: app.chats.get('a')! } });
+  await userEvent.click(await menu('Continue in Codex…'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Continue in Codex' }));
+  await screen.findByRole('alert');
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  fail = false;
+  await userEvent.click(await menu('Continue in Codex…'));
+  await userEvent.click(await screen.findByRole('button', { name: 'Continue in Codex' }));
+  await waitFor(() => expect(server.calls('chat.continue')).toHaveLength(2));
+  const [first, second] = server
+    .calls('chat.continue')
+    .map((c) => (c.params as { targetSessionId: string }).targetSessionId);
+  expect(second).toBe(first);
+});
+
+it('offers no second continuation once a chat has one, only its link', async () => {
+  const { app, server, context } = await setup((s) => offering(s));
+  await app.chats.open('a');
+  render(ChatHeader, { context, props: { chat: app.chats.get('a')! } });
+  server.push('chat.continuation', { sessionId: 'a', links: { to: ['codex-next'] } });
+  await screen.findByRole('button', { name: 'Continued in Codex' });
+  await menu(/^Rename/);
+  expect(screen.queryByRole('menuitem', { name: /Continue in/ })).toBeNull();
 });

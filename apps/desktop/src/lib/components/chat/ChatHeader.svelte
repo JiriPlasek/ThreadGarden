@@ -251,8 +251,12 @@
 
   const nextAgent = $derived(codex ? 'Claude' : 'Codex');
   /** Continue in Codex / Claude: the chat's own machine must offer it (protocol 15). */
+  /** A chat that already continued shows its link instead (one agent per folder). */
   const canContinue = $derived(
-    !readOnly && !chat.movedTo && supportsContinuation(machines.get(machineId)),
+    !readOnly &&
+      !chat.movedTo &&
+      chat.continuationLinks.to.length === 0 &&
+      supportsContinuation(machines.get(machineId)),
   );
   const CODEX_MISSING = 'Install the Codex CLI and run codex login to use Codex here';
   /** Whether the chat's machine offers Codex in its folder, asked when the menu first opens. */
@@ -274,11 +278,9 @@
   let continuation = $state<{ source: string; target: string; agent: string } | null>(null);
   const prepareContinuation = (): void => {
     if (readOnly || chat.movedTo) return;
-    continuation = {
-      source: sessionId,
-      target: newChatSessionId(codex ? undefined : 'codex:default'),
-      agent: nextAgent,
-    };
+    // Kept until it worked: a retry after a lost answer reaches the same target, never a second one.
+    chat.continuationTarget ??= newChatSessionId(codex ? undefined : 'codex:default');
+    continuation = { source: sessionId, target: chat.continuationTarget, agent: nextAgent };
     confirmContinue = true;
   };
   const continueNow = async (): Promise<void> => {
@@ -813,20 +815,21 @@
   bind:open={confirmContinue}
   title="Continue in {continuation?.agent ?? nextAgent}?"
   description="This chat's session ends, and {continuation?.agent ??
-    nextAgent} starts a new chat in the same folder. It gets a copy of this conversation, which is sent to {continuation?.agent ??
+    nextAgent} starts a new chat in the same folder from a copy of this conversation, sent to {continuation?.agent ??
     nextAgent}'s provider:"
   confirmLabel="Continue in {continuation?.agent ?? nextAgent}"
   onConfirm={continueNow}
 >
   <ul class="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
-    <li>Your messages and {agent}'s replies (very long ones shortened)</li>
-    <li>Tool calls, with their input and output trimmed to the first and last lines</li>
+    <li>The chat's title and folder path</li>
+    <li>Messages and replies, subagents' too (very long ones shortened)</li>
+    <li>Tool calls, task lists and notes, trimmed to their first and last lines</li>
     <li>Messages still waiting to be sent, as pending instructions</li>
-    <li>The newest turns first; in a very long chat the oldest are left out</li>
+    <li>Newest first; in a long chat the oldest turns are left out</li>
   </ul>
   <p class="text-muted-foreground text-sm">
-    Images and thinking are not copied. The copy is deleted after {continuation?.agent ??
-      nextAgent}'s first turn, and this chat stays in your history. Stop background tasks, /loop
-    wake-ups and copies running outside Threadgarden first.
+    Images and thinking are not copied. The copy's file is deleted after {continuation?.agent ??
+      nextAgent}'s first good turn; what it read stays in its own chat, and this chat stays in your
+    history. Stop background tasks, /loop wake-ups and copies running outside Threadgarden first.
   </p>
 </ConfirmDialog>

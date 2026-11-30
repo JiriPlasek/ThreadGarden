@@ -206,6 +206,8 @@ export class ChatState {
 
   /** The chats this one continued from and in, on its machine (protocol 15). */
   continuationLinks = $state<ContinuationLinks>({ to: [] });
+  /** The chat a Continue in … not yet confirmed as done goes to (reused by a retry); null when none. */
+  continuationTarget: string | null = null;
 
   constructor(readonly sessionId: string) {}
 }
@@ -601,6 +603,7 @@ export class ChatsState {
       stopSource: true,
     });
     const source = this.byId.get(sessionId);
+    if (source?.continuationTarget === targetSessionId) source.continuationTarget = null;
     if (source && !source.continuationLinks.to.includes(result.sessionId))
       source.continuationLinks = {
         ...source.continuationLinks,
