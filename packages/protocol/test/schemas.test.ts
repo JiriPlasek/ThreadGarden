@@ -51,8 +51,8 @@ const sampleItems = [
 
 describe('protocol schemas', () => {
   it('exposes the protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(11);
-    expect([9, 10, 11, 12, 13].map(acceptsRemoteProtocol)).toEqual([
+    expect(PROTOCOL_VERSION).toBe(14);
+    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,
@@ -122,6 +122,9 @@ describe('protocol schemas', () => {
       'search.quick',
       'chat.open',
       'chat.older',
+      'chat.timeline',
+      'chat.timelineDetail',
+      'chat.timelineClose',
       'chat.since',
       'chat.create',
       'chat.send',
@@ -203,6 +206,24 @@ describe('protocol schemas', () => {
       'away.list',
       'away.cancel',
       'away.retry',
+      'mcp.list',
+      'mcp.approve',
+      'mcp.signIn',
+      'mcp.submitCallback',
+      'mcp.act',
+      'mcp.add',
+      'mcp.remove',
+      'chat.wake',
+      'shell.start',
+      'shell.input',
+      'shell.resize',
+      'shell.stop',
+      'shell.get',
+      'claude.account',
+      'claude.signIn',
+      'claude.signInCode',
+      'claude.signInCancel',
+      'claude.signOut',
       'alerts.setActive',
       'phoneAccess.get',
       'phoneAccess.set',
@@ -241,6 +262,10 @@ describe('protocol schemas', () => {
         'power.changed',
         'update.progress',
         'away.changed',
+        'mcp.changed',
+        'shell.run',
+        'shell.output',
+        'claude.account',
         // Let my phone connect
         'phoneAccess.changed',
       ].sort(),

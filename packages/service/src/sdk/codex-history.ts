@@ -15,6 +15,10 @@ import { CodexStore, type CodexRecord } from './codex-store.js';
 
 const SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'unknown'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Ancestors checked before a child thread is refused as not the chat's own (nesting depth). */
+const MAX_AGENT_DEPTH = 8;
+/** Child threads remembered as descendants of a chat (each check costs Codex reads). */
+const KNOWN_DESCENDANTS = 512;
 
 /** A metadata-only connection is reused during indexing, then released when idle. */
 export class CodexHistory {
@@ -30,6 +34,13 @@ export class CodexHistory {
   private sharedReady?: Promise<CodexConnection>;
   private sharedIdle?: ReturnType<typeof setTimeout>;
   private externalPass?: Promise<ExternalSession[]>;
+  /** Connections to non-default Codex homes, shared by back-to-back reads, closed when idle. */
+  private readonly homes = new Map<
+    string,
+    { ready: Promise<CodexConnection>; users: number; idle?: ReturnType<typeof setTimeout> }
+  >();
+  /** Child thread id → the chat thread it was verified to descend from. */
+  private readonly descendants = new Map<string, string>();
   constructor(
     private readonly store: CodexStore,
     private env: () => NodeJS.ProcessEnv,
@@ -45,6 +56,17 @@ export class CodexHistory {
   close(): void {
     this.closeIndex();
     this.closeShared();
+    for (const home of [...this.homes.keys()]) this.closeHome(home);
+  }
+  private closeHome(home: string): void {
+    const entry = this.homes.get(home);
+    if (!entry) return;
+    clearTimeout(entry.idle);
+    this.homes.delete(home);
+    entry.ready.then(
+      (client) => client.close(),
+      () => {},
+    );
   }
   private closeIndex(): void {
     clearTimeout(this.idle);
@@ -105,16 +127,39 @@ export class CodexHistory {
     run: (client: CodexConnection) => Promise<T>,
   ): Promise<T> {
     if (!home || home === this.home()) return this.use(run);
-    const client = this.connect(
-      { ...this.env(), CODEX_HOME: home },
-      () => {},
-      () => {},
-    );
+    // One process per home, not per read: a Timeline reads many child threads in a row.
+    let entry = this.homes.get(home);
+    if (!entry) {
+      const ready = (async () => {
+        const client = this.connect(
+          { ...this.env(), CODEX_HOME: home },
+          () => {},
+          () => {
+            if (this.homes.get(home)?.ready === ready) this.homes.delete(home);
+          },
+        );
+        try {
+          await this.initialize(client);
+          return client;
+        } catch (error) {
+          client.close();
+          throw error;
+        }
+      })();
+      entry = { ready, users: 0 };
+      this.homes.set(home, entry);
+      ready.catch(() => {
+        if (this.homes.get(home)?.ready === ready) this.homes.delete(home);
+      });
+    }
+    const own = entry;
+    clearTimeout(own.idle);
+    own.users++;
     try {
-      await this.initialize(client);
-      return await run(client);
+      return await run(await own.ready);
     } finally {
-      client.close();
+      if (--own.users === 0 && this.homes.get(home) === own)
+        own.idle = setTimeout(() => this.closeHome(home), 15_000).unref();
     }
   }
 
@@ -219,36 +264,14 @@ export class CodexHistory {
   async messages(id: string): Promise<SessionMessage[]> {
     const record = this.store.read(id);
     if (!record?.threadId || !record.native) return this.store.messages(id);
+    const threadId = record.threadId;
     return this.inHome(record.home, async (client) => {
       const result = await client.request('thread/read', { threadId: record.threadId });
       const thread = rec(result.thread);
       this.remember(thread, record.home);
-      let turns: unknown[] = [];
-      if (thread.historyMode === 'paginated' || record.historyMode === 'paginated') {
-        let cursor: string | undefined;
-        const seen = new Set<string>();
-        do {
-          const page = await client.request('thread/turns/list', {
-            threadId: record.threadId,
-            limit: 100,
-            sortDirection: 'asc',
-            itemsView: 'full',
-            ...(cursor ? { cursor } : {}),
-          });
-          turns.push(...(Array.isArray(page.data) ? page.data : []));
-          cursor = str(page.nextCursor) || undefined;
-          if (cursor && seen.has(cursor)) throw new Error('Codex repeated a turns cursor');
-          if (cursor) seen.add(cursor);
-        } while (cursor);
-      } else {
-        const history = await client.request('thread/read', {
-          threadId: record.threadId,
-          includeTurns: true,
-        });
-        turns = Array.isArray(rec(history.thread).turns)
-          ? (rec(history.thread).turns as unknown[])
-          : [];
-      }
+      // Paginated if either says so: a thread that became paginated keeps its stored mode.
+      const paginated = thread.historyMode === 'paginated' || record.historyMode === 'paginated';
+      const turns = await this.turns(client, threadId, paginated);
       const native = turns.flatMap((turn) =>
         turnMessages(id, rec(turn), record.model?.replace(/^codex:/, '')),
       );
@@ -259,6 +282,77 @@ export class CodexHistory {
         (a, b) => Date.parse(str(rec(a).timestamp)) - Date.parse(str(rec(b).timestamp)),
       );
     });
+  }
+
+  /** Read a descendant without importing it as another top-level chat. */
+  async subagentMessages(id: string, agentId: string): Promise<SessionMessage[]> {
+    const parent = this.store.read(id);
+    const childId = agentId.replace(/^codex-agent-/, '');
+    if (!parent?.threadId || !parent.native || !uuid.test(childId)) return [];
+    const parentThread = parent.threadId;
+    return this.inHome(parent.home, async (client) => {
+      const result = await client.request('thread/read', { threadId: childId });
+      const child = rec(result.thread);
+      if (this.descendants.get(childId) !== parentThread) {
+        let ancestor = str(child.parentThreadId);
+        const seen = new Set<string>([childId]);
+        while (ancestor && ancestor !== parentThread && seen.size <= MAX_AGENT_DEPTH) {
+          if (!uuid.test(ancestor) || seen.has(ancestor)) return [];
+          seen.add(ancestor);
+          // An ancestor already verified ends the walk.
+          if (this.descendants.get(ancestor) === parentThread) ancestor = parentThread;
+          else {
+            const next = await client.request('thread/read', { threadId: ancestor });
+            ancestor = str(rec(next.thread).parentThreadId);
+          }
+        }
+        if (ancestor !== parentThread) return [];
+        this.descendants.delete(childId);
+        this.descendants.set(childId, parentThread);
+        for (const old of this.descendants.keys()) {
+          if (this.descendants.size <= KNOWN_DESCENDANTS) break;
+          this.descendants.delete(old);
+        }
+      }
+      const turns = await this.turns(client, childId, child.historyMode === 'paginated');
+      return turns.flatMap((turn) =>
+        turnMessages(id, rec(turn), str(child.model) || parent.model?.replace(/^codex:/, '')),
+      );
+    });
+  }
+
+  private async turns(
+    client: CodexConnection,
+    threadId: string,
+    paginated: boolean,
+  ): Promise<unknown[]> {
+    let turns: unknown[] = [];
+    if (paginated) {
+      let cursor: string | undefined;
+      const seen = new Set<string>();
+      do {
+        const page = await client.request('thread/turns/list', {
+          threadId,
+          limit: 100,
+          sortDirection: 'asc',
+          itemsView: 'full',
+          ...(cursor ? { cursor } : {}),
+        });
+        turns.push(...(Array.isArray(page.data) ? page.data : []));
+        cursor = str(page.nextCursor) || undefined;
+        if (cursor && seen.has(cursor)) throw new Error('Codex repeated a turns cursor');
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+    } else {
+      const history = await client.request('thread/read', {
+        threadId,
+        includeTurns: true,
+      });
+      turns = Array.isArray(rec(history.thread).turns)
+        ? (rec(history.thread).turns as unknown[])
+        : [];
+    }
+    return turns;
   }
 
   /** Overlapping callers (the poll and an on-demand check) share one pass. */

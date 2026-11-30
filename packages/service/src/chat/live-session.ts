@@ -33,11 +33,19 @@
  * (`withdraw`); one Claude will never read (Stop cancelled it, the process
  * ended) is given back (`onReturned`, `messagesReturned`), as the terminal puts
  * queued messages back into its input.
+ *
+ * `!` commands: the chat runs one at a time in its own PTY (`PtyRun`). The run
+ * belongs to the chat: ending, pausing or losing the process kills it, and a run
+ * ended that way is not appended. A finished run's command and output go to
+ * Claude Code as the CLI's own entries with `shouldQuery: false`: no turn, no
+ * status change, no queue. Each such message makes Claude Code answer with a
+ * `system/init` and an empty `result` (`num_turns` 0), which are not a turn either.
  */
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import {
   PermissionModeSchema,
+  SHELL_ERRORS,
   unwrapPastes,
   type ChatHeaderInfo,
   type ChatItem,
@@ -48,12 +56,15 @@ import {
   type PromptSuggestion,
   type QueuedMessage,
   type ReturnedMessage,
+  type ShellRun,
+  type ShellView,
 } from '@threadgarden/protocol';
 import type {
   AccountInfo,
   AgentAdapter,
   AgentSession,
   CanUseTool,
+  McpControls,
   Effort,
   PermissionMode,
   PermissionResult,
@@ -67,9 +78,16 @@ import type {
 } from '../sdk/adapter.js';
 import { startupFailureMessage, type StartupFailureMessage } from '../sdk/startup-failure.js';
 import { ServiceError } from '../server/router.js';
-import { isCodexModel } from '../sdk/providers.js';
+import { isCodexModel, isCodexSession } from '../sdk/providers.js';
+import { isMcpStatusMessage } from '../mcp/state.js';
+import type { PtyFactory } from '../shell/pty.js';
+import { PtyRun, type ShellRunEnd } from '../shell/run.js';
+import type { ShellLine } from '../shell/shell-line.js';
+import { ECHOES, bashEntry } from '../shell/terminal-text.js';
 import { EventLog, type ChatEvent, type ChatEventDraft } from './event-log.js';
-import { Normalizer, deriveStatus } from './normalize.js';
+import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
+import { ScheduleTracker } from './schedule.js';
+import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, runningCount, taskEnded, taskRunning } from './tasks.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
@@ -144,8 +162,20 @@ export type LiveSessionDeps = {
    */
   onTurnEnded?: (sessionId: string, at: number) => void;
   /**
+   * The user sent a message (queued or not), at `at`: the chat moves up the
+   * sidebar. Streamed output never calls it. A throw is reported.
+   */
+  onUserMessage?: (sessionId: string, at: number) => void;
+  /**
+   * The chat started waiting on the user (a permission request or a
+   * question), at `at`: a handoff, which moves it up like a turn that ended.
+   * A throw is reported.
+   */
+  onNeedsYou?: (sessionId: string, at: number) => void;
+  /**
    * Ruling R29: the number of running background tasks changed (published
-   * with the `chat.tasks` event that changed it). A throw is reported and
+   * with the `chat.tasks` event that changed it), or a `!` command started or
+   * ended; `count` includes a running command. A throw is reported and
    * changes nothing.
    */
   onRunningTasks?: (sessionId: string, count: number) => void;
@@ -186,7 +216,31 @@ export type LiveSessionDeps = {
    * emitted, so they are in the saved draft first. A throw is reported.
    */
   onReturned?: (sessionId: string, messages: ReturnedMessage[]) => void;
+  // ── MCP servers ──
+  /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
+  onMcpChange?: (sessionId: string) => void;
+  // ── signing in to Claude ──
+  /** This machine's own name (default "this machine"), for the "isn't signed in on ‹machine›" line. */
+  machineName?: () => string;
+  /**
+   * A turn failed because Claude Code is not signed in (`false`), or the first
+   * turn that worked after such a failure ran (`true`). A throw is reported.
+   */
+  onLogin?: (sessionId: string, ok: boolean) => void;
+  // ── ! commands ──
+  /** The PTY and the shell line `!` commands run with; without it a chat has none. */
+  shell?: { pty: PtyFactory; line: (command: string) => ShellLine };
 };
+
+/**
+ * A turn Claude Code refused because it is not signed in, or its sign-in is dead
+ * (spike L3): an assistant message with `error: 'authentication_failed'`. The
+ * English text differs ("Not logged in", "Failed to authenticate: …") and is not read.
+ */
+export function isLoginFailure(m: SDKMessage): boolean {
+  const x: unknown = m;
+  return isRec(x) && x.type === 'assistant' && x.error === 'authentication_failed';
+}
 
 export const defaultOnError = (err: unknown, context: string): void => {
   console.error(`Threadgarden: ${context}:`, err);
@@ -276,6 +330,15 @@ export const authLabel = (info: AccountInfo): NonNullable<ChatHeaderInfo['auth']
   return { kind: 'other', label: 'Unknown' };
 };
 
+/**
+ * Whether a process on this account runs on a claude.ai sign-in: no API key
+ * (the header's auth is not `apiKey`) and Anthropic's own API, not a cloud provider.
+ */
+const onClaudeSignIn = (info: AccountInfo): boolean => {
+  const provider = str(info.apiProvider);
+  return authLabel(info).kind !== 'apiKey' && (!provider || provider === 'firstParty');
+};
+
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined =>
@@ -284,12 +347,24 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** A turn is (or may be) in progress: new input is queued rather than starting a turn. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
+/**
+ * Minutes of reply timing kept per item live: with `MAX_OBSERVATIONS` items, the
+ * map stays within a few MB (a reply streaming longer keeps its first/last time).
+ */
+const LIVE_MINUTES = 60;
 
 export class LiveSession {
   private id = '';
   private dir = '';
   private session: AgentSession | null = null;
   private normalizer: Normalizer;
+  /**
+   * Reply timing, recorded as messages stream in (a few numbers per reply, at
+   * most `MAX_OBSERVATIONS` items, `LIVE_MINUTES` minutes each): the transcript is read once while
+   * Threadgarden holds the chat, so this is the only record of its live turns.
+   * Shared by each process's normalizer, so a restart keeps it.
+   */
+  private readonly timing = new Map<string, TimelineObservation>();
   private promptSuggestion: PromptSuggestion | null = null;
   /** Only accept the prediction following an uninterrupted result with no queued input. */
   private awaitingSuggestion = false;
@@ -311,7 +386,7 @@ export class LiveSession {
    * uuid they were sent under, oldest first (Ruling R28 counts these): the
    * `user` items they become.
    */
-  private readonly waiting = new Map<string, UserItem>();
+  private readonly waiting = new Map<string, UserItem & { ts: number }>();
   /**
    * A turn ended while a message waited, so the chat stayed working (R28).
    * Ends at the next `result`, or once every message taken up since then has
@@ -333,9 +408,23 @@ export class LiveSession {
   /** The user stopped the turn in progress from Threadgarden (Stop, Esc): its result is not a finish. */
   private interruptRequested = false;
   private published = '';
+  /**
+   * The newest user message or handoff of this run, and whether the next
+   * `chat.status` is the first since it rose: only that one carries it as
+   * `sortAt`, so a list moves (or refetches for) the chat once per rise and
+   * not on every header update of a streaming turn.
+   */
+  private sortAtValue: number | undefined;
+  private sortAtRaised = false;
   private firstText: string | undefined;
   private contextUsed: number | undefined;
   private startupFailureValue: StartupFailure | undefined;
+  private failedOnLoginValue = false;
+  /**
+   * False once the process's account says it uses an API key or a cloud provider:
+   * its `authentication_failed` (a bad key, say) is not a missing sign-in.
+   */
+  private onSignIn = true;
   /** The process whose account info was requested (once per process, after init). */
   private authAskedOf: AgentSession | null = null;
   private ended: Promise<void> = Promise.resolve();
@@ -346,6 +435,7 @@ export class LiveSession {
   private lastFlushAt = Number.NEGATIVE_INFINITY;
   // chat.tasks coalescing
   private readonly tracker: TaskTracker;
+  private readonly schedule: ScheduleTracker;
   private tasksDirty = false;
   private tasksTimer: unknown = undefined;
   private lastTasksFlushAt = Number.NEGATIVE_INFINITY;
@@ -353,12 +443,20 @@ export class LiveSession {
   private publishedTasks = '[]';
   /** How many of the published tasks are running (Ruling R29). */
   private publishedRunning = 0;
+  /** The `!` command running, or the last one that ended, in this instance. */
+  private run: PtyRun | undefined;
+  /**
+   * Uuids of the `shouldQuery: false` entries sent whose empty `result` has not
+   * arrived yet: the frames Claude Code answers them with are not a turn.
+   */
+  private readonly appended = new Set<string>();
 
   constructor(private readonly deps: LiveSessionOptions) {
     this.log = deps.log ?? new EventLog();
     this.timers = deps.timers ?? realTimers;
     this.normalizer = this.newNormalizer();
     this.tracker = new TaskTracker({ now: deps.now });
+    this.schedule = new ScheduleTracker(deps.now);
     this.chosen = {
       ...(deps.model === undefined ? {} : { model: deps.model }),
       ...(deps.effort === undefined ? {} : { effort: deps.effort }),
@@ -449,6 +547,11 @@ export class LiveSession {
     return this.log;
   }
 
+  /** True from a turn that failed on login until the next turn that works. */
+  get failedOnLogin(): boolean {
+    return this.failedOnLoginValue;
+  }
+
   /** Set when the last process refused to start (a result with `startup_failure_reason`). */
   get startupFailure(): StartupFailure | undefined {
     return this.startupFailureValue ? { ...this.startupFailureValue } : undefined;
@@ -458,19 +561,69 @@ export class LiveSession {
     return { ...this.chosen };
   }
 
+  /** The store a chat moved here lives in; undefined for a local chat. */
+  get sessionStore(): SessionStore | undefined {
+    return this.deps.sessionStore;
+  }
+
   /** The current process's tasks (subagents, background shells, …). */
   tasks(): ChatTask[] {
     return this.tracker.list();
   }
 
-  /** How many published tasks are running (Ruling R29: such a chat counts as Running). */
-  get runningTasks(): number {
-    return this.publishedRunning;
+  /** When this chat's replies streamed, for its Timeline (bounded, kept across process restarts). */
+  activityTimes(): ReadonlyMap<string, TimelineObservation> {
+    return this.timing;
   }
 
-  /** Running tasks that are not background shells (dev servers, watchers): they do not keep a machine awake. */
+  /**
+   * How many published tasks are running, plus a running `!` command (Ruling R29:
+   * such a chat counts as Running).
+   */
+  get runningTasks(): number {
+    return this.publishedRunning + (this.runningCommand ? 1 : 0);
+  }
+
+  /**
+   * Running tasks that are not background shells (dev servers, watchers): they do not
+   * keep a machine awake. A running `!` command does.
+   */
   get runningAgents(): number {
-    return this.tracker.list().filter((t) => taskRunning(t) && t.kind !== 'shell').length;
+    const agents = this.tracker.list().filter((t) => taskRunning(t) && t.kind !== 'shell').length;
+    return agents + (this.runningCommand ? 1 : 0);
+  }
+
+  /**
+   * A finished `!` command's entries were sent and Claude Code hasn't answered
+   * them yet, so they may not be saved to the chat.
+   */
+  get appending(): boolean {
+    return this.appended.size > 0;
+  }
+
+  /**
+   * The process holds a `/loop` wake-up or a scheduled prompt: closing it would
+   * drop the timer, so it is neither reclaimed nor restarted, and its machine
+   * stays awake.
+   */
+  get scheduled(): boolean {
+    return this.session !== null && this.schedule.pending;
+  }
+
+  /** A `!` command is running in this chat. */
+  get runningCommand(): boolean {
+    return this.run?.running === true;
+  }
+
+  /** The `!` command running, or the last one that ended in this instance, with its scrollback. */
+  command(): ShellView | undefined {
+    const run = this.run;
+    return run ? { run: run.info, ...run.view() } : undefined;
+  }
+
+  /** This chat's `!` run with id `runId` (for input, resize and stop). */
+  commandRun(runId: string): PtyRun | undefined {
+    return this.run?.info.runId === runId ? this.run : undefined;
   }
 
   pendingRequests(): ChatItem[] {
@@ -561,13 +714,15 @@ export class LiveSession {
     this.awaitingSuggestion = false;
     this.firstText ??= input.text;
     // Under the uuid sent to the SDK, the id Claude Code keeps for it in the transcript.
-    const item: UserItem = {
+    const item: UserItem & { ts: number } = {
       kind: 'user',
       id: uuid,
       text: input.text,
       ...(images.length > 0 ? { images } : {}),
       ts: this.deps.now(),
     };
+    this.raiseSortAt(item.ts);
+    this.guard('onUserMessage', () => this.deps.onUserMessage?.(this.id, item.ts));
     this.noteActivity();
     if (queued) {
       this.waiting.set(uuid, item);
@@ -644,6 +799,46 @@ export class LiveSession {
     } catch (err) {
       throw new ServiceError('STOP_FAILED', `Could not stop the task: ${errorText(err)}`);
     }
+  }
+
+  /**
+   * Runs a `!` command in the chat's folder, with the environment of its Claude
+   * Code process; one at a time. Its output is appended to the chat when it ends
+   * (see the module doc). Errors: `SHELL_UNSUPPORTED` (no PTY, or a Codex chat),
+   * `NOT_LIVE`, `SHELL_BUSY`, `SHELL_FAILED`.
+   */
+  startCommand(command: string, size: { cols: number; rows: number }): ShellRun {
+    const shell = this.deps.shell;
+    if (!shell || isCodexSession(this.id)) {
+      throw new ServiceError(SHELL_ERRORS.unsupported, '! commands are for Claude chats');
+    }
+    if (!this.session) throw new ServiceError('NOT_LIVE', `Chat ${this.id} is not running`);
+    if (this.runningCommand) {
+      throw new ServiceError(SHELL_ERRORS.busy, 'A command is already running in this chat');
+    }
+    const run: PtyRun = new PtyRun(
+      {
+        runId: randomUUID(),
+        sessionId: this.id,
+        command,
+        cwd: this.dir,
+        cols: size.cols,
+        rows: size.rows,
+        env: this.deps.env,
+      },
+      {
+        pty: shell.pty,
+        line: shell.line,
+        emit: (e) => this.out(e),
+        now: this.deps.now,
+        timers: this.timers,
+        onEnd: (end) => this.commandEnded(run, end),
+      },
+    );
+    this.run = run;
+    if (this.idleSinceValue !== null) this.idleSinceValue = this.deps.now();
+    this.noteRunning();
+    return run.info;
   }
 
   /** Closes the process; the chat returns to history (§4.3 End session). */
@@ -747,6 +942,14 @@ export class LiveSession {
     return usage ? () => usage.call(session) : undefined;
   }
 
+  /** The running process's MCP controls. `NOT_LIVE` without a process, `MCP_UNSUPPORTED` without MCP. */
+  mcpControls(): McpControls {
+    const session = this.session;
+    if (!session) throw new ServiceError('NOT_LIVE', `Chat ${this.id} is not running`);
+    if (!session.mcp) throw new ServiceError('MCP_UNSUPPORTED', 'MCP servers are for Claude chats');
+    return session.mcp;
+  }
+
   /** Adds a line of Threadgarden's own to the chat (e.g. a scheduled message that went out late). */
   note(level: 'info' | 'warning' | 'error', text: string): void {
     this.pushItems([{ kind: 'system', id: `local:${randomUUID()}`, level, text }], false);
@@ -795,7 +998,9 @@ export class LiveSession {
       failed = true;
     }
     if (this.session !== session) return; // closed on purpose (end / pause / stop all)
+    this.run?.kill(); // first, so nothing is appended
     this.session = null;
+    this.schedule.clear();
     this.cancelAllPending();
     this.forgetTasks();
     this.guard('registry.markEnded', () => this.deps.registry.markEnded(this.id));
@@ -813,9 +1018,12 @@ export class LiveSession {
   }
 
   private stop(final: ChatStatus): void {
+    this.run?.kill(); // first, so nothing is appended
+    this.appended.clear();
     const session = this.session;
     if (session) {
       this.session = null;
+      this.schedule.clear();
       this.cancelAllPending();
       this.forgetTasks();
       this.abandonQueued();
@@ -835,12 +1043,15 @@ export class LiveSession {
   }
 
   private handle(m: SDKMessage): void {
+    if (this.isAppendEcho(m)) return;
     // Task tracking does not depend on rendering: a message the normalizer
     // cannot handle still updates the task list.
     this.guard('task tracking', () => {
       if (this.tracker.apply(m)) this.scheduleTasks();
     });
     this.guard('usage limits', () => this.noteLimits(m));
+    this.guard('schedule', () => this.schedule.apply(m));
+    if (isMcpStatusMessage(m)) this.guard('onMcpChange', () => this.deps.onMcpChange?.(this.id));
     // Before the normalizer: a message the `result` lists as read goes before the result item.
     this.guard('message queue', () => this.noteQueue(m));
     try {
@@ -849,14 +1060,20 @@ export class LiveSession {
       this.requestAuth(m);
       this.requestEffort(m);
       this.noteSuggestion(m);
-      const r = this.normalizer.push(m);
+      // A login failure shows the sign-in line instead of the raw error text; on
+      // an API key or a provider it is Claude Code's own error.
+      const r =
+        this.onSignIn && isLoginFailure(m) ? this.noteLoginFailure() : this.normalizer.push(m);
       this.syncLastReply();
       if (r.items.length > 0) this.pushItems(r.items, r.replace);
       if (this.noteStartupFailure(m)) {
         this.setStatus('failed');
       } else {
         this.setStatus(this.nextStatus(m));
-        if ((m as { type?: unknown }).type === 'result') this.resultArrived();
+        if ((m as { type?: unknown }).type === 'result') {
+          this.noteLoginRecovered(m);
+          this.resultArrived();
+        }
       }
     } catch (err) {
       // Defensive: one odd message must not take the chat down.
@@ -908,6 +1125,31 @@ export class LiveSession {
     if (!isRec(x)) return;
     if (x.type === 'rate_limit_event') this.deps.onRateLimit?.(this.id, x.rate_limit_info);
     else if (x.type === 'assistant' && x.error === 'rate_limit') this.deps.onLimitError?.(this.id);
+  }
+
+  /** The sign-in line for a login failure; the raw error is not shown. */
+  private noteLoginFailure(): PushResult {
+    const first = !this.failedOnLoginValue;
+    this.failedOnLoginValue = true;
+    if (first) this.guard('onLogin', () => this.deps.onLogin?.(this.id, false));
+    let machine = 'this machine';
+    this.guard('machineName', () => {
+      machine = this.deps.machineName?.() ?? machine;
+    });
+    const text = `Claude Code isn't signed in on ${machine}, or its sign-in expired.`;
+    return {
+      items: [{ kind: 'system', id: `local:${randomUUID()}`, level: 'error', text, signIn: true }],
+      replace: false,
+    };
+  }
+
+  /** A turn that worked after a login failure: signed in again. */
+  private noteLoginRecovered(m: SDKMessage): void {
+    if (!this.failedOnLoginValue) return;
+    const x: unknown = m;
+    if (!isRec(x) || x.is_error === true || str(x.subtype)?.startsWith('error')) return;
+    this.failedOnLoginValue = false;
+    this.guard('onLogin', () => this.deps.onLogin?.(this.id, true));
   }
 
   /** Maps a startup-failure result to an explained error line; true when `m` was one. */
@@ -1085,6 +1327,7 @@ export class LiveSession {
     asked.then(
       (info) => {
         if (this.session !== session) return;
+        this.onSignIn = onClaudeSignIn(info);
         this.setAuth(authLabel(info));
         try {
           this.deps.onAccount?.(info, this.id);
@@ -1149,6 +1392,69 @@ export class LiveSession {
       title: d.title ?? titleFrom(this.firstText),
       projectName: d.projectName ?? (basename(this.dir) || this.dir),
     };
+  }
+
+  // ── ! commands ──────────────────────────────────────────────────────────
+
+  /**
+   * A `!` command ended. Unless the session ended it, its entries go to Claude
+   * Code without starting a turn, and into the chat (the stream does not echo
+   * them, `ECHOES`). Status, the queue and turn ends stay as they are.
+   */
+  private commandEnded(run: PtyRun, end: ShellRunEnd): void {
+    // Idle reclaim counts from the command's end, not from before it ran.
+    if (this.idleSinceValue !== null) this.idleSinceValue = this.deps.now();
+    this.noteRunning();
+    const session = this.session;
+    if (end.reason === 'session' || !session || this.run !== run) return;
+    const ids: string[] = [];
+    for (const text of bashEntry(run.info.command, end.transcript)) {
+      const uuid = randomUUID();
+      ids.push(uuid);
+      const m: SDKUserMessage = {
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'text', text }] },
+        parent_tool_use_id: null,
+        uuid,
+        shouldQuery: false,
+      };
+      this.appended.add(uuid);
+      session.send(m);
+      if (!ECHOES) {
+        const r = this.normalizer.push(m);
+        if (r.items.length > 0) this.pushItems(r.items, r.replace);
+      }
+    }
+    this.noteActivity();
+    const [entryId, outputId] = ids;
+    if (entryId !== undefined) run.markAppended(entryId, outputId);
+  }
+
+  /** Tells `onRunningTasks` the running count (tasks and a `!` command). */
+  private noteRunning(): void {
+    const count = this.runningTasks;
+    this.guard('onRunningTasks', () => this.deps.onRunningTasks?.(this.id, count));
+  }
+
+  /**
+   * The `system/init` or empty `result` (`num_turns` 0) Claude Code answers
+   * `shouldQuery: false` entries with, listing only such entries: not a turn,
+   * so it changes nothing (no status, no result line, no cost, no turn end).
+   * Any `result` listing entries ends their wait (one taken into a running turn
+   * is listed by that turn's own `result`).
+   */
+  private isAppendEcho(m: SDKMessage): boolean {
+    if (this.appended.size === 0) return false;
+    const x: unknown = m;
+    if (!isRec(x) || !Array.isArray(x.user_message_uuids)) return false;
+    const isInit = x.type === 'system' && x.subtype === 'init';
+    const isResult = x.type === 'result';
+    if (!isInit && !isResult) return false;
+    const uuids: unknown[] = x.user_message_uuids;
+    const onlyAppends =
+      uuids.length > 0 && uuids.every((u) => typeof u === 'string' && this.appended.has(u));
+    if (isResult) for (const u of uuids) if (typeof u === 'string') this.appended.delete(u);
+    return onlyAppends && (isInit || x.num_turns === 0);
   }
 
   // ── v1.1 T2: turn ends and activity ─────────────────────────────────────
@@ -1289,6 +1595,7 @@ export class LiveSession {
   /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   private turnEnded(): void {
     const at = this.deps.now();
+    // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.
     this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at));
     this.out({ event: 'chatFinished', data: this.describeChat() });
   }
@@ -1331,8 +1638,20 @@ export class LiveSession {
     }
     if (next === 'idle') this.idleSinceValue ??= this.deps.now();
     else this.idleSinceValue = null;
+    const previous = this.statusValue;
     this.statusValue = next;
+    if (next === 'needsYou' && previous !== next) {
+      const at = this.deps.now();
+      this.raiseSortAt(at);
+      this.guard('onNeedsYou', () => this.deps.onNeedsYou?.(this.id, at));
+    }
     this.publishStatus();
+  }
+
+  private raiseSortAt(at: number): void {
+    if (this.sortAtValue !== undefined && at <= this.sortAtValue) return;
+    this.sortAtValue = at;
+    this.sortAtRaised = true;
   }
 
   /** Emits `chat.status` when status, waitingFor, header, prediction or the queue changed. */
@@ -1345,11 +1664,14 @@ export class LiveSession {
       this.headerValue,
       this.promptSuggestion,
       [...this.waiting.keys()],
+      this.sortAtValue,
     ]);
     if (key === this.published) return;
     this.published = key;
     this.flush(); // items emitted before this status stay before it
     this.flushTasks();
+    const sortAt = this.sortAtRaised ? this.sortAtValue : undefined;
+    this.sortAtRaised = false;
     this.record({
       event: 'chat.status',
       data: {
@@ -1359,6 +1681,7 @@ export class LiveSession {
         promptSuggestion: this.promptSuggestion,
         ...(waitingFor === undefined ? {} : { waitingFor }),
         queued: this.queued(),
+        ...(sortAt === undefined ? {} : { sortAt }),
       },
     });
   }
@@ -1429,7 +1752,7 @@ export class LiveSession {
     const running = runningCount(tasks);
     if (running !== this.publishedRunning) {
       this.publishedRunning = running;
-      this.guard('onRunningTasks', () => this.deps.onRunningTasks?.(this.id, running));
+      this.noteRunning();
     }
   }
 
@@ -1449,6 +1772,9 @@ export class LiveSession {
     const sentImages = this.deps.sentImages;
     return new Normalizer({
       now: this.deps.now,
+      observe: true,
+      observations: this.timing,
+      maxMinutes: LIVE_MINUTES,
       ...(sentImages
         ? { imageNumbers: (uuid) => this.guard('sentImages.get', () => sentImages.get(uuid)) }
         : {}),

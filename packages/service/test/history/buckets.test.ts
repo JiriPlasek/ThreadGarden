@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { ChatStatus, EventMsg } from '@threadgarden/protocol';
+import { checkResume } from '../../src/external/resume-safety.js';
 import type { ExternalSession } from '../../src/external/poller.js';
 import { Buckets } from '../../src/history/buckets.js';
 import { Catalog, type LiveChat } from '../../src/history/catalog.js';
@@ -41,6 +42,7 @@ const setup = async (sessions = 12, projects = 3, db: Db = openDb(':memory:')) =
     db,
     live: { list: () => live },
     externals: () => externals,
+    now: () => now,
     ...opts,
   });
   const buckets = new Buckets({ db, catalog, emit: (e) => events.push(e), now: () => now });
@@ -522,6 +524,221 @@ describe('buckets: auto-unarchive', () => {
     t.events.length = 0;
     t.buckets.unarchiveRunning([ext('session-1', '/work/proj-1', { status: 'busy' })]);
     expect(t.events).toEqual([]); // nothing left to bring back
+  });
+
+  /** A background session listed without a process: stuck, or still running. */
+  const stuck = (state: string, extra: Partial<ExternalSession> = {}): ExternalSession =>
+    ext('session-5', '/work/proj-2', {
+      kind: 'background',
+      shortId: 'old123',
+      pid: undefined,
+      state,
+      ...extra,
+    });
+
+  it('archives a working background session without a pid and keeps it out of Running across polls', async () => {
+    const t = await setup();
+    const stale = stuck('working');
+    t.setExternals([stale]);
+    expect(await t.ids({ kind: 'running' })).toContain('session-5');
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    expect(
+      checkResume({
+        sessionId: 'session-5',
+        external: [stale],
+        lastModified: BASE,
+        now: BASE + 100 * DAY,
+      }).status,
+    ).toBe('blocked');
+    const restarted = new Buckets({ db: t.db, catalog: t.catalog, emit: () => {} });
+    for (const buckets of [t.buckets, restarted]) buckets.unarchiveRunning([stale]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
+    expect(await t.ids({ kind: 'active' })).not.toContain('session-5');
+    expect(await t.ids({ kind: 'running' })).not.toContain('session-5');
+    expect(t.catalog.counts().running).toBe(0);
+  });
+
+  it('archives a blocked background session without a pid but keeps it under Needs you', async () => {
+    const t = await setup();
+    const blocked = stuck('blocked', { waitingFor: 'Approve a command' });
+    t.setExternals([blocked]);
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    t.buckets.unarchiveRunning([blocked]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
+    expect(await t.ids({ kind: 'active' })).not.toContain('session-5');
+    // It may be waiting for real: archiving never hides a request from the user.
+    expect(await t.ids({ kind: 'needsYou' })).toContain('session-5');
+    expect(t.catalog.counts().needsYou).toBe(1);
+  });
+
+  it('refuses to archive a Codex thread or a terminal session that runs or waits without a pid', async () => {
+    const t = await setup();
+    const codexId = 'codex-0123abcd-0123-4567-89ab-0123456789ab';
+    t.setExternals([
+      stuck('blocked'),
+      ext(codexId, '/work/proj-0', {
+        kind: 'codex',
+        pid: undefined,
+        status: 'waiting',
+        waitingFor: 'Approve a Codex action',
+      }),
+      ext('session-6', '/work/proj-0', { kind: 'codex', pid: undefined, status: 'busy' }),
+      ext('session-7', '/work/proj-1', { pid: undefined, status: 'waiting' }),
+    ]);
+    // Several at once (multi-select): only the background session moves.
+    expect(await t.setBucket(['session-5', codexId, 'session-6', 'session-7'], 'archived')).toEqual(
+      {
+        updated: 1,
+        skipped: [
+          { sessionId: codexId, reason: 'RUNNING' },
+          { sessionId: 'session-6', reason: 'RUNNING' },
+          { sessionId: 'session-7', reason: 'RUNNING' },
+        ],
+      },
+    );
+    expect(t.catalog.summary('session-6')?.bucket).toBe('active');
+    expect(await t.ids({ kind: 'running' })).toContain('session-6');
+    expect(await t.ids({ kind: 'needsYou' })).toEqual(
+      expect.arrayContaining([codexId, 'session-5', 'session-7']),
+    );
+  });
+
+  it('a Codex thread archived while idle comes back when it waits, without a pid', async () => {
+    const t = await setup();
+    const codex = (status: string) =>
+      ext('session-6', '/work/proj-0', { kind: 'codex', pid: undefined, status });
+    t.setExternals([codex('idle')]);
+    expect(await t.setBucket(['session-6'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    t.buckets.unarchiveRunning([codex('waiting')]);
+    expect(t.catalog.summary('session-6')?.bucket).toBe('active');
+  });
+
+  it.each<[string, Partial<ExternalSession>]>([
+    ['state', { state: 'working' }],
+    ['status', { status: 'waiting' }],
+    ['waitingFor', { waitingFor: 'Answer a question' }],
+    ['short id', { shortId: 'new456' }],
+    ['start time (a restart)', { startedAt: BASE + 101 * DAY }],
+  ])(
+    'brings an archived pid-less background session back when its %s changes',
+    async (_, change) => {
+      const t = await setup();
+      const blocked = stuck('blocked', { waitingFor: 'Approve a command' });
+      t.setExternals([blocked]);
+      expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+      t.buckets.unarchiveRunning([blocked]);
+      expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
+      t.buckets.unarchiveRunning([{ ...blocked, ...change }]);
+      expect(t.catalog.summary('session-5')?.bucket).toBe('active');
+    },
+  );
+
+  it('re-archiving after an auto-unarchive remembers the new state, not the old one', async () => {
+    const t = await setup();
+    const rows = () =>
+      t.db.raw
+        .prepare('SELECT state FROM external_archives')
+        .all()
+        .map((r) => r.state);
+    const blocked = stuck('blocked');
+    const working = stuck('working');
+    t.setExternals([blocked]);
+    await t.setBucket(['session-5'], 'archived');
+    expect(rows()).toHaveLength(1);
+    t.setExternals([working]);
+    t.buckets.unarchiveRunning([working]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('active');
+    expect(rows()).toEqual([]); // the old archive is forgotten with the move back
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    expect(rows()).toEqual([expect.stringContaining('working')]);
+    t.buckets.unarchiveRunning([working]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('archived');
+    t.buckets.unarchiveRunning([blocked]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('active');
+  });
+
+  it.each([
+    ['its start time', BASE],
+    ['no start time', 0],
+  ])(
+    'a pid-less chat archived before it was indexed (%s) stays archived when older history is indexed',
+    async (_, startedAt) => {
+      const t = await setup();
+      const fresh = ext('fresh-1', '/work/proj-0', {
+        kind: 'background',
+        shortId: 'fre123',
+        pid: undefined,
+        state: 'working',
+        startedAt,
+      });
+      t.setExternals([fresh]);
+      expect(t.db.getSession('fresh-1')).toBeUndefined();
+      expect(await t.setBucket(['fresh-1'], 'archived')).toEqual({ updated: 1, skipped: [] });
+      // The index catches up with history written before the archive.
+      const index = (lastModified: number) =>
+        t.db.upsertSession(
+          { sessionId: 'fresh-1', lastModified, summary: 'older history', cwd: fresh.cwd },
+          'proj-0',
+        );
+      index(BASE + 50 * DAY);
+      t.buckets.unarchiveRunning([fresh]);
+      expect(t.catalog.summary('fresh-1')?.bucket).toBe('archived');
+      // History written after it brings the chat back.
+      index(BASE + 100 * DAY + 1);
+      t.buckets.unarchiveRunning([fresh]);
+      expect(t.catalog.summary('fresh-1')?.bucket).toBe('active');
+    },
+  );
+
+  it('remembers an archived external record after reopening the database', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'threadgarden-external-archive-'));
+    const file = join(dir, 'threadgarden.db');
+    let db = openDb(file);
+    try {
+      const t = await setup(12, 3, db);
+      const stale = ext('session-5', '/work/proj-2', {
+        kind: 'background',
+        pid: undefined,
+        shortId: 'old123',
+        state: 'blocked',
+      });
+      t.setExternals([stale]);
+      expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+      db.close();
+      db = openDb(file);
+      const catalog = new Catalog({ db, externals: () => [stale], ...opts });
+      new Buckets({ db, catalog, emit: () => {} }).unarchiveRunning([stale]);
+      expect(catalog.summary('session-5')?.bucket).toBe('archived');
+    } finally {
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('brings an archived pid-less session back when its reported state or history advances', async () => {
+    const t = await setup();
+    const stale = ext('session-5', '/work/proj-2', {
+      kind: 'background',
+      shortId: 'old123',
+      pid: undefined,
+      state: 'blocked',
+    });
+    t.setExternals([stale]);
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    t.buckets.unarchiveRunning([{ ...stale, state: 'working' }]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('active');
+    expect(await t.setBucket(['session-5'], 'archived')).toEqual({ updated: 1, skipped: [] });
+    t.db.upsertSession(
+      {
+        sessionId: 'session-5',
+        lastModified: BASE + 1000 * DAY,
+        summary: 'new activity',
+        cwd: stale.cwd,
+      },
+      'proj-2',
+    );
+    t.buckets.unarchiveRunning([stale]);
+    expect(t.catalog.summary('session-5')?.bucket).toBe('active');
   });
 
   it('unarchive returns the chats that came back', async () => {
