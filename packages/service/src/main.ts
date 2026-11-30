@@ -910,6 +910,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     }
     const resumeCheck = makeResumeChecker({
       canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
+      onError: (err, context) => log.error(`${context}: ${errorText(err)}`),
       ...(poller ? { poller } : {}),
       located: whenLocated,
       externalUsable,
@@ -1467,6 +1468,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     registerFileHandlers(router, { index: new FileIndex() });
     registerExternalHandlers(router, {
       canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
+      onError: (err, context) => log.error(`${context}: ${errorText(err)}`),
       ...(poller ? { poller } : {}),
       ...(run ? { run } : {}),
       located: whenLocated,

@@ -15,6 +15,7 @@ import type { Logger } from '../../src/logger.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import type { PermissionUpdate, SessionMessage } from '../../src/sdk/adapter.js';
 import type { ExternalSession } from '../../src/external/poller.js';
+import { RESUME_VERIFIED_MS } from '../../src/chat/session-host.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import {
@@ -1710,7 +1711,8 @@ it('does not repeat the Codex handoff after an unchanged idle reclaim while the 
   });
   const id = 'codex-11111111-2222-4333-8444-555555555555';
   addHistory(adapter, id, 1);
-  await start(adapter);
+  let offset = 0;
+  await start(adapter, { clock: () => Date.now() + offset });
   // Not loaded in the shared runtime still can't rule out a standalone Codex process.
   expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
   // First handoff is explicitly accepted, as the UI's Continue here action does.
@@ -1741,8 +1743,9 @@ it('does not repeat the Codex handoff after an unchanged idle reclaim while the 
   await settle();
   svc!.host!.reclaimIdle(Date.now() + 16 * 60_000);
   expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'ok' });
-  // A turn made elsewhere since the reclaim.
+  // A turn made elsewhere since the reclaim, seen once the matched read stops standing.
   info.lastModified++;
+  offset += RESUME_VERIFIED_MS;
   expect(await ok('chat.resumeCheck', { sessionId: id })).toMatchObject({ status: 'unverified' });
   info.lastModified--;
   await ok('chat.end', { sessionId: id });

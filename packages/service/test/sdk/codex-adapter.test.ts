@@ -295,6 +295,25 @@ describe('Codex provider', () => {
     expect(h.connections).toHaveLength(before);
   });
 
+  it('rejects a failed history read for the caller to report', async () => {
+    const nativePath = path.join(dir, 'native-history.jsonl');
+    const thread = rolloutThread(nativePath);
+    let failRead = false;
+    const h = harness({
+      'thread/start': { thread, model: 'test-model' },
+      'thread/read': () => {
+        if (failRead) throw new Error('Codex history is unavailable');
+        return { thread };
+      },
+      'turn/start': { turn: { id: OWN } },
+      'thread/turns/list': turnList([OWN]),
+    });
+    const { reclaim, check } = await idleCodexChat(h);
+    reclaim();
+    failRead = true;
+    await expect(check()).rejects.toThrow('Codex history is unavailable');
+  });
+
   it('uses native Plan mode and switches to editing only after the user chooses it', async () => {
     const h = harness();
     const session = h.create('plan');

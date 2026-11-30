@@ -103,7 +103,7 @@ describe('external handlers', () => {
     expect(await check(CODEX_ID)).toMatchObject({ status: 'blocked' });
   });
 
-  it('skips the idle shortcut for a caller that only needs blocked, and survives a failed history read', async () => {
+  it('skips the idle shortcut for a caller that only needs blocked', async () => {
     const unchanged = vi.fn(async () => true);
     const check = makeResumeChecker({
       poller: codexPoller(async () => []),
@@ -113,8 +113,27 @@ describe('external handlers', () => {
     });
     expect(await check(CODEX_ID, { shortcut: false })).toMatchObject({ status: 'unverified' });
     expect(unchanged).not.toHaveBeenCalled();
-    unchanged.mockRejectedValue(new Error('history read failed'));
+  });
+
+  it('reports a failed history read only when the shortcut was possible', async () => {
+    const errors: string[] = [];
+    let open: ExternalSession[] = [];
+    const check = makeResumeChecker({
+      poller: codexPoller(async () => open),
+      lastModifiedOf: () => 1,
+      now: () => NOW,
+      canResumeAutomatically: async () => {
+        throw new Error('history read failed');
+      },
+      onError: (_err, context) => errors.push(context),
+    });
     expect(await check(CODEX_ID)).toMatchObject({ status: 'unverified' });
+    expect(errors).toEqual([`check paused history (session ${CODEX_ID})`]);
+    open = [
+      { sessionId: CODEX_ID, cwd: '/p', kind: 'codex', startedAt: 1, status: 'busy', raw: {} },
+    ];
+    expect(await check(CODEX_ID)).toMatchObject({ status: 'blocked' });
+    expect(errors).toHaveLength(1);
   });
 
   it('chat.resumeCheck polls fresh and blocks live sessions', async () => {
