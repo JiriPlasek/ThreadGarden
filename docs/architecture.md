@@ -1948,20 +1948,25 @@ Decisions made during the build that change behaviour described in the design:
   `/terminal-setup`, `/ide`, `/resume`, `/exit`, `/theme`, `/status-line`, …)
   is shown greyed out with a reason and never sent as text. The list needs
   upkeep as Claude Code changes.
-- **Effort** is set with `applyFlagSettings({ effortLevel })`, which is
-  session-scoped and applies at once, even mid-turn (unlike `/effort`, it does
-  not save the level as the model's default in the user's settings). A CLI that
-  rejects it gets `/effort <level>`, which waits behind the running turn, so the
-  header keeps the pick until that command has run. The header shows the level
-  Claude Code applies, read with `get_settings` (`applied.effort`) on the
-  session's first `system/init`, after every `result` and after a model or
-  effort change; a CLI that refuses the read is not asked again. `null` shows
-  as "No effort" and a numeric thinking budget as "Custom effort".
-  `Query.getSettings` exists at run time but is not in SDK 0.3.314's `Query`
-  type, so it is looked up by name: recheck it on every SDK update. Codex
-  reports its effort itself; after a model switch with no chosen effort the
-  header shows the new model's `defaultReasoningEffort` from `model/list`, or
-  "Default effort" when the catalog names none.
+- **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
+  also saves the pick as the model's default and it outlives a restart, an
+  update, a fork or a move. The command waits behind the running turn and
+  anything queued before it, so until it has run (its `completed` frame, the
+  `result` listing it, or on a CLI that reports neither, its own turn's
+  `result`) a reading can only confirm the pick; a model change ends the wait.
+  The header shows the level Claude Code applies, read with `get_settings`
+  (`applied.effort`) on the session's first `system/init`, after every
+  `result` and after a model change. A CLI that answers the read with an
+  unsupported-request error, or fails it three times in a row, is not asked
+  again; any other failure skips that reading. `null` shows as "No effort" and
+  a numeric thinking budget as "Custom effort". `Query.getSettings` exists at
+  run time but is not in SDK 0.3.314's `Query` type, so it is looked up by
+  name: recheck it on every SDK update. Codex: with no chosen effort a thread
+  runs, and the header shows, the effort `thread/start` reports (Codex's
+  config, else the model's default); after a model switch turns send `null`,
+  which Codex runs at the new model's `defaultReasoningEffort` from
+  `model/list`, shown in the header, or "Default effort" when the catalog
+  names none.
 - **`@` file index freshness.** The project file list is cached for 30 s and
   not watched, so a new file can take up to 30 s to appear in suggestions.
 - **Search index cap.** Each session's indexed text is capped at 2 Mi

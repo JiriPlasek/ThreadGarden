@@ -22,8 +22,6 @@ import type {
   AccountInfo,
   AgentAdapter,
   AgentSession,
-  Effort,
-  EffortLevel,
   EffortReading,
   HistoryOptions,
   ImportOptions,
@@ -376,17 +374,6 @@ class RealSession implements AgentSession {
 
   setPermissionMode(m: PermissionMode): Promise<void> {
     return this.q.setPermissionMode(m);
-  }
-
-  /**
-   * The flag settings layer is session-scoped, like `set_model`: the level
-   * applies to the next request at once, even mid-turn, and is not saved as
-   * the model's default in the user's settings the way `/effort` saves it.
-   */
-  applyEffort(effort: Effort): Promise<void> {
-    if (!(CLAUDE_EFFORT_LEVELS as readonly string[]).includes(effort))
-      return Promise.reject(new Error(`Unsupported Claude effort "${effort}"`));
-    return this.q.applyFlagSettings({ effortLevel: effort as EffortLevel });
   }
 
   stopTask(taskId: string): Promise<void> {

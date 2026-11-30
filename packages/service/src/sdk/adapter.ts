@@ -24,7 +24,6 @@ import type { ExternalSession } from '../external/poller.js';
 export type {
   AccountInfo,
   CanUseTool,
-  EffortLevel,
   McpServerStatus,
   Options,
   PermissionMode,
@@ -171,13 +170,8 @@ export interface AgentSession {
   cancelQueued(uuid: string): Promise<boolean>;
   setModel(m?: string): Promise<void>;
   setPermissionMode(m: PermissionMode): Promise<void>;
-  /** Runtimes with a native reasoning control (Codex) use it; its errors reach the user. */
+  /** Runtimes with a native reasoning control (Codex) use it instead of Claude's `/effort`. */
   setEffort?(effort: Effort): Promise<void>;
-  /**
-   * Claude's session-scoped effort (`apply_flag_settings` with `effortLevel`),
-   * applied at once. A CLI that rejects it gets the `/effort` command instead.
-   */
-  applyEffort?(effort: Effort): Promise<void>;
   /** Effective runtime effort (see `EffortReading`). */
   getEffort?(): Promise<EffortReading>;
   /** Stops one task (SDK `Query.stopTask`); its `stopped` task_notification follows in `messages`. */

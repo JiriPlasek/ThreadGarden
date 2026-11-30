@@ -1,4 +1,5 @@
 import { screen, waitFor } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import { summary } from '../layout/harness';
 import { renderChat, SID } from './helpers';
@@ -65,4 +66,29 @@ it('labels no effort, a numeric budget and an unnamed default apart from unrepor
   await waitFor(() => expect(effort.value).toBe('high'));
   push(5, { effort: '', effortState: '' });
   await waitFor(() => expect(shown()).toBe('Effort (unreported)'));
+});
+
+it('a pick clears a "No effort" state along with the level', async () => {
+  const { server, app } = await renderChat({
+    configure: (server) => {
+      server.handlers['chat.open'] = () => ({
+        summary: summary(SID, { live: true, status: 'idle' }),
+        header: { model: 'opus', effort: '', effortState: 'off' },
+        items: [],
+        hasMore: false,
+        seq: 1,
+      });
+      server.handlers['chat.models'] = () => [
+        { value: 'opus', displayName: 'Opus', description: '', supportedEffortLevels: ['high'] },
+      ];
+      server.handlers['chat.setEffort'] = () => ({});
+    },
+  });
+  const effort = (await screen.findByRole('combobox', { name: 'Effort' })) as HTMLSelectElement;
+  await waitFor(() => expect(effort.selectedOptions[0]?.textContent).toBe('No effort'));
+  await userEvent.selectOptions(effort, 'high');
+  await waitFor(() => expect(server.calls('chat.setEffort')).toHaveLength(1));
+  await waitFor(() =>
+    expect(app.chats.get(SID)?.header).toMatchObject({ effort: 'high', effortState: '' }),
+  );
 });

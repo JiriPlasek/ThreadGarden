@@ -103,8 +103,6 @@ export class FakeSession implements AgentSession {
   usage?: () => Promise<unknown>;
   /** `get_settings` applied effort; absent unless a test sets one. */
   getEffort?: () => Promise<EffortReading>;
-  /** Claude's `apply_flag_settings` effort; absent (an older CLI: `/effort`) unless a test sets one. */
-  applyEffort?: (effort: string) => Promise<void>;
   /** Protocol 12: what `mcp.status()` answers. */
   mcpServers: McpServerStatus[] = [];
   /** Every MCP control call, in order (`status` has no name: ''). */

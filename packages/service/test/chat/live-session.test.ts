@@ -1790,42 +1790,71 @@ describe('effective effort synchronization', () => {
     await settle();
     expect(read).toHaveBeenCalledTimes(2);
   });
-  it('applies a Claude effort at once and shows what took effect', async () => {
+  it('ends a pick with its own turn on a CLI that reports neither lifecycle nor uuids', async () => {
     const { adapter, opts } = setup();
     const session = LiveSession.create('/p', { text: 'go' }, opts);
     const fake = adapter.lastSession();
-    let applied = 'low';
-    fake.applyEffort = vi.fn(async (e: string) => {
-      // The model has no `max`: Claude Code runs it as `high`.
-      applied = e === 'max' ? 'high' : e;
-    });
-    fake.getEffort = async () => applied;
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('low');
+    fake.getEffort = read;
     fake.emit(init(session.sessionId));
     fake.emit(assistantText('a1', 'working'));
     await settle();
-    expect(session.header.effort).toBe('low');
-    const sent = fake.sent.length;
-    await session.setEffort('high');
-    expect(fake.applyEffort).toHaveBeenCalledWith('high');
-    expect(fake.sent).toHaveLength(sent);
-    expect(session.header.effort).toBe('high');
-    // The running turn ends: the read after it already sees the new level.
+    await session.setEffort('max');
+    expect(fake.sent.at(-1)!.message.content).toEqual([{ type: 'text', text: '/effort max' }]);
+    // The running turn's result: the command has not run yet.
     fake.emit(result('r1'));
     await settle();
-    expect(session.header.effort).toBe('high');
-    await session.setEffort('max');
+    expect(session.header.effort).toBe('max');
+    // The command's own result: what took effect (capped to `high`) wins.
+    read.mockResolvedValue('high');
+    fake.emit(result('r2', { num_turns: 0 }));
     await settle();
     expect(session.header.effort).toBe('high');
+    // And later readings count again.
+    read.mockResolvedValue('medium');
+    fake.emit(result('r3'));
+    await settle();
+    expect(session.header.effort).toBe('medium');
   });
-  it('falls back to the /effort command when the CLI rejects apply_flag_settings', async () => {
+  it('lets a model change end a waiting pick', async () => {
     const { adapter, opts } = setup();
     const session = LiveSession.create('/p', { text: 'go' }, opts);
     const fake = adapter.lastSession();
-    fake.applyEffort = async () => {
-      throw new Error('Unknown control request');
-    };
+    fake.getEffort = async () => 'low';
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
     await session.setEffort('high');
-    expect(fake.sent.at(-1)!.message.content).toEqual([{ type: 'text', text: '/effort high' }]);
+    await session.setModel('other-model');
+    await settle();
+    expect(session.header.effort).toBe('low');
+  });
+  it('skips a failed read and stops asking only once the CLI clearly cannot answer', async () => {
+    const errors: string[] = [];
+    const { adapter, opts } = setup({ onError: (_e, ctx) => errors.push(ctx) });
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi
+      .fn<() => Promise<string | null | undefined>>()
+      .mockRejectedValueOnce(new Error('Session closed'))
+      .mockResolvedValueOnce('high')
+      .mockRejectedValue(new Error('Query closed before response received'));
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(session.header.effort).toBeUndefined();
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    for (const id of ['r2', 'r3', 'r4']) {
+      fake.emit(result(id));
+      await settle();
+    }
+    // Three failures in a row: reported once, then not asked again.
+    expect(errors.filter((e) => e.startsWith('read effort'))).toHaveLength(1);
+    fake.emit(result('r5'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(5);
     expect(session.header.effort).toBe('high');
   });
   it('keeps a mid-turn /effort pick until the command has run', async () => {

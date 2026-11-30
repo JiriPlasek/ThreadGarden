@@ -348,6 +348,10 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** A turn is (or may be) in progress: new input is queued rather than starting a turn. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
+/** How Claude Code answers a control request it does not know. */
+const UNSUPPORTED_CONTROL = /unsupported|unknown|not supported|not implemented/i;
+/** Failed effort reads in a row after which the CLI counts as unable to answer. */
+const EFFORT_READ_ATTEMPTS = 3;
 /**
  * Minutes of reply timing kept per item live: with `MAX_OBSERVATIONS` items, the
  * map stays within a few MB (a reply streaming longer keeps its first/last time).
@@ -385,14 +389,18 @@ export class LiveSession {
    */
   private effortRevision = 0;
   /**
-   * An effort sent as the `/effort` command (a CLI without `apply_flag_settings`)
-   * that has not run yet. Until its `completed` frame, or the `result` that
-   * lists it, a read can only confirm the pick: the command waits behind the
-   * running turn, so reads in between still answer the old level.
+   * A picked effort whose `/effort` command has not run yet. The command waits
+   * behind the running turn (and anything queued before it), so reads in
+   * between still answer the old level: until its `completed` frame, the
+   * `result` that lists it, or (a CLI that reports neither) the `result` of
+   * its own turn, counted in `results`, a read can only confirm the pick.
    */
-  private effortPending: { session: AgentSession; value: string; uuid: string } | undefined;
-  /** A session whose CLI refused `get_settings`: it is not asked again. */
-  private effortUnreadable: AgentSession | undefined;
+  private effortPending:
+    { session: AgentSession; value: string; uuid: string; results: number } | undefined;
+  /** A session whose CLI does not support `get_settings`: it is not asked again. */
+  private effortUnreadable: AgentSession | null = null;
+  /** Failed reads in a row; a few in a row count as unsupported, one may be a shutdown. */
+  private effortReadFailures = 0;
   /** The session whose first `system/init` was handled; later ones (one per turn) read nothing. */
   private effortReadAtStart: AgentSession | null = null;
   private idleSinceValue: number | null = null;
@@ -905,7 +913,9 @@ export class LiveSession {
     this.chosen.model = value;
     this.headerValue.model = value;
     this.publishStatus();
-    // A model can change the effective effort (its own default, or no effort at all).
+    // A model can change the effective effort (its own default, or no effort at
+    // all), so what Claude Code reports now outranks a pick still waiting.
+    this.effortPending = undefined;
     void this.refreshEffort();
   }
 
@@ -917,35 +927,26 @@ export class LiveSession {
   }
 
   /**
-   * Codex has a native control. Claude's is `apply_flag_settings`, which
-   * applies at once; a CLI that rejects it gets the `/effort` command, as the
-   * terminal does, which runs only after the current turn.
+   * Codex has a native control. Claude's effort is set with the `/effort`
+   * command, like the terminal, so Claude Code also saves the pick as the
+   * model's default (it outlives this process, a restart, a fork or a move).
+   * It runs only after the current turn and anything queued before it.
    */
   async setEffort(value: string): Promise<void> {
     const session = this.requireLive();
-    let command: ReturnType<typeof randomUUID> | undefined;
-    if (session.setEffort) await session.setEffort(value as Effort);
-    else if (!(await this.applyEffort(session, value))) {
-      command = randomUUID();
-      session.send(toUserMessage({ text: `/effort ${value}` }, command));
+    if (session.setEffort) {
+      await session.setEffort(value as Effort);
+      this.effortPending = undefined;
+    } else {
+      const uuid = randomUUID();
+      // Its own turn's `result` comes after those of the turn and messages ahead of it.
+      const results = (BUSY.has(this.statusValue) ? 1 : 0) + this.waiting.size + 1;
+      session.send(toUserMessage({ text: `/effort ${value}` }, uuid));
+      this.effortPending = { session, value, uuid, results };
     }
     this.chosen.effort = value as Effort;
-    this.effortPending = command === undefined ? undefined : { session, value, uuid: command };
     this.showEffort(value);
     this.publishStatus();
-    // An applied level may still be capped or downgraded for the model: read what took effect.
-    if (command === undefined) void this.refreshEffort();
-  }
-
-  private async applyEffort(session: AgentSession, value: string): Promise<boolean> {
-    if (!session.applyEffort) return false;
-    try {
-      await session.applyEffort(value as Effort);
-      return true;
-    } catch {
-      // An older CLI without the control: the `/effort` command still works.
-      return false;
-    }
   }
 
   /** Slash commands of the running process (`supportedCommands()`). */
@@ -1336,7 +1337,9 @@ export class LiveSession {
       (x.type === 'result' &&
         Array.isArray(x.user_message_uuids) &&
         x.user_message_uuids.includes(pending.uuid));
-    if (!done) return;
+    // A CLI that reports neither: the command has run by its own turn's `result`.
+    const counted = x.type === 'result' && !x.parent_tool_use_id && --pending.results <= 0;
+    if (!done && !counted) return;
     this.effortPending = undefined;
     // A `result` reads anyway; nothing may follow a lifecycle frame.
     if (x.type === 'command_lifecycle') void this.refreshEffort();
@@ -1369,9 +1372,13 @@ export class LiveSession {
     let effort: EffortReading;
     try {
       effort = await session.getEffort();
+      this.effortReadFailures = 0;
     } catch (err) {
-      // A CLI without this read: reported once, then never asked again.
+      // A CLI without this read is reported once and not asked again; any
+      // other failure (a session closing, say) only skips this reading.
       if (this.effortUnreadable === session) return;
+      const unsupported = UNSUPPORTED_CONTROL.test(errorText(err));
+      if (!unsupported && ++this.effortReadFailures < EFFORT_READ_ATTEMPTS) return;
       this.effortUnreadable = session;
       this.report(err, `read effort (session ${this.id})`);
       return;
