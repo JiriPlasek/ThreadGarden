@@ -267,6 +267,7 @@ describe('protocol schemas', () => {
         'shell.run',
         'shell.output',
         'claude.account',
+        'chat.continuation',
         // Let my phone connect
         'phoneAccess.changed',
       ].sort(),
