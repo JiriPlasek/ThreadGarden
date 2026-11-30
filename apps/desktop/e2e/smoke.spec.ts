@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { markAllSeen, openApp, resetTabs } from './helpers';
+import { chatRow, markAllSeen, openApp, resetTabs, sectionHeader } from './helpers';
 
 test.beforeEach(async () => {
   await resetTabs();
@@ -32,8 +32,9 @@ test('open app, needs-you badge shows, open chat, answer permission', async ({ p
     'session-998',
   );
   await expect(list.locator('[data-section-header="hour"]').first()).toContainText('Last hour');
-  await expect(list.locator('[data-section-header="day"]').first()).toContainText('Last 24 hours');
-  await list.locator('[role="option"][data-session-id="session-997"]').click();
+  // Found by scrolling: the chats earlier specs touched can fill the drawn window above it.
+  await expect(await sectionHeader(page, 'day')).toContainText('Last 24 hours');
+  await (await chatRow(page, 'session-997')).click();
   await expect(page.getByRole('tab', { selected: true })).toHaveAttribute(
     'data-tab',
     'session-997',

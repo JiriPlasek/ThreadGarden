@@ -68,6 +68,45 @@ not failed.
 - **Status:** open; the twin run passed.
 - **Do:** rerun the failed job.
 
+## e2e: phone list row after Back
+
+- **Test and job:** `phone.spec.ts` "a chat opens from a machine, and back
+  returns to its list", in all three `bundle` jobs at once (PR #70,
+  2026-11-29).
+- **Symptom:** after Back, `session-3`'s row is not found: the virtual list
+  draws only rows near its viewport, and chats other specs made sit above it.
+- **Status:** open; seen once, and the re-run passed.
+- **Do:** rerun the failed jobs. If it repeats, find the row with `chatRow`
+  (which scrolls) instead of expecting it drawn.
+
+## macOS e2e: `!` command on a paired machine
+
+- **Test and job:** `shell.spec.ts` "a command on a paired machine shows its
+  output once, live", in `bundle (macos-latest)` only.
+- **Symptom:** the shell block (`[data-shell-block]`) never appears.
+- **Seen on:** PRs #49, #54 and #52 (2026-11-29/30); each re-run passed.
+- **Status:** open, recurring. Worth investigating if it keeps showing up.
+- **Do:** rerun the failed job.
+
+## Ubuntu: `tests/power.rs` bridge test
+
+- **Test and job:** `nothing_else_on_the_bridge_is_touched` (power.rs:469), in
+  `rust (ubuntu-22.04)` (PR #58, 2026-11-30).
+- **Status:** open; seen once.
+- **Do:** rerun the failed job.
+
+## Not a flake: smoke "Last 24 hours" header
+
+- **Test and job:** `smoke.spec.ts` waiting for the "Last 24 hours" section
+  header, then `timeline.spec.ts` failing after it (a permission left waiting),
+  in `bundle` on Windows or macOS (2026-11-30, also on `main`).
+- **Cause:** the mock history weighted its dates by the machine clock's weekday
+  and hour, so its shape moved with when the run started; with the chats
+  earlier specs touch kept on top, "Last hour" outgrew the list's drawn window.
+- **Status:** fixed (bebbd03, 1c6f9cb): the weighting reads a fixed UTC anchor,
+  and the spec finds the header by scrolling.
+- **Do:** if it fails again, it is a new cause; download the artifact.
+
 ## Local only: machine under load
 
 - Full service and desktop suites fail with timeouts and garbled typing, a
