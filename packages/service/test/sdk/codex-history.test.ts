@@ -189,14 +189,42 @@ describe('native Codex history', () => {
     });
     h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
     await expect(h.history.fork(OWN, { upToMessageId: 'prompt' })).rejects.toThrow(
-      'completed Codex turn',
+      'finished Codex turn',
     );
     expect(h.calls.some((call) => call.method === 'thread/fork')).toBe(false);
+  });
+
+  it('forks through a message of a stopped turn, as Codex allows any turn not in progress', async () => {
+    const h = setup((method) => {
+      if (method === 'thread/read') return { thread: thread(A) };
+      if (method === 'thread/turns/list')
+        return {
+          data: [
+            {
+              id: 'stopped',
+              status: 'interrupted',
+              items: [
+                { id: 'prompt', type: 'userMessage', content: [{ type: 'text', text: 'hello' }] },
+              ],
+            },
+          ],
+          nextCursor: null,
+        };
+      if (method === 'thread/fork') return { thread: thread(B) };
+      return {};
+    });
+    h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
+    await h.history.fork(OWN, { upToMessageId: 'prompt' });
+    expect(h.calls.find((call) => call.method === 'thread/fork')?.params.lastTurnId).toBe(
+      'stopped',
+    );
   });
 
   it('forks a whole chat through its newest finished turn, never the one still running', async () => {
     const turns = [
       { id: 'done', status: 'completed', items: [] },
+      // A stopped turn is finished too: its content is kept.
+      { id: 'stopped', status: 'interrupted', items: [] },
       { id: 'busy', status: 'inProgress', items: [] },
     ];
     const h = setup((method) => {
@@ -207,9 +235,11 @@ describe('native Codex history', () => {
     });
     h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
     await h.history.fork(OWN, {});
-    expect(h.calls.find((call) => call.method === 'thread/fork')?.params.lastTurnId).toBe('done');
+    expect(h.calls.find((call) => call.method === 'thread/fork')?.params.lastTurnId).toBe(
+      'stopped',
+    );
     // Nothing finished yet: nothing to fork.
-    turns.shift();
+    turns.splice(0, 2);
     await expect(h.history.fork(OWN, {})).rejects.toThrow('no finished turn');
   });
 
@@ -255,7 +285,7 @@ describe('native Codex history', () => {
       updatedAt: 2,
     });
     await expect(h.history.fork(OWN, { upToMessageId: 'missing' })).rejects.toThrow(
-      'message in a completed Codex turn',
+      'message in a finished Codex turn',
     );
     expect(h.calls.some((c) => c.method === 'thread/fork')).toBe(false);
     await expect(h.history.fork(OWN, { upToMessageId: 'prompt' })).resolves.toEqual({

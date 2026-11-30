@@ -1000,7 +1000,8 @@ fork is indexed at once so it can be opened. `forkSession` reads a local
 transcript, which a chat moved here does not have, so forking one answers
 `FORK_FAILED` "Not available for a moved chat yet". A Codex chat forks with
 Codex's `thread/fork` through the chosen message's whole turn, reply
-included, so only messages of turns that ended without an error offer it;
+included, so only messages of turns that ended without an error (a stopped
+turn too) offer it;
 a fork of the whole chat while a turn runs stops at the newest finished turn.
 
 ## Machines

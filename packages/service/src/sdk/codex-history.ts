@@ -471,7 +471,7 @@ export class CodexHistory {
     return turns;
   }
 
-  /** The UI explicitly offers to fork through the selected message's whole turn. */
+  /** Forks through the selected message's whole turn (the UI says so), or the whole chat. */
   async fork(id: string, options: { upToMessageId?: string }): Promise<{ sessionId: string }> {
     const source = this.store.read(id);
     if (!source?.threadId) throw new Error('No saved Codex thread to fork');
@@ -482,10 +482,14 @@ export class CodexHistory {
         source.threadId!,
         rec(read.thread).historyMode === 'paginated' || source.historyMode === 'paginated',
       );
+      // Codex forks through any turn but one in progress (`ThreadForkParams.lastTurnId`):
+      // a stopped (`interrupted`) or failed turn is copied as it ended.
+      const finished = (turn: Rec): boolean =>
+        ['completed', 'interrupted', 'failed'].includes(str(turn.status));
       let lastTurnId: string | undefined;
       if (!options.upToMessageId && rec(turns.at(-1)).status === 'inProgress') {
         // The whole chat, but not a turn still running: its copy would stop halfway.
-        lastTurnId = str(turns.map(rec).findLast((turn) => turn.status === 'completed')?.id);
+        lastTurnId = str(turns.map(rec).findLast(finished)?.id);
         if (!lastTurnId) throw new Error('This Codex chat has no finished turn to fork yet.');
       }
       if (options.upToMessageId) {
@@ -494,14 +498,11 @@ export class CodexHistory {
           const messages = turnMessages(id, turn).filter(
             (message) => rec(message).type !== 'result',
           );
-          if (
-            turn.status === 'completed' &&
-            messages.some((message) => message.uuid === options.upToMessageId)
-          )
+          if (finished(turn) && messages.some((message) => message.uuid === options.upToMessageId))
             lastTurnId = str(turn.id) || undefined;
         }
         if (!lastTurnId)
-          throw new Error('Choose a message in a completed Codex turn to fork this chat.');
+          throw new Error('Choose a message in a finished Codex turn to fork this chat.');
       }
       const result = await client.request('thread/fork', {
         threadId: source.threadId,
