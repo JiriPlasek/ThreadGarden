@@ -79,11 +79,11 @@ describe('trimming', () => {
     const output = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n');
     const text = continuationTranscript(source, [user('u', 'Run it'), tool('t', 'x', output)]);
     expect(text).toContain('line 1\n');
-    expect(text).toContain('line 20\n');
-    expect(text).not.toContain('line 21\n');
-    expect(text).toContain('160 lines trimmed');
-    expect(text).not.toContain('line 180\n');
-    expect(text).toContain('line 181\n');
+    expect(text).toContain('line 15\n');
+    expect(text).not.toContain('line 16\n');
+    expect(text).toContain('170 lines trimmed');
+    expect(text).not.toContain('line 185\n');
+    expect(text).toContain('line 186\n');
     expect(text).toContain('line 200');
   });
 
@@ -199,4 +199,101 @@ it('names the history file as it is, Windows backslashes and all', () => {
   const prompt = continuationPrompt('Claude', file);
   expect(prompt).toContain('\n' + file + '\n');
   expect(prompt).not.toContain('\\\\');
+});
+
+describe('hard caps', () => {
+  const lines = (t: string) => t.split('\n').length;
+
+  it('holds a huge chat and a big queue within the caps, newest first', () => {
+    const items: ChatItem[] = [];
+    for (let i = 1; i <= 5_000; i++) {
+      items.push(user(`u${i}`, `REQUEST ${i} ` + 'x'.repeat(2_000)));
+      items.push(tool(`t${i}`, { n: i }, Array.from({ length: 100 }, () => 'out').join('\n')));
+      items.push(reply(`a${i}`, `ANSWER ${i}`));
+    }
+    const queued = Array.from({ length: 500 }, (_, i) => ({
+      text: `QUEUED ${i + 1} ` + 'q'.repeat(3_000),
+    }));
+    const text = continuationTranscript(source, items, { queued });
+    expect(text.length).toBeLessThanOrEqual(CONTINUATION_LIMITS.totalChars);
+    expect(lines(text)).toBeLessThanOrEqual(CONTINUATION_LIMITS.totalLines);
+    expect(text).toContain('REQUEST 5000 ');
+    expect(text).toContain('ANSWER 5000');
+    expect(text).toContain('QUEUED 500 ');
+    expect(text).not.toContain('QUEUED 1 ');
+    expect(text).toMatch(/\d+ older queued message\(s\) were left out/);
+    expect(text).toMatch(/\d+ older turn\(s\) of 5000 were left out/);
+    expect(text.indexOf('QUEUED 500 ')).toBeLessThan(text.indexOf('REQUEST 5000 '));
+  });
+
+  it('renders only the turns it keeps', () => {
+    let read = 0;
+    const items: ChatItem[] = [];
+    for (let i = 1; i <= 2_000; i++) {
+      items.push(user(`u${i}`, 'y'.repeat(5_000)));
+      const counted = reply(`a${i}`, 'z') as ChatItem & { markdown: string };
+      // Counts how many replies were turned into text.
+      items.push(
+        Object.defineProperty({ ...counted }, 'markdown', {
+          get: () => {
+            read++;
+            return 'z';
+          },
+        }) as ChatItem,
+      );
+    }
+    continuationTranscript(source, items);
+    expect(read).toBeLessThan(50);
+  });
+
+  it('keeps a tiny cap whole, even for a long latest turn and queue', () => {
+    const items: ChatItem[] = [user('u', 'R'.repeat(30_000))];
+    for (let i = 0; i < 50; i++) items.push(tool(`t${i}`, 'i'.repeat(3_000), 'o'.repeat(3_000)));
+    const text = continuationTranscript(source, items, {
+      queued: [{ text: 'Q'.repeat(30_000) }],
+      limits: { totalChars: 6_000, totalLines: 200 },
+    });
+    expect(text.length).toBeLessThanOrEqual(6_000);
+    expect(lines(text)).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('clean text', () => {
+  it('drops terminal escapes and control characters, and breaks lines on a lone CR', () => {
+    const text = continuationTranscript(source, [
+      user('u', 'go'),
+      tool('t', 'x', '\x1b[31mRED\x1b[0m\x1b]0;title\x07 done\x00\x08\rnext\r\nlast'),
+    ]);
+    expect(text).toContain('RED done\nnext\nlast');
+    // eslint-disable-next-line no-control-regex -- the control characters must be gone
+    expect(text).not.toMatch(/[\x00-\x08\x1b]/);
+    expect(text).not.toContain('\r');
+  });
+
+  it('never splits a surrogate pair when it trims', () => {
+    const emoji = '😀'.repeat(20_000);
+    const text = continuationTranscript(source, [user('u', emoji), tool('t', 'x', emoji)]);
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = text.charCodeAt(i + 1);
+        expect(next >= 0xdc00 && next <= 0xdfff).toBe(true);
+        i++;
+      } else expect(c >= 0xdc00 && c <= 0xdfff).toBe(false);
+    }
+  });
+
+  it('fences messages too, so a trimmed one leaves no fence open', () => {
+    const text = continuationTranscript(
+      source,
+      [user('u', '```js\n' + 'code\n'.repeat(5_000) + '```'), reply('a', 'after')],
+      { marker: 'beef' },
+    );
+    const at = text.indexOf('### [beef] Assistant');
+    const before = text.slice(0, at);
+    // Every fence opened before the reply is closed before it.
+    const fences = before.match(/^`{4,}(markdown)?$/gm) ?? [];
+    expect(fences.length % 2).toBe(0);
+    expect(fences.length).toBeGreaterThanOrEqual(2);
+  });
 });

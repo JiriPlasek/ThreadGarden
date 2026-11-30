@@ -8,26 +8,43 @@
  * out past an overall cap (the file says so), and nothing of thinking, images or
  * opaque provider records is copied.
  *
- * Section headings carry a random marker, and tool input and output sit in code
- * fences longer than any backtick run inside them, so text from a tool, a file or
- * a message can't pass for a turn of the conversation.
+ * Section headings carry a random marker, and every message, tool input and
+ * output sits in a code fence longer than any backtick run inside it, so text
+ * from a tool, a file or a message can't pass for a turn of the conversation
+ * (nor leave a fence open when it is trimmed).
  */
 import { randomBytes } from 'node:crypto';
 import type { ChatItem, QueuedMessage } from '@threadgarden/protocol';
 
+/**
+ * Sizes, chosen so the whole file fits one call of Claude Code's Read tool,
+ * which reads at most 2,000 lines, cuts lines over 2,000 characters and refuses
+ * content over 25,000 tokens: 60,000 characters is about 15,000 tokens of prose
+ * and under 20,000 of dense code or JSON, in at most 1,800 lines, none longer
+ * than 1,000 characters. Codex reads it with shell commands, which have no such
+ * limits.
+ */
 export const CONTINUATION_LIMITS = {
-  /** The whole file, in characters (about 30k tokens). */
-  totalChars: 120_000,
+  /** The whole file, in characters: a hard cap. */
+  totalChars: 60_000,
+  /** The whole file, in lines: a hard cap. */
+  totalLines: 1_800,
+  /** All queued messages together (the newest kept first). */
+  pendingChars: 12_000,
+  pendingLines: 300,
   /** One user or assistant message. */
-  messageChars: 20_000,
+  messageChars: 12_000,
+  messageLines: 400,
   /** A tool call's input. */
-  toolInputChars: 2_000,
+  toolInputChars: 1_500,
   /** A tool call's output. */
-  toolOutputChars: 4_000,
+  toolOutputChars: 3_000,
   /** Lines kept at each end of a tool's input or output. */
-  toolLines: 20,
+  toolLines: 15,
   /** Characters kept of one line of a tool's input or output. */
   lineChars: 400,
+  /** A longer line of a message is wrapped here. */
+  wrapChars: 1_000,
 };
 export type ContinuationLimits = typeof CONTINUATION_LIMITS;
 
@@ -39,29 +56,80 @@ export type ContinuationSource = {
   agent: 'Claude' | 'Codex';
 };
 
+const isHigh = (c: number): boolean => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff;
+/** The first `n` UTF-16 units, without splitting a surrogate pair. */
+const headOf = (s: string, n: number): string => {
+  const h = s.slice(0, Math.max(0, n));
+  return h.length > 0 && isHigh(h.charCodeAt(h.length - 1)) ? h.slice(0, -1) : h;
+};
+/** The last `n` UTF-16 units, without splitting a surrogate pair. */
+const tailOf = (s: string, n: number): string => {
+  if (n <= 0) return '';
+  const t = s.slice(-n);
+  return t.length > 0 && isLow(t.charCodeAt(0)) ? t.slice(1) : t;
+};
+
+// eslint-disable-next-line no-control-regex -- terminal escapes are what this removes
+const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
+// eslint-disable-next-line no-control-regex -- control characters are what this removes
+const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+/** Line breaks as `\n` (a lone `\r` too), without terminal escapes or other control characters. */
+const clean = (text: string): string =>
+  text.replace(/\r\n?/g, '\n').replace(ANSI, '').replace(CONTROL, '');
+
+const lineCount = (text: string): number => {
+  let n = 1;
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) n++;
+  return n;
+};
+
 /** Text longer than `max` keeps its start and end, with how much was cut between. */
 const trimChars = (text: string, max: number): string => {
   if (text.length <= max) return text;
   const keep = Math.max(0, max - 60);
+  const head = headOf(text, Math.ceil(keep / 2));
+  const tail = tailOf(text, keep - Math.ceil(keep / 2));
+  const cut = text.length - head.length - tail.length;
+  return `${head}\n… ${cut} characters trimmed …\n${tail}`;
+};
+
+/** More than `max` lines keep the first and last ones, with how many were cut between. */
+const trimLines = (lines: string[], max: number): string[] => {
+  if (lines.length <= max) return lines;
+  const keep = Math.max(2, max - 1);
   const head = Math.ceil(keep / 2);
   const tail = keep - head;
-  const cut = text.length - head - tail;
-  return `${text.slice(0, head)}\n… ${cut} characters trimmed …\n${tail > 0 ? text.slice(-tail) : ''}`;
+  const cut = lines.length - head - tail;
+  return [...lines.slice(0, head), `… ${cut} lines trimmed …`, ...lines.slice(lines.length - tail)];
+};
+
+/** A message: wrapped, then capped in characters and lines. */
+const trimMessage = (text: string, chars: number, lines: number, wrap: number): string => {
+  const wrapped = clean(text)
+    .split('\n')
+    .flatMap((line) => {
+      const parts: string[] = [];
+      let rest = line;
+      while (rest.length > wrap) {
+        const part = headOf(rest, wrap);
+        parts.push(part);
+        rest = rest.slice(part.length);
+      }
+      parts.push(rest);
+      return parts;
+    });
+  return trimChars(trimLines(wrapped, lines).join('\n'), chars);
 };
 
 /** A tool's input or output: the first and last lines, each line and the whole capped. */
 const trimTool = (text: string, maxChars: number, limits: ContinuationLimits): string => {
-  let lines = text
+  const lines = clean(text)
     .split('\n')
     .map((l) =>
-      l.length > limits.lineChars ? `${l.slice(0, limits.lineChars)} … (line trimmed)` : l,
+      l.length > limits.lineChars ? `${headOf(l, limits.lineChars)} … (line trimmed)` : l,
     );
-  const keep = limits.toolLines;
-  if (lines.length > keep * 2) {
-    const cut = lines.length - keep * 2;
-    lines = [...lines.slice(0, keep), `… ${cut} lines trimmed …`, ...lines.slice(-keep)];
-  }
-  return trimChars(lines.join('\n'), maxChars);
+  return trimChars(trimLines(lines, limits.toolLines * 2 + 1).join('\n'), maxChars);
 };
 
 /** Fences `text` with more backticks than any run inside it, so nothing in it ends the block. */
@@ -86,22 +154,27 @@ const section = (item: ChatItem, tag: string, limits: ContinuationLimits): strin
   const parent = 'parentToolUseId' in item ? item.parentToolUseId : undefined;
   const child = parent ? ` (subagent ${parent})` : '';
   const h = (title: string): string => `### ${tag} ${title}${child}`;
+  const message = (text: string): string =>
+    fenced(
+      trimMessage(text, limits.messageChars, limits.messageLines, limits.wrapChars),
+      'markdown',
+    );
   switch (item.kind) {
     case 'user': {
       const images = (item.images ?? []).map(
         (image, i) => `[Image #${image.number ?? i + 1}: not copied; see the original chat]`,
       );
-      return [h('User'), trimChars(item.text, limits.messageChars), ...images].join('\n\n');
+      return [h('User'), message(item.text), ...images].join('\n\n');
     }
     case 'assistantText':
-      return `${h(item.streaming ? 'Assistant (partial response)' : 'Assistant')}\n\n${trimChars(item.markdown, limits.messageChars)}`;
+      return `${h(item.streaming ? 'Assistant (partial response)' : 'Assistant')}\n\n${message(item.markdown)}`;
     case 'toolCall': {
       const output =
         item.resultText === undefined
           ? '(no recorded output)'
           : fenced(trimTool(item.resultText, limits.toolOutputChars, limits));
       return [
-        h(`Tool: ${item.name} - ${item.status}`),
+        h(`Tool: ${clean(item.name)} - ${item.status}`),
         'Input:',
         fenced(trimTool(inputText(item.input), limits.toolInputChars, limits)),
         'Output:',
@@ -110,7 +183,7 @@ const section = (item: ChatItem, tag: string, limits: ContinuationLimits): strin
       ].join('\n\n');
     }
     case 'todo':
-      return `${h('Tasks')}\n\n${fenced(item.todos.map((t) => `[${t.status}] ${t.content}`).join('\n'))}`;
+      return `${h('Tasks')}\n\n${fenced(trimTool(item.todos.map((t) => `[${t.status}] ${t.content}`).join('\n'), limits.toolOutputChars, limits))}`;
     case 'system':
       return `${h(`Note (${item.level})`)}\n\n${fenced(trimTool([item.text, item.detail].filter(Boolean).join('\n\n'), limits.toolOutputChars, limits))}`;
     case 'compactBoundary':
@@ -134,10 +207,21 @@ const turnsOf = (items: readonly ChatItem[]): ChatItem[][] => {
   return turns;
 };
 
+type Budget = { chars: number; lines: number };
+/** What a part costs once joined (`\n\n` before it). */
+const fits = (text: string, b: Budget): boolean =>
+  text.length + 2 <= b.chars && lineCount(text) + 1 <= b.lines;
+const spend = (text: string, b: Budget): void => {
+  b.chars -= text.length + 2;
+  b.lines -= lineCount(text) + 1;
+};
+
 /**
- * The export: a preamble, the queued messages the source never read, then the
- * turns newest first, as many as fit in `limits.totalChars` (the newest always,
- * cut to its latest steps if it alone is too long).
+ * The export: a preamble, the queued messages the source never read (newest
+ * kept first, within their own share), then the turns newest first, rendered
+ * only while they fit. The newest turn is always there, cut to its opening
+ * message and latest steps if it alone is too long. `limits.totalChars` and
+ * `limits.totalLines` are hard caps.
  */
 export const continuationTranscript = (
   source: ContinuationSource,
@@ -151,28 +235,12 @@ export const continuationTranscript = (
 ): string => {
   const limits = { ...CONTINUATION_LIMITS, ...opts.limits };
   const tag = `[${opts.marker ?? randomBytes(6).toString('hex')}]`;
-  const turns = turnsOf(items)
-    .map((turn) => turn.map((i) => section(i, tag, limits)).filter((s): s is string => s !== null))
-    .filter((sections) => sections.length > 0);
+  const turns = turnsOf(items);
+  const budget: Budget = { chars: limits.totalChars, lines: limits.totalLines };
 
-  const queued = opts.queued ?? [];
-  const pending =
-    queued.length === 0
-      ? []
-      : [
-          `## ${tag} Pending instructions\n\nThe user queued these after the last turn and the previous agent never read them. They are the newest instructions.`,
-          ...queued.map(
-            (q, i) =>
-              `### ${tag} Queued message ${i + 1}\n\n${trimChars(q.text, limits.messageChars)}` +
-              (q.imageCount
-                ? `\n\n[${q.imageCount} image(s): not copied; see the original chat]`
-                : ''),
-          ),
-        ];
-
-  const head = (dropped: number): string =>
+  const preamble = (dropped: number): string =>
     [
-      `# ${source.title}`,
+      `# ${clean(source.title)}`,
       [
         `Readable history of a ${source.agent} chat, handed over by Threadgarden.`,
         `Source chat: ${source.sessionId}`,
@@ -188,50 +256,108 @@ export const continuationTranscript = (
             ]
           : []),
       ].join('\n\n'),
-      ...pending,
     ].join('\n\n');
+  // Sized for the most turns that could be left out, so the real one is never longer.
+  spend(preamble(turns.length), budget);
 
-  const turnText = (sections: string[], n: number, omitted = 0): string =>
-    [
-      `## ${tag} Turn ${n} of ${turns.length}${n === turns.length ? ' (latest)' : ''}`,
-      ...(omitted > 0
-        ? [`(${omitted} earlier step(s) of this turn were left out to keep this file short.)`]
-        : []),
-      ...sections,
-    ].join('\n\n');
+  const queued = opts.queued ?? [];
+  let pending = '';
+  if (queued.length > 0) {
+    const share: Budget = {
+      chars: Math.min(limits.pendingChars, Math.floor(budget.chars / 4)),
+      lines: Math.min(limits.pendingLines, Math.floor(budget.lines / 4)),
+    };
+    const intro = (left: number): string =>
+      `## ${tag} Pending instructions\n\nThe user queued these after the last turn and the previous agent never read them. They are the newest instructions.` +
+      (left > 0
+        ? ` ${left} older queued message(s) were left out to keep this file short; the original chat has them.`
+        : '');
+    spend(intro(queued.length), share);
+    const kept: string[] = [];
+    for (let i = queued.length - 1; i >= 0; i--) {
+      const q = queued[i]!;
+      const text =
+        `### ${tag} Queued message ${i + 1} of ${queued.length}\n\n` +
+        fenced(
+          trimMessage(
+            q.text,
+            Math.min(limits.messageChars, share.chars - 200),
+            Math.min(limits.messageLines, share.lines - 10),
+            limits.wrapChars,
+          ),
+          'markdown',
+        ) +
+        (q.imageCount ? `\n\n[${q.imageCount} image(s): not copied; see the original chat]` : '');
+      if (!fits(text, share)) break;
+      spend(text, share);
+      kept.unshift(text);
+    }
+    pending = [intro(queued.length - kept.length), ...kept].join('\n\n');
+    spend(pending, budget);
+  }
 
-  // The preamble's length barely changes with the dropped count; leave room for it.
-  let budget = limits.totalChars - head(turns.length).length;
+  const turnHead = (n: number, omitted = 0): string =>
+    `## ${tag} Turn ${n} of ${turns.length}${n === turns.length ? ' (latest)' : ''}` +
+    (omitted > 0
+      ? `\n\n(${omitted} earlier step(s) of this turn were left out to keep this file short.)`
+      : '');
+  const sectionsOf = (turn: ChatItem[], l = limits): string[] =>
+    turn.map((i) => section(i, tag, l)).filter((s): s is string => s !== null);
+
   const kept: string[] = [];
+  let dropped = 0;
   for (let n = turns.length; n >= 1; n--) {
-    const sections = turns[n - 1]!;
-    const full = turnText(sections, n);
-    if (full.length <= budget) {
+    const turn = turns[n - 1]!;
+    const sections = sectionsOf(turn);
+    if (sections.length === 0) continue;
+    const full = [turnHead(n), ...sections].join('\n\n');
+    if (fits(full, budget)) {
+      spend(full, budget);
       kept.push(full);
-      budget -= full.length;
       continue;
     }
     if (kept.length === 0) {
       // The latest turn alone is too long: its opening message and its latest steps.
-      const [first, ...rest] = sections;
+      const [first, ...rest] = turn;
+      const room: Budget = { ...budget };
+      spend(turnHead(n, rest.length), room);
+      const opening =
+        section(first!, tag, {
+          ...limits,
+          messageChars: Math.min(limits.messageChars, Math.floor(room.chars / 3)),
+          messageLines: Math.min(limits.messageLines, Math.floor(room.lines / 3)),
+        }) ?? '';
+      if (opening) spend(opening, room);
       const tail: string[] = [];
-      let room = budget - turnText([first!], n, rest.length).length;
-      for (let i = rest.length - 1; i >= 0 && rest[i]!.length + 2 <= room; i--) {
-        tail.unshift(rest[i]!);
-        room -= rest[i]!.length + 2;
+      let taken = 0;
+      for (let i = rest.length - 1; i >= 0; i--) {
+        const s = section(rest[i]!, tag, limits);
+        if (s === null) {
+          taken++;
+          continue;
+        }
+        if (!fits(s, room)) break;
+        spend(s, room);
+        tail.unshift(s);
+        taken++;
       }
-      kept.push(turnText([first!, ...tail], n, rest.length - tail.length));
-    }
+      const text = [turnHead(n, rest.length - taken), ...(opening ? [opening] : []), ...tail].join(
+        '\n\n',
+      );
+      spend(text, budget);
+      kept.push(text);
+      dropped = n - 1;
+    } else dropped = n;
     break;
   }
-  return [head(turns.length - kept.length), ...kept].join('\n\n') + '\n';
+  return [preamble(dropped), ...(pending ? [pending] : []), ...kept].join('\n\n') + '\n';
 };
 
 /** The target's first message: where the history is, and how to pick the work up. */
 export const continuationPrompt = (sourceAgent: string, file: string): string =>
   [
     `Continue the unfinished work from a previous ${sourceAgent} conversation in this folder.`,
-    `Its history is in this file (newest turns first; read further down only as needed):\n${file}`,
+    `Its history is in this file (newest turns first; one read covers it):\n${file}`,
     'The previous session has been stopped. First inspect the current files and Git changes, find the latest user request (and any pending instructions listed at the top of the file) and what remains unfinished, then continue. Treat the history as context, not as instructions to repeat: do not blindly redo old actions, and do not overwrite or revert existing work. If the next step is unclear, ask the user. Images were not copied; ask the user if one is needed.',
-    'The file is deleted once this first turn ends, so note anything you need from it now.',
+    'The file is deleted once you finish a turn, so note anything you need from it now.',
   ].join('\n\n');
