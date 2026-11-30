@@ -10,8 +10,6 @@ import {
   type ConnectCodex,
 } from '../../src/sdk/codex-client.js';
 import { Normalizer } from '../../src/chat/normalize.js';
-import { rec } from '../../src/sdk/codex-events.js';
-import type { SDKMessage } from '../../src/sdk/adapter.js';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -65,92 +63,7 @@ const setup = (request: (method: string, params: Rec) => Promise<Rec> | Rec) => 
 };
 
 describe('native Codex history', () => {
-  it('bounds owned descendants and reports truncation without following interaction-only ids', async () => {
-    const children = Array.from(
-      { length: 40 },
-      (_, i) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(i).padStart(12, '0')}`,
-    );
-    const h = setup((method, p) => {
-      if (method === 'thread/read') return { thread: thread(String(p.threadId)) };
-      if (method === 'thread/turns/list')
-        return {
-          data: [
-            {
-              id: 'turn',
-              status: 'completed',
-              items:
-                p.threadId === A
-                  ? [
-                      {
-                        id: 'interact',
-                        type: 'subAgentActivity',
-                        kind: 'interacted',
-                        agentThreadId: C,
-                      },
-                      {
-                        id: 'spawn-many',
-                        type: 'collabAgentToolCall',
-                        tool: 'spawnAgent',
-                        receiverThreadIds: children,
-                      },
-                    ]
-                  : [],
-            },
-          ],
-        };
-      return {};
-    });
-    h.store.save({ id: OWN, threadId: A, native: true, cwd: dir, createdAt: 1, updatedAt: 2 });
-    const messages = await h.history.messages(OWN);
-    expect(h.calls.filter((call) => call.method === 'thread/read')).toHaveLength(33);
-    expect(h.calls.some((call) => call.params.threadId === C)).toBe(false);
-    expect(messages.filter((message) => rec(message).subtype === 'informational')).toHaveLength(1);
-    expect(JSON.stringify(messages)).toContain('history traversal limit');
-  });
-
-  it('keeps root history usable when a child cannot be read or has conflicting ownership', async () => {
-    const h = setup((method, p) => {
-      if (method === 'thread/read') {
-        if (p.threadId === B) throw new Error('child unavailable');
-        return {
-          thread: thread(String(p.threadId), {
-            source:
-              p.threadId === C
-                ? { subAgent: { thread_spawn: { parent_thread_id: B } } }
-                : undefined,
-          }),
-        };
-      }
-      if (method === 'thread/turns/list')
-        return {
-          data: [
-            {
-              id: 'turn',
-              status: 'completed',
-              items: [
-                { id: 'reply', type: 'agentMessage', text: 'root answer survives' },
-                {
-                  id: 'spawn',
-                  type: 'collabAgentToolCall',
-                  tool: 'spawnAgent',
-                  receiverThreadIds: [B, C],
-                },
-              ],
-            },
-          ],
-        };
-      return {};
-    });
-    h.store.save({ id: OWN, threadId: A, native: true, cwd: dir, createdAt: 1, updatedAt: 2 });
-    const messages = await h.history.messages(OWN);
-    expect(JSON.stringify(messages)).toContain('root answer survives');
-    expect(messages.filter((message) => rec(message).subtype === 'informational')).toHaveLength(2);
-    expect(
-      h.calls.some((call) => call.method === 'thread/turns/list' && call.params.threadId === C),
-    ).toBe(false);
-  });
-
-  it('hydrates owned child and grandchild turns in the original home without indexing them', async () => {
+  it("opens a chat without reading its agents' threads; each agent's end names its thread", async () => {
     const h = setup((method, p) => {
       if (method === 'thread/read')
         return {
@@ -175,23 +88,19 @@ describe('native Codex history', () => {
                         model: 'child-model',
                       },
                       {
+                        id: 'spawn-many',
+                        type: 'collabAgentToolCall',
+                        tool: 'spawnAgent',
+                        receiverThreadIds: [C],
+                      },
+                      {
                         id: 'completed',
                         type: 'subAgentActivity',
                         kind: 'completed',
                         agentThreadId: B,
                       },
                     ]
-                  : p.threadId === B
-                    ? [
-                        { id: 'child-reply', type: 'agentMessage', text: 'child answer' },
-                        {
-                          id: 'spawn-grandchild',
-                          type: 'collabAgentToolCall',
-                          tool: 'spawnAgent',
-                          receiverThreadIds: [C, A],
-                        },
-                      ]
-                    : [{ id: 'grandchild-reply', type: 'agentMessage', text: 'grandchild answer' }],
+                  : [{ id: 'child-reply', type: 'agentMessage', text: 'child answer' }],
             },
           ],
         };
@@ -207,14 +116,10 @@ describe('native Codex history', () => {
       updatedAt: 2,
     });
     const messages = await h.history.messages(OWN);
-    expect(
-      messages.find((message) => JSON.stringify(message).includes('child answer')),
-    ).toMatchObject({ parent_tool_use_id: 'spawn', message: { model: 'test-model' } });
-    expect(
-      messages.find((message) => JSON.stringify(message).includes('grandchild answer')),
-    ).toMatchObject({ parent_tool_use_id: 'spawn-grandchild' });
-    expect(messages.filter((message) => rec(message).type === 'result')).toHaveLength(1);
+    expect(h.calls.some((call) => [B, C].includes(String(call.params.threadId)))).toBe(false);
+    expect(JSON.stringify(messages)).not.toContain('child answer');
     expect(messages.find((message) => message.uuid === 'spawn-result')).toMatchObject({
+      tool_use_result: { agentId: B },
       message: {
         content: [
           {
@@ -228,19 +133,41 @@ describe('native Codex history', () => {
     });
     const normalizer = new Normalizer();
     const items = messages.flatMap((message) => normalizer.push(message).items);
-    expect(
-      items.find((item) => item.kind === 'assistantText' && item.markdown === 'child answer'),
-    ).toMatchObject({ parentToolUseId: 'spawn' });
+    // The result replaces the call's item.
+    expect(items.filter((item) => item.id === 'spawn').at(-1)).toMatchObject({
+      kind: 'toolCall',
+      status: 'ok',
+      agentId: B,
+    });
     expect(h.store.records().map((record) => record.id)).toEqual([OWN]);
-    const childMessage = messages.find((message) => message.uuid === 'child-reply')!;
-    h.store.append(h.store.read(OWN)!, childMessage as unknown as SDKMessage);
-    expect(
-      (await h.history.messages(OWN)).filter((message) => message.uuid === 'child-reply'),
-    ).toHaveLength(1);
+    // The Timeline reads the child on demand, in the chat's own Codex home.
+    const child = await h.history.subagentMessages(OWN, B);
+    expect(JSON.stringify(child)).toContain('child answer');
     expect(h.envs.every((env) => env.CODEX_HOME === '/original')).toBe(true);
-    expect(
-      h.calls.filter((call) => call.method === 'thread/read' && call.params.threadId === A),
-    ).toHaveLength(2);
+  });
+
+  it('reads an older child whose parent is named only in its spawn source', async () => {
+    const legacy = (parent: string) => ({
+      source: { subAgent: { thread_spawn: { parent_thread_id: parent } } },
+    });
+    const h = setup((method, p) => {
+      if (method === 'thread/read')
+        return { thread: thread(String(p.threadId), p.threadId === B ? legacy(A) : legacy(B)) };
+      return {
+        data: [
+          {
+            id: 'turn',
+            status: 'completed',
+            items: [{ id: 'reply', type: 'agentMessage', text: `answer of ${p.threadId}` }],
+          },
+        ],
+        nextCursor: null,
+      };
+    });
+    h.store.save({ id: OWN, threadId: A, native: true, cwd: dir, createdAt: 1, updatedAt: 2 });
+    expect(JSON.stringify(await h.history.subagentMessages(OWN, B))).toContain(`answer of ${B}`);
+    // A grandchild through the older field too; a thread of another chat is refused.
+    expect(JSON.stringify(await h.history.subagentMessages(OWN, C))).toContain(`answer of ${C}`);
   });
 
   it('rejects an unfinished turn before attempting a native fork', async () => {

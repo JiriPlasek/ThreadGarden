@@ -870,7 +870,8 @@ describe('Codex provider', () => {
         expect.objectContaining({
           kind: 'assistantText',
           markdown: 'nested final',
-          parentToolUseId: 'nested-spawn',
+          // A child's ids carry its thread, its calls' ids too.
+          parentToolUseId: 'child:nested-spawn',
         }),
       ),
     );
@@ -879,7 +880,7 @@ describe('Codex provider', () => {
     const history = await h.adapter.getSessionMessages(session.sessionId);
     expect(history).toContainEqual(
       expect.objectContaining({
-        uuid: 'child-reply',
+        uuid: 'child:child-reply',
         parent_tool_use_id: 'spawn',
         parent_agent_id: 'child',
       }),
@@ -902,8 +903,17 @@ describe('Codex provider', () => {
       },
     });
     c.event('item/completed', {
+      threadId: 'thread-123',
+      item: { id: 'shared', type: 'agentMessage', text: 'parent note' },
+    });
+    c.event('item/completed', {
       threadId: 'child',
       item: { id: 'child-text', type: 'agentMessage', text: 'child done' },
+    });
+    // Codex may reuse an item id in another thread: the child's must not replace the chat's.
+    c.event('item/completed', {
+      threadId: 'child',
+      item: { id: 'shared', type: 'agentMessage', text: 'child note' },
     });
     c.event('item/completed', {
       threadId: 'thread-123',
@@ -935,8 +945,17 @@ describe('Codex provider', () => {
     const messages = await h.adapter.getSessionMessages(session.sessionId);
     expect(messages).toContainEqual(
       expect.objectContaining({
-        uuid: 'child-text',
+        uuid: 'child:child-text',
         message: expect.objectContaining({ model: 'child-model' }),
+      }),
+    );
+    expect(JSON.stringify(messages)).toContain('parent note');
+    expect(JSON.stringify(messages)).toContain('child note');
+    // The call's end names the child thread, which the Timeline reads on demand.
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        uuid: 'native-spawn-result',
+        tool_use_result: { agentId: 'child' },
       }),
     );
     expect(session.tasks()).toContainEqual(

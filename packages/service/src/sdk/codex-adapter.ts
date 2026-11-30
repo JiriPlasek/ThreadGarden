@@ -654,7 +654,7 @@ export class CodexSession implements AgentSession {
     if (this.closed) return;
     const previousContext = this.context;
     try {
-      const p = message.params ?? {};
+      let p = message.params ?? {};
       // Requests come before the thread filter: this app-server only runs this chat's thread
       // and its sub-agents, and a sub-agent's unanswered approval would hang the parent's turn.
       if (message.id !== undefined && message.method) {
@@ -693,6 +693,14 @@ export class CodexSession implements AgentSession {
           parent_tool_use_id: child.toolId,
           parent_agent_id: str(p.threadId),
           codex_turn_id: str(p.turnId) || str(rec(p.turn).id) || undefined,
+        };
+        const threadId = str(p.threadId);
+        p = {
+          ...p,
+          ...(p.itemId ? { itemId: this.itemId(threadId, str(p.itemId)) } : {}),
+          ...(p.item
+            ? { item: { ...rec(p.item), id: this.itemId(threadId, str(rec(p.item).id)) } }
+            : {}),
         };
         if (message.method === 'turn/started') {
           if (child.terminal)
@@ -948,6 +956,8 @@ export class CodexSession implements AgentSession {
           {
             type: 'user',
             uuid: `${child.toolId}-result`,
+            // The Timeline reads the agent's conversation by its thread (`subagentMessages`).
+            tool_use_result: { agentId: str(item.agentThreadId) },
             message: {
               role: 'user',
               content: [
@@ -1033,6 +1043,15 @@ export class CodexSession implements AgentSession {
       }
       if (completed) void this.taskSource?.refresh();
     }
+  }
+
+  /**
+   * An item's id in this chat. A child agent's items share the chat's transcript
+   * and journal, where an id Codex reused in another thread would replace one
+   * of the chat's own (history merges the journal by id), so they carry their thread.
+   */
+  private itemId(threadId: string, id: string): string {
+    return !id || !threadId || threadId === this.record.threadId ? id : `${threadId}:${id}`;
   }
 
   private child(id: string, parent: string, model?: string) {
@@ -1144,7 +1163,7 @@ export class CodexSession implements AgentSession {
         input,
         {
           requestId: `codex-${id}`,
-          toolUseID: str(p.itemId) || `codex-${id}`,
+          toolUseID: str(p.itemId) ? this.itemId(str(p.threadId), str(p.itemId)) : `codex-${id}`,
           signal: controller.signal,
           ...(str(p.reason) ? { decisionReason: str(p.reason) } : {}),
         },
