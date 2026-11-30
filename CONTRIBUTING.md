@@ -34,6 +34,11 @@ folder with `VERSION`, `install.ps1`, `bin/node.exe`, `bin/threadgarden.cmd` and
 elevation. The stable installed `bin/threadgarden.cmd` and `node/node.exe`, the
 `current` junction, and apply-script arguments (installer, version, from,
 installBase, updateDir, timeoutS) must remain compatible with older updaters.
+Both headless packages also carry `lib/node_modules/` (the PTY module for `!`
+commands), an addition from protocol 13: the zip's contents are `VERSION`,
+`install.ps1`, `bin/node.exe`, `bin/threadgarden.cmd`, `lib/service.mjs` and
+`lib/node_modules/`. The module is native, so a package is built on the OS it
+targets, where pnpm installed that platform's prebuilt binaries.
 The per-user startup entry "Threadgarden headless" names that stable launcher,
 so it must stay where it is.
 
@@ -44,6 +49,7 @@ so it must stay where it is.
 - CI (`.github/workflows/ci.yml`) must pass on Windows, macOS and Linux: lint, type-check, unit and component tests, performance budgets, Rust fmt/clippy/tests, the release bundle build and the Playwright specs. A failure on any OS blocks the merge.
 - Most contributors can test only one OS by hand. Write OS-specific code with all three branches, and say in the pull request what you tried by hand.
 - Do not commit personal paths, user names, tokens or machine details, including in test fixtures and logs pasted into docs.
+- Claude Code users: the skills in `.claude/skills/` (`/ci-triage` for failed CI runs, `/release` for cutting a release) follow `docs/ci-flakes.md` and `docs/releasing.md`.
 
 ## Local setup
 

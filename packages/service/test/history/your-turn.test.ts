@@ -203,11 +203,13 @@ describe('catalog: unread chats and the Needs you place', () => {
 });
 
 describe('catalog: project order and missing folders', () => {
-  it("a live chat's last activity moves its project up at once", async () => {
+  it('a user message moves its project up at once, streamed activity does not', async () => {
     const t = await setup(12, 3);
     const order = () => t.catalog.projects().map((p) => p.projectId);
     expect(order()).toEqual(['/work/proj-2', '/work/proj-1', '/work/proj-0']);
     t.setLive([lc('session-0', '/work/proj-0', 'working', { lastActivity: 2_000_000_000_000 })]);
+    expect(order()).toEqual(['/work/proj-2', '/work/proj-1', '/work/proj-0']);
+    t.db.raiseSortAt('session-0', 1_750_000_000_000);
     expect(order()).toEqual(['/work/proj-0', '/work/proj-2', '/work/proj-1']);
     const top = t.catalog.projects()[0]!;
     expect(top.lastActivity).toBe(2_000_000_000_000);
@@ -223,10 +225,12 @@ describe('catalog: project order and missing folders', () => {
     expect(t.catalog.projectOrderChanged()).toBe(true); // nothing seen yet
     expect(t.catalog.projectOrderChanged()).toBe(false);
     t.setLive([lc('session-1', '/work/proj-1', 'working', { lastActivity: 2_000_000_000_000 })]);
+    expect(t.catalog.projectOrderChanged()).toBe(false); // streamed activity moves nothing
+    t.db.raiseSortAt('session-1', 1_750_000_000_000);
     expect(t.catalog.projectOrderChanged()).toBe(true);
     expect(t.catalog.projectOrderChanged()).toBe(false);
     // projects.list (what clients see) also moves the baseline.
-    t.setLive([lc('session-0', '/work/proj-0', 'working', { lastActivity: 2_000_000_000_001 })]);
+    t.db.raiseSortAt('session-0', 1_750_000_000_001);
     await t.call('projects.list');
     expect(t.catalog.projectOrderChanged()).toBe(false);
   });

@@ -8,6 +8,7 @@ import type {
   AccountInfo,
   AgentSession,
   Effort,
+  HistoryRevision,
   ModelInfo,
   OneShotOptions,
   PermissionMode,
@@ -115,6 +116,8 @@ export class CodexSession implements AgentSession {
   private closed = false;
   private activeTurn?: string;
   private compacting = false;
+  /** The newest turn this runtime started: the idle checkpoint's turn id (`HistoryRevision`). */
+  private lastTurn?: string;
   private starting = false;
   private stopping = false;
   private steeringBlockedTurn?: string;
@@ -149,6 +152,13 @@ export class CodexSession implements AgentSession {
   private turnUsage?: Rec;
   private previousUsageTotal?: Rec;
   private nativeCollaboration?: Rec;
+  /**
+   * The effort Codex reported for this thread (its config's, else the model's
+   * default) while none is chosen. Every turn's collaboration mode names it, as
+   * `null` there would mean the model's catalog default instead; a model
+   * switch drops it. Never stored: it is not the user's choice.
+   */
+  private reportedEffort?: string;
   private lastAssistant?: { id: string; content: Rec[] };
   private taskSource?: CodexTasks;
 
@@ -191,9 +201,11 @@ export class CodexSession implements AgentSession {
     this.record.threadId = str(rec(result.thread).id);
     if (!this.record.threadId) throw new Error('Codex returned no thread id');
     if (/^[0-9a-f-]{36}$/.test(this.record.threadId)) this.record.native = true;
+    this.record.nativePath = str(rec(result.thread).path) || this.record.nativePath;
     this.record.historyMode = str(rec(result.thread).historyMode) || this.record.historyMode;
     this.record.runtimeVersion = str(rec(result.thread).cliVersion) || this.record.runtimeVersion;
     this.record.modelProvider = str(result.modelProvider) || this.record.modelProvider;
+    this.reportedEffort = str(result.reasoningEffort) || undefined;
     if (this.record.preservePermissions) {
       if (result.collaborationMode) this.nativeCollaboration = rec(result.collaborationMode);
       const sandbox = rec(result.sandbox);
@@ -228,7 +240,7 @@ export class CodexSession implements AgentSession {
       model: this.record.model,
       permissionMode:
         this.record.permissionMode ?? (this.record.preservePermissions ? 'custom' : 'default'),
-      effort: this.record.effort,
+      effort: this.record.effort ?? this.reportedEffort,
       runtime: 'codex',
       runtimeVersion: this.record.runtimeVersion,
       contextUsage: this.record.contextUsage,
@@ -438,7 +450,7 @@ export class CodexSession implements AgentSession {
           mode: this.record.permissionMode === 'plan' ? 'plan' : 'default',
           settings: {
             model,
-            reasoning_effort: this.record.effort ?? null,
+            reasoning_effort: this.record.effort ?? this.reportedEffort ?? null,
             developer_instructions: null,
           },
         };
@@ -461,6 +473,7 @@ export class CodexSession implements AgentSession {
       ...(collaborationMode ? { collaborationMode } : {}),
     });
     if (!this.completedWhileStarting) this.activeTurn = str(rec(result.turn).id) || undefined;
+    this.lastTurn = str(rec(result.turn).id) || this.lastTurn;
   }
 
   /** As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn. */
@@ -505,8 +518,20 @@ export class CodexSession implements AgentSession {
         'Choose a reasoning effort supported by the new Codex model before switching models.',
       );
     }
+    const changed = this.record.model !== model;
     this.record.model = model;
     this.store.save(this.record);
+    // A reported effort belongs to the old model; an explicit effort carries across models.
+    // Turns then send `null`, which Codex runs at the new model's catalog default.
+    if (changed) this.reportedEffort = undefined;
+    if (changed && this.record.effort === undefined) {
+      const fallback = selected?.defaultEffort;
+      this.emit(
+        fallback
+          ? { type: 'system', subtype: 'status', effort: fallback }
+          : { type: 'system', subtype: 'status', effort: null, effort_is_default: true },
+      );
+    }
   }
 
   async setEffort(effort: Effort): Promise<void> {
@@ -572,6 +597,10 @@ export class CodexSession implements AgentSession {
     this.approvalThreads.clear();
     this.client.close();
     this.messages.end();
+  }
+
+  historyInfo(): HistoryRevision | undefined {
+    return this.store.revision(this.record.id, this.lastTurn);
   }
 
   private fail(error: unknown): void {
@@ -697,6 +726,7 @@ export class CodexSession implements AgentSession {
       switch (message.method) {
         case 'turn/started':
           this.activeTurn = str(rec(p.turn).id);
+          this.lastTurn = this.activeTurn || this.lastTurn;
           break;
         case 'thread/tokenUsage/updated': {
           const usage = rec(p.tokenUsage);
@@ -1188,11 +1218,13 @@ export const readCodexModels = async (client: CodexConnection): Promise<ModelInf
         .map((e) => str(rec(e).reasoningEffort))
         .filter(Boolean);
       if (model.isDefault === true) catalogDefault ??= str(model.model);
+      const defaultEffort = str(model.defaultReasoningEffort);
       models.push({
         value: `codex:${str(model.model)}`,
         displayName: str(model.displayName) || str(model.model),
         description: str(model.description),
         supportedEffortLevels: efforts,
+        ...(defaultEffort ? { defaultEffort } : {}),
       });
     }
     cursor = str(result.nextCursor) || undefined;
