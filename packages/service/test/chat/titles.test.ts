@@ -1,6 +1,20 @@
 /** v1.2 C1: provisional and generated chat titles (Threadgarden's own metadata). */
 import { describe, expect, it } from 'vitest';
-import { ChatTitles, provisionalTitle, sanitizeTitle, titlePrompt } from '../../src/chat/titles.js';
+import {
+  ChatTitles,
+  parseTitleAnswer,
+  provisionalTitle,
+  sanitizeTitle,
+  TITLE_RETRY_BASE_MS,
+  TITLE_RETRY_MAX_MS,
+  TITLE_SUGGEST_PROMPT,
+  TITLE_SYSTEM_PROMPT,
+  titlePrompt,
+  titleRetryDelay,
+  TITLE_TIMEOUT_MS,
+  CODEX_TITLE_TIMEOUT_MS,
+  type TitleMessage,
+} from '../../src/chat/titles.js';
 import { titleFor } from '../../src/history/catalog.js';
 import { openDb } from '../../src/history/db.js';
 import { ManualTimers } from './live-helpers.js';
@@ -292,11 +306,66 @@ it('allows explicit regeneration of old custom chats with automatic naming disab
     h.exchange();
     await h.end();
     expect(h.calls).toHaveLength(0);
-    const result = h.titles.regenerate('c', '/w');
+    const result = h.titles.regenerate('c', '/w', true);
     await h.flush();
+    // Asked for: the prompt has no "keep the current name" answer.
+    expect(h.calls[0]!.options.systemPrompt).toBe(TITLE_SUGGEST_PROMPT);
     await h.answer('Safari login repair');
     expect(await result).toEqual({ title: 'Safari login repair', changed: true });
-    expect(h.db.metaOf('c').customTitle).toBeNull();
+    // The new name replaces the user's own: automatic naming stays off for the chat.
+    expect(h.db.metaOf('c').customTitle).toBe('Safari login repair');
+    expect(h.db.metaOf('c').generatedTitle).toBeNull();
+  } finally {
+    h.close();
+  }
+});
+it('regenerating a name the user set never turns automatic naming back on', async () => {
+  const h = harness();
+  try {
+    h.titles.started('c', '/w', 'Repair login');
+    h.db.setCustomTitle('c', 'Mine');
+    h.exchange();
+    const result = h.titles.regenerate('c', '/w', true);
+    await h.flush();
+    await h.answer('Login repair');
+    expect(await result).toEqual({ title: 'Login repair', changed: true });
+    for (let i = 0; i < 6; i++) h.exchange();
+    h.advance();
+    await h.end();
+    expect(h.calls).toHaveLength(1);
+  } finally {
+    h.close();
+  }
+});
+it('regenerating an automatic name saves it as generated and keeps naming on', async () => {
+  const h = harness();
+  try {
+    h.titles.started('c', '/w', 'Repair login');
+    h.exchange();
+    const result = h.titles.regenerate('c', '/w', true);
+    await h.flush();
+    await h.answer('Login repair');
+    expect(await result).toEqual({ title: 'Login repair', changed: true });
+    expect(h.db.metaOf('c')).toMatchObject({ customTitle: null, generatedTitle: 'Login repair' });
+    expect(h.db.titleCheck('c')?.userCount).toBe(1);
+  } finally {
+    h.close();
+  }
+});
+it('regenerate reports nothing new when the model returns the current name or null', async () => {
+  const h = harness();
+  try {
+    h.titles.started('c', '/w', 'Repair login');
+    h.exchange();
+    const same = h.titles.regenerate('c', '/w', true);
+    await h.flush();
+    await h.answer('Repair login');
+    expect(await same).toEqual({ title: 'Repair login', changed: false });
+    const none = h.titles.regenerate('c', '/w', true);
+    await h.flush();
+    await h.answer(null);
+    expect(await none).toEqual({ title: 'Repair login', changed: false });
+    expect(h.db.metaOf('c').generatedTitle).toBeNull();
   } finally {
     h.close();
   }
@@ -311,6 +380,8 @@ it('retries a failed attempt on new context and rejects a stale response', async
     await h.flush();
     expect(h.db.titleCheck('c')).toBeUndefined();
     h.exchange('Investigate cookie handling');
+    // The failure's cooldown has passed by the next turn end.
+    h.advance();
     await h.end();
     h.exchange('Actually fix Firefox redirects');
     await h.answer('Stale Safari title');
@@ -375,6 +446,8 @@ it('retains native Codex dispatch and tracks query ghost sessions', async () => 
     await h.flush();
     const options = h.calls[0]!.options;
     expect(options.model).toBe('codex:default');
+    // Its fast model at the lowest effort, not the chat's own at its configured effort.
+    expect(options.fast).toBe(true);
     expect(options.sourceSessionId).toBe('codex-00000000-0000-0000-0000-000000000001');
     expect(h.titles.runningIds()).toContain(options.sessionId);
     h.calls[0]!.resolve('{"title":"Safari login repair"}');
@@ -487,6 +560,7 @@ it('does not spend the message interval on a failed provider attempt', async () 
     h.calls.at(-1)!.reject(new Error('provider failed'));
     await h.flush();
     expect(h.db.titleCheck('c')?.userCount).toBe(4);
+    h.advance();
     await h.end();
     expect(h.calls).toHaveLength(4);
     await h.answer(null);
@@ -531,13 +605,13 @@ it('times out hung routing and never starts a provider after a forgotten request
     timers.advance(20000);
     await failure;
     expect(db.titleCheck('c')).toBeUndefined();
-    const forgotten = titles.regenerate('c', '/w');
-    const rejected = expect(forgotten).rejects.toThrow('ended');
+    // An automatic check of a chat whose process ends is dropped, provider never asked.
+    titles.started('c', '/w', 'Repair Safari login');
+    titles.turnEnded('c', '/w');
     await new Promise<void>((r) => setImmediate(r));
     titles.forget('c');
-    await rejected;
     routeResolve(undefined);
-    await new Promise<void>((r) => setImmediate(r));
+    for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
     expect(calls).toBe(0);
   } finally {
     titles.dispose();
@@ -597,6 +671,317 @@ it('previews a name without changing metadata or automatic checkpoints', async (
     expect(h.db.metaOf('c').generatedTitle).toBeNull();
     expect(h.db.titleRevision('c')).toBe(revision);
     expect(h.db.titleCheck('c')).toBeUndefined();
+  } finally {
+    h.close();
+  }
+});
+
+describe('parseTitleAnswer', () => {
+  it('reads bare JSON, a fenced block and an object inside prose', () => {
+    expect(parseTitleAnswer('{"title":"Login repair"}')).toEqual({ title: 'Login repair' });
+    expect(parseTitleAnswer('```json\n{"title":"Login repair"}\n```')).toEqual({
+      title: 'Login repair',
+    });
+    expect(parseTitleAnswer('```\n{"title": null}\n```')).toEqual({ title: null });
+    expect(parseTitleAnswer('Here you go: {"title":"Login repair"} Hope it helps.')).toEqual({
+      title: 'Login repair',
+    });
+  });
+  it('is undefined for text without a JSON object', () => {
+    expect(parseTitleAnswer('Login repair')).toBeUndefined();
+    expect(parseTitleAnswer('```json\n{"title":\n```')).toBeUndefined();
+  });
+});
+
+it('names a chat from an answer in a code fence', async () => {
+  const h = harness();
+  try {
+    h.titles.started('c', '/w', 'Repair login');
+    h.exchange();
+    await h.end();
+    expect(h.calls[0]!.options.systemPrompt).toBe(TITLE_SYSTEM_PROMPT);
+    h.calls[0]!.resolve('```json\n{"title":"Safari login repair"}\n```');
+    await h.flush();
+    expect(h.db.metaOf('c').generatedTitle).toBe('Safari login repair');
+  } finally {
+    h.close();
+  }
+});
+
+describe('failed automatic attempts', () => {
+  it('back off: doubling from five minutes, capped at six hours', () => {
+    expect(titleRetryDelay(1)).toBe(TITLE_RETRY_BASE_MS);
+    expect(titleRetryDelay(2)).toBe(2 * TITLE_RETRY_BASE_MS);
+    expect(titleRetryDelay(3)).toBe(4 * TITLE_RETRY_BASE_MS);
+    expect(titleRetryDelay(30)).toBe(TITLE_RETRY_MAX_MS);
+  });
+
+  it('a malformed answer is not retried at the next turn end, and the wait grows', async () => {
+    let now = 1_000_000;
+    const db = openDb(':memory:');
+    const replies: string[] = [];
+    let messages = 0;
+    const conversation = (): TitleMessage[] =>
+      Array.from({ length: messages }, (_, i) => [
+        { id: `u${i}`, role: 'user' as const, text: `Fix the Safari login redirect ${i}` },
+        { id: `a${i}`, role: 'assistant' as const, text: 'Looked into it' },
+      ]).flat();
+    const titles = new ChatTitles({
+      db,
+      adapter: {
+        oneShot: async (o) => {
+          replies.push(o.sessionId);
+          return 'I think a good title would be Safari login';
+        },
+      },
+      enabled: () => true,
+      run: () => ({ claudePath: '/claude', env: {} }),
+      conversation: async () => conversation(),
+      titleChanged: () => {},
+      emit: () => {},
+      now: () => now,
+    });
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
+    };
+    const turn = async () => {
+      messages++;
+      titles.turnEnded('c', '/w');
+      await flush();
+    };
+    try {
+      titles.started('c', '/w', 'Fix the Safari login redirect');
+      await turn();
+      expect(replies).toHaveLength(1);
+      expect(db.titleFailure('c')).toEqual({ failures: 1, retryAt: now + TITLE_RETRY_BASE_MS });
+      // Every turn end inside the wait pays for nothing.
+      await turn();
+      await turn();
+      expect(replies).toHaveLength(1);
+      now += TITLE_RETRY_BASE_MS;
+      await turn();
+      expect(replies).toHaveLength(2);
+      expect(db.titleFailure('c')).toEqual({
+        failures: 2,
+        retryAt: now + 2 * TITLE_RETRY_BASE_MS,
+      });
+      now += TITLE_RETRY_BASE_MS;
+      await turn();
+      expect(replies).toHaveLength(2);
+    } finally {
+      titles.dispose();
+      db.close();
+    }
+  });
+
+  it('a valid answer starts over; a user request neither waits nor counts', async () => {
+    const h = harness();
+    try {
+      h.titles.started('c', '/w', 'Repair login');
+      h.exchange();
+      await h.end();
+      h.calls[0]!.resolve('not json');
+      await h.flush();
+      expect(h.db.titleFailure('c')?.failures).toBe(1);
+      // Asked for during the wait: it runs, and its failure doesn't lengthen the wait.
+      const failing = h.titles.regenerate('c', '/w');
+      const rejected = expect(failing).rejects.toThrow('Invalid title response');
+      await h.flush();
+      h.calls[1]!.resolve('still not json');
+      await rejected;
+      expect(h.db.titleFailure('c')?.failures).toBe(1);
+      const suggested = h.titles.regenerate('c', '/w');
+      await h.flush();
+      await h.answer('Login repair');
+      expect(await suggested).toEqual({ title: 'Login repair', changed: true });
+      expect(h.db.titleFailure('c')).toBeUndefined();
+    } finally {
+      h.close();
+    }
+  });
+
+  it('a timeout counts as a failure; an ended chat does not', async () => {
+    const db = openDb(':memory:');
+    const timers = new ManualTimers();
+    const pending: AbortSignal[] = [];
+    const titles = new ChatTitles({
+      db,
+      adapter: {
+        oneShot: (o) => {
+          pending.push(o.signal);
+          return new Promise(() => {});
+        },
+      },
+      enabled: () => true,
+      run: () => ({ claudePath: '/claude', env: {} }),
+      conversation: async () => [
+        { id: 'u', role: 'user', text: 'Repair Safari login' },
+        { id: 'a', role: 'assistant', text: 'Investigating the redirect' },
+      ],
+      titleChanged: () => {},
+      emit: () => {},
+      timers,
+      now: timers.now,
+    });
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      titles.started('c', '/w', 'Repair Safari login');
+      titles.turnEnded('c', '/w');
+      await flush();
+      titles.forget('c');
+      await flush();
+      expect(pending[0]!.aborted).toBe(true);
+      expect(db.titleFailure('c')).toBeUndefined();
+      titles.turnEnded('c', '/w');
+      await flush();
+      timers.advance(TITLE_TIMEOUT_MS);
+      await flush();
+      expect(pending[1]!.aborted).toBe(true);
+      expect(db.titleFailure('c')?.failures).toBe(1);
+    } finally {
+      titles.dispose();
+      db.close();
+    }
+  });
+});
+
+it('gives Codex requests a longer timeout than Claude requests', async () => {
+  const db = openDb(':memory:');
+  const timers = new ManualTimers();
+  const signals = new Map<string, AbortSignal>();
+  const titles = new ChatTitles({
+    db,
+    adapter: {
+      oneShot: (o) => {
+        signals.set(o.sourceSessionId ?? 'claude', o.signal);
+        return new Promise(() => {});
+      },
+    },
+    enabled: () => true,
+    run: () => ({ claudePath: '/claude', env: {} }),
+    conversation: async () => [
+      { id: 'u', role: 'user', text: 'Repair Safari login' },
+      { id: 'a', role: 'assistant', text: 'Investigating the redirect' },
+    ],
+    titleChanged: () => {},
+    emit: () => {},
+    timers,
+    now: timers.now,
+  });
+  const codex = 'codex-00000000-0000-0000-0000-000000000002';
+  try {
+    for (const id of ['c', codex]) {
+      titles.started(id, '/w', 'Repair Safari login');
+      titles.turnEnded(id, '/w');
+    }
+    for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
+    timers.advance(TITLE_TIMEOUT_MS);
+    expect(signals.get('claude')!.aborted).toBe(true);
+    expect(signals.get(codex)!.aborted).toBe(false);
+    timers.advance(CODEX_TITLE_TIMEOUT_MS - TITLE_TIMEOUT_MS);
+    expect(signals.get(codex)!.aborted).toBe(true);
+  } finally {
+    titles.dispose();
+    db.close();
+  }
+});
+
+describe('requests the user makes', () => {
+  it('take the place of an automatic check still waiting: one call', async () => {
+    const h = harness();
+    try {
+      h.exchange();
+      // Two chats hold both slots, so the third chat's automatic check waits.
+      for (const id of ['a', 'b', 'c']) h.titles.started(id, '/w', 'Repair login');
+      for (const id of ['a', 'b', 'c']) h.titles.turnEnded(id, '/w');
+      await h.flush();
+      expect(h.calls).toHaveLength(2);
+      const result = h.titles.regenerate('c', '/w', true);
+      h.calls[0]!.resolve('{"title":null}');
+      await h.flush();
+      expect(h.calls).toHaveLength(3);
+      expect(h.calls[2]!.options.systemPrompt).toBe(TITLE_SUGGEST_PROMPT);
+      h.calls[2]!.resolve('{"title":"Login repair"}');
+      expect(await result).toEqual({ title: 'Login repair', changed: true });
+      h.calls[1]!.resolve('{"title":null}');
+      await h.flush();
+      expect(h.calls).toHaveLength(3);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('take a new name a running automatic check saves, without another call', async () => {
+    const h = harness();
+    try {
+      h.titles.started('c', '/w', 'Repair login');
+      h.exchange();
+      await h.end();
+      const result = h.titles.regenerate('c', '/w', true);
+      await h.answer('Login repair');
+      expect(await result).toEqual({ title: 'Login repair', changed: true });
+      expect(h.calls).toHaveLength(1);
+    } finally {
+      h.close();
+    }
+  });
+
+  it('ask again after a running automatic check that kept the name', async () => {
+    const h = harness();
+    try {
+      h.titles.started('c', '/w', 'Repair login');
+      h.exchange();
+      await h.end();
+      const result = h.titles.regenerate('c', '/w', true);
+      await h.answer(null);
+      expect(h.calls).toHaveLength(2);
+      await h.answer('Login repair');
+      expect(await result).toEqual({ title: 'Login repair', changed: true });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('share one call when repeated while it runs', async () => {
+    const h = harness();
+    try {
+      h.exchange();
+      const first = h.titles.regenerate('c', '/w');
+      const second = h.titles.regenerate('c', '/w');
+      await h.flush();
+      expect(h.calls).toHaveLength(1);
+      await h.answer('Login repair');
+      expect(await first).toEqual({ title: 'Login repair', changed: true });
+      expect(await second).toEqual({ title: 'Login repair', changed: true });
+    } finally {
+      h.close();
+    }
+  });
+
+  it('go on when the chat is ended', async () => {
+    const h = harness();
+    try {
+      h.exchange();
+      const result = h.titles.regenerate('c', '/w');
+      await h.flush();
+      h.titles.forget('c');
+      expect(h.calls[0]!.options.signal.aborted).toBe(false);
+      await h.answer('Login repair');
+      expect(await result).toEqual({ title: 'Login repair', changed: true });
+    } finally {
+      h.close();
+    }
+  });
+});
+
+it('never names a chat automatically that has no Threadgarden title (a chat moved here)', async () => {
+  const h = harness();
+  try {
+    h.exchange();
+    await h.end();
+    expect(h.calls).toHaveLength(0);
   } finally {
     h.close();
   }

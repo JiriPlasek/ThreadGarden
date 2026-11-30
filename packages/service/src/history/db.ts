@@ -807,8 +807,8 @@ export class Db implements LiveRegistry {
   }
 
   /**
-   * Removes a session's row, index text, "Your turn" state and permission
-   * mode. `meta`, `drafts` and `sent_images` are kept on purpose (cheap, and a
+   * Removes a session's row, index text, "Your turn" state, permission mode
+   * and naming schedule. `meta`, `drafts` and `sent_images` are kept on purpose (cheap, and a
    * Threadgarden title or image tag survives a transcript that reappears).
    */
   deleteSession(sessionId: string): void {
@@ -819,6 +819,7 @@ export class Db implements LiveRegistry {
       this.raw.prepare('DELETE FROM sidebar_order WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM sidebar_seen WHERE session_id = ?').run(sessionId);
       this.forgetPermissionMode(sessionId);
+      this.forgetTitleSchedule(sessionId);
       this.raw.prepare('DELETE FROM fts_gen WHERE session_id = ?').run(sessionId);
       this.deleteFtsRowids(this.ftsRows(sessionId).map((r) => r.rowid));
       this.deleteStatsRows(sessionId);
@@ -953,6 +954,36 @@ export class Db implements LiveRegistry {
         `INSERT INTO title_checks VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET user_id=excluded.user_id, user_count=excluded.user_count, checked_at=excluded.checked_at`,
       )
       .run(sessionId, check.userId, check.userCount, check.checkedAt);
+  }
+
+  /** Failed automatic naming attempts in a row, and when the next may run. */
+  titleFailure(sessionId: string): { failures: number; retryAt: number } | undefined {
+    const row = this.raw
+      .prepare('SELECT failures, retry_at FROM title_failures WHERE session_id = ?')
+      .get(sessionId);
+    return row ? { failures: row.failures as number, retryAt: row.retry_at as number } : undefined;
+  }
+
+  setTitleFailure(sessionId: string, failure: { failures: number; retryAt: number }): void {
+    this.raw
+      .prepare(
+        `INSERT INTO title_failures VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET failures=excluded.failures, retry_at=excluded.retry_at`,
+      )
+      .run(sessionId, failure.failures, failure.retryAt);
+  }
+
+  clearTitleFailure(sessionId: string): void {
+    this.raw.prepare('DELETE FROM title_failures WHERE session_id = ?').run(sessionId);
+  }
+
+  /**
+   * The chat's naming schedule (last check, failed attempts) is gone with it:
+   * deleted, or moved to another machine. Its title revision stays with `meta`,
+   * which is kept on purpose (`deleteSession`).
+   */
+  forgetTitleSchedule(sessionId: string): void {
+    this.raw.prepare('DELETE FROM title_checks WHERE session_id = ?').run(sessionId);
+    this.clearTitleFailure(sessionId);
   }
 
   /** The small model's title; `null` clears it. */

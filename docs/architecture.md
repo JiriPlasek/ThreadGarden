@@ -458,7 +458,10 @@ service and the UI; the service validates every request.
   `claude.account`, `.signIn`, `.signInCode`, `.signInCancel` and `.signOut`,
   the event `claude.account`, `signIn` on a system item, the errors `LOGIN_FAILED`,
   `LOGIN_NOT_STARTED` and `LOGIN_UNSUPPORTED`, and the capability
-  `claude-login` ("Signing in to Claude" under Lifecycle).
+  `claude-login` ("Signing in to Claude" under Lifecycle). Protocol 15 adds
+  `chat.regenerateTitle`, the error `TITLE_GENERATION_FAILED` and the
+  capability `title-suggest` (the Rename dialog's wand and Regenerate name,
+  shown only for a machine with it; see Chat titles).
   The Timeline adds `chat.timeline`, `chat.timelineDetail` and
   `chat.timelineClose` (no protocol bump: a desktop facing a machine without
   them gets `METHOD_NOT_FOUND`, shows "Timeline needs a newer service" and
@@ -739,28 +742,51 @@ current name is adequate or the task is still unclear.
 An initial check runs after the first substantive user message receives a reply.
 The next check requires three additional substantive user messages; subsequent
 checks require five additional messages and at least 30 minutes since the last valid check. Checkpoints survive service restarts;
-opening a chat alone never generates a title. A failed check keeps the old
-name and does not consume the refinement interval. Existing native names are
-not automatically taken over. A native rename relinquishes automatic naming,
-and names set in Threadgarden are protected by an atomic revision even when
-renamed away and back while a request is running.
+opening a chat alone never generates a title. The answer is read as JSON even
+inside a Markdown code fence or a sentence. A failed check (a malformed
+answer, a timeout, a provider error) keeps the old name and does not consume
+the refinement interval, but the next automatic check waits 5 minutes,
+doubling with each failure in a row up to 6 hours (`title_failures`), so a
+chat whose naming keeps failing does not pay for a call at every turn end; a
+valid answer starts over. Existing native names are not automatically taken
+over. A native rename relinquishes automatic naming, and names set in
+Threadgarden are protected by an atomic revision even when renamed away and
+back while a request is running. A name no one chose is no rename: one of
+Threadgarden's own, or a Codex thread's first message (Codex's TUI names a
+thread after it until its generated title comes; that title can't be told
+from a `/rename`, so it counts as the user's). The naming schedule
+(`title_checks`, `title_failures`) goes with a deleted chat and with one moved
+to another machine; like the rest of Threadgarden's metadata, the name stays
+with the old copy, so a moved chat is not named automatically on the target.
 
 The magic wand beside the **Rename chat** field (also opened with F2) suggests
 a name into the draft only. Saving remains explicit; cancelling keeps the
 saved name and suggestion requests do not advance automatic checkpoints.
+`chat.regenerateTitle` suggests unless the client asks to save (`apply`).
 
-**Regenerate name** in the chat header explicitly checks the current
-conversation, including old and paused chats, without resuming them. It works
-when automatic naming is off and can replace a custom name, but a newer
+**Regenerate name** in the chat header asks for a new name and saves it,
+including for old and paused chats, without resuming them. Both use a prompt
+without the automatic check's "keep the current name" answer, so a click
+always asks for a name; when the answer is the current name the header says
+so. It works when automatic naming is off. A chat the user named keeps the
+new name as their own (automatic naming stays off until they clear the name
+in Rename); a chat named automatically gets it as its generated name. A newer
 message or intervening rename prevents stale work from overwriting it.
 Requests are serialized per chat, with at most two running globally and a
-20-second timeout covering preparation as well as model work. Names remain
-Threadgarden metadata; no native transcript or title is written.
+timeout covering preparation as well as model work (20 seconds for Claude,
+30 for Codex, which starts an app-server per request). A request takes the
+place of the chat's automatic check still waiting, takes a new name a running
+one saves, and is shared by a repeat while it runs, so a click is not billed
+twice; ending the chat cancels its automatic check but not a request the user
+made. Names remain Threadgarden metadata; no native transcript or title is
+written.
 
 Claude title requests use one tool-less, nonpersistent Agent SDK query through
 `haiku`, with the user's authentication. Settings that could route the query
 elsewhere still skip it (Ruling R33). Codex uses the original conversation's
-model, provider and login in an ephemeral native thread with tools, extensions,
+provider and login, on the model its catalog describes as fast and affordable
+(when the chat uses OpenAI's own provider; else the chat's model) at the
+lowest reasoning effort the model lists, in an ephemeral native thread with tools, extensions,
 MCP servers and project instructions disabled, and verified read-only
 permissions. Title query processes are hidden from external chat listings
 while running and for 15 seconds afterwards. Naming never sends a message to

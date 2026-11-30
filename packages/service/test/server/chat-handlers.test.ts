@@ -535,7 +535,9 @@ it('regenerates an old chat name from its conversation without starting or resum
   await start(adapter);
   await ok('settings.set', { autoTitles: false });
   await ok('meta.update', { sessionId: 'old-chat', customTitle: 'Old name' });
-  expect(await ok('chat.regenerateTitle', { sessionId: 'old-chat', cwd: '/untrusted' })).toEqual({
+  expect(
+    await ok('chat.regenerateTitle', { sessionId: 'old-chat', apply: true, cwd: '/untrusted' }),
+  ).toEqual({
     title: 'Fix Safari callback handling',
     changed: true,
   });
@@ -546,6 +548,20 @@ it('regenerates an old chat name from its conversation without starting or resum
   expect(adapter.oneShots[0]!.prompt).toContain('answer 2');
   const opened = await ok<Opened>('chat.open', { sessionId: 'old-chat', tail: 100 });
   expect(opened.summary).toMatchObject({ title: 'Fix Safari callback handling', live: false });
+});
+
+it('suggests by default: a client must ask to save the name', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'old-chat', 3);
+  adapter.oneShotReply = async () => JSON.stringify({ title: 'Suggested callback repair' });
+  await start(adapter);
+  await ok('meta.update', { sessionId: 'old-chat', customTitle: 'Saved name' });
+  expect(await ok('chat.regenerateTitle', { sessionId: 'old-chat' })).toEqual({
+    title: 'Suggested callback repair',
+    changed: true,
+  });
+  const opened = await ok<Opened>('chat.open', { sessionId: 'old-chat', tail: 100 });
+  expect(opened.summary).toMatchObject({ title: 'Saved name' });
 });
 
 it('suggests a name for a paused chat without saving or starting a conversation', async () => {

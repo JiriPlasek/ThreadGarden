@@ -11,6 +11,7 @@ import {
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
   SHELL_CAPABILITY,
+  TITLE_SUGGEST_CAPABILITY,
   PROTOCOL_VERSION,
   UPDATE_CAPABILITY,
   draftWithReturned,
@@ -345,6 +346,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   // API-key-only build never offers a claude.ai sign-in.
   const claudeLoginCapability =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
+  // Names on request (`chat.regenerateTitle`) need history to name chats from.
+  const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
   /** A worker in WSL: only a headless machine is ever one. */
@@ -421,6 +424,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CONFIG_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...titleCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
           ]
@@ -431,6 +435,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CONFIG_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...titleCapability,
           ],
       // The platform stays linux, as its paths are; the app shows it as Windows (WSL).
       ...(wsl ? { host: 'wsl' as const } : {}),

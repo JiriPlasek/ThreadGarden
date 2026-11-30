@@ -25,7 +25,7 @@ import type {
   PromptSuggestion,
   QueuedMessage,
 } from '@threadgarden/protocol';
-import { MOVE_ERRORS, PERMISSION_MODES } from '@threadgarden/protocol';
+import { MOVE_ERRORS, PERMISSION_MODES, TITLE_ERRORS } from '@threadgarden/protocol';
 import {
   realTimers,
   type LiveSession,
@@ -587,13 +587,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
     const summary = catalog.summary(p.sessionId);
     if (!summary?.cwd) throw new ServiceError('NOT_FOUND', `Unknown chat ${p.sessionId}`);
-    if (!deps.titles)
-      throw new ServiceError('TITLE_GENERATION_FAILED', 'Chat naming is unavailable');
+    if (!deps.titles) throw new ServiceError(TITLE_ERRORS.failed, 'Chat naming is unavailable');
     try {
-      return await deps.titles.regenerate(p.sessionId, summary.cwd, p.apply);
+      // A suggestion unless the client asks to save it.
+      return await deps.titles.regenerate(p.sessionId, summary.cwd, p.apply === true);
     } catch {
       throw new ServiceError(
-        'TITLE_GENERATION_FAILED',
+        TITLE_ERRORS.failed,
         'Could not generate a chat name. Your current name was kept. Try again.',
       );
     }
@@ -910,7 +910,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   router.register('chat.end', async (p) => {
     if (host.get(p.sessionId)) {
-      deps.titles?.forget(p.sessionId); // cancel naming work belonging to the ended process
+      // Its automatic name check goes with the process; a name the user asked for doesn't.
+      deps.titles?.forget(p.sessionId);
       release(p.sessionId);
       const timers = deps.timers ?? realTimers;
       let timer: unknown;
