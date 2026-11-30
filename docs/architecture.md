@@ -749,40 +749,50 @@ be known by starting Codex), the folder, another process holding the chat
 (`TASKS_RUNNING`: ending would kill or drop them), and the strict history read of
 an established chat (`NO_HISTORY` when nothing is readable). The export is written
 once before anything stops, so a disk that refuses it refuses early. Only then is
-an owned source's turn stopped (bounded at ten seconds, `STOP_FAILED` leaves it
-running), what the stopped turn added read from the same session (same item ids),
-and the source ended exactly as `chat.end` ends it: the host lets it go, its
-cached history is dropped and it is indexed. The move lock is held throughout, so
-sends, wake-ups and moves wait (`MOVING`).
+an owned source's turn stopped, and nothing refuses after that: if the turn has
+not stopped within ten seconds, `STOP_FAILED` says that nothing else changed and
+the chat still runs. What the stopped turn added is read from the same session
+(same item ids, so nothing twice), and the source is ended exactly as `chat.end`
+ends it: the host lets it go, its cached history is dropped and it is indexed. The
+move lock is held throughout, so sends, wake-ups and moves wait (`MOVING`).
 
 The export is `<dataDir>/handoffs/<target>/history.md` (folder 0700, file 0600),
 a folder per target so a Claude target gets exactly that folder as an additional
 directory of its first process (`additionalDirectories`) and reads it without a
 permission prompt; a resume or restart never gets it again. What it holds, as the
-confirmation says: user and assistant messages (one over 20,000 characters keeps
-its start and end), each tool call's input and output trimmed to its first and
-last 20 lines (lines and the whole capped), messages still queued as "Pending
-instructions" (they also return to the source's message box, as with any stop),
-turns newest first, and the oldest turns left out past 120,000 characters (the
-file says how many). Thinking, images and opaque provider records are not copied.
-Section headings carry a random marker and tool input and output sit in code
-fences longer than any backtick run inside them, so text from a tool or a file
-can't pass for a turn. The target's first message names the file's path as it is.
-The file is deleted when the target's first turn ends; a sweep at start and then
-hourly removes any left behind for an hour that no running target reads (and the
-single `<target>.md` files of the first build).
+confirmation says: the chat's title and folder path; user and assistant messages,
+subagents' too (one over 12,000 characters or 400 lines keeps its start and end;
+lines over 1,000 characters are wrapped); each tool call's input and output, task
+lists and notes trimmed to their first and last 15 lines (each line and the whole
+capped); messages still queued as "Pending instructions", newest kept first within
+12,000 characters (they also return to the source's message box, as with any
+stop); then turns newest first, rendered only while they fit. The whole file is
+capped at 60,000 characters and 1,800 lines, so it fits one call of Claude Code's
+Read tool (2,000 lines, 25,000 tokens); the file says how many turns and queued
+messages were left out. Thinking, images and opaque provider records are not
+copied, and terminal escapes and control characters are removed. Section headings
+carry a random marker, and every message, tool input and output sits in a code
+fence longer than any backtick run inside it, so text from a tool or a file can't
+pass for a turn and a trimmed message leaves no fence open. The target's first
+message names the file's path as it is. The file is deleted once the target ends
+a turn that succeeded; a failed one (a limit, a sign-in, an overloaded API) leaves
+it for the retry. A sweep at start and then hourly removes a file whose target
+this machine doesn't know after an hour, any file after a week, and the single
+`<target>.md` files of the first build.
 
-A local `chat_continuations` row links source and target, written only once the
-target exists (`host.create` returned), so no link names a chat that never
-started. `chat.open` returns `continuationLinks` without chats this machine no
-longer knows (a target that failed to start, gone after a restart; such a row is
+A local `chat_continuations` row links source and target. It is written just
+before the target starts (a failed start forgets it), so a retry finds a target
+that started even if a later step failed, and nothing after the start fails the
+request. `chat.open` returns `continuationLinks` only for chats this machine knows
+(a target that failed to start and is gone after a restart is hidden, and its row
 forgotten after a day), and `chat.continuation` sends both chats' links when a
-target starts, so every open view updates. Links stay on their machine: a moved
+target starts, so every open view updates. A chat that already continued is not
+offered Continue again; it shows its link. Links stay on their machine: a moved
 chat's links are not carried, and the moved-away copy left here still opens (it
-names where the chat went). Client-chosen target ids make retries idempotent; a
-recorded target this machine no longer knows is started again. The phone core
-refuses local `chat.continue` (it runs no agents); a remote machine's scope
-handles it normally.
+names where the chat went). Client-chosen target ids make retries idempotent (the
+desktop keeps a chat's target id until a continuation succeeds); a recorded target
+this machine no longer knows is started again. The phone core refuses local
+`chat.continue` (it runs no agents); a remote machine's scope handles it normally.
 
 **Chat titles** (v1.2). Claude Code titles only its terminal sessions, so a
 chat Threadgarden starts gets a provisional title at once: the first sentence of the
