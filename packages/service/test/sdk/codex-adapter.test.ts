@@ -8,6 +8,7 @@ import { SessionHost } from '../../src/chat/session-host.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import { CodexAdapter, codexPermissions } from '../../src/sdk/codex-adapter.js';
 import type { CodexConnection, ConnectCodex } from '../../src/sdk/codex-client.js';
+import { fastCodexChoice } from '../../src/sdk/codex-one-shot.js';
 import { MultiAdapter } from '../../src/sdk/multi-adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry } from '../chat/live-helpers.js';
@@ -47,7 +48,11 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
         if (typeof response === 'function') return response(params as Rec);
         if (response) return response;
         if (method === 'thread/start' || method === 'thread/resume')
-          return { thread: { id: 'thread-123' }, model: 'test-model', sandbox: { type: 'readOnly' } };
+          return {
+            thread: { id: 'thread-123' },
+            model: 'test-model',
+            sandbox: { type: 'readOnly' },
+          };
         if (method === 'turn/start') return { turn: { id: `turn-${++turns}` } };
         if (method === 'account/read') return { account: { type: 'chatgpt', planType: 'pro' } };
         if (method === 'model/list')
@@ -944,4 +949,88 @@ it('closes a Codex title query on cancellation', async () => {
   controller.abort(new Error('cancelled'));
   await rejected;
   expect(h.connections.at(-1)!.client.close).toHaveBeenCalled();
+});
+
+describe('fastCodexChoice', () => {
+  const model = (value: string, description: string, efforts: string[], isDefault = false) => ({
+    value: `codex:${value}`,
+    displayName: value,
+    description,
+    supportedEffortLevels: efforts,
+    ...(isDefault ? { isDefault: true } : {}),
+  });
+  const catalog = [
+    model('big', 'Fast, go-to model for coding and everyday work.', ['low', 'high'], true),
+    model('old-small', 'Legacy fast model for simpler tasks.', ['low', 'medium']),
+    model('small', 'Fast and affordable model for easier tasks.', ['minimal', 'low', 'high']),
+  ];
+
+  it("takes the catalog's newest fast model at its lowest effort on OpenAI's provider", () => {
+    expect(fastCodexChoice(catalog, 'codex:big', true)).toEqual({
+      model: 'codex:small',
+      effort: 'minimal',
+    });
+  });
+
+  it("keeps the chat's model on another provider, at its lowest effort", () => {
+    expect(fastCodexChoice(catalog, 'codex:big', false)).toEqual({
+      model: 'codex:big',
+      effort: 'low',
+    });
+    // The default model's levels, when the chat names none.
+    expect(fastCodexChoice(catalog, 'codex:default', false)).toEqual({
+      model: 'codex:default',
+      effort: 'low',
+    });
+  });
+
+  it('names no effort when the catalog says nothing of the model', () => {
+    expect(fastCodexChoice([], 'codex:local-model', true)).toEqual({ model: 'codex:local-model' });
+  });
+});
+
+it('runs a fast Codex title request on the catalog fast model at its lowest effort', async () => {
+  const h = harness({
+    'config/read': { config: {} },
+    'model/list': {
+      data: [
+        {
+          model: 'big',
+          displayName: 'Big',
+          description: 'Our most capable model.',
+          isDefault: true,
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'xhigh' }],
+        },
+        {
+          model: 'small',
+          displayName: 'Small',
+          description: 'Fast and affordable model for easier tasks.',
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+        },
+      ],
+    },
+  });
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:big',
+    fast: true,
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: new AbortController().signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  expect(c.calls.find((x) => x.method === 'thread/start')!.params.model).toBe('small');
+  expect(c.calls.find((x) => x.method === 'turn/start')!.params.effort).toBe('low');
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    item: { id: 'answer', type: 'agentMessage', text: '{"title":"Small"}' },
+  });
+  c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
+  expect(await answer).toBe('{"title":"Small"}');
 });

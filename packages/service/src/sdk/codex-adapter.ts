@@ -851,7 +851,7 @@ export class CodexAdapter {
     );
   }
   oneShot(options: OneShotOptions, modelProvider?: string): Promise<string> {
-    return codexOneShot(options, this.connect, modelProvider);
+    return codexOneShot(options, this.connect, modelProvider, readCodexModels);
   }
   async models(env: NodeJS.ProcessEnv): Promise<ModelInfo[]> {
     const client = this.connect(

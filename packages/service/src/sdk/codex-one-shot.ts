@@ -1,6 +1,6 @@
 /** Isolated title requests follow Codex's own temporary_structured_request.rs (v0.171). */
-import type { OneShotOptions } from './adapter.js';
-import { initializeCodex, type ConnectCodex } from './codex-client.js';
+import type { ModelInfo, OneShotOptions } from './adapter.js';
+import { initializeCodex, type CodexConnection, type ConnectCodex } from './codex-client.js';
 import { rec, str } from './codex-events.js';
 import { codexModel } from './providers.js';
 
@@ -29,10 +29,47 @@ const disabledFeatures = [
   'view_image',
 ];
 
+/** Codex's reasoning levels, lowest first. */
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+/**
+ * How Codex's catalog describes its models for quick, cheap work ("Fast and
+ * affordable model for easier tasks"). The catalog has no flag for it, so a
+ * catalog without such a model keeps the chat's own.
+ */
+const FAST_MODEL =
+  /\bfast\b.*\b(affordable|cheap|easier|simpler|lightweight)\b|\b(affordable|cheap)\b.*\bfast\b/i;
+const OLDER_MODEL = /\b(legacy|previous generation|deprecated)\b/i;
+
+/**
+ * The model and reasoning effort for a quick Codex request (`fast`): the
+ * catalog's fast model, the newest first, when the chat uses OpenAI's own
+ * provider (another provider's models are not in that catalog); else the
+ * chat's model. The effort is the lowest the model offers; none is named when
+ * the catalog doesn't say, rather than one the model may refuse.
+ */
+export const fastCodexChoice = (
+  models: ModelInfo[],
+  chatModel: string,
+  openaiProvider: boolean,
+): { model: string; effort?: string } => {
+  const fast = openaiProvider ? models.filter((m) => FAST_MODEL.test(m.description)) : [];
+  const picked = fast.find((m) => !OLDER_MODEL.test(m.description)) ?? fast[0];
+  const model = picked?.value ?? chatModel;
+  const info =
+    picked ??
+    models.find((m) => m.value === chatModel) ??
+    (chatModel === 'codex:default' ? models.find((m) => m.isDefault) : undefined);
+  const levels = info?.supportedEffortLevels ?? [];
+  const effort = EFFORT_ORDER.find((e) => levels.includes(e));
+  return { model, ...(effort ? { effort } : {}) };
+};
+
 export const codexOneShot = async (
   options: OneShotOptions,
   connect: ConnectCodex,
   modelProvider?: string,
+  /** The catalog (`readCodexModels`), for `fast`. */
+  models?: (client: CodexConnection) => Promise<ModelInfo[]>,
 ): Promise<string> => {
   options.signal.throwIfAborted();
   let threadId: string | undefined;
@@ -95,9 +132,19 @@ export const codexOneShot = async (
       project_doc_max_bytes: 0,
       mcp_servers: servers,
     };
+    // A catalog that can't be read leaves the chat's model, at the configuration's effort.
+    const choice =
+      options.fast && models
+        ? fastCodexChoice(
+            await models(client).catch(() => []),
+            options.model,
+            !modelProvider || modelProvider === 'openai',
+          )
+        : { model: options.model };
+    options.signal.throwIfAborted();
     const result = await client.request('thread/start', {
       cwd: options.cwd,
-      ...(codexModel(options.model) ? { model: codexModel(options.model) } : {}),
+      ...(codexModel(choice.model) ? { model: codexModel(choice.model) } : {}),
       ...(modelProvider ? { modelProvider } : {}),
       baseInstructions: options.systemPrompt,
       developerInstructions: '',
@@ -119,6 +166,7 @@ export const codexOneShot = async (
     await client.request('turn/start', {
       threadId,
       input: [{ type: 'text', text: options.prompt, text_elements: [] }],
+      ...(choice.effort ? { effort: choice.effort } : {}),
       permissions: ':read-only',
       runtimeWorkspaceRoots: [],
     });

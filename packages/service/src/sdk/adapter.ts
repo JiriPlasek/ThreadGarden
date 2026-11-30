@@ -123,6 +123,13 @@ export type OneShotOptions = {
   systemPrompt: string;
   /** A Claude model alias/id, or a provider-qualified `codex:` model. */
   model: string;
+  /**
+   * Codex: run on the catalog's fast model (when the chat uses OpenAI's own
+   * provider) at the lowest reasoning effort it offers, instead of `model` at
+   * the configuration's effort, which may be high enough to outlast the
+   * caller's timeout. Claude callers name a small model themselves.
+   */
+  fast?: boolean;
   cwd: string;
   /** The same environment as the user's sessions (Threadgarden's API key included). */
   env: Record<string, string | undefined>;
