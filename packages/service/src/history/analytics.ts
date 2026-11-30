@@ -56,14 +56,15 @@ const chatIndex = (chats: readonly ChatTitle[]): Map<string, ChatTitle> => {
 };
 
 const chatsFromDb = (db: Db, ids?: string[]): ChatTitle[] =>
-  (ids?.length === 0 ? [] : db.listSessions(ids ? { ids } : {}, 1_000_000, undefined).items).map(
-    (r) => ({
-      sessionId: r.sessionId,
-      title: titleFor(r),
-      projectId: r.projectId,
-      projectName: baseName(r.cwd ?? r.projectId),
-    }),
-  );
+  (ids?.length === 0
+    ? []
+    : db.listSessions(ids ? { ids } : {}, 1_000_000, undefined, { tokens: false }).items
+  ).map((r) => ({
+    sessionId: r.sessionId,
+    title: titleFor(r),
+    projectId: r.projectId,
+    projectName: baseName(r.cwd ?? r.projectId),
+  }));
 
 type Row = Record<string, unknown>;
 const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v ?? 0)) || 0;
