@@ -977,8 +977,10 @@ describe('fastCodexChoice', () => {
       model: 'codex:big',
       effort: 'low',
     });
-    // The default model's levels, when the chat names none.
-    expect(fastCodexChoice(catalog, 'codex:default', false)).toEqual({
+    // Not the catalog's default model's levels: that is OpenAI's default, not the provider's.
+    expect(fastCodexChoice(catalog, 'codex:default', false)).toEqual({ model: 'codex:default' });
+    // On OpenAI's provider the default model's levels are the chat's.
+    expect(fastCodexChoice([catalog[0]!], 'codex:default', true)).toEqual({
       model: 'codex:default',
       effort: 'low',
     });
@@ -1033,4 +1035,92 @@ it('runs a fast Codex title request on the catalog fast model at its lowest effo
   });
   c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
   expect(await answer).toBe('{"title":"Small"}');
+});
+
+describe('fastCodexChoice over catalogs shaped like the real one', () => {
+  const real = (rows: [string, string, string[], boolean?][]) =>
+    rows.map(([id, description, efforts, isDefault]) => ({
+      value: `codex:${id}`,
+      displayName: id,
+      description,
+      supportedEffortLevels: efforts,
+      ...(isDefault ? { isDefault: true } : {}),
+    }));
+  const all = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+  it('finds the fast model of a catalog like Codex 0.171', () => {
+    const catalog = real([
+      ['gpt-6.2-sol', 'Fast, go-to model for coding and everyday work.', all, true],
+      ['gpt-6.2-astra', 'Our most capable model for complex coding and professional work.', all],
+      [
+        'gpt-6.1-terra',
+        'Efficient model that excels at visual understanding and computer use.',
+        all,
+      ],
+      ['gpt-6.1-sol', 'Previous generation model for coding and everyday work.', all],
+      ['gpt-6-luna', 'Fast and affordable model for easier tasks.', all.slice(0, 5)],
+      ['gpt-5.6-luna', 'Legacy fast model for simpler tasks.', all.slice(0, 5)],
+    ]);
+    expect(fastCodexChoice(catalog, 'codex:gpt-6.2-astra', true)).toEqual({
+      model: 'codex:gpt-6-luna',
+      effort: 'low',
+    });
+  });
+
+  it('reads "cheaper, faster" and a mini model id too', () => {
+    const cheaper = real([
+      ['big', 'Most capable.', all, true],
+      ['quickie', 'Cheaper, faster responses for simple work.', ['minimal', 'low']],
+    ]);
+    expect(fastCodexChoice(cheaper, 'codex:big', true)).toEqual({
+      model: 'codex:quickie',
+      effort: 'minimal',
+    });
+    const mini = real([
+      ['big', 'Most capable.', all, true],
+      ['gpt-9-mini', 'A smaller model.', ['low']],
+      ['gemini-like', 'Fast at everything.', ['low']],
+    ]);
+    expect(fastCodexChoice(mini, 'codex:big', true).model).toBe('codex:gpt-9-mini');
+  });
+});
+
+it("takes the provider from Codex's configuration when the chat has none recorded", async () => {
+  const h = harness({
+    'config/read': { config: { model_provider: 'local-llm' } },
+    'model/list': {
+      data: [
+        {
+          model: 'small',
+          displayName: 'Small',
+          description: 'Fast and affordable model for easier tasks.',
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }],
+        },
+      ],
+    },
+  });
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:default',
+    fast: true,
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: new AbortController().signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  // Not OpenAI's catalog model, nor an effort that catalog lists.
+  expect(c.calls.find((x) => x.method === 'thread/start')!.params.model).toBeUndefined();
+  expect(c.calls.find((x) => x.method === 'turn/start')!.params.effort).toBeUndefined();
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    item: { id: 'answer', type: 'agentMessage', text: '{"title":"T"}' },
+  });
+  c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
+  expect(await answer).toBe('{"title":"T"}');
 });

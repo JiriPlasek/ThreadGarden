@@ -33,32 +33,46 @@ const disabledFeatures = [
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 /**
  * How Codex's catalog describes its models for quick, cheap work ("Fast and
- * affordable model for easier tasks"). The catalog has no flag for it, so a
- * catalog without such a model keeps the chat's own.
+ * affordable model for easier tasks", "Cheaper, faster ..."): both a speed and
+ * a cost word. The catalog has no flag for it, so the words, or a `mini` in
+ * the model's id, are what there is; a catalog without such a model keeps the
+ * chat's own.
  */
-const FAST_MODEL =
-  /\bfast\b.*\b(affordable|cheap|easier|simpler|lightweight)\b|\b(affordable|cheap)\b.*\bfast\b/i;
-const OLDER_MODEL = /\b(legacy|previous generation|deprecated)\b/i;
+const FAST_WORD = /\b(fast|faster|fastest|quick|quicker|quickest)\b/i;
+const CHEAP_WORD =
+  /\b(cheap|cheaper|cheapest|affordable|inexpensive|low[- ]cost|lightweight|easier|simpler)\b/i;
+const MINI_ID = /(^|[-_.:/])mini($|[-_.])/i;
+const OLDER_MODEL = /\b(legacy|previous generation|deprecated|older)\b/i;
+
+const isFastModel = (m: ModelInfo): boolean =>
+  (FAST_WORD.test(m.description) && CHEAP_WORD.test(m.description)) ||
+  MINI_ID.test(m.value.replace(/^codex:/, ''));
+
+/** Whether a provider id is OpenAI's own, whose models Codex's catalog lists. */
+export const isOpenAiProvider = (provider: string | undefined): boolean =>
+  !provider || provider === 'openai';
 
 /**
  * The model and reasoning effort for a quick Codex request (`fast`): the
  * catalog's fast model, the newest first, when the chat uses OpenAI's own
  * provider (another provider's models are not in that catalog); else the
  * chat's model. The effort is the lowest the model offers; none is named when
- * the catalog doesn't say, rather than one the model may refuse.
+ * the catalog doesn't say, rather than one the model may refuse. On another
+ * provider only the chat's own model, named, is looked up: the catalog's
+ * default is OpenAI's, whose levels say nothing of that provider's default.
  */
 export const fastCodexChoice = (
   models: ModelInfo[],
   chatModel: string,
   openaiProvider: boolean,
 ): { model: string; effort?: string } => {
-  const fast = openaiProvider ? models.filter((m) => FAST_MODEL.test(m.description)) : [];
+  const fast = openaiProvider ? models.filter(isFastModel) : [];
   const picked = fast.find((m) => !OLDER_MODEL.test(m.description)) ?? fast[0];
   const model = picked?.value ?? chatModel;
   const info =
     picked ??
     models.find((m) => m.value === chatModel) ??
-    (chatModel === 'codex:default' ? models.find((m) => m.isDefault) : undefined);
+    (openaiProvider && chatModel === 'codex:default' ? models.find((m) => m.isDefault) : undefined);
   const levels = info?.supportedEffortLevels ?? [];
   const effort = EFFORT_ORDER.find((e) => levels.includes(e));
   return { model, ...(effort ? { effort } : {}) };
@@ -133,12 +147,14 @@ export const codexOneShot = async (
       mcp_servers: servers,
     };
     // A catalog that can't be read leaves the chat's model, at the configuration's effort.
+    // A chat without a recorded provider runs on the configuration's.
+    const provider = modelProvider ?? (str(rec(effective.config).model_provider) || undefined);
     const choice =
       options.fast && models
         ? fastCodexChoice(
             await models(client).catch(() => []),
             options.model,
-            !modelProvider || modelProvider === 'openai',
+            isOpenAiProvider(provider),
           )
         : { model: options.model };
     options.signal.throwIfAborted();

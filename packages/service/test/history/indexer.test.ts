@@ -4,6 +4,7 @@ import {
   BACKFILL_BATCH,
   Indexer,
   extractText,
+  codexInterimNames,
   isAutomaticNativeName,
   MAX_TEXT_CHARS,
 } from '../../src/history/indexer.js';
@@ -396,11 +397,26 @@ describe('native names no one chose', () => {
   const row = { firstPrompt: 'Fix the Safari login redirect\nIt fails after the callback' };
 
   it("a Codex thread named after its first message (the TUI's interim name) is no rename", () => {
-    expect(isAutomaticNativeName(codexId, 'Fix the Safari login redirect', row)).toBe(true);
-    expect(isAutomaticNativeName(codexId, 'Fix the Safari login…', row)).toBe(true);
+    const interim = 'Fix the Safari login redirect It fails after the callback';
+    expect(isAutomaticNativeName(codexId, interim, row)).toBe(true);
     expect(isAutomaticNativeName(codexId, 'Safari redirect work', row)).toBe(false);
-    // A Claude chat's terminal rename to its first words is still the user's.
-    expect(isAutomaticNativeName('claude-chat', 'Fix the Safari login redirect', row)).toBe(false);
+    // A /rename to the message's opening words is the user's, not the TUI's.
+    expect(isAutomaticNativeName(codexId, 'Fix', row)).toBe(false);
+    expect(isAutomaticNativeName(codexId, 'Fix the Safari login redirect', row)).toBe(false);
+    // A Claude chat's terminal rename to its first message is still the user's.
+    expect(isAutomaticNativeName('claude-chat', interim, row)).toBe(false);
+  });
+
+  it("follows the TUI's rule: 59 characters and an ellipsis past 60, Markdown marks dropped", () => {
+    const long =
+      'Investigate why the Safari login redirect drops the session cookie after the callback';
+    expect(codexInterimNames(long)).toContain(
+      'Investigate why the Safari login redirect drops the session…',
+    );
+    expect(codexInterimNames('Fix the **login**   redirect')).toContain('Fix the login redirect');
+    expect(codexInterimNames(`${'x'.repeat(60)}`)).toEqual(['x'.repeat(60)]);
+    const prefix = long.slice(0, 20);
+    expect(isAutomaticNativeName(codexId, `${prefix}…`, { firstPrompt: long })).toBe(false);
   });
 
   it("Threadgarden's own names are no rename either", () => {
