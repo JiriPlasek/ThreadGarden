@@ -4764,6 +4764,7 @@ name = "threadgarden"
 version = "0.12.1"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "dunce",
  "futures-util",
  "jni 0.21.1",

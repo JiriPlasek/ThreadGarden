@@ -33,6 +33,8 @@ tauri-plugin-process = "2"
 base64 = "0.22"
 # Plain (non-verbatim) Windows paths for the Node sidecar (see `service::release_target`).
 dunce = "1"
+# Timestamps in the service's log, as its own lines have them (see `service::spawn_detached`).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Default `v1` feature: Windows Credential Manager, macOS Keychain, and on Linux
 # the Secret Service over D-Bus via pure-Rust zbus (no libsecret/libdbus needed).
 keyring = "4.2"

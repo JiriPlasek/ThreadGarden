@@ -6,8 +6,10 @@
 //! with a `hello` over its token-authenticated WebSocket.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -29,8 +31,15 @@ pub const MIGRATION_TIMEOUT: Duration = Duration::from_secs(600);
 const MIGRATING_PREFIX: &str = "threadgarden.db.migrating-";
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Node prints an ExperimentalWarning for `node:sqlite`; nobody reads the service's stderr anyway.
+/// Node prints an ExperimentalWarning for `node:sqlite`, which would fill the stderr log at every start.
 pub const NODE_WARNING_FLAG: &str = "--disable-warning=ExperimentalWarning";
+/// The service's stderr, appended to in its log dir. A fatal error in Node (out of
+/// memory, a failed assertion) ends the process at once, without a line in
+/// `service.log`: only stderr hears why.
+const STDERR_LOG: &str = "service-stderr.log";
+/// Past this size the stderr log is moved to `service-stderr.1.log` (replacing it)
+/// when the next service starts.
+const STDERR_LOG_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Windows creation flags for the service: no console, own process group, no window.
 #[cfg(windows)]
@@ -114,10 +123,10 @@ pub fn release_target(exe_dir: &Path, resource_dir: &Path) -> Result<LaunchTarge
     Ok(LaunchTarget::node(node, &script))
 }
 
-/// The service command: detached, stdio to the null device, the data dirs set
-/// (`THREADGARDEN_DATA_DIR`, and `THREADGARDEN_LEGACY_DATA_DIR` for the one-time
-/// migration from pahub's, spec v1.3 §9).
-pub fn build_detached_command(target: &LaunchTarget, dirs: &DataDirs) -> Command {
+/// The service command: detached, stdin and stdout to the null device, stderr to
+/// `stderr`, the data dirs set (`THREADGARDEN_DATA_DIR`, and
+/// `THREADGARDEN_LEGACY_DATA_DIR` for the one-time migration from pahub's, spec v1.3 §9).
+pub fn build_detached_command(target: &LaunchTarget, dirs: &DataDirs, stderr: Stdio) -> Command {
     let mut cmd = Command::new(&target.program);
     cmd.args(&target.args)
         .env("THREADGARDEN_DATA_DIR", &dirs.dir)
@@ -126,7 +135,7 @@ pub fn build_detached_command(target: &LaunchTarget, dirs: &DataDirs) -> Command
         .current_dir(&dirs.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -188,20 +197,73 @@ fn spawn(cmd: &mut Command) -> std::io::Result<std::process::Child> {
     cmd.spawn()
 }
 
-/// Starts the service detached and returns its pid.
+/// Starts the service detached and returns its pid. Its stderr goes to
+/// `logs/service-stderr.log`, and if it exits while this app runs, how it
+/// ended goes to `logs/service.log`: a service that dies of a crash or a kill
+/// writes nothing there itself.
 pub fn spawn_detached(target: &LaunchTarget, dirs: &DataDirs) -> Result<u32, String> {
     std::fs::create_dir_all(&dirs.dir)
         .map_err(|e| format!("service-start-failed: {}: {e}", dirs.dir.display()))?;
-    let mut cmd = build_detached_command(target, dirs);
+    let logs = dirs.dir.join("logs");
+    // Without its log file the service still starts, its stderr going nowhere.
+    let stderr_log = open_stderr_log(&logs).ok();
+    let stderr = stderr_log
+        .as_ref()
+        .and_then(|f| f.try_clone().ok())
+        .map_or_else(Stdio::null, Stdio::from);
+    let mut cmd = build_detached_command(target, dirs, stderr);
     let mut child = spawn(&mut cmd)
         .map_err(|e| format!("service-start-failed: {}: {e}", target.program.display()))?;
     let pid = child.id();
+    if let Some(mut f) = stderr_log {
+        let _ = writeln!(f, "--- {} the service started (pid {pid})", log_time());
+    }
     // Reap the child if it exits while the app runs (no zombie on Unix); the
     // service outlives the app otherwise, and this thread simply ends with it.
     std::thread::spawn(move || {
-        let _ = child.wait();
+        if let Ok(status) = child.wait() {
+            log_exit(&logs, pid, status);
+        }
     });
     Ok(pid)
+}
+
+/// `2026-11-30T15:37:44.133Z`: the service's logger writes its times this way.
+fn log_time() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The stderr log, opened for appending; a large one is moved aside first.
+fn open_stderr_log(logs: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(logs)?;
+    let path = logs.join(STDERR_LOG);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > STDERR_LOG_MAX_BYTES) {
+        // A service still running keeps writing to the moved file, which is fine.
+        let _ = std::fs::rename(&path, logs.join("service-stderr.1.log"));
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Appends how the service ended to `service.log`, in its logger's format
+/// (`<time> <level> <message>`). A clean stop has the service's own `stopping:`
+/// line before this one; a crash or a kill has none.
+fn log_exit(logs: &Path, pid: u32, status: ExitStatus) {
+    let line = if status.success() {
+        format!(
+            "{} info the service (pid {pid}) exited: {status}\n",
+            log_time()
+        )
+    } else {
+        format!(
+            "{} error the service (pid {pid}) exited: {status}; what it printed is in {STDERR_LOG}\n",
+            log_time()
+        )
+    };
+    let _ = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join("service.log"))
+        .and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
 /// `service-version-mismatch` unless the service speaks this app's protocol.
@@ -589,7 +651,7 @@ mod tests {
             legacy: PathBuf::from("old-dir"),
             deprecated_env: false,
         };
-        let cmd = build_detached_command(&target, &dirs);
+        let cmd = build_detached_command(&target, &dirs, Stdio::null());
         assert_eq!(cmd.get_program(), "node");
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(
@@ -644,6 +706,92 @@ mod tests {
             .collect();
         assert_eq!(ids, [pid, pid], "child pid and process group");
         assert_ne!(unsafe { libc::getpgrp() } as u32, pid);
+    }
+
+    /// `node -e <script>`: the runtime the service runs on, started the way the service is.
+    fn node_running(script: &str) -> LaunchTarget {
+        LaunchTarget {
+            program: PathBuf::from("node"),
+            args: vec!["-e".into(), script.into()],
+        }
+    }
+
+    /// Polls `path` until it holds `needle`; its text then.
+    fn wait_for_text(path: &Path, needle: &str) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} never got {needle:?}: {text:?}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A service that dies of a fatal error in Node leaves no `service.log` line of its
+    /// own: what it printed and how it ended must be kept for whoever investigates.
+    #[test]
+    fn the_service_stderr_and_its_exit_are_kept_in_its_log_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = node_running("process.stderr.write('FATAL ERROR: boom\\n'); process.exit(3)");
+        let pid = spawn_detached(&target, &only(dir.path())).unwrap();
+        let logs = dir.path().join("logs");
+
+        let log = wait_for_text(&logs.join("service.log"), "exited");
+        let line = log.lines().last().unwrap();
+        let (time, rest) = line.split_once(' ').unwrap();
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(time).is_ok() && time.ends_with('Z'),
+            "{line}"
+        );
+        assert!(
+            rest.starts_with(&format!("error the service (pid {pid}) exited: exit ")),
+            "{line}"
+        );
+        assert!(rest.contains(": 3;"), "the exit code is in {line}");
+        assert!(rest.contains("service-stderr.log"), "{line}");
+
+        let stderr = wait_for_text(&logs.join("service-stderr.log"), "FATAL ERROR: boom");
+        assert!(
+            stderr.contains(&format!("the service started (pid {pid})")),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn a_service_that_ends_cleanly_is_logged_as_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = spawn_detached(&node_running(""), &only(dir.path())).unwrap();
+        let log = wait_for_text(&dir.path().join("logs").join("service.log"), "exited");
+        assert!(
+            log.contains(&format!(" info the service (pid {pid}) exited: exit ")),
+            "{log}"
+        );
+        assert!(!log.contains("service-stderr.log"), "{log}");
+    }
+
+    #[test]
+    fn a_large_stderr_log_is_moved_aside_when_the_next_service_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let big = vec![b'x'; STDERR_LOG_MAX_BYTES as usize + 1];
+        std::fs::write(logs.join("service-stderr.log"), &big).unwrap();
+
+        spawn_detached(&node_running(""), &only(dir.path())).unwrap();
+        wait_for_text(&logs.join("service.log"), "exited");
+        assert_eq!(
+            std::fs::read(logs.join("service-stderr.1.log")).unwrap(),
+            big
+        );
+        let fresh = std::fs::read_to_string(logs.join("service-stderr.log")).unwrap();
+        assert!(fresh.contains("the service started"), "{fresh}");
+        assert!(!fresh.contains('x'), "a fresh file: {fresh}");
     }
 
     #[test]
