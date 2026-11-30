@@ -22,6 +22,9 @@ import type {
   AccountInfo,
   AgentAdapter,
   AgentSession,
+  Effort,
+  EffortLevel,
+  EffortReading,
   HistoryOptions,
   ImportOptions,
   LoginControls,
@@ -262,8 +265,13 @@ export const usageReader = (q: object): (() => Promise<unknown>) | undefined => 
   return () => Promise.resolve(read.call(q, { skipBehaviors: true }) as unknown);
 };
 
-/** SDK 0.3.314 exposes this read-only control at runtime, but omits it from Query's types. */
-export const effortReader = (q: object): (() => Promise<string | null | undefined>) | undefined => {
+/**
+ * The effort Claude Code will send with the next message, from `get_settings`'s
+ * `applied.effort`. `Query.getSettings` exists at run time in SDK 0.3.314 but
+ * is not in its `Query` type, so it is looked up by name: recheck on every SDK
+ * update (a session whose SDK lacks it reports no effort, as before).
+ */
+export const effortReader = (q: object): (() => Promise<EffortReading>) | undefined => {
   const read: unknown = (q as Record<string, unknown>).getSettings;
   if (typeof read !== 'function') return undefined;
   return async () => {
@@ -272,7 +280,10 @@ export const effortReader = (q: object): (() => Promise<string | null | undefine
     const applied = (response as Record<string, unknown>).applied;
     if (!applied || typeof applied !== 'object') return undefined;
     const effort = (applied as Record<string, unknown>).effort;
-    return effort === null ? null : typeof effort === 'string' && effort ? effort : undefined;
+    if (effort === null) return null;
+    // A numeric thinking budget names no level; reporting it keeps an old level from lingering.
+    if (typeof effort === 'number' && Number.isFinite(effort)) return effort;
+    return typeof effort === 'string' && effort ? effort : undefined;
   };
 };
 
@@ -314,7 +325,7 @@ type LoginUndeclared = {
 class RealSession implements AgentSession {
   private closed = false;
   readonly usage: (() => Promise<unknown>) | undefined;
-  readonly getEffort: (() => Promise<string | null | undefined>) | undefined;
+  readonly getEffort: (() => Promise<EffortReading>) | undefined;
   readonly mcp: McpControls;
   readonly login: LoginControls;
   private readonly queue: QueueControls;
@@ -365,6 +376,17 @@ class RealSession implements AgentSession {
 
   setPermissionMode(m: PermissionMode): Promise<void> {
     return this.q.setPermissionMode(m);
+  }
+
+  /**
+   * The flag settings layer is session-scoped, like `set_model`: the level
+   * applies to the next request at once, even mid-turn, and is not saved as
+   * the model's default in the user's settings the way `/effort` saves it.
+   */
+  applyEffort(effort: Effort): Promise<void> {
+    if (!(CLAUDE_EFFORT_LEVELS as readonly string[]).includes(effort))
+      return Promise.reject(new Error(`Unsupported Claude effort "${effort}"`));
+    return this.q.applyFlagSettings({ effortLevel: effort as EffortLevel });
   }
 
   stopTask(taskId: string): Promise<void> {

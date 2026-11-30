@@ -1948,8 +1948,20 @@ Decisions made during the build that change behaviour described in the design:
   `/terminal-setup`, `/ide`, `/resume`, `/exit`, `/theme`, `/status-line`, …)
   is shown greyed out with a reason and never sent as text. The list needs
   upkeep as Claude Code changes.
-- **Effort** has no SDK control call; Threadgarden sends `/effort <level>` as the CLI
-  does.
+- **Effort** is set with `applyFlagSettings({ effortLevel })`, which is
+  session-scoped and applies at once, even mid-turn (unlike `/effort`, it does
+  not save the level as the model's default in the user's settings). A CLI that
+  rejects it gets `/effort <level>`, which waits behind the running turn, so the
+  header keeps the pick until that command has run. The header shows the level
+  Claude Code applies, read with `get_settings` (`applied.effort`) on the
+  session's first `system/init`, after every `result` and after a model or
+  effort change; a CLI that refuses the read is not asked again. `null` shows
+  as "No effort" and a numeric thinking budget as "Custom effort".
+  `Query.getSettings` exists at run time but is not in SDK 0.3.314's `Query`
+  type, so it is looked up by name: recheck it on every SDK update. Codex
+  reports its effort itself; after a model switch with no chosen effort the
+  header shows the new model's `defaultReasoningEffort` from `model/list`, or
+  "Default effort" when the catalog names none.
 - **`@` file index freshness.** The project file list is cached for 30 s and
   not watched, so a new file can take up to 30 s to appear in suggestions.
 - **Search index cap.** Each session's indexed text is capped at 2 Mi

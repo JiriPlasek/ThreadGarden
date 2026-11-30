@@ -17,6 +17,7 @@ import type {
   AgentAdapter,
   AgentSession,
   CanUseTool,
+  EffortReading,
   HistoryOptions,
   ImportOptions,
   LoginControls,
@@ -100,7 +101,10 @@ export class FakeSession implements AgentSession {
   account: AccountInfo = {};
   /** v1.3 B: the experimental usage reading; absent unless a test (or the mock) sets one. */
   usage?: () => Promise<unknown>;
-  getEffort?: () => Promise<string | null | undefined>;
+  /** `get_settings` applied effort; absent unless a test sets one. */
+  getEffort?: () => Promise<EffortReading>;
+  /** Claude's `apply_flag_settings` effort; absent (an older CLI: `/effort`) unless a test sets one. */
+  applyEffort?: (effort: string) => Promise<void>;
   /** Protocol 12: what `mcp.status()` answers. */
   mcpServers: McpServerStatus[] = [];
   /** Every MCP control call, in order (`status` has no name: ''). */

@@ -23,6 +23,7 @@ const fakeQuery = (messages: SDKMessage[]) => {
     interrupt: vi.fn(async () => undefined),
     setModel: vi.fn(async () => {}),
     setPermissionMode: vi.fn(async () => {}),
+    applyFlagSettings: vi.fn<(settings: Record<string, unknown>) => Promise<void>>(async () => {}),
     supportedCommands: vi.fn(async () => [{ name: 'review', description: '', argumentHint: '' }]),
     supportedModels: vi.fn(async () => []),
     accountInfo: vi.fn(async () => ({ apiProvider: 'firstParty' as const })),
@@ -408,5 +409,18 @@ describe('effective effort reading', () => {
     await expect(
       effortReader({ getSettings: async () => ({ settings: { effortLevel: 'high' } }) })!(),
     ).resolves.toBeUndefined();
+  });
+  it('reports a numeric budget as a number, so no old named level lingers', async () => {
+    await expect(
+      effortReader({ getSettings: async () => ({ applied: { effort: 31999 } }) })!(),
+    ).resolves.toBe(31999);
+  });
+  it('applies effort through the session-scoped flag settings', async () => {
+    const { q, adapter } = setup();
+    const session = adapter.start(startOptions);
+    await session.applyEffort!('max');
+    expect(q.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'max' });
+    await expect(session.applyEffort!('minimal')).rejects.toThrow('Unsupported Claude effort');
+    expect(q.applyFlagSettings).toHaveBeenCalledTimes(1);
   });
 });

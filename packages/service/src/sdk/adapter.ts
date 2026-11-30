@@ -24,6 +24,7 @@ import type { ExternalSession } from '../external/poller.js';
 export type {
   AccountInfo,
   CanUseTool,
+  EffortLevel,
   McpServerStatus,
   Options,
   PermissionMode,
@@ -48,7 +49,15 @@ export type ModelInfo = Omit<ClaudeModelInfo, 'supportedEffortLevels'> & {
   supportedEffortLevels?: string[];
   /** The model its runtime uses when none is named (Codex's catalog and config). */
   isDefault?: boolean;
+  /** The effort the runtime uses with this model when none is chosen (Codex's catalog). */
+  defaultEffort?: string;
 };
+/**
+ * A runtime's effective effort: a named level; `null` when no effort is sent
+ * (a model without effort, or effort unset); a number for a numeric thinking
+ * budget, which names no level; `undefined` when it did not say.
+ */
+export type EffortReading = Effort | null | number | undefined;
 export const CLAUDE_EFFORT_LEVELS: readonly EffortLevel[] = [
   'low',
   'medium',
@@ -162,10 +171,15 @@ export interface AgentSession {
   cancelQueued(uuid: string): Promise<boolean>;
   setModel(m?: string): Promise<void>;
   setPermissionMode(m: PermissionMode): Promise<void>;
-  /** Runtimes with a native reasoning control use it instead of a Claude slash command. */
+  /** Runtimes with a native reasoning control (Codex) use it; its errors reach the user. */
   setEffort?(effort: Effort): Promise<void>;
-  /** Effective runtime effort; null means no named effort is applied, undefined means unreported. */
-  getEffort?(): Promise<Effort | null | undefined>;
+  /**
+   * Claude's session-scoped effort (`apply_flag_settings` with `effortLevel`),
+   * applied at once. A CLI that rejects it gets the `/effort` command instead.
+   */
+  applyEffort?(effort: Effort): Promise<void>;
+  /** Effective runtime effort (see `EffortReading`). */
+  getEffort?(): Promise<EffortReading>;
   /** Stops one task (SDK `Query.stopTask`); its `stopped` task_notification follows in `messages`. */
   stopTask(taskId: string): Promise<void>;
   supportedCommands(): Promise<SlashCommand[]>;

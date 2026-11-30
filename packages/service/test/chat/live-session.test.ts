@@ -1742,7 +1742,146 @@ describe('effective effort synchronization', () => {
     expect(session.header.effort).toBe('low');
     fake.emit(sdk({ type: 'system', subtype: 'init', effort: null }));
     await settle();
-    expect(session.header.effort).toBe('');
+    expect(session.header).toMatchObject({ effort: '', effortState: 'off' });
+    fake.emit(sdk({ type: 'system', subtype: 'status', effort: null, effort_is_default: true }));
+    await settle();
+    expect(session.header).toMatchObject({ effort: '', effortState: 'default' });
+    fake.emit(sdk({ type: 'system', subtype: 'status', effort: 'medium' }));
+    await settle();
+    expect(session.header).toMatchObject({ effort: 'medium', effortState: '' });
+  });
+  it('tells no effort and a numeric budget apart from an unreported level', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | number | null | undefined>>();
+    fake.getEffort = read;
+    read.mockResolvedValue('high');
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(session.header).toMatchObject({ effort: 'high', effortState: '' });
+    read.mockResolvedValue(null);
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header).toMatchObject({ effort: '', effortState: 'off' });
+    read.mockResolvedValue(31999);
+    fake.emit(result('r2'));
+    await settle();
+    expect(session.header).toMatchObject({ effort: '', effortState: 'custom' });
+    read.mockResolvedValue('low');
+    fake.emit(result('r3'));
+    await settle();
+    expect(session.header).toMatchObject({ effort: 'low', effortState: '' });
+  });
+  it('reads once at start and once per turn, not on per-turn inits or status frames', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('high');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    fake.emit(sdk({ type: 'system', subtype: 'status', permissionMode: 'default' }));
+    fake.emit(init(session.sessionId));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    fake.emit(result('r1'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('applies a Claude effort at once and shows what took effect', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    let applied = 'low';
+    fake.applyEffort = vi.fn(async (e: string) => {
+      // The model has no `max`: Claude Code runs it as `high`.
+      applied = e === 'max' ? 'high' : e;
+    });
+    fake.getEffort = async () => applied;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    expect(session.header.effort).toBe('low');
+    const sent = fake.sent.length;
+    await session.setEffort('high');
+    expect(fake.applyEffort).toHaveBeenCalledWith('high');
+    expect(fake.sent).toHaveLength(sent);
+    expect(session.header.effort).toBe('high');
+    // The running turn ends: the read after it already sees the new level.
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    await session.setEffort('max');
+    await settle();
+    expect(session.header.effort).toBe('high');
+  });
+  it('falls back to the /effort command when the CLI rejects apply_flag_settings', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    fake.applyEffort = async () => {
+      throw new Error('Unknown control request');
+    };
+    await session.setEffort('high');
+    expect(fake.sent.at(-1)!.message.content).toEqual([{ type: 'text', text: '/effort high' }]);
+    expect(session.header.effort).toBe('high');
+  });
+  it('keeps a mid-turn /effort pick until the command has run', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('low');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    fake.emit(assistantText('a1', 'working'));
+    await settle();
+    await session.setEffort('high');
+    const command = fake.sent.at(-1)!.uuid!;
+    // The running turn's result comes before Claude Code runs the queued command.
+    fake.emit(result('r1'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(session.header.effort).toBe('high');
+    fake.emit(lifecycle(command, 'started'));
+    fake.emit(lifecycle(command, 'completed'));
+    // Capped by the organization: what took effect wins once the command ran.
+    read.mockResolvedValue('medium');
+    fake.emit(result('r2', { num_turns: 0, user_message_uuids: [command] }));
+    await settle();
+    expect(session.header.effort).toBe('medium');
+  });
+  it('keeps an idle /effort pick through the per-turn init before the command runs', async () => {
+    const { adapter, events, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    const read = vi.fn<() => Promise<string | null | undefined>>().mockResolvedValue('low');
+    fake.getEffort = read;
+    fake.emit(init(session.sessionId));
+    fake.emit(result('r1'));
+    await settle();
+    expect(session.status).toBe('idle');
+    await session.setEffort('high');
+    const command = fake.sent.at(-1)!.uuid!;
+    const from = events.length;
+    fake.emit(init(session.sessionId));
+    await settle();
+    const shown = events
+      .slice(from)
+      .filter((e) => e.event === 'chat.status')
+      .map((e) => (e.data as { header: { effort?: string } }).header.effort);
+    expect(shown.every((e) => e === 'high')).toBe(true);
+    expect(session.header.effort).toBe('high');
+    read.mockResolvedValue('high');
+    fake.emit(result('r2', { num_turns: 0, user_message_uuids: [command] }));
+    await settle();
+    expect(session.header.effort).toBe('high');
+    // Confirmed: later reads count again.
+    read.mockResolvedValue('low');
+    fake.emit(result('r3'));
+    await settle();
+    expect(session.header.effort).toBe('low');
   });
   it('does not let a stale read replace a newer runtime report or explicit choice', async () => {
     const { adapter, opts } = setup();
@@ -1760,17 +1899,24 @@ describe('effective effort synchronization', () => {
     await settle();
     expect(session.header.effort).toBe('high');
   });
-  it('keeps the session usable when the runtime cannot report effort', async () => {
-    const { adapter, opts } = setup();
+  it('keeps the session usable when the runtime cannot report effort, and asks only once', async () => {
+    const errors: string[] = [];
+    const { adapter, opts } = setup({ onError: (_e, ctx) => errors.push(ctx) });
     const session = LiveSession.create('/p', { text: 'go' }, opts);
     const fake = adapter.lastSession();
-    fake.getEffort = async () => {
+    const read = vi.fn(async () => {
       throw new Error('Unknown control request');
-    };
+    });
+    fake.getEffort = read;
     fake.emit(init(session.sessionId));
     await settle();
     expect(session.header.effort).toBeUndefined();
     expect(session.status).not.toBe('failed');
+    fake.emit(result('r1'));
+    fake.emit(result('r2'));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(errors.filter((e) => e.startsWith('read effort'))).toHaveLength(1);
   });
 });
 

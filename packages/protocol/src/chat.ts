@@ -142,6 +142,14 @@ export const ChatHeaderInfoSchema = z.object({
   model: z.string().optional(),
   /** Effective named effort when reported; an empty string clears a previously reported level. */
   effort: z.string().optional(),
+  /**
+   * Why `effort` names no level, when the runtime said: `off` (no effort is
+   * sent: a model without effort, or effort unset), `custom` (a numeric
+   * thinking budget rather than a level) or `default` (the model's default,
+   * not reported by name). An empty string clears it. A plain string so a
+   * later value reads as unreported rather than failing an older UI.
+   */
+  effortState: z.string().optional(),
   permissionMode: z.string().optional(),
   claudeVersion: z.string().optional(),
   auth: z

@@ -31,3 +31,38 @@ it('selects reported effort on open and follows runtime updates without a manual
   server.push('chat.status', { sessionId: SID, seq: 3, status: 'idle', header: { effort: '' } });
   await waitFor(() => expect(effort.selectedOptions[0]?.textContent).toBe('Effort (unreported)'));
 });
+
+it('labels no effort, a numeric budget and an unnamed default apart from unreported', async () => {
+  const { server } = await renderChat({
+    configure: (server) => {
+      server.handlers['chat.open'] = () => ({
+        summary: summary(SID, { live: true, status: 'idle' }),
+        header: { model: 'opus', effort: '', effortState: 'off' },
+        items: [],
+        hasMore: false,
+        seq: 1,
+      });
+      server.handlers['chat.models'] = () => [
+        {
+          value: 'opus',
+          displayName: 'Opus',
+          description: '',
+          supportedEffortLevels: ['low', 'high'],
+        },
+      ];
+    },
+  });
+  const effort = (await screen.findByRole('combobox', { name: 'Effort' })) as HTMLSelectElement;
+  const shown = () => effort.selectedOptions[0]?.textContent;
+  await waitFor(() => expect(shown()).toBe('No effort'));
+  const push = (seq: number, header: Record<string, string>) =>
+    server.push('chat.status', { sessionId: SID, seq, status: 'idle', header });
+  push(2, { effort: '', effortState: 'custom' });
+  await waitFor(() => expect(shown()).toBe('Custom effort'));
+  push(3, { effort: '', effortState: 'default' });
+  await waitFor(() => expect(shown()).toBe('Default effort'));
+  push(4, { effort: 'high', effortState: '' });
+  await waitFor(() => expect(effort.value).toBe('high'));
+  push(5, { effort: '', effortState: '' });
+  await waitFor(() => expect(shown()).toBe('Effort (unreported)'));
+});
