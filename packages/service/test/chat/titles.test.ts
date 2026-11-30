@@ -5,6 +5,10 @@ import {
   parseTitleAnswer,
   provisionalTitle,
   sanitizeTitle,
+  stripInvisible,
+  TITLE_REQUEST_GAP_MS,
+  TITLE_REQUESTS_PER_MINUTE,
+  TitleTooSoonError,
   TITLE_RETRY_BASE_MS,
   TITLE_RETRY_MAX_MS,
   TITLE_SUGGEST_PROMPT,
@@ -224,6 +228,8 @@ const harness = () => {
       run: () => ({ claudePath: '/claude', env: {} }),
       titleChanged: () => {},
       emit: () => {},
+      // The clock stands still here; the gap between requests has its own test.
+      requestGapMs: 0,
     });
   let titles = create();
   const flush = async () => {
@@ -985,4 +991,159 @@ it('never names a chat automatically that has no Threadgarden title (a chat move
   } finally {
     h.close();
   }
+});
+
+describe('round 2', () => {
+  it('strips terminal escapes, control and format characters before the checks', () => {
+    expect(stripInvisible('\u001b[31mRed\u001b[0m title')).toBe('Red title');
+    expect(sanitizeTitle('Login​ repair‮')).toBe('Login repair');
+    expect(sanitizeTitle('⁦Login⁩ \u0085repair\u0007')).toBe('Login repair');
+    // A title made only of invisible characters is no title.
+    expect(sanitizeTitle('​‮⁦')).toBe('');
+  });
+
+  it('names a chat with the invisible characters of the answer removed', async () => {
+    const h = harness();
+    try {
+      h.titles.started('c', '/w', 'Repair login');
+      h.exchange();
+      await h.end();
+      await h.answer('Safari‮ login​ repair');
+      expect(h.db.metaOf('c').generatedTitle).toBe('Safari login repair');
+    } finally {
+      h.close();
+    }
+  });
+
+  it('saves a running suggestion when Regenerate name follows the wand: one call', async () => {
+    const h = harness();
+    try {
+      h.titles.started('c', '/w', 'Repair login');
+      h.exchange();
+      const suggestion = h.titles.regenerate('c', '/w');
+      await h.flush();
+      const saved = h.titles.regenerate('c', '/w', true);
+      await h.answer('Login repair');
+      expect(await saved).toEqual({ title: 'Login repair', changed: true });
+      expect(await suggestion).toEqual({ title: 'Login repair', changed: true });
+      expect(h.calls).toHaveLength(1);
+      expect(h.db.metaOf('c').generatedTitle).toBe('Login repair');
+    } finally {
+      h.close();
+    }
+  });
+
+  it('refuses a new request for a chat too soon after the last, and too many a minute', async () => {
+    const db = openDb(':memory:');
+    let now = 0;
+    let calls = 0;
+    const titles = new ChatTitles({
+      db,
+      adapter: {
+        oneShot: async () => {
+          calls++;
+          return '{"title":"Login repair"}';
+        },
+      },
+      enabled: () => true,
+      run: () => ({ claudePath: '/claude', env: {} }),
+      conversation: async () => [
+        { id: 'u', role: 'user', text: 'Repair Safari login' },
+        { id: 'a', role: 'assistant', text: 'Investigating the redirect' },
+      ],
+      titleChanged: () => {},
+      emit: () => {},
+      now: () => now,
+    });
+    try {
+      await titles.regenerate('c', '/w');
+      await expect(titles.regenerate('c', '/w')).rejects.toBeInstanceOf(TitleTooSoonError);
+      now += TITLE_REQUEST_GAP_MS;
+      await titles.regenerate('c', '/w');
+      for (let i = 2; i < TITLE_REQUESTS_PER_MINUTE; i++) await titles.regenerate(`c${i}`, '/w');
+      await expect(titles.regenerate('other', '/w')).rejects.toBeInstanceOf(TitleTooSoonError);
+      expect(calls).toBe(TITLE_REQUESTS_PER_MINUTE);
+      now += 60_000;
+      await titles.regenerate('other', '/w');
+      expect(calls).toBe(TITLE_REQUESTS_PER_MINUTE + 1);
+    } finally {
+      titles.dispose();
+      db.close();
+    }
+  });
+
+  it('does not count a failure after a valid answer as the provider failing', async () => {
+    const db = openDb(':memory:');
+    let reads = 0;
+    const titles = new ChatTitles({
+      db,
+      adapter: { oneShot: async () => '{"title":"Login repair"}' },
+      enabled: () => true,
+      run: () => ({ claudePath: '/claude', env: {} }),
+      conversation: async () => {
+        if (++reads === 2) throw new Error('history unreadable');
+        return [
+          { id: 'u', role: 'user', text: 'Repair Safari login' },
+          { id: 'a', role: 'assistant', text: 'Investigating the redirect' },
+        ];
+      },
+      titleChanged: () => {},
+      emit: () => {},
+    });
+    try {
+      titles.started('c', '/w', 'Repair Safari login');
+      titles.turnEnded('c', '/w');
+      for (let i = 0; i < 10; i++) await new Promise<void>((r) => setImmediate(r));
+      expect(reads).toBe(2);
+      expect(db.titleFailure('c')).toBeUndefined();
+    } finally {
+      titles.dispose();
+      db.close();
+    }
+  });
+
+  it('writes nothing for a chat deleted while its name was asked for', async () => {
+    const h = harness();
+    try {
+      h.db.upsertSession(
+        {
+          sessionId: 'c',
+          summary: 'Repair login',
+          lastModified: 1,
+          fileSize: 1,
+          cwd: '/w',
+        } as import('../../src/sdk/adapter.js').SDKSessionInfo,
+        'p',
+      );
+      h.titles.started('c', '/w', 'Repair login');
+      h.exchange();
+      await h.end();
+      h.db.deleteSession('c');
+      await h.answer('Login repair');
+      expect(h.db.titleCheck('c')).toBeUndefined();
+      expect(h.db.metaOf('c').generatedTitle).toBeNull();
+    } finally {
+      h.close();
+    }
+  });
+
+  it('keeps the wait after a failure across a restart', async () => {
+    const h = harness();
+    try {
+      h.titles.started('c', '/w', 'Repair login');
+      h.exchange();
+      await h.end();
+      h.calls[0]!.resolve('not json');
+      await h.flush();
+      h.restart();
+      h.exchange();
+      await h.end();
+      expect(h.calls).toHaveLength(1);
+      h.advance();
+      await h.end();
+      expect(h.calls).toHaveLength(2);
+    } finally {
+      h.close();
+    }
+  });
 });

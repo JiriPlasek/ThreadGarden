@@ -37,7 +37,7 @@ import { projectTimeline, type TimelineProjection } from '../../chat/timeline.js
 import { observationChars, type TimelineObservation } from '../../chat/timeline-activity.js';
 import { createTimelineReads } from '../../chat/timeline-reads.js';
 import type { SessionHost } from '../../chat/session-host.js';
-import type { ChatTitles, TitleMessage } from '../../chat/titles.js';
+import { TitleTooSoonError, type ChatTitles, type TitleMessage } from '../../chat/titles.js';
 import { titleMessages } from '../../chat/title-context.js';
 import type { ResumeCheck } from '../../external/resume-safety.js';
 import type { Catalog } from '../../history/catalog.js';
@@ -591,7 +591,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     try {
       // A suggestion unless the client asks to save it.
       return await deps.titles.regenerate(p.sessionId, summary.cwd, p.apply === true);
-    } catch {
+    } catch (err) {
+      // A paired device can ask at will, and each request is a paid call.
+      if (err instanceof TitleTooSoonError)
+        throw new ServiceError(TITLE_ERRORS.tooSoon, err.message);
       throw new ServiceError(
         TITLE_ERRORS.failed,
         'Could not generate a chat name. Your current name was kept. Try again.',

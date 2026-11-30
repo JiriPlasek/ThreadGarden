@@ -550,6 +550,16 @@ it('regenerates an old chat name from its conversation without starting or resum
   expect(opened.summary).toMatchObject({ title: 'Fix Safari callback handling', live: false });
 });
 
+it('answers TITLE_TOO_SOON to a request right after the last for the chat', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'old-chat', 3);
+  adapter.oneShotReply = async () => JSON.stringify({ title: 'Suggested callback repair' });
+  await start(adapter);
+  await ok('chat.regenerateTitle', { sessionId: 'old-chat' });
+  expect(await code('chat.regenerateTitle', { sessionId: 'old-chat' })).toBe('TITLE_TOO_SOON');
+  expect(adapter.oneShots).toHaveLength(1);
+});
+
 it('suggests by default: a client must ask to save the name', async () => {
   const adapter = new FakeAdapter();
   addHistory(adapter, 'old-chat', 3);

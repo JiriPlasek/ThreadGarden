@@ -36,4 +36,5 @@ it('protocol 15 puts chat names on request behind the title-suggest capability',
   // Added at runtime by the service that answers for it, like `shell` and `claude-login`.
   expect(CAPABILITIES as readonly string[]).not.toContain(TITLE_SUGGEST_CAPABILITY);
   expect(TITLE_ERRORS.failed).toBe('TITLE_GENERATION_FAILED');
+  expect(TITLE_ERRORS.tooSoon).toBe('TITLE_TOO_SOON');
 });

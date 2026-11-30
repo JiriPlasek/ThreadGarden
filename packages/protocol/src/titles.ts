@@ -11,6 +11,8 @@ export const TITLE_SUGGEST_CAPABILITY = 'title-suggest';
 export const TITLE_ERRORS = {
   /** The model gave no usable name, timed out or failed; the saved name is kept. */
   failed: 'TITLE_GENERATION_FAILED',
+  /** Asked again too soon (a few seconds per chat, a few dozen a minute in all): no call was made. */
+  tooSoon: 'TITLE_TOO_SOON',
 } as const;
 
 export const RegenerateTitleResultSchema = z.object({

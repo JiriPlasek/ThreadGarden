@@ -27,6 +27,14 @@ export const TITLE_TIMEOUT_MS = 20_000;
 export const CODEX_TITLE_TIMEOUT_MS = 30_000;
 export const TITLE_CONCURRENCY = 2;
 /**
+ * Requests a user makes are paid calls a paired device can send at will: a new
+ * one for a chat waits this long after the last, and at most
+ * `TITLE_REQUESTS_PER_MINUTE` start in a minute over all chats. A repeat while
+ * one runs shares it and counts for nothing.
+ */
+export const TITLE_REQUEST_GAP_MS = 2_000;
+export const TITLE_REQUESTS_PER_MINUTE = 20;
+/**
  * After a failed automatic attempt (a malformed answer, a timeout, a provider
  * error) the next waits this long, doubling with each failure in a row up to
  * `TITLE_RETRY_MAX_MS`: a chat whose naming keeps failing must not pay for a
@@ -94,8 +102,22 @@ const END_PUNCTUATION = /[\s.,;:!?…。]+$/;
  * whitespace collapsed, at most 80 characters. Empty when nothing usable is
  * left or the answer has more than `TITLE_WORDS_MAX` words.
  */
+/** Terminal escape sequences (CSI, 7-bit or 8-bit): their parameters would stay behind as text. */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
+const ESCAPES = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|\u001b[@-_]/g;
+/** Control and format characters (zero-width, bidi overrides), but not line breaks or tabs. */
+const INVISIBLE = /(?![\n\r\t])[\p{Cc}\p{Cf}]/gu;
+
+/**
+ * A model's answer without terminal escapes and without control or format
+ * characters: a title must not move the cursor, recolour a terminal, hide
+ * text or reverse its direction (U+202E, U+2066-2069) where it is shown.
+ */
+export const stripInvisible = (raw: string): string =>
+  raw.replace(ESCAPES, '').replace(INVISIBLE, '');
+
 export const sanitizeTitle = (raw: string): string => {
-  const lines = raw
+  const lines = stripInvisible(raw)
     .split(/\r?\n/)
     .map((l) =>
       l
@@ -175,6 +197,9 @@ export type ChatTitlesDeps = {
   timers?: Pick<Timers, 'setTimeout' | 'clearTimeout'>;
   timeoutMs?: number;
   concurrency?: number;
+  /** `TITLE_REQUEST_GAP_MS` and `TITLE_REQUESTS_PER_MINUTE`, for tests. */
+  requestGapMs?: number;
+  requestsPerMinute?: number;
   /** Clock for `TITLE_GHOST_GRACE_MS`; default `Date.now`. */
   now?: () => number;
 };
@@ -185,6 +210,8 @@ const unrefTimers: Pick<Timers, 'setTimeout' | 'clearTimeout'> = {
 };
 
 class TitleError extends Error {}
+/** A user's request came too soon after the last one (`TITLE_REQUEST_GAP_MS`, `TITLE_REQUESTS_PER_MINUTE`). */
+export class TitleTooSoonError extends TitleError {}
 const errorText = (err: unknown): string =>
   err instanceof TitleError ? err.message : 'Title generation failed';
 
@@ -234,6 +261,10 @@ export class ChatTitles {
   private readonly queue: Job[] = [];
   private readonly running = new Map<AbortController, string | undefined>();
   private readonly recent = new Map<string, number>();
+  /** When each chat's last request the user made started a call. */
+  private readonly lastRequest = new Map<string, number>();
+  /** When the user's requests of the last minute started their calls. */
+  private readonly requests: number[] = [];
   private readonly timers: Pick<Timers, 'setTimeout' | 'clearTimeout'>;
   private disposed = false;
   constructor(private readonly deps: ChatTitlesDeps) {
@@ -277,15 +308,13 @@ export class ChatTitles {
   regenerate(id: string, cwd: string, apply = false): Promise<TitleResult> {
     if (this.disposed) return Promise.reject(new TitleError('Title service is stopped'));
     const current = this.jobs.get(id);
-    if (!current) return this.enqueue(id, cwd, true, apply);
+    if (!current) return this.requested(id, cwd, apply);
     if (current.manual) {
-      // The same request again (a double click), or a suggestion while one is
-      // being saved (the saved name is the suggestion): one call answers both.
-      if (current.apply === apply || !apply) return current.promise;
-      return current.promise.then(
-        () => this.regenerate(id, cwd, apply),
-        () => this.regenerate(id, cwd, apply),
-      );
+      // One call answers both: the same request again (a double click), a
+      // suggestion while one is saved (the saved name is the suggestion), or
+      // a save while a suggestion runs (its answer is saved instead).
+      if (apply) current.apply = true;
+      return current.promise;
     }
     if (!current.started) {
       // An automatic check still waiting: the user's request takes its place
@@ -293,13 +322,32 @@ export class ChatTitles {
       this.queue.splice(this.queue.indexOf(current), 1);
       this.jobs.delete(id);
       current.resolve({ title: this.displayed(id), changed: false });
-      return this.enqueue(id, cwd, true, apply);
+      return this.requested(id, cwd, apply);
     }
     // An automatic check is running: a new name it saves answers the request too.
     return current.promise.then(
       (r) => (r.changed ? r : this.regenerate(id, cwd, apply)),
       () => this.regenerate(id, cwd, apply),
     );
+  }
+  /** A new call the user asked for, unless it comes too soon (`TITLE_REQUEST_GAP_MS`). */
+  private requested(id: string, cwd: string, apply: boolean): Promise<TitleResult> {
+    const now = this.now();
+    const gap = this.deps.requestGapMs ?? TITLE_REQUEST_GAP_MS;
+    while (this.requests.length > 0 && now - this.requests[0]! >= 60_000) this.requests.shift();
+    const last = this.lastRequest.get(id);
+    if (
+      (last !== undefined && now - last < gap) ||
+      this.requests.length >= (this.deps.requestsPerMinute ?? TITLE_REQUESTS_PER_MINUTE)
+    )
+      return Promise.reject(
+        new TitleTooSoonError('Too many name requests. Try again in a moment.'),
+      );
+    this.lastRequest.set(id, now);
+    this.requests.push(now);
+    // Bounded: only the chats asked about in the last few seconds matter.
+    for (const [other, at] of this.lastRequest) if (now - at >= gap) this.lastRequest.delete(other);
+    return this.enqueue(id, cwd, true, apply);
   }
   private enqueue(id: string, cwd: string, manual: boolean, apply: boolean): Promise<TitleResult> {
     let resolve!: (v: TitleResult) => void;
@@ -377,11 +425,18 @@ export class ChatTitles {
       this.deps.timeoutMs ?? (codex ? CODEX_TITLE_TIMEOUT_MS : TITLE_TIMEOUT_MS),
     );
     let failed = false;
-    /** The provider was asked: a failure from here on was (or may have been) paid for. */
+    /**
+     * The provider was asked and has not answered validly: a failure now was
+     * (or may have been) paid for, and counts towards the wait.
+     */
     let asked = false;
+    /** The chat was indexed when the job began: gone since means deleted (no rows written for it). */
+    let existed = false;
+    const gone = (): boolean => existed && !this.deps.db.getSession(id);
     const unchanged = (): TitleResult => ({ title: this.displayed(id), changed: false });
     try {
       const { db } = this.deps;
+      existed = !!db.getSession(id);
       const captured = db.metaOf(id);
       const revision = db.titleRevision(id);
       const displayed = this.displayed(id);
@@ -442,13 +497,16 @@ export class ChatTitles {
         (decision.title !== null && typeof decision.title !== 'string')
       )
         throw new TitleError('Invalid title response');
-      const title = decision.title === null ? null : sanitizeTitle(decision.title);
+      const answer = decision.title === null ? null : stripInvisible(decision.title);
+      const title = answer === null ? null : sanitizeTitle(answer);
       if (
-        decision.title !== null &&
-        (!title || decision.title.trim().length > FIRST_PROMPT_MAX || decision.title.includes('\n'))
+        answer !== null &&
+        (!title || answer.trim().length > FIRST_PROMPT_MAX || answer.includes('\n'))
       )
         throw new TitleError('The answer held no usable title');
-      // A valid answer: the provider works, so automatic naming starts over.
+      // A valid answer: the provider works, so automatic naming starts over,
+      // and what fails from here on is no failure of the provider's.
+      asked = false;
       db.clearTitleFailure(id);
       const latestNow = context(await wait(this.deps.conversation(id))).latest;
       const current = db.metaOf(id);
@@ -460,7 +518,8 @@ export class ChatTitles {
         current.autoTitle !== captured.autoTitle ||
         current.customTitle !== captured.customTitle ||
         current.generatedTitle !== captured.generatedTitle ||
-        (!manual && !this.deps.enabled())
+        (!manual && !this.deps.enabled()) ||
+        gone()
       ) {
         job.resolve(unchanged());
         return;
@@ -486,7 +545,7 @@ export class ChatTitles {
       failed = true;
       // Ended or stopped is no failure of the provider; a timeout or a bad answer is.
       const cancelled = abort.signal.aborted && abort.signal.reason !== timeout;
-      if (asked && !manual && !cancelled) {
+      if (asked && !manual && !cancelled && !gone()) {
         try {
           this.failedAttempt(id);
         } catch (err) {

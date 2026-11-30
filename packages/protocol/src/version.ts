@@ -18,6 +18,6 @@
  * 12 — MCP servers in the chat: mcp.*, chat.wake, mcp.changed, the mcp capability; mcp.add / mcp.remove behind the mcp-config capability.
  * 13 — ! commands: shell.start, .input, .resize, .stop, .get, the shell.run and shell.output events, shell on chat.open, 'command' as a move busy reason, the shell capability.
  * 14 — Sign in to Claude: claude.account, claude.signIn, claude.signInCode, claude.signInCancel, claude.signOut, the claude.account event, the claude-login capability.
- * 15 — chat names on request: chat.regenerateTitle, the title-suggest capability, TITLE_GENERATION_FAILED.
+ * 15 — chat names on request: chat.regenerateTitle, the title-suggest capability, TITLE_GENERATION_FAILED and TITLE_TOO_SOON.
  */
 export const PROTOCOL_VERSION = 15;
