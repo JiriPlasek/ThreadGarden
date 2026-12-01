@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AWAY_CAPABILITY,
+  CODEX_FORK_CAPABILITY,
   CAPABILITIES,
   CLAUDE_LOGIN_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
   SHELL_CAPABILITY,
+  TITLE_SUGGEST_CAPABILITY,
   PROTOCOL_VERSION,
   UPDATE_CAPABILITY,
   draftWithReturned,
@@ -61,7 +63,7 @@ import { AwayDeliverer, connectToMachine } from './away/deliverer.js';
 import { AwayQueue } from './away/queue.js';
 import { registerAwayHandlers } from './server/handlers/away.js';
 import { registerCopyHandlers } from './server/handlers/copies.js';
-import { registerChatHandlers } from './server/handlers/chat.js';
+import { registerChatHandlers, type ChatHandlers } from './server/handlers/chat.js';
 import { registerClaudeLoginHandlers } from './server/handlers/claude-login.js';
 import { registerMcpHandlers } from './server/handlers/mcp.js';
 import { claudeCliRunner, cliMcpConfig, type McpConfig } from './mcp/config.js';
@@ -345,6 +347,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   // API-key-only build never offers a claude.ai sign-in.
   const claudeLoginCapability =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
+  // Names on request (`chat.regenerateTitle`) need history to name chats from.
+  const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
   /** A worker in WSL: only a headless machine is ever one. */
@@ -412,25 +416,30 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       home: os.homedir(),
       // `away` is every service's (This PC too): it takes message and chat ids. It is added
       // here, not to `CAPABILITIES`, since a service of this build answers for it, like `power`.
+      // `codex-fork` likewise: older services refuse to fork a Codex chat.
       // Native Windows has no power controller; WSL keeps the Linux power path.
       capabilities: headless
         ? [
             ...CAPABILITIES,
             AWAY_CAPABILITY,
+            CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...titleCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
           ]
         : [
             ...CAPABILITIES,
             AWAY_CAPABILITY,
+            CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...titleCapability,
           ],
       // The platform stays linux, as its paths are; the app shows it as Windows (WSL).
       ...(wsl ? { host: 'wsl' as const } : {}),
@@ -997,7 +1006,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             which: whichOnPath,
             exists: existsSync,
           }));
-      const sessionHost = new SessionHost({
+      const sessionHost: SessionHost = new SessionHost({
         adapter,
         registry: opened,
         claudePath: () => {
@@ -1028,9 +1037,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onTurnEnded: (id, at) => {
           opened.setTurnEnded(id, at);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
-          // v1.2 C1: a new chat's first turn is over: it gets its generated title.
-          if (isCodexSession(id)) titlesRef.current?.forget(id);
-          else titlesRef.current?.turnEnded(id);
+          const cwd = sessionHost.get(id)?.cwd;
+          if (cwd) titlesRef.current?.turnEnded(id, cwd);
         },
         // The sidebar moves a chat on the user's messages and on handoffs (the
         // turn's end above, a request or question here), never on streamed
@@ -1242,12 +1250,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       catalogRef.current = cat;
       const routing = new RoutingSettingsCheck();
-      const chatTitles = new ChatTitles({
+      const chatTitles: ChatTitles = new ChatTitles({
         db: opened,
         adapter,
         enabled: () => opened.getSettings().autoTitles,
         // Exactly when a chat could start (`API_KEY_REQUIRED`, `CLAUDE_MISSING`).
-        run: () => {
+        run: (id) => {
+          if (isCodexSession(id)) return { claudePath: '', env: sessionEnvOf() };
           const c = claude.current;
           if ((opts.apiKeyOnly === true && apiKey === null) || !c || !('path' in c)) {
             return undefined;
@@ -1257,7 +1266,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             env: sessionEnvOf(),
           };
         },
-        firstReply: (id) => sessionHost.get(id)?.firstReplyText() ?? '',
+        conversation: (id) => chatHandlers.conversation(id),
         // Ruling R33: never around the provider the user's settings choose.
         routedElsewhere: (cwd) => routing.check(routingSettingsPaths(claudeDir, cwd)),
         titleChanged: (id) => cat.titleChanged(id),
@@ -1309,7 +1318,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
         },
       });
-      const chatHandlers = registerChatHandlers(router, {
+      const chatHandlers: ChatHandlers = registerChatHandlers(router, {
         host: sessionHost,
         adapter,
         db: opened,

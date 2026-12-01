@@ -399,6 +399,25 @@ describe('recentCwds (the push check before a shutdown)', () => {
   });
 });
 
+it('advances manual title revisions atomically even for repeated values and nested transactions', () => {
+  const db = openDb(':memory:');
+  try {
+    expect(db.titleRevision('c')).toBe(0);
+    db.setCustomTitle('c', 'A');
+    const first = db.titleRevision('c');
+    db.raw.exec('BEGIN');
+    db.setCustomTitle('c', 'A');
+    expect(db.titleRevision('c')).toBe(first + 1);
+    db.raw.exec('ROLLBACK');
+    expect(db.titleRevision('c')).toBe(first);
+    expect(db.metaOf('c').customTitle).toBe('A');
+    db.setCustomTitle('c', null);
+    expect(db.titleRevision('c')).toBe(first + 1);
+  } finally {
+    db.close();
+  }
+});
+
 describe('sidebar order', () => {
   const page = (db: Db, cursor?: string, limit = 10) =>
     db.listSessions({}, limit, cursor, { order: 'sidebar' });
@@ -513,13 +532,22 @@ describe('sidebar order', () => {
 describe('sidebar order on upgrade', () => {
   /** A database of the version before `sidebar_order`, with chats indexed by it. */
   const before = (): DatabaseSync => {
+    // The last step count without it: later steps may follow its own.
+    const withoutOrder = (upTo: number): boolean => {
+      const probe = new DatabaseSync(':memory:');
+      migrate(probe, upTo);
+      const has = tables(new Db(probe)).includes('sidebar_order');
+      probe.close();
+      return !has;
+    };
     const probe = new DatabaseSync(':memory:');
     migrate(probe);
-    const steps = (probe.prepare('PRAGMA user_version').get() as { user_version: number })
+    let steps = (probe.prepare('PRAGMA user_version').get() as { user_version: number })
       .user_version;
     probe.close();
+    while (!withoutOrder(steps)) steps--;
     const raw = new DatabaseSync(':memory:');
-    migrate(raw, steps - 1);
+    migrate(raw, steps);
     expect(tables(new Db(raw))).not.toContain('sidebar_order');
     const day = 86_400_000;
     const now = 1_780_000_000_000;
@@ -627,6 +655,63 @@ describe('sidebar order on upgrade', () => {
       third.close();
     } finally {
       for (const db of opened) if (db.raw.isOpen) db.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('chat naming tables', () => {
+  it('records failed attempts, and a deleted chat takes its naming schedule along', () => {
+    const db = openDb(':memory:');
+    try {
+      db.upsertSession(info('c'), 'p');
+      expect(db.titleFailure('c')).toBeUndefined();
+      db.setTitleFailure('c', { failures: 1, retryAt: 10 });
+      db.setTitleFailure('c', { failures: 2, retryAt: 20 });
+      expect(db.titleFailure('c')).toEqual({ failures: 2, retryAt: 20 });
+      db.setTitleCheck('c', { userId: 'u', userCount: 1, checkedAt: 5 });
+      db.setCustomTitle('c', 'Mine');
+      const revision = db.titleRevision('c');
+      db.deleteSession('c');
+      expect(db.titleFailure('c')).toBeUndefined();
+      expect(db.titleCheck('c')).toBeUndefined();
+      // The revision stays with `meta`, which a reappearing transcript finds again.
+      expect(db.titleRevision('c')).toBe(revision);
+      expect(db.metaOf('c').customTitle).toBe('Mine');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('are created at open even when user_version already counts their steps', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'threadgarden-title-tables-'));
+    const path = join(dir, 'threadgarden.db');
+    try {
+      const raw = new DatabaseSync(':memory:');
+      migrate(raw);
+      // As if another branch's steps had taken these numbers: past them, no tables.
+      raw.exec(`
+        DROP TABLE title_checks;
+        DROP TABLE title_revisions;
+        DROP TABLE title_failures;
+        DROP TRIGGER title_revision_insert;
+        DROP TRIGGER title_revision_update;
+      `);
+      raw.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+      raw.close();
+      const db = openDb(path);
+      try {
+        expect(tables(db)).toEqual(
+          expect.arrayContaining(['title_checks', 'title_revisions', 'title_failures']),
+        );
+        db.setCustomTitle('c', 'A');
+        expect(db.titleRevision('c')).toBe(1);
+        db.setTitleCheck('c', { userId: 'u', userCount: 1, checkedAt: 1 });
+        db.setTitleFailure('c', { failures: 1, retryAt: 1 });
+      } finally {
+        db.close();
+      }
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });

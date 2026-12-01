@@ -662,6 +662,8 @@ export const registerMoveHandlers = (
     release(id);
     // Its mode doesn't follow it, and isn't kept here for a chat that is gone.
     db.forgetPermissionMode(id);
+    // Nor its naming schedule: a chat that comes back is checked afresh.
+    db.forgetTitleSchedule(id);
     if (locks.exportIdOf(id) === p.exportId) locks.unlock(id);
     exports.drop(p.exportId);
     catalog.invalidate();

@@ -571,6 +571,7 @@ describe('chat header: state menu and hold details', () => {
     expect(banner.textContent).toContain('On hold until tomorrow 09:00');
     expect(within(banner).getByText('waiting for review')).toBeTruthy();
 
+    // Regenerate name needs a service with `title-suggest`; this one has none.
     expect(await openStateMenu()).toEqual([
       'Rename… F2',
       'Make active A (chat list)',

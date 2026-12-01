@@ -621,6 +621,7 @@ export class Normalizer {
     const call = toolUseId ? this.toolCalls.get(toolUseId) : undefined;
     if (!call) return { item: this.unknownBlock(undefined, block, id), replaced: false };
     const truncated = text.length > RESULT_TEXT_LIMIT;
+    const partial = block.is_partial === true;
     const endedAt = this.timeOf(m);
     // History omits tool_use_result. Older SDKs preserve the explicit Agent
     // result trailer instead; accept only its resume marker, never arbitrary prose.
@@ -637,8 +638,9 @@ export class Normalizer {
       : undefined;
     const next: Item<'toolCall'> = {
       ...unchecked(call),
-      status: isError ? 'error' : 'ok',
-      ...(endedAt === undefined ? {} : { endedAt }),
+      // A partial result streams output while the call is still running.
+      status: partial ? call.status : isError ? 'error' : 'ok',
+      ...(endedAt === undefined || partial ? {} : { endedAt }),
       ...(agentId === undefined ? {} : { agentId }),
       ...(tokenTotal === undefined || !Number.isFinite(tokenTotal) || tokenTotal < 0
         ? {}

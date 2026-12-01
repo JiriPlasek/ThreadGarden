@@ -528,6 +528,89 @@ it('agent details fall back to what the chat shows when the agent cannot be read
 
 const ids = (items: ChatItem[]) => items.map((i) => i.id);
 
+it('regenerates an old chat name from its conversation without starting or resuming it', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'old-chat', 3);
+  adapter.oneShotReply = async () => JSON.stringify({ title: 'Fix Safari callback handling' });
+  await start(adapter);
+  await ok('settings.set', { autoTitles: false });
+  await ok('meta.update', { sessionId: 'old-chat', customTitle: 'Old name' });
+  expect(
+    await ok('chat.regenerateTitle', { sessionId: 'old-chat', apply: true, cwd: '/untrusted' }),
+  ).toEqual({
+    title: 'Fix Safari callback handling',
+    changed: true,
+  });
+  expect(adapter.started).toHaveLength(0);
+  expect(adapter.oneShots).toHaveLength(1);
+  expect(adapter.oneShots[0]!.cwd).toBe(dir);
+  expect(adapter.oneShots[0]!.prompt).toContain('question 2');
+  expect(adapter.oneShots[0]!.prompt).toContain('answer 2');
+  const opened = await ok<Opened>('chat.open', { sessionId: 'old-chat', tail: 100 });
+  expect(opened.summary).toMatchObject({ title: 'Fix Safari callback handling', live: false });
+});
+
+it('answers TITLE_TOO_SOON to a request right after the last for the chat', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'old-chat', 3);
+  adapter.oneShotReply = async () => JSON.stringify({ title: 'Suggested callback repair' });
+  await start(adapter);
+  await ok('chat.regenerateTitle', { sessionId: 'old-chat' });
+  expect(await code('chat.regenerateTitle', { sessionId: 'old-chat' })).toBe('TITLE_TOO_SOON');
+  expect(adapter.oneShots).toHaveLength(1);
+});
+
+it('suggests by default: a client must ask to save the name', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'old-chat', 3);
+  adapter.oneShotReply = async () => JSON.stringify({ title: 'Suggested callback repair' });
+  await start(adapter);
+  await ok('meta.update', { sessionId: 'old-chat', customTitle: 'Saved name' });
+  expect(await ok('chat.regenerateTitle', { sessionId: 'old-chat' })).toEqual({
+    title: 'Suggested callback repair',
+    changed: true,
+  });
+  const opened = await ok<Opened>('chat.open', { sessionId: 'old-chat', tail: 100 });
+  expect(opened.summary).toMatchObject({ title: 'Saved name' });
+});
+
+it('suggests a name for a paused chat without saving or starting a conversation', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'old-chat', 3);
+  adapter.oneShotReply = async () => JSON.stringify({ title: 'Suggested callback repair' });
+  await start(adapter);
+  await ok('meta.update', { sessionId: 'old-chat', customTitle: 'Saved name' });
+  const before = await ok<Opened>('chat.open', { sessionId: 'old-chat', tail: 100 });
+  expect(await ok('chat.regenerateTitle', { sessionId: 'old-chat', apply: false })).toEqual({
+    title: 'Suggested callback repair',
+    changed: true,
+  });
+  const after = await ok<Opened>('chat.open', { sessionId: 'old-chat', tail: 100 });
+  expect(after.items).toEqual(before.items);
+  expect(after.summary).toMatchObject({ title: 'Saved name', live: false });
+  expect(adapter.started).toHaveLength(0);
+  expect(adapter.oneShots).toHaveLength(1);
+  expect(adapter.oneShots[0]!.sessionId).not.toBe('old-chat');
+});
+
+it('rejects unknown naming requests and keeps the old title when generation fails', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'known', 1);
+  await start(adapter);
+  await ok('meta.update', { sessionId: 'known', customTitle: 'Keep this name' });
+  expect(await code('chat.regenerateTitle', { sessionId: 'missing' })).toBe('NOT_FOUND');
+  expect(adapter.oneShots).toHaveLength(0);
+  adapter.oneShotReply = async () => {
+    throw new Error('Private provider response');
+  };
+  const failed = await call('chat.regenerateTitle', { sessionId: 'known' });
+  expect(failed.error?.code).toBe('TITLE_GENERATION_FAILED');
+  expect(failed.error?.message).not.toContain('Private provider response');
+  const opened = await ok<Opened>('chat.open', { sessionId: 'known', tail: 100 });
+  expect(opened.summary).toMatchObject({ title: 'Keep this name', live: false });
+  expect(adapter.started).toHaveLength(0);
+});
+
 it('chat.open and chat.since expose transient prompt predictions without adding history items', async () => {
   const adapter = new FakeAdapter();
   await start(adapter);
@@ -1087,6 +1170,15 @@ describe('chat handlers', () => {
     expect(adapter.lastSession().options.claudePath).toBe('/opt/claude/claude');
   });
 
+  it('offers native Codex commands before a paused chat has a running process', async () => {
+    await start(new FakeAdapter());
+    expect(
+      await ok('chat.commands', { sessionId: 'codex-11111111-1111-4111-8111-111111111111' }),
+    ).toEqual([
+      { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
+    ]);
+  });
+
   it('chat.commands and chat.models come from a live session and are remembered', async () => {
     const adapter = new FakeAdapter();
     await start(adapter);
@@ -1161,12 +1253,14 @@ describe('chat handlers', () => {
       expect(await ok('chat.commands', { cwd: join(dir, 'elsewhere') })).toEqual(list);
     }, 15_000);
 
-    it('Codex chats stay empty', async () => {
+    it("Codex chats get Codex's own commands, never a remembered Claude list", async () => {
       await recordInDir();
       await restart(new FakeAdapter());
       expect(
         await ok('chat.commands', { sessionId: 'codex-00000000-0000-4000-8000-000000000001' }),
-      ).toEqual([]);
+      ).toEqual([
+        { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
+      ]);
     }, 15_000);
 
     it('is empty when nothing was ever recorded', async () => {

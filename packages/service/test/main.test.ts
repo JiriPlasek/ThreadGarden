@@ -98,10 +98,12 @@ describe('startService', () => {
         'projects',
         'move',
         'away',
+        'codex-fork',
         'mcp',
         'mcp-config',
         'claude-login',
         'shell',
+        'title-suggest',
       ],
     });
     const renamed = (await rpc(svc.port, svc.token, 'machine.rename', { name: ' Den ' })) as {
