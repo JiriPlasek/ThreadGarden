@@ -42,7 +42,7 @@
           <button
             type="button"
             tabindex={tabbable ? undefined : -1}
-            aria-label="Preview image {numbers[i] ?? i + 1}"
+            aria-label="Image #{numbers[i] ?? i + 1}, preview"
             onmouseenter={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
               preview = {
@@ -94,7 +94,7 @@
         <li class="relative">
           <AttachmentBadge
             label="Paste #{paste.number}"
-            ariaLabel="Preview pasted text {paste.number}"
+            ariaLabel="Paste #{paste.number}, preview"
             text={paste.text}
             tile
             {tabbable}

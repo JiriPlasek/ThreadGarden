@@ -44,7 +44,7 @@ test('image and paste tiles coexist with inline badges before and after sending'
   await expect(
     page
       .getByRole('list', { name: 'Attached pasted text' })
-      .getByRole('button', { name: 'Preview pasted text 1' }),
+      .getByRole('button', { name: 'Paste #1, preview' }),
   ).toBeVisible();
   await page.screenshot({ path: 'test-results/attachment-tiles-draft.png' });
   await box.press('Enter');
@@ -57,7 +57,7 @@ test('image and paste tiles coexist with inline badges before and after sending'
   const image = messages.getByRole('img', { name: 'Attached image 1' });
   await expect(image).toBeVisible();
   expect(await image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
-  const tile = messages.getByRole('button', { name: 'Preview pasted text 1' });
+  const tile = messages.getByRole('button', { name: 'Paste #1, preview' });
   await expect(tile).toBeVisible();
   await tile.click();
   await expect(page.getByRole('tooltip', { name: 'Paste #1', exact: true })).toContainText(

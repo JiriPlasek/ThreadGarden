@@ -103,7 +103,7 @@ describe('image tiles', () => {
     expect(tile().getAttribute('loading')).toBe('lazy');
     // A square cover crop of the middle, scaled to the tile's size at 2x.
     expect(drawImage).toHaveBeenCalledWith(expect.anything(), 350, 0, 900, 900, 0, 0, 112, 112);
-    await fireEvent.focus(screen.getByRole('button', { name: 'Preview image 3' }));
+    await fireEvent.focus(screen.getByRole('button', { name: 'Image #3, preview' }));
     const preview = document.querySelector('[data-attachment-preview] img')!;
     expect(preview.getAttribute('src')).toBe('data:image/png;base64,dGlsZQ==');
 

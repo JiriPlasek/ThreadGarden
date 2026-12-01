@@ -31,7 +31,7 @@ describe('attachment tags in the composer', () => {
     const { composer } = await renderChat();
     await pasteText(composer());
     const tiles = screen.getByRole('list', { name: 'Attached pasted text' });
-    expect(within(tiles).getByRole('button', { name: 'Preview pasted text 1' })).toBeTruthy();
+    expect(within(tiles).getByRole('button', { name: 'Paste #1, preview' })).toBeTruthy();
     expect(composer().textContent).toBe('[Pasted text #1 +40 lines]');
     await userEvent.click(within(tiles).getByRole('button', { name: 'Remove pasted text 1' }));
     expect(composer().textContent).toBe('');
@@ -227,7 +227,7 @@ describe('sent attachment badges', () => {
     const pictures = within(messages).getAllByRole('img', { name: 'Attached image' });
     expect(pictures).toHaveLength(2);
     for (const picture of pictures) expect(picture.classList).toContain('max-h-32');
-    expect(within(messages).queryByRole('button', { name: /Preview image/ })).toBeNull();
+    expect(within(messages).queryByRole('button', { name: /, preview/ })).toBeNull();
     expect(within(messages).queryByRole('button', { name: /Pasted text|Image #/ })).toBeNull();
   });
   it('shows an image on the tag it was sent with and pins a pasted-text preview on click', async () => {
@@ -246,13 +246,11 @@ describe('sent attachment badges', () => {
     expect(within(messages).queryByRole('button', { name: '[Image #1]' })).toBeNull();
     expect(within(messages).getByRole('img', { name: 'Attached image 2' })).toBeTruthy();
     // Each attachment is one tab stop: the inline badge; its tile is a mouse shortcut.
-    expect(within(messages).getByRole('button', { name: 'Preview image 2' }).tabIndex).toBe(-1);
-    expect(within(messages).getByRole('button', { name: 'Preview pasted text 1' }).tabIndex).toBe(
-      -1,
-    );
+    expect(within(messages).getByRole('button', { name: 'Image #2, preview' }).tabIndex).toBe(-1);
+    expect(within(messages).getByRole('button', { name: 'Paste #1, preview' }).tabIndex).toBe(-1);
     expect(within(messages).getByRole('button', { name: '[Image #2]' }).tabIndex).toBe(0);
     const tiles = within(messages).getByRole('list', { name: 'Attached pasted text' });
-    await userEvent.click(within(tiles).getByRole('button', { name: 'Preview pasted text 1' }));
+    await userEvent.click(within(tiles).getByRole('button', { name: 'Paste #1, preview' }));
     expect(screen.getByRole('tooltip').textContent).toBe(paste);
     await userEvent.click(screen.getByRole('textbox', { name: /message/i }));
     expect(within(tiles).queryByRole('button', { name: 'Remove pasted text 1' })).toBeNull();
