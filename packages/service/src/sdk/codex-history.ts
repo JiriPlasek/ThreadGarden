@@ -10,7 +10,7 @@ import {
   type CodexConnection,
   type ConnectCodex,
 } from './codex-client.js';
-import { millis, rec, str, turnMessages, type Rec } from './codex-events.js';
+import { envelope, finite, millis, rec, str, turnMessages, type Rec } from './codex-events.js';
 import { CodexStore, type CodexRecord } from './codex-store.js';
 
 const SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'unknown'];
@@ -21,6 +21,11 @@ const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const MAX_AGENT_DEPTH = 8;
 /** Child threads remembered as descendants of a chat (each check costs Codex reads). */
 const KNOWN_DESCENDANTS = 512;
+
+/** A child thread's parent; older Codex names it only in the spawn source. */
+const parentOf = (thread: Rec): string =>
+  str(thread.parentThreadId) ||
+  str(rec(rec(rec(thread.source).subAgent).thread_spawn).parent_thread_id);
 
 /** A metadata-only connection is reused during indexing, then released when idle. */
 export class CodexHistory {
@@ -319,6 +324,7 @@ export class CodexHistory {
       const native = turns.flatMap((turn) =>
         turnMessages(id, rec(turn), record.model?.replace(/^codex:/, '')),
       );
+      native.push(...this.agentResults(id, turns));
       const journal = this.store.messages(id);
       const byId = new Map<string, SessionMessage>();
       for (const message of [...native, ...journal]) byId.set(message.uuid, message);
@@ -326,6 +332,72 @@ export class CodexHistory {
         (a, b) => Date.parse(str(rec(a).timestamp)) - Date.parse(str(rec(b).timestamp)),
       );
     });
+  }
+
+  /**
+   * The end of each agent this chat spawned, read from the chat's own turns: a
+   * child's conversation is not read here (the Timeline reads it on demand,
+   * `subagentMessages`), so opening a chat costs no read per agent. The result
+   * names the child thread, the agent id that read uses.
+   */
+  private agentResults(id: string, turns: unknown[]): SessionMessage[] {
+    const items = turns.flatMap((turn) =>
+      (Array.isArray(rec(turn).items) ? (rec(turn).items as unknown[]) : []).map((item) => ({
+        turn: rec(turn),
+        item: rec(item),
+      })),
+    );
+    const spawns = new Map<string, string>();
+    for (const { item } of items) {
+      const toolId = str(item.id);
+      const children =
+        item.type === 'subAgentActivity' && item.kind === 'started'
+          ? [item.agentThreadId]
+          : item.type === 'collabAgentToolCall' &&
+              item.tool === 'spawnAgent' &&
+              Array.isArray(item.receiverThreadIds)
+            ? item.receiverThreadIds
+            : [];
+      if (!toolId) continue;
+      for (const value of children) {
+        const child = str(value);
+        if (uuid.test(child) && !spawns.has(child)) spawns.set(child, toolId);
+      }
+    }
+    const messages: SessionMessage[] = [];
+    for (const { turn, item } of items) {
+      const agent = str(item.agentThreadId);
+      const toolId = spawns.get(agent);
+      if (
+        !toolId ||
+        item.type !== 'subAgentActivity' ||
+        !['completed', 'failed', 'interrupted'].includes(str(item.kind))
+      )
+        continue;
+      messages.push(
+        envelope(
+          id,
+          `${toolId}-result`,
+          {
+            type: 'user',
+            tool_use_result: { agentId: agent },
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: toolId,
+                  content: `Codex agent ${str(item.kind)}`,
+                  is_error: item.kind === 'failed',
+                },
+              ],
+            },
+          },
+          finite(item.completedAtMs) ?? finite(item.startedAtMs) ?? millis(turn.completedAt),
+        ) as SessionMessage,
+      );
+    }
+    return messages;
   }
 
   /** Read a descendant without importing it as another top-level chat. */
@@ -338,7 +410,7 @@ export class CodexHistory {
       const result = await client.request('thread/read', { threadId: childId });
       const child = rec(result.thread);
       if (this.descendants.get(childId) !== parentThread) {
-        let ancestor = str(child.parentThreadId);
+        let ancestor = parentOf(child);
         const seen = new Set<string>([childId]);
         while (ancestor && ancestor !== parentThread && seen.size <= MAX_AGENT_DEPTH) {
           if (!uuid.test(ancestor) || seen.has(ancestor)) return [];
@@ -347,7 +419,7 @@ export class CodexHistory {
           if (this.descendants.get(ancestor) === parentThread) ancestor = parentThread;
           else {
             const next = await client.request('thread/read', { threadId: ancestor });
-            ancestor = str(rec(next.thread).parentThreadId);
+            ancestor = parentOf(rec(next.thread));
           }
         }
         if (ancestor !== parentThread) return [];
@@ -397,6 +469,59 @@ export class CodexHistory {
         : [];
     }
     return turns;
+  }
+
+  /** Forks through the selected message's whole turn (the UI says so), or the whole chat. */
+  async fork(id: string, options: { upToMessageId?: string }): Promise<{ sessionId: string }> {
+    const source = this.store.read(id);
+    if (!source?.threadId) throw new Error('No saved Codex thread to fork');
+    return this.inHome(source.home, async (client) => {
+      const read = await client.request('thread/read', { threadId: source.threadId });
+      const turns = await this.turns(
+        client,
+        source.threadId!,
+        rec(read.thread).historyMode === 'paginated' || source.historyMode === 'paginated',
+      );
+      // Codex forks through any turn but one in progress (`ThreadForkParams.lastTurnId`):
+      // a stopped (`interrupted`) or failed turn is copied as it ended.
+      const finished = (turn: Rec): boolean =>
+        ['completed', 'interrupted', 'failed'].includes(str(turn.status));
+      let lastTurnId: string | undefined;
+      if (!options.upToMessageId && rec(turns.at(-1)).status === 'inProgress') {
+        // The whole chat, but not a turn still running: its copy would stop halfway.
+        lastTurnId = str(turns.map(rec).findLast(finished)?.id);
+        if (!lastTurnId) throw new Error('This Codex chat has no finished turn to fork yet.');
+      }
+      if (options.upToMessageId) {
+        for (const value of turns) {
+          const turn = rec(value);
+          const messages = turnMessages(id, turn).filter(
+            (message) => rec(message).type !== 'result',
+          );
+          if (finished(turn) && messages.some((message) => message.uuid === options.upToMessageId))
+            lastTurnId = str(turn.id) || undefined;
+        }
+        if (!lastTurnId)
+          throw new Error('Choose a message in a finished Codex turn to fork this chat.');
+      }
+      const result = await client.request('thread/fork', {
+        threadId: source.threadId,
+        ...(source.modelProvider ? { modelProvider: source.modelProvider } : {}),
+        ...(source.model ? { model: source.model.replace(/^codex:/, '') } : {}),
+        ...(lastTurnId ? { lastTurnId } : {}),
+        excludeTurns: true,
+      });
+      const thread = rec(result.thread);
+      if (str(thread.id) === source.threadId) throw new Error('Codex did not create a new thread');
+      const fork = this.remember(thread, source.home);
+      fork.createdHere = true;
+      fork.preservePermissions = true;
+      if (result.model) fork.model = `codex:${str(result.model)}`;
+      if (result.reasoningEffort) fork.effort = str(result.reasoningEffort);
+      if (result.modelProvider) fork.modelProvider = str(result.modelProvider);
+      this.store.save(fork);
+      return { sessionId: fork.id };
+    });
   }
 
   /** Overlapping callers (the poll and an on-demand check) share one pass. */

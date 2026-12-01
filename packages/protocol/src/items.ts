@@ -24,6 +24,11 @@ export const QueuedMessageSchema = z.object({
   imageCount: z.number().int().positive().optional(),
   /** When it was sent (epoch ms). */
   ts: z.number(),
+  /**
+   * Being handed to the running turn (Codex's steering): it can no longer be
+   * taken back. Absent from services that predate it.
+   */
+  delivering: z.boolean().optional(),
 });
 export type QueuedMessage = z.infer<typeof QueuedMessageSchema>;
 

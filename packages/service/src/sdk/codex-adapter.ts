@@ -1,4 +1,6 @@
 /** Codex's thread/turn protocol translated at the existing chat event boundary. */
+import { CODEX_COMMANDS, codexCommand, isBareCompact } from './codex-commands.js';
+import { OUTPUT_TAIL, PARTIAL_MS, SummaryText, TailText } from './codex-partials.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +17,7 @@ import type {
   StartOptions,
 } from './adapter.js';
 import {
+  CodexRpcError,
   connectCodex,
   initializeCodex,
   type CodexConnection,
@@ -105,20 +108,121 @@ class MessageQueue implements AsyncIterable<SDKMessage> {
   }
 }
 
+/** The running turn's id while a compaction Codex accepted has not reported its own. */
+const COMPACTING = 'compact';
+
+/** How long Threadgarden waits on Codex (tests shorten them). */
+export type CodexTiming = {
+  /** For a compaction's `turn/started`, before it stops waiting and the chat goes on. */
+  compactStartMs: number;
+  /** For that id when Stop is pressed, before Stop lets the compaction go. */
+  stopCompactMs: number;
+  /**
+   * For Codex to take up, in a turn of its own, a steered message its turn
+   * accepted but ended without reading, before Threadgarden sends it again.
+   */
+  unreadSteerMs: number;
+};
+export const CODEX_TIMING: CodexTiming = {
+  compactStartMs: 15_000,
+  stopCompactMs: 2_000,
+  unreadSteerMs: 1_500,
+};
+
+/** The text of a message's content: a string, or its text blocks. */
+const textOf = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((block) => (rec(block).type === 'text' ? str(rec(block).text) : '')).join('')
+      : '';
+
+/** Where a child agent's message nests: its spawn call, its thread, its turn. */
+type ChildContext = { parent_tool_use_id: string; parent_agent_id: string; codex_turn_id?: string };
+
 export class CodexSession implements AgentSession {
   readonly messages = new MessageQueue();
   private client: CodexConnection;
   private ready: Promise<void>;
   private closed = false;
   private activeTurn?: string;
+  private compacting = false;
+  private compactTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * A compaction Threadgarden stopped waiting for may still start: the next turn
+   * that starts without a turn/start of ours is it, and runs `quietTurn`:
+   * not steerable, and its end is not another turn end in the chat.
+   */
+  private lateCompaction = false;
+  private quietTurn?: string;
   /** The newest turn this runtime started: the idle checkpoint's turn id (`HistoryRevision`). */
   private lastTurn?: string;
   private starting = false;
+  private stopping = false;
+  private steeringBlockedTurn?: string;
+  /**
+   * The model, effort and mode the running turn started with. `turn/steer`
+   * carries none of them, so a message sent after one changed waits for a turn
+   * of its own instead of joining this one.
+   */
+  private turnSettings?: string;
   private completedWhileStarting = false;
   private inputs: SDKUserMessage[] = [];
+  /**
+   * Messages sent to a running turn (`turn/steer`), from the request until
+   * Codex echoes them or their turn ends. The first of the echo and Codex's
+   * acceptance shows each; one accepted but never echoed is settled at its
+   * turn's end (`unread`).
+   */
+  private steers = new Map<
+    SDKUserMessage,
+    { turnId: string; accepted: boolean; shown: boolean; carried?: boolean }
+  >();
+  /** `turn/steer` requests awaiting an answer; Stop does not wait for them. */
+  private steersInFlight = 0;
+  /** How recent turns ended, by id: a steer can be answered after its turn's end. */
+  private endedTurns = new Map<string, string>();
+  /** The turn Stop interrupted: input still bound for it is not sent again. */
+  private stoppedTurn?: string;
+  /** Accepted steers their turn ended without reading, while Codex may still take them up. */
+  private unreadSteers: SDKUserMessage[] = [];
+  private unreadTimer?: ReturnType<typeof setTimeout>;
+  /** Steers sent again in a turn of their own: already in the transcript. */
+  private resent = new Set<SDKUserMessage>();
   private streamed = new Map<string, string>();
   private tools = new Set<string>();
+  /**
+   * Running items' growing text (tool output, reasoning), by item id, with the
+   * thread it belongs to: sent throttled, dropped when the item or its turn ends.
+   */
+  private partials = new Map<
+    string,
+    {
+      thread: string;
+      text: TailText | SummaryText;
+      context: ChildContext | undefined;
+      sentAt: number;
+      timer?: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private children = new Map<
+    string,
+    {
+      parent: string;
+      toolId?: string;
+      model?: string;
+      terminal: boolean;
+      activityId?: string;
+      runId?: string;
+      buffered: RpcMessage[];
+    }
+  >();
+  private childCapacityNotified = false;
+  private taskRun = 0;
+  private context?: ChildContext;
+  private streamContexts = new Map<string, ChildContext | undefined>();
   private approvals = new Map<number | string, AbortController>();
+  private approvalThreads = new Map<number | string, string>();
   private turnUsage?: Rec;
   private previousUsageTotal?: Rec;
   private nativeCollaboration?: Rec;
@@ -137,6 +241,7 @@ export class CodexSession implements AgentSession {
     private readonly record: CodexRecord,
     private readonly store: CodexStore,
     connect: ConnectCodex,
+    private readonly timing: CodexTiming = CODEX_TIMING,
   ) {
     if (!record.preservePermissions) codexPermissions(record.permissionMode);
     this.client = connect(
@@ -230,26 +335,105 @@ export class CodexSession implements AgentSession {
   }
 
   private async drain(): Promise<void> {
-    if (this.starting || this.activeTurn || this.closed) return;
+    if (
+      this.starting ||
+      this.stopping ||
+      this.compacting ||
+      this.closed ||
+      this.unreadTimer ||
+      !this.inputs.length
+    )
+      return;
+    if (
+      this.activeTurn &&
+      (this.steeringBlockedTurn === this.activeTurn ||
+        codexCommand(this.inputs[0]!) ||
+        this.turnSettings !== this.settings())
+    )
+      return;
     this.starting = true;
-    // Capture before initialization: inputs arriving during startup belong to the next turn.
-    const messages = this.inputs.splice(0);
+    // Capture before initialization; later inputs steer as soon as the first turn is active.
+    const messages = this.inputs.splice(0, 1);
     const shown = new Set<SDKUserMessage>();
+    let steering = false;
     try {
       await this.ready;
       if (this.closed) return;
-      // Match LiveSession's queued-input semantics: one subsequent turn consumes the batch.
+      // Requests are serialized so one message can never be sent to two turns.
       if (messages.length === 0) return;
       try {
-        await this.startTurn(messages, shown);
+        if (this.activeTurn) {
+          steering = true;
+          const expectedTurnId = this.activeTurn;
+          for (const message of messages)
+            this.steers.set(message, { turnId: expectedTurnId, accepted: false, shown: false });
+          this.steersInFlight++;
+          for (const message of messages)
+            if (message.uuid) this.lifecycle(message.uuid, 'delivering');
+          try {
+            await this.client.request('turn/steer', {
+              threadId: this.record.threadId,
+              expectedTurnId,
+              input: this.input(messages),
+              ...(messages[0]?.uuid ? { clientUserMessageId: messages[0].uuid } : {}),
+            });
+            // Codex holds the input now: never given back, so never sent twice
+            // while its turn may still read it (an echo or the turn's end settles it).
+            for (const message of messages) this.steerAccepted(message);
+          } catch (error) {
+            const unshown = messages.filter((message) => {
+              const steer = this.steers.get(message);
+              this.steers.delete(message);
+              return !steer?.shown;
+            });
+            // A rejected precondition means none of this input was consumed.
+            if (
+              error instanceof CodexRpcError &&
+              error.code === -32600 &&
+              (/^no active turn to steer$/.test(error.message) ||
+                /^expected active turn id `[^`]+` but found `[^`]+`$/.test(error.message))
+            ) {
+              // Completion may arrive after this rejection. Wait for that native
+              // event instead of racing another turn/start against the old turn.
+              this.steeringBlockedTurn = expectedTurnId;
+              if (this.stopping || this.stoppedTurn === expectedTurnId) {
+                for (const message of unshown)
+                  if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
+              } else {
+                for (const message of unshown)
+                  if (message.uuid) this.lifecycle(message.uuid, 'queued');
+                this.inputs.unshift(...unshown);
+              }
+              return;
+            }
+            // A definite refusal is given back. A timeout or a lost answer may have
+            // reached the model: shown, with the doubt said, rather than sent again.
+            for (const message of unshown) {
+              if (error instanceof CodexRpcError) {
+                if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
+              } else {
+                this.show(message);
+                this.completeIfIdle(message);
+              }
+            }
+            if (error instanceof CodexRpcError) throw error;
+            throw new Error(
+              `Codex did not confirm it received the message sent while it worked (${error instanceof Error ? error.message : String(error)}).`,
+              { cause: error },
+            );
+          } finally {
+            this.steersInFlight--;
+          }
+        } else await this.startTurn(messages, shown);
       } catch (error) {
         // One turn failing (rejected, timed out, unsupported input) leaves the thread usable;
         // a dead app-server fails the whole session through onExit instead.
         if (this.closed) return;
-        for (const message of messages) if (!shown.has(message)) this.show(message);
+        if (!steering) for (const message of messages) if (!shown.has(message)) this.show(message);
         const text = error instanceof Error ? error.message : String(error);
         const id = randomUUID();
         this.turnError(id, text);
+        if (steering) return;
         this.emit(
           {
             type: 'result',
@@ -263,9 +447,149 @@ export class CodexSession implements AgentSession {
       }
     } finally {
       this.starting = false;
-      if (!this.activeTurn && this.inputs.length && !this.closed)
+      if (this.inputs.length && !this.closed && !this.stopping)
         void this.drain().catch((error: unknown) => this.fail(error));
     }
+  }
+
+  /**
+   * Stops waiting for a compaction that never reported its turn: the chat ends
+   * the turn (an error after a timeout, a plain stop for Stop) and goes on.
+   */
+  private dropCompaction(timedOut?: string): void {
+    clearTimeout(this.compactTimer);
+    this.compactTimer = undefined;
+    if (this.activeTurn !== COMPACTING || this.closed) return;
+    this.compacting = false;
+    this.activeTurn = undefined;
+    this.lateCompaction = true;
+    const id = randomUUID();
+    if (timedOut) this.turnError(id, timedOut);
+    this.emit(
+      {
+        type: 'result',
+        uuid: `${id}-result`,
+        subtype: timedOut ? 'error_during_execution' : 'success',
+        is_error: timedOut !== undefined,
+        ...(timedOut ? { errors: [timedOut] } : { result: '' }),
+      },
+      true,
+    );
+    void this.drain().catch((error: unknown) => this.fail(error));
+  }
+
+  private settings(): string {
+    const r = this.record;
+    return JSON.stringify([r.model, r.effort, r.permissionMode, r.preservePermissions === true]);
+  }
+
+  /** Shows a steered message once, whichever of its echo and its acceptance comes first. */
+  private showSteer(message: SDKUserMessage): void {
+    const steer = this.steers.get(message);
+    if (!steer || steer.shown) return;
+    steer.shown = true;
+    this.show(message);
+  }
+
+  private steerAccepted(message: SDKUserMessage): void {
+    const steer = this.steers.get(message);
+    if (!steer) return; // Echoed and settled already.
+    steer.accepted = true;
+    this.showSteer(message);
+    // Codex answered after the turn ended: that end could not settle it.
+    const ended = this.endedTurns.get(steer.turnId);
+    if (ended !== undefined) this.steerUnread(message, ended);
+  }
+
+  /**
+   * Codex accepted a steered message but its turn ended without echoing it:
+   * the model never read it. A stopped turn says so (the text stays in the
+   * transcript); otherwise Codex gets a moment to take it up in a turn of its
+   * own, then it is sent again in one, so it is not left unanswered.
+   */
+  private steerUnread(message: SDKUserMessage, status: string): void {
+    const steer = this.steers.get(message);
+    this.steers.delete(message);
+    if (status === 'interrupted' || steer?.turnId === this.stoppedTurn) {
+      this.emit(
+        {
+          type: 'system',
+          subtype: 'informational',
+          level: 'warning',
+          content:
+            'Codex stopped before reading a message sent while it worked; it was not answered.',
+        },
+        true,
+      );
+      this.completeIfIdle(message);
+      return;
+    }
+    if (steer?.carried) {
+      // Codex already had its chance: a turn of its own did not read it either.
+      this.resend([message]);
+      return;
+    }
+    this.unreadSteers.push(message);
+    this.unreadTimer ??= setTimeout(() => this.unreadExpired(), this.timing.unreadSteerMs);
+  }
+
+  private unreadExpired(): void {
+    this.unreadTimer = undefined;
+    const unread = this.unreadSteers.splice(0);
+    if (this.closed || unread.length === 0) return;
+    if (this.activeTurn && this.activeTurn !== COMPACTING) {
+      // Codex started a turn by itself: it may carry them. Its echo or its end decides.
+      for (const message of unread)
+        this.steers.set(message, {
+          turnId: this.activeTurn,
+          accepted: true,
+          shown: true,
+          carried: true,
+        });
+      void this.drain().catch((error: unknown) => this.fail(error));
+      return;
+    }
+    this.resend(unread);
+  }
+
+  private resend(messages: SDKUserMessage[]): void {
+    for (const message of messages) this.resent.add(message);
+    this.running();
+    this.inputs.unshift(...messages);
+    void this.drain().catch((error: unknown) => this.fail(error));
+  }
+
+  /** The chat works on, though the last turn ended: a message waits for a turn of its own. */
+  private running(): void {
+    this.emit({ type: 'system', subtype: 'session_state_changed', state: 'running' });
+  }
+
+  /**
+   * A steered message, shown, reached Codex after its turn ended, and no result
+   * of its own follows: it is complete, or the chat would wait for it.
+   */
+  private completeIfIdle(message: SDKUserMessage): void {
+    if (!this.activeTurn && message.uuid) this.lifecycle(message.uuid, 'completed');
+  }
+
+  /**
+   * Codex's echo of a steered message: the model has it. Matched by the id it
+   * was sent under; only an echo without one (an older Codex) falls back to
+   * the oldest pending message with the same text.
+   */
+  private steerEcho(item: Rec): void {
+    if (this.steers.size === 0 && this.unreadSteers.length === 0) return;
+    const clientId = str(item.clientId);
+    const pending = [...this.steers.keys(), ...this.unreadSteers];
+    const message = clientId
+      ? pending.find((m) => m.uuid === clientId)
+      : pending.find((m) => textOf(m.message.content) === textOf(item.content));
+    if (!message) return;
+    // An unread one Codex took up in a turn of its own: nothing to send again.
+    const unread = this.unreadSteers.indexOf(message);
+    if (unread >= 0) this.unreadSteers.splice(unread, 1);
+    this.showSteer(message);
+    if (this.steers.get(message)?.accepted) this.steers.delete(message);
   }
 
   private show(message: SDKUserMessage): void {
@@ -289,7 +613,7 @@ export class CodexSession implements AgentSession {
     );
   }
 
-  private async startTurn(messages: SDKUserMessage[], shown: Set<SDKUserMessage>): Promise<void> {
+  private input(messages: SDKUserMessage[]): Rec[] {
     const input: Rec[] = [];
     for (const message of messages) {
       const content: unknown = message.message.content;
@@ -308,7 +632,41 @@ export class CodexSession implements AgentSession {
           });
         } else throw new Error(`Unsupported Codex input: ${str(b.type)}`);
       }
-      this.show(message);
+    }
+    return input;
+  }
+
+  private async startTurn(messages: SDKUserMessage[], shown: Set<SDKUserMessage>): Promise<void> {
+    if (messages.some((message) => codexCommand(message))) {
+      if (messages.length !== 1 || !isBareCompact(messages[0]!))
+        throw new Error('Send /compact alone, without arguments or attachments.');
+      this.completedWhileStarting = false;
+      this.turnUsage = undefined;
+      this.lastAssistant = undefined;
+      this.show(messages[0]!);
+      shown.add(messages[0]!);
+      // The native compaction emits turn/started and turn/completed asynchronously.
+      // Keep subsequent input queued even before its started notification arrives.
+      this.compacting = true;
+      this.activeTurn = COMPACTING;
+      try {
+        await this.client.request('thread/compact/start', { threadId: this.record.threadId });
+      } catch (error) {
+        this.compacting = false;
+        this.activeTurn = undefined;
+        throw error;
+      }
+      // A compaction whose turn never shows would hold every later message, and Stop.
+      if (this.activeTurn === COMPACTING)
+        this.compactTimer = setTimeout(
+          () => this.dropCompaction('Codex accepted /compact but never started it.'),
+          this.timing.compactStartMs,
+        );
+      return;
+    }
+    const input = this.input(messages);
+    for (const message of messages) {
+      if (!this.resent.delete(message)) this.show(message);
       shown.add(message);
     }
     const policy = codexPermissions(this.record.permissionMode);
@@ -333,6 +691,7 @@ export class CodexSession implements AgentSession {
     this.completedWhileStarting = false;
     this.turnUsage = undefined;
     this.lastAssistant = undefined;
+    this.turnSettings = this.settings();
     const result = await this.client.request('turn/start', {
       threadId: this.record.threadId,
       input,
@@ -349,21 +708,40 @@ export class CodexSession implements AgentSession {
       ...(collaborationMode ? { collaborationMode } : {}),
     });
     if (!this.completedWhileStarting) this.activeTurn = str(rec(result.turn).id) || undefined;
+    // Codex took a turn of ours: no compaction is pending behind it any more.
+    this.lateCompaction = false;
     this.lastTurn = str(rec(result.turn).id) || this.lastTurn;
   }
 
   /** As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn. */
   async interrupt(): Promise<void> {
-    for (const message of this.inputs.splice(0))
-      if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
-    await this.ready;
-    // A click while turn/start is pending still interrupts the turn it creates.
-    while (this.starting && !this.closed) await new Promise((resolve) => setTimeout(resolve, 10));
-    if (this.activeTurn)
-      await this.client.request('turn/interrupt', {
-        threadId: this.record.threadId,
-        turnId: this.activeTurn,
-      });
+    this.stopping = true;
+    try {
+      for (const message of this.inputs.splice(0))
+        if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
+      await this.ready;
+      // A click while turn/start is pending still interrupts the turn it creates. An
+      // in-flight turn/steer is not waited for: its answer is settled against this stop.
+      while (this.starting && !this.steersInFlight && !this.closed)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      clearTimeout(this.unreadTimer);
+      this.unreadTimer = undefined;
+      for (const message of this.unreadSteers.splice(0)) this.steerUnread(message, 'interrupted');
+      // A compaction is interrupted by its turn id; without one soon, Stop still ends.
+      const until = Date.now() + this.timing.stopCompactMs;
+      while (this.activeTurn === COMPACTING && !this.closed && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      if (this.activeTurn === COMPACTING) this.dropCompaction();
+      if (this.activeTurn) this.stoppedTurn = this.activeTurn;
+      if (this.activeTurn)
+        await this.client.request('turn/interrupt', {
+          threadId: this.record.threadId,
+          turnId: this.activeTurn,
+        });
+    } finally {
+      this.stopping = false;
+      if (this.inputs.length) void this.drain().catch((error: unknown) => this.fail(error));
+    }
   }
 
   async cancelQueued(uuid: string): Promise<boolean> {
@@ -429,7 +807,7 @@ export class CodexSession implements AgentSession {
     await this.taskSource.stop(taskId);
   }
   async supportedCommands(): Promise<SlashCommand[]> {
-    return [];
+    return CODEX_COMMANDS;
   }
   async supportedModels(): Promise<ModelInfo[]> {
     await this.ready;
@@ -460,9 +838,13 @@ export class CodexSession implements AgentSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.compactTimer);
+    clearTimeout(this.unreadTimer);
     this.taskSource?.close();
     for (const controller of this.approvals.values()) controller.abort();
     this.approvals.clear();
+    this.approvalThreads.clear();
+    for (const id of [...this.partials.keys()]) this.dropPartial(id);
     this.client.close();
     this.messages.end();
   }
@@ -480,8 +862,13 @@ export class CodexSession implements AgentSession {
   /**
    * Claude Code's frame for a message sent while it works, which LiveSession
    * follows to show the message as queued: a turn took it up, or it was dropped.
+   * `delivering` and `queued` are this adapter's own: a `turn/steer` is under
+   * way (no taking it back), or the turn refused it and it waits again.
    */
-  private lifecycle(uuid: string, state: 'started' | 'cancelled'): void {
+  private lifecycle(
+    uuid: string,
+    state: 'delivering' | 'queued' | 'started' | 'completed' | 'cancelled',
+  ): void {
     this.emit({ type: 'command_lifecycle', command_uuid: uuid, state });
   }
 
@@ -495,6 +882,7 @@ export class CodexSession implements AgentSession {
       parent_agent_id: null,
       ...message,
       ...(this.activeTurn ? { codex_turn_id: this.activeTurn } : {}),
+      ...this.context,
     } as unknown as SDKMessage;
     if (persist) this.store.append(this.record, envelope);
     this.messages.push(envelope);
@@ -508,7 +896,9 @@ export class CodexSession implements AgentSession {
         message: {
           id,
           role: 'assistant',
-          model: codexModel(this.record.model),
+          model: this.context
+            ? this.children.get(this.context.parent_agent_id)?.model
+            : codexModel(this.record.model),
           content,
           ...(usage ? { usage } : {}),
         },
@@ -519,8 +909,9 @@ export class CodexSession implements AgentSession {
 
   private onMessage(message: RpcMessage): void {
     if (this.closed) return;
+    const previousContext = this.context;
     try {
-      const p = message.params ?? {};
+      let p = message.params ?? {};
       // Requests come before the thread filter: this app-server only runs this chat's thread
       // and its sub-agents, and a sub-agent's unanswered approval would hang the parent's turn.
       if (message.id !== undefined && message.method) {
@@ -531,12 +922,83 @@ export class CodexSession implements AgentSession {
         const id = p.requestId as number | string;
         this.approvals.get(id)?.abort();
         this.approvals.delete(id);
+        this.approvalThreads.delete(id);
         return;
       }
-      if (p.threadId && this.record.threadId && p.threadId !== this.record.threadId) return;
+      if (message.method === 'turn/completed')
+        this.finishApprovals(str(p.threadId) || this.record.threadId!);
+      if (message.method === 'thread/started') {
+        const thread = rec(p.thread);
+        const parent =
+          str(thread.parentThreadId) ||
+          str(rec(rec(rec(thread.source).subAgent).thread_spawn).parent_thread_id);
+        if (parent === this.record.threadId || this.children.has(parent))
+          this.child(str(thread.id), parent, str(thread.model));
+        return;
+      }
+      if (p.threadId && this.record.threadId && p.threadId !== this.record.threadId) {
+        const child = this.children.get(str(p.threadId));
+        if (!child) return;
+        if (!child.toolId) {
+          // A child may speak before spawn completion supplies receiver IDs.
+          // Final native items retain complete content if old partials are evicted.
+          if (child.buffered.length === 256) child.buffered.shift();
+          child.buffered.push(message);
+          return;
+        }
+        this.context = {
+          parent_tool_use_id: child.toolId,
+          parent_agent_id: str(p.threadId),
+          codex_turn_id: str(p.turnId) || str(rec(p.turn).id) || undefined,
+        };
+        const threadId = str(p.threadId);
+        p = {
+          ...p,
+          ...(p.itemId ? { itemId: this.itemId(threadId, str(p.itemId)) } : {}),
+          ...(p.item
+            ? { item: { ...rec(p.item), id: this.itemId(threadId, str(rec(p.item).id)) } }
+            : {}),
+        };
+        if (message.method === 'turn/started') {
+          if (child.terminal)
+            this.agentStarted(str(p.threadId), child, 'Codex agent', str(rec(p.turn).id));
+          child.terminal = false;
+          return;
+        }
+        if (message.method === 'turn/completed') {
+          child.terminal = true;
+          this.finishStreams(str(p.threadId));
+          this.endPartials(str(p.threadId));
+          const status = str(rec(p.turn).status);
+          this.emit({
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: `codex-agent-${str(p.threadId)}`,
+            status:
+              status === 'interrupted'
+                ? 'stopped'
+                : status === 'completed' || status === 'failed'
+                  ? status
+                  : 'unknown',
+            summary: 'Codex agent turn ended',
+            output_file: '',
+          });
+          return;
+        }
+        if (!message.method?.startsWith('item/')) return;
+      } else this.context = undefined;
       switch (message.method) {
         case 'turn/started':
+          clearTimeout(this.compactTimer);
           this.activeTurn = str(rec(p.turn).id);
+          if (this.lateCompaction && !this.starting) {
+            this.lateCompaction = false;
+            this.quietTurn = this.activeTurn;
+            this.compacting = true;
+          }
+          // A compaction's turn counts too. Should Codex leave it out of
+          // thread/turns/list, the idle checkpoint no longer matches the newest
+          // turn and resuming asks first: the safe side.
           this.lastTurn = this.activeTurn || this.lastTurn;
           break;
         case 'thread/tokenUsage/updated': {
@@ -585,6 +1047,28 @@ export class CodexSession implements AgentSession {
           }
           break;
         }
+        case 'item/reasoning/summaryTextDelta': {
+          const text = this.partial(str(p.itemId), str(p.threadId), () => new SummaryText());
+          if (text instanceof SummaryText)
+            text.append(typeof p.summaryIndex === 'number' ? p.summaryIndex : 0, str(p.delta));
+          this.schedulePartial(str(p.itemId));
+          break;
+        }
+        case 'item/commandExecution/outputDelta':
+        case 'item/fileChange/outputDelta':
+        case 'item/mcpToolCall/progress': {
+          const text = this.partial(
+            str(p.itemId),
+            str(p.threadId),
+            () => new TailText(OUTPUT_TAIL),
+          );
+          if (text instanceof TailText)
+            text.append(
+              message.method === 'item/mcpToolCall/progress' ? `${str(p.message)}\n` : str(p.delta),
+            );
+          this.schedulePartial(str(p.itemId));
+          break;
+        }
         case 'item/agentMessage/delta': {
           const id = str(p.itemId);
           if (!this.streamed.has(id)) {
@@ -599,6 +1083,7 @@ export class CodexSession implements AgentSession {
               },
             });
           }
+          this.streamContexts.set(id, this.context);
           this.streamed.set(id, (this.streamed.get(id) ?? '') + str(p.delta));
           this.emit({
             type: 'stream_event',
@@ -617,15 +1102,34 @@ export class CodexSession implements AgentSession {
           this.item(rec(p.item), true);
           break;
         case 'turn/completed': {
-          this.completedWhileStarting = this.starting;
-          for (const [id, text] of this.streamed) {
-            this.lastAssistant = { id, content: [{ type: 'text', text }] };
-            this.assistant(id, this.lastAssistant.content);
+          clearTimeout(this.compactTimer);
+          const late =
+            str(rec(p.turn).id) === this.quietTurn ||
+            (this.lateCompaction && !this.activeTurn && !this.starting);
+          if (late) {
+            // The chat already ended this compaction's turn when it stopped waiting.
+            this.quietTurn = undefined;
+            this.lateCompaction = false;
+            this.compacting = false;
+            this.activeTurn = undefined;
+            this.finishStreams();
+            this.endPartials(this.record.threadId!);
+            void this.drain().catch((error: unknown) => this.fail(error));
+            break;
           }
-          this.streamed.clear();
-          for (const controller of this.approvals.values()) controller.abort();
-          this.approvals.clear();
+          this.compacting = false;
+          this.completedWhileStarting = this.starting;
+          this.finishStreams();
+          this.endPartials(this.record.threadId!);
           const turn = rec(p.turn);
+          this.endedTurns.set(str(turn.id), str(turn.status));
+          for (const old of this.endedTurns.keys()) {
+            if (this.endedTurns.size <= 8) break;
+            this.endedTurns.delete(old);
+          }
+          for (const [message, steer] of [...this.steers])
+            if (steer.turnId === str(turn.id) && steer.accepted)
+              this.steerUnread(message, str(turn.status));
           const failed = turn.status === 'failed';
           if (this.lastAssistant && this.turnUsage)
             this.assistant(this.lastAssistant.id, this.lastAssistant.content, true, this.turnUsage);
@@ -653,6 +1157,7 @@ export class CodexSession implements AgentSession {
             true,
           );
           this.activeTurn = undefined;
+          if (this.unreadSteers.length) this.running();
           void this.taskSource?.refresh();
           void this.drain().catch((error: unknown) => this.fail(error));
           break;
@@ -660,21 +1165,98 @@ export class CodexSession implements AgentSession {
       }
     } catch (error) {
       this.fail(error);
+    } finally {
+      this.context = previousContext;
     }
   }
 
   private item(item: Rec, completed: boolean): void {
-    if (item.type === 'userMessage') return; // Sent input is echoed under the client's own UUID.
+    if (item.type === 'userMessage' && !this.context) {
+      // Main input is shown under the client's own UUID, never from the echo.
+      this.steerEcho(item);
+      return;
+    }
+    if (item.type === 'subAgentActivity' && item.kind === 'interacted') {
+      const child = this.child(
+        str(item.agentThreadId),
+        this.context?.parent_agent_id || this.record.threadId!,
+        str(item.model),
+      );
+      if (!child) return;
+      child.terminal = false;
+      if (child.toolId) {
+        this.agentStarted(str(item.agentThreadId), child, str(item.agentPath), str(item.id));
+        for (const event of child.buffered.splice(0)) this.onMessage(event);
+        return;
+      }
+      // Resume excludes old turns. The first owned interaction is sufficient
+      // evidence to show and route this child without loading unrelated history.
+      item = { ...item, kind: 'started' };
+    }
     const id = str(item.id);
     if (!id) return;
     if (item.type === 'agentMessage' && completed) {
-      this.lastAssistant = { id, content: [{ type: 'text', text: str(item.text) }] };
+      if (!this.context)
+        this.lastAssistant = { id, content: [{ type: 'text', text: str(item.text) }] };
       this.streamed.delete(id);
+      this.streamContexts.delete(id);
+    }
+    if (completed) {
+      const partial = this.partials.get(id);
+      if (
+        partial?.text instanceof TailText &&
+        !str(item.aggregatedOutput) &&
+        item.type === 'commandExecution'
+      )
+        item = { ...item, aggregatedOutput: partial.text.text() };
+      this.dropPartial(id);
+    }
+    if (item.type === 'subAgentActivity' && item.kind !== 'started') {
+      const child = this.children.get(str(item.agentThreadId));
+      if (completed && child?.toolId && item.kind !== 'interacted') {
+        child.terminal = true;
+        this.emit(
+          {
+            type: 'user',
+            uuid: `${child.toolId}-result`,
+            // The Timeline reads the agent's conversation by its thread (`subagentMessages`).
+            tool_use_result: { agentId: str(item.agentThreadId) },
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'tool_result',
+                  tool_use_id: child.toolId,
+                  content: `Codex agent ${str(item.kind)}`,
+                  is_error: item.kind === 'failed',
+                },
+              ],
+            },
+          },
+          true,
+        );
+        this.emit({
+          type: 'system',
+          subtype: 'task_notification',
+          task_id: `codex-agent-${str(item.agentThreadId)}`,
+          status:
+            item.kind === 'interrupted'
+              ? 'stopped'
+              : item.kind === 'failed'
+                ? 'failed'
+                : 'completed',
+          summary: `Codex agent ${str(item.kind)}`,
+          output_file: '',
+        });
+      }
+      return;
     }
     const messages = itemMessages(
       this.record.id,
       item,
-      codexModel(this.record.model),
+      this.context
+        ? this.children.get(this.context.parent_agent_id)?.model
+        : codexModel(this.record.model),
       completed,
       Date.now(),
     );
@@ -686,13 +1268,218 @@ export class CodexSession implements AgentSession {
     );
     for (const message of messages) {
       if (isTool && message.type === 'assistant' && this.tools.has(id)) continue;
-      this.emit(message as unknown as Rec, true);
+      this.emit(
+        {
+          ...(message as unknown as Rec),
+          ...(item.type === 'subAgentActivity' ? { codex_activity_only: true } : {}),
+        },
+        true,
+      );
     }
     if (isTool) {
       if (completed) this.tools.delete(id);
       else this.tools.add(id);
     }
-    if (item.type === 'collabAgentToolCall' && completed) void this.taskSource?.refresh();
+    if (item.type === 'subAgentActivity' && item.kind === 'started') {
+      const child = this.child(
+        str(item.agentThreadId),
+        this.context?.parent_agent_id || this.record.threadId!,
+        str(item.model),
+      );
+      if (child) {
+        child.toolId ??= id;
+        this.agentStarted(str(item.agentThreadId), child, str(item.agentPath));
+        for (const event of child.buffered.splice(0)) this.onMessage(event);
+      }
+    }
+    if (item.type === 'collabAgentToolCall') {
+      if (item.tool === 'spawnAgent') {
+        const parent =
+          str(item.senderThreadId) || this.context?.parent_agent_id || this.record.threadId!;
+        for (const childId of Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : []) {
+          const child = this.child(str(childId), parent, str(item.model));
+          if (!child) continue;
+          child.toolId ??= id;
+          this.agentStarted(str(childId), child, str(item.prompt));
+          for (const event of child.buffered.splice(0)) this.onMessage(event);
+        }
+      }
+      if (completed) void this.taskSource?.refresh();
+    }
+  }
+
+  /**
+   * An item's id in this chat. A child agent's items share the chat's transcript
+   * and journal, where an id Codex reused in another thread would replace one
+   * of the chat's own (history merges the journal by id), so they carry their thread.
+   */
+  private itemId(threadId: string, id: string): string {
+    return !id || !threadId || threadId === this.record.threadId ? id : `${threadId}:${id}`;
+  }
+
+  private child(id: string, parent: string, model?: string) {
+    if (!id || id === this.record.threadId) return undefined;
+    const existing = this.children.get(id);
+    if (existing) {
+      if (model) existing.model = model;
+      return existing;
+    }
+    if (this.children.size >= 128) {
+      const terminal = [...this.children].find(([, child]) => child.terminal);
+      if (terminal) this.children.delete(terminal[0]);
+      else {
+        if (!this.childCapacityNotified) {
+          this.childCapacityNotified = true;
+          this.emit(
+            {
+              type: 'system',
+              subtype: 'informational',
+              level: 'warning',
+              content:
+                'Live output is limited to 128 active Codex agents. Additional agent output is omitted until a slot is available.',
+            },
+            true,
+          );
+        }
+        return undefined;
+      }
+    }
+    const child = {
+      parent,
+      terminal: false,
+      model: model || undefined,
+      buffered: [] as RpcMessage[],
+      toolId: undefined as string | undefined,
+    };
+    this.children.set(id, child);
+    return child;
+  }
+
+  private agentStarted(
+    id: string,
+    child: { parent: string; toolId?: string; model?: string; activityId?: string; runId?: string },
+    description: string,
+    activityId = child.toolId,
+  ): void {
+    // Task tracking orders run IDs; native call IDs are random rather than ordered.
+    if (child.activityId !== activityId || !child.runId) {
+      child.activityId = activityId;
+      child.runId = String(++this.taskRun).padStart(16, '0');
+    }
+    this.emit({
+      type: 'system',
+      subtype: 'task_started',
+      run_id: child.runId,
+      is_backgrounded: true,
+      task_id: `codex-agent-${id}`,
+      task_type: 'local_agent',
+      tool_use_id: child.toolId,
+      description: description || 'Codex agent',
+      ...(child.parent !== this.record.threadId
+        ? { parent_task_id: `codex-agent-${child.parent}` }
+        : {}),
+    });
+  }
+
+  private finishStreams(childId?: string): void {
+    for (const [id, text] of this.streamed) {
+      if (this.streamContexts.get(id)?.parent_agent_id !== childId) continue;
+      const content = [{ type: 'text', text }];
+      if (!childId) this.lastAssistant = { id, content };
+      this.assistant(id, content);
+      this.streamed.delete(id);
+      this.streamContexts.delete(id);
+    }
+  }
+
+  private partial(
+    id: string,
+    threadId: string,
+    create: () => TailText | SummaryText,
+  ): TailText | SummaryText {
+    let partial = this.partials.get(id);
+    if (!partial) {
+      partial = {
+        thread: threadId || this.record.threadId!,
+        text: create(),
+        context: this.context,
+        sentAt: 0,
+      };
+      this.partials.set(id, partial);
+    }
+    return partial.text;
+  }
+
+  /**
+   * Each send carries the item's whole text (the normalizer replaces it), so a
+   * fast stream is sent at most every PARTIAL_MS: the first delta at once, the
+   * rest together once that much time has passed.
+   */
+  private schedulePartial(id: string): void {
+    const partial = this.partials.get(id);
+    if (!partial || partial.timer) return;
+    const wait = partial.sentAt + PARTIAL_MS - Date.now();
+    if (wait <= 0) this.sendPartial(id);
+    else partial.timer = setTimeout(() => this.sendPartial(id), wait);
+  }
+
+  private sendPartial(id: string): void {
+    const partial = this.partials.get(id);
+    if (!partial || this.closed) return;
+    clearTimeout(partial.timer);
+    partial.timer = undefined;
+    partial.sentAt = Date.now();
+    const previous = this.context;
+    // A timer fires outside onMessage: the item's own thread decides where it nests.
+    this.context = partial.context;
+    try {
+      if (partial.text instanceof SummaryText)
+        this.assistant(id, [{ type: 'thinking', thinking: partial.text.text() }], false);
+      else
+        this.emit({
+          type: 'user',
+          uuid: `${id}-result`,
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: id,
+                content: partial.text.text(),
+                is_partial: true,
+              },
+            ],
+          },
+        });
+    } finally {
+      this.context = previous;
+    }
+  }
+
+  private dropPartial(id: string): void {
+    clearTimeout(this.partials.get(id)?.timer);
+    this.partials.delete(id);
+  }
+
+  /**
+   * A turn ended (finished, interrupted, failed): its items that never
+   * completed show their last text and are forgotten.
+   */
+  private endPartials(threadId: string): void {
+    for (const [id, partial] of [...this.partials]) {
+      if (partial.thread !== threadId) continue;
+      if (partial.timer) this.sendPartial(id);
+      this.dropPartial(id);
+    }
+  }
+
+  private finishApprovals(threadId: string): void {
+    for (const [id, owner] of this.approvalThreads) {
+      if (owner !== threadId) continue;
+      this.approvals.get(id)?.abort();
+      this.approvals.delete(id);
+      this.approvalThreads.delete(id);
+    }
   }
 
   private async approve(message: RpcMessage): Promise<void> {
@@ -709,6 +1496,7 @@ export class CodexSession implements AgentSession {
     }
     const controller = new AbortController();
     this.approvals.set(id, controller);
+    this.approvalThreads.set(id, str(p.threadId) || this.record.threadId!);
     const questions = Array.isArray(p.questions) ? p.questions.map(rec) : [];
     const input = question
       ? { questions: questions.map((q) => ({ ...q, multiSelect: false })) }
@@ -719,7 +1507,7 @@ export class CodexSession implements AgentSession {
         input,
         {
           requestId: `codex-${id}`,
-          toolUseID: str(p.itemId) || `codex-${id}`,
+          toolUseID: str(p.itemId) ? this.itemId(str(p.threadId), str(p.itemId)) : `codex-${id}`,
           signal: controller.signal,
           ...(str(p.reason) ? { decisionReason: str(p.reason) } : {}),
         },
@@ -751,6 +1539,7 @@ export class CodexSession implements AgentSession {
       } else this.client.reply(id, { decision: allowed ? 'accept' : 'decline' });
     } finally {
       this.approvals.delete(id);
+      this.approvalThreads.delete(id);
     }
   }
 }
@@ -821,6 +1610,8 @@ export class CodexAdapter {
     this.store = new CodexStore(dir);
     this.history = new CodexHistory(this.store, env, connect, shared);
   }
+  /** Waits on Codex for the sessions started from now on. */
+  timing: CodexTiming = CODEX_TIMING;
   start(options: StartOptions): CodexSession {
     const id = options.resume ?? options.sessionId;
     if (!id) throw new Error('Codex needs a session id');
@@ -846,6 +1637,7 @@ export class CodexAdapter {
       record,
       this.store,
       this.connect,
+      this.timing,
     );
   }
   async models(env: NodeJS.ProcessEnv): Promise<ModelInfo[]> {
