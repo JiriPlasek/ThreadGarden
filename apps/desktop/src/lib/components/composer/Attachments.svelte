@@ -37,7 +37,7 @@
 <div class="flex flex-wrap gap-1.5">
   {#if images.length > 0}
     <ul class="flex flex-wrap gap-1.5" aria-label="Attached images">
-      {#each images as img, i (i)}
+      {#each images as img, i (numbers[i] ?? i)}
         <li class="group relative">
           <button
             type="button"
