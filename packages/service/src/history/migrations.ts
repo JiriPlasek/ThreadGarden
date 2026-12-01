@@ -60,6 +60,16 @@ const EXTERNAL_ARCHIVES = `
   );
   `;
 
+/** Which chat continued which with the other agent (`chat.continue`); safe to run again. */
+const CHAT_CONTINUATIONS = `
+  CREATE TABLE IF NOT EXISTS chat_continuations (
+    session_id TEXT PRIMARY KEY,
+    source_session_id TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS chat_continuations_source ON chat_continuations (source_session_id, at);
+`;
+
 /**
  * Automatic chat names: the last time each chat was checked for a better name,
  * with the user message it was checked at and how many user messages it had
@@ -505,6 +515,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   TITLE_REVISIONS,
   // Automatic chat names: failed attempts and when to try again (see `ensured`).
   TITLE_FAILURES,
+  // Links between a chat and the one continuing it with the other agent (see `ensured`).
+  CHAT_CONTINUATIONS,
 ];
 
 /**
@@ -513,7 +525,13 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
  * one build already has that `user_version` and the other build's step never
  * runs. A table the service reads on every poll must not depend on that.
  */
-const ensured: string[] = [EXTERNAL_ARCHIVES, TITLE_CHECKS, TITLE_REVISIONS, TITLE_FAILURES];
+const ensured: string[] = [
+  EXTERNAL_ARCHIVES,
+  TITLE_CHECKS,
+  TITLE_REVISIONS,
+  TITLE_FAILURES,
+  CHAT_CONTINUATIONS,
+];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
 export const migrate = (db: DatabaseSync, upTo = steps.length): void => {

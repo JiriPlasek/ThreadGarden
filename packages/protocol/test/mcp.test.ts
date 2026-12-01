@@ -13,9 +13,9 @@ import {
 } from '../src/index.js';
 
 describe('protocol 12', () => {
-  it('PROTOCOL_VERSION is 15 and the remote range is 14..16', () => {
-    expect(PROTOCOL_VERSION).toBe(15);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 14, max: 16 });
+  it('PROTOCOL_VERSION is 16 and the remote range is 15..17', () => {
+    expect(PROTOCOL_VERSION).toBe(16);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 15, max: 17 });
   });
 
   it("MCP_CAPABILITY is 'mcp' and not in CAPABILITIES", () => {

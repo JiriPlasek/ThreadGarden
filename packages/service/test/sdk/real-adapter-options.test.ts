@@ -65,6 +65,17 @@ describe('buildQueryOptions', () => {
     expect(buildQueryOptions(start({ promptSuggestions: true })).promptSuggestions).toBe(true);
   });
 
+  it('passes extra readable folders only when there are some', () => {
+    expect(buildQueryOptions(start())).not.toHaveProperty('additionalDirectories');
+    expect(buildQueryOptions(start({ additionalDirectories: [] }))).not.toHaveProperty(
+      'additionalDirectories',
+    );
+    expect(
+      buildQueryOptions(start({ additionalDirectories: ['/data/handoffs/x'] }))
+        .additionalDirectories,
+    ).toEqual(['/data/handoffs/x']);
+  });
+
   it('declares the per-task stop affordance, so Stop / Esc on a turn spares background tasks', () => {
     // SDK 0.3.314 Options.perTaskStopAffordance: without it, an interrupt on an
     // open-input session kills every background task (the CLI fails closed).

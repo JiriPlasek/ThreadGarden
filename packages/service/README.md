@@ -9,6 +9,10 @@ user; `stop` shuts it down. The per-user Windows zip is built with
 and updates are covered in [the Windows guide](../../docs/windows-machines.md).
 Native workers advertise no power capability and register no idle shutdown.
 
+Cross-agent continuation:
+
+- **Continue in Codex/Claude** (`chat.continue`, protocol 16) starts the other agent in the same folder on a readable export of the chat, with links between both chats and no inference from the source agent. Every check (runtime, sign-in where known, folder, other processes, background tasks and `/loop` wake-ups, the history read) runs before the source stops; the source then ends the way `chat.end` ends a chat. The export (`src/chat/continuation.ts`) keeps messages, trims tool input and output to their first and last lines, lists turns newest first within a size cap and fences tool output so it can't pass for a turn; images, thinking and opaque records are not copied. `src/chat/handoffs.ts` keeps it in a folder per target (a Claude target may read just that folder), deletes it after the target's first successful turn (a failed one keeps it for the retry) and sweeps leftovers hourly.
+
 Codex support:
 
 - Automatic names use bounded first/recent main conversation text and can defer or keep an adequate name. Early clarification can refine a provisional name; later checks require five new substantive user messages and 30 minutes. Checks survive restarts; a failed call waits 5 minutes before the next automatic one, doubling up to 6 hours. Manual/native renames remain protected. The header's Regenerate name action and the Rename dialog's wand (protocol 15, capability `title-suggest`) work on old and paused chats even when automatic naming is off, without resuming them.

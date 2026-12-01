@@ -19,9 +19,9 @@ import {
 const SHELL_METHODS = ['shell.start', 'shell.input', 'shell.resize', 'shell.stop', 'shell.get'] as const;
 
 describe('protocol 13', () => {
-  it('PROTOCOL_VERSION is 15 and the remote range is 14..16', () => {
-    expect(PROTOCOL_VERSION).toBe(15);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 14, max: 16 });
+  it('PROTOCOL_VERSION is 16 and the remote range is 15..17', () => {
+    expect(PROTOCOL_VERSION).toBe(16);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 15, max: 17 });
   });
 
   it("SHELL_CAPABILITY is 'shell' and not in CAPABILITIES", () => {
