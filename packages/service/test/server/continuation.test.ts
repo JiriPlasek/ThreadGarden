@@ -594,21 +594,82 @@ it('records no link when the target fails to start', async () => {
   expect(await exists(join(dir, 'data', 'handoffs', target))).toBe(false);
 });
 
-it('gives a Claude target its history folder for its first process only', async () => {
+it("gives a Claude target its history's folder on every start until a good turn", async () => {
   const adapter = readyAdapter();
   const source = 'codex-' + randomUUID();
   history(adapter, source);
   await start(adapter);
   const target = randomUUID();
+  const folder = join(dir, 'data', 'handoffs', target);
   await ok('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true });
-  expect(adapter.lastSession().options.additionalDirectories).toEqual([
-    join(dir, 'data', 'handoffs', target),
-  ]);
+  expect(adapter.lastSession().options.additionalDirectories).toEqual([folder]);
+  const finish = (uuid: string, extra: Record<string, unknown> = {}) =>
+    adapter.lastSession().emit(
+      sdk({
+        type: 'result',
+        subtype: 'success',
+        uuid,
+        session_id: target,
+        is_error: false,
+        duration_ms: 1,
+        total_cost_usd: 0,
+        ...extra,
+      }),
+    );
+  // A usage limit: the history was never read, and the next process may still read it.
+  finish('r-limit', { is_error: true, result: 'usage limit' });
+  await settle();
   history(adapter, target);
+  await ok('chat.end', { sessionId: target });
+  await ok('chat.send', { sessionId: target, text: 'Try again' });
+  expect(adapter.lastSession().options.resume).toBe(target);
+  expect(adapter.lastSession().options.additionalDirectories).toEqual([folder]);
+  // A good turn: the history goes, and so does the grant.
+  finish('r-ok');
+  await eventually(async () => !(await exists(folder)));
   await ok('chat.end', { sessionId: target });
   await ok('chat.send', { sessionId: target, text: 'Carry on' });
   expect(adapter.lastSession().options.resume).toBe(target);
   expect(adapter.lastSession().options.additionalDirectories).toBeUndefined();
+});
+
+it('leaves a queued message the stopping turn took up out of the pending instructions', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const { sessionId: source } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Fix login',
+  });
+  const old = adapter.lastSession();
+  await ok('chat.send', { sessionId: source, text: 'TAKEN UP AT THE END' });
+  const queued = await ok<{ queued: { id: string }[] }>('chat.open', {
+    sessionId: source,
+    tail: 10,
+  });
+  const id = queued.queued[0]!.id;
+  const interrupt = old.interrupt.bind(old);
+  vi.spyOn(old, 'interrupt').mockImplementation(async () => {
+    // The turn takes the queued message up just before it stops.
+    old.emit(
+      sdk({
+        type: 'result',
+        subtype: 'success',
+        uuid: 'r-take',
+        session_id: source,
+        is_error: false,
+        duration_ms: 1,
+        total_cost_usd: 0,
+        user_message_uuids: [id],
+      }),
+    );
+    await settle();
+    await interrupt();
+  });
+  const target = 'codex-' + randomUUID();
+  await ok('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true });
+  const exported = await readFile(handoff(target), 'utf8');
+  expect(exported.split('TAKEN UP AT THE END')).toHaveLength(2);
+  expect(exported).not.toContain('Pending instructions');
 });
 
 it('keeps the handoff through a failed first turn and deletes it after a good one', async () => {
@@ -699,7 +760,7 @@ it('refuses nothing once the turn is stopped: a task started meanwhile does not 
   expect(adapter.lastSession().options.sessionId).toBe(target);
 });
 
-it('says plainly that nothing else changed when the turn does not stop in time', async () => {
+it('says nothing was continued when the turn does not stop in time', async () => {
   const timers = new ManualTimers();
   const adapter = readyAdapter();
   await start(adapter, async () => '[]', { sessionTimers: timers });
@@ -720,7 +781,7 @@ it('says plainly that nothing else changed when the turn does not stop in time',
   timers.advance(10_000);
   const result = await pending;
   expect(result.error?.code).toBe('STOP_FAILED');
-  expect(result.error?.message).toContain('Nothing else changed');
+  expect(result.error?.message).toContain('Nothing was continued');
   expect(svc!.host!.get(sessionId)?.live).toBe(true);
 });
 

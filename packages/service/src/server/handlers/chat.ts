@@ -936,21 +936,27 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           );
         const agent = isCodexSession(id) ? 'Codex' : 'Claude';
         // Messages the source never read go to the target as pending instructions
-        // (and, as with any stop, back to the source's message box).
-        const queued = before.queued;
-        const exported = (items: readonly ChatItem[]) =>
-          continuationTranscript({ ...summary, cwd, agent }, items, { queued });
+        // (and, as with any stop, back to the source's message box). One the stopping
+        // turn took up after all is in the turn, so not among them.
+        const exported = (items: readonly ChatItem[]) => {
+          const ids = new Set(items.map((i) => i.id));
+          const queued = before.queued.filter((q) => !ids.has(q.id));
+          return continuationTranscript({ ...summary, cwd, agent }, items, { queued });
+        };
         // Written now, so a disk that refuses it refuses before the source stops.
         await deps.handoffs.write(target, exported(before.items));
         wrote = true;
 
+        // The awaits above leave room for a chat.create with this id: the last refusal.
+        if (knownCwd(target) !== undefined)
+          throw new ServiceError('INVALID_PARAMS', 'The target chat already exists');
         let items = before.items;
         if (source?.live) {
           // Nothing refuses past this point: every check ran above.
           if (!(await within(source.interrupt(), STOP_WAIT_MS)))
             throw new ServiceError(
               'STOP_FAILED',
-              "The source chat's turn was asked to stop but hasn't yet. Nothing else changed: the chat still runs. Try again once its turn has stopped.",
+              "Threadgarden couldn't confirm that the source chat's turn stopped; it may still stop shortly. Nothing was continued.",
             );
           try {
             // What the stopped turn added: the same reads, so the same item ids.
@@ -964,7 +970,11 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           deps.onError(new Error('the source process is still ending'), `continue ${id}`);
         const file = await deps.handoffs.write(target, exported(items));
         if (knownCwd(target) !== undefined)
-          throw new ServiceError('INVALID_PARAMS', 'The target chat already exists');
+          // Only a chat.create racing with this very id gets here (ids are random).
+          throw new ServiceError(
+            'INVALID_PARAMS',
+            'Another chat with this id started meanwhile. This chat has ended; nothing was continued.',
+          );
         // Recorded first, so a retry after anything below finds its target; `linksOf`
         // shows the link only once the target exists, and a failed start forgets it.
         db.recordContinuation(id, target, clock());
@@ -973,9 +983,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           cwd,
           { text: continuationPrompt(agent, file) },
           toCodex ? { model: 'codex:default' } : {},
+          // A Claude target reads its history's folder without asking (`Handoffs.readableDirs`).
           target,
-          // Claude asks before reading outside its folder: it may read this one.
-          toCodex ? undefined : [deps.handoffs.dirOf(target)],
         );
         created = true;
         // The target runs: nothing after this may fail the request.
