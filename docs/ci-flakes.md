@@ -132,6 +132,21 @@ not failed.
 - **Status:** fixed (3f59431): it waits for the call.
 - **Do:** if it fails again, it is a new cause.
 
+## Not a flake: bypass confirmation button "at the dialog's side"
+
+- **Test and job:** `bypass-permissions.spec.ts:40`, the gap to the dialog's
+  right edge `24.4` and `26.1` (limit `< 24`), in `ci / bundle (macos)` of the
+  first v0.13.0 release run (2026-12-01), both tries; the release stopped
+  before the draft.
+- **Cause:** dialogs zoom in from 95% as they open. The test measured the
+  button, then the dialog, while it was still growing, so a slow runner read
+  them at different sizes. Reproduced locally by slowing animations 20× and
+  pausing between the two measurements (`28.7`).
+- **Status:** fixed (1c5a21b): the `opened()` helper waits for the dialog's
+  animations before measuring; `appearance.spec.ts` (the Settings dialog at
+  least 900 px wide) uses it too, as a dialog mid-zoom reads up to 5% narrow.
+- **Do:** a dialog measured right after it opens should go through `opened()`.
+
 ## Not a flake: preview placement e2e, "follow badges near the top"
 
 - **Test and job:** `attachment-tags.spec.ts:70`, the gap `-352` or `-396`
