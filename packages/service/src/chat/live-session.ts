@@ -160,9 +160,10 @@ export type LiveSessionDeps = {
    * A turn ended (a `result` that is not a startup failure and leaves no
    * queued user input, Ruling R28), at `at`; called
    * after the status changed and before `chatFinished` is emitted. A throw is
-   * reported through `onError`.
+   * reported through `onError`. `ok`: the `result` was a success (not an error,
+   * a limit or a failed sign-in).
    */
-  onTurnEnded?: (sessionId: string, at: number) => void;
+  onTurnEnded?: (sessionId: string, at: number, ok: boolean) => void;
   /**
    * The user sent a message (queued or not), at `at`: the chat moves up the
    * sidebar. Streamed output never calls it. A throw is reported.
@@ -218,6 +219,12 @@ export type LiveSessionDeps = {
    * emitted, so they are in the saved draft first. A throw is reported.
    */
   onReturned?: (sessionId: string, messages: ReturnedMessage[]) => void;
+  /**
+   * Folders beyond its own a Claude chat's process may read without asking
+   * (`additionalDirectories`), asked each time a process starts: a continuation
+   * target keeps its history's folder until the history is gone.
+   */
+  readableDirs?: (sessionId: string) => string[] | undefined;
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -1067,12 +1074,15 @@ export class LiveSession {
 
   private startProcess(extra: Pick<StartOptions, 'sessionId' | 'resume' | 'sessionStore'>): void {
     const { adapter, claudePath, env, promptSuggestions } = this.deps;
+    // Asked at every start (a create, a resume, a restart), so a grant ends with its reason.
+    const dirs = isCodexSession(this.id) ? undefined : this.deps.readableDirs?.(this.id);
     const session = adapter.start({
       cwd: this.dir,
       env,
       claudePath,
       canUseTool: this.canUseTool,
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
+      ...(dirs?.length ? { additionalDirectories: dirs } : {}),
       ...this.chosen,
       ...extra,
     });
@@ -1174,6 +1184,8 @@ export class LiveSession {
       } else {
         this.setStatus(this.nextStatus(m));
         if ((m as { type?: unknown }).type === 'result') {
+          const res = m as { is_error?: unknown; subtype?: unknown };
+          this.resultOk = res.is_error !== true && (res.subtype ?? 'success') === 'success';
           this.noteLoginRecovered(m);
           this.resultArrived();
         }
@@ -1814,11 +1826,14 @@ export class LiveSession {
     this.out({ event: 'messagesReturned', data: { sessionId: this.id, messages: back } });
   }
 
+  /** The last `result` was a success (`onTurnEnded`). */
+  private resultOk = true;
+
   /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   private turnEnded(): void {
     const at = this.deps.now();
     // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.
-    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at));
+    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at, this.resultOk));
     this.out({ event: 'chatFinished', data: this.describeChat() });
   }
 

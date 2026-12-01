@@ -4,6 +4,7 @@
  */
 import {
   CLAUDE_LOGIN_CAPABILITY,
+  CONTINUATION_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
@@ -57,6 +58,9 @@ export const supportsMcpConfig = (m: MachineEntry | undefined): boolean =>
 export const supportsClaudeLogin = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(CLAUDE_LOGIN_CAPABILITY);
 
+/** The machine's service can continue a chat with the other agent (`chat.continue`). */
+export const supportsContinuation = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(CONTINUATION_CAPABILITY);
 /** The machine's service can fork Codex chats (older ones refuse to). */
 export const supportsCodexFork = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(CODEX_FORK_CAPABILITY);

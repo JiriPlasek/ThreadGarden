@@ -57,7 +57,7 @@ impl Default for Behaviour {
             stall: false,
             stall_pairing: false,
             revoke_closes: false,
-            protocol: 15,
+            protocol: 16,
         }
     }
 }

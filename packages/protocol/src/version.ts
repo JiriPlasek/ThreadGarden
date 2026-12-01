@@ -19,5 +19,6 @@
  * 13 — ! commands: shell.start, .input, .resize, .stop, .get, the shell.run and shell.output events, shell on chat.open, 'command' as a move busy reason, the shell capability.
  * 14 — Sign in to Claude: claude.account, claude.signIn, claude.signInCode, claude.signInCancel, claude.signOut, the claude.account event, the claude-login capability.
  * 15 — chat names on request: chat.regenerateTitle, the title-suggest capability, TITLE_GENERATION_FAILED and TITLE_TOO_SOON.
+ * 16 — Continue with the other agent: chat.continue, continuationLinks on chat.open, the chat.continuation event, the continuation capability.
  */
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 16;

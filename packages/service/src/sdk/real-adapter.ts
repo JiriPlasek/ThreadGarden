@@ -166,6 +166,7 @@ export const buildQueryOptions = (o: StartOptions): Options => {
   if (o.permissionMode !== undefined) opts.permissionMode = o.permissionMode;
   // Each prediction is an extra model call after every turn: only when the user asked for them.
   if (o.promptSuggestions === true) opts.promptSuggestions = true;
+  if (o.additionalDirectories?.length) opts.additionalDirectories = [...o.additionalDirectories];
   return opts;
 };
 

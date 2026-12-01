@@ -101,6 +101,7 @@ describe('startService', () => {
         'codex-fork',
         'mcp',
         'mcp-config',
+        'continuation',
         'claude-login',
         'shell',
         'title-suggest',

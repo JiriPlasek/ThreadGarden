@@ -31,7 +31,7 @@ it('accepts an explicit suggestion-only request and rejects invalid apply values
 });
 
 it('protocol 15 puts chat names on request behind the title-suggest capability', () => {
-  expect(PROTOCOL_VERSION).toBe(15);
+  expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(15);
   expect(TITLE_SUGGEST_CAPABILITY).toBe('title-suggest');
   // Added at runtime by the service that answers for it, like `shell` and `claude-login`.
   expect(CAPABILITIES as readonly string[]).not.toContain(TITLE_SUGGEST_CAPABILITY);

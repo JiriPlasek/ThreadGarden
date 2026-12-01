@@ -422,12 +422,13 @@ service and the UI; the service validates every request.
   `chat.since`); **1001** when the local service stops. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
-- **Versions across machines.** The protocol is 14 (v1.4 was 5; 6 added power
+- **Versions across machines.** The protocol is 16 (v1.4 was 5; 6 added power
   control, 7 projects, 8 the usage state's account, 9 moving a chat, 10
   updating a machine, 11 a machine that's away, 12 MCP servers in the chat, 13
-  `!` commands in the chat, 14 signing in to Claude). The desktop and its local
+  `!` commands in the chat, 14 signing in to Claude, 15 chat names on request,
+  16 continuing a chat with the other agent). The desktop and its local
   service still need the exact version; a remote service is accepted one version
-  either way (13, 14 or 15 for a desktop on 14, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
+  either way (15, 16 or 17 for a desktop on 16, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
   own copy of the version in `src-tauri/src/service.rs`). What a machine can do
   is read from the capabilities in its `hello`, not from its version: the
   desktop offers power control only with `power`, New project, Clone and Browse…
@@ -435,7 +436,8 @@ service and the UI; the service validates every request.
   a waiting message for a machine only with `away`, and the MCP servers banner,
   dialog and menu item only with `mcp`, Add server and Remove only with
   `mcp-config`, `!` only with `shell`, Sign in, `/login` and `/logout` only
-  with `claude-login`, and Fork in a Codex chat only with `codex-fork`. A worker in
+  with `claude-login`, Fork in a Codex chat only with `codex-fork`, and Continue
+  in Codex / Claude only with `continuation`. A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
   as Windows (WSL). On an older machine the New project and Clone tabs and
@@ -487,7 +489,10 @@ service and the UI; the service validates every request.
   `claude-login` ("Signing in to Claude" under Lifecycle). Protocol 15 adds
   `chat.regenerateTitle`, the errors `TITLE_GENERATION_FAILED` and `TITLE_TOO_SOON`, and the
   capability `title-suggest` (the Rename dialog's wand and Regenerate name,
-  shown only for a machine with it; see Chat titles).
+  shown only for a machine with it; see Chat titles). Protocol 16 adds `chat.continue`,
+  `continuationLinks` on `chat.open`, the event `chat.continuation`, the errors
+  `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT`, and the capability
+  `continuation` ("Continue with another agent" under Data flows).
   The Timeline adds `chat.timeline`, `chat.timelineDetail` and
   `chat.timelineClose` (no protocol bump: a desktop facing a machine without
   them gets `METHOD_NOT_FOUND`, shows "Timeline needs a newer service" and
@@ -757,6 +762,97 @@ search ranks archived matches after all others and flags them, keeping up to
 3 places for them (at most half the results), and the UI lists them in their
 own group.
 
+**Continue with another agent** (protocol 16, capability `continuation`). A
+chat's state menu offers **Continue in Codex** or **Continue in Claude**, on its
+own connected machine and only when that machine's `hello` lists `continuation`;
+Continue in Codex shows disabled, with the reason, where `chat.models` lists no
+Codex model for the chat's folder. Confirmation (`chat.continue`) ends the source
+session and starts a distinct native session of the other agent in the same
+folder; the source stays readable. No inference is asked of the source agent, and
+no native session, credentials, permissions or prompt cache is converted.
+
+Everything that can refuse runs while the source still runs: the target's runtime
+(`CODEX_MISSING`, `CLAUDE_MISSING`, `API_KEY_REQUIRED`) and, for a Claude target,
+a sign-in this machine knows has expired (`SIGNED_OUT`; Codex's sign-in can only
+be known by starting Codex), the folder, another process holding the chat
+(`RESUME_BLOCKED`), background tasks or a `/loop` wake-up the source holds
+(`TASKS_RUNNING`: ending would kill or drop them), and the strict history read of
+an established chat (`NO_HISTORY` when nothing is readable). The export is written
+once before anything stops, so a disk that refuses it refuses early. Only then is
+an owned source's turn stopped, and nothing refuses after that: if the turn has
+not stopped within ten seconds, `STOP_FAILED` says the stop couldn't be
+confirmed (it may still land) and nothing was continued. A queued message the
+stopping turn took up after all shows in that turn, not among the pending
+instructions. What the stopped turn added is read from the same session
+(same item ids, so nothing twice), and the source is ended exactly as `chat.end`
+ends it: the host lets it go, its cached history is dropped and it is indexed. The
+move lock is held throughout, so sends, wake-ups and moves wait (`MOVING`).
+
+The export is `<dataDir>/handoffs/<target>/history.md` (folder 0700, file 0600),
+a folder per target so a Claude target gets exactly that folder as an additional
+directory (`additionalDirectories`) and reads it without a permission prompt. Every
+process the target starts (a resume, a restart after a failed turn) gets it while
+the history waits, and none once it is gone. What it holds, as the
+confirmation says: the chat's title and folder path; user and assistant messages,
+subagents' too (one over 12,000 characters or 400 lines keeps its start and end;
+lines over 1,000 characters are wrapped); each tool call's input and output, task
+lists and notes trimmed to their first and last 15 lines (each line and the whole
+capped); messages still queued as "Pending instructions", newest kept first within
+12,000 characters (they also return to the source's message box, as with any
+stop); then turns newest first, rendered only while they fit. The whole file is
+capped at 60,000 characters and 1,800 lines (more than three images of a message
+are counted, not named, and backtick runs over 50 are shown by their length so no
+line passes 1,000 characters), so it fits one call of Claude Code's
+Read tool (2,000 lines, 25,000 tokens); the file says how many turns and queued
+messages were left out. Thinking, images and opaque provider records are not
+copied, and terminal escapes and control characters are removed. Section headings
+carry a random marker, and every message, tool input and output sits in a code
+fence longer than any backtick run inside it, so text from a tool or a file can't
+pass for a turn and a trimmed message leaves no fence open. The target's first
+message names the file's path as it is. The file is deleted once the target ends
+a turn that succeeded; a failed one (a limit, a sign-in, an overloaded API) leaves
+it for the retry. A sweep at start and then hourly removes a file whose target
+this machine doesn't know after an hour, any file after a week, and the single
+`<target>.md` files of the first build.
+
+A local `chat_continuations` row links source and target. It is written just
+before the target starts (a failed start forgets it), so a retry finds a target
+that started even if a later step failed, and nothing after the start fails the
+request. `chat.open` returns `continuationLinks` only for chats this machine knows
+(a target that failed to start and is gone after a restart is hidden, and its row
+forgotten after a day), and `chat.continuation` sends both chats' links when a
+target starts, so every open view updates. A chat that already continued is not
+offered Continue again; it shows its link. Links stay on their machine: a moved
+chat's links are not carried, and the moved-away copy left here still opens (it
+names where the chat went). Client-chosen target ids make retries idempotent (the
+desktop keeps a chat's target id until a continuation succeeds); a recorded target
+this machine no longer knows is started again. The phone core refuses local
+`chat.continue` (it runs no agents); a remote machine's scope handles it normally.
+
+**Chat titles** (v1.2). Claude Code titles only its terminal sessions, so a
+chat Threadgarden starts gets a provisional title at once: the first sentence of the
+first line of its first message (also set when Threadgarden continues a chat that
+has no title of any kind). After the chat's first turn, if "Name new chats
+automatically" (`autoTitles`, on by default) is on, the service asks a small
+model for a 3–6 word title, at most once per chat, at most two at a time and
+with a 20 s timeout. The request is one Agent SDK `query()` with a string
+prompt, which starts one more `claude` process: model `haiku`, a naming system
+prompt, the first message and the start of the first reply (2,000 characters
+in all), `persistSession: false` (`--no-session-persistence`: no transcript),
+`settingSources: []`, no tools (`tools: []`, `strictMcpConfig`), one turn and
+no thinking, with the same `claude`, environment and authentication as the
+user's chats. Because it loads no settings, it is skipped (Ruling R33) when
+the user, project or local settings set `env`, `apiKeyHelper`,
+`awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh` or
+`otelHeadersHelper`, or cannot be parsed, so it never goes around the
+provider the user chose. The answer is cleaned (its first line, without
+quotes, labels or end punctuation; more than 10 words is no title) and stored
+in Threadgarden's own `chat_titles` table, next to the provisional title; any failure
+keeps the provisional title and is logged at debug level, without content. A
+generated title is cleared when Claude Code's own title of the chat changes
+later (a rename in the terminal). While the query's process runs it is listed
+by `claude agents`: the poller counts its session id as Threadgarden's own while it
+runs and for 15 s after it ends, so it never shows as an external chat.
 **Chat titles.** A new chat gets a provisional title from its first message.
 With "Name chats automatically" (`autoTitles`, on by default) enabled,
 Threadgarden considers the first and recent substantive main-thread user and
