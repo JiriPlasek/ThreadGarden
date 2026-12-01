@@ -234,6 +234,20 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Take the last queued message back to edit it (in an empty message box)',
   },
   {
+    id: 'composer-recall-older',
+    group: 'Composer',
+    combos: [['Up']],
+    description:
+      'Bring back a message you sent (in an empty message box; then from the first line, an older one)',
+  },
+  {
+    id: 'composer-recall-newer',
+    group: 'Composer',
+    combos: [['Down']],
+    description:
+      'A newer sent message, from the last line; past the newest, the box as it was before',
+  },
+  {
     id: 'composer-mention',
     group: 'Composer',
     combos: [['@']],

@@ -1,8 +1,23 @@
-import { fireEvent, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { expect, it } from 'vitest';
+import { SHELL_CAPABILITY } from '@threadgarden/protocol';
+import { expect, it, vi } from 'vitest';
+import Composer from '../../src/lib/components/composer/Composer.svelte';
+import { setEditorSelection } from '../../src/lib/components/composer/editor';
+import { dropMissingImages, restoreMessage } from '../../src/lib/components/composer/tags';
+import { shortcut } from '../../src/lib/shortcuts';
 import { user, text } from '../chat/fixtures';
-import { fill, pushItems, renderChat, SID } from './helpers';
+import { renderChat as renderShellChat } from '../chat/mcp-harness';
+import { setup, summary } from '../layout/harness';
+import { CWD, fill, pushItems, renderChat, SID } from './helpers';
+
+vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
+vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
+
+/** Presses `key` in the box; true when the composer took it (the default was prevented). */
+const press = async (box: HTMLElement, key: string, init: KeyboardEventInit = {}) =>
+  !(await fireEvent.keyDown(box, { key, ...init }));
+const undo = (box: HTMLElement) => press(box, 'z', { ctrlKey: true });
 
 it('browses sent messages backwards and forwards, returning to the empty composer', async () => {
   const { composer, server } = await renderChat({
@@ -108,4 +123,235 @@ it('keeps browsing stable when a new user message arrives', async () => {
   await waitFor(() => expect(composer().textContent).toBe('A'));
   await userEvent.keyboard('{ArrowDown}{ArrowDown}{ArrowUp}');
   await waitFor(() => expect(composer().textContent).toBe('C'));
+});
+
+it('inside a multi-line recalled message the arrows move the caret; from the edge lines they browse', async () => {
+  const multi = 'line one\nline two\nline three';
+  const { composer } = await renderChat({ items: [user('old', 'Older'), user('multi', multi)] });
+  composer().focus();
+  expect(await press(composer(), 'ArrowUp')).toBe(true);
+  await waitFor(() => expect(composer().textContent).toBe(multi));
+  // The caret is at the end, on the last line: Up moves it up a line, natively.
+  expect(await press(composer(), 'ArrowUp')).toBe(false);
+  // Moving the caret is not editing: still browsing, and Down from the middle line stays.
+  setEditorSelection(composer(), 'line one\nli'.length);
+  await fireEvent.keyUp(composer(), { key: 'ArrowLeft' });
+  expect(await press(composer(), 'ArrowDown')).toBe(false);
+  expect(composer().textContent).toBe(multi);
+  // From the first line, Up goes older.
+  setEditorSelection(composer(), 3);
+  expect(await press(composer(), 'ArrowUp')).toBe(true);
+  await waitFor(() => expect(composer().textContent).toBe('Older'));
+  expect(await press(composer(), 'ArrowDown')).toBe(true);
+  await waitFor(() => expect(composer().textContent).toBe(multi));
+  // A selection is not a caret on an edge line.
+  setEditorSelection(composer(), 0, 4);
+  expect(await press(composer(), 'ArrowUp')).toBe(false);
+  // Down from the last line, past the newest: the empty box again.
+  setEditorSelection(composer(), multi.length);
+  expect(await press(composer(), 'ArrowDown')).toBe(true);
+  await waitFor(() => expect(composer().textContent).toBe(''));
+});
+
+it('a cleared draft survives an accidental Up: Ctrl+Z undoes the recall, then the clearing', async () => {
+  const pasted = Array.from({ length: 12 }, (_, i) => `pasted line ${i + 1}`).join('\n');
+  const { composer, server } = await renderChat({ items: [user('a', 'A'), user('b', 'B')] });
+  await fill(composer(), 'My long draft ');
+  fireEvent.paste(composer(), {
+    clipboardData: {
+      files: [],
+      items: [],
+      getData: (type: string) => (type === 'text/plain' ? pasted : ''),
+    },
+  });
+  const draft = 'My long draft [Pasted text #1 +12 lines]';
+  await waitFor(() => expect(composer().textContent).toBe(draft));
+  await fill(composer(), '');
+  expect(await press(composer(), 'ArrowUp')).toBe(true);
+  await waitFor(() => expect(composer().textContent).toBe('B'));
+  expect(await press(composer(), 'ArrowUp')).toBe(true);
+  await waitFor(() => expect(composer().textContent).toBe('A'));
+  // The whole browse is one undo step.
+  expect(await undo(composer())).toBe(true);
+  expect(composer().textContent).toBe('');
+  expect(await undo(composer())).toBe(true);
+  expect(composer().textContent).toBe(draft);
+  // The paste behind the tag came back with it.
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+  expect((server.calls('chat.send')[0]!.params as { text: string }).text).toContain(
+    'pasted line 12',
+  );
+});
+
+it('Down past the newest puts the box back, and the cleared draft is still one Ctrl+Z away', async () => {
+  const { composer } = await renderChat({ items: [user('a', 'A'), user('b', 'B')] });
+  await fill(composer(), 'Unsent thoughts');
+  await fill(composer(), '');
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('B'));
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('A'));
+  await press(composer(), 'ArrowDown');
+  await waitFor(() => expect(composer().textContent).toBe('B'));
+  await press(composer(), 'ArrowDown');
+  await waitFor(() => expect(composer().textContent).toBe(''));
+  expect(await undo(composer())).toBe(true);
+  expect(composer().textContent).toBe('Unsent thoughts');
+});
+
+it("a recalled message whose images weren't kept loses their tags and says so", async () => {
+  const { composer, server } = await renderChat({
+    items: [user('m', 'See [Image #1] here', { imageCount: 1 } as Parameters<typeof user>[2])],
+  });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('See here'));
+  expect((await screen.findByRole('status', { name: 'Command notice' })).textContent?.trim()).toBe(
+    "Images from this message aren't available.",
+  );
+  // Undoing the recall takes its note away too.
+  expect(await undo(composer())).toBe(true);
+  expect(composer().textContent).toBe('');
+  expect(screen.queryByRole('status', { name: 'Command notice' })).toBeNull();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('See here'));
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+  expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: 'See here' });
+});
+
+it('drops only the image tags with no image behind them', () => {
+  const { text, attachments } = restoreMessage('[Image #1] and [Image #2] then [Image #3]', [
+    { mediaType: 'image/png', data: 'AAAA', number: 2 },
+  ]);
+  expect(dropMissingImages(text, attachments)).toEqual({
+    text: 'and [Image #2] then',
+    dropped: 2,
+  });
+});
+
+it('one Up never pages through the whole history looking for a message no longer listed', async () => {
+  let page = 0;
+  const { app, composer, server } = await renderChat({
+    items: [user('a', 'A')],
+    configure: (s) => {
+      s.handlers['chat.older'] = () => ({ items: [text(`older-${++page}`)], hasMore: true });
+    },
+  });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('A'));
+  // The chat was reloaded meanwhile: its list starts over without the recalled message.
+  const chat = app.chats.get(SID)!;
+  chat.items = [text('fresh')];
+  chat.hasMore = true;
+  await press(composer(), 'ArrowUp');
+  // Every page says there is more: unbounded, this Up would never finish.
+  await waitFor(() => expect(screen.getByText('No older sent messages')).toBeTruthy());
+  // Two pages for the recall; the list may have asked for its own meanwhile.
+  expect(server.calls('chat.older').length).toBeLessThanOrEqual(4);
+  expect(composer().textContent).toBe('A');
+});
+
+it('the suggested reply comes back when browsing returns to the empty box', async () => {
+  const { composer, server } = await renderChat({ items: [user('a', 'A')] });
+  server.push('chat.status', {
+    sessionId: SID,
+    seq: 2,
+    status: 'idle',
+    promptSuggestion: { id: 'prediction-2', text: 'Run the tests' },
+  });
+  await screen.findByRole('button', { name: 'Tab to accept suggestion' });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('A'));
+  expect(screen.queryByRole('button', { name: 'Tab to accept suggestion' })).toBeNull();
+  await press(composer(), 'ArrowDown');
+  await waitFor(() => expect(composer().textContent).toBe(''));
+  expect(await screen.findByRole('button', { name: 'Tab to accept suggestion' })).toBeTruthy();
+});
+
+it('says which sent message the box shows, and lists the keys among the shortcuts', async () => {
+  const { composer } = await renderChat({ items: [user('a', 'A'), user('b', 'B')] });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(screen.getByText('Your last sent message')).toBeTruthy());
+  await press(composer(), 'ArrowUp');
+  const status = await screen.findByText('Sent message 2 from the latest');
+  expect(status.getAttribute('aria-live')).toBe('polite');
+  expect(shortcut('composer-recall-older').combos).toEqual([['Up']]);
+  expect(shortcut('composer-recall-newer').combos).toEqual([['Down']]);
+});
+
+it('Escape still closes a picker while the box is disabled', async () => {
+  const env = await setup((s) => {
+    s.handlers['files.suggest'] = () => [{ path: 'src/app.ts', kind: 'file' }];
+  });
+  const view = render(Composer, {
+    props: { draftKey: 'd1', cwd: CWD, commandScope: { cwd: CWD }, onSubmit: async () => true },
+    context: env.context,
+  });
+  const box = screen.getByRole('textbox', { name: 'Message' }) as HTMLDivElement;
+  await fill(box, '@sr');
+  await screen.findByRole('listbox');
+  await view.rerender({ disabled: true });
+  expect(await press(box, 'Escape')).toBe(true);
+  await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+});
+
+const openWith = (sessionId: string, items: ReturnType<typeof user>[]) => () => ({
+  summary: summary(sessionId, { status: 'idle', live: true, cwd: CWD }),
+  header: {},
+  items,
+  hasMore: false,
+  seq: 1,
+});
+
+it('a recalled ! command runs again where commands run', async () => {
+  const { server } = await renderShellChat({
+    capabilities: ['remote', SHELL_CAPABILITY],
+    configure: (s) => {
+      s.handlers['chat.open'] = openWith('s1', [user('cmd', '! git status')]);
+      s.handlers['shell.start'] = (p) => ({
+        runId: 'r1',
+        sessionId: 's1',
+        command: (p as { command: string }).command,
+        cwd: CWD,
+        cols: 100,
+        rows: 24,
+        startedAt: Date.now(),
+        state: 'running',
+      });
+    },
+  });
+  const box = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+  box().focus();
+  await press(box(), 'ArrowUp');
+  await waitFor(() => expect(box().closest('[data-command-mode]')).not.toBeNull());
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(server.calls('shell.start')).toHaveLength(1));
+  expect((server.calls('shell.start')[0]!.params as { command: string }).command).toBe(
+    'git status',
+  );
+  expect(server.calls('chat.send')).toHaveLength(0);
+});
+
+it('a recalled ! message goes out as text in a chat without commands (Codex)', async () => {
+  const { server } = await renderShellChat({
+    sessionId: 'codex-1',
+    capabilities: ['remote', SHELL_CAPABILITY],
+    configure: (s) => {
+      s.handlers['chat.open'] = openWith('codex-1', [user('cmd', '! ls')]);
+    },
+  });
+  const box = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+  box().focus();
+  await press(box(), 'ArrowUp');
+  await waitFor(() => expect(box().textContent).toBe('! ls'));
+  expect(box().closest('[data-command-mode]')).toBeNull();
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+  expect((server.calls('chat.send')[0]!.params as { text: string }).text).toBe('! ls');
+  expect(server.calls('shell.start')).toHaveLength(0);
 });

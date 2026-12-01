@@ -18,6 +18,7 @@
   import { tick, untrack } from 'svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import { type Control } from '#lib/components/composer/commands.js';
+  import type { SentMessage } from '#lib/components/composer/tags.js';
   import { agentNameOf, isCodexChat, runtimeOfChat } from '#lib/runtime.js';
   import Composer from '#lib/components/composer/Composer.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
@@ -616,21 +617,35 @@
     return last ? chats.withdraw(sessionId, last.id) : null;
   };
 
+  /**
+   * Older pages loaded looking for a recalled message no longer in the list
+   * (the chat was reloaded): it is most likely just past them, and one key
+   * press must never walk the whole history.
+   */
+  const MISSING_RECALL_PAGES = 2;
+
   /** Walks the chat's canonical user messages; older pages load only when needed. */
-  const recallPrevious = async (
-    beforeId?: string,
-  ): Promise<(ReturnedMessage & { id: string }) | null> => {
+  const recallPrevious = async (beforeId?: string): Promise<SentMessage | null> => {
     const id = sessionId;
     const currentChat = chats.get(id);
     if (!currentChat) return null;
+    let missingPages = 0;
     while (chats.get(id) === currentChat) {
       const end = beforeId
         ? currentChat.items.findIndex((item) => item.id === beforeId)
         : currentChat.items.length;
+      if (end < 0 && missingPages++ >= MISSING_RECALL_PAGES) return null;
       for (let i = end - 1; i >= 0; i--) {
         const item = currentChat.items[i]!;
         if (item.kind === 'user' && !item.parentToolUseId && !isThreadgardenNote(item.text)) {
-          return { id: item.id, text: item.text, images: item.images };
+          // An away or moved copy's message keeps only how many images it had.
+          const imageCount = (item as { imageCount?: number }).imageCount;
+          return {
+            id: item.id,
+            text: item.text,
+            images: item.images,
+            ...(imageCount ? { imageCount } : {}),
+          };
         }
       }
       if (!currentChat.hasMore) return null;

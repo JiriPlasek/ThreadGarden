@@ -4,7 +4,14 @@ import {
   pasteLines,
   replacePastes,
   type ImageRef,
+  type ReturnedMessage,
 } from '@threadgarden/protocol';
+
+/**
+ * A message sent earlier, recalled into the box (Up). `imageCount`: how many
+ * images it had where only the count is kept (an away or moved copy).
+ */
+export type SentMessage = ReturnedMessage & { id: string; imageCount?: number };
 
 export type Paste = { text: string; id: string };
 const lineCounts = new WeakMap<Paste, number>();
@@ -192,4 +199,22 @@ export const restoreMessage = (value: string, images: readonly ImageRef[] = []):
   }
   state.nextImage = nextNumber(text, state, 'image');
   return { text, attachments: state };
+};
+
+/**
+ * Leaves out the `[Image #N]` tags no image stands for (a recalled message
+ * whose images were not kept), with a space next to each: sent as they are,
+ * they would read as images the message no longer carries.
+ */
+export const dropMissingImages = (
+  text: string,
+  state: AttachmentsState,
+): { text: string; dropped: number } => {
+  let dropped = 0;
+  const kept = text.replace(/( ?)\[Image #([1-9]\d*)\]( ?)/g, (tag, before, n, after) => {
+    if (state.images[Number(n)]) return tag;
+    dropped++;
+    return before && after ? ' ' : '';
+  });
+  return { text: kept, dropped };
 };

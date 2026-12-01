@@ -39,6 +39,9 @@ test('Up and Down recall sent messages, Enter resends, and editing returns to no
   const box = page.getByRole('textbox', { name: 'Message' });
   await box.press('ArrowUp');
   await expect(box).toHaveText('Second request\nWith another line');
+  // The caret is on the last line: Up first moves it to the first, then goes older.
+  await box.press('ArrowUp');
+  await expect(box).toHaveText('Second request\nWith another line');
   await box.press('ArrowUp');
   await expect(box).toHaveText('First request');
   await box.press('ArrowDown');
@@ -47,6 +50,8 @@ test('Up and Down recall sent messages, Enter resends, and editing returns to no
   await expect(box).toHaveText('');
   await box.press('ArrowUp');
   await box.press('ArrowUp');
+  await box.press('ArrowUp');
+  await expect(box).toHaveText('First request');
   await box.press('Enter');
   await expect(box).toHaveText('');
   const messages = page.getByRole('region', { name: 'Messages', exact: true });

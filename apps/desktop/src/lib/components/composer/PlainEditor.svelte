@@ -28,6 +28,7 @@
     oncopy,
     onCaret,
     onblur,
+    onAttachments,
   }: {
     text: string;
     attachments: AttachmentsState;
@@ -45,6 +46,8 @@
     oncopy: (e: ClipboardEvent, text: string) => void;
     onCaret: () => void;
     onblur: () => void;
+    /** `load` puts another attachment registry in with the text. */
+    onAttachments?: (state: AttachmentsState) => void;
   } = $props();
 
   const MAX_HEIGHT_PX = 240;
@@ -81,6 +84,26 @@
     el.setRangeText(insert, start, end, 'end');
     resize();
     onChange(el.value, false);
+  };
+  /** Replaces the whole text and its registry, caret at the end (undo stays the platform's). */
+  export const load = (value: string, state: AttachmentsState, _record: boolean): void => {
+    if (!element || disabled) return;
+    onAttachments?.(state);
+    replace(0, element.value.length, value);
+  };
+  /** The caret (collapsed) is on the box's first or last line, counting wrapped lines. */
+  export const caretLine = (): { first: boolean; last: boolean } => {
+    const { start, end } = selection();
+    const el = element;
+    const first = start === end && !text.slice(0, start).includes('\n');
+    const last = start === end && !text.slice(end).includes('\n');
+    if (!el || (!first && !last)) return { first, last };
+    // The mirror measures wrapped lines; without layout (jsdom) every top is 0.
+    const top = caretLineTop(el, start);
+    return {
+      first: first && top <= caretLineTop(el, 0),
+      last: last && top >= caretLineTop(el, el.value.length),
+    };
   };
   export const caretTop = (): number =>
     element ? caretLineTop(element, element.selectionStart) : 0;

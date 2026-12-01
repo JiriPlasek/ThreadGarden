@@ -1,7 +1,11 @@
 import { labelForPaste, tagsIn, type AttachmentsState } from './tags';
 
 export type EditorSelection = { start: number; end: number };
-export type EditorSnapshot = EditorSelection & { text: string };
+/**
+ * What undo returns to. `attachments`: the registry the text's tags meant then, so
+ * undoing a recalled message brings back the draft's own images and pastes.
+ */
+export type EditorSnapshot = EditorSelection & { text: string; attachments?: AttachmentsState };
 
 /** No HTML from the clipboard is ever inserted into the editor. */
 export const editorText = (node: Node): string => {
@@ -119,7 +123,11 @@ export class EditorHistory {
     this.redoStack = [];
   };
   undo = (current: EditorSnapshot): EditorSnapshot | undefined => {
-    const previous = this.undoStack.pop();
+    let previous = this.undoStack.pop();
+    // A step that changes nothing visible (a recall browsed back to where it began) is skipped.
+    while (previous && previous.text === current.text && this.undoStack.length > 0) {
+      previous = this.undoStack.pop();
+    }
     if (previous) this.redoStack.push(current);
     return previous;
   };
