@@ -67,6 +67,7 @@ import {
   RepoSchema,
 } from './projects.js';
 import { ChatTaskSchema } from './tasks.js';
+import { RegenerateTitleResultSchema } from './titles.js';
 import { TimelineBlockSchema } from './timeline.js';
 import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
 import { ScheduledSendSchema, UsageAccountSchema, UsageStateSchema } from './usage.js';
@@ -279,7 +280,7 @@ export const methods = {
       movedTo: MovePeerSchema.nullable().optional(),
       /** Protocol 13: the chat's `!` command, running or the last one that ended; absent when none. */
       shell: ShellViewSchema.optional(),
-      /** Protocol 15: the chats this one continued from and in (`chat.continue`); absent from older services. */
+      /** Protocol 16: the chats this one continued from and in (`chat.continue`); absent from older services. */
       continuationLinks: ContinuationLinksSchema.optional(),
     }),
   ),
@@ -333,7 +334,7 @@ export const methods = {
     z.object({ sessionId: z.string() }),
   ),
   /**
-   * Protocol 15, behind the `continuation` capability: ends the source chat and
+   * Protocol 16, behind the `continuation` capability: ends the source chat and
    * starts the other agent in the same folder on a readable, trimmed export of it.
    * `targetSessionId` is the client's, so a retry returns the same chat.
    */
@@ -909,6 +910,20 @@ export const methods = {
     z.object({ account: UsageAccountSchema.nullable() }),
   ),
   'claude.signInCancel': def(empty, empty),
+  // ── chat names (protocol 15) ───────────────────────────────────────────────
+  // Behind the `title-suggest` capability. Errors: `TITLE_ERRORS`, plus
+  // `NOT_FOUND` and `MOVE_ERRORS.moving` / `.moved`.
+  /**
+   * Asks the chat's own provider for a fresh name (a small model), on request
+   * only. Suggests by default; `apply: true` also saves it: as the generated
+   * name of a chat named automatically, or as the custom name of one the user
+   * named (so automatic naming stays off for it). Answers the current name with
+   * `changed: false` when nothing new came.
+   */
+  'chat.regenerateTitle': def(
+    sessionIdOnly.extend({ apply: z.boolean().optional() }),
+    RegenerateTitleResultSchema,
+  ),
   /** Claude Code's `/logout`: signs it out on the machine (and ends a sign-in in progress). */
   'claude.signOut': def(empty, empty),
   // ── the phone (no protocol bump: local to the phone's core only) ──────────

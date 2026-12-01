@@ -14,6 +14,38 @@ import { manyItems, text, tool, unknownItem, user } from './fixtures';
 const rows = (root: HTMLElement) => root.querySelectorAll('[data-row]');
 
 describe('message list', () => {
+  it('explains that a Codex fork includes the selected turn reply', async () => {
+    const fork = vi.fn();
+    render(MessageList, {
+      items: [user('u1'), text('a1', 'answer')],
+      agentName: 'Codex',
+      onFork: fork,
+    });
+    await userEvent.click(
+      await screen.findByRole('button', {
+        name: 'Fork through this completed turn (includes its reply)',
+      }),
+    );
+    expect(fork).toHaveBeenCalledWith('u1');
+    expect(screen.queryByRole('button', { name: 'Fork from this message' })).toBeNull();
+  });
+
+  it('offers no Remove for a queued message already being handed to the agent', async () => {
+    render(MessageList, {
+      items: [user('u1')],
+      agentName: 'Codex',
+      queued: [
+        { id: 'q1', text: 'waiting', ts: 1 },
+        { id: 'q2', text: 'on its way', ts: 2, delivering: true },
+      ],
+      onWithdraw: vi.fn(),
+    });
+    const rows = await screen.findAllByRole('group', { name: 'Queued message' });
+    expect(within(rows[0]!).getByRole('button', { name: /Remove/ })).toBeTruthy();
+    expect(within(rows[1]!).queryByRole('button', { name: /Remove/ })).toBeNull();
+    expect(within(rows[1]!).getByText('Sending to Codex…')).toBeTruthy();
+  });
+
   it('renders 5,000 items with fewer than 120 DOM rows', async () => {
     const { container } = render(MessageList, { items: manyItems(5000) });
     await waitFor(() => expect(rows(container).length).toBeGreaterThan(0));
@@ -163,6 +195,24 @@ describe('message list', () => {
     await rerender({ items: [...items, text('new1', 'brand new'), text('new2', 'newer')] });
     await new Promise((r) => setTimeout(r, 30));
     expect(viewport.scrollTop).toBe(1000);
+  });
+
+  it('keeps following when the list grows taller before its new height is measured', async () => {
+    const items = manyItems(300);
+    const { container, rerender } = render(MessageList, { items, fallbackHeight: 600 });
+    const viewport = container.querySelector<HTMLElement>('[data-viewport]')!;
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    const bottom = viewport.scrollTop;
+
+    // A line under the list goes away: the list is 23px taller and the browser pulls
+    // the scroll back by as much. Its ResizeObserver reports the new height only later.
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 623 });
+    viewport.scrollTop = bottom - 23;
+    await fireEvent.scroll(viewport);
+    expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull();
+
+    await rerender({ items: [...items, text('new1', 'brand new')], fallbackHeight: 600 });
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(bottom));
   });
 
   it('asks for older items near the top', async () => {

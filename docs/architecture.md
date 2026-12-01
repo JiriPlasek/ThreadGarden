@@ -396,21 +396,22 @@ service and the UI; the service validates every request.
   `chat.since`); **1001** when the local service stops. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
-- **Versions across machines.** The protocol is 15 (v1.4 was 5; 6 added power
+- **Versions across machines.** The protocol is 16 (v1.4 was 5; 6 added power
   control, 7 projects, 8 the usage state's account, 9 moving a chat, 10
   updating a machine, 11 a machine that's away, 12 MCP servers in the chat, 13
-  `!` commands in the chat, 14 signing in to Claude, 15 continuing a chat with
-  the other agent). The desktop and its local
+  `!` commands in the chat, 14 signing in to Claude, 15 chat names on request,
+  16 continuing a chat with the other agent). The desktop and its local
   service still need the exact version; a remote service is accepted one version
-  either way (14, 15 or 16 for a desktop on 15, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
+  either way (15, 16 or 17 for a desktop on 16, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
   own copy of the version in `src-tauri/src/service.rs`). What a machine can do
   is read from the capabilities in its `hello`, not from its version: the
   desktop offers power control only with `power`, New project, Clone and Browse…
   only with `projects`, a machine as a target of Move to… only with `move`, and
   a waiting message for a machine only with `away`, and the MCP servers banner,
   dialog and menu item only with `mcp`, Add server and Remove only with
-  `mcp-config`, `!` only with `shell`, and Sign in, `/login` and `/logout` only
-  with `claude-login`, and Continue in Codex / Claude only with `continuation`. A worker in
+  `mcp-config`, `!` only with `shell`, Sign in, `/login` and `/logout` only
+  with `claude-login`, Fork in a Codex chat only with `codex-fork`, and Continue
+  in Codex / Claude only with `continuation`. A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
   as Windows (WSL). On an older machine the New project and Clone tabs and
@@ -459,7 +460,10 @@ service and the UI; the service validates every request.
   `claude.account`, `.signIn`, `.signInCode`, `.signInCancel` and `.signOut`,
   the event `claude.account`, `signIn` on a system item, the errors `LOGIN_FAILED`,
   `LOGIN_NOT_STARTED` and `LOGIN_UNSUPPORTED`, and the capability
-  `claude-login` ("Signing in to Claude" under Lifecycle). Protocol 15 adds `chat.continue`,
+  `claude-login` ("Signing in to Claude" under Lifecycle). Protocol 15 adds
+  `chat.regenerateTitle`, the errors `TITLE_GENERATION_FAILED` and `TITLE_TOO_SOON`, and the
+  capability `title-suggest` (the Rename dialog's wand and Regenerate name,
+  shown only for a machine with it; see Chat titles). Protocol 16 adds `chat.continue`,
   `continuationLinks` on `chat.open`, the event `chat.continuation`, the errors
   `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT`, and the capability
   `continuation` ("Continue with another agent" under Data flows).
@@ -732,7 +736,7 @@ search ranks archived matches after all others and flags them, keeping up to
 3 places for them (at most half the results), and the UI lists them in their
 own group.
 
-**Continue with another agent** (protocol 15, capability `continuation`). A
+**Continue with another agent** (protocol 16, capability `continuation`). A
 chat's state menu offers **Continue in Codex** or **Continue in Claude**, on its
 own connected machine and only when that machine's `hello` lists `continuation`;
 Continue in Codex shows disabled, with the reason, where `chat.models` lists no
@@ -818,6 +822,75 @@ generated title is cleared when Claude Code's own title of the chat changes
 later (a rename in the terminal). While the query's process runs it is listed
 by `claude agents`: the poller counts its session id as Threadgarden's own while it
 runs and for 15 s after it ends, so it never shows as an external chat.
+**Chat titles.** A new chat gets a provisional title from its first message.
+With "Name chats automatically" (`autoTitles`, on by default) enabled,
+Threadgarden considers the first and recent substantive main-thread user and
+assistant messages (at most 12,000 characters). Tools, child transcripts,
+internal handoff notes, queued messages and unfinished output are excluded.
+The model returns a short title, or an explicit keep/defer decision if the
+current name is adequate or the task is still unclear.
+
+An initial check runs after the first substantive user message receives a reply.
+The next check requires three additional substantive user messages; subsequent
+checks require five additional messages and at least 30 minutes since the last valid check. Checkpoints survive service restarts;
+opening a chat alone never generates a title. The answer is read as JSON even
+inside a Markdown code fence or a sentence. A failed check (a malformed
+answer, a timeout, a provider error) keeps the old name and does not consume
+the refinement interval, but the next automatic check waits 5 minutes,
+doubling with each failure in a row up to 6 hours (`title_failures`), so a
+chat whose naming keeps failing does not pay for a call at every turn end; a
+valid answer starts over. Existing native names are not automatically taken
+over. A native rename relinquishes automatic naming, and names set in
+Threadgarden are protected by an atomic revision even when renamed away and
+back while a request is running. A name no one chose is no rename: one of
+Threadgarden's own, or the interim name Codex's TUI makes of a thread's first
+message until its generated title comes (whitespace collapsed, past 60
+characters its first 59 and `…`); a rename to anything else, the message's
+opening words included, counts as the user's, and so does Codex's generated
+title, which can't be told from a `/rename`. The naming schedule
+(`title_checks`, `title_failures`) goes with a deleted chat and with one moved
+to another machine; like the rest of Threadgarden's metadata, the name stays
+with the old copy, so a moved chat is not named automatically on the target.
+
+The magic wand beside the **Rename chat** field (also opened with F2) suggests
+a name into the draft only. Saving remains explicit; cancelling keeps the
+saved name and suggestion requests do not advance automatic checkpoints.
+`chat.regenerateTitle` suggests unless the client asks to save (`apply`).
+
+**Regenerate name** in the chat header asks for a new name and saves it,
+including for old and paused chats, without resuming them. Both use a prompt
+without the automatic check's "keep the current name" answer, so a click
+always asks for a name; when the answer is the current name the header says
+so. It works when automatic naming is off. A chat the user named keeps the
+new name as their own (automatic naming stays off until they clear the name
+in Rename); a chat named automatically gets it as its generated name. A newer
+message or intervening rename prevents stale work from overwriting it.
+Requests are serialized per chat, with at most two running globally and a
+timeout covering preparation as well as model work (20 seconds for Claude,
+30 for Codex, which starts an app-server per request). A request takes the
+place of the chat's automatic check still waiting, takes a new name a running
+one saves, and is shared by a repeat while it runs, so a click is not billed
+twice (a save while the wand's suggestion runs saves that answer). A new
+request for a chat comes at least 2 seconds after the last, and at most 20
+start in a minute over all chats (`TITLE_TOO_SOON` otherwise): each is a paid
+call a paired device could send at will. Ending the chat cancels its automatic
+check but not a request the user made. Answers lose terminal escapes and
+control and format characters (zero-width, bidi overrides) before they are
+checked. Names remain Threadgarden metadata; no native transcript or title is
+written.
+
+Claude title requests use one tool-less, nonpersistent Agent SDK query through
+`haiku`, with the user's authentication. Settings that could route the query
+elsewhere still skip it (Ruling R33). Codex uses the original conversation's
+provider and login (the configuration's when the chat recorded none), on the
+model its catalog describes as fast and cheap or whose id says `mini` (when
+the provider is OpenAI's own; else the chat's model) at the lowest reasoning
+effort the catalog lists for it (none named when it lists none), in an ephemeral native thread with tools, extensions,
+MCP servers and project instructions disabled, and verified read-only
+permissions. Title query processes are hidden from external chat listings
+while running and for 15 seconds afterwards. Naming never sends a message to
+or resumes the source conversation, so it does not change that conversation's
+prompt cache. The isolated request has its own inference cost and may be uncached.
 
 **Analytics** (v1.3). Statistics come from the same `getSessionMessages`
 walk that indexes a session's text (`src/history/stats.ts`), so they cost
@@ -1064,7 +1137,11 @@ gone out): it becomes `failed` for the user to check.
 session file next to the original and leaves the original untouched; the
 fork is indexed at once so it can be opened. `forkSession` reads a local
 transcript, which a chat moved here does not have, so forking one answers
-`FORK_FAILED` "Not available for a moved chat yet".
+`FORK_FAILED` "Not available for a moved chat yet". A Codex chat forks with
+Codex's `thread/fork` through the chosen message's whole turn, reply
+included, so only messages of turns that ended without an error (a stopped
+turn too) offer it;
+a fork of the whole chat while a turn runs stops at the newest finished turn.
 
 ## Machines
 
@@ -1646,12 +1723,13 @@ no Claude Code, and the app contains no Node.
   (Windows Credential Manager, macOS Keychain, Secret Service), sent to the
   service after each `hello`, and held there in memory only, never stored or
   logged.
-- **Title requests** (v1.2). With "Name new chats automatically" on, the
-  first message of each chat Threadgarden starts and the start of its first reply
-  (2,000 characters at most) are sent once more, to Claude Code's `haiku`,
-  through the user's own `claude` and authentication, with no tools, no
-  settings and no transcript; never when settings route requests elsewhere
-  (Ruling R33).
+- **Title requests.** With "Name chats automatically" on, bounded excerpts of
+  the main user/assistant conversation (12,000 characters at most) are sent to
+  the chat's provider for initial naming and occasional refinements. An
+  explicit **Regenerate name** does the same when the setting is off. Codex
+  uses the conversation's model, provider and original login in an ephemeral,
+  tool-less, read-only thread; Claude uses a tool-less, nonpersistent `haiku`
+  query through the user's Claude authentication, respecting Ruling R33.
 - **Folders and git** ([Projects](#projects)). Threadgarden makes new folders
   and runs `git init` or `git clone` in them (New project, Clone), and never
   changes or removes a folder it did not make. `gh` and git never prompt, and

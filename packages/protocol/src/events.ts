@@ -136,7 +136,7 @@ export const events = {
   }),
   /** Protocol 14: the Claude account or its sign-in changed (as `claude.account`). */
   'claude.account': ClaudeAccountSchema,
-  /** Protocol 15: a chat's continuation links changed (`chat.continue` started its target). */
+  /** Protocol 16: a chat's continuation links changed (`chat.continue` started its target). */
   'chat.continuation': z.object({ sessionId: z.string(), links: ContinuationLinksSchema }),
 } as const;
 

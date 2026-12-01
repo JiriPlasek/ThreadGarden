@@ -51,8 +51,8 @@ const sampleItems = [
 
 describe('protocol schemas', () => {
   it('exposes the protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(15);
-    expect([13, 14, 15, 16, 17].map(acceptsRemoteProtocol)).toEqual([
+    expect(PROTOCOL_VERSION).toBe(16);
+    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,
@@ -137,6 +137,7 @@ describe('protocol schemas', () => {
       'chat.setEffort',
       'chat.respond',
       'chat.fork',
+      'chat.regenerateTitle',
       'chat.resumeCheck',
       'chat.commands',
       'chat.models',

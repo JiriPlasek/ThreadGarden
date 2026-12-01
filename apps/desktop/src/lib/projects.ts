@@ -5,11 +5,13 @@
 import {
   CLAUDE_LOGIN_CAPABILITY,
   CONTINUATION_CAPABILITY,
+  CODEX_FORK_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
   PROJECTS_CAPABILITY,
   SHELL_CAPABILITY,
+  TITLE_SUGGEST_CAPABILITY,
   ProjectNameSchema,
   type CloneJob,
   type FolderListing,
@@ -59,10 +61,17 @@ export const supportsClaudeLogin = (m: MachineEntry | undefined): boolean =>
 /** The machine's service can continue a chat with the other agent (`chat.continue`). */
 export const supportsContinuation = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(CONTINUATION_CAPABILITY);
+/** The machine's service can fork Codex chats (older ones refuse to). */
+export const supportsCodexFork = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(CODEX_FORK_CAPABILITY);
 
 /** The machine's service can run `!` commands in a chat. */
 export const supportsShell = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(SHELL_CAPABILITY);
+
+/** The machine's service suggests chat names on request (the Rename wand, Regenerate name). */
+export const supportsTitleSuggest = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(TITLE_SUGGEST_CAPABILITY);
 
 export const projectsApi = (api: Api) => ({
   list: (path: string): Promise<FolderListing> => api.request('folders.list', { path }),

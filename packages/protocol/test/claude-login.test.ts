@@ -13,9 +13,9 @@ import {
 const CLAUDE_METHODS = ['claude.account', 'claude.signIn', 'claude.signInCode', 'claude.signInCancel', 'claude.signOut'] as const;
 
 describe('protocol 14', () => {
-  it('PROTOCOL_VERSION is 15 and the remote range is 14..16', () => {
-    expect(PROTOCOL_VERSION).toBe(15);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 14, max: 16 });
+  it('PROTOCOL_VERSION is 16 and the remote range is 15..17', () => {
+    expect(PROTOCOL_VERSION).toBe(16);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 15, max: 17 });
   });
 
   it("CLAUDE_LOGIN_CAPABILITY is 'claude-login' and not in CAPABILITIES", () => {

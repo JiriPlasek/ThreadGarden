@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 /**
  * Advertised in `hello` by a service that can continue a chat with the other
- * agent (`chat.continue`, protocol 15); added at runtime, like `shell`.
+ * agent (`chat.continue`, protocol 16); added at runtime, like `shell`.
  */
 export const CONTINUATION_CAPABILITY = 'continuation';
 

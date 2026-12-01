@@ -194,7 +194,7 @@ describe('MachinesState', () => {
   });
 
   it('accepts a hello without a machine (an older service) and the right id', async () => {
-    remote(M1).handlers.hello = () => ({ serviceVersion: 'x', protocolVersion: 14 });
+    remote(M1).handlers.hello = () => ({ serviceVersion: 'x', protocolVersion: 15 });
     await setup([paired(M1, 'A'), paired(M2, 'B')], { [M1]: 't1', [M2]: 't2' });
     await vi.advanceTimersByTimeAsync(0);
     expect(machines.get(M1)?.status).toBe('on');
@@ -213,31 +213,31 @@ describe('MachinesState', () => {
     expect(remote(M2).sockets).toHaveLength(1);
   });
 
-  it('accepts a remote on protocol 14 or 16 but not 13 or 17', async () => {
+  it('accepts a remote on protocol 15 or 17 but not 14 or 18', async () => {
     const proto = (id: string, v: number) => {
       remote(id).handlers.hello = () => ({ serviceVersion: 'x', protocolVersion: v });
     };
-    proto('m14', 14);
-    proto('m16', 16);
-    proto('m13', 13);
+    proto('m15', 15);
     proto('m17', 17);
-    await setup([paired('m14', 'a'), paired('m16', 'b'), paired('m13', 'c'), paired('m17', 'd')], {
-      m14: 't',
-      m16: 't',
-      m13: 't',
+    proto('m14', 14);
+    proto('m18', 18);
+    await setup([paired('m15', 'a'), paired('m17', 'b'), paired('m14', 'c'), paired('m18', 'd')], {
+      m15: 't',
       m17: 't',
+      m14: 't',
+      m18: 't',
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(machines.get('m14')?.status).toBe('on');
-    expect(machines.get('m16')?.status).toBe('on');
-    expect(machines.get('m13')?.status).toBe('incompatible');
-    expect(machines.get('m17')?.status).toBe('incompatible');
+    expect(machines.get('m15')?.status).toBe('on');
+    expect(machines.get('m17')?.status).toBe('on');
+    expect(machines.get('m14')?.status).toBe('incompatible');
+    expect(machines.get('m18')?.status).toBe('incompatible');
   });
 
   it('an incompatible hello still records version and updatability', async () => {
     remote(M1).handlers.hello = () => ({
       serviceVersion: '0.9.0',
-      protocolVersion: 17,
+      protocolVersion: 18,
       machine: { ...info(M1, M1), capabilities: ['remote', UPDATE_CAPABILITY] },
     });
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
@@ -285,7 +285,7 @@ describe('MachinesState', () => {
   it('openForUpdate connects despite an out-of-range protocol, apart from the entry', async () => {
     remote(M1).handlers.hello = () => ({
       serviceVersion: '0.9.0',
-      protocolVersion: 17,
+      protocolVersion: 18,
       machine: info(M1, M1),
     });
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
@@ -319,7 +319,7 @@ describe('MachinesState', () => {
       protocolVersion,
       machine: { ...info(M1, M1), capabilities: ['remote', UPDATE_CAPABILITY] },
     });
-    remote(M1).handlers.hello = hello(17, '0.9.0');
+    remote(M1).handlers.hello = hello(18, '0.9.0');
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
     await vi.advanceTimersByTimeAsync(0);
     expect(machines.get(M1)?.status).toBe('incompatible');

@@ -85,9 +85,9 @@ describe('power protocol', () => {
     expect(params.safeParse({ force: false, despiteSignedIn: 'yes' }).success).toBe(false);
   });
 
-  it('is protocol 15 and accepts machines at 14 to 16', () => {
-    expect(PROTOCOL_VERSION).toBe(15);
-    expect([13, 14, 15, 16, 17].map(acceptsRemoteProtocol)).toEqual([
+  it('is protocol 16 and accepts machines at 15 to 17', () => {
+    expect(PROTOCOL_VERSION).toBe(16);
+    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,

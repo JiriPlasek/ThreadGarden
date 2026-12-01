@@ -71,6 +71,51 @@ const CHAT_CONTINUATIONS = `
 `;
 
 /**
+ * Automatic chat names: the last time each chat was checked for a better name,
+ * with the user message it was checked at and how many user messages it had
+ * then (`chat/titles.ts`), so the next check waits for enough new messages.
+ */
+const TITLE_CHECKS = `
+  CREATE TABLE IF NOT EXISTS title_checks (
+    session_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    user_count INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL
+  );
+  `;
+
+/**
+ * Automatic chat names: a counter raised whenever a chat's `meta` row is
+ * written or its custom title changes, so a name generated in the background
+ * is dropped when the user renamed the chat meanwhile (`chat/titles.ts`).
+ */
+const TITLE_REVISIONS = `
+  CREATE TABLE IF NOT EXISTS title_revisions (session_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS title_revision_insert AFTER INSERT ON meta BEGIN
+    INSERT INTO title_revisions VALUES (NEW.session_id, 1)
+    ON CONFLICT(session_id) DO UPDATE SET revision = revision + 1;
+  END;
+  CREATE TRIGGER IF NOT EXISTS title_revision_update AFTER UPDATE OF custom_title ON meta BEGIN
+    INSERT INTO title_revisions VALUES (NEW.session_id, 1)
+    ON CONFLICT(session_id) DO UPDATE SET revision = revision + 1;
+  END;
+  `;
+
+/**
+ * Automatic chat names: how many attempts in a row failed (a malformed
+ * answer, a timeout, a provider error) and when the next may run, so a chat
+ * whose naming keeps failing doesn't pay for a call at every turn end
+ * (`chat/titles.ts`). A success removes the row.
+ */
+const TITLE_FAILURES = `
+  CREATE TABLE IF NOT EXISTS title_failures (
+    session_id TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL,
+    retry_at INTEGER NOT NULL
+  );
+  `;
+
+/**
  * Each session's token total (input, output, cache reads and writes) on its
  * `stats_sessions` row, so a chat list joins one row per chat instead of
  * summing its `stats_days`. SQLite has no `ADD COLUMN IF NOT EXISTS`, so this
@@ -464,6 +509,12 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   ensureStatsTotals,
   // What the sidebar sorts by (`Db.raiseSortAt`); `ensureSidebarOrder` runs it at every open too.
   SIDEBAR_ORDER,
+  // Automatic chat names: when each chat was last checked (see `ensured`).
+  TITLE_CHECKS,
+  // Automatic chat names: each chat's title revision (see `ensured`).
+  TITLE_REVISIONS,
+  // Automatic chat names: failed attempts and when to try again (see `ensured`).
+  TITLE_FAILURES,
   // Links between a chat and the one continuing it with the other agent (see `ensured`).
   CHAT_CONTINUATIONS,
 ];
@@ -474,7 +525,13 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
  * one build already has that `user_version` and the other build's step never
  * runs. A table the service reads on every poll must not depend on that.
  */
-const ensured: string[] = [EXTERNAL_ARCHIVES, CHAT_CONTINUATIONS];
+const ensured: string[] = [
+  EXTERNAL_ARCHIVES,
+  TITLE_CHECKS,
+  TITLE_REVISIONS,
+  TITLE_FAILURES,
+  CHAT_CONTINUATIONS,
+];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
 export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
