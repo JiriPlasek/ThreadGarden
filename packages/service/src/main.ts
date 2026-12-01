@@ -333,6 +333,17 @@ const whichOnPath = (name: string): string | undefined => {
   return undefined;
 };
 
+/**
+ * `startService`'s refusal when another service holds the data dir's lock: that
+ * one runs on, so this is no failure of the service (two starts raced, say).
+ */
+export class AlreadyRunningError extends Error {
+  constructor() {
+    super('Threadgarden service is already running for this data directory');
+    this.name = 'AlreadyRunningError';
+  }
+}
+
 export const startService = async (opts: StartOptions): Promise<ServiceHandle> => {
   const { dataDir } = opts;
   const clock = opts.clock ?? Date.now;
@@ -359,7 +370,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     await migrateDataDir({ dataDir, legacyDir: opts.legacyDataDir, log: (m) => log.info(m) });
   }
   const lock = await acquireInstanceLock(dataDir);
-  if (!lock) throw new Error('Threadgarden service is already running for this data directory');
+  if (!lock) throw new AlreadyRunningError();
 
   const token = opts.token ?? randomBytes(32).toString('hex');
   const router = new Router(log);

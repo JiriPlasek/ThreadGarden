@@ -10,7 +10,7 @@ import { openDb } from '../src/history/db.js';
 import { PairedMachines } from '../src/machine/paired-machines.js';
 import { createLogger } from '../src/logger.js';
 import { SessionHost } from '../src/chat/session-host.js';
-import { startService, type ServiceHandle } from '../src/main.js';
+import { AlreadyRunningError, startService, type ServiceHandle } from '../src/main.js';
 import type { ClaudeFound } from '../src/sdk/claude-path.js';
 import { generateCorpus } from '../src/testing/corpus.js';
 import { fakePtyFactory } from '../src/testing/fake-pty.js';
@@ -362,9 +362,9 @@ describe('startService', () => {
 
   it('refuses a second instance on the same data dir', async () => {
     const svc = await startService({ dataDir: dir, installSignalHandlers: false });
-    await expect(startService({ dataDir: dir, installSignalHandlers: false })).rejects.toThrow(
-      /already running/,
-    );
+    const second = startService({ dataDir: dir, installSignalHandlers: false });
+    await expect(second).rejects.toThrow(/already running/);
+    await expect(second).rejects.toBeInstanceOf(AlreadyRunningError);
     await svc.close();
   });
 

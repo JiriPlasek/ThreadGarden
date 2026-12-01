@@ -40,6 +40,9 @@ const STDERR_LOG: &str = "service-stderr.log";
 /// Past this size the stderr log is moved to `service-stderr.1.log` (replacing it)
 /// when the next service starts.
 const STDERR_LOG_MAX_BYTES: u64 = 1024 * 1024;
+/// The service's instance lock in its data dir, holding the holder's pid
+/// (`acquireInstanceLock` in `packages/service/src/discovery.ts`).
+const LOCK_FILE: &str = "service.lock";
 
 /// Windows creation flags for the service: no console, own process group, no window.
 #[cfg(windows)]
@@ -218,11 +221,12 @@ pub fn spawn_detached(target: &LaunchTarget, dirs: &DataDirs) -> Result<u32, Str
     if let Some(mut f) = stderr_log {
         let _ = writeln!(f, "--- {} the service started (pid {pid})", log_time());
     }
+    let data_dir = dirs.dir.clone();
     // Reap the child if it exits while the app runs (no zombie on Unix); the
     // service outlives the app otherwise, and this thread simply ends with it.
     std::thread::spawn(move || {
         if let Ok(status) = child.wait() {
-            log_exit(&logs, pid, status);
+            log_exit(&data_dir, pid, status);
         }
     });
     Ok(pid)
@@ -244,25 +248,35 @@ fn open_stderr_log(logs: &Path) -> std::io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
+/// The live process holding the data dir's instance lock, unless it is `pid`.
+fn other_lock_holder(data_dir: &Path, pid: u32) -> Option<u32> {
+    let text = std::fs::read_to_string(data_dir.join(LOCK_FILE)).ok()?;
+    let holder: u32 = text.trim().parse().ok()?;
+    (holder != pid && discovery::pid_alive(holder)).then_some(holder)
+}
+
 /// Appends how the service ended to `service.log`, in its logger's format
 /// (`<time> <level> <message>`). A clean stop has the service's own `stopping:`
 /// line before this one; a crash or a kill has none.
-fn log_exit(logs: &Path, pid: u32, status: ExitStatus) {
+fn log_exit(data_dir: &Path, pid: u32, status: ExitStatus) {
+    let time = log_time();
     let line = if status.success() {
+        format!("{time} info the service (pid {pid}) exited: {status}\n")
+    } else if let Some(holder) = other_lock_holder(data_dir, pid) {
+        // Two starts raced (or the app met a service too busy to answer): the
+        // extra one found the data dir locked and exited, the other runs on.
         format!(
-            "{} info the service (pid {pid}) exited: {status}\n",
-            log_time()
+            "{time} info the service (pid {pid}) exited: {status}; another service (pid {holder}) already runs for this data dir\n"
         )
     } else {
         format!(
-            "{} error the service (pid {pid}) exited: {status}; what it printed is in {STDERR_LOG}\n",
-            log_time()
+            "{time} error the service (pid {pid}) exited: {status}; what it printed is in {STDERR_LOG}\n"
         )
     };
     let _ = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(logs.join("service.log"))
+        .open(data_dir.join("logs").join("service.log"))
         .and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
@@ -761,6 +775,39 @@ mod tests {
             stderr.contains(&format!("the service started (pid {pid})")),
             "{stderr}"
         );
+    }
+
+    /// Two starts that race: the extra service finds the data dir locked and exits
+    /// 1 while the other runs on, which is no error of the service.
+    #[test]
+    fn a_service_that_finds_another_holding_the_lock_is_logged_as_info() {
+        let dir = tempfile::tempdir().unwrap();
+        // This test process stands in for the live service that holds the lock.
+        let holder = std::process::id();
+        std::fs::write(dir.path().join(LOCK_FILE), holder.to_string()).unwrap();
+        let pid = spawn_detached(&node_running("process.exit(1)"), &only(dir.path())).unwrap();
+        let log = wait_for_text(&dir.path().join("logs").join("service.log"), "exited");
+        assert!(
+            log.contains(&format!(" info the service (pid {pid}) exited: exit ")),
+            "{log}"
+        );
+        assert!(
+            log.contains(&format!("another service (pid {holder}) already runs")),
+            "{log}"
+        );
+        assert!(!log.contains(" error "), "{log}");
+    }
+
+    #[test]
+    fn only_another_pid_in_the_lock_is_another_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(other_lock_holder(dir.path(), 1), None, "no lock");
+        let me = std::process::id();
+        std::fs::write(dir.path().join(LOCK_FILE), me.to_string()).unwrap();
+        assert_eq!(other_lock_holder(dir.path(), me), None, "its own lock");
+        assert_eq!(other_lock_holder(dir.path(), me + 1), Some(me));
+        std::fs::write(dir.path().join(LOCK_FILE), "not a pid").unwrap();
+        assert_eq!(other_lock_holder(dir.path(), 1), None);
     }
 
     #[test]
