@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ImageRef } from '@threadgarden/protocol';
   import { previewPosition } from './preview-position';
+  import { previewText } from './preview-text';
   let {
     image,
     text,
@@ -26,6 +27,7 @@
     scrollElement?: HTMLPreElement | null;
     element?: HTMLDivElement | null;
   } = $props();
+  const preview = $derived(text === undefined ? null : previewText(text));
 
   // Fixed descendants of a transformed virtual-list row are not viewport-fixed.
   // Keep the preview in the body so list clipping and row transforms cannot move it.
@@ -122,6 +124,8 @@
     <pre
       bind:this={scrollElement}
       class="overflow-auto font-mono whitespace-pre-wrap"
-      style="max-height: min(18rem, calc(100dvh - 3rem));">{text}</pre>
+      style="max-height: min(18rem, calc(100dvh - 3rem));">{preview?.shown}{#if preview?.more}<span
+          class="text-muted-foreground mt-1 block font-sans">{preview.more}</span
+        >{/if}</pre>
   {/if}
 </div>
