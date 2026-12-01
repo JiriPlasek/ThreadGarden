@@ -214,7 +214,12 @@ pub fn spawn_detached(target: &LaunchTarget, dirs: &DataDirs) -> Result<u32, Str
         .map_err(|e| format!("service-start-failed: {}: {e}", dirs.dir.display()))?;
     let logs = dirs.dir.join("logs");
     // Without its log file the service still starts, its stderr going nowhere.
-    let stderr_log = open_stderr_log(&logs).ok();
+    let mut stderr_log = open_stderr_log(&logs).ok();
+    // Before the spawn, so nothing the service prints comes before its start's
+    // marker; its pid is known only after, so a second line names it.
+    if let Some(f) = stderr_log.as_mut() {
+        let _ = writeln!(f, "--- {} starting the service", log_time());
+    }
     let stderr = stderr_log
         .as_ref()
         .and_then(|f| f.try_clone().ok())
@@ -814,6 +819,13 @@ mod tests {
         assert!(
             stderr.contains(&format!("the service started (pid {pid})")),
             "{stderr}"
+        );
+        let marker = stderr
+            .find("starting the service")
+            .expect("a marker before the spawn");
+        assert!(
+            marker < stderr.find("FATAL ERROR").unwrap(),
+            "the start's marker comes before what it printed: {stderr}"
         );
     }
 
