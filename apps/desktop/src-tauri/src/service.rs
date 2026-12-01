@@ -7,7 +7,7 @@
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::RecvTimeoutError;
@@ -38,13 +38,16 @@ pub const NODE_WARNING_FLAG: &str = "--disable-warning=ExperimentalWarning";
 /// memory, a failed assertion) ends the process at once, without a line in
 /// `service.log`: only stderr hears why.
 const STDERR_LOG: &str = "service-stderr.log";
-/// Where the stderr log's text goes when it outgrows `STDERR_LOG_MAX_BYTES`
-/// (replacing what was there), so the two together stay near twice that.
+/// Where the last `STDERR_LOG_MAX_BYTES` of the stderr log go when it outgrows
+/// that (replacing what was there), so the two together stay near twice that.
 const STDERR_LOG_KEPT: &str = "service-stderr.1.log";
 const STDERR_LOG_MAX_BYTES: u64 = 1024 * 1024;
 /// How often the stderr log of a service this app started is checked against its
 /// bound while it runs: a service can run for weeks without a new start.
 const STDERR_LOG_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// One bounding at a time (the check thread and a connect may meet): a second
+/// one would recreate the kept file and lose the copy the first just made.
+static BOUNDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The service's instance lock in its data dir, holding the holder's pid
 /// (`acquireInstanceLock` in `packages/service/src/discovery.ts`).
 const LOCK_FILE: &str = "service.lock";
@@ -270,23 +273,29 @@ fn open_stderr_log(logs: &Path) -> std::io::Result<File> {
         .open(logs.join(STDERR_LOG))
 }
 
-/// Keeps the stderr log near `STDERR_LOG_MAX_BYTES`: past it, its text is
-/// copied to `STDERR_LOG_KEPT` and the log emptied. Copied and truncated, not
-/// renamed: a running service writes through its own handle, which a rename
-/// would carry along to the kept file, growing that one without bound instead.
-/// That handle appends (`O_APPEND`, `FILE_APPEND_DATA`), so after the truncation
-/// its writes land at the new end, not at their old offset. A line written
-/// between the copy and the truncation is lost.
+/// Keeps the stderr log near `STDERR_LOG_MAX_BYTES`: past it, its last
+/// `STDERR_LOG_MAX_BYTES` are copied to `STDERR_LOG_KEPT` (a runaway service may
+/// have written far more since the last check) and the log is emptied. Copied
+/// and truncated, not renamed: a running service writes through its own handle,
+/// which a rename would carry along to the kept file, growing that one without
+/// bound instead. That handle appends (`O_APPEND`, `FILE_APPEND_DATA`), so after
+/// the truncation its writes land at the new end, not at their old offset. A
+/// line written between the copy and the truncation is lost.
 fn bound_stderr_log(logs: &Path) -> std::io::Result<()> {
+    let _one_at_a_time = BOUNDING.lock().unwrap_or_else(|e| e.into_inner());
     let path = logs.join(STDERR_LOG);
-    if std::fs::metadata(&path)?.len() <= STDERR_LOG_MAX_BYTES {
+    let len = std::fs::metadata(&path)?.len();
+    if len <= STDERR_LOG_MAX_BYTES {
         return Ok(());
     }
     // Opened by hand, not `fs::copy`: std's open shares read, write and delete
     // on Windows, so it works while the service holds the file open.
     let mut from = File::open(&path)?;
+    let cut = len - STDERR_LOG_MAX_BYTES;
+    from.seek(SeekFrom::Start(cut))?;
     let mut to = File::create(logs.join(STDERR_LOG_KEPT))?;
-    std::io::copy(&mut from, &mut to)?;
+    writeln!(to, "--- {} earlier output cut ({cut} bytes)", log_time())?;
+    std::io::copy(&mut from.take(STDERR_LOG_MAX_BYTES), &mut to)?;
     OpenOptions::new().write(true).open(&path)?.set_len(0)
 }
 
@@ -490,8 +499,12 @@ pub async fn connect(
     launch: impl FnOnce() -> Result<(), String>,
 ) -> Result<Connection, String> {
     // A service an earlier run of the app started has no thread here bounding
-    // its stderr log: this keeps it bounded at least at every connect.
-    let _ = bound_stderr_log(&dirs.dir.join("logs"));
+    // its stderr log: this keeps it bounded at least at every connect. File
+    // work, so off the async path, and nothing here needs it done.
+    let logs = dirs.dir.join("logs");
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        bound_stderr_log(&logs)
+    }));
     if let Some((d, h)) = answering(dirs).await {
         check_protocol(&h)?;
         return Ok(connection(&d, &h, app_version));
@@ -831,14 +844,20 @@ mod tests {
 
     /// Two starts that race: the extra service finds the data dir locked and exits
     /// 1 while the other runs on, which is no error of the service.
-    #[test]
-    fn a_service_that_finds_another_holding_the_lock_is_logged_as_info() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_service_that_finds_another_holding_the_lock_is_logged_as_info() {
         let dir = tempfile::tempdir().unwrap();
-        // This test process stands in for the live service that holds the lock.
+        // This test process, recorded with a service that answers, stands in for
+        // the live service that holds the lock.
         let holder = std::process::id();
+        let port = fake_service("tok", "9.9.9", PROTOCOL_VERSION).await;
+        write_discovery(dir.path(), port, "tok", 1);
         std::fs::write(dir.path().join(LOCK_FILE), holder.to_string()).unwrap();
         let pid = spawn_detached(&node_running("process.exit(1)"), &only(dir.path())).unwrap();
-        let log = wait_for_text(&dir.path().join("logs").join("service.log"), "exited");
+        let path = dir.path().join("logs").join("service.log");
+        let log = tokio::task::spawn_blocking(move || wait_for_text(&path, "exited"))
+            .await
+            .unwrap();
         assert!(
             log.contains(&format!(" info the service (pid {pid}) exited: exit ")),
             "{log}"
@@ -870,14 +889,14 @@ mod tests {
         let logs = dir.path().join("logs");
         // The same kind of handle the service inherits.
         let mut held = open_stderr_log(&logs).unwrap();
-        let big = vec![b'x'; STDERR_LOG_MAX_BYTES as usize + 1];
+        let big = oversized_log();
         held.write_all(&big).unwrap();
 
         bound_stderr_log(&logs).unwrap();
         held.write_all(b"after\n").unwrap();
         drop(held);
 
-        assert_eq!(std::fs::read(logs.join(STDERR_LOG_KEPT)).unwrap(), big);
+        assert_kept_tail(&logs, &big);
         assert_eq!(
             std::fs::read(logs.join(STDERR_LOG)).unwrap(),
             b"after\n",
@@ -905,18 +924,63 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let logs = dir.path().join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        let big = vec![b'x'; STDERR_LOG_MAX_BYTES as usize + 1];
+        let big = oversized_log();
         std::fs::write(logs.join("service-stderr.log"), &big).unwrap();
 
         spawn_detached(&node_running(""), &only(dir.path())).unwrap();
         wait_for_text(&logs.join("service.log"), "exited");
-        assert_eq!(
-            std::fs::read(logs.join("service-stderr.1.log")).unwrap(),
-            big
-        );
+        assert_kept_tail(&logs, &big);
         let fresh = std::fs::read_to_string(logs.join("service-stderr.log")).unwrap();
         assert!(fresh.contains("the service started"), "{fresh}");
         assert!(!fresh.contains('x'), "a fresh file: {fresh}");
+    }
+
+    /// Three times the bound: a runaway service between two checks. Its start
+    /// differs from the rest, so a copy of the whole log would show.
+    fn oversized_log() -> Vec<u8> {
+        let mut big = vec![b'x'; 3 * STDERR_LOG_MAX_BYTES as usize];
+        big[..5].copy_from_slice(b"first");
+        big
+    }
+
+    /// The kept file holds a note of the cut and only the log's last
+    /// `STDERR_LOG_MAX_BYTES`, so it never outgrows the bound.
+    fn assert_kept_tail(logs: &Path, log: &[u8]) {
+        let kept = std::fs::read(logs.join(STDERR_LOG_KEPT)).unwrap();
+        let newline = kept.iter().position(|&b| b == b'\n').unwrap();
+        let note = String::from_utf8_lossy(&kept[..newline]);
+        let cut = log.len() - STDERR_LOG_MAX_BYTES as usize;
+        assert!(
+            note.starts_with("--- ")
+                && note.ends_with(&format!("earlier output cut ({cut} bytes)")),
+            "{note}"
+        );
+        assert!(
+            kept[newline + 1..] == log[cut..],
+            "only the last part is kept"
+        );
+    }
+
+    /// The check thread and a connect may bound at once: each must leave the kept
+    /// copy whole, not recreate it under the other.
+    #[test]
+    fn bounding_from_several_threads_at_once_keeps_one_whole_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let big = oversized_log();
+        std::fs::write(logs.join(STDERR_LOG), &big).unwrap();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let logs = logs.clone();
+                std::thread::spawn(move || bound_stderr_log(&logs).unwrap())
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_kept_tail(&logs, &big);
+        assert!(std::fs::read(logs.join(STDERR_LOG)).unwrap().is_empty());
     }
 
     #[test]
