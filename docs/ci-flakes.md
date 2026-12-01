@@ -122,6 +122,30 @@ not failed.
 - **Status:** open; seen once, passed on re-run.
 - **Do:** rerun the failed job.
 
+## Windows: `titles.test.ts` refinement naming call
+
+- **Test and job:** "after the first turn a small model names the chat
+  (sessions.changed)", `oneShots` length 1 instead of 2 (titles.test.ts:153),
+  in `check (windows-latest)` (PR #73, 2026-12-01).
+- **Cause:** after the fourth message the test gave the refinement call a
+  fixed 50 ms; the slow runner asked later.
+- **Status:** fixed (3f59431): it waits for the call.
+- **Do:** if it fails again, it is a new cause.
+
+## Not a flake: preview placement e2e, "follow badges near the top"
+
+- **Test and job:** `attachment-tags.spec.ts:70`, the gap `-352` or `-396`
+  instead of `6` (the preview opened above the badge), in `bundle (macos)` (PR
+  #73) and every full local run on Ubuntu; passed alone. Its CI retry then
+  failed on two `[Pasted text #1 +100 lines]` badges.
+- **Cause:** the test needs the badge scrolled near the top, but only about one
+  screen of text sat below it (one long message, clamped past 3,000
+  characters), so whether it got there depended on the fonts' wrapping. Near
+  the bottom the preview rightly opens above.
+- **Status:** fixed (3f59431): three shorter messages below it, a check that
+  the badge reached the top, and the newest badge, so a retry works.
+- **Do:** if it fails again, it is a new cause; download the artifact.
+
 ## Not a flake: smoke "Last 24 hours" header
 
 - **Test and job:** `smoke.spec.ts` waiting for the "Last 24 hours" section
