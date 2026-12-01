@@ -133,12 +133,21 @@ for every shutdown, `stopping: <reason>` (idle, `service.shutdown`, a signal)
 and then `stopped`. A death without those lines was not a shutdown: a fatal
 error in Node itself (out of memory, a failed assertion) or a kill. For a
 service the app started, the app appends `the service (pid <pid>) exited:
-<exit code>` to `service.log` when that happens while it runs, and the
+<exit code>` to `service.log` when that happens while it runs (as `info`
+when another live service holds the data dir's lock: two starts raced and
+the extra one exited, which the service also logs as `not started`), and the
 service's stderr, where Node prints a fatal error, is kept in
-`logs/service-stderr.log` (each start marked with its time and pid; moved to
-`service-stderr.1.log` past 1 MB). A service started by the `threadgarden`
-command (a headless machine) has neither: on Linux, systemd's journal has its
-stderr.
+`logs/service-stderr.log` (each start marked before the spawn and again with
+its pid). Past 1 MB that file's text is copied to `service-stderr.1.log` and
+the file emptied, at a start, at every connect and every 10 minutes while
+the app that started the service runs, so the two stay near 2 MB in all.
+A headless machine's service is not started by the app, so the app keeps
+neither for it. On Linux, a WSL worker included, it runs as the systemd user
+unit `threadgarden`, whose journal keeps both its stderr and its exit status
+(`journalctl --user -u threadgarden`). A native Windows worker, started by
+`threadgarden start` (and by the startup entry at sign-in) as a hidden
+detached process, keeps neither: only its own lines in `service.log`
+(`%APPDATA%\threadgarden\logs`) tell why it stopped.
 
 **Versions.** `hello` exchanges the protocol version and the service version.
 The local service must speak exactly the app's protocol (13); any other
