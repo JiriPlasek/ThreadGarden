@@ -2,16 +2,23 @@
   import type { ImageRef } from '@threadgarden/protocol';
   import AttachmentPreview from './AttachmentPreview.svelte';
   import { onDestroy } from 'svelte';
+  import { canScroll, gestureStartedIn, trackWheelGestures, wheelPixels } from './wheel';
   let {
     label,
     image,
     text,
     missing = false,
+    tile = false,
+    tabbable = true,
+    ariaLabel = label,
   }: {
     label: string;
     image?: ImageRef;
     text?: string;
     missing?: boolean;
+    tile?: boolean;
+    tabbable?: boolean;
+    ariaLabel?: string;
   } = $props();
   let anchor = $state<{ left: number; top: number } | null>(null);
   let pinned = $state(false);
@@ -28,6 +35,7 @@
       }, 180);
   };
   onDestroy(keep);
+  trackWheelGestures();
   const show = (event: Event): void => {
     if (pinned) return;
     keep();
@@ -64,8 +72,11 @@
   bind:this={button}
   type="button"
   data-attachment-badge
-  class="rounded bg-sky-500/15 px-0.5 text-sky-900 dark:text-sky-200"
-  aria-label={label}
+  class={tile
+    ? 'relative block size-14 overflow-hidden rounded border bg-background text-left'
+    : 'rounded bg-sky-500/15 px-0.5 text-sky-900 dark:text-sky-200'}
+  aria-label={ariaLabel}
+  tabindex={tabbable ? undefined : -1}
   onmouseenter={show}
   onmouseleave={hide}
   onfocus={show}
@@ -84,14 +95,31 @@
     pinned = true;
   }}
   onwheel={(e) => {
-    if (text === undefined) return;
+    // A chat scrolled past the badge mid-gesture keeps scrolling; the wheel only
+    // moves the preview when it started here and the preview has room to move.
+    // Ctrl+wheel is the pinch-zoom gesture: leave it to the webview.
+    if (text === undefined || e.ctrlKey || !gestureStartedIn(e.currentTarget)) return;
     show(e);
-    if (scrollElement) {
-      e.preventDefault();
-      scrollElement.scrollTop += e.deltaY;
-    }
-  }}>{label}</button
+    if (!scrollElement) return;
+    const pixels = wheelPixels(e, scrollElement.clientHeight);
+    if (!canScroll(scrollElement, pixels)) return;
+    e.preventDefault();
+    scrollElement.scrollTop += pixels;
+  }}
 >
+  {#if tile}
+    <span
+      aria-hidden="true"
+      class="pointer-events-none block h-full overflow-hidden p-1 font-mono text-[0.375rem] leading-tight whitespace-pre-wrap"
+      >{text?.slice(0, 180)}</span
+    >
+    <span
+      aria-hidden="true"
+      class="absolute inset-x-0 bottom-0 bg-background/95 px-1 text-[0.625rem] font-medium"
+      >{label}</span
+    >
+  {:else}{label}{/if}
+</button>
 {#if anchor}
   <AttachmentPreview
     {label}
