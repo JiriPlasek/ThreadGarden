@@ -97,7 +97,8 @@
   onwheel={(e) => {
     // A chat scrolled past the badge mid-gesture keeps scrolling; the wheel only
     // moves the preview when it started here and the preview has room to move.
-    if (text === undefined || !gestureStartedIn(e.currentTarget)) return;
+    // Ctrl+wheel is the pinch-zoom gesture: leave it to the webview.
+    if (text === undefined || e.ctrlKey || !gestureStartedIn(e.currentTarget)) return;
     show(e);
     if (!scrollElement) return;
     const pixels = wheelPixels(e, scrollElement.clientHeight);

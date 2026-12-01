@@ -10,8 +10,8 @@ const scrollable = (scrollTop: number) => {
   pre.scrollTop = scrollTop;
   return pre;
 };
-const wheel = (target: Element, deltaY: number, timeStamp: number): WheelEvent => {
-  const event = new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true });
+const wheel = (target: Element, deltaY: number, timeStamp: number, ctrlKey = false) => {
+  const event = new WheelEvent('wheel', { deltaY, ctrlKey, bubbles: true, cancelable: true });
   Object.defineProperty(event, 'timeStamp', { value: timeStamp });
   target.dispatchEvent(event);
   return event;
@@ -51,6 +51,15 @@ describe('wheel over a paste tile', () => {
     expect(pre.scrollTop).toBe(0);
     // A fresh gesture that starts on the tile scrolls the preview.
     expect(wheel(tile, 50, 6000).defaultPrevented).toBe(true);
+  });
+
+  it('leaves ctrl+wheel (pinch-zoom) to the webview', async () => {
+    render(AttachmentBadge, { label: 'Paste #1', text: 'a\nb', tile: true });
+    const tile = screen.getByRole('button', { name: 'Paste #1' });
+    await fireEvent.mouseEnter(tile);
+    const pre = scrollable(0);
+    expect(wheel(tile, 50, 9000, true).defaultPrevented).toBe(false);
+    expect(pre.scrollTop).toBe(0);
   });
 
   it('keeps a sent tile out of the tab order', () => {
