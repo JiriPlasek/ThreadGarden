@@ -2,6 +2,8 @@ import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { renderChat } from '../interaction/helpers';
+import { user } from '../chat/fixtures';
+import { emptyAttachments, expandPastes } from '../../src/lib/components/composer/tags';
 
 vi.mock('../../src/lib/native', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/native')>()),
@@ -16,6 +18,46 @@ const pasteImage = async (el: HTMLElement) => {
 };
 
 describe('the composer on the phone', () => {
+  it('browses sent messages with a hardware keyboard until the recalled text is edited', async () => {
+    await renderChat({ items: [user('first', 'First'), user('last', 'Last')] });
+    box().focus();
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}{ArrowDown}');
+    await waitFor(() => expect(box().value).toBe('Last'));
+    await userEvent.type(box(), ' edited');
+    expect(await fireEvent.keyDown(box(), { key: 'ArrowDown' })).toBe(true);
+    expect(box().value).toBe('Last edited');
+  });
+  it("a recalled message's paste never takes the number of the cleared draft's", async () => {
+    const lines = (word: string) =>
+      Array.from({ length: 12 }, (_, i) => `${word} line ${i + 1}`).join('\n');
+    const label = '[Pasted text #1 +12 lines]';
+    const sent = expandPastes(`A ${label}`, {
+      ...emptyAttachments(),
+      pastes: { 1: { text: lines('their'), id: 'beef' } },
+    });
+    const { server } = await renderChat({ items: [user('a', sent)] });
+    box().focus();
+    await fireEvent.paste(box(), {
+      clipboardData: {
+        files: [],
+        items: [],
+        getData: (type: string) => (type === 'text/plain' ? lines('my') : ''),
+      },
+    });
+    await waitFor(() => expect(box().value).toBe(label));
+    box().value = '';
+    await fireEvent.input(box());
+    await fireEvent.keyDown(box(), { key: 'ArrowUp' });
+    await waitFor(() => expect(box().value).toBe('A [Pasted text #2 +12 lines]'));
+    // The platform's undo brings the draft's text back: its tag still means its own paste.
+    box().value = label;
+    await fireEvent.input(box());
+    await fireEvent.keyDown(box(), { key: 'Enter' });
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    const text = (server.calls('chat.send')[0]!.params as { text: string }).text;
+    expect(text).toContain('my line 12');
+    expect(text).not.toContain('their line');
+  });
   it('is a plain textarea: tags are text, a delete next to one takes it whole', async () => {
     const { server } = await renderChat();
     expect(box()).toBeInstanceOf(HTMLTextAreaElement);

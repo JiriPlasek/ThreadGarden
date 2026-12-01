@@ -18,6 +18,7 @@
   import { tick, untrack } from 'svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import { type Control } from '#lib/components/composer/commands.js';
+  import type { SentMessage } from '#lib/components/composer/tags.js';
   import { agentNameOf, isCodexChat, runtimeOfChat } from '#lib/runtime.js';
   import Composer from '#lib/components/composer/Composer.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
@@ -26,6 +27,7 @@
   import { rowPx } from '#lib/interface-scale.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { retryOldCopy } from '#lib/move/move-chat.svelte.js';
+  import { isThreadgardenNote } from '#lib/move/note.js';
   import {
     supportsClaudeLogin,
     supportsMcp,
@@ -613,6 +615,51 @@
   const recallQueued = async (): Promise<ReturnedMessage | null> => {
     const last = chat?.queuedMessages.at(-1);
     return last ? chats.withdraw(sessionId, last.id) : null;
+  };
+
+  /**
+   * Older pages loaded looking for a recalled message no longer in the list
+   * (the chat was reloaded): it is most likely just past them, and one key
+   * press must never walk the whole history.
+   */
+  const MISSING_RECALL_PAGES = 2;
+
+  /** Walks the chat's canonical user messages; older pages load only when needed. */
+  const recallPrevious = async (beforeId?: string): Promise<SentMessage | null> => {
+    const id = sessionId;
+    const currentChat = chats.get(id);
+    if (!currentChat) return null;
+    let missingPages = 0;
+    while (chats.get(id) === currentChat) {
+      const end = beforeId
+        ? currentChat.items.findIndex((item) => item.id === beforeId)
+        : currentChat.items.length;
+      if (end < 0 && missingPages++ >= MISSING_RECALL_PAGES) return null;
+      for (let i = end - 1; i >= 0; i--) {
+        const item = currentChat.items[i]!;
+        if (item.kind === 'user' && !item.parentToolUseId && !isThreadgardenNote(item.text)) {
+          // An away or moved copy's message keeps only how many images it had.
+          const imageCount = (item as { imageCount?: number }).imageCount;
+          return {
+            id: item.id,
+            text: item.text,
+            images: item.images,
+            ...(imageCount ? { imageCount } : {}),
+          };
+        }
+      }
+      if (!currentChat.hasMore) return null;
+      const first = currentChat.items[0]?.id;
+      const error = currentChat.error;
+      await chats.loadOlder(id);
+      if (currentChat.items[0]?.id === first) {
+        if (!currentChat.hasMore || chats.get(id) !== currentChat) return null;
+        // The page failed: the composer says so, the chat's banner would say it twice.
+        currentChat.error = error;
+        throw new Error("Couldn't load older messages.");
+      }
+    }
+    return null;
   };
 
   const removeQueued = (messageId: string): void => {
@@ -1351,6 +1398,7 @@
                 onSubmit={submit}
                 onInterrupt={interrupt}
                 onRecall={recallQueued}
+                onRecallPrevious={recallPrevious}
                 {onControl}
                 onCommand={commandsOn ? runCommand : undefined}
                 {commandLabel}
