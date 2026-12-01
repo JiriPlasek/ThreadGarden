@@ -149,8 +149,13 @@ describe('chat titles (service)', () => {
       await c.call('chat.send', { sessionId, text: `Check browser redirect case ${i}` });
       adapter.lastSession().emit(assistantText(`a${i}`, 'The same redirect fix applies.'));
       adapter.lastSession().emit(result(`r${i}`));
-      await new Promise((r) => setTimeout(r, 50));
-      expect(adapter.oneShots).toHaveLength(i === 4 ? 2 : 1);
+      if (i === 4) {
+        // A slow runner can take longer than a fixed pause to ask.
+        await eventually(() => adapter.oneShots.length === 2);
+      } else {
+        await new Promise((r) => setTimeout(r, 50));
+        expect(adapter.oneShots).toHaveLength(1);
+      }
     }
     expect(await titleOf(c, sessionId)).toBe('Safari OAuth login fix');
 
