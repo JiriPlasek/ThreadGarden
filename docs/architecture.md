@@ -134,13 +134,16 @@ and then `stopped`. A death without those lines was not a shutdown: a fatal
 error in Node itself (out of memory, a failed assertion) or a kill. For a
 service the app started, the app appends `the service (pid <pid>) exited:
 <exit code>` to `service.log` when that happens while it runs (as `info`
-when another live service holds the data dir's lock: two starts raced and
-the extra one exited, which the service also logs as `not started`), and the
+when another service holds the data dir's lock and answers: two starts raced
+and the extra one exited, which the service also logs as `not started`; as
+`warn` when the lock names a live process that never answers as a service,
+which may have taken a dead service's pid), and the
 service's stderr, where Node prints a fatal error, is kept in
 `logs/service-stderr.log` (each start marked before the spawn and again with
-its pid). Past 1 MB that file's text is copied to `service-stderr.1.log` and
-the file emptied, at a start, at every connect and every 10 minutes while
-the app that started the service runs, so the two stay near 2 MB in all.
+its pid). Past 1 MB that file's last 1 MB is copied to `service-stderr.1.log`
+(after a line saying how much was cut) and the file emptied, at a start, at
+every connect and every 10 minutes while the app that started the service
+runs, so the two stay near 2 MB in all.
 A headless machine's service is not started by the app, so the app keeps
 neither for it. On Linux, a WSL worker included, it runs as the systemd user
 unit `threadgarden`, whose journal keeps both its stderr and its exit status

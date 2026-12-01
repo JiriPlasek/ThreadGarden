@@ -51,6 +51,9 @@ static BOUNDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The service's instance lock in its data dir, holding the holder's pid
 /// (`acquireInstanceLock` in `packages/service/src/discovery.ts`).
 const LOCK_FILE: &str = "service.lock";
+/// How long the app waits for the lock's holder to prove it is a service (see
+/// `confirmed_service`): one that is still starting records itself once it listens.
+const HOLDER_CONFIRM_WAIT: Duration = START_TIMEOUT;
 
 /// Windows creation flags for the service: no console, own process group, no window.
 #[cfg(windows)]
@@ -251,7 +254,7 @@ pub fn spawn_detached(target: &LaunchTarget, dirs: &DataDirs) -> Result<u32, Str
         let status = child.wait();
         drop(exited);
         if let Ok(status) = status {
-            log_exit(&data_dir, pid, status);
+            log_exit(&data_dir, pid, status, HOLDER_CONFIRM_WAIT);
         }
     });
     Ok(pid)
@@ -306,19 +309,46 @@ fn other_lock_holder(data_dir: &Path, pid: u32) -> Option<u32> {
     (holder != pid && discovery::pid_alive(holder)).then_some(holder)
 }
 
+/// Whether `holder` proves to be a Threadgarden service within `wait`: the data
+/// dir's `service.json` names it and its service answers `hello`. A live pid in
+/// the lock alone proves nothing: after a crash it may belong to another process
+/// (the service then wrongly takes the lock as held), and the dead service's
+/// `service.json` may still name that pid, so only an answer counts.
+fn confirmed_service(data_dir: &Path, holder: u32, wait: Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(d) = discovery::read_discovery(data_dir).filter(|d| d.pid == holder)
+            && tauri::async_runtime::block_on(hello(d.port, &d.token, HELLO_TIMEOUT)).is_ok()
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline || !discovery::pid_alive(holder) {
+            return false;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
 /// Appends how the service ended to `service.log`, in its logger's format
 /// (`<time> <level> <message>`). A clean stop has the service's own `stopping:`
-/// line before this one; a crash or a kill has none.
-fn log_exit(data_dir: &Path, pid: u32, status: ExitStatus) {
+/// line before this one; a crash or a kill has none. `confirm_wait` is how long
+/// a lock holder may take to prove it is a service.
+fn log_exit(data_dir: &Path, pid: u32, status: ExitStatus, confirm_wait: Duration) {
     let time = log_time();
     let line = if status.success() {
         format!("{time} info the service (pid {pid}) exited: {status}\n")
     } else if let Some(holder) = other_lock_holder(data_dir, pid) {
-        // Two starts raced (or the app met a service too busy to answer): the
-        // extra one found the data dir locked and exited, the other runs on.
-        format!(
-            "{time} info the service (pid {pid}) exited: {status}; another service (pid {holder}) already runs for this data dir\n"
-        )
+        if confirmed_service(data_dir, holder, confirm_wait) {
+            // Two starts raced (or the app met a service too busy to answer): the
+            // extra one found the data dir locked and exited, the other runs on.
+            format!(
+                "{time} info the service (pid {pid}) exited: {status}; another service (pid {holder}) already runs for this data dir\n"
+            )
+        } else {
+            format!(
+                "{time} warn the service (pid {pid}) exited: {status}; {LOCK_FILE} names pid {holder}, which is alive but did not answer as a Threadgarden service: if none runs, that process may have taken a dead service's pid, and deleting {LOCK_FILE} lets the next start through\n"
+            )
+        }
     } else {
         format!(
             "{time} error the service (pid {pid}) exited: {status}; what it printed is in {STDERR_LOG}\n"
@@ -867,6 +897,38 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains(" error "), "{log}");
+    }
+
+    /// A live pid in the lock that never answers as a service may be another
+    /// process that took a dead service's pid: the start did fail, and the log
+    /// says so without claiming a service runs.
+    #[test]
+    fn a_lock_holder_that_does_not_answer_as_a_service_is_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("logs")).unwrap();
+        let holder = std::process::id();
+        std::fs::write(dir.path().join(LOCK_FILE), holder.to_string()).unwrap();
+        // A stale record naming the pid, whose port nobody answers on.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        write_discovery(dir.path(), port, "tok", 1);
+        let status = Command::new("node")
+            .args(["-e", "process.exit(1)"])
+            .status()
+            .unwrap();
+
+        log_exit(dir.path(), 4242, status, Duration::ZERO);
+        let log = std::fs::read_to_string(dir.path().join("logs").join("service.log")).unwrap();
+        assert!(
+            log.contains(" warn the service (pid 4242) exited: "),
+            "{log}"
+        );
+        assert!(
+            log.contains(&format!("service.lock names pid {holder}")),
+            "{log}"
+        );
+        assert!(!log.contains("already runs"), "{log}");
     }
 
     #[test]
