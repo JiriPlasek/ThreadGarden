@@ -36,12 +36,14 @@
     imageLabel,
     importMessage,
     isCommand,
+    keepNumbers,
     longPaste,
     nextNumber,
     outgoing,
     pasteId,
     restoreMessage,
     type AttachmentsState,
+    type ComposerDraft,
     type SentMessage,
   } from './tags';
   import {
@@ -219,8 +221,8 @@
   const numberedImages = $derived(activeImages(text, attachments));
   const images = $derived(numberedImages.map(([, image]) => image));
   const saveDraft = (): void => {
-    const value = text;
-    const state = attachments;
+    // While browsing, the box only borrows a sent message: the draft stays what it held before.
+    const { text: value, attachments: state } = browseStart ?? { text, attachments };
     interaction.saveAttachments(draftKey, { text: value, attachments: state });
     interaction.saveDraft(draftKey, () => outgoing(value, state));
   };
@@ -254,6 +256,10 @@
   let recallIndex = $state(-1);
   let recallEpoch = 0;
   let recalling = false;
+  /** The saved draft fetched when the box mounted, once it is in the box (or failed). */
+  let draftLoaded: Promise<void> = Promise.resolve();
+  /** The oldest sent message asked for (skipped ones too): the next Up asks before it. */
+  let oldestRecalled: string | undefined;
   /** What the box held when browsing began: Down past the newest puts it back. */
   let browseStart: { text: string; attachments: AttachmentsState } | null = null;
   /** The editor is showing a recalled message: that change is not the user editing. */
@@ -264,6 +270,7 @@
     recalled = [];
     recallIndex = -1;
     browseStart = null;
+    oldestRecalled = undefined;
     recallStatus = '';
     recallEpoch++;
   };
@@ -454,8 +461,14 @@
     notice = text;
   };
 
-  /** What the box holds now (kept while a scheduled message is edited in it). */
-  export const current = (): { text: string; images: ImageRef[] } => outgoing(text, attachments);
+  /**
+   * What the box holds now (kept while a scheduled message is edited in it);
+   * while browsing sent messages, what it held before.
+   */
+  export const current = (): { text: string; images: ImageRef[] } => {
+    const held = browseStart ?? { text, attachments };
+    return outgoing(held.text, held.attachments);
+  };
 
   /** Puts a message back into the box (Edit of a scheduled message), replacing what is there. */
   export const load = async (value: string, imgs: ImageRef[]): Promise<void> => {
@@ -498,24 +511,61 @@
     editor?.select(text.length);
   };
 
+  /**
+   * A sent message as the box shows it, or null when nothing of it is left
+   * (only images, none of them kept): such a message is skipped.
+   */
+  const recalledDraft = (
+    message: SentMessage,
+  ): (ComposerDraft & { missingImages: boolean }) | null => {
+    const restored = restoreMessage(message.text, message.images ?? []);
+    // An away or moved copy keeps only how many images a message had.
+    const shown = dropMissingImages(restored.text, restored.attachments);
+    if (!shown.text.trim()) return null;
+    return {
+      text: shown.text,
+      attachments: restored.attachments,
+      missingImages: shown.dropped > 0 || (message.imageCount ?? 0) > (message.images?.length ?? 0),
+    };
+  };
+
+  /** Sets the live region; the same words again are still read out (a zero-width change). */
+  const announce = (words: string): void => {
+    recallStatus = recallStatus === words ? `${words}\u200b` : words;
+  };
+
   const browseHistory = async (step: 1 | -1): Promise<void> => {
     if (!onRecallPrevious || recalling || sending || disabled || editing) return;
     const epoch = recallEpoch;
     const key = draftKey;
     recalling = true;
     try {
+      if (interaction.cachedDraft(key) === undefined) {
+        // Until the saved draft has come, the box only looks empty: a recall now would
+        // be saved over it. Up browses once it is here, if it left the box empty.
+        await draftLoaded;
+        if (
+          interaction.cachedDraft(key) === undefined ||
+          epoch !== recallEpoch ||
+          key !== draftKey ||
+          text ||
+          images.length > 0
+        )
+          return;
+      }
       const next = recallIndex + step;
       if (next < 0) {
         const start = browseStart;
-        if (start) await showRecalled(start.text, start.attachments, false);
+        // The phone's registry only grows (its undo is the platform's): it stays.
+        if (start) await showRecalled(start.text, isPhone ? attachments : start.attachments, false);
         stopRecalling();
         notice = null;
-        recallStatus = 'Back to your message';
+        announce('Back to your message');
         return;
       }
       let message = recalled[next];
-      if (!message) {
-        const previous = await onRecallPrevious(recalled.at(-1)?.id);
+      while (!message) {
+        const previous = await onRecallPrevious(oldestRecalled);
         // Typing while an older page loads must win over the recall result.
         if (
           epoch !== recallEpoch ||
@@ -526,26 +576,36 @@
         )
           return;
         if (!previous) {
-          recallStatus = 'No older sent messages';
+          announce('No older sent messages');
           return;
         }
-        message = previous;
-        recalled.push(message);
+        oldestRecalled = previous.id;
+        if (recalledDraft(previous)) {
+          message = previous;
+          recalled.push(message);
+        }
       }
+      const shown = recalledDraft(message)!;
       const first = recallIndex < 0;
       if (first) browseStart = { text, attachments };
       recallIndex = next;
       closePicker();
-      const restored = restoreMessage(message.text, message.images ?? []);
-      // An away or moved copy keeps only how many images a message had.
-      const shown = dropMissingImages(restored.text, restored.attachments);
-      await showRecalled(shown.text, restored.attachments, first);
-      notice =
-        shown.dropped > 0 || (message.imageCount ?? 0) > (message.images?.length ?? 0)
-          ? "Images from this message aren't available."
-          : null;
-      recallStatus =
+      // On the phone, native undo can bring back any earlier text: its tags must keep
+      // meaning what they meant, so the recalled ones are numbered around them.
+      const draft = isPhone ? keepNumbers(shown, attachments) : shown;
+      await showRecalled(draft.text, draft.attachments, first);
+      notice = shown.missingImages ? "Images from this message aren't available." : null;
+      const which =
         next === 0 ? 'Your last sent message' : `Sent message ${next + 1} from the latest`;
+      // History reads a shell command and text sent with a leading `!` alike (`! …`):
+      // where commands run, both come back as commands, as a shell's history would.
+      const kind =
+        onCommand && isCommand(draft.text)
+          ? ', a ! command: Enter runs it'
+          : draft.text.trimStart().startsWith('/')
+            ? ', a / command: Enter runs it'
+            : '';
+      announce(which + kind);
     } catch (err) {
       if (epoch === recallEpoch) notice = err instanceof Error ? err.message : String(err);
     } finally {
@@ -561,7 +621,14 @@
    */
   const takeBack = async (messages: ReturnedMessage[], saved: boolean): Promise<void> => {
     if (saved && interaction.cachedDraft(draftKey) === undefined) return;
+    // A recalled message only borrowed the box: what it held comes back, then the merge.
+    const start = browseStart;
     stopRecalling();
+    if (start) {
+      text = start.text;
+      // The phone's registry only grows: see `keepNumbers`.
+      if (!isPhone) attachments = start.attachments;
+    }
     const fit = fitImages(
       images,
       messages.flatMap((m) => m.images ?? []),
@@ -947,7 +1014,7 @@
       void takeBack(messages, true);
     });
     if (interaction.cachedDraft(key) === undefined) {
-      interaction
+      draftLoaded = interaction
         .loadDraft(key)
         .then((saved) => {
           if (!text && (saved.text || saved.images.length > 0)) {

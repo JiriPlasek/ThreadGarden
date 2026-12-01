@@ -650,8 +650,14 @@
       }
       if (!currentChat.hasMore) return null;
       const first = currentChat.items[0]?.id;
+      const error = currentChat.error;
       await chats.loadOlder(id);
-      if (currentChat.items[0]?.id === first) return null;
+      if (currentChat.items[0]?.id === first) {
+        if (!currentChat.hasMore || chats.get(id) !== currentChat) return null;
+        // The page failed: the composer says so, the chat's banner would say it twice.
+        currentChat.error = error;
+        throw new Error("Couldn't load older messages.");
+      }
     }
     return null;
   };

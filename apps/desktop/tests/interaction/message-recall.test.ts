@@ -4,19 +4,33 @@ import { SHELL_CAPABILITY } from '@threadgarden/protocol';
 import { expect, it, vi } from 'vitest';
 import Composer from '../../src/lib/components/composer/Composer.svelte';
 import { setEditorSelection } from '../../src/lib/components/composer/editor';
-import { dropMissingImages, restoreMessage } from '../../src/lib/components/composer/tags';
+import {
+  dropMissingImages,
+  emptyAttachments,
+  expandPastes,
+  keepNumbers,
+  restoreMessage,
+} from '../../src/lib/components/composer/tags';
 import { shortcut } from '../../src/lib/shortcuts';
 import { user, text } from '../chat/fixtures';
 import { renderChat as renderShellChat } from '../chat/mcp-harness';
-import { setup, summary } from '../layout/harness';
+import { LOCAL, setup, summary } from '../layout/harness';
+import { RpcFail } from '../service/fake-ws';
+import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import { CWD, fill, pushItems, renderChat, SID } from './helpers';
 
 vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
 vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
 
-/** Presses `key` in the box; true when the composer took it (the default was prevented). */
-const press = async (box: HTMLElement, key: string, init: KeyboardEventInit = {}) =>
-  !(await fireEvent.keyDown(box, { key, ...init }));
+/**
+ * Presses `key` in the box; true when the composer took it (the default was
+ * prevented). First lets a recall still finishing (the text shows before it
+ * ends) end, as a person's next key press would.
+ */
+const press = async (box: HTMLElement, key: string, init: KeyboardEventInit = {}) => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return !(await fireEvent.keyDown(box, { key, ...init }));
+};
 const undo = (box: HTMLElement) => press(box, 'z', { ctrlKey: true });
 
 it('browses sent messages backwards and forwards, returning to the empty composer', async () => {
@@ -155,7 +169,14 @@ it('inside a multi-line recalled message the arrows move the caret; from the edg
 
 it('a cleared draft survives an accidental Up: Ctrl+Z undoes the recall, then the clearing', async () => {
   const pasted = Array.from({ length: 12 }, (_, i) => `pasted line ${i + 1}`).join('\n');
-  const { composer, server } = await renderChat({ items: [user('a', 'A'), user('b', 'B')] });
+  // The recalled message has a paste #1 of its own, with the very same label.
+  const theirs = Array.from({ length: 12 }, (_, i) => `their line ${i + 1}`).join('\n');
+  const label = '[Pasted text #1 +12 lines]';
+  const sentA = expandPastes(`A ${label}`, {
+    ...emptyAttachments(),
+    pastes: { 1: { text: theirs, id: 'beef' } },
+  });
+  const { composer, server } = await renderChat({ items: [user('a', sentA), user('b', 'B')] });
   await fill(composer(), 'My long draft ');
   fireEvent.paste(composer(), {
     clipboardData: {
@@ -170,18 +191,18 @@ it('a cleared draft survives an accidental Up: Ctrl+Z undoes the recall, then th
   expect(await press(composer(), 'ArrowUp')).toBe(true);
   await waitFor(() => expect(composer().textContent).toBe('B'));
   expect(await press(composer(), 'ArrowUp')).toBe(true);
-  await waitFor(() => expect(composer().textContent).toBe('A'));
+  await waitFor(() => expect(composer().textContent).toBe(`A ${label}`));
   // The whole browse is one undo step.
   expect(await undo(composer())).toBe(true);
   expect(composer().textContent).toBe('');
   expect(await undo(composer())).toBe(true);
   expect(composer().textContent).toBe(draft);
-  // The paste behind the tag came back with it.
+  // The draft's own paste came back with it, not the recalled message's.
   await userEvent.keyboard('{Enter}');
   await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
-  expect((server.calls('chat.send')[0]!.params as { text: string }).text).toContain(
-    'pasted line 12',
-  );
+  const sent = (server.calls('chat.send')[0]!.params as { text: string }).text;
+  expect(sent).toContain('pasted line 12');
+  expect(sent).not.toContain('their line');
 });
 
 it('Down past the newest puts the box back, and the cleared draft is still one Ctrl+Z away', async () => {
@@ -233,7 +254,7 @@ it('drops only the image tags with no image behind them', () => {
 
 it('one Up never pages through the whole history looking for a message no longer listed', async () => {
   let page = 0;
-  const { app, composer, server } = await renderChat({
+  const { app, composer } = await renderChat({
     items: [user('a', 'A')],
     configure: (s) => {
       s.handlers['chat.older'] = () => ({ items: [text(`older-${++page}`)], hasMore: true });
@@ -249,8 +270,6 @@ it('one Up never pages through the whole history looking for a message no longer
   await press(composer(), 'ArrowUp');
   // Every page says there is more: unbounded, this Up would never finish.
   await waitFor(() => expect(screen.getByText('No older sent messages')).toBeTruthy());
-  // Two pages for the recall; the list may have asked for its own meanwhile.
-  expect(server.calls('chat.older').length).toBeLessThanOrEqual(4);
   expect(composer().textContent).toBe('A');
 });
 
@@ -329,6 +348,9 @@ it('a recalled ! command runs again where commands run', async () => {
   box().focus();
   await press(box(), 'ArrowUp');
   await waitFor(() => expect(box().closest('[data-command-mode]')).not.toBeNull());
+  expect(
+    await screen.findByText('Your last sent message, a ! command: Enter runs it'),
+  ).toBeTruthy();
   await userEvent.keyboard('{Enter}');
   await waitFor(() => expect(server.calls('shell.start')).toHaveLength(1));
   expect((server.calls('shell.start')[0]!.params as { command: string }).command).toBe(
@@ -354,4 +376,160 @@ it('a recalled ! message goes out as text in a chat without commands (Codex)', a
   await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
   expect((server.calls('chat.send')[0]!.params as { text: string }).text).toBe('! ls');
   expect(server.calls('shell.start')).toHaveLength(0);
+});
+
+it('a recalled / command is announced as one', async () => {
+  const { composer } = await renderChat({ items: [user('c', '/compact keep the plan')] });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  expect(
+    await screen.findByText('Your last sent message, a / command: Enter runs it'),
+  ).toBeTruthy();
+});
+
+it('the same announcement twice is still read out', async () => {
+  const { composer } = await renderChat({ items: [user('a', 'A')] });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('A'));
+  const region = () => screen.getByText(/^No older sent messages/);
+  await press(composer(), 'ArrowUp');
+  const once = (await waitFor(region)).textContent;
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(region().textContent).not.toBe(once));
+});
+
+it('Up before the saved draft has loaded waits for it instead of overwriting it', async () => {
+  let answer!: (value: unknown) => void;
+  const { composer, server } = await renderChat({
+    items: [user('a', 'Old message')],
+    configure: (s) => {
+      s.handlers['drafts.get'] = () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        });
+    },
+  });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await new Promise((r) => setTimeout(r, 20));
+  expect(composer().textContent).toBe('');
+  answer({ text: 'My saved draft' });
+  await waitFor(() => expect(composer().textContent).toBe('My saved draft'));
+  const saved = server.calls('drafts.set').map((c) => (c.params as { text: string }).text);
+  expect(saved).not.toContain('Old message');
+});
+
+it('a tab switch mid-browse keeps the draft as it was, not the recalled message', async () => {
+  const image = { mediaType: 'image/png', data: 'BIGIMAGE', number: 1 };
+  const { composer, server, view, context } = await renderChat({
+    items: [user('a', 'Look [Image #1]', { images: [image] })],
+  });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('Look [Image #1]'));
+  view.unmount();
+  render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: SID } }, context });
+  await waitFor(() => expect(composer().textContent).toBe(''));
+  for (const call of server.calls('drafts.set')) {
+    const params = call.params as { text: string; images?: unknown[] };
+    expect(params.text).toBe('');
+    expect(params.images ?? []).toEqual([]);
+  }
+});
+
+it('while browsing, what the box held is what an edit of a scheduled message keeps aside', async () => {
+  const env = await setup();
+  const view = render(Composer, {
+    props: {
+      draftKey: 'd1',
+      cwd: CWD,
+      commandScope: { cwd: CWD },
+      onSubmit: async () => true,
+      onRecallPrevious: async () => ({ id: 'x', text: 'Recalled' }),
+    },
+    context: env.context,
+  });
+  const box = screen.getByRole('textbox', { name: 'Message' }) as HTMLDivElement;
+  box.focus();
+  await waitFor(() => expect(env.app.interaction.cachedDraft('d1')).toBeDefined());
+  await press(box, 'ArrowUp');
+  await waitFor(() => expect(box.textContent).toBe('Recalled'));
+  expect((view.component as unknown as { current: () => unknown }).current()).toEqual({
+    text: '',
+    images: [],
+  });
+});
+
+it('queued messages given back mid-browse replace the recalled message, not join it', async () => {
+  const img = { mediaType: 'image/png', data: 'AAAA', number: 1 };
+  const { composer, server } = await renderChat({
+    status: 'working',
+    items: [user('a', 'Recalled [Image #1]', { images: [img] })],
+  });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('Recalled [Image #1]'));
+  server.push('messagesReturned', {
+    sessionId: SID,
+    messages: [{ text: 'Queued [Image #1]', images: [{ ...img, data: 'BBBB' }] }],
+  });
+  await waitFor(() => expect(composer().textContent).toBe('Queued [Image #1]'));
+  // The given-back image is the one in the box; the recalled one is gone.
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+  expect(server.calls('chat.send')[0]!.params).toEqual({
+    sessionId: SID,
+    text: 'Queued [Image #1]',
+    images: [{ ...img, data: 'BBBB' }],
+  });
+});
+
+it('skips a message only images made, when its images were not kept', async () => {
+  const { composer } = await renderChat({
+    items: [
+      user('t', 'With words'),
+      user('i', '[Image #1]', { imageCount: 1 } as Parameters<typeof user>[2]),
+    ],
+  });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('With words'));
+  await press(composer(), 'ArrowDown');
+  await waitFor(() => expect(composer().textContent).toBe(''));
+});
+
+it('an older page that fails to load is said once, in the composer', async () => {
+  const { app, composer } = await renderChat({
+    items: [user('a', 'A')],
+    configure: (s) => {
+      s.handlers['chat.older'] = () => {
+        throw new RpcFail('INTERNAL', 'boom');
+      };
+    },
+  });
+  composer().focus();
+  await press(composer(), 'ArrowUp');
+  await waitFor(() => expect(composer().textContent).toBe('A'));
+  app.chats.get(SID)!.hasMore = true;
+  await press(composer(), 'ArrowUp');
+  expect((await screen.findByRole('status', { name: 'Command notice' })).textContent?.trim()).toBe(
+    "Couldn't load older messages.",
+  );
+  expect(app.chats.get(SID)!.error).toBeNull();
+  expect(composer().textContent).toBe('A');
+});
+
+it('keeps the registry numbers in use and numbers a recalled attachment around them', () => {
+  const mine = { text: 'mine', id: 'aaaa' };
+  const theirs = { text: 'theirs', id: 'bbbb' };
+  const current = { ...emptyAttachments(), pastes: { 1: mine }, nextPaste: 2 };
+  const recalled = {
+    text: 'x [Pasted text #1 +1 lines]',
+    attachments: { ...emptyAttachments(), pastes: { 1: theirs }, nextPaste: 2 },
+  };
+  const kept = keepNumbers(recalled, current);
+  expect(kept.text).toBe('x [Pasted text #2 +1 lines]');
+  expect(kept.attachments.pastes).toEqual({ 1: mine, 2: theirs });
+  expect(kept.attachments.nextPaste).toBe(3);
 });

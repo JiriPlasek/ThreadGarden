@@ -218,3 +218,44 @@ export const dropMissingImages = (
   });
   return { text: kept, dropped };
 };
+
+/**
+ * `draft` added to the registry `current` without replacing anything in it:
+ * a tag whose number `current` already uses for another attachment gets the
+ * next free one. Where undo is the platform's (the phone), any earlier text
+ * it brings back keeps meaning the attachments it meant.
+ */
+export const keepNumbers = <T extends ComposerDraft>(draft: T, current: AttachmentsState): T => {
+  const state = { ...current, images: { ...current.images }, pastes: { ...current.pastes } };
+  const free = (kind: Tag['kind']): number =>
+    Math.max(
+      nextNumber(draft.text, state, kind),
+      ...Object.keys(kind === 'image' ? state.images : state.pastes).map((n) => Number(n) + 1),
+    );
+  const labels = new Map<string, string>();
+  for (const tag of tagsIn(draft.text)) {
+    if (labels.has(tag.label)) continue;
+    const image = tag.kind === 'image' ? draft.attachments.images[tag.number] : undefined;
+    const paste = tag.kind === 'paste' ? draft.attachments.pastes[tag.number] : undefined;
+    if (image) {
+      const taken = state.images[tag.number];
+      const number = taken && taken !== image ? free('image') : tag.number;
+      state.images[number] = image;
+      state.nextImage = Math.max(state.nextImage, number + 1);
+      labels.set(tag.label, imageLabel(number));
+    } else if (paste) {
+      const taken = state.pastes[tag.number];
+      const number = taken && taken !== paste ? free('paste') : tag.number;
+      state.pastes[number] = paste;
+      state.nextPaste = Math.max(state.nextPaste, number + 1);
+      labels.set(tag.label, labelForPaste(number, paste));
+    }
+  }
+  let text = '';
+  let start = 0;
+  for (const tag of tagsIn(draft.text)) {
+    text += draft.text.slice(start, tag.start) + (labels.get(tag.label) ?? tag.label);
+    start = tag.end;
+  }
+  return { ...draft, text: text + draft.text.slice(start), attachments: state };
+};

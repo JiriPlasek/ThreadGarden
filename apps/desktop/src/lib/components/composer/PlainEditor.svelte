@@ -85,7 +85,12 @@
     resize();
     onChange(el.value, false);
   };
-  /** Replaces the whole text and its registry, caret at the end (undo stays the platform's). */
+  /**
+   * Replaces the whole text and its registry, caret at the end. Undo is the
+   * platform's, so `record` cannot make one step of it: the composer keeps
+   * the registry growing instead (`keepNumbers`), so any text undo brings back
+   * still means its own attachments.
+   */
   export const load = (value: string, state: AttachmentsState, _record: boolean): void => {
     if (!element || disabled) return;
     onAttachments?.(state);

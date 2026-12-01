@@ -124,8 +124,14 @@ export class EditorHistory {
   };
   undo = (current: EditorSnapshot): EditorSnapshot | undefined => {
     let previous = this.undoStack.pop();
-    // A step that changes nothing visible (a recall browsed back to where it began) is skipped.
-    while (previous && previous.text === current.text && this.undoStack.length > 0) {
+    // A step that changes nothing (a recall browsed back to where it began) is skipped; it
+    // leaves no redo either, as redoing it would change nothing.
+    while (
+      previous &&
+      previous.text === current.text &&
+      previous.attachments === current.attachments &&
+      this.undoStack.length > 0
+    ) {
       previous = this.undoStack.pop();
     }
     if (previous) this.redoStack.push(current);
