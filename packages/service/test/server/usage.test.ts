@@ -206,21 +206,19 @@ describe('usage and scheduled sends (service)', () => {
     expect((await ok<UsageState>('usage.get', {})).refused).toHaveLength(1);
     await ok('chat.end', { sessionId: 'h1' });
     await ok('chat.send', { sessionId: 'h1', text: 'continue with my other account' });
-    adapter
-      .lastSession()
-      .emit(
-        sdk({
-          type: 'assistant',
-          uuid: 'recovered',
-          parent_tool_use_id: null,
-          message: {
-            id: 'recovered',
-            model: 'claude',
-            role: 'assistant',
-            content: [{ type: 'text', text: 'Continuing now.' }],
-          },
-        }),
-      );
+    adapter.lastSession().emit(
+      sdk({
+        type: 'assistant',
+        uuid: 'recovered',
+        parent_tool_use_id: null,
+        message: {
+          id: 'recovered',
+          model: 'claude',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Continuing now.' }],
+        },
+      }),
+    );
     await settle();
     expect((await ok<UsageState>('usage.get', {})).refused).toEqual([]);
   });
@@ -231,21 +229,19 @@ describe('usage and scheduled sends (service)', () => {
     await start(adapter);
     svc!.usage!.noteRefusal('h1');
     const afterRefusal = Date.now() + 1000;
-    adapter.sessions
-      .get('h1')!
-      .messages.push({
-        type: 'assistant',
-        uuid: 'external-reply',
-        session_id: 'h1',
-        parent_tool_use_id: null,
-        timestamp: new Date(afterRefusal).toISOString(),
-        message: {
-          id: 'external-reply',
-          role: 'assistant',
-          model: 'claude',
-          content: [{ type: 'text', text: 'Continued from the CLI.' }],
-        },
-      } as unknown as SessionMessage);
+    adapter.sessions.get('h1')!.messages.push({
+      type: 'assistant',
+      uuid: 'external-reply',
+      session_id: 'h1',
+      parent_tool_use_id: null,
+      timestamp: new Date(afterRefusal).toISOString(),
+      message: {
+        id: 'external-reply',
+        role: 'assistant',
+        model: 'claude',
+        content: [{ type: 'text', text: 'Continued from the CLI.' }],
+      },
+    } as unknown as SessionMessage);
     await ok('chat.open', { sessionId: 'h1', tail: 100 });
     expect((await ok<UsageState>('usage.get', {})).refused).toEqual([]);
   });
