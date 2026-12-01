@@ -21,6 +21,7 @@ import {
   type CodexConnection,
   type ConnectCodex,
 } from '../../src/sdk/codex-client.js';
+import { fastCodexChoice } from '../../src/sdk/codex-one-shot.js';
 import { MultiAdapter } from '../../src/sdk/multi-adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry } from '../chat/live-helpers.js';
@@ -1937,4 +1938,284 @@ it('sends absolute paths as normal Codex prompts and rejects compact attachments
   await vi.waitFor(() => expect(session.status).toBe('idle'));
   expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2);
   expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(false);
+});
+
+it('generates Codex titles in a tool-less ephemeral native thread without Claude', async () => {
+  const h = harness({ 'config/read': { config: { mcp_servers: { private: {} } } } });
+  const sourceSessionId = 'codex-11111111-1111-4111-8111-111111111111';
+  h.codex.store.save({
+    id: sourceSessionId,
+    cwd: dir,
+    home: '/source-login',
+    model: 'codex:test-model',
+    modelProvider: 'custom',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  h.adapter.configure({ ...settingsDefaults, codexHome: '/configured-login' });
+  const controller = new AbortController();
+  const answer = h.adapter.oneShot({
+    sourceSessionId,
+    prompt: 'Title this chat',
+    systemPrompt: 'Return only a title',
+    model: 'codex:default',
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: controller.signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((c) => c.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  expect(c.env.CODEX_HOME).toBe('/source-login');
+  const start = c.calls.find((c) => c.method === 'thread/start')!.params;
+  expect(start).toMatchObject({
+    model: 'test-model',
+    modelProvider: 'custom',
+    ephemeral: true,
+    approvalPolicy: 'never',
+    dynamicTools: [],
+    environments: [],
+    selectedCapabilityRoots: [],
+    config: {
+      'features.shell_tool': false,
+      'features.unified_exec': false,
+      'tools.update_plan.enabled': false,
+      mcp_servers: { private: { enabled: false } },
+    },
+  });
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    turnId: 'turn-1',
+    item: { id: 'answer', type: 'agentMessage', text: 'Native Codex chat titles' },
+  });
+  c.event('turn/completed', {
+    threadId: 'thread-123',
+    turn: { id: 'turn-1', status: 'completed' },
+  });
+  expect(await answer).toBe('Native Codex chat titles');
+  expect(h.claude.oneShots).toHaveLength(0);
+  expect(c.client.close).toHaveBeenCalled();
+});
+
+it.each([{ config: undefined }, { config: [] }])(
+  'fails closed before a Codex title turn with invalid configuration $config',
+  async ({ config }) => {
+    const h = harness({ 'config/read': { config } });
+    await expect(
+      h.adapter.oneShot({
+        prompt: 'Title',
+        systemPrompt: 'Title only',
+        model: 'codex:default',
+        cwd: dir,
+        env: {},
+        claudePath: '',
+        sessionId: 'title-query',
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow('effective configuration');
+    const c = h.connections.at(-1)!;
+    expect(c.calls.some((x) => x.method === 'thread/start' || x.method === 'turn/start')).toBe(
+      false,
+    );
+    expect(c.client.close).toHaveBeenCalled();
+  },
+);
+
+it('closes a Codex title query on cancellation', async () => {
+  const h = harness({ 'config/read': { config: {} } });
+  const controller = new AbortController();
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:default',
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: controller.signal,
+  });
+  const rejected = expect(answer).rejects.toThrow('cancelled');
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  controller.abort(new Error('cancelled'));
+  await rejected;
+  expect(h.connections.at(-1)!.client.close).toHaveBeenCalled();
+});
+
+describe('fastCodexChoice', () => {
+  const model = (value: string, description: string, efforts: string[], isDefault = false) => ({
+    value: `codex:${value}`,
+    displayName: value,
+    description,
+    supportedEffortLevels: efforts,
+    ...(isDefault ? { isDefault: true } : {}),
+  });
+  const catalog = [
+    model('big', 'Fast, go-to model for coding and everyday work.', ['low', 'high'], true),
+    model('old-small', 'Legacy fast model for simpler tasks.', ['low', 'medium']),
+    model('small', 'Fast and affordable model for easier tasks.', ['minimal', 'low', 'high']),
+  ];
+
+  it("takes the catalog's newest fast model at its lowest effort on OpenAI's provider", () => {
+    expect(fastCodexChoice(catalog, 'codex:big', true)).toEqual({
+      model: 'codex:small',
+      effort: 'minimal',
+    });
+  });
+
+  it("keeps the chat's model on another provider, at its lowest effort", () => {
+    expect(fastCodexChoice(catalog, 'codex:big', false)).toEqual({
+      model: 'codex:big',
+      effort: 'low',
+    });
+    // Not the catalog's default model's levels: that is OpenAI's default, not the provider's.
+    expect(fastCodexChoice(catalog, 'codex:default', false)).toEqual({ model: 'codex:default' });
+    // On OpenAI's provider the default model's levels are the chat's.
+    expect(fastCodexChoice([catalog[0]!], 'codex:default', true)).toEqual({
+      model: 'codex:default',
+      effort: 'low',
+    });
+  });
+
+  it('names no effort when the catalog says nothing of the model', () => {
+    expect(fastCodexChoice([], 'codex:local-model', true)).toEqual({ model: 'codex:local-model' });
+  });
+});
+
+it('runs a fast Codex title request on the catalog fast model at its lowest effort', async () => {
+  const h = harness({
+    'config/read': { config: {} },
+    'model/list': {
+      data: [
+        {
+          model: 'big',
+          displayName: 'Big',
+          description: 'Our most capable model.',
+          isDefault: true,
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'xhigh' }],
+        },
+        {
+          model: 'small',
+          displayName: 'Small',
+          description: 'Fast and affordable model for easier tasks.',
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+        },
+      ],
+    },
+  });
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:big',
+    fast: true,
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: new AbortController().signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  expect(c.calls.find((x) => x.method === 'thread/start')!.params.model).toBe('small');
+  expect(c.calls.find((x) => x.method === 'turn/start')!.params.effort).toBe('low');
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    item: { id: 'answer', type: 'agentMessage', text: '{"title":"Small"}' },
+  });
+  c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
+  expect(await answer).toBe('{"title":"Small"}');
+});
+
+describe('fastCodexChoice over catalogs shaped like the real one', () => {
+  const real = (rows: [string, string, string[], boolean?][]) =>
+    rows.map(([id, description, efforts, isDefault]) => ({
+      value: `codex:${id}`,
+      displayName: id,
+      description,
+      supportedEffortLevels: efforts,
+      ...(isDefault ? { isDefault: true } : {}),
+    }));
+  const all = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+  it('finds the fast model of a catalog like Codex 0.171', () => {
+    const catalog = real([
+      ['gpt-6.2-sol', 'Fast, go-to model for coding and everyday work.', all, true],
+      ['gpt-6.2-astra', 'Our most capable model for complex coding and professional work.', all],
+      [
+        'gpt-6.1-terra',
+        'Efficient model that excels at visual understanding and computer use.',
+        all,
+      ],
+      ['gpt-6.1-sol', 'Previous generation model for coding and everyday work.', all],
+      ['gpt-6-luna', 'Fast and affordable model for easier tasks.', all.slice(0, 5)],
+      ['gpt-5.6-luna', 'Legacy fast model for simpler tasks.', all.slice(0, 5)],
+    ]);
+    expect(fastCodexChoice(catalog, 'codex:gpt-6.2-astra', true)).toEqual({
+      model: 'codex:gpt-6-luna',
+      effort: 'low',
+    });
+  });
+
+  it('reads "cheaper, faster" and a mini model id too', () => {
+    const cheaper = real([
+      ['big', 'Most capable.', all, true],
+      ['quickie', 'Cheaper, faster responses for simple work.', ['minimal', 'low']],
+    ]);
+    expect(fastCodexChoice(cheaper, 'codex:big', true)).toEqual({
+      model: 'codex:quickie',
+      effort: 'minimal',
+    });
+    const mini = real([
+      ['big', 'Most capable.', all, true],
+      ['gpt-9-mini', 'A smaller model.', ['low']],
+      ['gemini-like', 'Fast at everything.', ['low']],
+    ]);
+    expect(fastCodexChoice(mini, 'codex:big', true).model).toBe('codex:gpt-9-mini');
+  });
+});
+
+it("takes the provider from Codex's configuration when the chat has none recorded", async () => {
+  const h = harness({
+    'config/read': { config: { model_provider: 'local-llm' } },
+    'model/list': {
+      data: [
+        {
+          model: 'small',
+          displayName: 'Small',
+          description: 'Fast and affordable model for easier tasks.',
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }],
+        },
+      ],
+    },
+  });
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:default',
+    fast: true,
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: new AbortController().signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  // Not OpenAI's catalog model, nor an effort that catalog lists.
+  expect(c.calls.find((x) => x.method === 'thread/start')!.params.model).toBeUndefined();
+  expect(c.calls.find((x) => x.method === 'turn/start')!.params.effort).toBeUndefined();
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    item: { id: 'answer', type: 'agentMessage', text: '{"title":"T"}' },
+  });
+  c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
+  expect(await answer).toBe('{"title":"T"}');
 });

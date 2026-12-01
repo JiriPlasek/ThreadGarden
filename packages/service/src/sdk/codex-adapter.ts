@@ -1,4 +1,5 @@
 /** Codex's thread/turn protocol translated at the existing chat event boundary. */
+import { codexOneShot } from './codex-one-shot.js';
 import { CODEX_COMMANDS, codexCommand, isBareCompact } from './codex-commands.js';
 import { OUTPUT_TAIL, PARTIAL_MS, SummaryText, TailText } from './codex-partials.js';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,7 @@ import type {
   Effort,
   HistoryRevision,
   ModelInfo,
+  OneShotOptions,
   PermissionMode,
   SDKMessage,
   SDKUserMessage,
@@ -1639,6 +1641,9 @@ export class CodexAdapter {
       this.connect,
       this.timing,
     );
+  }
+  oneShot(options: OneShotOptions, modelProvider?: string): Promise<string> {
+    return codexOneShot(options, this.connect, modelProvider, readCodexModels);
   }
   async models(env: NodeJS.ProcessEnv): Promise<ModelInfo[]> {
     const client = this.connect(
