@@ -336,11 +336,6 @@ describe('UsageTracker', () => {
     t.observeHistory('a', [reply(new Date(T0 - 1).toISOString()), reply()]);
     expect(t.isRefused('a')).toBe(true);
     const fresh = reply(new Date(T0 + 1).toISOString());
-    t.observeHistory('a', [
-      fresh,
-      { ...reply(new Date(T0 + 2).toISOString()), error: 'rate_limit' },
-    ]);
-    expect(t.isRefused('a')).toBe(true);
     // The SDK keeps the synthetic model but drops the original top-level error flag.
     t.observeHistory('a', [
       fresh,
@@ -390,12 +385,51 @@ describe('UsageTracker', () => {
       'API Error: Rate limit reached',
       'API Error: 429 {"type":"error"}',
       'Codex: You have exceeded your quota',
+      "You're out of extra usage · resets 5pm",
+      'Credit balance is too low',
+      'Your credit balance is too low to access the Anthropic API.',
+      'API Error: 402 Payment Required',
+      'Spending limit exceeded for this organization',
+      'Weekly limit reached ∙ resets Mon 9am',
+      'insufficient_quota',
+      'Billing error: please update your payment method',
     ]) {
       t.observeHistory('a', [fresh, synthetic(text)]);
       expect(t.isRefused('a'), text).toBe(true);
     }
     t.observeHistory('a', [fresh, synthetic('No response requested.')]);
     expect(t.isRefused('a')).toBe(false);
+  });
+
+  it('a real reply that only talks about rate limits is still a recovery', () => {
+    const t = tracker();
+    const talk = (timestamp: number) => ({
+      type: 'assistant',
+      timestamp: new Date(timestamp).toISOString(),
+      message: {
+        model: 'claude',
+        content: [{ type: 'text', text: 'The API returns 429 when you hit the rate limit.' }],
+      },
+    });
+    t.noteRefusal('a');
+    t.observeHistory('a', [talk(T0 + 1)]);
+    expect(t.isRefused('a')).toBe(false);
+    t.noteRefusal('a');
+    t.observeReply('a', talk(T0 + 2));
+    expect(t.isRefused('a')).toBe(false);
+  });
+
+  it('stops looking back at the first dated reply older than the refusal', () => {
+    const t = tracker();
+    const reply = (timestamp: number) => ({
+      type: 'assistant',
+      timestamp: new Date(timestamp).toISOString(),
+      message: { model: 'claude', content: [{ type: 'text', text: 'ok' }] },
+    });
+    t.noteRefusal('a');
+    // Out of order only to show the scan ended at the older reply.
+    t.observeHistory('a', [reply(T0 + 5), reply(T0 - 1)]);
+    expect(t.isRefused('a')).toBe(true);
   });
 
   it('publishes a repeated refusal of a refused chat only once, but remembers when it was', () => {

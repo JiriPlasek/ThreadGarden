@@ -67,12 +67,29 @@ const successfulReply = (m: unknown): boolean => {
   );
 };
 /**
- * Words of the CLI's usage and rate limit errors ("Claude AI usage limit reached",
- * "You've hit your limit", "API Error: Rate limit reached", a 429, Codex's quota
- * errors); its other synthetic replies have none of them.
+ * Words of the CLI's usage, rate limit and billing errors ("Claude AI usage limit
+ * reached", "You've hit your limit", "You're out of extra usage", "API Error: Rate
+ * limit reached", "Credit balance is too low", a 429 or 402, Codex's quota errors);
+ * its other synthetic replies ("No response requested.") have none of them. Broad
+ * on purpose: a miss keeps a stale alert, while a false match only waits for the
+ * chat's next reply.
  */
-const LIMIT_ERROR_TEXT =
-  /usage.?limit|rate.?limit|limit reached|hit your (?:\S+ )?limit|quota|\b429\b/i;
+const LIMIT_ERROR_TEXT = new RegExp(
+  [
+    String.raw`(?:usage|rate|spend(?:ing)?|weekly|session|daily|monthly).?limit`,
+    String.raw`\blimits?\b[^.\n]*\b(?:reached|exceeded|hit)\b`,
+    String.raw`hit your (?:\S+ )?limit`,
+    String.raw`out of (?:\S+ )?(?:usage|credits?)`,
+    String.raw`extra usage`,
+    String.raw`credit balance`,
+    String.raw`insufficient.(?:credits?|funds|balance|quota)`,
+    String.raw`billing`,
+    String.raw`payment required`,
+    String.raw`quota`,
+    String.raw`\b(?:402|429)\b`,
+  ].join('|'),
+  'i',
+);
 /** A synthetic (CLI-made, no model) main-thread reply whose text is a usage or rate limit error. */
 const syntheticLimitError = (m: Rec): boolean => {
   if (!isRec(m.message)) return false;
@@ -467,10 +484,8 @@ export class UsageTracker {
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i];
       if (!mainAssistant(message)) continue;
-      // A later limit error still wins over an earlier successful reply in the same history.
-      if (message.error === 'rate_limit') return;
-      // SDK history omits error flags, so a synthetic reply's text is all that tells a
-      // newer quota error (don't look past it for an earlier successful request) from
+      // SDK history drops the `error` flag, so a synthetic reply's text is all that
+      // tells a newer limit error (which wins over any earlier reply: stop here) from
       // the CLI's other notes, such as "No response requested.", which say nothing.
       if (syntheticLimitError(message)) return;
       if (!successfulReply(message)) continue;
@@ -480,10 +495,11 @@ export class UsageTracker {
           : typeof message.timestamp === 'string'
             ? Date.parse(message.timestamp)
             : NaN;
-      if (Number.isFinite(at) && at > refusal.at) {
-        this.recovered(sessionId);
-        return;
-      }
+      if (!Number.isFinite(at)) continue;
+      // History runs oldest first: a reply from before the refusal means every
+      // earlier one is too.
+      if (at > refusal.at) this.recovered(sessionId);
+      return;
     }
   }
 
