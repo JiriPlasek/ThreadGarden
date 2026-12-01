@@ -427,7 +427,7 @@ export class LiveSession {
    * uuid they were sent under, oldest first (Ruling R28 counts these): the
    * `user` items they become.
    */
-  private readonly waiting = new Map<string, UserItem & { ts: number }>();
+  private readonly waiting = new Map<string, UserItem & { ts: number; delivering?: boolean }>();
   /**
    * A turn ended while a message waited, so the chat stayed working (R28).
    * Ends at the next `result`, or once every message taken up since then has
@@ -726,6 +726,7 @@ export class LiveSession {
       text: m.text,
       ...(m.images?.length ? { imageCount: m.images.length } : {}),
       ts: m.ts,
+      ...(m.delivering ? { delivering: true } : {}),
     }));
   }
 
@@ -792,7 +793,7 @@ export class LiveSession {
   async withdraw(id: string): Promise<ReturnedMessage> {
     const session = this.session;
     const message = this.waiting.get(id);
-    if (!session || !message) throw notQueued();
+    if (!session || !message || message.delivering) throw notQueued();
     this.withdrawing.add(id);
     let cancelled: boolean;
     try {
@@ -1287,7 +1288,12 @@ export class LiveSession {
     if (type === 'result' && this.lifecycleFrames && this.waiting.size > 0) return 'working';
     // Output while idle means a turn started (e.g. a background task's notification).
     if (next === 'idle' && this.statusValue === 'idle') {
-      if (type === 'assistant' || type === 'stream_event') return 'working';
+      if (
+        (type === 'assistant' || type === 'stream_event') &&
+        !(m as { parent_tool_use_id?: unknown }).parent_tool_use_id &&
+        (m as { codex_activity_only?: unknown }).codex_activity_only !== true
+      )
+        return 'working';
     }
     return next;
   }
@@ -1717,6 +1723,18 @@ export class LiveSession {
       this.lifecycleFrames = true;
       const id = str(x.command_uuid);
       if (id === undefined) return;
+      // Not Claude Code's: an adapter handing the message to the running turn (Codex),
+      // or putting it back in the queue when that turn could not take it.
+      if (x.state === 'delivering' || x.state === 'queued') {
+        const waiting = this.waiting.get(id);
+        const delivering = x.state === 'delivering';
+        if (waiting && waiting.delivering !== delivering) {
+          if (delivering) waiting.delivering = true;
+          else delete waiting.delivering;
+          this.publishStatus();
+        }
+        return;
+      }
       if (x.state === 'started' && this.holding && this.waiting.has(id)) this.heldOpen.add(id);
       if (x.state === 'started' || x.state === 'completed') this.takeUp([id]);
       else if (x.state === 'cancelled') this.cancelQueued(id);
@@ -2056,7 +2074,7 @@ const returned = (m: UserItem): ReturnedMessage => ({
 });
 
 const notQueued = (): ServiceError =>
-  new ServiceError('NOT_QUEUED', 'Claude has already read this message');
+  new ServiceError('NOT_QUEUED', 'The agent has already received this message');
 
 const describeRequest = (
   variant: PermissionItem['variant'],

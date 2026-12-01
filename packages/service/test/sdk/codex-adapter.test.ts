@@ -6,8 +6,22 @@ import { settingsDefaults, type ChatItem } from '@threadgarden/protocol';
 import { LiveSession, type LiveSessionDeps } from '../../src/chat/live-session.js';
 import { SessionHost } from '../../src/chat/session-host.js';
 import { Normalizer } from '../../src/chat/normalize.js';
-import { CodexAdapter, codexPermissions } from '../../src/sdk/codex-adapter.js';
-import type { CodexConnection, ConnectCodex } from '../../src/sdk/codex-client.js';
+import {
+  CODEX_TIMING,
+  CodexAdapter,
+  CodexSession,
+  codexPermissions,
+  type CodexTiming,
+} from '../../src/sdk/codex-adapter.js';
+import { OUTPUT_CUT_MARKER } from '../../src/sdk/codex-partials.js';
+import { RESULT_TEXT_LIMIT } from '../../src/chat/normalize.js';
+import { rec } from '../../src/sdk/codex-events.js';
+import {
+  CodexRpcError,
+  type CodexConnection,
+  type ConnectCodex,
+} from '../../src/sdk/codex-client.js';
+import { fastCodexChoice } from '../../src/sdk/codex-one-shot.js';
 import { MultiAdapter } from '../../src/sdk/multi-adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry } from '../chat/live-helpers.js';
@@ -30,6 +44,7 @@ afterEach(async () => {
 const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) => {
   const connections: {
     client: CodexConnection;
+    env: NodeJS.ProcessEnv;
     event(method: string, params?: Rec, id?: number): void;
     exit(error: Error): void;
     calls: { method: string; params: Rec }[];
@@ -46,7 +61,11 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
         if (typeof response === 'function') return response(params as Rec);
         if (response) return response;
         if (method === 'thread/start' || method === 'thread/resume')
-          return { thread: { id: 'thread-123' }, model: 'test-model' };
+          return {
+            thread: { id: 'thread-123' },
+            model: 'test-model',
+            sandbox: { type: 'readOnly' },
+          };
         if (method === 'turn/start') return { turn: { id: `turn-${++turns}` } };
         if (method === 'account/read') return { account: { type: 'chatgpt', planType: 'pro' } };
         if (method === 'model/list')
@@ -74,6 +93,7 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
     };
     connections.push({
       client,
+      env: _env,
       calls,
       replies,
       event: (method, params = {}, id) =>
@@ -84,6 +104,14 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
   };
   const claude = new FakeAdapter();
   const codex = new CodexAdapter(dir, connect);
+  // The runtime sessions behind the chats, for what only the adapter sees.
+  const runtimes: CodexSession[] = [];
+  const start = codex.start.bind(codex);
+  vi.spyOn(codex, 'start').mockImplementation((options) => {
+    const runtime = start(options);
+    runtimes.push(runtime);
+    return runtime;
+  });
   const adapter = new MultiAdapter(claude, codex);
   const create = (
     permissionMode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'auto' = 'default',
@@ -114,7 +142,7 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
     );
     return connections.at(-1)!;
   };
-  return { adapter, claude, codex, create, running, connections, connect };
+  return { adapter, claude, codex, create, running, connections, connect, runtimes };
 };
 
 describe('Codex provider', () => {
@@ -716,75 +744,1002 @@ describe('Codex provider', () => {
     expect(session.status).toBe('working');
   });
 
-  it('consumes queued messages in one next turn and applies reasoning controls natively', async () => {
+  it('applies reasoning controls to a turn started after completion', async () => {
     const h = harness();
     const session = h.create();
     const connection = await h.running();
     await session.setEffort('high');
-    expect(session.send({ text: 'second' })).toEqual({ queued: true });
-    expect(session.send({ text: 'third' })).toEqual({ queued: true });
-    expect(connection.calls.filter((c) => c.method === 'turn/start')).toHaveLength(1);
     connection.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    session.send({ text: 'second' });
     await vi.waitFor(() =>
       expect(connection.calls.filter((c) => c.method === 'turn/start')).toHaveLength(2),
     );
     expect(connection.calls.filter((c) => c.method === 'turn/start')[1]!.params).toMatchObject({
       effort: 'high',
-      input: [
-        { type: 'text', text: 'second' },
-        { type: 'text', text: 'third' },
-      ],
+      input: [{ type: 'text', text: 'second' }],
     });
     connection.event('turn/completed', { turn: { id: 'turn-2', status: 'completed' } });
     await vi.waitFor(() => expect(session.status).toBe('idle'));
     await expect(session.setEffort('max')).rejects.toThrow('does not support');
   });
 
-  it('shows mid-turn messages as queued until their turn, and gives back what Stop cancels', async () => {
-    const returned: string[] = [];
+  it('shows reasoning summaries and tool output while the native tool is still running', async () => {
     const h = harness();
-    const session = h.create('default', {
-      onReturned: (_id, messages) => returned.push(...messages.map((m) => m.text)),
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/reasoning/summaryTextDelta', {
+      itemId: 'reason',
+      summaryIndex: 0,
+      delta: 'Checking ',
     });
-    const connection = await h.running();
-    session.send({ text: 'second' });
-    session.send({ text: 'third' });
-    session.send({ text: 'fourth' });
-    expect(session.queued().map((m) => m.text)).toEqual(['second', 'third', 'fourth']);
-    await expect(session.withdraw(session.queued()[1]!.id)).resolves.toMatchObject({
-      text: 'third',
+    c.event('item/reasoning/summaryTextDelta', {
+      itemId: 'reason',
+      summaryIndex: 0,
+      delta: 'the result',
     });
-    connection.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
-    await vi.waitFor(() => expect(session.queued()).toEqual([]));
-    // Codex goes straight on to the queued messages: the chat never stops working in between.
-    expect(session.status).toBe('working');
-    expect(connection.calls.filter((c) => c.method === 'turn/start')[1]!.params.input).toEqual([
-      { type: 'text', text: 'second', text_elements: [] },
-      { type: 'text', text: 'fourth', text_elements: [] },
-    ]);
-    session.send({ text: 'never read' });
-    await session.interrupt();
-    await vi.waitFor(() => expect(returned).toEqual(['never read']));
-    expect(session.queued()).toEqual([]);
-    connection.event('turn/completed', { turn: { id: 'turn-2', status: 'interrupted' } });
-    await vi.waitFor(() => expect(session.status).toBe('idle'));
-    expect(connection.calls.filter((c) => c.method === 'turn/start')).toHaveLength(2);
+    c.event('item/started', {
+      item: { id: 'shell', type: 'commandExecution', command: 'echo hello' },
+    });
+    c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'hel' });
+    c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'lo' });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'thinking',
+          id: 'reason',
+          text: 'Checking the result',
+        }),
+      ),
+    );
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({
+        kind: 'toolCall',
+        toolUseId: 'shell',
+        status: 'running',
+        resultText: 'hello',
+      }),
+    );
+    c.event('item/completed', {
+      item: { id: 'reason', type: 'reasoning', summary: ['Checking the result'] },
+    });
+    c.event('item/completed', {
+      item: {
+        id: 'shell',
+        type: 'commandExecution',
+        aggregatedOutput: 'hello final',
+        status: 'completed',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'toolCall',
+          toolUseId: 'shell',
+          status: 'ok',
+          resultText: 'hello final',
+        }),
+      ),
+    );
+    expect(session.snapshot(100).items.filter((item) => item.id === 'reason')).toHaveLength(1);
   });
 
-  it('keeps messages sent during initialization queued behind the first turn', async () => {
+  it('streams long output as its newest part, sent throttled rather than once per delta', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const runtime = h.runtimes.at(-1)!;
+    const sent: string[] = [];
+    const push = runtime.messages.push.bind(runtime.messages);
+    vi.spyOn(runtime.messages, 'push').mockImplementation((message) => {
+      const block = rec((rec(rec(message).message).content as unknown[] | undefined)?.[0]);
+      if (block.is_partial === true) sent.push(String(block.content));
+      if (block.type === 'thinking') sent.push(String(block.thinking));
+      push(message);
+    });
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'yes' } });
+    // 5,000 deltas, 55 KB: more than the UI keeps.
+    for (let i = 0; i < 5_000; i++)
+      c.event('item/commandExecution/outputDelta', {
+        itemId: 'shell',
+        delta: `line ${String(i).padStart(5, '0')}\n`,
+      });
+    for (let i = 0; i < 2_000; i++)
+      c.event('item/reasoning/summaryTextDelta', { itemId: 'think', summaryIndex: 0, delta: 'x' });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          toolUseId: 'shell',
+          status: 'running',
+          resultText: expect.stringMatching(/line 04999\n$/),
+        }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({ kind: 'thinking', id: 'think', text: 'x'.repeat(2_000) }),
+      ),
+    );
+    const shown = session
+      .snapshot(100)
+      .items.find((item) => item.kind === 'toolCall' && item.toolUseId === 'shell');
+    expect(shown).toMatchObject({ resultTruncated: false });
+    const text = (shown as { resultText: string }).resultText;
+    expect(text.startsWith(OUTPUT_CUT_MARKER)).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(RESULT_TEXT_LIMIT);
+    // The first delta of each shows at once, the rest together: not 7,000 sends.
+    expect(sent.length).toBeLessThan(20);
+  });
+
+  it('keeps the end of a long command output once it completes, as while it ran', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const output = Array.from({ length: 5_000 }, (_, i) => `line ${String(i).padStart(5, '0')}\n`);
+    c.event('item/completed', {
+      item: {
+        id: 'shell',
+        type: 'commandExecution',
+        command: 'yes',
+        aggregatedOutput: output.join(''),
+        status: 'completed',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({ toolUseId: 'shell', status: 'ok' }),
+      ),
+    );
+    const shown = session
+      .snapshot(100)
+      .items.find((item) => item.kind === 'toolCall' && item.toolUseId === 'shell') as {
+      resultText: string;
+    };
+    expect(shown.resultText.startsWith(OUTPUT_CUT_MARKER)).toBe(true);
+    expect(shown.resultText.endsWith('line 04999\n')).toBe(true);
+    expect(shown.resultText.length).toBeLessThanOrEqual(RESULT_TEXT_LIMIT);
+  });
+
+  it('forgets the text of items a turn left unfinished, after showing its last state', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const runtime = h.runtimes.at(-1)!;
+    const partials = () => (runtime as unknown as { partials: Map<string, unknown> }).partials;
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'sleep' } });
+    c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'first ' });
+    c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'second' });
+    c.event('item/reasoning/summaryTextDelta', { itemId: 'think', delta: 'pondering' });
+    expect(partials().size).toBe(2);
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    expect(partials().size).toBe(0);
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({ toolUseId: 'shell', resultText: 'first second' }),
+    );
+  });
+
+  it('nests early child and grandchild content beneath their native spawn calls without ending the main turn', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/started', {
+      threadId: 'thread-123',
+      item: { id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent', receiverThreadIds: [] },
+    });
+    c.event('thread/started', { thread: { id: 'child', parentThreadId: 'thread-123' } });
+    c.event('item/agentMessage/delta', {
+      threadId: 'child',
+      turnId: 'child-turn',
+      itemId: 'child-reply',
+      delta: 'child live',
+    });
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: {
+        id: 'spawn',
+        type: 'collabAgentToolCall',
+        tool: 'spawnAgent',
+        receiverThreadIds: ['child'],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'child live',
+          parentToolUseId: 'spawn',
+          streaming: true,
+        }),
+      ),
+    );
+    c.event('item/completed', {
+      threadId: 'child',
+      item: { id: 'child-reply', type: 'agentMessage', text: 'child final' },
+    });
+    c.event('item/completed', {
+      threadId: 'child',
+      item: {
+        id: 'nested-spawn',
+        type: 'collabAgentToolCall',
+        tool: 'spawnAgent',
+        receiverThreadIds: ['grandchild'],
+      },
+    });
+    c.event('item/completed', {
+      threadId: 'grandchild',
+      item: { id: 'grandchild-reply', type: 'agentMessage', text: 'nested final' },
+    });
+    c.event('turn/completed', {
+      threadId: 'child',
+      turn: { id: 'child-turn', status: 'completed' },
+    });
+    c.event('turn/completed', {
+      threadId: 'grandchild',
+      turn: { id: 'nested-turn', status: 'completed' },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'nested final',
+          // A child's ids carry its thread, its calls' ids too.
+          parentToolUseId: 'child:nested-spawn',
+        }),
+      ),
+    );
+    expect(session.status).toBe('working');
+    expect(session.snapshot(100).items.filter((item) => item.kind === 'result')).toHaveLength(0);
+    const history = await h.adapter.getSessionMessages(session.sessionId);
+    expect(history).toContainEqual(
+      expect.objectContaining({
+        uuid: 'child:child-reply',
+        parent_tool_use_id: 'spawn',
+        parent_agent_id: 'child',
+      }),
+    );
+  });
+
+  it("keeps the chat's own newest turn as the idle checkpoint when a child agent starts one", async () => {
+    const h = harness();
+    h.create();
+    const c = await h.running();
+    const runtime = h.runtimes.at(-1)!;
+    c.event('turn/started', { threadId: 'thread-123', turn: { id: 'turn-1' } });
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: { id: 'spawn', type: 'subAgentActivity', kind: 'started', agentThreadId: 'child' },
+    });
+    expect(runtime.historyInfo()?.lastTurnId).toBe('turn-1');
+    c.event('turn/started', { threadId: 'child', turn: { id: 'child-turn' } });
+    expect(runtime.historyInfo()?.lastTurnId).toBe('turn-1');
+    c.event('turn/started', { threadId: 'thread-123', turn: { id: 'turn-2' } });
+    expect(runtime.historyInfo()?.lastTurnId).toBe('turn-2');
+  });
+
+  it('maps modern sub-agent activity to its child conversation and completes the original call', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: {
+        id: 'native-spawn',
+        type: 'subAgentActivity',
+        kind: 'started',
+        model: 'child-model',
+        agentThreadId: 'child',
+        agentPath: '/root/child',
+      },
+    });
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: { id: 'shared', type: 'agentMessage', text: 'parent note' },
+    });
+    c.event('item/completed', {
+      threadId: 'child',
+      item: { id: 'child-text', type: 'agentMessage', text: 'child done' },
+    });
+    // Codex may reuse an item id in another thread: the child's must not replace the chat's.
+    c.event('item/completed', {
+      threadId: 'child',
+      item: { id: 'shared', type: 'agentMessage', text: 'child note' },
+    });
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: {
+        id: 'native-finished',
+        type: 'subAgentActivity',
+        kind: 'completed',
+        agentThreadId: 'child',
+        agentPath: '/root/child',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'child done',
+          parentToolUseId: 'native-spawn',
+        }),
+      ),
+    );
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({
+        kind: 'toolCall',
+        toolUseId: 'native-spawn',
+        name: 'Agent',
+        status: 'ok',
+      }),
+    );
+    const messages = await h.adapter.getSessionMessages(session.sessionId);
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        uuid: 'child:child-text',
+        message: expect.objectContaining({ model: 'child-model' }),
+      }),
+    );
+    expect(JSON.stringify(messages)).toContain('parent note');
+    expect(JSON.stringify(messages)).toContain('child note');
+    // The call's end names the child thread, which the Timeline reads on demand.
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        uuid: 'native-spawn-result',
+        tool_use_result: { agentId: 'child' },
+      }),
+    );
+    expect(session.tasks()).toContainEqual(
+      expect.objectContaining({
+        taskId: 'codex-agent-child',
+        toolUseId: 'native-spawn',
+        status: 'completed',
+        model: 'child-model',
+      }),
+    );
+    expect(session.snapshot(100).items.some((item) => item.kind === 'unknown')).toBe(false);
+    c.event('item/completed', {
+      item: {
+        id: 'known-interaction',
+        type: 'subAgentActivity',
+        kind: 'interacted',
+        agentThreadId: 'child',
+        agentPath: '/root/child',
+      },
+    });
+    c.event('item/completed', {
+      threadId: 'child',
+      item: { id: 'known-child-followup', type: 'agentMessage', text: 'continued child' },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'continued child',
+          parentToolUseId: 'native-spawn',
+        }),
+      ),
+    );
+    expect(session.tasks()).toContainEqual(
+      expect.objectContaining({
+        taskId: 'codex-agent-child',
+        toolUseId: 'native-spawn',
+        status: 'running',
+      }),
+    );
+    expect(
+      session
+        .snapshot(100)
+        .items.some((item) => item.kind === 'toolCall' && item.toolUseId === 'known-interaction'),
+    ).toBe(false);
+  });
+
+  it('keeps the main turn idle when a background child continues speaking', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: {
+        id: 'spawn-idle',
+        type: 'subAgentActivity',
+        kind: 'started',
+        model: 'child-model',
+        agentThreadId: 'child',
+        agentPath: '/root/child',
+      },
+    });
+    c.event('turn/completed', {
+      threadId: 'thread-123',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    c.event('item/completed', {
+      threadId: 'child',
+      turnId: 'child-turn',
+      item: { id: 'background-text', type: 'agentMessage', text: 'still working' },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'still working',
+          parentToolUseId: 'spawn-idle',
+        }),
+      ),
+    );
+    expect(session.status).toBe('idle');
+    expect(session.header.model).toBe('codex:test-model');
+    expect(session.tasks()).toContainEqual(
+      expect.objectContaining({
+        taskId: 'codex-agent-child',
+        status: 'running',
+        model: 'child-model',
+      }),
+    );
+  });
+
+  it('resolves approval lifetimes per native thread while background children continue', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event(
+      'item/commandExecution/requestApproval',
+      { threadId: 'thread-123', itemId: 'main-command' },
+      91,
+    );
+    c.event(
+      'item/commandExecution/requestApproval',
+      { threadId: 'child', itemId: 'child-command' },
+      92,
+    );
+    await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(2));
+    c.event('turn/completed', {
+      threadId: 'child',
+      turn: { id: 'child-turn', status: 'completed' },
+    });
+    await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+    expect(session.pendingRequests()[0]).toMatchObject({ requestId: 'codex-91' });
+    session.respond('codex-91', { decision: 'allow' });
+    await vi.waitFor(() =>
+      expect(c.replies).toContainEqual({ id: 91, result: { decision: 'accept' } }),
+    );
+    c.event(
+      'item/commandExecution/requestApproval',
+      { threadId: 'child', itemId: 'next-child-command' },
+      93,
+    );
+    await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+    c.event('turn/completed', {
+      threadId: 'thread-123',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.pendingRequests()[0]).toMatchObject({ requestId: 'codex-93' });
+    session.respond('codex-93', { decision: 'allow' });
+    await vi.waitFor(() =>
+      expect(c.replies).toContainEqual({ id: 93, result: { decision: 'accept' } }),
+    );
+  });
+
+  it('routes an existing child first observed through interaction after native resume', async () => {
+    const h = harness();
+    const id = 'codex-00000000-0000-4000-8000-000000000002';
+    h.codex.store.save({
+      id,
+      threadId: 'thread-123',
+      cwd: dir,
+      createdAt: 1,
+      updatedAt: 1,
+      model: 'codex:test-model',
+    });
+    const session = LiveSession.resume(id, dir, {
+      adapter: h.adapter,
+      registry: new MemoryRegistry(),
+      env: {},
+      claudePath: '',
+      now: Date.now,
+      emit: () => {},
+      onError: () => {},
+    });
+    sessions.push(session);
+    const c = h.connections.at(-1)!;
+    await vi.waitFor(() =>
+      expect(c.calls.some((call) => call.method === 'thread/resume')).toBe(true),
+    );
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: {
+        id: 'existing-interaction',
+        type: 'subAgentActivity',
+        kind: 'interacted',
+        agentThreadId: 'existing-child',
+        agentPath: '/root/existing',
+      },
+    });
+    c.event('item/completed', {
+      threadId: 'existing-child',
+      item: { id: 'resumed-child-reply', type: 'agentMessage', text: 'existing child reply' },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'existing child reply',
+          parentToolUseId: 'existing-interaction',
+        }),
+      ),
+    );
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({
+        kind: 'toolCall',
+        name: 'Agent',
+        toolUseId: 'existing-interaction',
+      }),
+    );
+    expect(session.status).toBe('idle');
+    expect(session.tasks()).toContainEqual(
+      expect.objectContaining({
+        taskId: 'codex-agent-existing-child',
+        toolUseId: 'existing-interaction',
+        status: 'running',
+      }),
+    );
+    expect(c.calls.some((call) => call.method === 'thread/read')).toBe(false);
+  });
+
+  it('continues routing sequential children after the bounded live registry fills', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    for (let i = 0; i < 129; i++) {
+      c.event('item/completed', {
+        item: {
+          id: `spawn-${i}`,
+          type: 'subAgentActivity',
+          kind: 'started',
+          agentThreadId: `child-${i}`,
+          agentPath: `/root/child-${i}`,
+        },
+      });
+      c.event('item/completed', {
+        threadId: `child-${i}`,
+        item: { id: `reply-${i}`, type: 'agentMessage', text: `reply ${i}` },
+      });
+      c.event('item/completed', {
+        item: {
+          id: `completed-${i}`,
+          type: 'subAgentActivity',
+          kind: 'completed',
+          agentThreadId: `child-${i}`,
+        },
+      });
+    }
+    await vi.waitFor(() =>
+      expect(session.snapshot(1000).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'reply 128',
+          parentToolUseId: 'spawn-128',
+        }),
+      ),
+    );
+    c.event('item/completed', {
+      item: {
+        id: 'reactivated-child',
+        type: 'subAgentActivity',
+        kind: 'interacted',
+        agentThreadId: 'child-0',
+        agentPath: '/root/child-0',
+      },
+    });
+    c.event('item/completed', {
+      threadId: 'child-0',
+      item: { id: 'reactivated-reply', type: 'agentMessage', text: 'reactivated child' },
+    });
+    await vi.waitFor(() =>
+      expect(session.snapshot(1000).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'reactivated child',
+          parentToolUseId: 'reactivated-child',
+        }),
+      ),
+    );
+  });
+
+  it('explains when too many active children prevent live output routing', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    for (let i = 0; i < 129; i++)
+      c.event('item/completed', {
+        item: {
+          id: `spawn-${i}`,
+          type: 'subAgentActivity',
+          kind: 'started',
+          agentThreadId: `active-child-${i}`,
+        },
+      });
+    await vi.waitFor(() =>
+      expect(session.snapshot(1000).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'system',
+          level: 'warning',
+          text: expect.stringContaining('128 active Codex agents'),
+        }),
+      ),
+    );
+  });
+
+  it('recycles completed legacy child turns and restarts their task only when another turn begins', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    for (let i = 0; i < 129; i++) {
+      c.event('item/completed', {
+        item: {
+          id: `legacy-${i}`,
+          type: 'collabAgentToolCall',
+          tool: 'spawnAgent',
+          receiverThreadIds: [`legacy-child-${i}`],
+        },
+      });
+      c.event('turn/started', { threadId: `legacy-child-${i}`, turn: { id: `child-turn-${i}` } });
+      c.event('item/completed', {
+        threadId: `legacy-child-${i}`,
+        item: { id: `legacy-reply-${i}`, type: 'agentMessage', text: `legacy reply ${i}` },
+      });
+      c.event('turn/completed', {
+        threadId: `legacy-child-${i}`,
+        turn: { id: `child-turn-${i}`, status: 'completed' },
+      });
+    }
+    await vi.waitFor(() =>
+      expect(session.snapshot(1000).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistantText',
+          markdown: 'legacy reply 128',
+          parentToolUseId: 'legacy-128',
+        }),
+      ),
+    );
+    expect(
+      session.snapshot(1000).tasks.find((task) => task.taskId === 'codex-agent-legacy-child-128')
+        ?.status,
+    ).toBe('completed');
+    c.event('turn/started', { threadId: 'legacy-child-128', turn: { id: 'followup-turn' } });
+    await vi.waitFor(() =>
+      expect(
+        session.snapshot(1000).tasks.find((task) => task.taskId === 'codex-agent-legacy-child-128')
+          ?.status,
+      ).toBe('running'),
+    );
+  });
+
+  it('keeps slash commands queued for native command handling after the active turn', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    session.send({ text: '/compact' });
+    session.send({ text: 'after command' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(c.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(0);
+    expect(session.queued().map((m) => m.text)).toEqual(['/compact', 'after command']);
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(c.calls.some((call) => call.method === 'thread/compact/start')).toBe(true),
+    );
+    c.event('turn/started', { turn: { id: 'native-compact' } });
+    session.send({ text: 'during compaction' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(c.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(0);
+    expect(session.queued().map((m) => m.text)).toEqual(['after command', 'during compaction']);
+    c.event('turn/completed', { turn: { id: 'native-compact', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+    );
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(1),
+    );
+    expect(c.calls.find((call) => call.method === 'turn/steer')?.params).toMatchObject({
+      expectedTurnId: 'turn-2',
+      input: [{ type: 'text', text: 'during compaction', text_elements: [] }],
+    });
+  });
+
+  /** A harness whose `turn/steer` waits for the test to answer it. */
+  const steering = async (
+    deps: Partial<LiveSessionDeps> = {},
+    timing: Partial<CodexTiming> = {},
+  ) => {
+    const returned: string[] = [];
+    const h = harness();
+    h.codex.timing = { ...CODEX_TIMING, unreadSteerMs: 50, ...timing };
+    const session = h.create('default', {
+      onReturned: (_id, messages) => returned.push(...messages.map((m) => m.text)),
+      ...deps,
+    });
+    const c = await h.running();
+    const original = vi.mocked(c.client.request).getMockImplementation()!;
+    const answers: { resolve: (value: Rec) => void; reject: (error: Error) => void }[] = [];
+    vi.spyOn(c.client, 'request').mockImplementation((method, params) =>
+      method === 'turn/steer'
+        ? new Promise<Rec>((resolve, reject) => {
+            c.calls.push({ method, params });
+            answers.push({ resolve, reject });
+          })
+        : original(method, params),
+    );
+    const steered = () => c.calls.filter((call) => call.method === 'turn/steer');
+    const users = (text: string) =>
+      session.snapshot(100).items.filter((item) => item.kind === 'user' && item.text === text);
+    return { h, session, c, answers, steered, users, returned };
+  };
+
+  it('steers active turns and counts a message delivered once Codex accepts it', async () => {
+    const { session, c, answers, steered, users, returned } = await steering();
+    session.send({ text: 'second' });
+    await vi.waitFor(() => expect(steered()).toHaveLength(1));
+    // In flight: still listed, marked as on its way, so it can't be taken back.
+    await vi.waitFor(() =>
+      expect(session.queued()).toEqual([
+        expect.objectContaining({ text: 'second', delivering: true }),
+      ]),
+    );
+    await expect(session.withdraw(session.queued()[0]!.id)).rejects.toMatchObject({
+      code: 'NOT_QUEUED',
+    });
+    expect(steered()[0]?.params).toMatchObject({
+      threadId: 'thread-123',
+      expectedTurnId: 'turn-1',
+      input: [{ type: 'text', text: 'second', text_elements: [] }],
+    });
+    answers[0]!.resolve({ turnId: 'turn-1' });
+    await vi.waitFor(() => expect(session.queued()).toEqual([]));
+    expect(users('second')).toHaveLength(1);
+    // A late echo, then the turn ending, change nothing: it was delivered.
+    c.event('item/started', {
+      item: {
+        type: 'userMessage',
+        id: 'native-user',
+        clientId: steered()[0]?.params.clientUserMessageId,
+      },
+    });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(users('second')).toHaveLength(1);
+    expect(returned).toEqual([]);
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+  });
+
+  it("shows a steered message from Codex's echo, by its text when the echo has no id", async () => {
+    const { session, c, answers, users } = await steering();
+    session.send({ text: 'echoed without an id' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    c.event('item/started', {
+      item: {
+        type: 'userMessage',
+        id: 'native-user',
+        content: [{ type: 'text', text: 'echoed without an id' }],
+      },
+    });
+    await vi.waitFor(() => expect(session.queued()).toEqual([]));
+    answers[0]!.resolve({ turnId: 'turn-1' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(users('echoed without an id')).toHaveLength(1);
+  });
+
+  it.each([
+    ['after its turn ended', true],
+    ['before its turn ended without reading it', false],
+  ])(
+    'sends an accepted message again in a turn of its own when Codex answered %s',
+    async (_when, answerLate) => {
+      const { session, c, answers, users, returned } = await steering();
+      session.send({ text: 'unread' });
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      if (!answerLate) {
+        answers[0]!.resolve({ turnId: 'turn-1' });
+        await vi.waitFor(() => expect(session.queued()).toEqual([]));
+      }
+      // No echo: the model never read it in this turn.
+      c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+      if (answerLate) answers[0]!.resolve({ turnId: 'turn-1' });
+      await vi.waitFor(() =>
+        expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+      );
+      expect(c.calls.filter((call) => call.method === 'turn/start')[1]?.params).toMatchObject({
+        input: [{ type: 'text', text: 'unread', text_elements: [] }],
+        clientUserMessageId: c.calls.find((call) => call.method === 'turn/steer')?.params
+          .clientUserMessageId,
+      });
+      expect(session.status).toBe('working');
+      c.event('turn/completed', { turn: { id: 'turn-2', status: 'completed' } });
+      await vi.waitFor(() => expect(session.status).toBe('idle'));
+      expect(users('unread')).toHaveLength(1);
+      expect(returned).toEqual([]);
+    },
+  );
+
+  it('leaves an unread accepted message to a turn Codex starts for it by itself', async () => {
+    const { session, c, answers, steered, users } = await steering({}, { unreadSteerMs: 100 });
+    session.send({ text: 'carried' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]!.resolve({ turnId: 'turn-1' });
+    await vi.waitFor(() => expect(session.queued()).toEqual([]));
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    c.event('turn/started', { turn: { id: 'turn-auto' } });
+    c.event('item/started', {
+      item: { type: 'userMessage', id: 'echo', clientId: steered()[0]?.params.clientUserMessageId },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    c.event('turn/completed', { turn: { id: 'turn-auto', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+    expect(users('carried')).toHaveLength(1);
+  });
+
+  it("does not take an echo carrying another message's id for a pending one with the same text", async () => {
+    const { session, c, answers, users, returned } = await steering();
+    session.send({ text: 'same words' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    c.event('item/started', {
+      item: {
+        type: 'userMessage',
+        id: 'other',
+        clientId: 'someone-elses-id',
+        content: [{ type: 'text', text: 'same words' }],
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(session.queued().map((m) => m.text)).toEqual(['same words']);
+    answers[0]!.reject(new CodexRpcError('input too large', -32602));
+    await vi.waitFor(() => expect(returned).toEqual(['same words']));
+    expect(users('same words')).toHaveLength(0);
+  });
+
+  it('shows an unconfirmed steered message with a note, neither given back nor sent again', async () => {
+    const { session, c, answers, steered, users, returned } = await steering();
+    session.send({ text: 'uncertain' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]!.reject(new Error('Codex turn/steer timed out'));
+    await vi.waitFor(() => expect(session.queued()).toEqual([]));
+    expect(users('uncertain')).toHaveLength(1);
+    expect(JSON.stringify(session.snapshot(100).items)).toContain('did not confirm');
+    expect(session.status).toBe('working');
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(returned).toEqual([]);
+    expect(steered()).toHaveLength(1);
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+  });
+
+  it('gives back a steered message Codex refused', async () => {
+    const { session, answers, users, returned } = await steering();
+    session.send({ text: 'refused' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]!.reject(new CodexRpcError('input too large', -32602));
+    await vi.waitFor(() => expect(returned).toEqual(['refused']));
+    expect(users('refused')).toHaveLength(0);
+  });
+
+  it('keeps a message sent after an effort change for its own turn, where it can still be taken back', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    await session.setEffort('high');
+    session.send({ text: 'take it back' });
+    session.send({ text: 'at high effort' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(c.calls.some((call) => call.method === 'turn/steer')).toBe(false);
+    expect(session.queued().map((m) => m.text)).toEqual(['take it back', 'at high effort']);
+    await expect(session.withdraw(session.queued()[0]!.id)).resolves.toMatchObject({
+      text: 'take it back',
+    });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+    );
+    expect(c.calls.filter((call) => call.method === 'turn/start')[1]?.params).toMatchObject({
+      effort: 'high',
+      input: [{ type: 'text', text: 'at high effort', text_elements: [] }],
+    });
+    // The new turn runs at the new effort: later messages steer into it again.
+    session.send({ text: 'steered' });
+    await vi.waitFor(() => expect(c.calls.some((call) => call.method === 'turn/steer')).toBe(true));
+  });
+
+  it('retries a rejected steering precondition once in the next turn without duplicating input', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const original = vi.mocked(c.client.request).getMockImplementation()!;
+    vi.spyOn(c.client, 'request').mockImplementation(async (method, params) => {
+      if (method === 'turn/steer') {
+        c.calls.push({ method, params });
+        c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+        throw new CodexRpcError('no active turn to steer', -32600);
+      }
+      return original(method, params);
+    });
+    session.send({ text: 'race' });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+    );
+    await vi.waitFor(() => expect(session.queued()).toEqual([]));
+    expect(c.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(1);
+    expect(c.calls.filter((call) => call.method === 'turn/start')[1]?.params.input).toEqual([
+      { type: 'text', text: 'race', text_elements: [] },
+    ]);
+    expect(
+      session.snapshot(100).items.filter((item) => item.kind === 'user' && item.text === 'race'),
+    ).toHaveLength(1);
+  });
+
+  it('puts a message the turn could not take back in the queue, where it can be taken back', async () => {
+    const { session, answers } = await steering();
+    session.send({ text: 'back in line' });
+    await vi.waitFor(() => expect(session.queued()[0]?.delivering).toBe(true));
+    answers[0]!.reject(new CodexRpcError('no active turn to steer', -32600));
+    await vi.waitFor(() => expect(session.queued()[0]?.delivering).toBeUndefined());
+    await expect(session.withdraw(session.queued()[0]!.id)).resolves.toMatchObject({
+      text: 'back in line',
+    });
+  });
+
+  it('Stop interrupts at once, without waiting for an in-flight steer, and settles it after', async () => {
+    const { session, c, answers, steered, returned } = await steering();
+    session.send({ text: 'in flight' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    session.send({ text: 'unsent' });
+    // The steer is never answered before Stop is done.
+    await session.interrupt();
+    expect(c.calls.find((call) => call.method === 'turn/interrupt')?.params.turnId).toBe('turn-1');
+    await vi.waitFor(() => expect(returned).toEqual(['unsent']));
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    // Codex refuses it now that its turn is over: it is given back, not sent to a new turn.
+    answers[0]!.reject(new CodexRpcError('no active turn to steer', -32600));
+    await vi.waitFor(() => expect(returned).toEqual(['unsent', 'in flight']));
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+    expect(steered()).toHaveLength(1);
+  });
+
+  it('says so when Codex accepted a message but Stop ended its turn before it was read', async () => {
+    const { session, c, answers, users, returned } = await steering();
+    session.send({ text: 'too late' });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await session.interrupt();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    answers[0]!.resolve({ turnId: 'turn-1' });
+    await vi.waitFor(() =>
+      expect(JSON.stringify(session.snapshot(100).items)).toContain('stopped before reading'),
+    );
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(users('too late')).toHaveLength(1);
+    expect(returned).toEqual([]);
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+  });
+
+  it('steers messages sent during initialization once the first turn is active', async () => {
     const h = harness();
     const session = h.create();
     expect(session.send({ text: 'arrived during startup' })).toEqual({ queued: true });
-    const connection = await h.running();
-    expect(connection.calls.find((call) => call.method === 'turn/start')?.params.input).toEqual([
-      { type: 'text', text: 'hello', text_elements: [] },
-    ]);
-    connection.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
-    await vi.waitFor(() =>
-      expect(connection.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+    const c = await h.running();
+    await vi.waitFor(() => expect(c.calls.some((call) => call.method === 'turn/steer')).toBe(true));
+    expect(c.calls.find((call) => call.method === 'turn/steer')?.params.expectedTurnId).toBe(
+      'turn-1',
     );
-    connection.event('turn/completed', { turn: { id: 'turn-2', status: 'completed' } });
-    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    c.event('item/started', {
+      item: {
+        type: 'userMessage',
+        id: 'startup-user',
+        clientId: c.calls.find((call) => call.method === 'turn/steer')?.params.clientUserMessageId,
+      },
+    });
+    await vi.waitFor(() => expect(session.queued()).toEqual([]));
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
   });
 
   it('resumes the saved Codex thread with the saved model and permission policy after restart', async () => {
@@ -836,4 +1791,431 @@ describe('Codex provider', () => {
       session.snapshot(100).items.some((i) => i.kind === 'system' && i.text.includes('Codex died')),
     ).toBe(true);
   });
+});
+
+it('executes compact natively instead of sending slash text to the model', async () => {
+  const h = harness();
+  const session = h.create();
+  const c = await h.running();
+  c.event('turn/completed', {
+    threadId: 'thread-123',
+    turn: { id: 'turn-1', status: 'completed' },
+  });
+  expect(await session.supportedCommands()).toEqual([
+    { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
+  ]);
+  session.send({ text: '/compact' });
+  await vi.waitFor(() =>
+    expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(true),
+  );
+  expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
+});
+
+it.each(['/tmp is full', '/etc', '/unknown command'])(
+  'sends %j to the model as text: only Codex commands run natively',
+  async (text) => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    session.send({ text });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2),
+    );
+    expect(c.calls.filter((x) => x.method === 'turn/start')[1]?.params.input).toEqual([
+      { type: 'text', text, text_elements: [] },
+    ]);
+  },
+);
+
+it('refuses /compact with arguments instead of sending it to the model', async () => {
+  const h = harness();
+  const session = h.create();
+  const c = await h.running();
+  c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  session.send({ text: '/compact now please' });
+  await vi.waitFor(() =>
+    expect(JSON.stringify(session.snapshot(100).items)).toContain('Send /compact alone'),
+  );
+  expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
+  expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(false);
+});
+
+/** A chat idle after its first turn, with `/compact` sent and accepted by Codex. */
+const compacting = async (timing: Partial<CodexTiming>) => {
+  const h = harness();
+  h.codex.timing = { ...CODEX_TIMING, ...timing };
+  const session = h.create();
+  const c = await h.running();
+  c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  session.send({ text: '/compact' });
+  await vi.waitFor(() =>
+    expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(true),
+  );
+  await vi.waitFor(() => expect(session.status).toBe('working'));
+  return { session, c };
+};
+
+it('ends a /compact Codex accepted but never started, so later messages still run', async () => {
+  const { session, c } = await compacting({ compactStartMs: 50, stopCompactMs: 2_000 });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  expect(JSON.stringify(session.snapshot(100).items)).toContain('never started');
+  session.send({ text: 'next' });
+  await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
+});
+
+it('treats a compaction that starts after the wait as compaction: not steered, ended quietly', async () => {
+  const { session, c } = await compacting({ compactStartMs: 50 });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  const results = () => session.snapshot(100).items.filter((item) => item.kind === 'result');
+  const before = results().length;
+  c.event('turn/started', { turn: { id: 'late-compact' } });
+  session.send({ text: 'during the late compaction' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(c.calls.some((x) => x.method === 'turn/steer')).toBe(false);
+  expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
+  c.event('turn/completed', { turn: { id: 'late-compact', status: 'completed' } });
+  await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
+  expect(c.calls.filter((x) => x.method === 'turn/start')[1]?.params.input).toEqual([
+    { type: 'text', text: 'during the late compaction', text_elements: [] },
+  ]);
+  expect(results()).toHaveLength(before);
+});
+
+it('Stop finishes while /compact has not reported its turn', async () => {
+  const { session, c } = await compacting({ compactStartMs: 60_000, stopCompactMs: 30 });
+  await session.interrupt();
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  expect(c.calls.some((x) => x.method === 'turn/interrupt')).toBe(false);
+  session.send({ text: 'after stop' });
+  await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
+});
+
+it('Stop interrupts a compaction by the turn id Codex reports', async () => {
+  const { session, c } = await compacting({ compactStartMs: 60_000, stopCompactMs: 60_000 });
+  c.event('turn/started', { turn: { id: 'compact-1' } });
+  await session.interrupt();
+  expect(c.calls.find((x) => x.method === 'turn/interrupt')?.params.turnId).toBe('compact-1');
+});
+
+it('does not reuse the preceding reply or usage when compacting', async () => {
+  const h = harness();
+  const session = h.create();
+  const c = await h.running();
+  c.event('item/completed', { item: { type: 'agentMessage', id: 'reply', text: 'Done' } });
+  c.event('thread/tokenUsage/updated', {
+    tokenUsage: { last: { inputTokens: 100, outputTokens: 20 }, modelContextWindow: 1000 },
+  });
+  c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  const before = h.codex.store
+    .messages(session.sessionId)
+    .filter((m) => m.type === 'assistant').length;
+  session.send({ text: '/compact' });
+  await vi.waitFor(() =>
+    expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(true),
+  );
+  c.event('turn/started', { turn: { id: 'compact-1' } });
+  c.event('turn/completed', { turn: { id: 'compact-1', status: 'completed' } });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  const messages = h.codex.store.messages(session.sessionId);
+  expect(messages.filter((m) => m.type === 'assistant')).toHaveLength(before);
+  expect(messages.at(-1)).not.toHaveProperty('usage');
+});
+
+it('sends absolute paths as normal Codex prompts and rejects compact attachments', async () => {
+  const h = harness();
+  const session = h.create();
+  const c = await h.running();
+  c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+  session.send({ text: '/home/me/src/foo.ts has a bug' });
+  await vi.waitFor(() => expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2));
+  c.event('turn/completed', { turn: { id: 'turn-2', status: 'completed' } });
+  session.send({ text: '/compact', images: [{ mediaType: 'image/png', dataBase64: 'AA==' }] });
+  await vi.waitFor(() => expect(session.status).toBe('idle'));
+  expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2);
+  expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(false);
+});
+
+it('generates Codex titles in a tool-less ephemeral native thread without Claude', async () => {
+  const h = harness({ 'config/read': { config: { mcp_servers: { private: {} } } } });
+  const sourceSessionId = 'codex-11111111-1111-4111-8111-111111111111';
+  h.codex.store.save({
+    id: sourceSessionId,
+    cwd: dir,
+    home: '/source-login',
+    model: 'codex:test-model',
+    modelProvider: 'custom',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  h.adapter.configure({ ...settingsDefaults, codexHome: '/configured-login' });
+  const controller = new AbortController();
+  const answer = h.adapter.oneShot({
+    sourceSessionId,
+    prompt: 'Title this chat',
+    systemPrompt: 'Return only a title',
+    model: 'codex:default',
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: controller.signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((c) => c.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  expect(c.env.CODEX_HOME).toBe('/source-login');
+  const start = c.calls.find((c) => c.method === 'thread/start')!.params;
+  expect(start).toMatchObject({
+    model: 'test-model',
+    modelProvider: 'custom',
+    ephemeral: true,
+    approvalPolicy: 'never',
+    dynamicTools: [],
+    environments: [],
+    selectedCapabilityRoots: [],
+    config: {
+      'features.shell_tool': false,
+      'features.unified_exec': false,
+      'tools.update_plan.enabled': false,
+      mcp_servers: { private: { enabled: false } },
+    },
+  });
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    turnId: 'turn-1',
+    item: { id: 'answer', type: 'agentMessage', text: 'Native Codex chat titles' },
+  });
+  c.event('turn/completed', {
+    threadId: 'thread-123',
+    turn: { id: 'turn-1', status: 'completed' },
+  });
+  expect(await answer).toBe('Native Codex chat titles');
+  expect(h.claude.oneShots).toHaveLength(0);
+  expect(c.client.close).toHaveBeenCalled();
+});
+
+it.each([{ config: undefined }, { config: [] }])(
+  'fails closed before a Codex title turn with invalid configuration $config',
+  async ({ config }) => {
+    const h = harness({ 'config/read': { config } });
+    await expect(
+      h.adapter.oneShot({
+        prompt: 'Title',
+        systemPrompt: 'Title only',
+        model: 'codex:default',
+        cwd: dir,
+        env: {},
+        claudePath: '',
+        sessionId: 'title-query',
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow('effective configuration');
+    const c = h.connections.at(-1)!;
+    expect(c.calls.some((x) => x.method === 'thread/start' || x.method === 'turn/start')).toBe(
+      false,
+    );
+    expect(c.client.close).toHaveBeenCalled();
+  },
+);
+
+it('closes a Codex title query on cancellation', async () => {
+  const h = harness({ 'config/read': { config: {} } });
+  const controller = new AbortController();
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:default',
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: controller.signal,
+  });
+  const rejected = expect(answer).rejects.toThrow('cancelled');
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  controller.abort(new Error('cancelled'));
+  await rejected;
+  expect(h.connections.at(-1)!.client.close).toHaveBeenCalled();
+});
+
+describe('fastCodexChoice', () => {
+  const model = (value: string, description: string, efforts: string[], isDefault = false) => ({
+    value: `codex:${value}`,
+    displayName: value,
+    description,
+    supportedEffortLevels: efforts,
+    ...(isDefault ? { isDefault: true } : {}),
+  });
+  const catalog = [
+    model('big', 'Fast, go-to model for coding and everyday work.', ['low', 'high'], true),
+    model('old-small', 'Legacy fast model for simpler tasks.', ['low', 'medium']),
+    model('small', 'Fast and affordable model for easier tasks.', ['minimal', 'low', 'high']),
+  ];
+
+  it("takes the catalog's newest fast model at its lowest effort on OpenAI's provider", () => {
+    expect(fastCodexChoice(catalog, 'codex:big', true)).toEqual({
+      model: 'codex:small',
+      effort: 'minimal',
+    });
+  });
+
+  it("keeps the chat's model on another provider, at its lowest effort", () => {
+    expect(fastCodexChoice(catalog, 'codex:big', false)).toEqual({
+      model: 'codex:big',
+      effort: 'low',
+    });
+    // Not the catalog's default model's levels: that is OpenAI's default, not the provider's.
+    expect(fastCodexChoice(catalog, 'codex:default', false)).toEqual({ model: 'codex:default' });
+    // On OpenAI's provider the default model's levels are the chat's.
+    expect(fastCodexChoice([catalog[0]!], 'codex:default', true)).toEqual({
+      model: 'codex:default',
+      effort: 'low',
+    });
+  });
+
+  it('names no effort when the catalog says nothing of the model', () => {
+    expect(fastCodexChoice([], 'codex:local-model', true)).toEqual({ model: 'codex:local-model' });
+  });
+});
+
+it('runs a fast Codex title request on the catalog fast model at its lowest effort', async () => {
+  const h = harness({
+    'config/read': { config: {} },
+    'model/list': {
+      data: [
+        {
+          model: 'big',
+          displayName: 'Big',
+          description: 'Our most capable model.',
+          isDefault: true,
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'xhigh' }],
+        },
+        {
+          model: 'small',
+          displayName: 'Small',
+          description: 'Fast and affordable model for easier tasks.',
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+        },
+      ],
+    },
+  });
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:big',
+    fast: true,
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: new AbortController().signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  expect(c.calls.find((x) => x.method === 'thread/start')!.params.model).toBe('small');
+  expect(c.calls.find((x) => x.method === 'turn/start')!.params.effort).toBe('low');
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    item: { id: 'answer', type: 'agentMessage', text: '{"title":"Small"}' },
+  });
+  c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
+  expect(await answer).toBe('{"title":"Small"}');
+});
+
+describe('fastCodexChoice over catalogs shaped like the real one', () => {
+  const real = (rows: [string, string, string[], boolean?][]) =>
+    rows.map(([id, description, efforts, isDefault]) => ({
+      value: `codex:${id}`,
+      displayName: id,
+      description,
+      supportedEffortLevels: efforts,
+      ...(isDefault ? { isDefault: true } : {}),
+    }));
+  const all = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+  it('finds the fast model of a catalog like Codex 0.171', () => {
+    const catalog = real([
+      ['gpt-6.2-sol', 'Fast, go-to model for coding and everyday work.', all, true],
+      ['gpt-6.2-astra', 'Our most capable model for complex coding and professional work.', all],
+      [
+        'gpt-6.1-terra',
+        'Efficient model that excels at visual understanding and computer use.',
+        all,
+      ],
+      ['gpt-6.1-sol', 'Previous generation model for coding and everyday work.', all],
+      ['gpt-6-luna', 'Fast and affordable model for easier tasks.', all.slice(0, 5)],
+      ['gpt-5.6-luna', 'Legacy fast model for simpler tasks.', all.slice(0, 5)],
+    ]);
+    expect(fastCodexChoice(catalog, 'codex:gpt-6.2-astra', true)).toEqual({
+      model: 'codex:gpt-6-luna',
+      effort: 'low',
+    });
+  });
+
+  it('reads "cheaper, faster" and a mini model id too', () => {
+    const cheaper = real([
+      ['big', 'Most capable.', all, true],
+      ['quickie', 'Cheaper, faster responses for simple work.', ['minimal', 'low']],
+    ]);
+    expect(fastCodexChoice(cheaper, 'codex:big', true)).toEqual({
+      model: 'codex:quickie',
+      effort: 'minimal',
+    });
+    const mini = real([
+      ['big', 'Most capable.', all, true],
+      ['gpt-9-mini', 'A smaller model.', ['low']],
+      ['gemini-like', 'Fast at everything.', ['low']],
+    ]);
+    expect(fastCodexChoice(mini, 'codex:big', true).model).toBe('codex:gpt-9-mini');
+  });
+});
+
+it("takes the provider from Codex's configuration when the chat has none recorded", async () => {
+  const h = harness({
+    'config/read': { config: { model_provider: 'local-llm' } },
+    'model/list': {
+      data: [
+        {
+          model: 'small',
+          displayName: 'Small',
+          description: 'Fast and affordable model for easier tasks.',
+          supportedReasoningEfforts: [{ reasoningEffort: 'low' }],
+        },
+      ],
+    },
+  });
+  const answer = h.adapter.oneShot({
+    prompt: 'Title',
+    systemPrompt: 'Title only',
+    model: 'codex:default',
+    fast: true,
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'title-query',
+    signal: new AbortController().signal,
+  });
+  await vi.waitFor(() =>
+    expect(h.connections.at(-1)?.calls.some((x) => x.method === 'turn/start')).toBe(true),
+  );
+  const c = h.connections.at(-1)!;
+  // Not OpenAI's catalog model, nor an effort that catalog lists.
+  expect(c.calls.find((x) => x.method === 'thread/start')!.params.model).toBeUndefined();
+  expect(c.calls.find((x) => x.method === 'turn/start')!.params.effort).toBeUndefined();
+  c.event('item/completed', {
+    threadId: 'thread-123',
+    item: { id: 'answer', type: 'agentMessage', text: '{"title":"T"}' },
+  });
+  c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
+  expect(await answer).toBe('{"title":"T"}');
 });

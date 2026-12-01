@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import type { ChatItem, ChatSummary, MoveKey, MovePeer } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -397,6 +398,27 @@ describe('a move between two services', () => {
     expect(open.movedTo).toEqual(UBUNTU);
     // The desktop retries markMoved: the same exportId again is fine.
     await laptop.ok('move.markMoved', marked);
+  });
+
+  it('markMoved drops the naming schedule of the chat that left', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    const file = join(dir, 'laptop', 'data', 'threadgarden.db');
+    const rows = (sql: string) => {
+      const raw = new DatabaseSync(file);
+      try {
+        raw.exec('PRAGMA busy_timeout = 5000');
+        return raw.prepare(sql).all();
+      } finally {
+        raw.close();
+      }
+    };
+    rows("INSERT INTO title_checks VALUES ('s1', 'u', 1, 1) RETURNING session_id");
+    rows("INSERT INTO title_failures VALUES ('s1', 1, 1) RETURNING session_id");
+    await move(laptop, ubuntu, 's1', ubuntu.folder);
+    // A chat that comes back is checked afresh, not on the old copy's counts.
+    expect(rows("SELECT * FROM title_checks WHERE session_id = 's1'")).toEqual([]);
+    expect(rows("SELECT * FROM title_failures WHERE session_id = 's1'")).toEqual([]);
   });
 
   it('markMoved still works after the export expired', async () => {

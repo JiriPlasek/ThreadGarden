@@ -86,8 +86,8 @@ describe('power protocol', () => {
   });
 
   it('is protocol 14 and accepts machines at 13 to 15', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([
+    expect(PROTOCOL_VERSION).toBe(15);
+    expect([13, 14, 15, 16, 17].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,

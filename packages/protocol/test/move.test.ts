@@ -14,9 +14,9 @@ const entry = { type: 'user', uuid: 'u', anything: { nested: [1, 2] } };
 
 describe('protocol 9', () => {
   it('is protocol 14 and accepts remotes at 13 to 15', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
-    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
+    expect(PROTOCOL_VERSION).toBe(15);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 14, max: 16 });
+    expect([13, 14, 15, 16, 17].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
   });
 
   it('has the move capability and error codes', () => {

@@ -14,6 +14,7 @@
  * `RESUME_BLOCKED` (§4.4, with the reason to show), `FORK_FAILED`,
  * `UNKNOWN_TASK`, `STOP_FAILED`, `INVALID_PARAMS`.
  */
+import { CODEX_COMMANDS } from '../../sdk/codex-commands.js';
 import type {
   ChatHeaderInfo,
   ChatItem,
@@ -25,7 +26,7 @@ import type {
   PromptSuggestion,
   QueuedMessage,
 } from '@threadgarden/protocol';
-import { MOVE_ERRORS, PERMISSION_MODES } from '@threadgarden/protocol';
+import { MOVE_ERRORS, PERMISSION_MODES, TITLE_ERRORS } from '@threadgarden/protocol';
 import {
   realTimers,
   type LiveSession,
@@ -37,7 +38,8 @@ import { projectTimeline, type TimelineProjection } from '../../chat/timeline.js
 import { observationChars, type TimelineObservation } from '../../chat/timeline-activity.js';
 import { createTimelineReads } from '../../chat/timeline-reads.js';
 import type { SessionHost } from '../../chat/session-host.js';
-import type { ChatTitles } from '../../chat/titles.js';
+import { TitleTooSoonError, type ChatTitles, type TitleMessage } from '../../chat/titles.js';
+import { titleMessages } from '../../chat/title-context.js';
 import type { ResumeCheck } from '../../external/resume-safety.js';
 import type { Catalog } from '../../history/catalog.js';
 import type { Db } from '../../history/db.js';
@@ -294,6 +296,8 @@ const storedCommands = (value: unknown): Command[] | undefined => {
 };
 
 export type ChatHandlers = {
+  /** Main user/assistant text from the same merged view the chat displays. */
+  conversation: (sessionId: string) => Promise<TitleMessage[]>;
   /** What `chat.send` does (scheduled sends go out through it). */
   send: (p: {
     sessionId: string;
@@ -577,6 +581,31 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         : {}),
     };
   };
+
+  const conversation = async (sessionId: string): Promise<TitleMessage[]> =>
+    titleMessages((await view(sessionId)).items);
+
+  router.register('chat.regenerateTitle', async (p) => {
+    if (deps.isMoving?.(p.sessionId))
+      throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being moved to another machine');
+    const away = deps.awayTo?.(p.sessionId);
+    if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
+    const summary = catalog.summary(p.sessionId);
+    if (!summary?.cwd) throw new ServiceError('NOT_FOUND', `Unknown chat ${p.sessionId}`);
+    if (!deps.titles) throw new ServiceError(TITLE_ERRORS.failed, 'Chat naming is unavailable');
+    try {
+      // A suggestion unless the client asks to save it.
+      return await deps.titles.regenerate(p.sessionId, summary.cwd, p.apply === true);
+    } catch (err) {
+      // A paired device can ask at will, and each request is a paid call.
+      if (err instanceof TitleTooSoonError)
+        throw new ServiceError(TITLE_ERRORS.tooSoon, err.message);
+      throw new ServiceError(
+        TITLE_ERRORS.failed,
+        'Could not generate a chat name. Your current name was kept. Try again.',
+      );
+    }
+  });
 
   // ── Timeline: all of it runs only for Timeline reads (`chat.timeline*`) ──
   const clock = deps.now ?? Date.now;
@@ -868,7 +897,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.withdraw', async (p) => {
     const s = host.get(p.sessionId);
-    if (!s) throw new ServiceError('NOT_QUEUED', 'Claude has already read this message');
+    if (!s) throw new ServiceError('NOT_QUEUED', 'The agent has already received this message');
     return s.withdraw(p.messageId);
   });
 
@@ -889,7 +918,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   router.register('chat.end', async (p) => {
     if (host.get(p.sessionId)) {
-      deps.titles?.forget(p.sessionId); // a first turn cut short gets no generated title
+      // Its automatic name check goes with the process; a name the user asked for doesn't.
+      deps.titles?.forget(p.sessionId);
       release(p.sessionId);
       const timers = deps.timers ?? realTimers;
       let timer: unknown;
@@ -985,14 +1015,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    * (and overall) is remembered for chats without one (new or history chats).
    */
   router.register('chat.commands', async (p) => {
-    if (p.sessionId && isCodexSession(p.sessionId)) return [];
     const cwd =
       p.cwd ??
       (p.sessionId === undefined
         ? undefined
         : (host.get(p.sessionId)?.cwd ?? db.getSession(p.sessionId)?.cwd ?? undefined));
     const s = liveFor(p.sessionId, cwd);
-    if (s && isCodexSession(s.sessionId)) return [];
+    if (s && isCodexSession(s.sessionId)) return (await s.supportedCommands()).map(toCommand);
+    if (p.sessionId && isCodexSession(p.sessionId)) return CODEX_COMMANDS.map(toCommand);
     if (s) {
       try {
         const list = (await s.supportedCommands()).map(toCommand);
@@ -1041,5 +1071,5 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return [...(lastModels ?? []), ...codex];
   });
 
-  return { send, requireRunnable, release, resumedOrLive, activate };
+  return { send, requireRunnable, release, resumedOrLive, activate, conversation };
 };

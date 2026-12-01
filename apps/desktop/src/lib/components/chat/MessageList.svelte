@@ -58,6 +58,7 @@
     loadingOlder = false,
     onLoadOlder,
     onFork,
+    canFork,
     onSignIn,
     onWithdraw,
     requests,
@@ -78,6 +79,8 @@
     loadingOlder?: boolean;
     onLoadOlder?: () => void;
     onFork?: (itemId: string) => void;
+    /** Whether a user message offers fork; absent, every one with `onFork` does. */
+    canFork?: (itemId: string) => boolean;
     /** Opens the sign-in for the chat's machine (the sign-in line's button). */
     onSignIn?: () => void;
     /** Removes a queued message before Claude reads it (by its id). */
@@ -116,6 +119,9 @@
     },
     get fork() {
       return onFork;
+    },
+    get canFork() {
+      return canFork;
     },
     get signIn() {
       return onSignIn;
@@ -294,7 +300,11 @@
     if (Math.abs(top - expected) < 1) return;
     expected = -1;
     scrollTop = top;
-    mem.stick = total - (top + height) <= STICK_PX;
+    // The viewport's own height, not `height`: when the list grows taller (a line under
+    // it goes away), the browser pulls the scroll back at once, and this event comes
+    // before the ResizeObserver behind `height` reports it. Judged by the old height,
+    // that pull reads as the user scrolling up and following would stop.
+    mem.stick = total - (top + (viewport.clientHeight || height)) <= STICK_PX;
     stuck = mem.stick;
     remember();
     maybeLoadOlder();
@@ -495,8 +505,10 @@
                 <div
                   class="text-muted-foreground mt-0.5 flex items-center justify-end gap-2 text-[0.6875rem]"
                 >
-                  <span class="opacity-50">Queued</span>
-                  {#if onWithdraw}
+                  <span class="opacity-50"
+                    >{row.message.delivering ? `Sending to ${agentName}…` : 'Queued'}</span
+                  >
+                  {#if onWithdraw && !row.message.delivering}
                     {@const id = row.message.id}
                     <button
                       type="button"

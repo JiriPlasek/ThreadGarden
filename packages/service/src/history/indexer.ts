@@ -14,6 +14,7 @@ import {
   type GitCommonDir,
 } from './projects.js';
 import { STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
+import { isCodexSession } from '../sdk/providers.js';
 
 /**
  * Cap on indexed text per session, in characters (~2 MB of mostly-ASCII text).
@@ -24,6 +25,50 @@ import { STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
  * unaffected: it reads messages from the SDK, not from the index.
  */
 export const MAX_TEXT_CHARS = 2 * 1024 * 1024;
+
+const flat = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+/**
+ * The name Codex's clients give a thread from its first message until its
+ * generated title comes (`fallback_thread_title` in Codex's
+ * `tui/src/app/thread_title.rs`): the message's text with whitespace
+ * collapsed, cut past 60 characters to its first 59 (trailing space trimmed)
+ * plus `…`. Codex reads the message as Markdown first; the text without
+ * common marks is the other reading tried here.
+ */
+export const codexInterimNames = (firstPrompt: string): string[] => {
+  const cut = (text: string): string => {
+    const chars = [...flat(text)];
+    return chars.length > 60 ? `${chars.slice(0, 59).join('').trimEnd()}…` : chars.join('');
+  };
+  const excerpt = [...firstPrompt.trim()].slice(0, 2_000).join('');
+  const plain = excerpt.replace(/^\s{0,3}(#{1,6}|[-*+>]|\d+[.)])\s+/gm, '').replace(/[*_`]/g, '');
+  return [...new Set([cut(excerpt), cut(plain)])].filter(Boolean);
+};
+
+/**
+ * A native name that is no one's choice: Threadgarden's own title, or, for a
+ * Codex thread, the interim name its clients make of the first message
+ * (`codexInterimNames`). Codex's app-server never names a thread by itself.
+ * A Codex-generated title can't be told from a `/rename` (the thread has no
+ * mark for it), and neither can a rename to exactly that interim name: both
+ * other names, the opening words of the first message included, count as the
+ * user's newer name.
+ */
+export const isAutomaticNativeName = (
+  sessionId: string,
+  name: string,
+  row: { firstPrompt: string | null; autoTitle?: string | null; generatedTitle?: string | null },
+): boolean => {
+  const shown = flat(name);
+  if (!shown) return true;
+  if (shown === flat(row.autoTitle ?? '') || shown === flat(row.generatedTitle ?? '')) return true;
+  return (
+    isCodexSession(sessionId) &&
+    row.firstPrompt !== null &&
+    codexInterimNames(row.firstPrompt).includes(shown)
+  );
+};
 
 const BATCH = 20;
 /** Messages extracted between event-loop yields. */
@@ -465,10 +510,18 @@ export class Indexer {
       this.db.markIndexed(info);
     }
     const after = this.db.getSession(info.sessionId);
-    // v1.2 C1: a new Claude Code title (e.g. a /rename in the terminal) is the
-    // user's newer choice; Threadgarden's generated title would otherwise outrank it.
-    if (before && after?.sdkTitle && before.sdkTitle !== after.sdkTitle && after.generatedTitle) {
+    // v1.2 C1: a new Claude Code or Codex title (e.g. a /rename in the terminal)
+    // is the user's newer choice; Threadgarden's generated title would otherwise
+    // outrank it, and naming the chat stops. A name no one chose leaves both be.
+    if (
+      before &&
+      after?.sdkTitle &&
+      before.sdkTitle !== after.sdkTitle &&
+      (after.generatedTitle || after.autoTitle) &&
+      !isAutomaticNativeName(info.sessionId, after.sdkTitle, after)
+    ) {
       this.db.setGeneratedTitle(info.sessionId, null);
+      this.db.setAutoTitle(info.sessionId, null);
     }
     return (
       stale ||
