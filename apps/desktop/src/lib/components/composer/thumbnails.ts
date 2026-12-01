@@ -1,4 +1,5 @@
 import type { ImageRef } from '@threadgarden/protocol';
+import { imageSize } from './image-size';
 
 /** Tiles are 56 CSS px; twice that stays sharp on high-density screens. */
 export const THUMBNAIL_SIZE = 112;
@@ -8,14 +9,12 @@ export const THUMBNAIL_SIZE = 112;
  * (roughly 5-50 KB) and a short key; the cache never holds an image's own data.
  */
 export const IDLE_LIMIT = 200;
-/** Full-size decodes at once: a 4K screenshot is ~33 MB of pixels while it decodes. */
+/** Decodes at once: a large screenshot is tens of MB of pixels while it decodes. */
 export const CONCURRENCY = 2;
-/**
- * Decoding at this width keeps the short side of anything up to 4:1 at least
- * `THUMBNAIL_SIZE` for the square crop; webviews that ignore resize options
- * decode at full size and the crop still works.
- */
-const DECODE_WIDTH = THUMBNAIL_SIZE * 4;
+/** Pixels a decode may produce; an extreme strip is cropped to its middle square first. */
+export const MAX_DECODE_AREA = 4_000_000;
+/** Attempts per image before a failure (out of memory, say) is final. */
+export const MAX_ATTEMPTS = 2;
 
 export const dataUrl = (image: ImageRef): string => `data:${image.mediaType};base64,${image.data}`;
 
@@ -57,29 +56,60 @@ export const imageKey = (image: ImageRef): string => {
 const base64Bytes = (data: string): Uint8Array<ArrayBuffer> => {
   const native = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> })
     .fromBase64;
-  if (native) return native(data);
+  if (native) return native.call(Uint8Array, data);
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 };
 
-/** Downscales once to a square cover crop; the queue runs it in its own task, never at mount. */
-export const renderThumbnail = async (
-  image: ImageRef,
-  signal: AbortSignal,
-  size = THUMBNAIL_SIZE,
-): Promise<Blob> => {
-  const source = new Blob([base64Bytes(image.data)], { type: image.mediaType });
-  signal.throwIfAborted();
-  const bitmap = await createImageBitmap(source, {
-    resizeWidth: DECODE_WIDTH,
-    resizeQuality: 'medium',
-    // The default, spelled out: a phone photo's EXIF rotation must match the preview.
-    imageOrientation: 'from-image',
-  });
+const ORIENTED = { resizeQuality: 'medium', imageOrientation: 'from-image' } as const;
+
+/**
+ * The decode for a tile: shrunk so the short side is still `size` (never enlarged),
+ * so wide terminal strips stay as sharp as square screenshots. The header's size is
+ * read first; a format it cannot read decodes at full size, as before.
+ */
+const decode = async (source: Blob, bytes: Uint8Array, size: number): Promise<ImageBitmap> => {
+  const stored = imageSize(bytes);
+  if (!stored) return createImageBitmap(source, ORIENTED);
+  const short = Math.min(stored.width, stored.height);
+  const scale = Math.min(1, size / short);
+  if (stored.width * stored.height * scale * scale > MAX_DECODE_AREA) {
+    // Only the middle square is shown: decode just that.
+    const side = Math.min(short, size);
+    return createImageBitmap(
+      source,
+      (stored.width - short) / 2,
+      (stored.height - short) / 2,
+      short,
+      short,
+      { ...ORIENTED, resizeWidth: side, resizeHeight: side },
+    );
+  }
+  if (scale === 1) return createImageBitmap(source, ORIENTED);
+  const target = Math.round(short * scale);
+  // Name only the short side so the other keeps the aspect ratio.
+  const wide = stored.width >= stored.height;
+  const bitmap = await createImageBitmap(
+    source,
+    wide ? { ...ORIENTED, resizeHeight: target } : { ...ORIENTED, resizeWidth: target },
+  );
+  if (Math.min(bitmap.width, bitmap.height) >= target - 1) return bitmap;
+  // EXIF turned it a quarter: the named side came out long. Name the other one.
+  bitmap.close();
+  return createImageBitmap(
+    source,
+    wide ? { ...ORIENTED, resizeWidth: target } : { ...ORIENTED, resizeHeight: target },
+  );
+};
+
+/** Makes a square cover crop; the queue runs it in its own task, never at mount. */
+export const renderThumbnail = async (image: ImageRef, size = THUMBNAIL_SIZE): Promise<Blob> => {
+  const bytes = base64Bytes(image.data);
+  // `from-image` is the default, spelled out: EXIF rotation must match the preview.
+  const bitmap = await decode(new Blob([bytes], { type: image.mediaType }), bytes, size);
   try {
-    signal.throwIfAborted();
     const side = Math.min(bitmap.width, bitmap.height);
     const out = Math.min(size, side);
     const canvas = document.createElement('canvas');
@@ -130,7 +160,8 @@ type Entry = {
   /** Held only until the work starts, so a queued row can still be dropped cheaply. */
   image: ImageRef | null;
   state: 'queued' | 'running' | 'done';
-  controller: AbortController;
+  /** Tries so far, this one included. */
+  attempts: number;
 };
 
 const nextTask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -138,8 +169,11 @@ const nextTask = (): Promise<void> => new Promise((resolve) => setTimeout(resolv
 /**
  * Thumbnails shared by every tile showing the same image, counted by users. New
  * ones wait in a queue that makes `concurrency` at a time, each in a later task than
- * the mount that asked for it; work whose tiles all unmounted is dropped. An unused
- * thumbnail idles until `idleLimit` newer ones push it out, then its URL is revoked.
+ * the mount that asked for it. Queued work whose tiles all unmounted is dropped;
+ * a decode already running cannot be stopped, so it finishes into the idle cache for
+ * the remount that usually follows. An unused thumbnail idles until `idleLimit` newer
+ * ones push it out, then its URL is revoked. A failure is retried on a later mount,
+ * up to `MAX_ATTEMPTS` tries.
  */
 export const createThumbnails = ({
   render = renderThumbnail,
@@ -148,7 +182,7 @@ export const createThumbnails = ({
   supported = () =>
     typeof createImageBitmap === 'function' && typeof URL.createObjectURL === 'function',
 }: {
-  render?: (image: ImageRef, signal: AbortSignal) => Promise<Blob>;
+  render?: (image: ImageRef) => Promise<Blob>;
   idleLimit?: number;
   concurrency?: number;
   supported?: () => boolean;
@@ -158,22 +192,31 @@ export const createThumbnails = ({
   const queue: Entry[] = [];
   let running = 0;
 
+  const evict = (): void => {
+    for (const key of idle) {
+      if (idle.size <= idleLimit) break;
+      idle.delete(key);
+      const entry = entries.get(key)!;
+      entries.delete(key);
+      if (entry.url) URL.revokeObjectURL(entry.url);
+    }
+  };
   const finish = (entry: Entry, url: string | null): void => {
     entry.state = 'done';
     entry.url = url;
     entry.fallback = url === null;
     entry.settle();
+    if (entry.users === 0) {
+      idle.add(entry.key);
+      evict();
+    }
   };
   const run = async (entry: Entry, image: ImageRef): Promise<void> => {
-    const { signal } = entry.controller;
     try {
       await nextTask();
-      signal.throwIfAborted();
-      const blob = await render(image, signal);
-      signal.throwIfAborted();
-      finish(entry, URL.createObjectURL(blob));
+      finish(entry, URL.createObjectURL(await render(image)));
     } catch {
-      if (!signal.aborted) finish(entry, null);
+      finish(entry, null);
     }
   };
   const pump = (): void => {
@@ -189,42 +232,41 @@ export const createThumbnails = ({
       });
     }
   };
-  const evict = (): void => {
-    for (const key of idle) {
-      if (idle.size <= idleLimit) break;
-      idle.delete(key);
-      const entry = entries.get(key)!;
-      entries.delete(key);
-      if (entry.url) URL.revokeObjectURL(entry.url);
-    }
-  };
 
+  const create = (key: string, image: ImageRef, attempts: number): Entry => {
+    let settle = (): void => {};
+    const ready = new Promise<void>((resolve) => (settle = resolve));
+    const entry: Entry = {
+      key,
+      users: 0,
+      url: null,
+      fallback: false,
+      ready,
+      settle,
+      image,
+      state: 'queued',
+      attempts,
+    };
+    entries.set(key, entry);
+    if (supported()) {
+      queue.push(entry);
+      pump();
+    } else {
+      entry.image = null;
+      entry.attempts = MAX_ATTEMPTS;
+      finish(entry, null);
+    }
+    return entry;
+  };
   const acquire = (image: ImageRef): Thumbnail => {
     const key = imageKey(image);
     let entry = entries.get(key);
-    if (!entry) {
-      let settle = (): void => {};
-      const ready = new Promise<void>((resolve) => (settle = resolve));
-      entry = {
-        key,
-        users: 0,
-        url: null,
-        fallback: false,
-        ready,
-        settle,
-        image,
-        state: 'queued',
-        controller: new AbortController(),
-      };
-      entries.set(key, entry);
-      if (supported()) {
-        queue.push(entry);
-        pump();
-      } else {
-        entry.image = null;
-        finish(entry, null);
-      }
+    // A one-off failure (out of memory, say) gets another try once nobody shows it.
+    if (entry?.fallback && entry.users === 0 && entry.attempts < MAX_ATTEMPTS) {
+      idle.delete(key);
+      entry = create(key, image, entry.attempts + 1);
     }
+    entry ??= create(key, image, 1);
     idle.delete(key);
     entry.users++;
     return entry;
@@ -236,15 +278,13 @@ export const createThumbnails = ({
     if (entry.state === 'done') {
       idle.add(key);
       evict();
-      return;
+    } else if (entry.state === 'queued') {
+      // Scrolled away before its turn: drop the work and the image it holds.
+      entries.delete(key);
+      entry.image = null;
+      queue.splice(queue.indexOf(entry), 1);
+      entry.settle();
     }
-    // Nobody shows it any more: drop the queued or running work and its image.
-    entries.delete(key);
-    entry.controller.abort();
-    entry.image = null;
-    const queued = queue.indexOf(entry);
-    if (queued !== -1) queue.splice(queued, 1);
-    entry.settle();
   };
   /** What the cache holds, for tests: never an image's data. */
   const held = (): { key: string; url: string | null; fallback: boolean; queued: boolean }[] =>

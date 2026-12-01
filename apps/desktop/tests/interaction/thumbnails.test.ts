@@ -2,7 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ImageRef } from '@threadgarden/protocol';
 import Attachments from '../../src/lib/components/composer/Attachments.svelte';
-import { createThumbnails, imageKey } from '../../src/lib/components/composer/thumbnails';
+import {
+  createThumbnails,
+  imageKey,
+  renderThumbnail,
+} from '../../src/lib/components/composer/thumbnails';
 
 const image = (data: string): ImageRef => ({ mediaType: 'image/png', data });
 /** Lets the queue's task yield and the renders it started settle. */
@@ -21,6 +25,11 @@ describe('image keys', () => {
     expect(imageKey(image(`${big.slice(0, -1)}E`))).not.toBe(key);
     expect(imageKey(image(`E${big.slice(1)}`))).not.toBe(key);
     expect(imageKey({ mediaType: 'image/jpeg', data: big })).not.toBe(key);
+    // A change in the middle, at one of the evenly spaced sampled chars.
+    const middle = 4096 + Math.floor(4000 * ((big.length - 8192) / 8192));
+    const changed = `${big.slice(0, middle)}${big[middle] === 'Q' ? 'R' : 'Q'}${big.slice(middle + 1)}`;
+    expect(changed.length).toBe(big.length);
+    expect(imageKey(image(changed))).not.toBe(key);
   });
 });
 
@@ -110,25 +119,62 @@ describe('thumbnail cache', () => {
     expect(cache.running()).toBe(2);
   });
 
-  it('drops queued and running work whose tiles all unmounted', async () => {
-    const { cache, started, hold, finish, revoked } = setup({ concurrency: 1 });
+  it('drops queued work whose tiles all unmounted, before it starts', async () => {
+    const { cache, started, hold } = setup({ concurrency: 1 });
     hold();
-    const running = cache.acquire(image('a'));
+    cache.acquire(image('a'));
     cache.acquire(image('b'));
     await settled();
-    expect(started).toEqual(['a']);
-    // Scrolled away before its turn: it never starts.
     cache.release(image('b'));
-    // Scrolled away mid-decode: its result is thrown away.
-    cache.release(image('a'));
-    finish('a');
-    await settled();
+    expect(cache.held().map((h) => h.key)).toEqual([imageKey(image('a'))]);
     expect(started).toEqual(['a']);
-    expect(running.url).toBeNull();
-    expect(cache.size()).toBe(0);
-    expect(cache.held()).toEqual([]);
-    expect(revoked).toEqual([]);
+  });
+
+  it('lets a running decode finish into the idle cache for the remount', async () => {
+    const { cache, started, hold, finish } = setup({ concurrency: 1 });
+    hold();
+    cache.acquire(image('a'));
+    await settled();
+    // Scrolled away mid-decode: the decode cannot be stopped, so its result is kept.
+    cache.release(image('a'));
+    const remounted = cache.acquire(image('a'));
+    finish('a');
+    await remounted.ready;
+    expect(remounted.url).toBe('blob:thumb-1');
+    cache.release(image('a'));
+    // And when nobody came back before it finished, the next mount still reuses it.
+    cache.acquire(image('b'));
+    await settled();
+    cache.release(image('b'));
+    finish('b');
+    await settled();
+    expect(cache.acquire(image('b')).url).toBe('blob:thumb-2');
+    expect(started).toEqual(['a', 'b']);
     expect(cache.running()).toBe(0);
+  });
+
+  it('retries a failed thumbnail once on a later mount, then keeps the fallback', async () => {
+    let tries = 0;
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:retried');
+    const cache = createThumbnails({
+      render: () => {
+        tries++;
+        return Promise.reject(new Error('out of memory'));
+      },
+      supported: () => true,
+    });
+    const first = cache.acquire(image('YWJj'));
+    await first.ready;
+    expect(first.fallback).toBe(true);
+    cache.release(image('YWJj'));
+    const second = cache.acquire(image('YWJj'));
+    await second.ready;
+    expect(second.fallback).toBe(true);
+    cache.release(image('YWJj'));
+    const third = cache.acquire(image('YWJj'));
+    expect(third).toBe(second);
+    await settled();
+    expect(tries).toBe(2);
   });
 
   it('revokes the oldest idle thumbnails beyond the limit, never one in use', async () => {
@@ -173,10 +219,10 @@ describe('image tiles', () => {
     await waitFor(() => expect(tile().getAttribute('src')).toBe('blob:tile-thumbnail'));
     expect(tile().getAttribute('decoding')).toBe('async');
     expect(tile().getAttribute('loading')).toBe('lazy');
-    // Decoded small where the webview can, upright as the preview shows it.
+    // Upright, as the preview shows it.
     expect(decode).toHaveBeenCalledWith(
       expect.any(Blob),
-      expect.objectContaining({ resizeWidth: 448, imageOrientation: 'from-image' }),
+      expect.objectContaining({ imageOrientation: 'from-image' }),
     );
     // A square cover crop of the middle, scaled to the tile's size at 2x.
     expect(drawImage).toHaveBeenCalledWith(expect.anything(), 98, 0, 252, 252, 0, 0, 112, 112);
@@ -202,5 +248,83 @@ describe('image tiles', () => {
         'data:image/png;base64,YnJva2Vu',
       ),
     );
+  });
+});
+
+/** A PNG whose header says `width` x `height` (enough for the size read). */
+const png = (width: number, height: number): ImageRef => {
+  const bytes = new Uint8Array(33);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  bytes.set(
+    [...'IHDR'].map((c) => c.charCodeAt(0)),
+    12,
+  );
+  new DataView(bytes.buffer).setUint32(16, width);
+  new DataView(bytes.buffer).setUint32(20, height);
+  return { mediaType: 'image/png', data: Buffer.from(bytes).toString('base64') };
+};
+
+describe('thumbnail decode size', () => {
+  const decodes = (...results: [number, number][]) => {
+    type Decoded = { width: number; height: number; close: () => void };
+    const decode = vi.fn<(...args: unknown[]) => Promise<Decoded>>(async () => {
+      const [width, height] = results.shift() ?? [112, 112];
+      return { width, height, close: () => {} };
+    });
+    vi.stubGlobal('createImageBitmap', decode);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => {},
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback) {
+      callback(new Blob(['thumb']));
+    });
+    return decode;
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('shrinks a wide strip by its height, so its short side stays sharp', async () => {
+    const decode = decodes([1075, 112]);
+    await renderThumbnail(png(1920, 200));
+    const options = decode.mock.calls[0]![1] as ImageBitmapOptions;
+    expect(options).toMatchObject({ resizeHeight: 112, imageOrientation: 'from-image' });
+    expect(options.resizeWidth).toBeUndefined();
+  });
+
+  it('shrinks a tall image by its width', async () => {
+    const decode = decodes([112, 1075]);
+    await renderThumbnail(png(200, 1920));
+    const options = decode.mock.calls[0]![1] as ImageBitmapOptions;
+    expect(options).toMatchObject({ resizeWidth: 112 });
+    expect(options.resizeHeight).toBeUndefined();
+  });
+
+  it('never enlarges an image already narrower than a tile', async () => {
+    const decode = decodes([20, 2000]);
+    await renderThumbnail(png(20, 2000));
+    const options = decode.mock.calls[0]![1] as ImageBitmapOptions;
+    expect(options.resizeWidth).toBeUndefined();
+    expect(options.resizeHeight).toBeUndefined();
+  });
+
+  it('decodes only the middle square of a strip too long to decode whole', async () => {
+    const decode = decodes([100, 100]);
+    await renderThumbnail(png(100, 100_000));
+    expect(decode.mock.calls[0]!.slice(1)).toEqual([
+      0,
+      49_950,
+      100,
+      100,
+      expect.objectContaining({ resizeWidth: 100, resizeHeight: 100 }),
+    ]);
+  });
+
+  it('decodes again by the other side when EXIF turned the image a quarter', async () => {
+    const decode = decodes([63, 112], [112, 199]);
+    await renderThumbnail(png(1600, 900));
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(decode.mock.calls[1]![1]).toMatchObject({ resizeWidth: 112 });
   });
 });
