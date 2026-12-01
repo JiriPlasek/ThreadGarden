@@ -279,8 +279,10 @@
   };
 
   const nextAgent = $derived(codex ? 'Claude' : 'Codex');
-  /** Continue in Codex / Claude: the chat's own machine must offer it (protocol 16). */
-  /** A chat that already continued shows its link instead (one agent per folder). */
+  /**
+   * Continue in Codex / Claude: the chat's own machine must offer it (protocol
+   * 16); a chat that already continued shows its link instead (one agent per folder).
+   */
   const canContinue = $derived(
     !readOnly &&
       !chat.movedTo &&

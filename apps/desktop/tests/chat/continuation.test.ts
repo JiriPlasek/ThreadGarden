@@ -14,7 +14,7 @@ const menu = async (name: string | RegExp) => {
   return screen.findByRole('menuitem', { name });
 };
 
-/** This PC's service offers continuation (protocol 15), and Codex unless `codex` is false. */
+/** This PC's service offers continuation (protocol 16), and Codex unless `codex` is false. */
 const offering = (s: FakeServer, codex = true): void => {
   s.handlers.hello = () => ({
     serviceVersion: '0.1.0',

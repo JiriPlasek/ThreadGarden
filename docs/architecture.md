@@ -754,16 +754,19 @@ be known by starting Codex), the folder, another process holding the chat
 an established chat (`NO_HISTORY` when nothing is readable). The export is written
 once before anything stops, so a disk that refuses it refuses early. Only then is
 an owned source's turn stopped, and nothing refuses after that: if the turn has
-not stopped within ten seconds, `STOP_FAILED` says that nothing else changed and
-the chat still runs. What the stopped turn added is read from the same session
+not stopped within ten seconds, `STOP_FAILED` says the stop couldn't be
+confirmed (it may still land) and nothing was continued. A queued message the
+stopping turn took up after all shows in that turn, not among the pending
+instructions. What the stopped turn added is read from the same session
 (same item ids, so nothing twice), and the source is ended exactly as `chat.end`
 ends it: the host lets it go, its cached history is dropped and it is indexed. The
 move lock is held throughout, so sends, wake-ups and moves wait (`MOVING`).
 
 The export is `<dataDir>/handoffs/<target>/history.md` (folder 0700, file 0600),
 a folder per target so a Claude target gets exactly that folder as an additional
-directory of its first process (`additionalDirectories`) and reads it without a
-permission prompt; a resume or restart never gets it again. What it holds, as the
+directory (`additionalDirectories`) and reads it without a permission prompt. Every
+process the target starts (a resume, a restart after a failed turn) gets it while
+the history waits, and none once it is gone. What it holds, as the
 confirmation says: the chat's title and folder path; user and assistant messages,
 subagents' too (one over 12,000 characters or 400 lines keeps its start and end;
 lines over 1,000 characters are wrapped); each tool call's input and output, task
@@ -771,7 +774,9 @@ lists and notes trimmed to their first and last 15 lines (each line and the whol
 capped); messages still queued as "Pending instructions", newest kept first within
 12,000 characters (they also return to the source's message box, as with any
 stop); then turns newest first, rendered only while they fit. The whole file is
-capped at 60,000 characters and 1,800 lines, so it fits one call of Claude Code's
+capped at 60,000 characters and 1,800 lines (more than three images of a message
+are counted, not named, and backtick runs over 50 are shown by their length so no
+line passes 1,000 characters), so it fits one call of Claude Code's
 Read tool (2,000 lines, 25,000 tokens); the file says how many turns and queued
 messages were left out. Thinking, images and opaque provider records are not
 copied, and terminal escapes and control characters are removed. Section headings
