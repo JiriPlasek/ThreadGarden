@@ -95,6 +95,33 @@ not failed.
 - **Status:** open; seen once.
 - **Do:** rerun the failed job.
 
+## Windows: `tests/power.rs` wait cleared meanwhile
+
+- **Test and job:** `a_wait_for_details_cleared_meanwhile_sends_nothing`
+  (power.rs:341, `waitMs: 0`), in `rust (windows-latest)` (`main`, efae6bd,
+  2026-12-01).
+- **Cause:** the test left only a 1-2 s wait, and the slow runner's set-up
+  used it up before `turn_on` asked.
+- **Status:** fixed (70ca113): a 5-6 s wait.
+- **Do:** if it fails again, it is a new cause.
+
+## Not a flake: `codex-adapter.test.ts` tool output while running
+
+- **Test and job:** "shows reasoning summaries and tool output while the
+  native tool is still running", `resultText` `"hel"` instead of `"hello"`, in
+  `check` on Ubuntu (a PR run) and Windows (`main`, f6d7ae0, 2026-12-01).
+- **Cause:** a race in the test: output deltas are batched since #59, and the
+  test checked the output right after waiting only for the reasoning text.
+- **Status:** fixed (70ca113): the test waits for the output too.
+- **Do:** if it fails again, it is a new cause.
+
+## Windows: `windows-updater.test.ts` failure record
+
+- **Test and job:** "records failure and removes pending state", in the
+  Windows `check` job of a PR run (2026-12-01).
+- **Status:** open; seen once, passed on re-run.
+- **Do:** rerun the failed job.
+
 ## Not a flake: smoke "Last 24 hours" header
 
 - **Test and job:** `smoke.spec.ts` waiting for the "Last 24 hours" section
