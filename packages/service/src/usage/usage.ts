@@ -30,6 +30,81 @@ const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
 const bool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
+const mainAssistant = (m: unknown): m is Rec =>
+  isRec(m) &&
+  m.type === 'assistant' &&
+  !m.parent_tool_use_id &&
+  !m.parent_agent_id &&
+  m.isSidechain !== true;
+const successfulReply = (m: unknown): boolean => {
+  if (
+    isRec(m) &&
+    m.type === 'stream_event' &&
+    !m.parent_tool_use_id &&
+    !m.parent_agent_id &&
+    m.isSidechain !== true &&
+    isRec(m.event) &&
+    m.event.type === 'message_start' &&
+    isRec(m.event.message)
+  ) {
+    const model = m.event.message.model;
+    return typeof model === 'string' && model !== '' && !model.startsWith('<');
+  }
+  if (!mainAssistant(m) || m.error || m.isSynthetic === true || !isRec(m.message)) return false;
+  const message = m.message;
+  if (typeof message.model === 'string' && message.model.startsWith('<')) return false;
+  return (
+    Array.isArray(message.content) &&
+    message.content.some(
+      (block: unknown) =>
+        isRec(block) &&
+        ((block.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '') ||
+          (block.type === 'thinking' &&
+            typeof block.thinking === 'string' &&
+            block.thinking.trim() !== '') ||
+          (block.type === 'tool_use' && typeof block.name === 'string')),
+    )
+  );
+};
+/**
+ * Words of the CLI's usage, rate limit and billing errors ("Claude AI usage limit
+ * reached", "You've hit your limit", "You're out of extra usage", "API Error: Rate
+ * limit reached", "Credit balance is too low", a 429 or 402, Codex's quota errors);
+ * its other synthetic replies ("No response requested.") have none of them. Broad
+ * on purpose: a miss keeps a stale alert, while a false match only waits for the
+ * chat's next reply.
+ */
+const LIMIT_ERROR_TEXT = new RegExp(
+  [
+    String.raw`(?:usage|rate|spend(?:ing)?|weekly|session|daily|monthly).?limit`,
+    String.raw`\blimits?\b[^.\n]*\b(?:reached|exceeded|hit)\b`,
+    String.raw`hit your (?:\S+ )?limit`,
+    String.raw`out of (?:\S+ )?(?:usage|credits?)`,
+    String.raw`extra usage`,
+    String.raw`credit balance`,
+    String.raw`insufficient.(?:credits?|funds|balance|quota)`,
+    String.raw`billing`,
+    String.raw`payment required`,
+    String.raw`quota`,
+    String.raw`\b(?:402|429)\b`,
+  ].join('|'),
+  'i',
+);
+/** A synthetic (CLI-made, no model) main-thread reply whose text is a usage or rate limit error. */
+const syntheticLimitError = (m: Rec): boolean => {
+  if (!isRec(m.message)) return false;
+  const { model, content } = m.message;
+  if (typeof model !== 'string' || !model.startsWith('<')) return false;
+  const text =
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content
+            .map((b: unknown) => (isRec(b) && typeof b.text === 'string' ? b.text : ''))
+            .join('\n')
+        : '';
+  return LIMIT_ERROR_TEXT.test(text);
+};
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Below this a number is taken as seconds since the epoch (it is the year 5138 in seconds). */
@@ -397,6 +472,42 @@ export class UsageTracker {
     if (this.markRefused(sessionId, this.deps.now())) this.publish();
   }
 
+  /** A real main-thread response proves this chat can use the API again, even before its result. */
+  observeReply(sessionId: string, message: unknown): void {
+    if (this.refused.has(sessionId) && successfulReply(message)) this.recovered(sessionId);
+  }
+
+  /** Reconcile chats continued outside Threadgarden using history the app already reads. */
+  observeHistory(sessionId: string, messages: readonly unknown[]): void {
+    const refusal = this.refused.get(sessionId);
+    if (!refusal) return;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (!mainAssistant(message)) continue;
+      // SDK history drops the `error` flag, so a synthetic reply's text is all that
+      // tells a newer limit error (which wins over any earlier reply: stop here) from
+      // the CLI's other notes, such as "No response requested.", which say nothing.
+      if (syntheticLimitError(message)) return;
+      if (!successfulReply(message)) continue;
+      const at =
+        typeof message.timestamp === 'number'
+          ? message.timestamp
+          : typeof message.timestamp === 'string'
+            ? Date.parse(message.timestamp)
+            : NaN;
+      if (!Number.isFinite(at)) continue;
+      // History runs oldest first: a reply from before the refusal means every
+      // earlier one is too.
+      if (at > refusal.at) this.recovered(sessionId);
+      return;
+    }
+  }
+
+  private recovered(sessionId: string): void {
+    this.refusedThisTurn.delete(sessionId);
+    if (this.refused.delete(sessionId)) this.publish();
+  }
+
   /**
    * A turn of `sessionId` ended (its `result`); true when a usage limit
    * refused it. A turn that went through clears the chat's limit notice.
@@ -508,9 +619,10 @@ export class UsageTracker {
   private markRefused(sessionId: string, now: number): boolean {
     this.refusedThisTurn.add(sessionId);
     const known = this.refused.get(sessionId);
-    if (known) return false;
-    this.refused.set(sessionId, { sessionId, at: now });
-    return true;
+    // A repeated refusal moves `at` on (an older reply is no recovery from it), but the
+    // UI shows only that the chat is refused: nothing to publish.
+    this.refused.set(sessionId, { ...known, sessionId, at: now });
+    return !known;
   }
 
   /** Stores a window (always: its observed time moves on); true when what the UI shows changed. */
