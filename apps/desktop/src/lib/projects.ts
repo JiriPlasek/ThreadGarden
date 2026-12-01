@@ -4,6 +4,7 @@
  */
 import {
   CLAUDE_LOGIN_CAPABILITY,
+  CODEX_FORK_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
@@ -55,6 +56,10 @@ export const supportsMcpConfig = (m: MachineEntry | undefined): boolean =>
 /** The machine's service can sign in to Claude and out of it (`/login`, `/logout`). */
 export const supportsClaudeLogin = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(CLAUDE_LOGIN_CAPABILITY);
+
+/** The machine's service can fork Codex chats (older ones refuse to). */
+export const supportsCodexFork = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(CODEX_FORK_CAPABILITY);
 
 /** The machine's service can run `!` commands in a chat. */
 export const supportsShell = (m: MachineEntry | undefined): boolean =>

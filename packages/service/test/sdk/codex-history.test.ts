@@ -63,6 +63,251 @@ const setup = (request: (method: string, params: Rec) => Promise<Rec> | Rec) => 
 };
 
 describe('native Codex history', () => {
+  it("opens a chat without reading its agents' threads; each agent's end names its thread", async () => {
+    const h = setup((method, p) => {
+      if (method === 'thread/read')
+        return {
+          thread: thread(String(p.threadId), {
+            parentThreadId: p.threadId === B ? A : p.threadId === C ? B : undefined,
+          }),
+        };
+      if (method === 'thread/turns/list')
+        return {
+          data: [
+            {
+              id: `turn-${p.threadId}`,
+              status: 'completed',
+              items:
+                p.threadId === A
+                  ? [
+                      {
+                        id: 'spawn',
+                        type: 'subAgentActivity',
+                        kind: 'started',
+                        agentThreadId: B,
+                        model: 'child-model',
+                      },
+                      {
+                        id: 'spawn-many',
+                        type: 'collabAgentToolCall',
+                        tool: 'spawnAgent',
+                        receiverThreadIds: [C],
+                      },
+                      {
+                        id: 'completed',
+                        type: 'subAgentActivity',
+                        kind: 'completed',
+                        agentThreadId: B,
+                      },
+                    ]
+                  : [{ id: 'child-reply', type: 'agentMessage', text: 'child answer' }],
+            },
+          ],
+        };
+      return {};
+    });
+    h.store.save({
+      id: OWN,
+      threadId: A,
+      native: true,
+      cwd: dir,
+      home: '/original',
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    const messages = await h.history.messages(OWN);
+    expect(h.calls.some((call) => [B, C].includes(String(call.params.threadId)))).toBe(false);
+    expect(JSON.stringify(messages)).not.toContain('child answer');
+    expect(messages.find((message) => message.uuid === 'spawn-result')).toMatchObject({
+      tool_use_result: { agentId: B },
+      message: {
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'spawn',
+            content: 'Codex agent completed',
+            is_error: false,
+          },
+        ],
+      },
+    });
+    const normalizer = new Normalizer();
+    const items = messages.flatMap((message) => normalizer.push(message).items);
+    // The result replaces the call's item.
+    expect(items.filter((item) => item.id === 'spawn').at(-1)).toMatchObject({
+      kind: 'toolCall',
+      status: 'ok',
+      agentId: B,
+    });
+    expect(h.store.records().map((record) => record.id)).toEqual([OWN]);
+    // The Timeline reads the child on demand, in the chat's own Codex home.
+    const child = await h.history.subagentMessages(OWN, B);
+    expect(JSON.stringify(child)).toContain('child answer');
+    expect(h.envs.every((env) => env.CODEX_HOME === '/original')).toBe(true);
+  });
+
+  it('reads an older child whose parent is named only in its spawn source', async () => {
+    const legacy = (parent: string) => ({
+      source: { subAgent: { thread_spawn: { parent_thread_id: parent } } },
+    });
+    const h = setup((method, p) => {
+      if (method === 'thread/read')
+        return { thread: thread(String(p.threadId), p.threadId === B ? legacy(A) : legacy(B)) };
+      return {
+        data: [
+          {
+            id: 'turn',
+            status: 'completed',
+            items: [{ id: 'reply', type: 'agentMessage', text: `answer of ${p.threadId}` }],
+          },
+        ],
+        nextCursor: null,
+      };
+    });
+    h.store.save({ id: OWN, threadId: A, native: true, cwd: dir, createdAt: 1, updatedAt: 2 });
+    expect(JSON.stringify(await h.history.subagentMessages(OWN, B))).toContain(`answer of ${B}`);
+    // A grandchild through the older field too; a thread of another chat is refused.
+    expect(JSON.stringify(await h.history.subagentMessages(OWN, C))).toContain(`answer of ${C}`);
+  });
+
+  it('rejects an unfinished turn before attempting a native fork', async () => {
+    const h = setup((method) => {
+      if (method === 'thread/read') return { thread: thread(A) };
+      if (method === 'thread/turns/list')
+        return {
+          data: [
+            {
+              id: 'busy',
+              status: 'inProgress',
+              items: [
+                { id: 'prompt', type: 'userMessage', content: [{ type: 'text', text: 'hello' }] },
+              ],
+            },
+          ],
+        };
+      return {};
+    });
+    h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
+    await expect(h.history.fork(OWN, { upToMessageId: 'prompt' })).rejects.toThrow(
+      'finished Codex turn',
+    );
+    expect(h.calls.some((call) => call.method === 'thread/fork')).toBe(false);
+  });
+
+  it('forks through a message of a stopped turn, as Codex allows any turn not in progress', async () => {
+    const h = setup((method) => {
+      if (method === 'thread/read') return { thread: thread(A) };
+      if (method === 'thread/turns/list')
+        return {
+          data: [
+            {
+              id: 'stopped',
+              status: 'interrupted',
+              items: [
+                { id: 'prompt', type: 'userMessage', content: [{ type: 'text', text: 'hello' }] },
+              ],
+            },
+          ],
+          nextCursor: null,
+        };
+      if (method === 'thread/fork') return { thread: thread(B) };
+      return {};
+    });
+    h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
+    await h.history.fork(OWN, { upToMessageId: 'prompt' });
+    expect(h.calls.find((call) => call.method === 'thread/fork')?.params.lastTurnId).toBe(
+      'stopped',
+    );
+  });
+
+  it('forks a whole chat through its newest finished turn, never the one still running', async () => {
+    const turns = [
+      { id: 'done', status: 'completed', items: [] },
+      // A stopped turn is finished too: its content is kept.
+      { id: 'stopped', status: 'interrupted', items: [] },
+      { id: 'busy', status: 'inProgress', items: [] },
+    ];
+    const h = setup((method) => {
+      if (method === 'thread/read') return { thread: thread(A) };
+      if (method === 'thread/turns/list') return { data: turns, nextCursor: null };
+      if (method === 'thread/fork') return { thread: thread(B) };
+      return {};
+    });
+    h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
+    await h.history.fork(OWN, {});
+    expect(h.calls.find((call) => call.method === 'thread/fork')?.params.lastTurnId).toBe(
+      'stopped',
+    );
+    // Nothing finished yet: nothing to fork.
+    turns.splice(0, 2);
+    await expect(h.history.fork(OWN, {})).rejects.toThrow('no finished turn');
+  });
+
+  it.each([A, 'bad-id'])(
+    'does not save a fork when Codex returns invalid new thread id %s',
+    async (id) => {
+      const h = setup((method) => (method === 'thread/fork' ? { thread: thread(id) } : {}));
+      h.store.save({ id: OWN, threadId: A, cwd: dir, createdAt: 1, updatedAt: 2 });
+      await expect(h.history.fork(OWN, {})).rejects.toThrow();
+      expect(h.store.records().map((record) => record.id)).toEqual([OWN]);
+    },
+  );
+
+  it('forks through a completed turn in its original home without changing the source', async () => {
+    const h = setup((method) => {
+      if (method === 'thread/read') return { thread: thread(A) };
+      if (method === 'thread/turns/list')
+        return {
+          data: [
+            {
+              id: 'turn1',
+              status: 'completed',
+              items: [
+                { id: 'prompt', type: 'userMessage', content: [{ type: 'text', text: 'hello' }] },
+                { id: 'answer', type: 'agentMessage', text: 'hello back' },
+              ],
+            },
+          ],
+          nextCursor: null,
+        };
+      if (method === 'thread/fork') return { thread: thread(B) };
+      return {};
+    });
+    h.store.save({
+      id: OWN,
+      threadId: A,
+      cwd: dir,
+      native: true,
+      home: '/original',
+      modelProvider: 'custom',
+      model: 'codex:test-model',
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    await expect(h.history.fork(OWN, { upToMessageId: 'missing' })).rejects.toThrow(
+      'message in a finished Codex turn',
+    );
+    expect(h.calls.some((c) => c.method === 'thread/fork')).toBe(false);
+    await expect(h.history.fork(OWN, { upToMessageId: 'prompt' })).resolves.toEqual({
+      sessionId: `codex-${B}`,
+    });
+    expect(h.calls.find((c) => c.method === 'thread/fork')?.params).toEqual({
+      threadId: A,
+      modelProvider: 'custom',
+      model: 'test-model',
+      lastTurnId: 'turn1',
+      excludeTurns: true,
+    });
+    expect(h.store.read(`codex-${B}`)).toMatchObject({
+      threadId: B,
+      home: '/original',
+      preservePermissions: true,
+      modelProvider: 'openai',
+    });
+    expect(h.store.read(OWN)?.threadId).toBe(A);
+    expect(h.envs.every((env) => env.CODEX_HOME === '/original')).toBe(true);
+  });
+
   it('reads descendant activity through native history without importing children as top-level chats', async () => {
     const h = setup((method, p) =>
       method === 'thread/read'

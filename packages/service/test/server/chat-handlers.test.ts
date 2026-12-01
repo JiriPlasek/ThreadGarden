@@ -1170,6 +1170,15 @@ describe('chat handlers', () => {
     expect(adapter.lastSession().options.claudePath).toBe('/opt/claude/claude');
   });
 
+  it('offers native Codex commands before a paused chat has a running process', async () => {
+    await start(new FakeAdapter());
+    expect(
+      await ok('chat.commands', { sessionId: 'codex-11111111-1111-4111-8111-111111111111' }),
+    ).toEqual([
+      { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
+    ]);
+  });
+
   it('chat.commands and chat.models come from a live session and are remembered', async () => {
     const adapter = new FakeAdapter();
     await start(adapter);
@@ -1244,12 +1253,14 @@ describe('chat handlers', () => {
       expect(await ok('chat.commands', { cwd: join(dir, 'elsewhere') })).toEqual(list);
     }, 15_000);
 
-    it('Codex chats stay empty', async () => {
+    it("Codex chats get Codex's own commands, never a remembered Claude list", async () => {
       await recordInDir();
       await restart(new FakeAdapter());
       expect(
         await ok('chat.commands', { sessionId: 'codex-00000000-0000-4000-8000-000000000001' }),
-      ).toEqual([]);
+      ).toEqual([
+        { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
+      ]);
     }, 15_000);
 
     it('is empty when nothing was ever recorded', async () => {
