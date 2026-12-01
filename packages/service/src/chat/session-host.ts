@@ -125,6 +125,8 @@ export type SessionHostDeps = {
   sentImages?: LiveSessionDeps['sentImages'];
   /** Handed to every session (see `LiveSessionDeps.onReturned`). */
   onReturned?: LiveSessionDeps['onReturned'];
+  /** Handed to every session (see `LiveSessionDeps.readableDirs`). */
+  readableDirs?: LiveSessionDeps['readableDirs'];
   /** Handed to every session (see `LiveSessionDeps.onMcpChange`). */
   onMcpChange?: LiveSessionDeps['onMcpChange'];
   /** Handed to every session (see `LiveSessionDeps.machineName`). */
@@ -609,6 +611,7 @@ export class SessionHost {
       onPermissionMode,
       sentImages,
       onReturned,
+      readableDirs,
       onMcpChange,
       machineName,
       onLogin,
@@ -625,9 +628,9 @@ export class SessionHost {
       timers: this.timers,
       ...(describe ? { describe } : {}),
       ...(onError ? { onError } : {}),
-      onTurnEnded: (id, at) => {
+      onTurnEnded: (id, at, ok) => {
         try {
-          onTurnEnded?.(id, at);
+          onTurnEnded?.(id, at, ok);
         } finally {
           this.retryRestart(id, false);
         }
@@ -645,6 +648,7 @@ export class SessionHost {
       ...(onPermissionMode ? { onPermissionMode } : {}),
       ...(sentImages ? { sentImages } : {}),
       ...(onReturned ? { onReturned } : {}),
+      ...(readableDirs ? { readableDirs } : {}),
       ...(onMcpChange ? { onMcpChange } : {}),
       ...(machineName ? { machineName } : {}),
       ...(onLogin ? { onLogin } : {}),

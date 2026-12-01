@@ -25,7 +25,7 @@ fn cases() -> Vec<(&'static str, Value)> {
     vec![
         (
             "hello",
-            json!({ "protocolVersion": 15, "client": "threadgarden-desktop" }),
+            json!({ "protocolVersion": 16, "client": "threadgarden-desktop" }),
         ),
         ("settings.get", json!({})),
         (

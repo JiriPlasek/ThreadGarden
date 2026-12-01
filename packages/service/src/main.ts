@@ -8,6 +8,7 @@ import {
   CODEX_FORK_CAPABILITY,
   CAPABILITIES,
   CLAUDE_LOGIN_CAPABILITY,
+  CONTINUATION_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -26,6 +27,7 @@ import { nextSeqEpoch, seqBaseForEpoch } from './chat/event-log.js';
 import { realTimers, type Timers } from './chat/live-session.js';
 import { SessionHost } from './chat/session-host.js';
 import { ClaudeLogin, envRefusal, removeTranscript } from './claude-login/login.js';
+import { Handoffs } from './chat/handoffs.js';
 import { RoutingSettingsCheck, routingSettingsPaths } from './chat/title-routing.js';
 import { ChatTitles } from './chat/titles.js';
 import { resolveClaudeConfigDir } from './config.js';
@@ -425,6 +427,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
+            CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
             ...titleCapability,
@@ -437,6 +440,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
+            CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
             ...titleCapability,
@@ -1006,8 +1010,17 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             which: whichOnPath,
             exists: existsSync,
           }));
+      // Protocol 16: the history files `chat.continue` hands over, gone after their first good turn.
+      const handoffs = new Handoffs({
+        dir: path.join(dataDir, 'handoffs'),
+        now: clock,
+        onError,
+        exists: (id) => sessionHost.get(id) !== undefined || opened.getSession(id) !== undefined,
+      });
       const sessionHost: SessionHost = new SessionHost({
         adapter,
+        // A continuation target may read its history's folder, on every start, while it waits.
+        readableDirs: (id) => handoffs.readableDirs(id),
         registry: opened,
         claudePath: () => {
           const c = claude.current;
@@ -1034,8 +1047,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         ...(pty ? { shell: { pty, line: shellLineOf } } : {}),
         seqBase: seqBaseForEpoch(epoch),
         // v1.1 "Your turn": Threadgarden's own record of the turn end; lists show the chat unread.
-        onTurnEnded: (id, at) => {
+        onTurnEnded: (id, at, ok) => {
           opened.setTurnEnded(id, at);
+          // A target that failed (a limit, a sign-in) keeps its history for the retry.
+          if (ok) handoffs.turnEnded(id);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
           const cwd = sessionHost.get(id)?.cwd;
           if (cwd) titlesRef.current?.turnEnded(id, cwd);
@@ -1320,8 +1335,16 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
         },
       });
+      handoffs.start();
       const chatHandlers: ChatHandlers = registerChatHandlers(router, {
         onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
+        handoffs,
+        // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
+        signInProblem: (runtime) =>
+          runtime === 'claude' && loginRef.current?.state().expired
+            ? `Claude Code isn't signed in on ${machineOf(opened).name}. Sign in, then continue.`
+            : undefined,
+        transferLocks: moveLocks,
         host: sessionHost,
         adapter,
         db: opened,
@@ -1458,6 +1481,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         close: () => {
           claudeWatcher?.close();
           claudeLogin.dispose();
+          handoffs.dispose();
           clearInterval(codexTimer);
           codexUsageTracker.dispose();
           adapter.dispose?.();

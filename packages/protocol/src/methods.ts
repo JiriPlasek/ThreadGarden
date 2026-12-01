@@ -33,6 +33,7 @@ import {
   McpStateSchema,
 } from './mcp.js';
 import { ClaudeAccountSchema } from './claude-login.js';
+import { ContinuationLinksSchema } from './continuation.js';
 import {
   ShellRunSchema,
   ShellSizeSchema,
@@ -72,6 +73,14 @@ import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
 import { ScheduledSendSchema, UsageAccountSchema, UsageStateSchema } from './usage.js';
 
 const empty = z.object({});
+const NewChatSessionIdSchema = z.union([
+  z.string().uuid(),
+  z
+    .string()
+    .startsWith('codex-')
+    .refine((value) => z.string().uuid().safeParse(value.slice(6)).success),
+]);
+
 const sessionIdOnly = z.object({ sessionId: z.string() });
 const setValue = z.object({ sessionId: z.string(), value: z.string() });
 const lookupScope = z.object({ sessionId: z.string().optional(), cwd: z.string().optional() });
@@ -271,6 +280,8 @@ export const methods = {
       movedTo: MovePeerSchema.nullable().optional(),
       /** Protocol 13: the chat's `!` command, running or the last one that ended; absent when none. */
       shell: ShellViewSchema.optional(),
+      /** Protocol 16: the chats this one continued from and in (`chat.continue`); absent from older services. */
+      continuationLinks: ContinuationLinksSchema.optional(),
     }),
   ),
   'chat.older': def(
@@ -318,15 +329,20 @@ export const methods = {
       permissionMode: z.string().optional(),
       effort: z.string().optional(),
       /** Protocol 11: the chat's id (uuid), made by the desktop that wrote it while the machine was away. */
-      sessionId: z
-        .union([
-          z.string().uuid(),
-          z
-            .string()
-            .startsWith('codex-')
-            .refine((value) => z.string().uuid().safeParse(value.slice(6)).success),
-        ])
-        .optional(),
+      sessionId: NewChatSessionIdSchema.optional(),
+    }),
+    z.object({ sessionId: z.string() }),
+  ),
+  /**
+   * Protocol 16, behind the `continuation` capability: ends the source chat and
+   * starts the other agent in the same folder on a readable, trimmed export of it.
+   * `targetSessionId` is the client's, so a retry returns the same chat.
+   */
+  'chat.continue': def(
+    z.object({
+      sessionId: z.string(),
+      targetSessionId: NewChatSessionIdSchema,
+      stopSource: z.literal(true),
     }),
     z.object({ sessionId: z.string() }),
   ),
