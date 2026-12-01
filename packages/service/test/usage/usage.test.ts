@@ -371,6 +371,33 @@ describe('UsageTracker', () => {
     expect(t.state().refused[0]?.at).toBe(T0 + 100);
   });
 
+  it('looks past a synthetic reply that is not a limit error to the real reply before it', () => {
+    const t = tracker();
+    const synthetic = (text: string) => ({
+      type: 'assistant',
+      timestamp: new Date(T0 + 2).toISOString(),
+      message: { model: '<synthetic>', content: [{ type: 'text', text }] },
+    });
+    const fresh = {
+      type: 'assistant',
+      timestamp: new Date(T0 + 1).toISOString(),
+      message: { model: 'claude', content: [{ type: 'text', text: 'ok' }] },
+    };
+    t.noteRefusal('a');
+    for (const text of [
+      "You've hit your limit · resets 3pm",
+      'Claude AI usage limit reached|1793000000',
+      'API Error: Rate limit reached',
+      'API Error: 429 {"type":"error"}',
+      'Codex: You have exceeded your quota',
+    ]) {
+      t.observeHistory('a', [fresh, synthetic(text)]);
+      expect(t.isRefused('a'), text).toBe(true);
+    }
+    t.observeHistory('a', [fresh, synthetic('No response requested.')]);
+    expect(t.isRefused('a')).toBe(false);
+  });
+
   it('a reset that has passed no longer limits', () => {
     const t = tracker();
     t.observeEvent('a', { status: 'rejected', rateLimitType: 'five_hour', resetsAt: T0 + 60_000 });

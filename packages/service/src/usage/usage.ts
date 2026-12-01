@@ -66,6 +66,28 @@ const successfulReply = (m: unknown): boolean => {
     )
   );
 };
+/**
+ * Words of the CLI's usage and rate limit errors ("Claude AI usage limit reached",
+ * "You've hit your limit", "API Error: Rate limit reached", a 429, Codex's quota
+ * errors); its other synthetic replies have none of them.
+ */
+const LIMIT_ERROR_TEXT =
+  /usage.?limit|rate.?limit|limit reached|hit your (?:\S+ )?limit|quota|\b429\b/i;
+/** A synthetic (CLI-made, no model) main-thread reply whose text is a usage or rate limit error. */
+const syntheticLimitError = (m: Rec): boolean => {
+  if (!isRec(m.message)) return false;
+  const { model, content } = m.message;
+  if (typeof model !== 'string' || !model.startsWith('<')) return false;
+  const text =
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content
+            .map((b: unknown) => (isRec(b) && typeof b.text === 'string' ? b.text : ''))
+            .join('\n')
+        : '';
+  return LIMIT_ERROR_TEXT.test(text);
+};
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Below this a number is taken as seconds since the epoch (it is the year 5138 in seconds). */
@@ -447,14 +469,10 @@ export class UsageTracker {
       if (!mainAssistant(message)) continue;
       // A later limit error still wins over an earlier successful reply in the same history.
       if (message.error === 'rate_limit') return;
-      // SDK history omits error flags. A synthetic reply may be a newer quota error,
-      // so don't look past it for recovery evidence from an earlier successful request.
-      if (
-        isRec(message.message) &&
-        typeof message.message.model === 'string' &&
-        message.message.model.startsWith('<')
-      )
-        return;
+      // SDK history omits error flags, so a synthetic reply's text is all that tells a
+      // newer quota error (don't look past it for an earlier successful request) from
+      // the CLI's other notes, such as "No response requested.", which say nothing.
+      if (syntheticLimitError(message)) return;
       if (!successfulReply(message)) continue;
       const at =
         typeof message.timestamp === 'number'
