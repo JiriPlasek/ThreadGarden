@@ -389,9 +389,11 @@ describe('power on a service', () => {
       'projects',
       'move',
       'away',
+      'codex-fork',
       'mcp',
       'mcp-config',
       'claude-login',
+      'title-suggest',
       'power',
     ]);
     await h.close();
@@ -402,9 +404,11 @@ describe('power on a service', () => {
       'projects',
       'move',
       'away',
+      'codex-fork',
       'mcp',
       'mcp-config',
       'claude-login',
+      'title-suggest',
     ]);
     await d.close();
   });
@@ -422,9 +426,11 @@ describe('power on a service', () => {
         'projects',
         'move',
         'away',
+        'codex-fork',
         'mcp',
         'mcp-config',
         'claude-login',
+        'title-suggest',
       ]);
       const power = await svc.router.dispatch(
         { id: 2, method: 'power.status', params: {} },
