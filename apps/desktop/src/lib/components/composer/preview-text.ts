@@ -2,11 +2,24 @@
 export const PREVIEW_LINES = 400;
 export const PREVIEW_CHARS = 20_000;
 
-const lineCount = (text: string): number => {
-  let lines = text ? 1 : 0;
-  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) lines++;
-  return lines;
+/** The same breaks a paste's "+N lines" label counts (`pasteLines`). */
+const breaks = (): RegExp => /\r\n|\r|\n/g;
+
+/** Lines from `start` to the end, not counting an empty line after a final break. */
+const linesFrom = (text: string, start: number): number => {
+  if (start >= text.length) return 0;
+  const pattern = breaks();
+  pattern.lastIndex = start;
+  let lines = 1;
+  let last = -1;
+  for (let m = pattern.exec(text); m; m = pattern.exec(text)) {
+    lines++;
+    last = m.index + m[0].length;
+  }
+  return last === text.length ? lines - 1 : lines;
 };
+
+const plural = (n: number): string => `${n.toLocaleString()} more ${n === 1 ? 'line' : 'lines'}`;
 
 /** The start of `text` a preview renders, and a note on what it leaves out (null when nothing). */
 export const previewText = (
@@ -14,18 +27,33 @@ export const previewText = (
   maxLines = PREVIEW_LINES,
   maxChars = PREVIEW_CHARS,
 ): { shown: string; more: string | null } => {
-  let end = -1;
-  for (let line = 0; line < maxLines; line++) {
-    end = text.indexOf('\n', end + 1);
-    if (end === -1 || end >= maxChars) break;
+  // Where the last shown line ends and the next one starts.
+  let end = text.length;
+  let next = text.length;
+  const pattern = breaks();
+  for (let line = 1, m = pattern.exec(text); m && m.index <= maxChars; m = pattern.exec(text)) {
+    if (line++ === maxLines) {
+      end = m.index;
+      next = m.index + m[0].length;
+      break;
+    }
   }
-  const cut = end === -1 ? Math.min(text.length, maxChars) : Math.min(end, maxChars);
-  if (cut >= text.length) return { shown: text, more: null };
-  const shown = text.slice(0, cut);
-  const lines = lineCount(text) - lineCount(shown);
-  const more =
-    lines > 0
-      ? `… ${lines.toLocaleString()} more ${lines === 1 ? 'line' : 'lines'}`
-      : `… ${(text.length - cut).toLocaleString()} more characters`;
-  return { shown, more };
+  if (end <= maxChars) {
+    const rest = linesFrom(text, next);
+    return rest === 0
+      ? { shown: text, more: null }
+      : { shown: text.slice(0, end), more: `… ${plural(rest)}` };
+  }
+  // The character cap falls inside a line: never split a surrogate pair.
+  let cut = maxChars;
+  const before = text.charCodeAt(cut - 1);
+  if (before >= 0xd800 && before <= 0xdbff) cut--;
+  const pattern2 = breaks();
+  pattern2.lastIndex = cut;
+  const lineBreak = pattern2.exec(text);
+  const rest = lineBreak ? linesFrom(text, lineBreak.index + lineBreak[0].length) : 0;
+  return {
+    shown: text.slice(0, cut),
+    more: rest === 0 ? '… rest of this line' : `… rest of this line and ${plural(rest)}`,
+  };
 };

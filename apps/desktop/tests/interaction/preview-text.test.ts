@@ -16,15 +16,29 @@ describe('paste preview text', () => {
     expect(previewText(lines(5), 4).more).toBe('… 1 more line');
   });
 
-  it('stops at the character limit, counting characters when no whole line is left', () => {
+  it('does not count the empty line after a final line break', () => {
+    expect(previewText('a\nb\n', 2)).toEqual({ shown: 'a\nb\n', more: null });
+    expect(previewText('a\nb\nc\n', 2)).toEqual({ shown: 'a\nb', more: '… 1 more line' });
+  });
+
+  it('breaks lines where the paste label does, lone carriage returns included', () => {
+    expect(previewText('a\rb\rc', 2)).toEqual({ shown: 'a\rb', more: '… 1 more line' });
+    expect(previewText('a\r\nb\r\nc', 2)).toEqual({ shown: 'a\r\nb', more: '… 1 more line' });
+  });
+
+  it('stops at the character limit and says the cut line continues', () => {
     expect(previewText('x'.repeat(50), 10, 20)).toEqual({
       shown: 'x'.repeat(20),
-      more: '… 30 more characters',
+      more: '… rest of this line',
     });
-    expect(previewText(`${'x'.repeat(30)}\nend`, 10, 20)).toEqual({
+    expect(previewText(`${'x'.repeat(30)}\nend\nmore`, 10, 20)).toEqual({
       shown: 'x'.repeat(20),
-      more: '… 1 more line',
+      more: '… rest of this line and 2 more lines',
     });
+  });
+
+  it('never splits a character made of a surrogate pair', () => {
+    expect(previewText('😀'.repeat(10), 10, 5).shown).toBe('😀😀');
   });
 
   it('renders only the capped part of a huge paste on hover', () => {
