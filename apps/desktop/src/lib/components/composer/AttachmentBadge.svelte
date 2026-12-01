@@ -2,6 +2,7 @@
   import type { ImageRef } from '@threadgarden/protocol';
   import AttachmentPreview from './AttachmentPreview.svelte';
   import { onDestroy } from 'svelte';
+  import { canScroll, gestureStartedIn, trackWheelGestures, wheelPixels } from './wheel';
   let {
     label,
     image,
@@ -34,6 +35,7 @@
       }, 180);
   };
   onDestroy(keep);
+  trackWheelGestures();
   const show = (event: Event): void => {
     if (pinned) return;
     keep();
@@ -93,12 +95,15 @@
     pinned = true;
   }}
   onwheel={(e) => {
-    if (text === undefined) return;
+    // A chat scrolled past the badge mid-gesture keeps scrolling; the wheel only
+    // moves the preview when it started here and the preview has room to move.
+    if (text === undefined || !gestureStartedIn(e.currentTarget)) return;
     show(e);
-    if (scrollElement) {
-      e.preventDefault();
-      scrollElement.scrollTop += e.deltaY;
-    }
+    if (!scrollElement) return;
+    const pixels = wheelPixels(e, scrollElement.clientHeight);
+    if (!canScroll(scrollElement, pixels)) return;
+    e.preventDefault();
+    scrollElement.scrollTop += pixels;
   }}
 >
   {#if tile}
