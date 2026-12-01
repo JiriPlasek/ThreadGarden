@@ -52,8 +52,11 @@ export const previewText = (
   pattern2.lastIndex = cut;
   const lineBreak = pattern2.exec(text);
   const rest = lineBreak ? linesFrom(text, lineBreak.index + lineBreak[0].length) : 0;
+  const shown = text.slice(0, cut);
+  // The cap landed right on a line break: that line is shown whole.
+  if (lineBreak?.index === cut) return { shown, more: rest === 0 ? null : `… ${plural(rest)}` };
   return {
-    shown: text.slice(0, cut),
+    shown,
     more: rest === 0 ? '… rest of this line' : `… rest of this line and ${plural(rest)}`,
   };
 };

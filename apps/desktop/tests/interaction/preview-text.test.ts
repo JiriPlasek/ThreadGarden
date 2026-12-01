@@ -37,6 +37,10 @@ describe('paste preview text', () => {
     });
   });
 
+  it('says only the lines left when the character limit ends a line exactly', () => {
+    expect(previewText('xxxx\nyy\nzz', 10, 4)).toEqual({ shown: 'xxxx', more: '… 2 more lines' });
+  });
+
   it('never splits a character made of a surrogate pair', () => {
     expect(previewText('😀'.repeat(10), 10, 5).shown).toBe('😀😀');
   });
