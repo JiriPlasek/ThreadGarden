@@ -84,6 +84,12 @@ export type StartOptions = {
   permissionMode?: PermissionMode;
   /** The "Suggest my next reply" setting: the SDK's `promptSuggestions`, only when true. */
   promptSuggestions?: boolean;
+  /**
+   * Claude only: folders beyond `cwd` the process may read without asking
+   * (the SDK's `additionalDirectories`). A continuation target gets the one
+   * folder holding its history, while that history waits (`readableDirs`).
+   */
+  additionalDirectories?: string[];
   env: Record<string, string | undefined>;
   claudePath: string;
   canUseTool: CanUseTool;

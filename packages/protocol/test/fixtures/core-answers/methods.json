@@ -40,7 +40,7 @@
     "work.stopAll"
   ],
   "maxRequestBytes": 33554432,
-  "protocolVersion": 15,
+  "protocolVersion": 16,
   "refused": [
     "analytics.get",
     "auth.setApiKey",
@@ -48,6 +48,7 @@
     "away.queue",
     "away.retry",
     "chat.archiveOlder",
+    "chat.continue",
     "chat.create",
     "chat.end",
     "chat.fork",

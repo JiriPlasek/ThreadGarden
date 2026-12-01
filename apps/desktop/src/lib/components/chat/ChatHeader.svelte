@@ -23,15 +23,22 @@
   import { fullTime } from '#lib/format/time.js';
   import { baseName, rawStatus, shownStatus } from '#lib/components/layout/chat-info.js';
   import { modelLabel } from '#lib/format/model.js';
-  import { LEGACY_DEFAULT, agentNameOf, isCodexModel, runtimeOfChat } from '#lib/runtime.js';
+  import {
+    LEGACY_DEFAULT,
+    agentNameOf,
+    isCodexModel,
+    modelsByRuntime,
+    runtimeOfChat,
+  } from '#lib/runtime.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import ProjectIcon from '#lib/components/layout/ProjectIcon.svelte';
   import StatusIcon from '#lib/components/layout/StatusIcon.svelte';
   import { copyText, isPhone } from '#lib/native.js';
-  import { supportsMove, supportsTitleSuggest } from '#lib/projects.js';
+  import { supportsContinuation, supportsMove, supportsTitleSuggest } from '#lib/projects.js';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
   import { taskRunning, type ChatState } from '#lib/state/chats.svelte.js';
   import { useApp, useScope } from '#lib/state/context.js';
+  import { newChatSessionId } from '#lib/state/refs.js';
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { endSessionWarning } from './end-session';
@@ -78,9 +85,16 @@
   } = $props();
 
   const VIEW_MODES = ['conversation', 'timeline'] as const;
-  const { machines, interaction, agents } = useApp();
+  const { machines, interaction, agents, tabs } = useApp();
   /** The chat's machine: its chat, project and bucket stores. */
-  const { chats, places, buckets, sessions, machineId } = useScope();
+  const {
+    chats,
+    places,
+    buckets,
+    sessions,
+    machineId,
+    interaction: machineInteraction,
+  } = useScope();
   /** With more than one machine, the header names the chat's machine. */
   const machineName = $derived(machines.several ? machineNameOf(machines, machineId) : null);
 
@@ -264,6 +278,48 @@
     }
   };
 
+  const nextAgent = $derived(codex ? 'Claude' : 'Codex');
+  /**
+   * Continue in Codex / Claude: the chat's own machine must offer it (protocol
+   * 16); a chat that already continued shows its link instead (one agent per folder).
+   */
+  const canContinue = $derived(
+    !readOnly &&
+      !chat.movedTo &&
+      chat.continuationLinks.to.length === 0 &&
+      supportsContinuation(machines.get(machineId)),
+  );
+  const CODEX_MISSING = 'Install the Codex CLI and run codex login to use Codex here';
+  /** Whether the chat's machine offers Codex in its folder, asked when the menu first opens. */
+  let codexCheck = $state<{ cwd: string; offered: boolean } | null>(null);
+  const codexMissing = $derived(
+    !codex && !!summary && codexCheck?.cwd === summary.cwd && !codexCheck.offered,
+  );
+  const checkCodex = (open: boolean): void => {
+    const cwd = summary?.cwd;
+    if (!open || codex || !canContinue || !cwd || codexCheck?.cwd === cwd) return;
+    machineInteraction
+      .models(cwd)
+      .then((list) => {
+        codexCheck = { cwd, offered: modelsByRuntime(list).codex.length > 0 };
+      })
+      .catch(() => {});
+  };
+  let confirmContinue = $state(false);
+  let continuation = $state<{ source: string; target: string; agent: string } | null>(null);
+  const prepareContinuation = (): void => {
+    if (readOnly || chat.movedTo) return;
+    // Kept until it worked: a retry after a lost answer reaches the same target, never a second one.
+    chat.continuationTarget ??= newChatSessionId(codex ? undefined : 'codex:default');
+    continuation = { source: sessionId, target: chat.continuationTarget, agent: nextAgent };
+    confirmContinue = true;
+  };
+  const continueNow = async (): Promise<void> => {
+    if (!continuation) return;
+    const id = await chats.continueWith(continuation.source, continuation.target);
+    tabs.openTab({ machineId, sessionId: id });
+  };
+
   let confirmEnd = $state(false);
   /** Background agents and processes that ending the session stops with the process. */
   const runningTasks = $derived(chat.tasks.filter(taskRunning));
@@ -337,7 +393,7 @@
 
 {#snippet stateMenu()}
   {#if summary}
-    <DropdownMenu.Root>
+    <DropdownMenu.Root onOpenChange={checkCodex}>
       <DropdownMenu.Trigger>
         {#snippet child({ props })}
           <Button
@@ -399,6 +455,22 @@
               />{/if}
           </DropdownMenu.Item>
         {/if}
+        {#if canContinue}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            disabled={codexMissing}
+            aria-describedby={codexMissing ? 'continue-codex-missing' : undefined}
+            onSelect={prepareContinuation}
+          >
+            <ArrowRightLeftIcon /> Continue in {nextAgent}…
+          </DropdownMenu.Item>
+          {#if codexMissing}
+            <p id="continue-codex-missing" class="text-muted-foreground max-w-56 px-2 pb-1 text-xs">
+              {CODEX_MISSING}
+            </p>
+          {/if}
+        {/if}
         {#if machines.several && !chat.movedTo && !codex && supportsMove(machines.get(machineId))}
           <DropdownMenu.Separator />
           <DropdownMenu.Item
@@ -442,6 +514,33 @@
         {/if}
       </DropdownMenu.Content>
     </DropdownMenu.Root>
+  {/if}
+{/snippet}
+
+<!-- The chats this one continued from and in (Continue in Codex / Claude), on its machine. -->
+{#snippet continuationLinks()}
+  {@const from = chat.continuationLinks.from}
+  {#if from || chat.continuationLinks.to.length > 0}
+    <div
+      class="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-1.5 text-xs"
+    >
+      {#if from}
+        <button
+          class="hover:text-foreground underline underline-offset-2"
+          onclick={() => tabs.openTab({ machineId, sessionId: from })}
+        >
+          Continued from {agentNameOf(runtimeOfChat(from))}
+        </button>
+      {/if}
+      {#each chat.continuationLinks.to as id (id)}
+        <button
+          class="hover:text-foreground underline underline-offset-2"
+          onclick={() => tabs.openTab({ machineId, sessionId: id })}
+        >
+          Continued in {agentNameOf(runtimeOfChat(id))}
+        </button>
+      {/each}
+    </div>
   {/if}
 {/snippet}
 
@@ -544,6 +643,7 @@
     {:else if notice}
       <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">{notice}</p>
     {/if}
+    {@render continuationLinks()}
   </header>
 {:else}
   <header class="shrink-0 border-b">
@@ -713,6 +813,7 @@
         {/if}
       </div>
     </div>
+    {@render continuationLinks()}
   </header>
 {/if}
 
@@ -760,3 +861,26 @@
   confirmLabel="End process"
   onConfirm={stopNow}
 />
+
+<ConfirmDialog
+  bind:open={confirmContinue}
+  title="Continue in {continuation?.agent ?? nextAgent}?"
+  description="This chat's session ends, and {continuation?.agent ??
+    nextAgent} starts a new chat in the same folder from a copy of this conversation, sent to {continuation?.agent ??
+    nextAgent}'s provider:"
+  confirmLabel="Continue in {continuation?.agent ?? nextAgent}"
+  onConfirm={continueNow}
+>
+  <ul class="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
+    <li>The chat's title and folder path</li>
+    <li>Messages and replies, subagents' too (very long ones shortened)</li>
+    <li>Tool calls, task lists and notes, trimmed to their first and last lines</li>
+    <li>Messages still waiting to be sent, as pending instructions</li>
+    <li>Newest first; in a long chat the oldest turns are left out</li>
+  </ul>
+  <p class="text-muted-foreground text-sm">
+    Images and thinking are not copied. The copy's file is deleted after {continuation?.agent ??
+      nextAgent}'s first good turn; what it read stays in its own chat, and this chat stays in your
+    history. Stop background tasks, /loop wake-ups and copies running outside Threadgarden first.
+  </p>
+</ConfirmDialog>

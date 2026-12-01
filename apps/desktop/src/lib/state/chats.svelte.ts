@@ -12,6 +12,7 @@ import {
   type ChatSummary,
   type ChatTask,
   type ChatTasksEvent,
+  type ContinuationLinks,
   type MovePeer,
   type QueuedMessage,
   type Result,
@@ -204,6 +205,11 @@ export class ChatState {
   /** `chat.items` events received but not yet applied (applied once per frame). */
   queued: ChatItemsEvent[] = [];
 
+  /** The chats this one continued from and in, on its machine (protocol 16). */
+  continuationLinks = $state<ContinuationLinks>({ to: [] });
+  /** The chat a Continue in … not yet confirmed as done goes to (reused by a retry); null when none. */
+  continuationTarget: string | null = null;
+
   constructor(readonly sessionId: string) {}
 }
 
@@ -266,6 +272,11 @@ export class ChatsState {
     api.on('chat.tasks', (e) => this.onTasks(e));
     api.on('shell.run', (e) => this.onShellRun(e));
     api.on('shell.output', (e) => this.onShellOutput(e));
+    // Protocol 16: a continuation started from or into an open chat (here or on another device).
+    api.on('chat.continuation', (e) => {
+      const chat = this.byId.get(e.sessionId);
+      if (chat) chat.continuationLinks = e.links;
+    });
     // v1.2: the bucket (and hold) of an open chat shows in its header.
     api.on('sessions.changed', (e) => this.refreshSummaries(e.sessionIds));
     api.onReconnect(() => this.resync());
@@ -409,6 +420,7 @@ export class ChatsState {
       // One that predates the queue list shows a queued message in the transcript at once.
       chat.queuedMessages = r.queued ?? [];
       chat.movedTo = r.movedTo ?? null;
+      chat.continuationLinks = r.continuationLinks ?? { to: [] };
       this.applyShellView(chat, r.shell ?? null);
       chat.seq = r.seq;
       chat.loaded = true;
@@ -588,6 +600,25 @@ export class ChatsState {
   withdraw = async (sessionId: string, messageId: string): Promise<ReturnedMessage> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     return this.api.request('chat.withdraw', { sessionId, messageId });
+  };
+
+  /** A confirmed, same-machine handoff; never queue it while the service is offline. */
+  continueWith = async (sessionId: string, targetSessionId: string): Promise<string> => {
+    if (!this.api || this.api.status !== 'open')
+      throw new Error("Connect to this chat's machine before continuing with another agent");
+    const result = await this.api.request('chat.continue', {
+      sessionId,
+      targetSessionId,
+      stopSource: true,
+    });
+    const source = this.byId.get(sessionId);
+    if (source?.continuationTarget === targetSessionId) source.continuationTarget = null;
+    if (source && !source.continuationLinks.to.includes(result.sessionId))
+      source.continuationLinks = {
+        ...source.continuationLinks,
+        to: [...source.continuationLinks.to, result.sessionId],
+      };
+    return result.sessionId;
   };
 
   /** Starts a chat in `cwd` with its first message; resolves to the new chat's id. */
