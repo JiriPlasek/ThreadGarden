@@ -6,7 +6,7 @@
  * `THREADGARDEN_E2E_SHOTS=<dir>` also saves screenshots of a few combinations there.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, resetTabs, serviceCall } from './helpers';
+import { openApp, opened, resetTabs, serviceCall } from './helpers';
 
 const DEFAULTS = {
   theme: 'system',
@@ -123,7 +123,8 @@ test('screenshots of a few combinations', async ({ page }) => {
 test('the Settings dialog is wide, and does not scroll sideways', async ({ page }) => {
   await openApp(page);
   const dialog = await openSettings(page);
-  await expect(dialog).toBeVisible();
+  // Measured only once it has zoomed in fully.
+  await opened(dialog);
   const box = await dialog.boundingBox();
   expect(box!.width).toBeGreaterThanOrEqual(900);
   const sideways = () => dialog.evaluate((d) => d.scrollWidth - d.clientWidth);
