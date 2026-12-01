@@ -297,3 +297,72 @@ describe('clean text', () => {
     expect(fences.length).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe('edges of the caps', () => {
+  const longestLine = (t: string) => Math.max(...t.split('\n').map((l) => l.length));
+
+  it('counts many images in one line, and keeps the file within the caps', () => {
+    const images = Array.from({ length: 2_000 }, (_, i) => ({
+      mediaType: 'image/png',
+      data: 'x',
+      number: i + 1,
+    }));
+    const text = continuationTranscript(source, [
+      { kind: 'user', id: 'u', text: 'Look', ts: 1, images },
+    ]);
+    expect(text).toContain('[2000 images: not copied; see the original chat]');
+    expect(text).not.toContain('Image #1:');
+    expect(text.length).toBeLessThanOrEqual(CONTINUATION_LIMITS.totalChars);
+  });
+
+  it('names a few images one by one', () => {
+    const images = [1, 2].map((number) => ({ mediaType: 'image/png', data: 'x', number }));
+    const text = continuationTranscript(source, [
+      { kind: 'user', id: 'u', text: 'Look', ts: 1, images },
+    ]);
+    expect(text).toContain('[Image #1: not copied');
+    expect(text).toContain('[Image #2: not copied');
+  });
+
+  it('keeps every line within the wrap, a 1,000-backtick run included', () => {
+    const run = '`'.repeat(1_000);
+    const text = continuationTranscript(source, [
+      user('u', `${run}\ninside\n${run}`),
+      tool('t', 'x', `${run}\nout`),
+    ]);
+    expect(longestLine(text)).toBeLessThanOrEqual(CONTINUATION_LIMITS.wrapChars);
+    expect(text).toContain('[1000 backticks]');
+  });
+
+  it('wraps at the narrowest width without looping on surrogate pairs', () => {
+    const text = continuationTranscript(source, [user('u', '😀a😀😀b')], {
+      limits: { wrapChars: 1 },
+    });
+    expect(text).toContain('😀');
+  });
+
+  it('points to an opening message that cannot fit even trimmed', () => {
+    const images = Array.from({ length: 10 }, (_, i) => ({
+      mediaType: 'image/png',
+      data: 'x',
+      number: i + 1,
+    }));
+    const items: ChatItem[] = [{ kind: 'user', id: 'u', text: 'R'.repeat(50_000), ts: 1, images }];
+    for (let i = 0; i < 30; i++) items.push(tool(`t${i}`, 'i', 'o'.repeat(2_000)));
+    const text = continuationTranscript(source, items, {
+      limits: { totalChars: 2_200, totalLines: 60 },
+    });
+    expect(text.length).toBeLessThanOrEqual(2_200);
+    expect(text.split('\n').length).toBeLessThanOrEqual(60);
+  });
+
+  it('removes C1 controls and bidirectional overrides', () => {
+    const text = continuationTranscript(source, [
+      user('u', 'safe‮txt.exe⁦x⁩'),
+      tool('t', 'x', 'a\u0085b\u009bc'),
+    ]);
+    expect(text).toContain('safetxt.exex');
+    expect(text).toContain('abc');
+    expect(text).not.toMatch(/[\u0080-\u009f‪-‮⁦-⁩]/);
+  });
+});

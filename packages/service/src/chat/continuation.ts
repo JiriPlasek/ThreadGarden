@@ -73,10 +73,15 @@ const tailOf = (s: string, n: number): string => {
 // eslint-disable-next-line no-control-regex -- terminal escapes are what this removes
 const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g;
 // eslint-disable-next-line no-control-regex -- control characters are what this removes
-const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-/** Line breaks as `\n` (a lone `\r` too), without terminal escapes or other control characters. */
+const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+/** Bidirectional marks, overrides and isolates, which can make text read other than it is. */
+const BIDI = /[؜‎‏‪-‮⁦-⁩]/g;
+/**
+ * Line breaks as `\n` (a lone `\r` too), without terminal escapes, C0 or C1
+ * control characters, or bidirectional controls.
+ */
 const clean = (text: string): string =>
-  text.replace(/\r\n?/g, '\n').replace(ANSI, '').replace(CONTROL, '');
+  text.replace(/\r\n?/g, '\n').replace(ANSI, '').replace(CONTROL, '').replace(BIDI, '');
 
 const lineCount = (text: string): number => {
   let n = 1;
@@ -106,13 +111,15 @@ const trimLines = (lines: string[], max: number): string[] => {
 
 /** A message: wrapped, then capped in characters and lines. */
 const trimMessage = (text: string, chars: number, lines: number, wrap: number): string => {
+  const width = Math.max(2, wrap);
   const wrapped = clean(text)
     .split('\n')
     .flatMap((line) => {
       const parts: string[] = [];
       let rest = line;
-      while (rest.length > wrap) {
-        const part = headOf(rest, wrap);
+      while (rest.length > width) {
+        // Always forward: a surrogate pair at the edge still moves on.
+        const part = headOf(rest, width) || rest.slice(0, 2);
         parts.push(part);
         rest = rest.slice(part.length);
       }
@@ -133,7 +140,9 @@ const trimTool = (text: string, maxChars: number, limits: ContinuationLimits): s
 };
 
 /** Fences `text` with more backticks than any run inside it, so nothing in it ends the block. */
-const fenced = (text: string, info = ''): string => {
+const fenced = (raw: string, info = ''): string => {
+  // A very long run is shown by its length, so the fence (one longer) stays short.
+  const text = raw.replace(/`{51,}/g, (run) => `[${run.length} backticks]`);
   let longest = 0;
   for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
   const fence = '`'.repeat(Math.max(3, longest + 1));
@@ -161,9 +170,14 @@ const section = (item: ChatItem, tag: string, limits: ContinuationLimits): strin
     );
   switch (item.kind) {
     case 'user': {
-      const images = (item.images ?? []).map(
-        (image, i) => `[Image #${image.number ?? i + 1}: not copied; see the original chat]`,
-      );
+      const all = item.images ?? [];
+      // A few are named (the message may refer to them); many are counted.
+      const images =
+        all.length > 3
+          ? [`[${all.length} images: not copied; see the original chat]`]
+          : all.map(
+              (image, i) => `[Image #${image.number ?? i + 1}: not copied; see the original chat]`,
+            );
       return [h('User'), message(item.text), ...images].join('\n\n');
     }
     case 'assistantText':
@@ -321,12 +335,15 @@ export const continuationTranscript = (
       const [first, ...rest] = turn;
       const room: Budget = { ...budget };
       spend(turnHead(n, rest.length), room);
-      const opening =
+      const trimmed =
         section(first!, tag, {
           ...limits,
           messageChars: Math.min(limits.messageChars, Math.floor(room.chars / 3)),
           messageLines: Math.min(limits.messageLines, Math.floor(room.lines / 3)),
         }) ?? '';
+      // Still too long (a cap far below the defaults): a pointer to it instead, if even that fits.
+      const pointer = `### ${tag} (This turn's opening message is too long to include; see the original chat.)`;
+      const opening = [trimmed, pointer].find((t) => t && fits(t, room)) ?? '';
       if (opening) spend(opening, room);
       const tail: string[] = [];
       let taken = 0;
