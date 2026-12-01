@@ -5,19 +5,25 @@
   import ImageThumbnail from './ImageThumbnail.svelte';
   import XIcon from '@lucide/svelte/icons/x';
 
-  /** Attachment tiles beside positional badges; only drafts offer removal. */
+  /**
+   * Attachment tiles beside positional badges; only drafts offer removal. A sent
+   * message's tiles repeat its inline badges, so they stay out of the tab order
+   * (`tabbable = false`): one tab stop per attachment, the badge, opens the same preview.
+   */
   let {
     images,
     numbers = [],
     onRemove,
     pastes = [],
     onRemovePaste,
+    tabbable = true,
   }: {
     images: readonly ImageRef[];
     numbers?: number[];
     onRemove?: (i: number) => void;
     pastes?: { number: number; text: string }[];
     onRemovePaste?: (number: number) => void;
+    tabbable?: boolean;
   } = $props();
   let preview = $state<{
     image: ImageRef;
@@ -35,6 +41,7 @@
         <li class="group relative">
           <button
             type="button"
+            tabindex={tabbable ? undefined : -1}
             aria-label="Preview image {numbers[i] ?? i + 1}"
             onmouseenter={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
@@ -90,6 +97,7 @@
             ariaLabel="Preview pasted text {paste.number}"
             text={paste.text}
             tile
+            {tabbable}
           />
           {#if onRemovePaste}<button
               type="button"

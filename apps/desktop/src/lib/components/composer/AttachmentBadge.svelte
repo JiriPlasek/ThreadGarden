@@ -8,6 +8,7 @@
     text,
     missing = false,
     tile = false,
+    tabbable = true,
     ariaLabel = label,
   }: {
     label: string;
@@ -15,6 +16,7 @@
     text?: string;
     missing?: boolean;
     tile?: boolean;
+    tabbable?: boolean;
     ariaLabel?: string;
   } = $props();
   let anchor = $state<{ left: number; top: number } | null>(null);
@@ -72,6 +74,7 @@
     ? 'relative block size-14 overflow-hidden rounded border bg-background text-left'
     : 'rounded bg-sky-500/15 px-0.5 text-sky-900 dark:text-sky-200'}
   aria-label={ariaLabel}
+  tabindex={tabbable ? undefined : -1}
   onmouseenter={show}
   onmouseleave={hide}
   onfocus={show}

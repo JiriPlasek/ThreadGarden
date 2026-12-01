@@ -222,8 +222,12 @@ describe('sent attachment badges', () => {
     });
     const messages = screen.getByLabelText('Messages');
     expect(messages.textContent).toContain(original);
-    // An old message without positional tags keeps both thumbnails.
-    expect(within(messages).getAllByRole('img', { name: /Attached image/ })).toHaveLength(2);
+    // An old message without positional tags keeps both pictures, as large as before:
+    // nothing else shows them, so they are not hover-to-see tiles.
+    const pictures = within(messages).getAllByRole('img', { name: 'Attached image' });
+    expect(pictures).toHaveLength(2);
+    for (const picture of pictures) expect(picture.classList).toContain('max-h-32');
+    expect(within(messages).queryByRole('button', { name: /Preview image/ })).toBeNull();
     expect(within(messages).queryByRole('button', { name: /Pasted text|Image #/ })).toBeNull();
   });
   it('shows an image on the tag it was sent with and pins a pasted-text preview on click', async () => {
@@ -241,6 +245,12 @@ describe('sent attachment badges', () => {
     const messages = screen.getByLabelText('Messages');
     expect(within(messages).queryByRole('button', { name: '[Image #1]' })).toBeNull();
     expect(within(messages).getByRole('img', { name: 'Attached image 2' })).toBeTruthy();
+    // Each attachment is one tab stop: the inline badge; its tile is a mouse shortcut.
+    expect(within(messages).getByRole('button', { name: 'Preview image 2' }).tabIndex).toBe(-1);
+    expect(within(messages).getByRole('button', { name: 'Preview pasted text 1' }).tabIndex).toBe(
+      -1,
+    );
+    expect(within(messages).getByRole('button', { name: '[Image #2]' }).tabIndex).toBe(0);
     const tiles = within(messages).getByRole('list', { name: 'Attached pasted text' });
     await userEvent.click(within(tiles).getByRole('button', { name: 'Preview pasted text 1' }));
     expect(screen.getByRole('tooltip').textContent).toBe(paste);
@@ -257,5 +267,33 @@ describe('sent attachment badges', () => {
     expect(screen.getByRole('tooltip').textContent).toBe(paste);
     await userEvent.click(screen.getByRole('textbox', { name: /message/i }));
     expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+  it('numbers only the images that have a number, and keeps untagged ones large', async () => {
+    await renderChat({
+      items: [
+        {
+          kind: 'user',
+          id: 'mixed',
+          ts: 0,
+          text: 'see [Image #1]',
+          images: [
+            { mediaType: 'image/png', data: 'YWJj', number: 1 },
+            { mediaType: 'image/png', data: 'ZGVm' },
+          ],
+        },
+      ],
+    });
+    const messages = screen.getByLabelText('Messages');
+    const tiles = within(messages).getByRole('list', { name: 'Attached images' });
+    expect(
+      within(tiles)
+        .getAllByRole('img')
+        .map((img) => img.getAttribute('alt')),
+    ).toEqual(['Attached image 1']);
+    // The text's [Image #1] is the other image: this one gets no number of its own.
+    const loose = within(messages).getByRole('img', { name: 'Attached image' });
+    expect(tiles.contains(loose)).toBe(false);
+    expect(loose.classList).toContain('object-contain');
+    expect(within(messages).getAllByText('#1')).toHaveLength(1);
   });
 });

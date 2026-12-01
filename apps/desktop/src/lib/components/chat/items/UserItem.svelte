@@ -6,14 +6,16 @@
   import { chatActions } from '../context';
   import UserText from './UserText.svelte';
   import Attachments from '../../composer/Attachments.svelte';
-  import { activePastes, restoreMessage } from '../../composer/tags';
+  import { activePastes, restoreMessage, taggedImages, untaggedImages } from '../../composer/tags';
 
   /**
    * A user message. Top-level messages offer "Fork from this message" (spec §6.4);
    * very long pastes are clamped until expanded. Threadgarden's own note in a
    * moved chat (ruling R4) is labelled, so it doesn't read as the owner's words.
    * A message read from an away machine's copy has no images, only how many
-   * it had (`imageCount`), which is said instead.
+   * it had (`imageCount`), which is said instead. Attachments a tag in the text
+   * stands for get tiles; images without one (sent from a terminal, say) have nothing
+   * else showing them, so they stay large.
    */
   let {
     item,
@@ -29,6 +31,13 @@
   const message = $derived(restoreMessage(item.text));
   const display = $derived(message.text);
   const pastes = $derived(activePastes(message.text, message.attachments));
+  const tagged = $derived(
+    Object.entries(taggedImages(display, item.images ?? [])).map(([n, image]) => ({
+      number: Number(n),
+      image,
+    })),
+  );
+  const untagged = $derived(untaggedImages(display, item.images ?? []));
   const long = $derived(display.length > LONG);
   const fromThreadgarden = $derived(isThreadgardenNote(item.text));
   const forkLabel = $derived(
@@ -54,13 +63,27 @@
       >{expanded ? 'Show less' : `Show all ${display.length.toLocaleString()} characters`}</button
     >
   {/if}
-  {#if item.images?.length || pastes.length}
+  {#if tagged.length || pastes.length}
     <div class="mt-1.5">
       <Attachments
-        images={item.images ?? []}
-        numbers={item.images?.map((image, i) => image.number ?? i + 1)}
+        images={tagged.map((t) => t.image)}
+        numbers={tagged.map((t) => t.number)}
         {pastes}
+        tabbable={false}
       />
+    </div>
+  {/if}
+  {#if untagged.length > 0}
+    <div class="mt-1.5 flex flex-wrap gap-1.5">
+      {#each untagged as img, i (i)}
+        <img
+          src="data:{img.mediaType};base64,{img.data}"
+          alt={img.number === undefined ? 'Attached image' : `Attached image ${img.number}`}
+          decoding="async"
+          loading="lazy"
+          class="max-h-32 max-w-48 rounded border object-contain"
+        />
+      {/each}
     </div>
   {/if}
   {#if !item.images?.length && item.imageCount}
