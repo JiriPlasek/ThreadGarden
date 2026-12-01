@@ -124,6 +124,8 @@ export type SessionHostDeps = {
   sentImages?: LiveSessionDeps['sentImages'];
   /** Handed to every session (see `LiveSessionDeps.onReturned`). */
   onReturned?: LiveSessionDeps['onReturned'];
+  /** Handed to every session (see `LiveSessionDeps.readableDirs`). */
+  readableDirs?: LiveSessionDeps['readableDirs'];
   /** Handed to every session (see `LiveSessionDeps.onMcpChange`). */
   onMcpChange?: LiveSessionDeps['onMcpChange'];
   /** Handed to every session (see `LiveSessionDeps.machineName`). */
@@ -193,16 +195,12 @@ export class SessionHost {
     this.reclaimTimer = undefined;
   }
 
-  /**
-   * `sessionId` is the client's own id for the chat; none, and the session picks one.
-   * `additionalDirectories`: folders the first process may also read (Claude only).
-   */
+  /** `sessionId` is the client's own id for the chat; none, and the session picks one. */
   create(
     cwd: string,
     firstMessage: UserInput,
     choices: SessionChoices = {},
     sessionId?: string,
-    additionalDirectories?: string[],
   ): LiveSession {
     const asked = choices.permissionMode ?? this.deps.getSettings().defaultPermissionMode;
     const refused = asked === 'bypassPermissions' && this.deps.canBypass?.() === false;
@@ -213,7 +211,6 @@ export class SessionHost {
         ...choices,
         permissionMode: refused ? 'default' : asked,
         ...(sessionId === undefined ? {} : { sessionId }),
-        ...(additionalDirectories?.length ? { additionalDirectories } : {}),
       }),
     );
     if (refused) s.note('warning', ROOT_BYPASS_NOTE);
@@ -612,6 +609,7 @@ export class SessionHost {
       onPermissionMode,
       sentImages,
       onReturned,
+      readableDirs,
       onMcpChange,
       machineName,
       onLogin,
@@ -647,6 +645,7 @@ export class SessionHost {
       ...(onPermissionMode ? { onPermissionMode } : {}),
       ...(sentImages ? { sentImages } : {}),
       ...(onReturned ? { onReturned } : {}),
+      ...(readableDirs ? { readableDirs } : {}),
       ...(onMcpChange ? { onMcpChange } : {}),
       ...(machineName ? { machineName } : {}),
       ...(onLogin ? { onLogin } : {}),

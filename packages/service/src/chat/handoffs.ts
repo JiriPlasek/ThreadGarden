@@ -49,6 +49,11 @@ export class Handoffs {
     return path.join(this.dirOf(target), 'history.md');
   }
 
+  /** The folder a target may read while its history waits for it; undefined once it is gone. */
+  readableDirs(target: string): string[] | undefined {
+    return this.waiting.has(target) ? [this.dirOf(target)] : undefined;
+  }
+
   /** Writes (or replaces) the target's file; it is removed after the target's first good turn. */
   async write(target: string, text: string): Promise<string> {
     await mkdir(this.deps.dir, { recursive: true, mode: 0o700 });

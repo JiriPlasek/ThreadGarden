@@ -219,6 +219,12 @@ export type LiveSessionDeps = {
    * emitted, so they are in the saved draft first. A throw is reported.
    */
   onReturned?: (sessionId: string, messages: ReturnedMessage[]) => void;
+  /**
+   * Folders beyond its own a Claude chat's process may read without asking
+   * (`additionalDirectories`), asked each time a process starts: a continuation
+   * target keeps its history's folder until the history is gone.
+   */
+  readableDirs?: (sessionId: string) => string[] | undefined;
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -257,11 +263,6 @@ export type LiveSessionOptions = LiveSessionDeps &
     log?: EventLog;
     /** For `resume`: the store a chat moved here lives in (`move/store.ts`). */
     sessionStore?: SessionStore;
-    /**
-     * For `create`: folders the first process may also read (`StartOptions`).
-     * Not a choice: a resume or restart never gets them again.
-     */
-    additionalDirectories?: string[];
   };
 
 export type LiveSnapshot = {
@@ -516,12 +517,7 @@ export class LiveSession {
     const s = new LiveSession(opts);
     s.id = opts.sessionId ?? `${isCodexModel(opts.model) ? 'codex-' : ''}${randomUUID()}`;
     s.dir = cwd;
-    s.startProcess({
-      sessionId: s.id,
-      ...(opts.additionalDirectories?.length
-        ? { additionalDirectories: opts.additionalDirectories }
-        : {}),
-    });
+    s.startProcess({ sessionId: s.id });
     s.send(firstMessage);
     return s;
   }
@@ -1076,16 +1072,17 @@ export class LiveSession {
 
   // ── process ─────────────────────────────────────────────────────────────
 
-  private startProcess(
-    extra: Pick<StartOptions, 'sessionId' | 'resume' | 'sessionStore' | 'additionalDirectories'>,
-  ): void {
+  private startProcess(extra: Pick<StartOptions, 'sessionId' | 'resume' | 'sessionStore'>): void {
     const { adapter, claudePath, env, promptSuggestions } = this.deps;
+    // Asked at every start (a create, a resume, a restart), so a grant ends with its reason.
+    const dirs = isCodexSession(this.id) ? undefined : this.deps.readableDirs?.(this.id);
     const session = adapter.start({
       cwd: this.dir,
       env,
       claudePath,
       canUseTool: this.canUseTool,
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
+      ...(dirs?.length ? { additionalDirectories: dirs } : {}),
       ...this.chosen,
       ...extra,
     });
@@ -1829,10 +1826,10 @@ export class LiveSession {
     this.out({ event: 'messagesReturned', data: { sessionId: this.id, messages: back } });
   }
 
-  /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   /** The last `result` was a success (`onTurnEnded`). */
   private resultOk = true;
 
+  /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   private turnEnded(): void {
     const at = this.deps.now();
     // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.

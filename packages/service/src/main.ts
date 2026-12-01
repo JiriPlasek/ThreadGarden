@@ -1019,6 +1019,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       const sessionHost: SessionHost = new SessionHost({
         adapter,
+        // A continuation target may read its history's folder, on every start, while it waits.
+        readableDirs: (id) => handoffs.readableDirs(id),
         registry: opened,
         claudePath: () => {
           const c = claude.current;
