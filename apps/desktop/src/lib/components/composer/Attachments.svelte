@@ -2,6 +2,7 @@
   import type { ImageRef } from '@threadgarden/protocol';
   import AttachmentBadge from './AttachmentBadge.svelte';
   import AttachmentPreview from './AttachmentPreview.svelte';
+  import ImageThumbnail from './ImageThumbnail.svelte';
   import XIcon from '@lucide/svelte/icons/x';
 
   /** Attachment tiles beside positional badges; only drafts offer removal. */
@@ -58,8 +59,8 @@
             onmouseleave={() => (preview = null)}
             onblur={() => (preview = null)}
           >
-            <img
-              src="data:{img.mediaType};base64,{img.data}"
+            <ImageThumbnail
+              image={img}
               alt="Attached image {numbers[i] ?? i + 1}"
               class="size-14 rounded border object-cover"
             />
