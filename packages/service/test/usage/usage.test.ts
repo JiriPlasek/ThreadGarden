@@ -398,6 +398,19 @@ describe('UsageTracker', () => {
     expect(t.isRefused('a')).toBe(false);
   });
 
+  it('publishes a repeated refusal of a refused chat only once, but remembers when it was', () => {
+    const t = tracker();
+    t.observeEvent('a', { status: 'rejected' });
+    expect(emitted).toHaveLength(1);
+    now = T0 + 100;
+    t.noteRefusal('a');
+    t.observeEvent('a', { status: 'rejected' });
+    expect(emitted).toHaveLength(1);
+    expect(t.state().refused).toEqual([{ sessionId: 'a', at: T0 + 100 }]);
+    t.noteRefusal('b');
+    expect(emitted).toHaveLength(2);
+  });
+
   it('a reset that has passed no longer limits', () => {
     const t = tracker();
     t.observeEvent('a', { status: 'rejected', rateLimitType: 'five_hour', resetsAt: T0 + 60_000 });

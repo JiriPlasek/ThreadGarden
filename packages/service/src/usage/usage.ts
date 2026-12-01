@@ -603,9 +603,10 @@ export class UsageTracker {
   private markRefused(sessionId: string, now: number): boolean {
     this.refusedThisTurn.add(sessionId);
     const known = this.refused.get(sessionId);
-    if (known?.at === now) return false;
-    this.refused.set(sessionId, { sessionId, at: now });
-    return true;
+    // A repeated refusal moves `at` on (an older reply is no recovery from it), but the
+    // UI shows only that the chat is refused: nothing to publish.
+    this.refused.set(sessionId, { ...known, sessionId, at: now });
+    return !known;
   }
 
   /** Stores a window (always: its observed time moves on); true when what the UI shows changed. */
