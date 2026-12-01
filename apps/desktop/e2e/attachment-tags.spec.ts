@@ -86,16 +86,27 @@ test('sent previews escape virtual-list clipping and follow badges near the top 
   });
   await box.press('Enter');
   await expect(box).toHaveText('');
-  await box.fill('context '.repeat(400));
-  await box.press('Enter');
-  await expect(box).toHaveText('');
+  // Well over a screen below the badge, so it can scroll to the top. One long
+  // message isn't: past 3,000 characters it's clamped, and how far it reaches
+  // depends on the fonts' wrapping.
+  for (let i = 0; i < 3; i++) {
+    await box.fill('context '.repeat(350));
+    await box.press('Enter');
+    await expect(box).toHaveText('');
+  }
   const messages = page.getByLabel('Messages', { exact: true });
-  const badge = messages.getByRole('button', { name: '[Pasted text #1 +100 lines]', exact: true });
+  // The newest: a retry on CI sends the same paste again.
+  const badge = messages
+    .getByRole('button', { name: '[Pasted text #1 +100 lines]', exact: true })
+    .last();
   await badge.scrollIntoViewIfNeeded();
   const offset = (await badge.boundingBox())!.y - (await messages.boundingBox())!.y - 24;
   await messages.evaluate((el, offset) => {
     el.scrollTop += offset;
   }, offset);
+  const nearTop = async () =>
+    Math.round((await badge.boundingBox())!.y - (await messages.boundingBox())!.y);
+  await expect.poll(nearTop).toBeLessThan(60);
   await badge.click();
   await page.mouse.move(300, 100);
   const popup = page.getByRole('tooltip', { name: '[Pasted text #1 +100 lines]', exact: true });

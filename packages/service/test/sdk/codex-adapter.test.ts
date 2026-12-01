@@ -792,13 +792,16 @@ describe('Codex provider', () => {
         }),
       ),
     );
-    expect(session.snapshot(100).items).toContainEqual(
-      expect.objectContaining({
-        kind: 'toolCall',
-        toolUseId: 'shell',
-        status: 'running',
-        resultText: 'hello',
-      }),
+    // Output deltas are batched, so "lo" can land after the reasoning text.
+    await vi.waitFor(() =>
+      expect(session.snapshot(100).items).toContainEqual(
+        expect.objectContaining({
+          kind: 'toolCall',
+          toolUseId: 'shell',
+          status: 'running',
+          resultText: 'hello',
+        }),
+      ),
     );
     c.event('item/completed', {
       item: { id: 'reason', type: 'reasoning', summary: ['Checking the result'] },
