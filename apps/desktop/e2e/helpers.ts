@@ -23,6 +23,18 @@ export const openApp = async (page: Page): Promise<void> => {
   });
 };
 
+/**
+ * Waits until a dialog has finished opening. Dialogs zoom in from 95%, so a
+ * slow runner measuring one mid-zoom reads it, or what's inside, at the wrong
+ * size.
+ */
+export const opened = async (dialog: Locator): Promise<void> => {
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate(async (el) => {
+    await Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished));
+  });
+};
+
 /** One request to a mock service over its WebSocket, from the test process. */
 const mockCall = async <T>(
   port: number,

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openApp, resetTabs } from './helpers';
+import { openApp, opened, resetTabs } from './helpers';
 
 test.beforeEach(resetTabs);
 
@@ -23,6 +23,8 @@ test('bypass requires confirmation in the chat header and New chat; Cancel keeps
   const confirmation = page.getByRole('alertdialog', { name: 'Enable bypass permissions?' });
   await expect(confirmation).toBeVisible();
   await expect(headerMode).toHaveValue('plan');
+  // Measured only once it has zoomed in fully.
+  await opened(confirmation);
   // Each button is as wide as its label, inside the dialog.
   const enable = confirmation.getByRole('button', {
     name: 'Enable bypass permissions',
