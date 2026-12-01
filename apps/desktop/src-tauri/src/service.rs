@@ -10,6 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -37,9 +38,13 @@ pub const NODE_WARNING_FLAG: &str = "--disable-warning=ExperimentalWarning";
 /// memory, a failed assertion) ends the process at once, without a line in
 /// `service.log`: only stderr hears why.
 const STDERR_LOG: &str = "service-stderr.log";
-/// Past this size the stderr log is moved to `service-stderr.1.log` (replacing it)
-/// when the next service starts.
+/// Where the stderr log's text goes when it outgrows `STDERR_LOG_MAX_BYTES`
+/// (replacing what was there), so the two together stay near twice that.
+const STDERR_LOG_KEPT: &str = "service-stderr.1.log";
 const STDERR_LOG_MAX_BYTES: u64 = 1024 * 1024;
+/// How often the stderr log of a service this app started is checked against its
+/// bound while it runs: a service can run for weeks without a new start.
+const STDERR_LOG_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// The service's instance lock in its data dir, holding the holder's pid
 /// (`acquireInstanceLock` in `packages/service/src/discovery.ts`).
 const LOCK_FILE: &str = "service.lock";
@@ -221,11 +226,23 @@ pub fn spawn_detached(target: &LaunchTarget, dirs: &DataDirs) -> Result<u32, Str
     if let Some(mut f) = stderr_log {
         let _ = writeln!(f, "--- {} the service started (pid {pid})", log_time());
     }
+    let (exited, until_exit) = std::sync::mpsc::channel::<()>();
+    let bounded = logs.clone();
+    std::thread::spawn(move || {
+        // Every interval until the thread below drops its sender: the service exited.
+        while let Err(RecvTimeoutError::Timeout) =
+            until_exit.recv_timeout(STDERR_LOG_CHECK_INTERVAL)
+        {
+            let _ = bound_stderr_log(&bounded);
+        }
+    });
     let data_dir = dirs.dir.clone();
     // Reap the child if it exits while the app runs (no zombie on Unix); the
-    // service outlives the app otherwise, and this thread simply ends with it.
+    // service outlives the app otherwise, and these threads simply end with it.
     std::thread::spawn(move || {
-        if let Ok(status) = child.wait() {
+        let status = child.wait();
+        drop(exited);
+        if let Ok(status) = status {
             log_exit(&data_dir, pid, status);
         }
     });
@@ -237,15 +254,35 @@ fn log_time() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// The stderr log, opened for appending; a large one is moved aside first.
+/// The stderr log, opened for appending (the handle the service inherits); a
+/// large one is bounded first.
 fn open_stderr_log(logs: &Path) -> std::io::Result<File> {
     std::fs::create_dir_all(logs)?;
+    let _ = bound_stderr_log(logs);
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join(STDERR_LOG))
+}
+
+/// Keeps the stderr log near `STDERR_LOG_MAX_BYTES`: past it, its text is
+/// copied to `STDERR_LOG_KEPT` and the log emptied. Copied and truncated, not
+/// renamed: a running service writes through its own handle, which a rename
+/// would carry along to the kept file, growing that one without bound instead.
+/// That handle appends (`O_APPEND`, `FILE_APPEND_DATA`), so after the truncation
+/// its writes land at the new end, not at their old offset. A line written
+/// between the copy and the truncation is lost.
+fn bound_stderr_log(logs: &Path) -> std::io::Result<()> {
     let path = logs.join(STDERR_LOG);
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > STDERR_LOG_MAX_BYTES) {
-        // A service still running keeps writing to the moved file, which is fine.
-        let _ = std::fs::rename(&path, logs.join("service-stderr.1.log"));
+    if std::fs::metadata(&path)?.len() <= STDERR_LOG_MAX_BYTES {
+        return Ok(());
     }
-    OpenOptions::new().create(true).append(true).open(path)
+    // Opened by hand, not `fs::copy`: std's open shares read, write and delete
+    // on Windows, so it works while the service holds the file open.
+    let mut from = File::open(&path)?;
+    let mut to = File::create(logs.join(STDERR_LOG_KEPT))?;
+    std::io::copy(&mut from, &mut to)?;
+    OpenOptions::new().write(true).open(&path)?.set_len(0)
 }
 
 /// The live process holding the data dir's instance lock, unless it is `pid`.
@@ -447,6 +484,9 @@ pub async fn connect(
     start_timeout: Duration,
     launch: impl FnOnce() -> Result<(), String>,
 ) -> Result<Connection, String> {
+    // A service an earlier run of the app started has no thread here bounding
+    // its stderr log: this keeps it bounded at least at every connect.
+    let _ = bound_stderr_log(&dirs.dir.join("logs"));
     if let Some((d, h)) = answering(dirs).await {
         check_protocol(&h)?;
         return Ok(connection(&d, &h, app_version));
@@ -808,6 +848,32 @@ mod tests {
         assert_eq!(other_lock_holder(dir.path(), me + 1), Some(me));
         std::fs::write(dir.path().join(LOCK_FILE), "not a pid").unwrap();
         assert_eq!(other_lock_holder(dir.path(), 1), None);
+    }
+
+    /// A service that runs for weeks never starts again: its stderr log is bounded
+    /// while it holds it open, and it goes on appending to the emptied file.
+    #[test]
+    fn a_large_stderr_log_is_bounded_while_the_service_holds_it_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        // The same kind of handle the service inherits.
+        let mut held = open_stderr_log(&logs).unwrap();
+        let big = vec![b'x'; STDERR_LOG_MAX_BYTES as usize + 1];
+        held.write_all(&big).unwrap();
+
+        bound_stderr_log(&logs).unwrap();
+        held.write_all(b"after\n").unwrap();
+        drop(held);
+
+        assert_eq!(std::fs::read(logs.join(STDERR_LOG_KEPT)).unwrap(), big);
+        assert_eq!(
+            std::fs::read(logs.join(STDERR_LOG)).unwrap(),
+            b"after\n",
+            "appended at the new end, with no hole where the old text was"
+        );
+        // Under the bound, nothing moves.
+        bound_stderr_log(&logs).unwrap();
+        assert_eq!(std::fs::read(logs.join(STDERR_LOG)).unwrap(), b"after\n");
     }
 
     #[test]
