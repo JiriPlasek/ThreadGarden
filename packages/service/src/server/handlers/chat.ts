@@ -685,7 +685,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     ) {
       return { projection: cached.projection, revision };
     }
-    const v = await view(sessionId, true);
+    const v = await view(sessionId, { timeline: true });
     const status = host.get(sessionId)?.status;
     const projection = projectTimeline(
       v.items,
