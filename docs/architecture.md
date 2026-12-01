@@ -79,7 +79,8 @@ window never stops a running agent.
 checks that its pid is alive and that `hello` answers on the advertised port,
 and otherwise starts the service detached (Windows: a new process group with
 no console, breaking away from the app's job object when allowed; Unix: a new
-session via `setsid`; stdio to the null device) and waits up to 15 s for a
+session via `setsid`; stdin and stdout to the null device, stderr appended to
+`logs/service-stderr.log`) and waits up to 15 s for a
 live `service.json` whose service answers (up to 10 minutes while the
 service copies pahub's database, which it does before it listens: about 4 s
 per 160 MB). The service takes a lock file in
@@ -125,6 +126,31 @@ and the start-on-login entry are not migrated.
 exception and keeps running (one stray error must not end every agent); only
 a burst of more than 10 uncaught exceptions in a minute ends the process.
 Shutdown runs every step even if one fails, and always releases the lock.
+
+**Why a service stopped.** `logs/service.log` in the data dir has a
+`service started on 127.0.0.1:<port> (pid <pid>)` line at every start and,
+for every shutdown, `stopping: <reason>` (idle, `service.shutdown`, a signal)
+and then `stopped`. A death without those lines was not a shutdown: a fatal
+error in Node itself (out of memory, a failed assertion) or a kill. For a
+service the app started, the app appends `the service (pid <pid>) exited:
+<exit code>` to `service.log` when that happens while it runs (as `info`
+when another service holds the data dir's lock and answers: two starts raced
+and the extra one exited, which the service also logs as `not started`; as
+`warn` when the lock names a live process that never answers as a service,
+which may have taken a dead service's pid), and the
+service's stderr, where Node prints a fatal error, is kept in
+`logs/service-stderr.log` (each start marked before the spawn and again with
+its pid). Past 1 MB that file's last 1 MB is copied to `service-stderr.1.log`
+(after a line saying how much was cut) and the file emptied, at a start, at
+every connect and every 10 minutes while the app that started the service
+runs, so the two stay near 2 MB in all.
+A headless machine's service is not started by the app, so the app keeps
+neither for it. On Linux, a WSL worker included, it runs as the systemd user
+unit `threadgarden`, whose journal keeps both its stderr and its exit status
+(`journalctl --user -u threadgarden`). A native Windows worker, started by
+`threadgarden start` (and by the startup entry at sign-in) as a hidden
+detached process, keeps neither: only its own lines in `service.log`
+(`%APPDATA%\threadgarden\logs`) tell why it stopped.
 
 **Versions.** `hello` exchanges the protocol version and the service version.
 The local service must speak exactly the app's protocol (13); any other

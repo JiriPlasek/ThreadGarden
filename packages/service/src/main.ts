@@ -335,6 +335,17 @@ const whichOnPath = (name: string): string | undefined => {
   return undefined;
 };
 
+/**
+ * `startService`'s refusal when another service holds the data dir's lock: that
+ * one runs on, so this is no failure of the service (two starts raced, say).
+ */
+export class AlreadyRunningError extends Error {
+  constructor() {
+    super('Threadgarden service is already running for this data directory');
+    this.name = 'AlreadyRunningError';
+  }
+}
+
 export const startService = async (opts: StartOptions): Promise<ServiceHandle> => {
   const { dataDir } = opts;
   const clock = opts.clock ?? Date.now;
@@ -361,7 +372,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     await migrateDataDir({ dataDir, legacyDir: opts.legacyDataDir, log: (m) => log.info(m) });
   }
   const lock = await acquireInstanceLock(dataDir);
-  if (!lock) throw new Error('Threadgarden service is already running for this data directory');
+  if (!lock) throw new AlreadyRunningError();
 
   const token = opts.token ?? randomBytes(32).toString('hex');
   const router = new Router(log);
@@ -1621,9 +1632,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
    * Stops everything. Every step runs even if an earlier one throws, and the
    * lock release, the log flush and the closed callbacks (the process exit)
    * always follow: a half-closed service must never keep the data dir locked.
+   * Why it stops, and that it got to the end, go in the log: a death that
+   * leaves neither line was not a shutdown.
    */
-  const close = (): Promise<void> => {
+  const close = (reason: string): Promise<void> => {
     closing ??= (async () => {
+      log.info(`stopping: ${reason}`);
       try {
         clearTimer(timer);
         await step('scheduled sends', () => scheduled?.dispose());
@@ -1657,6 +1671,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         await step('database', () => db?.close());
       } finally {
         await step('lock', () => lock.release());
+        log.info('stopped');
         await step('log', () => log.flush());
         for (const cb of closedCallbacks) await step('closed callback', cb);
       }
@@ -1700,8 +1715,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     if (liveCount() > 0 || localClients + remoteClients > 0 || sendsPending() || awayWaiting()) {
       lastActive = clock();
     } else if (!headless && !phoneAccessOn && clock() - lastActive >= IDLE_EXIT_MS) {
-      log.info('idle for 30 minutes, exiting');
-      void close();
+      void close('idle for 30 minutes');
     }
   }, IDLE_CHECK_MS);
   timer.unref?.();
@@ -1711,7 +1725,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     'service.shutdown',
     async () => {
       host?.stopAll();
-      setImmediate(() => void close());
+      setImmediate(() => void close('a local client asked it to shut down (service.shutdown)'));
       return {};
     },
     { localOnly: true },
@@ -1728,13 +1742,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   );
 
   if (opts.installSignalHandlers ?? true) {
-    for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void close());
+    for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+      process.once(sig, () => void close(`received ${sig}`));
+    }
   }
 
   // Last: nothing may be left that could fail once an update has been called done.
   startupFinished = true;
   reconcileOnce();
-  log.info(`service started on 127.0.0.1:${wsServer.port}`);
+  log.info(`service started on 127.0.0.1:${wsServer.port} (pid ${process.pid})`);
   return {
     port: wsServer.port,
     token,
@@ -1749,7 +1765,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       return remote ? { addresses: [...remote.addresses], port: remote.port } : undefined;
     },
     broadcast: (e) => broadcastRef.fn(e),
-    close,
+    close: () => close('closed by its host'),
     onClosed: (cb) => void closedCallbacks.push(cb),
   };
 };
