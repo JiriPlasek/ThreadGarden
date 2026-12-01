@@ -31,6 +31,7 @@
     supportsClaudeLogin,
     supportsMcp,
     supportsMcpConfig,
+    supportsCodexFork,
     supportsShell,
   } from '#lib/projects.js';
   import { copyText } from '#lib/native.js';
@@ -51,6 +52,7 @@
   import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
+  import { forkableMessages } from './forkable';
   import RequestCard from './items/RequestCard.svelte';
   import MessageList from './MessageList.svelte';
   import TimelineView from './TimelineView.svelte';
@@ -276,6 +278,16 @@
       });
   };
 
+  /**
+   * Codex forks through a finished turn: only the messages of turns that ended
+   * without an error offer it (one still running would fail), and only where
+   * the chat's service can fork Codex chats at all.
+   */
+  const forkOn = $derived(!readOnly && (!isCodexChat(sessionId) || supportsCodexFork(entry)));
+  const forkableOf = $derived.by(() => (isCodexChat(sessionId) ? forkableMessages() : undefined));
+  const codexForkable = $derived(chat && forkableOf?.(chat.items));
+  const canFork = $derived(codexForkable && ((id: string) => codexForkable.has(id)));
+
   const requests: RequestActions = {
     respond: (p, answers) => chats.respond(sessionId, p, answers),
     decision: (requestId) => chats.get(sessionId)?.decisions.get(requestId),
@@ -292,7 +304,10 @@
 
   // ── sending and resume safety ───────────────────────────────────────────
 
+  let sendingMessage = $state(false);
+  let checkingResume = $state(false);
   const deliver = async (text: string, images: ImageRef[]): Promise<boolean> => {
+    sendingMessage = true;
     try {
       await chats.send(sessionId, text, images);
       blocked = null;
@@ -304,6 +319,8 @@
         sendError = err instanceof Error ? err.message : String(err);
       }
       return false;
+    } finally {
+      sendingMessage = false;
     }
   };
   let implementingPlan = $state(false);
@@ -385,11 +402,14 @@
     if (!c) return false;
     if (c.ownedLive) return run();
     let check: ResumeCheck;
+    checkingResume = true;
     try {
       check = await chats.resumeCheck(sessionId);
     } catch (err) {
       sendError = err instanceof Error ? err.message : String(err);
       return false;
+    } finally {
+      checkingResume = false;
     }
     if (check.status === 'blocked') {
       blocked = { reason: check.reason, canStop: check.canStop, command: null, copied: false };
@@ -1032,7 +1052,7 @@
             detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
             onLeave={(id) => chats.timelineClose(id)}
           />
-        {:else if chat.items.length === 0 && !shellBlock}
+        {:else if chat.items.length === 0 && !shellBlock && !working}
           <div
             class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm"
           >
@@ -1048,7 +1068,8 @@
             hasMore={chat.hasMore}
             loadingOlder={chat.loadingOlder}
             onLoadOlder={() => void chats.loadOlder(sessionId)}
-            onFork={readOnly || isCodexChat(sessionId) ? undefined : fork}
+            onFork={forkOn ? fork : undefined}
+            {canFork}
             onSignIn={signInOn ? () => (signInOpen = true) : undefined}
             requests={readOnly ? undefined : requests}
             requestsDocked={!readOnly}
@@ -1298,6 +1319,11 @@
             {/each}
             {#if sendError}
               <p class="text-destructive text-xs" role="alert">{sendError}</p>
+            {/if}
+            {#if checkingResume || sendingMessage}
+              <p class="text-muted-foreground text-xs" role="status">
+                {checkingResume ? `Connecting to ${agentName}…` : `Sending to ${agentName}…`}
+              </p>
             {/if}
             {#if machineAway && queueRefusal}
               <p class="text-xs text-amber-900 dark:text-amber-200" role="status">

@@ -336,7 +336,7 @@ describe('composer', () => {
       items: [user('u1')],
       configure: (s) => {
         s.handlers['chat.withdraw'] = () => {
-          throw new RpcFail('NOT_QUEUED', 'Claude has already read this message');
+          throw new RpcFail('NOT_QUEUED', 'The agent has already received this message');
         };
       },
     });
@@ -345,7 +345,7 @@ describe('composer', () => {
     await screen.findByRole('group', { name: /queued message/i });
     composer().focus();
     await userEvent.keyboard('{ArrowUp}');
-    expect(await screen.findByText(/already read this message/i)).toBeTruthy();
+    expect(await screen.findByText(/already received this message/i)).toBeTruthy();
     expect(composer().textContent).toBe('');
   });
 

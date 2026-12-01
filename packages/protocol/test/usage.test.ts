@@ -139,7 +139,7 @@ describe('usage per account (protocol 8)', () => {
   });
 
   it('is protocol 14, accepting remotes at 13 to 15', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
+    expect(PROTOCOL_VERSION).toBe(15);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 14, max: 16 });
   });
 });

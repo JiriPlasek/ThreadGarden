@@ -1,13 +1,13 @@
 {
-  "min": 13,
-  "max": 15,
+  "min": 14,
+  "max": 16,
   "samples": [
-    { "version": 12, "accepts": false },
-    { "version": 13, "accepts": true },
+    { "version": 13, "accepts": false },
     { "version": 14, "accepts": true },
     { "version": 15, "accepts": true },
-    { "version": 16, "accepts": false },
-    { "version": 13.5, "accepts": false },
+    { "version": 16, "accepts": true },
+    { "version": 17, "accepts": false },
+    { "version": 14.5, "accepts": false },
     { "version": -1, "accepts": false }
   ]
 }
