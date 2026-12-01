@@ -392,6 +392,7 @@ describe('power on a service', () => {
       'codex-fork',
       'mcp',
       'mcp-config',
+      'continuation',
       'claude-login',
       'title-suggest',
       'power',
@@ -407,6 +408,7 @@ describe('power on a service', () => {
       'codex-fork',
       'mcp',
       'mcp-config',
+      'continuation',
       'claude-login',
       'title-suggest',
     ]);
@@ -429,6 +431,7 @@ describe('power on a service', () => {
         'codex-fork',
         'mcp',
         'mcp-config',
+        'continuation',
         'claude-login',
         'title-suggest',
       ]);
