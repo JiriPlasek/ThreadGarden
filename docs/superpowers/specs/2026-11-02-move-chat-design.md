@@ -54,7 +54,7 @@ The owner works with chats on two machines: This PC (Windows) and the Ubuntu PC 
 **Claude's first note.** As soon as the chat has resumed on the target, Threadgarden sends one message in it, shown in the chat as sent by Threadgarden, and Claude acts on it straight away. *(designer's call: the repo is then ready by the time the owner looks again; it uses one turn of the target machine's limits.)* It says:
 - the chat was moved from ‹source› to ‹target›, and the folder it now works in;
 - the repo (`origin` URL) and the branch the chat was on;
-- to make the repo ready: clone it into that folder if it is missing, then fetch and check out the branch;
+- to make the repo ready: clone it into that folder if the folder is empty (else fetch), then check out the branch;
 - on a working copy that already has uncommitted changes, or one on another branch that other chats use: never stash, reset, overwrite or switch it; stop and ask the owner instead. This carries the old design's "only if clean" rule for This PC, now as an instruction;
 - after Move anyway: what was left behind on ‹source›, so Claude doesn't assume it is there.
 

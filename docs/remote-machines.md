@@ -405,8 +405,9 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
 3. **The other machine is on.** If it is Off and has [power
    control](#4-power-control), the move turns it on first and shows
    "Starting ‹machine›…" (for up to 10 minutes; Cancel gives up). Without
-   power control an Off machine can't be chosen. If it can't be reached, the
-   move fails and nothing changes.
+   power control an Off machine is listed as "‹machine› (off)" and can't be
+   chosen; one that goes off after you chose it says "‹machine› is off". If
+   it can't be reached, the move fails and nothing changes.
 
 If the chosen folder there is on another branch while other chats run in it,
 the dialog says so, for example "wobbletron's threadgarden is on main; 1
