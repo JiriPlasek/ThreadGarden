@@ -39,10 +39,13 @@ const pointer = (
     }),
   );
 
+/** A move with the main button held. */
+const held = { buttons: 1 };
+
 /** A press at `from`, moves to each of `to`, a release at the last, then the click it causes. */
 const drag = (target: Element, from: number, ...to: number[]): void => {
-  pointer(target, 'pointerdown', from);
-  for (const x of to) pointer(target, 'pointermove', x);
+  pointer(target, 'pointerdown', from, held);
+  for (const x of to) pointer(target, 'pointermove', x, held);
   pointer(target, 'pointerup', to.at(-1) ?? from);
   target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 };
@@ -55,11 +58,11 @@ describe('dragScroll', () => {
   it('a press and drag scrolls the list sideways', () => {
     const { list, buttons } = setup();
     list.scrollLeft = 100;
-    pointer(buttons[1]!, 'pointerdown', 300);
-    pointer(buttons[1]!, 'pointermove', 280);
-    pointer(buttons[1]!, 'pointermove', 240);
+    pointer(buttons[1]!, 'pointerdown', 300, held);
+    pointer(buttons[1]!, 'pointermove', 280, held);
+    pointer(buttons[1]!, 'pointermove', 240, held);
     expect(list.scrollLeft).toBe(160);
-    pointer(buttons[1]!, 'pointermove', 340);
+    pointer(buttons[1]!, 'pointermove', 340, held);
     expect(list.scrollLeft).toBe(60);
     pointer(buttons[1]!, 'pointerup', 340);
   });
@@ -128,6 +131,46 @@ describe('dragScroll', () => {
     const sideways = new WheelEvent('wheel', { deltaX: 80, deltaY: 10, cancelable: true });
     list.dispatchEvent(sideways);
     expect(sideways.defaultPrevented).toBe(false);
+  });
+
+  it('a press released outside the list, without a drag, leaves nothing armed', () => {
+    const { list, buttons } = setup();
+    pointer(buttons[0]!, 'pointerdown', 300, held);
+    pointer(buttons[0]!, 'pointermove', 302, held);
+    // Down into the chat and released there: the list never hears the release.
+    document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+    // Back over the list with no button held: a hover, not a drag.
+    pointer(buttons[0]!, 'pointermove', 200);
+    pointer(buttons[0]!, 'pointermove', 100);
+    expect(list.scrollLeft).toBe(0);
+    expect(list.dataset.dragging).toBeUndefined();
+  });
+
+  it('a drag that loses its pointer capture stops', () => {
+    const { list, buttons } = setup();
+    pointer(buttons[0]!, 'pointerdown', 300, held);
+    pointer(buttons[0]!, 'pointermove', 250, held);
+    expect(list.dataset.dragging).toBe('');
+    list.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1 }));
+    expect(list.dataset.dragging).toBeUndefined();
+    pointer(buttons[0]!, 'pointermove', 100, held);
+    expect(list.scrollLeft).toBe(50);
+  });
+
+  it('a new press clears a drag mark left behind', () => {
+    const { list, buttons } = setup();
+    list.dataset.dragging = '';
+    pointer(buttons[0]!, 'pointerdown', 300, held);
+    expect(list.dataset.dragging).toBeUndefined();
+  });
+
+  it('the focus a mouse press gives an item does not scroll the list', () => {
+    const { buttons } = setup();
+    const into = vi.fn();
+    buttons[2]!.scrollIntoView = into;
+    pointer(buttons[2]!, 'pointerdown', 300, held);
+    buttons[2]!.focus();
+    expect(into).not.toHaveBeenCalled();
   });
 
   it('focus on an item scrolls it into view', () => {

@@ -28,8 +28,16 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
     else delete node.dataset.scrollEnd;
   };
 
+  /** Ends a press: released, cancelled, its capture lost, or released where the strip can't hear it. */
+  const reset = (): void => {
+    delete node.dataset.dragging;
+    press = null;
+    dragging = false;
+  };
+
   const onDown = (e: PointerEvent): void => {
     swallow = false;
+    delete node.dataset.dragging;
     if (e.button !== 0 || (e.pointerType !== 'mouse' && e.pointerType !== '')) return;
     press = { id: e.pointerId, x: e.clientX, left: node.scrollLeft };
     dragging = false;
@@ -37,6 +45,8 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
 
   const onMove = (e: PointerEvent): void => {
     if (!press || e.pointerId !== press.id) return;
+    // Released outside the strip without a drag (no capture): this is a hover now.
+    if ((e.buttons & 1) === 0) return reset();
     const dx = e.clientX - press.x;
     if (!dragging) {
       if (Math.abs(dx) <= THRESHOLD) return;
@@ -50,20 +60,14 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
 
   const onUp = (e: PointerEvent): void => {
     if (!press || e.pointerId !== press.id) return;
-    if (dragging) {
-      swallow = true;
-      delete node.dataset.dragging;
-      if (node.hasPointerCapture?.(press.id)) node.releasePointerCapture(press.id);
-    }
-    press = null;
-    dragging = false;
+    const id = press.id;
+    swallow = dragging;
+    reset();
+    if (node.hasPointerCapture?.(id)) node.releasePointerCapture(id);
   };
 
   const onCancel = (e: PointerEvent): void => {
-    if (!press || e.pointerId !== press.id) return;
-    delete node.dataset.dragging;
-    press = null;
-    dragging = false;
+    if (press && e.pointerId === press.id) reset();
   };
 
   const onClick = (e: MouseEvent): void => {
@@ -82,8 +86,12 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
     edges();
   };
 
-  /** The browser would bring a focused item into view too; this keeps it to the strip. */
+  /**
+   * The browser would bring a focused item into view too; this keeps it to the
+   * strip. Not for the focus a mouse press gives: that would move a drag's start.
+   */
   const onFocus = (e: FocusEvent): void => {
+    if (press) return;
     if (e.target instanceof HTMLElement && e.target !== node)
       e.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   };
@@ -97,6 +105,7 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
   node.addEventListener('pointermove', onMove);
   node.addEventListener('pointerup', onUp);
   node.addEventListener('pointercancel', onCancel);
+  node.addEventListener('lostpointercapture', onCancel);
   node.addEventListener('click', onClick, true);
   node.addEventListener('wheel', onWheel, { passive: false });
   node.addEventListener('focusin', onFocus);
@@ -128,6 +137,7 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
       node.removeEventListener('pointermove', onMove);
       node.removeEventListener('pointerup', onUp);
       node.removeEventListener('pointercancel', onCancel);
+      node.removeEventListener('lostpointercapture', onCancel);
       node.removeEventListener('click', onClick, true);
       node.removeEventListener('wheel', onWheel);
       node.removeEventListener('focusin', onFocus);
