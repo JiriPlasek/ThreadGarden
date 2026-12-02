@@ -44,25 +44,29 @@ export const gitState = async (cwd: string, git: Git = defaultGit): Promise<GitS
   );
   // A repository without commits has nothing to push. Any other git failure is not "clean":
   // when HEAD cannot be resolved, only a repository with no refs at all counts as empty.
-  const hasHead = await git(['rev-parse', '--verify', '-q', 'HEAD'], cwd).then(
-    () => true,
+  // The commit HEAD is on; null in a repository without commits.
+  const head = await git(['rev-parse', '--verify', '-q', 'HEAD'], cwd).then(
+    (s) => s.trim() || null,
     async () => {
       const refs = await git(['for-each-ref', '--count=1', '--format=%(refname)'], cwd);
       if (refs.trim() !== '') throw new Error('git failed');
-      return false;
+      return null;
     },
   );
-  const unpushed = !hasHead
-    ? 0
-    : await count(
-        git,
-        hasUpstream
-          ? ['rev-list', '--count', '@{u}..HEAD']
-          : ['rev-list', '--count', 'HEAD', '--not', '--remotes'],
-        cwd,
-      );
+  const unpushed =
+    head === null
+      ? 0
+      : await count(
+          git,
+          hasUpstream
+            ? ['rev-list', '--count', '@{u}..HEAD']
+            : ['rev-list', '--count', 'HEAD', '--not', '--remotes'],
+          cwd,
+        );
 
+  // A detached HEAD names its commit instead (the first note says which).
+  const sha = branch === null && head !== null ? { sha: head } : {};
   return changed === 0 && unpushed === 0
-    ? { kind: 'clean', branch, origin }
-    : { kind: 'dirty', branch, origin, changed, unpushed };
+    ? { kind: 'clean', branch, origin, ...sha }
+    : { kind: 'dirty', branch, origin, changed, unpushed, ...sha };
 };

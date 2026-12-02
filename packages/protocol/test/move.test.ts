@@ -155,6 +155,24 @@ describe('move methods', () => {
     expect(r.safeParse({ ...base, git: { kind: 'weird' } }).success).toBe(false);
   });
 
+  it('a detached HEAD may name its commit (sha); an older service leaves it out', () => {
+    const r = methods['move.check'].result;
+    const base = { cwd: '/x', busy: null };
+    const detached = { kind: 'clean', branch: null, origin: null, sha: 'abc123' };
+    expect(r.parse({ ...base, git: detached }).git).toEqual(detached);
+    const dirty = {
+      kind: 'dirty',
+      branch: null,
+      origin: null,
+      changed: 1,
+      unpushed: 0,
+      sha: 'abc',
+    };
+    expect(r.parse({ ...base, git: dirty }).git).toEqual(dirty);
+    const older = r.parse({ ...base, git: { kind: 'clean', branch: null, origin: null } }).git;
+    expect(older).not.toHaveProperty('sha');
+  });
+
   it('adds scheduled.create id and chat.open movedTo as optional', () => {
     const create = methods['scheduled.create'].params;
     expect(create.safeParse({ sessionId: 's', text: 't', sendAt: 1, id: 'x' }).success).toBe(true);

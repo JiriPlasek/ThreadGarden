@@ -11,6 +11,8 @@ export interface MoveNoteInput {
   origin: string | null;
   /** The branch the chat was on at the time of the move. */
   branch: string | null;
+  /** The commit a detached HEAD (no branch) was on; absent when not known. */
+  sha?: string | null;
   /** What stayed on the source after "Move anyway", e.g. "3 changed files"; null when nothing. */
   leftBehind: string | null;
   /** The target folder is on another branch while other chats run there. */
@@ -30,7 +32,12 @@ export function moveNote(o: MoveNoteInput): string {
       `The project's files are not here: this folder is not a git repo; its files stayed on ${o.from}. Do not assume they exist on ${o.to}.`,
     );
   } else {
-    const branch = o.branch ? `the branch \`${o.branch}\`` : 'the same branch it was on';
+    const commit = !o.branch && o.sha ? `commit \`${o.sha}\`` : null;
+    const branch = o.branch
+      ? `the branch \`${o.branch}\``
+      : commit
+        ? `${commit} (a detached HEAD)`
+        : 'the same branch it was on';
     lines.push(
       '',
       `The repo is ${o.origin}, and the chat was on ${branch}.`,
@@ -38,7 +45,7 @@ export function moveNote(o: MoveNoteInput): string {
       'Get the repo ready now:',
       // Threadgarden made the folder when it was missing (Claude Code starts in it): empty.
       `1. If the folder is empty, clone the repo into it: \`git clone ${o.origin} .\`; otherwise, fetch.`,
-      `2. Check out ${o.branch ? `\`${o.branch}\`` : 'that branch'}.`,
+      `2. Check out ${o.branch ? `\`${o.branch}\`` : (commit ?? 'that branch')}.`,
       '',
       'Never stash, reset, overwrite or switch a working copy that has uncommitted changes, or one that other chats use. If that is the case here, stop and ask the owner what to do.',
     );

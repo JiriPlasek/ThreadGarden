@@ -35,6 +35,21 @@ describe('moveNote', () => {
     expect(note).not.toMatch(/missing/i);
   });
 
+  it('a detached HEAD names its commit, to check out', () => {
+    const sha = '3f2c9e1a7b0d4c5e6f708192a3b4c5d6e7f80912';
+    const note = moveNote({ ...base, branch: null, sha });
+    expect(note).toContain(
+      `The repo is git@github.com:acme/threadgarden.git, and the chat was on commit \`${sha}\` (a detached HEAD).`,
+    );
+    expect(note).toContain(`2. Check out commit \`${sha}\`.`);
+  });
+
+  it('a detached HEAD from an older service, without its commit, says the same branch', () => {
+    const note = moveNote({ ...base, branch: null });
+    expect(note).toContain('the chat was on the same branch it was on.');
+    expect(note).toContain('2. Check out that branch.');
+  });
+
   it('includes the never-stash rule', () => {
     const note = moveNote(base);
     expect(note).toMatch(/never stash, reset, overwrite or switch/i);
