@@ -738,7 +738,7 @@ describe('final review fixes', () => {
   });
 
   // ── I2 ──
-  it('a chat running in a terminal is busy for move.check and exportBegin', async () => {
+  it('a chat running in Claude Code outside Threadgarden (a terminal) is busy for move.check and exportBegin', async () => {
     const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f), {
       externalRun: async () =>
         JSON.stringify([
@@ -748,7 +748,10 @@ describe('final review fixes', () => {
     const check = await laptop.ok<{ busy: string | null }>('move.check', { sessionId: 's1' });
     expect(check.busy).toBe('terminal');
     const r = await laptop.call('move.exportBegin', { exportId: randomUUID(), sessionId: 's1' });
-    expect(r.error).toEqual({ code: 'BUSY', message: 'This chat is running in a terminal' });
+    expect(r.error).toEqual({
+      code: 'BUSY',
+      message: 'This chat is running in Claude Code outside Threadgarden',
+    });
     expect(laptop.svc.moveLocks.isLocked('s1')).toBe(false);
   });
 

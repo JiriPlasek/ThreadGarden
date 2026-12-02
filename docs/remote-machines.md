@@ -383,9 +383,10 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
 1. **The chat isn't busy.** A chat in the middle of a turn, waiting for your
    answer to a permission prompt or a question, or with background agents
    running can't move: moving would cut them off. **Stop the chat** stops it
-   (for background agents it ends the chat's process, like End session), or
-   wait; then **Check again**. A chat open in Claude Code in a terminal says
-   "This chat is running in a terminal": exit it there, then Check again.
+   (for background agents the button is **End session**: it ends the chat's
+   process, and the agents with it), or wait; then **Check again**. A chat
+   open in Claude Code outside Threadgarden, in a terminal or as a background
+   session, says so: end it there, then Check again.
 2. **The project is clean** on the machine the chat is on: no uncommitted
    changes (untracked files count, unless git ignores them) and no commits
    that aren't pushed. If it isn't, the dialog lists what would stay behind,
@@ -410,9 +411,12 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
 If the chosen folder there is on another branch while other chats run in it,
 the dialog says so, for example "wobbletron's threadgarden is on main; 1
 chat is running there". Pick another folder with Browse…, or move anyway:
-Claude is then told to stop and ask you instead of switching branches. If you
-want a worktree for the chat, make it first (in any chat) and pick it with
-Browse…; Claude never makes one for a move.
+Claude is then told to stop and ask you instead of switching branches. If the
+machine was off, this is only known once it has started: the move stops
+there, before anything moves ("Nothing moved: the folder on ‹machine› is in
+use."), and shows the warning. If you want a worktree for the chat, make it
+first (in any chat) and pick it with Browse…; Claude never makes one for a
+move.
 
 Threadgarden only reads git for these checks (`git status`, `git rev-list`
 and the like). It never clones, fetches, checks out, pushes, stashes or makes

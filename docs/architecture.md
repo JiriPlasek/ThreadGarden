@@ -1550,9 +1550,11 @@ target, both read-only):
 - **Busy:** a live chat mid-turn (`turn`), waiting on a permission prompt or a
   question (`prompt`), or with background tasks running (`subagents`) can't
   move. The dialog offers Stop the chat: the turn's stop, or for background
-  agents `chat.end`, which ends the chat's process. A chat Threadgarden does
-  not run that resume safety finds running in another Claude Code process
-  (`terminal`) can't move either: "This chat is running in a terminal".
+  agents End session (`chat.end`), which ends the chat's process. A chat
+  Threadgarden does not run that resume safety finds running in another
+  Claude Code process, a terminal's or a background session (`terminal`),
+  can't move either: "This chat is running in Claude Code outside
+  Threadgarden".
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;
@@ -1568,7 +1570,12 @@ target, both read-only):
 - **The target is on.** An Off target with power control is turned on
   (`power.turnOn`) and the move waits until its link is On, at most 10
   minutes ("Starting ‹target›…"; Cancel gives up). One without power control
-  that is not On is refused: "‹target› is off".
+  that is not On can't be chosen ("‹target› (off)" in the list), and one that
+  goes off after it was chosen is refused: "‹target› is off". `move.target`
+  is asked once the target is on; when the target was off for the checks and
+  its folder is `inUse`, the move stops there, before `move.exportBegin`
+  ("Nothing moved: the folder on ‹target› is in use."), so the dialog shows
+  the warning and Move anyway first.
 
 A dirty project, a folder that isn't a git repo or a folder in use moves only
 with **Move anyway**; **Ask Claude to commit and push** sends that request in

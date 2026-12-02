@@ -550,10 +550,18 @@ export class MoveChat {
       this.state = 'moving';
       const target = this.api(targetId);
       // 2. Where the chat goes, if the target was not on for the checks.
+      const seen = there !== null;
       there ??= await this.whereOnTarget(targetId, move.check.source);
       this.alive(move);
       this.check = { source: move.check.source, target: there };
       folder = move.picked ?? there.folder;
+      // A folder in use moves only with Move anyway, once the owner has seen it
+      // (the checks could not ask an Off target): nothing has moved yet.
+      if (!seen && there.inUse && move.picked === null) {
+        this.problem = `Nothing moved: the folder on ${move.targetName} is in use.`;
+        this.state = 'ready';
+        return;
+      }
       // 3–5. The export, part by part into the import, then the commit. Each
       // call is idempotent: a lost answer is asked again with the same ids.
       move.begunAt = Date.now();

@@ -655,6 +655,48 @@ describe('MoveChat', () => {
     expect(app.tabs.open).toEqual([`${M1}/s1`]);
   });
 
+  it('Off target whose folder turns out in use: nothing moves until the owner has seen it', async () => {
+    vi.useFakeTimers({ toFake: FAKE });
+    const { move, server, remote, app } = await start({
+      off: true,
+      power: true,
+      target: {
+        'move.target': () => ({
+          folder: TARGET_FOLDER,
+          matched: true,
+          inUse: { branch: 'main', running: 1 },
+        }),
+      },
+    });
+    await vi.waitFor(() => expect(shownOf(app)).toBe('off'));
+    await move.prepare(REF, M1);
+    const running = move.run({ moveAnyway: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await running;
+
+    // Started, asked where, and stopped there: the dialog now shows the warning.
+    expect(move.state).toBe('ready');
+    expect(move.problem).toBe('Nothing moved: the folder on Ubuntu PC is in use.');
+    expect(move.check?.target?.inUse).toEqual({ branch: 'main', running: 1 });
+    expect(server.calls('move.exportBegin')).toHaveLength(0);
+    expect(app.tabs.open).toEqual([`${LOCAL}/s1`]);
+
+    // Move anyway, now that it was shown.
+    await move.run({ moveAnyway: true });
+    expect(move.state).toBe('done');
+    expect(paramsOf(remote, 'chat.send')[0]!.text).toBe(
+      moveNote({
+        from: 'This PC',
+        to: 'Ubuntu PC',
+        folder: TARGET_FOLDER,
+        origin: ORIGIN,
+        branch: 'main',
+        leftBehind: null,
+        inUse: true,
+      }),
+    );
+  });
+
   it('Off target that never comes up: fails after 10 min (fake timers) and aborts', async () => {
     vi.useFakeTimers({ toFake: FAKE });
     const { move, server, app } = await start({ off: true, power: true, comesUp: false });

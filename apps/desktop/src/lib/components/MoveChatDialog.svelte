@@ -25,9 +25,9 @@
    * open; Cancel gives it up until the commit is sent.
    *
    * Stop the chat stops the turn (`chat.interrupt`) for a turn or a prompt;
-   * background agents outlive an interrupt, so for them it ends the chat's
-   * process (`chat.end`, as End session does); a running `!` command is
-   * stopped on its own (`shell.stop`).
+   * background agents outlive an interrupt, so for them the button is End
+   * session and ends the chat's process (`chat.end`); a running `!` command
+   * is stopped on its own (`shell.stop`).
    */
   const app = useApp();
   const { interaction, machines, scopes, power } = app;
@@ -146,9 +146,9 @@
       : busy === 'prompt'
         ? 'This chat is waiting for your answer. Answer it or stop the chat, then check again.'
         : busy === 'subagents'
-          ? 'Background agents are running in this chat; moving it would cut them off.'
+          ? "Background agents are running in this chat; moving it would cut them off. End session stops them with the chat's process."
           : busy === 'terminal'
-            ? 'This chat is running in a terminal'
+            ? 'This chat is running in Claude Code outside Threadgarden, in a terminal or as a background session. End it there, then check again.'
             : busy === 'command'
               ? 'A ! command is running in this chat; moving it stops the command.'
               : null,
@@ -319,8 +319,9 @@
             {/if}
             <div class="mt-1 flex gap-2">
               {#if canStop}
+                <!-- Background agents outlive a stop: for them it ends the session. -->
                 <Button size="sm" variant="outline" onclick={() => void stopChat()}
-                  >Stop the chat</Button
+                  >{busy === 'subagents' ? 'End session' : 'Stop the chat'}</Button
                 >
               {/if}
               <Button size="sm" variant="ghost" onclick={recheck}>Check again</Button>

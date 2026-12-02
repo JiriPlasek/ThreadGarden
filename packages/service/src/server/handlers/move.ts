@@ -473,7 +473,7 @@ const BUSY_TEXT: Record<MoveBusy, string> = {
   turn: 'This chat is in the middle of a turn',
   prompt: 'This chat is waiting for an answer',
   subagents: 'This chat has background tasks running',
-  terminal: 'This chat is running in a terminal',
+  terminal: 'This chat is running in Claude Code outside Threadgarden',
   command: 'This chat is running a ! command',
 };
 
@@ -552,7 +552,8 @@ export const registerMoveHandlers = (
 
   /**
    * What keeps the chat from moving now: Threadgarden's own process of it, or
-   * (when Threadgarden runs none) a Claude Code process in a terminal.
+   * (when Threadgarden runs none) a Claude Code process outside it: in a
+   * terminal, or a background session.
    */
   const busyNow = async (sessionId: string): Promise<MoveBusy | null> => {
     const s = host.get(sessionId);

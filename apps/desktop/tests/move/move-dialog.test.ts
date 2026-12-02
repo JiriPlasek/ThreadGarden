@@ -346,10 +346,16 @@ describe('the Move dialog', () => {
     expect(within(dialog).queryByText(/Claude is working in this chat/)).toBeNull();
   });
 
-  it('background agents: Stop the chat ends it (an interrupt would leave them running)', async () => {
+  it('background agents: End session ends it (an interrupt would leave them running)', async () => {
     const { dialog, server } = await openDialog({ busy: 'subagents' });
-    expect(await within(dialog).findByText(/Background agents are running/)).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Stop the chat' }));
+    expect(
+      await within(dialog).findByText(
+        "Background agents are running in this chat; moving it would cut them off. End session stops them with the chat's process.",
+      ),
+    ).toBeTruthy();
+    // It ends the session, and says so.
+    expect(within(dialog).queryByRole('button', { name: 'Stop the chat' })).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End session' }));
     await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
     expect(server.calls('chat.end')[0]!.params).toEqual({ sessionId: 's1' });
     expect(server.calls('chat.interrupt')).toHaveLength(0);
@@ -408,9 +414,14 @@ describe('the Move dialog', () => {
     );
   });
 
-  it('a chat running in a terminal says so and cannot move', async () => {
+  it('a chat running in Claude Code outside Threadgarden says so and cannot move', async () => {
     const { dialog } = await openDialog({ busy: 'terminal' });
-    expect(await within(dialog).findByText('This chat is running in a terminal')).toBeTruthy();
+    // A terminal or a Claude Code background session: the words fit both.
+    expect(
+      await within(dialog).findByText(
+        'This chat is running in Claude Code outside Threadgarden, in a terminal or as a background session. End it there, then check again.',
+      ),
+    ).toBeTruthy();
     expect(
       (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
     ).toBe(true);
