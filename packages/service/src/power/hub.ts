@@ -188,9 +188,14 @@ export class PowerHub {
     const old = this.config(machineId);
     // The new switch first: a failed install leaves the old one working as it was.
     await this.switchFor(config, pw).ensureInstalled();
-    // Then off the old switch (best effort). On the same switch the install above
+    // Then off the old switch (best effort). On the same address the install above
     // already rewrote our slot in place, so there is nothing to remove.
-    if (old && !sameAddress(old.address, config.address)) await this.uninstallOld(machineId);
+    if (old && !sameAddress(old.address, config.address)) {
+      await this.uninstallOld(machineId);
+      // A different name can reach the same switch (an IP and its host name): the removal
+      // then took the new rule too. Installing again is a no-op on a different switch.
+      await this.switchFor(config, pw).ensureInstalled();
+    }
     this.store(machineId, config);
     this.passwords.set(machineId, pw);
     this.reset(machineId);

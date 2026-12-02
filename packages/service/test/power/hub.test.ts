@@ -391,4 +391,16 @@ describe('PowerHub', () => {
     await hub.rename(f.address, 'pw', '0x2222', 'NewPlug');
     expect(f.commands.some((c) => c.startsWith('ZbName 0x2222,NewPlug'))).toBe(true);
   });
+
+  it('another name for the same switch keeps its rule installed', async () => {
+    const { f, hub, config } = await setup();
+    await hub.configure('m1', config, 'pw');
+    const port = f.address.split(':')[1];
+    const alias = `localhost:${port}`;
+    await hub.configure('m1', { ...config, address: alias });
+    // The old name reached the same switch, so removing from it must not leave the switch empty.
+    expect(f.rules[1].text).not.toBe('');
+    expect(f.rules[1].on).toBe(true);
+    expect(hub.list()[0]!.config.address).toBe(alias);
+  });
 });
