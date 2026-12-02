@@ -2,12 +2,13 @@
  * Moving a chat to another machine (spec §3–§6): the desktop drives both
  * services. The source exports the chat in parts, the target imports and
  * commits it; once the target has committed, the move is done (ruling R2) and
- * the rest (the old copy hidden, scheduled sends, the draft, the tab, the
- * first note) follows.
+ * the rest (the old copy hidden, its name, pin and bucket, scheduled sends,
+ * the draft, the tab, the first note) follows.
  */
 import {
   AWAY_ERROR,
   MOVE_ERRORS,
+  type ChatSummary,
   type GitState,
   type MovePeer,
   type Result,
@@ -208,6 +209,82 @@ const carrySends = async (
   }
 };
 
+/** What a chat is called, its pin and its bucket: they belong to the chat, and follow it. */
+export type ChatState = Pick<ChatSummary, 'title' | 'pinned' | 'bucket' | 'holdUntil' | 'holdNote'>;
+
+/**
+ * The chat's name, pin and bucket as `from` lists it (best effort: null when
+ * it can't say). Asked while the chat is locked: once marked moved, `from`
+ * lists it no more.
+ */
+const chatStateOf = async (from: Api, sessionId: string): Promise<ChatState | null> => {
+  try {
+    const s = (await from.request('sessions.summaries', { sessionIds: [sessionId] })).items[0];
+    return s
+      ? {
+          title: s.title,
+          pinned: s.pinned,
+          bucket: s.bucket,
+          ...(s.holdUntil === undefined ? {} : { holdUntil: s.holdUntil }),
+          ...(s.holdNote === undefined ? {} : { holdNote: s.holdNote }),
+        }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The chat's name, pin and bucket on `to`, as they were on the source (only
+ * what `there`, the chat as `to` listed it, has otherwise). Every value is
+ * set, so none left from an earlier stay on `to` remains. The name: a custom
+ * name `to` had goes first, and only a name `to` doesn't show on its own is
+ * set as the chat's custom name. A name the chat got automatically, which
+ * `to` shows too (its first message, Claude Code's own title, the name it had
+ * when it lived there), so stays automatic there. A failure is let go: these
+ * are conveniences, the move is done without them.
+ */
+const carryChatState = async (
+  to: Api,
+  sessionId: string,
+  chat: ChatState,
+  there: ChatSummary | null,
+): Promise<void> => {
+  try {
+    const renamed = there?.title !== chat.title;
+    if (renamed || there?.pinned !== chat.pinned) {
+      await to.request('meta.update', {
+        sessionId,
+        pinned: chat.pinned,
+        ...(renamed ? { customTitle: null } : {}),
+      });
+    }
+    if (renamed) {
+      const now = (await to.request('sessions.summaries', { sessionIds: [sessionId] })).items[0];
+      if (now?.title !== chat.title) {
+        await to.request('meta.update', { sessionId, customTitle: chat.title });
+      }
+    }
+  } catch {
+    // The bucket is still worth setting.
+  }
+  if (
+    there?.bucket === chat.bucket &&
+    there.holdUntil === chat.holdUntil &&
+    there.holdNote === chat.holdNote
+  ) {
+    return;
+  }
+  await to
+    .request('chat.setBucket', {
+      sessionIds: [sessionId],
+      bucket: chat.bucket,
+      ...(chat.holdUntil === undefined ? {} : { holdUntil: chat.holdUntil }),
+      ...(chat.holdNote === undefined ? {} : { holdNote: chat.holdNote }),
+    })
+    .catch(() => {});
+};
+
 const sameDraft = (a: SavedDraft, b: SavedDraft | undefined): boolean =>
   !!b &&
   a.text === b.text &&
@@ -360,6 +437,10 @@ type Move = {
   begun: boolean;
   cancelled: boolean;
   note: string | null;
+  /** The chat's name, pin and bucket on the source, read just before the commit (null: unknown). */
+  chat: ChatState | null;
+  /** The chat as the target listed it once committed (null: not yet). */
+  there: ChatSummary | null;
 };
 
 export class MoveChat {
@@ -471,6 +552,8 @@ export class MoveChat {
       begun: false,
       cancelled: false,
       note: null,
+      chat: null,
+      there: null,
     };
     // Taken before the first await: a second run() now is ignored.
     this.busy = true;
@@ -605,6 +688,9 @@ export class MoveChat {
         const part = { importId, sessionId: ref.sessionId, index, parts: begun.parts, keys };
         await this.again(move, targetId, () => target.request('move.importPart', part));
       }
+      // Its name, pin and bucket follow it: read while it is still locked here.
+      move.chat = await chatStateOf(source, ref.sessionId);
+      this.alive(move);
       this.setPhase(move, 'committing');
       const commit = {
         importId,
@@ -612,7 +698,10 @@ export class MoveChat {
         cwd: folder,
         from: this.peer(ref.machineId),
       };
-      await this.again(move, targetId, () => target.request('move.commit', commit));
+      const committed = await this.again(move, targetId, () =>
+        target.request('move.commit', commit),
+      );
+      move.there = committed.summary;
       this.setPhase(move, 'after');
     } catch (e) {
       // Abandoned: `abandon()` said so already; an export begun since is let go too.
@@ -646,6 +735,13 @@ export class MoveChat {
     });
     if (marked === 'expired') return this.expired(move);
 
+    // Its name, pin and bucket follow it now, whether or not the old copy is
+    // hidden yet: unlike a send, they do no harm in two places. Before the
+    // note: a chat that runs can't be archived.
+    const target = this.app.scopes.get(targetId)?.api;
+    if (move.chat && target) {
+      await carryChatState(target, ref.sessionId, move.chat, move.there);
+    }
     if (marked === 'failed' && !this.isOn(ref.machineId)) this.markLater(move);
     else
       await carryRest(this.app, source, this.thereOf(move), {
@@ -662,6 +758,7 @@ export class MoveChat {
       folder,
       origin: git.kind === 'notRepo' ? null : git.origin,
       branch: git.kind === 'notRepo' ? null : git.branch,
+      sha: git.kind === 'notRepo' ? null : (git.sha ?? null),
       leftBehind: leftBehind(git),
       inUse: !!there?.inUse && folder === there.folder,
     });

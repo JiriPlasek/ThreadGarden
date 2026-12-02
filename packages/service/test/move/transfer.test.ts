@@ -993,6 +993,103 @@ describe('move follow-ups', () => {
   });
 });
 
+/** The raw db of a machine's service (what no method sets: Threadgarden's generated name). */
+const rawDb = (m: Machine): DatabaseSync =>
+  (m.svc.scheduled as unknown as { deps: { raw: DatabaseSync } }).deps.raw;
+
+const summaryOf = async (m: Machine, sessionId: string): Promise<ChatSummary | undefined> =>
+  (await m.ok<{ items: ChatSummary[] }>('sessions.summaries', { sessionIds: [sessionId] }))
+    .items[0];
+
+/**
+ * The desktop carries a moved chat's name, pin and bucket with the methods
+ * every service has (`meta.update`, `chat.setBucket`): what it relies on.
+ */
+describe("a moved chat's name, pin and bucket", () => {
+  it('the source lists them while the chat is locked for the move, and not once it moved', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    await laptop.ok('meta.update', {
+      sessionId: 's1',
+      customTitle: 'Fix the usage bar',
+      pinned: true,
+    });
+    const until = Date.now() + 86_400_000;
+    await laptop.ok('chat.setBucket', {
+      sessionIds: ['s1'],
+      bucket: 'onHold',
+      holdUntil: until,
+      holdNote: 'waiting for Petr',
+    });
+    const begin = await laptop.ok<Begin>('move.exportBegin', {
+      exportId: randomUUID(),
+      sessionId: 's1',
+    });
+    expect(await summaryOf(laptop, 's1')).toMatchObject({
+      title: 'Fix the usage bar',
+      pinned: true,
+      bucket: 'onHold',
+      holdUntil: until,
+      holdNote: 'waiting for Petr',
+    });
+    const { importId } = await copyParts(laptop, ubuntu, 's1', begin);
+    await ubuntu.ok('move.commit', { importId, sessionId: 's1', cwd: ubuntu.folder, from: LAPTOP });
+    await laptop.ok('move.markMoved', {
+      exportId: begin.exportId,
+      sessionId: 's1',
+      begunAt: Date.now() - 1_000,
+      to: UBUNTU,
+    });
+    expect(await summaryOf(laptop, 's1')).toBeUndefined();
+  });
+
+  it('the target takes them for the chat it just committed', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    const { summary } = await move(laptop, ubuntu, 's1', ubuntu.folder);
+    expect(summary).toMatchObject({ pinned: false, bucket: 'active' });
+
+    await ubuntu.ok('meta.update', { sessionId: 's1', pinned: true, customTitle: null });
+    await ubuntu.ok('meta.update', { sessionId: 's1', customTitle: 'Fix the usage bar' });
+    const set = await ubuntu.ok<{ updated: number }>('chat.setBucket', {
+      sessionIds: ['s1'],
+      bucket: 'archived',
+    });
+    expect(set.updated).toBe(1);
+    expect(await summaryOf(ubuntu, 's1')).toMatchObject({
+      title: 'Fix the usage bar',
+      pinned: true,
+      bucket: 'archived',
+    });
+  });
+
+  it('back on the source, its old custom name cleared, the name it had there is automatic again', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    // Threadgarden named it on the laptop; the user had renamed it there, too.
+    rawDb(laptop)
+      .prepare('INSERT INTO chat_titles (session_id, generated_title) VALUES (?, ?)')
+      .run('s1', 'Usage bar colours');
+    await laptop.ok('meta.update', { sessionId: 's1', customTitle: 'Old name', pinned: true });
+    await move(laptop, ubuntu, 's1', ubuntu.folder);
+    await idleLive(ubuntu, 's1');
+    await move(ubuntu, laptop, 's1', laptop.folder);
+
+    // The laptop still has the name and pin of then; the desktop sets each.
+    expect(await summaryOf(laptop, 's1')).toMatchObject({ title: 'Old name', pinned: true });
+    await laptop.ok('meta.update', { sessionId: 's1', pinned: false, customTitle: null });
+    expect(await summaryOf(laptop, 's1')).toMatchObject({
+      title: 'Usage bar colours',
+      pinned: false,
+    });
+    // Automatic again: a name Threadgarden makes after a turn replaces it.
+    const row = rawDb(laptop)
+      .prepare('SELECT custom_title FROM meta WHERE session_id = ?')
+      .get('s1') as { custom_title: string | null };
+    expect(row.custom_title).toBeNull();
+  });
+});
+
 describe('splitParts', () => {
   const entry = (uuid: string, size: number) => ({ type: 'user', uuid, text: 'x'.repeat(size) });
   const sizeOf = (keys: MoveKey[]) => Buffer.byteLength(JSON.stringify(keys));
