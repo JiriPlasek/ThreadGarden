@@ -115,6 +115,33 @@ describe('completeFolder', () => {
   });
 });
 
+describe('completeFolder cap', () => {
+  const many = (n: number): string => {
+    const dir = path.join(tmp, 'many');
+    for (let i = 0; i < n; i++)
+      mkdirSync(path.join(dir, `d${String(i).padStart(3, '0')}`), { recursive: true });
+    return dir + path.sep;
+  };
+
+  it('returns all of exactly 50 matches', async () => {
+    expect(await completeFolder(many(50))).toHaveLength(50);
+  });
+
+  it('cuts 51 matches to the first 50 by name', async () => {
+    const dir = many(51);
+    const found = await completeFolder(dir);
+    expect(found).toHaveLength(50);
+    expect(found[0]).toBe(path.join(dir, 'd000'));
+    expect(found.at(-1)).toBe(path.join(dir, 'd049'));
+  });
+
+  it('counts only the matches of the prefix toward the cap', async () => {
+    const dir = many(60);
+    mkdirSync(path.join(dir, 'other'));
+    expect(await completeFolder(path.join(dir, 'd05'))).toHaveLength(10);
+  });
+});
+
 describe('makeFolder', () => {
   it('refuses bad names and existing folders, and makes one level', async () => {
     for (const bad of ['../x', 'a/b', '..', '']) {
@@ -124,6 +151,18 @@ describe('makeFolder', () => {
     expect(await makeFolder(code, 'gamma')).toBe(path.join(code, 'gamma'));
     expect(existsSync(path.join(code, 'gamma'))).toBe(true);
     expect(await codeOf(() => makeFolder(path.join(tmp, 'nope'), 'x'))).toBe('NOT_FOUND');
+  });
+});
+
+describe('name length', () => {
+  it('accepts a 100-character name and refuses a 101-character one', () => {
+    expect(validName('a'.repeat(100))).toBe(true);
+    expect(validName('a'.repeat(101))).toBe(false);
+  });
+
+  it('makeFolder makes the 100-character name and refuses 101 as INVALID_NAME', async () => {
+    expect(await makeFolder(code, 'a'.repeat(100))).toBe(path.join(code, 'a'.repeat(100)));
+    expect(await codeOf(() => makeFolder(code, 'b'.repeat(101)))).toBe('INVALID_NAME');
   });
 });
 
