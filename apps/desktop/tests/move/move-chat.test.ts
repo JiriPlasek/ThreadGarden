@@ -1107,6 +1107,18 @@ describe('MoveChat', () => {
     expect(text).toContain(`2. Check out commit \`${sha}\`.`);
   });
 
+  it('a detached HEAD not pushed, moved anyway: the note says to stop and ask', async () => {
+    const sha = '3f2c9e1a7b0d4c5e6f708192a3b4c5d6e7f80912';
+    const { move, remote } = await start({
+      git: { kind: 'dirty', branch: null, origin: ORIGIN, changed: 0, unpushed: 1, sha },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: true });
+    const [{ text }] = paramsOf(remote, 'chat.send') as [{ text: string }];
+    expect(text).toContain('That commit was not pushed: it is only on This PC.');
+    expect(text).not.toContain('Check out commit');
+  });
+
   it('askToPush sends the request in the chat and moves nothing', async () => {
     const dirty: GitState = {
       kind: 'dirty',
@@ -1216,23 +1228,89 @@ describe("the chat's name, pin and bucket follow it", () => {
     expect(remote.calls('chat.setBucket')).toHaveLength(0);
   });
 
-  it('a target that has not listed the chat yet still gets its name, pin and bucket', async () => {
+  it('a target that lists the chat only after the commit: asked again, then it gets all three', async () => {
+    let asked = 0;
     const { move, remote } = await start({
-      chat: { title: 'Fix the usage bar', bucket: 'archived' },
+      chat: { title: 'Fix the usage bar', pinned: true, bucket: 'archived' },
+      target: {
+        'move.commit': () => ({ summary: null }),
+        // Indexed by the second time it is asked; its own name is its first message.
+        'sessions.summaries': () => ({
+          items: ++asked < 2 ? [] : [summary('s1', { title: 'hello' })],
+        }),
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(remote, 'meta.update')).toEqual([
+      { sessionId: 's1', pinned: true, customTitle: null },
+      { sessionId: 's1', customTitle: 'Fix the usage bar' },
+    ]);
+    expect(paramsOf(remote, 'chat.setBucket')).toEqual([
+      { sessionIds: ['s1'], bucket: 'archived' },
+    ]);
+  });
+
+  it('a target that never lists the chat gets its pin only: no name made custom, no bucket it would refuse', async () => {
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar', pinned: true, bucket: 'archived' },
       target: {
         'move.commit': () => ({ summary: null }),
         'sessions.summaries': () => ({ items: [] }),
+        // As the service answers for a chat it can't list.
+        'chat.setBucket': () => ({
+          updated: 0,
+          skipped: [{ sessionId: 's1', reason: 'NOT_FOUND' }],
+        }),
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(move.state).toBe('done');
+    // Asked a few times (3), then let go: the name may be one it shows on its own once indexed.
+    expect(remote.calls('sessions.summaries')).toHaveLength(3);
+    expect(paramsOf(remote, 'meta.update')).toEqual([{ sessionId: 's1', pinned: true }]);
+    expect(remote.calls('chat.setBucket')).toHaveLength(0);
+  });
+
+  it('the custom name cleared but the re-read failing: the carried name is set all the same', async () => {
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar' },
+      there: { title: 'Old name' },
+      target: {
+        'sessions.summaries': () => {
+          throw new RpcFail('TIMEOUT', 'no answer');
+        },
       },
     });
     await move.prepare(REF, M1);
     await move.run({ moveAnyway: false });
     expect(paramsOf(remote, 'meta.update')).toEqual([
       { sessionId: 's1', pinned: false, customTitle: null },
-      { sessionId: 's1', customTitle: 'Fix the usage bar' },
+      { sessionId: 's1', pinned: false, customTitle: 'Fix the usage bar' },
     ]);
-    expect(paramsOf(remote, 'chat.setBucket')).toEqual([
-      { sessionIds: ['s1'], bucket: 'archived' },
-    ]);
+  });
+
+  it('the custom name cleared but setting the carried one failing once: it is tried again', async () => {
+    let updates = 0;
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar' },
+      there: { title: 'Old name' },
+      target: {
+        'meta.update': () => {
+          if (++updates === 2) throw new RpcFail('INTERNAL', 'db locked');
+          return {};
+        },
+        'sessions.summaries': () => ({ items: [summary('s1', { title: 'hello' })] }),
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(remote, 'meta.update').at(-1)).toEqual({
+      sessionId: 's1',
+      pinned: false,
+      customTitle: 'Fix the usage bar',
+    });
   });
 
   it('a name, pin or bucket the target refuses does not fail the move', async () => {

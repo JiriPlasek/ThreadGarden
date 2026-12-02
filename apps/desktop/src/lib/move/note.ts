@@ -13,6 +13,8 @@ export interface MoveNoteInput {
   branch: string | null;
   /** The commit a detached HEAD (no branch) was on; absent when not known. */
   sha?: string | null;
+  /** Commits not pushed (a detached HEAD with some is on no remote); absent: none. */
+  unpushed?: number;
   /** What stayed on the source after "Move anyway", e.g. "3 changed files"; null when nothing. */
   leftBehind: string | null;
   /** The target folder is on another branch while other chats run there. */
@@ -33,19 +35,28 @@ export function moveNote(o: MoveNoteInput): string {
     );
   } else {
     const commit = !o.branch && o.sha ? `commit \`${o.sha}\`` : null;
+    // A detached HEAD with commits not pushed (moved anyway): its commit is on no remote.
+    const stranded = !o.branch && (o.unpushed ?? 0) > 0;
     const branch = o.branch
-      ? `the branch \`${o.branch}\``
-      : commit
-        ? `${commit} (a detached HEAD)`
-        : 'the same branch it was on';
+      ? `the branch \`${o.branch}\`.`
+      : stranded
+        ? commit
+          ? `${commit} (a detached HEAD). That commit was not pushed: it is only on ${o.from}.`
+          : `a detached HEAD. Its commit was not pushed: it is only on ${o.from}.`
+        : commit
+          ? `${commit} (a detached HEAD).`
+          : 'the same branch it was on.';
+    const checkOut = stranded
+      ? `2. Do not check out anything else: stop and ask the owner how to get ${commit ?? 'that commit'} here.`
+      : `2. Check out ${o.branch ? `\`${o.branch}\`` : (commit ?? 'that branch')}.`;
     lines.push(
       '',
-      `The repo is ${o.origin}, and the chat was on ${branch}.`,
+      `The repo is ${o.origin}, and the chat was on ${branch}`,
       '',
       'Get the repo ready now:',
       // Threadgarden made the folder when it was missing (Claude Code starts in it): empty.
       `1. If the folder is empty, clone the repo into it: \`git clone ${o.origin} .\`; otherwise, fetch.`,
-      `2. Check out ${o.branch ? `\`${o.branch}\`` : (commit ?? 'that branch')}.`,
+      checkOut,
       '',
       'Never stash, reset, overwrite or switch a working copy that has uncommitted changes, or one that other chats use. If that is the case here, stop and ask the owner what to do.',
     );

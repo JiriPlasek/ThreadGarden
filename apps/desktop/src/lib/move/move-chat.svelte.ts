@@ -32,7 +32,8 @@ export const RECONNECT_WAIT_MS = 2 * 60_000;
 /**
  * Calls are tried this many times: the idempotent transfer calls and
  * `move.markMoved` after a lost answer (before the old copy is said to be
- * still shown, R2), a scheduled send's cancel on the machine it leaves.
+ * still shown, R2), a scheduled send's cancel on the machine it leaves, the
+ * target's listing of a chat it is still indexing.
  */
 const TRIES = 3;
 /** The wait between tries of a failed call. */
@@ -234,44 +235,64 @@ const chatStateOf = async (from: Api, sessionId: string): Promise<ChatState | nu
   }
 };
 
+/** The chat as `to` lists it; null when it doesn't (yet), or can't say. */
+const listedOn = async (to: Api, sessionId: string): Promise<ChatSummary | null> =>
+  to.request('sessions.summaries', { sessionIds: [sessionId] }).then(
+    (r) => r.items[0] ?? null,
+    () => null,
+  );
+
 /**
  * The chat's name, pin and bucket on `to`, as they were on the source: each
  * one `there` (the chat as `to` listed it) has otherwise is set, to its value
- * or its default, so none left from an earlier stay on `to` remains. The name: a custom
- * name `to` had goes first, and only a name `to` doesn't show on its own is
- * set as the chat's custom name. A name the chat got automatically, which
- * `to` shows too (its first message, Claude Code's own title, the name it had
- * when it lived there), so stays automatic there. A failure is let go: these
- * are conveniences, the move is done without them.
+ * or its default, so none left from an earlier stay on `to` remains. The
+ * name: a custom name `to` had goes first, and only a name `to` doesn't show
+ * on its own is set as the chat's custom name. A name the chat got
+ * automatically, which `to` shows too (its first message, Claude Code's own
+ * title, the name it had when it lived there), so stays automatic there.
+ *
+ * A `to` that hasn't listed the chat yet (still indexing it) is asked again
+ * a few times. One that still doesn't gets the pin only: whether it would
+ * show the name on its own can't be told, and it refuses the bucket of a
+ * chat it can't list. A failure is let go: these are conveniences, the move
+ * is done without them.
  */
 const carryChatState = async (
   to: Api,
   sessionId: string,
   chat: ChatState,
   there: ChatSummary | null,
+  retryMs: number,
 ): Promise<void> => {
-  try {
-    const renamed = there?.title !== chat.title;
-    if (renamed || there?.pinned !== chat.pinned) {
-      await to.request('meta.update', {
-        sessionId,
-        pinned: chat.pinned,
-        ...(renamed ? { customTitle: null } : {}),
-      });
+  let listed = there;
+  for (let i = 0; !listed && i < TRIES; i++) {
+    if (i > 0) await pause(retryMs);
+    listed = await listedOn(to, sessionId);
+  }
+  const { pinned, title } = chat;
+  if (!listed || listed.title === title) {
+    if (listed?.pinned !== pinned) {
+      await to.request('meta.update', { sessionId, pinned }).catch(() => {});
     }
-    if (renamed) {
-      const now = (await to.request('sessions.summaries', { sessionIds: [sessionId] })).items[0];
-      if (now?.title !== chat.title) {
-        await to.request('meta.update', { sessionId, customTitle: chat.title });
+    if (!listed) return;
+  } else {
+    try {
+      await to.request('meta.update', { sessionId, pinned, customTitle: null });
+      if (
+        (await to.request('sessions.summaries', { sessionIds: [sessionId] })).items[0]?.title !==
+        title
+      ) {
+        await to.request('meta.update', { sessionId, customTitle: title });
       }
+    } catch {
+      // Part way (its custom name cleared, perhaps): the name it had is safer than one it may not show.
+      await to.request('meta.update', { sessionId, pinned, customTitle: title }).catch(() => {});
     }
-  } catch {
-    // The bucket is still worth setting.
   }
   if (
-    there?.bucket === chat.bucket &&
-    there.holdUntil === chat.holdUntil &&
-    there.holdNote === chat.holdNote
+    listed.bucket === chat.bucket &&
+    listed.holdUntil === chat.holdUntil &&
+    listed.holdNote === chat.holdNote
   ) {
     return;
   }
@@ -740,7 +761,7 @@ export class MoveChat {
     // note: a chat that runs can't be archived.
     const target = this.app.scopes.get(targetId)?.api;
     if (move.chat && target) {
-      await carryChatState(target, ref.sessionId, move.chat, move.there);
+      await carryChatState(target, ref.sessionId, move.chat, move.there, this.retryMs);
     }
     if (marked === 'failed' && !this.isOn(ref.machineId)) this.markLater(move);
     else
@@ -759,6 +780,7 @@ export class MoveChat {
       origin: git.kind === 'notRepo' ? null : git.origin,
       branch: git.kind === 'notRepo' ? null : git.branch,
       sha: git.kind === 'notRepo' ? null : (git.sha ?? null),
+      unpushed: git.kind === 'dirty' ? git.unpushed : 0,
       leftBehind: leftBehind(git),
       inUse: !!there?.inUse && folder === there.folder,
     });

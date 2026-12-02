@@ -1655,7 +1655,12 @@ which talks to both services; neither service calls the other.
    before the first note. Only what the target lists otherwise is set, every
    value explicitly, so nothing left from an earlier stay there remains. The
    name: a custom name the target had goes first; only a name the target
-   doesn't then show on its own is set as the chat's custom name. A name the
+   doesn't then show on its own is set as the chat's custom name (and, should
+   that go wrong part way, the carried name all the same). A target that
+   hasn't listed the chat yet (its commit answered `summary: null`) is asked
+   again, three times in all; one that still doesn't gets the pin only, since
+   it can't say which name it would show and refuses the bucket of a chat it
+   can't list (`NOT_FOUND`). A name the
    target shows too (the first message, Claude Code's own title, the name
    Threadgarden gave it when it lived there) stays automatic, so naming goes
    on after a move back; Threadgarden's generated name on a machine the chat
@@ -1669,7 +1674,8 @@ which talks to both services; neither service calls the other.
    ‹target›.` (`move/note.ts`). It names the folder, the repo and the branch,
    asks Claude to clone the repo into the folder if it is empty (`git clone
    ‹origin› .`), else fetch, and then check out the branch (a detached
-   HEAD: its commit), never to stash, reset, overwrite or switch a working
+   HEAD: its commit; one not pushed, moved anyway, is only on the source, so
+   the note says so and asks Claude to stop and ask), never to stash, reset, overwrite or switch a working
    copy with changes or one other chats use (stop and ask instead), and says
    what Move anyway left behind. The chat shows it with a small **Sent by
    Threadgarden** label and no Fork. If it fails to send, the chat on the

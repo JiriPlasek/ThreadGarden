@@ -44,6 +44,32 @@ describe('moveNote', () => {
     expect(note).toContain(`2. Check out commit \`${sha}\`.`);
   });
 
+  it('a detached HEAD on a commit not pushed: it is on the old machine only, so stop and ask', () => {
+    const sha = '3f2c9e1a7b0d4c5e6f708192a3b4c5d6e7f80912';
+    const note = moveNote({ ...base, branch: null, sha, unpushed: 2 });
+    expect(note).toContain(
+      `The repo is git@github.com:acme/threadgarden.git, and the chat was on commit \`${sha}\` (a detached HEAD). That commit was not pushed: it is only on This PC.`,
+    );
+    expect(note).toContain(
+      `2. Do not check out anything else: stop and ask the owner how to get commit \`${sha}\` here.`,
+    );
+    expect(note).not.toContain('Check out commit');
+  });
+
+  it('a detached HEAD not pushed, from an older service without its commit: stop and ask too', () => {
+    const note = moveNote({ ...base, branch: null, unpushed: 1 });
+    expect(note).toContain(
+      'the chat was on a detached HEAD. Its commit was not pushed: it is only on This PC.',
+    );
+    expect(note).toContain(
+      '2. Do not check out anything else: stop and ask the owner how to get that commit here.',
+    );
+  });
+
+  it('a branch with commits not pushed keeps the usual steps (Move anyway says what stayed)', () => {
+    expect(moveNote({ ...base, unpushed: 2 })).toContain('2. Check out `fix/usage`.');
+  });
+
   it('a detached HEAD from an older service, without its commit, says the same branch', () => {
     const note = moveNote({ ...base, branch: null });
     expect(note).toContain('the chat was on the same branch it was on.');
