@@ -23,7 +23,8 @@ type Row = {
   extra_addresses: string;
 };
 
-const COLUMNS = 'id, name, address, port, cert_pem, fingerprint, device_id, added_at, extra_addresses';
+const COLUMNS =
+  'id, name, address, port, cert_pem, fingerprint, device_id, added_at, extra_addresses';
 
 const extras = (r: Row): string[] => JSON.parse(r.extra_addresses) as string[];
 
