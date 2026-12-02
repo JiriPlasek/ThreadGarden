@@ -99,4 +99,16 @@ describe('Settings → Machines: more than one address', () => {
     expect(within(card).queryByRole('button', { name: ALSO })).toBeNull();
     expect(within(card).queryByLabelText('Another address')).toBeNull();
   });
+
+  it('saves a lone address when the service does not list addresses', async () => {
+    const { card, save, updates } = await start(null);
+    const address = within(card).getByLabelText('Address');
+    await userEvent.clear(address);
+    await userEvent.type(address, '192.0.2.99');
+    await save();
+    await waitFor(() => expect(updates()).toHaveLength(1));
+    expect(updates()[0]).toMatchObject({ machineId: M1, address: '192.0.2.99' });
+    expect(updates()[0]).not.toHaveProperty('addresses');
+    expect(within(card).queryByRole('button', { name: ALSO })).toBeNull();
+  });
 });

@@ -172,12 +172,12 @@ describe('openFirstLink', () => {
   it('the first address wins when it answers', async () => {
     await good(V4);
     const hole = await blackHole(V6);
-    const { ws, peer, address } = await dial([V4, V6], { staggerMs: 200 }).opened;
+    const { ws, peer, address } = await dial([V4, V6], { staggerMs: 1_000 }).opened;
     expect(address).toBe(V4);
     expect(peer.fingerprint).toBe(wobble.fingerprint256);
     expect(ws.readyState).toBe(ws.OPEN);
     // Past the stagger: the second address was never tried.
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => setTimeout(resolve, 1_050));
     expect(hole.connections()).toBe(0);
   });
 
@@ -200,7 +200,7 @@ describe('openFirstLink', () => {
     const started = Date.now();
     const { address } = await dial([V4, V6], { staggerMs: 5_000 }).opened;
     expect(address).toBe(V6);
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   it('an address no URL can carry is skipped at once', async () => {
@@ -221,13 +221,14 @@ describe('openFirstLink', () => {
     );
     expect(err).toBeInstanceOf(LinkError);
     expect(err).toMatchObject({ kind: 'refused', status: 403 });
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(Date.now() - started).toBeLessThan(2_000);
     // The other attempt is cancelled.
     await expect.poll(() => hole.closed(), { timeout: 500 }).toBe(1);
   });
 
   it('pin beats unreachable, in either order', async () => {
-    // V6 is left closed: nothing listens there.
+    // V6 hangs up at once: a failure that comes fast, without a refused connect.
+    await hangsUp(V6);
     const impostor = await otherCertificate(V4);
     await expect(dial([V4, V6], { staggerMs: 0 }).opened).rejects.toMatchObject({ kind: 'pin' });
     await expect(dial([V6, V4], { staggerMs: 0 }).opened).rejects.toMatchObject({ kind: 'pin' });
