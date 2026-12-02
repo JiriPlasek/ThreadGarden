@@ -235,9 +235,9 @@ const chatStateOf = async (from: Api, sessionId: string): Promise<ChatState | nu
 };
 
 /**
- * The chat's name, pin and bucket on `to`, as they were on the source (only
- * what `there`, the chat as `to` listed it, has otherwise). Every value is
- * set, so none left from an earlier stay on `to` remains. The name: a custom
+ * The chat's name, pin and bucket on `to`, as they were on the source: each
+ * one `there` (the chat as `to` listed it) has otherwise is set, to its value
+ * or its default, so none left from an earlier stay on `to` remains. The name: a custom
  * name `to` had goes first, and only a name `to` doesn't show on its own is
  * set as the chat's custom name. A name the chat got automatically, which
  * `to` shows too (its first message, Claude Code's own title, the name it had
