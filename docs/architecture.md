@@ -1500,7 +1500,8 @@ skipped steps, how the last update ended, `install.log`) is in
 seconds that its unit (on Windows, its process) is still there: one that ended
 without restarting the service ends the update as failed. At each start, a
 skipped step from the last update that is in place by now (`loginctl`
-says Linger=yes, `pkcheck` allows power-off) is dropped from its note.
+says Linger=yes; the polkit rule is the release's, or, only where it can't
+be read, `pkcheck` allows power-off) is dropped from its note.
 Progress reaches the desktop as `update.progress`
 events and `update.status`. `update.latest` (local only) asks GitHub, on This
 PC, for the newest release; the desktop compares it with each machine's

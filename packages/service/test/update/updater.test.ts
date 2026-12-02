@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PROTOCOL_VERSION, type EventMsg, type UpdateStatus } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -13,8 +14,17 @@ import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { generateCorpus } from '../../src/testing/corpus.js';
 import { APPLY_SCRIPT, applyArgs } from '../../src/update/apply-script.js';
 import type { Fetch } from '../../src/update/github.js';
-import { MachineUpdater, runCommand, type Run, type Updater } from '../../src/update/updater.js';
+import {
+  MachineUpdater,
+  polkitRuleText,
+  runCommand,
+  type Run,
+  type Updater,
+} from '../../src/update/updater.js';
 import { TestClient, chatStatus, eventually } from '../e2e/ws-client.js';
+
+/** packages/service. */
+const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const CURRENT = '0.7.0';
 const NEXT = '0.7.1';
@@ -137,6 +147,7 @@ const make = (
     platform?: NodeJS.Platform;
     arch?: NodeJS.Architecture;
     applyCheckMs?: number;
+    polkitRulesDir?: string;
   } = {},
 ) => {
   const emitted: UpdateStatus[] = [];
@@ -154,6 +165,8 @@ const make = (
     emit: (s) => emitted.push(s),
     log,
     user: 'wobble',
+    // Nowhere, unless a test says: the rule can't be read, so polkit is asked.
+    polkitRulesDir: o.polkitRulesDir ?? join(dir, 'no-rules'),
     ...(o.applyCheckMs === undefined ? {} : { applyCheckMs: o.applyCheckMs }),
   });
   return { updater, emitted, log };
@@ -884,6 +897,22 @@ describe('MachineUpdater: an apply script that dies', () => {
     expect(updater.status()).toEqual(own);
   });
 
+  it('a script that ended the update itself, while this service lived on, is heard', async () => {
+    // A rollback that could not stop this service: its outcome is written, pending.json gone.
+    const { run } = unitRun();
+    const { updater, emitted } = make({ run, applyCheckMs: 20 });
+    await updater.start(NEXT, false);
+    await settled(updater);
+    const own = { state: 'failed', version: NEXT, from: CURRENT, reason: 'start' };
+    await writeUpdateFiles({ 'last.json': JSON.stringify(own) });
+    await rm(join(updateDir, 'pending.json'));
+    await eventually(() => emitted.at(-1)?.state === 'failed');
+    expect(emitted.at(-1)).toEqual(own);
+    expect(updater.status()).toEqual(own);
+    await expect(updater.start(NEXT, false)).resolves.toEqual({ started: true });
+    await settled(updater);
+  });
+
   it('a unit that is still at work, or that systemd cannot answer for, is waited for', async () => {
     const { run, unit } = unitRun();
     const calls: string[] = [];
@@ -959,6 +988,71 @@ describe('MachineUpdater: skipped steps fixed by hand', () => {
     await updater.reconcile();
     expect(updater.status()).toMatchObject({ skipped: ['linger', 'polkit'] });
     expect(emitted).toEqual([]);
+  });
+
+  describe('the polkit rule, asked about as install.sh does', () => {
+    const rules = () => join(dir, 'rules');
+    const rule = () => join(rules(), '49-threadgarden-power.rules');
+
+    it('is the very rule install.sh writes', async () => {
+      const sh = await readFile(
+        join(pkgRoot, '..', '..', 'packaging', 'headless', 'install.sh'),
+        'utf8',
+      );
+      const body = /polkit_rule_text\(\) \{\n {2}cat <<EOF\n([\s\S]*?)\nEOF\n\}/.exec(sh)![1]!;
+      expect(polkitRuleText('wobble')).toBe(body.replaceAll('$user', 'wobble'));
+    });
+
+    it('a readable rule that is the release one drops the note, without asking polkit', async () => {
+      await withSkipped(['polkit']);
+      await mkdir(rules(), { recursive: true });
+      await writeFile(rule(), `${polkitRuleText('wobble')}\n`);
+      const c = checks({ linger: null, pkcheck: 1 });
+      const { updater } = make({ run: c.run, polkitRulesDir: rules() });
+      await updater.reconcile();
+      expect(updater.status()).toMatchObject({ skipped: [] });
+      expect(c.calls).toEqual([]);
+    });
+
+    it('a readable rule that is another keeps the note, whatever polkit says', async () => {
+      await withSkipped(['polkit']);
+      await mkdir(rules(), { recursive: true });
+      await writeFile(rule(), polkitRuleText('someone-else'));
+      const c = checks({ linger: null, pkcheck: 0 });
+      const { updater } = make({ run: c.run, polkitRulesDir: rules() });
+      await updater.reconcile();
+      expect(updater.status()).toMatchObject({ skipped: ['polkit'] });
+      expect(c.calls).toEqual([]);
+    });
+
+    it('a readable directory without the rule keeps the note: a console session would pass pkcheck', async () => {
+      await withSkipped(['polkit']);
+      await mkdir(rules(), { recursive: true });
+      const c = checks({ linger: null, pkcheck: 0 });
+      const { updater } = make({ run: c.run, polkitRulesDir: rules() });
+      await updater.reconcile();
+      expect(updater.status()).toMatchObject({ skipped: ['polkit'] });
+      expect(c.calls).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'a directory closed to this user is asked of polkit',
+      async () => {
+        await withSkipped(['polkit']);
+        await mkdir(rules(), { recursive: true });
+        await writeFile(rule(), polkitRuleText('wobble'));
+        await chmod(rules(), 0o600);
+        try {
+          const c = checks({ linger: null, pkcheck: 0 });
+          const { updater } = make({ run: c.run, polkitRulesDir: rules() });
+          await updater.reconcile();
+          expect(updater.status()).toMatchObject({ skipped: [] });
+          expect(c.calls.map((x) => x.cmd)).toEqual(['pkcheck']);
+        } finally {
+          await chmod(rules(), 0o700);
+        }
+      },
+    );
   });
 
   it('asks nothing without a note, or on Windows', async () => {

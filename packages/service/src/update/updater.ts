@@ -15,7 +15,16 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  constants,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -49,6 +58,22 @@ const RUN_TIMEOUT_MS = 5 * 60_000;
 const DETAIL_MAX_CHARS = 200;
 /** How often this service looks whether the apply script it launched still runs. */
 const APPLY_CHECK_MS = 10_000;
+/** Where install.sh writes the power-off rule (its `POLKIT_RULES_DIR` default). */
+const POLKIT_RULES_DIR = '/etc/polkit-1/rules.d';
+const POLKIT_RULE = '49-threadgarden-power.rules';
+
+/** The rule install.sh writes for `user`, as its `polkit_rule_text` (a test holds them together). */
+export const polkitRuleText = (user: string): string =>
+  [
+    `// Lets the Threadgarden service of ${user} power the machine off (idle shutdown).`,
+    'polkit.addRule(function (action, subject) {',
+    '  if ((action.id == "org.freedesktop.login1.power-off" ||',
+    '       action.id == "org.freedesktop.login1.power-off-multiple-sessions") &&',
+    `      subject.user == "${user}") {`,
+    '    return polkit.Result.YES;',
+    '  }',
+    '});',
+  ].join('\n');
 
 export type Run = (
   cmd: string,
@@ -104,6 +129,8 @@ export type UpdaterDeps = {
   user?: string;
   /** Default `APPLY_CHECK_MS`. */
   applyCheckMs?: number;
+  /** Default `POLKIT_RULES_DIR`. */
+  polkitRulesDir?: string;
 };
 
 export class MachineUpdater {
@@ -255,12 +282,31 @@ export class MachineUpdater {
   /** The same questions install.sh asks, unattended. */
   private async inPlace(step: SkippedStep): Promise<boolean> {
     try {
+      const user = this.deps.user ?? os.userInfo().username;
       if (step === 'linger') {
-        const user = this.deps.user ?? os.userInfo().username;
         const r = await this.run('loginctl', ['show-user', user, '-p', 'Linger']);
         return r.code === 0 && r.stdout.trim() === 'Linger=yes';
       }
-      // polkit's own answer for this service: whatever allows it, the rule or another.
+      // The rule itself, where it can be read. polkit says yes to a user at the
+      // console even without it, and may count this service as that user's session.
+      const dir = this.deps.polkitRulesDir ?? POLKIT_RULES_DIR;
+      try {
+        const text = await readFile(path.join(dir, POLKIT_RULE), 'utf8');
+        // `$(cat …)` in install.sh drops trailing newlines too.
+        return text.replace(/\n+$/, '') === polkitRuleText(user);
+      } catch (err) {
+        const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+        if (
+          missing &&
+          (await access(dir, constants.X_OK).then(
+            () => true,
+            () => false,
+          ))
+        ) {
+          return false;
+        }
+      }
+      // A rule that can't be read: polkit's own answer for this service.
       const r = await this.run('pkcheck', [
         '--action-id',
         'org.freedesktop.login1.power-off',
@@ -353,7 +399,13 @@ export class MachineUpdater {
   private async checkApply(version: string): Promise<void> {
     const s = this.memory;
     if (s?.state !== 'running' || s.version !== version) return;
-    if (this.readPending()?.version !== version) return;
+    if (this.readPending()?.version !== version) {
+      // The script ended the update itself (a rollback that couldn't stop this
+      // service): its outcome is in last.json.
+      this.memory = undefined;
+      this.tell(this.status());
+      return;
+    }
     if (!(await this.applyGone(version))) return this.watchApply(version);
     this.deps.log.error(
       `update: the apply script for ${version} ended, and this service still runs`,
