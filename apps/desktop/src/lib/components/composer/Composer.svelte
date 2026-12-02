@@ -698,7 +698,7 @@
   ): Promise<void> => {
     const prepared = outgoing(text, attachments);
     const value = prepared.text.trim();
-    if ((!value && images.length === 0) || sending || disabled || sendBlocked) return;
+    if ((!value && images.length === 0) || sending || disabled) return;
     sending = true;
     // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
     const recalledMessage = recallIndex >= 0;
@@ -723,6 +723,8 @@
           return;
         }
       }
+      // Only a real send is blocked: a / command above still runs.
+      if (sendBlocked) return;
       const sentText = text;
       const sentImages = prepared.images;
       const sentAttachments = attachments;

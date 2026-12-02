@@ -73,7 +73,8 @@
     } catch (e) {
       if (mine === seq) {
         error = message(e);
-        pathBad = true;
+        // Marked only when the box holds the path that failed (not a clicked folder or crumb).
+        pathBad = path === pathText;
       }
     } finally {
       if (mine === seq) busy = false;

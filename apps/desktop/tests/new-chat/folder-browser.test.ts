@@ -253,6 +253,21 @@ describe('FolderBrowser', () => {
     expect(tabKey(box)).toBe(false);
   });
 
+  it('clicking a folder that cannot be opened leaves the box unmarked', async () => {
+    const api = fakeApi({
+      list: vi.fn(async (p: string) => {
+        if (p === '/home/j/locked') throw new Error('Permission denied');
+        return listing(p, null, [{ name: 'locked', path: '/home/j/locked', git: false }]);
+      }),
+    });
+    setup(api);
+    const box = (await screen.findByLabelText('Path')) as HTMLInputElement;
+    await userEvent.click(await screen.findByRole('button', { name: /locked/ }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Permission denied');
+    expect(box.value).toBe('/home/j');
+    expect(box.getAttribute('aria-invalid')).not.toBe('true');
+  });
+
   it('a typed path that could not be opened is marked, until it is edited or another opens', async () => {
     const api = fakeApi({
       list: vi.fn(async (p: string) => {

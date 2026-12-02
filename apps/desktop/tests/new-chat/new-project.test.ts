@@ -210,6 +210,15 @@ describe('New chat tabs', () => {
     expect(send.disabled).toBe(false);
   });
 
+  it('a / command still runs with an invalid name', async () => {
+    const dialog = await open(await twoMachines());
+    const name = await newProject(dialog, '/home/jiri/threadgarden/projects');
+    await userEvent.type(name, 'my project');
+    await userEvent.type(message(dialog), '/model {Enter}');
+    await waitFor(() => expect((message(dialog) as HTMLDivElement).textContent).toBe(''));
+    expect(document.activeElement).toBe(document.getElementById('new-chat-model'));
+  });
+
   it('changing the tab leaves the focus on the tab, not in the message box', async () => {
     const dialog = await open(await twoMachines());
     const tab = within(dialog).getByRole('tab', { name: 'New project' });
