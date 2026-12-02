@@ -1629,13 +1629,16 @@ which talks to both services; neither service calls the other.
    on. A source that is not on doesn't hold the tab and the first note: they
    go on, the dialog says "The old copy on ‹source› is still shown; it is
    hidden once ‹source› is back" (no Retry meanwhile), and markMoved is asked
-   again once the source is back (waiting up to 2 minutes, as in step 3); the
-   scheduled sends and the draft follow then (a draft written on the target
-   meanwhile stays). A markMoved that still fails is kept in the app (by the
-   chat on the target): the dialog and the chat there both say "The old copy
-   on ‹source› is still shown" with Retry, so closing the dialog loses
-   nothing. A Retry that answers `EXPIRED` also brings the scheduled sends and
-   the draft back to the source; a draft written on the source since the move
+   again once the source is back (waiting up to 2 minutes, as in step 3). The
+   scheduled sends and the draft follow once markMoved is done, by that
+   retry or by any later Retry (`carry` on the pending mark; a draft written
+   on the target meanwhile stays). The source's draft is asked for before
+   the tab moves, so an `EXPIRED` answer can tell it from one written there
+   since. A markMoved that still fails is kept in the app (by the chat on
+   the target): the dialog and the chat there both say "The old copy on
+   ‹source› is still shown" with Retry, so closing the dialog loses nothing.
+   A Retry that answers `EXPIRED` also brings the scheduled sends and the
+   draft back to the source; a draft written on the source since the move
    stays there. A lock nobody ends lets go after 10 minutes.
 5. The chat's pending **scheduled sends** are re-created on the target with
    the same id (`scheduled.create` with that `id` again returns it unchanged,

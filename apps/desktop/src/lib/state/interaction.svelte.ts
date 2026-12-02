@@ -42,8 +42,16 @@ export type PendingMark = {
   begunAt: number;
   to: MovePeer;
   problem: string | null;
-  /** The draft the move carried to the new machine, as the source had it (none: no draft). */
+  /**
+   * The source's draft as the move left it: carried to the new machine, or
+   * read before the tab moved (none: no draft, or unknown).
+   */
   draft?: SavedDraft;
+  /**
+   * The scheduled sends and the draft still have to follow the chat once the
+   * old copy is hidden (the source was not on when the chat moved).
+   */
+  carry?: boolean;
 };
 
 /**
