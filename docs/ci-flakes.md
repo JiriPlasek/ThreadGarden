@@ -93,7 +93,7 @@ not failed.
   ended the chat seconds before, so the message asked "Continue this chat
   here?" first. Separately, the row search could find This PC's session-19
   before Ubuntu's chats were listed.
-- **Status:** fixed (PR #PRNUM): the test opens the chat from Ubuntu's tg-cli,
+- **Status:** fixed (PR #95): the test opens the chat from Ubuntu's tg-cli,
   answers Continue here, and waits for the box to clear and End session.
 - **Do:** if it fails again, it is a new cause.
 
