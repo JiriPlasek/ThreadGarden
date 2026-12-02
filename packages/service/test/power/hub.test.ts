@@ -285,6 +285,39 @@ describe('PowerHub', () => {
     expect(hub.list()[0]!.config.address).toBe(g.address);
   });
 
+  it('a new line and wait without a password rewrite the rule in place with the known one', async () => {
+    const { f, hub, config } = await setup();
+    await hub.configure('m1', config, 'pw');
+    const saved = await hub.configure('m1', { ...config, offWatts: 12, minOffSeconds: 120 });
+    expect(saved).toMatchObject({ offWatts: 12, minOffSeconds: 120 });
+    expect(f.rules[1].text).toContain('<12 do');
+    expect(f.rules[2].text).toBe('');
+    expect(hub.list()[0]!.config).toMatchObject({ offWatts: 12, minOffSeconds: 120 });
+  });
+
+  it('a new address and password: the old switch gives up its rule to its own password', async () => {
+    const f = await startFakeTasmota({ password: 'old' });
+    const g = await startFakeTasmota({ password: 'new' });
+    fakes.push(f, g);
+    const db = openDb(':memory:');
+    dbs.push(db);
+    const hub = new PowerHub(db, { readWaitMs: 0 });
+    const config: PowerConfig = {
+      kind: 'tasmota-zigbee',
+      address: f.address,
+      device: 'UbuntuPlug',
+      offWatts: 5,
+      minOffSeconds: 90,
+      measured: { running: null, standby: null },
+    };
+    await hub.configure('m1', config, 'old');
+    await hub.configure('m1', { ...config, address: g.address }, 'new');
+    expect(f.rules[1].text).toBe('');
+    expect(g.rules[1].text).not.toBe('');
+    // The new password is the one used from now on.
+    await expect(hub.reading('m1')).resolves.toMatchObject({ on: expect.any(Boolean) });
+  });
+
   it('reconfiguring to a switch that refuses the install leaves the old switch as it was', async () => {
     const { f, hub, config } = await setup();
     const g = await startFakeTasmota();
