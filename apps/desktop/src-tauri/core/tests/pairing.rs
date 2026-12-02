@@ -478,6 +478,41 @@ fn a_machine_is_renamed_and_moved_its_pin_kept() {
 }
 
 #[test]
+fn removing_revokes_at_the_first_address_that_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = core_with_secrets(dir.path());
+    let desk = FakeMachine::start(Behaviour::default());
+    block_on(async {
+        let mut ws = open(&core).await;
+        assert!(
+            call(&mut ws, 1, "machines.pair", pair_params(desk.port, CODE))
+                .await
+                .get("result")
+                .is_some()
+        );
+        // First an address nothing answers at (TEST-NET-1), then the machine's.
+        let moved = call(
+            &mut ws,
+            2,
+            "machines.update",
+            json!({ "machineId": "machine-desk", "addresses": ["192.0.2.1", "127.0.0.1"] }),
+        )
+        .await;
+        assert!(moved.get("result").is_some(), "{moved}");
+        let answer = call(
+            &mut ws,
+            3,
+            "machines.remove",
+            json!({ "machineId": "machine-desk", "revoke": true }),
+        )
+        .await;
+        assert_eq!(answer["result"], json!({ "revoked": true }));
+        assert!(desk.methods().contains(&"devices.revoke".to_string()));
+    });
+    core.stop();
+}
+
+#[test]
 fn a_revoke_answered_by_a_4403_close_counts_as_revoked() {
     let dir = tempfile::tempdir().unwrap();
     let (core, _) = core_with_secrets(dir.path());
@@ -716,4 +751,470 @@ fn a_remove_the_store_cant_write_keeps_the_token() {
     });
     assert_eq!(secrets.get("machine-token:machine-desk"), Ok(None));
     core.stop();
+}
+
+/// `open_first_link`: a paired machine dialled at every address it has, all
+/// on one port, as `openFirstLink` in `link.ts`. Two listeners stand on the
+/// same port, one on each loopback (IPv4 and IPv6), each its own kind of
+/// machine. A failure that has to come fast comes from a listener that hangs
+/// up at once, never a closed port (Windows takes about 2 s to refuse one).
+mod open_first_link {
+    use std::future::Future;
+    use std::net::{IpAddr, TcpListener as StdListener};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use futures_util::{SinkExt, StreamExt};
+    use threadgarden_core::{Link, LinkError, Peer, open_first_link};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::sync::watch;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::machine::{Behaviour, FakeMachine, TestCert};
+    use super::support::block_on;
+
+    const V4: &str = "127.0.0.1";
+    const V6: &str = "::1";
+
+    /// One port, held on both loopbacks.
+    fn listeners() -> (StdListener, StdListener) {
+        if let Err(e) = StdListener::bind((V6, 0)) {
+            panic!("these tests need the IPv6 loopback (::1): {e}");
+        }
+        for _ in 0..100 {
+            let v4 = StdListener::bind((V4, 0)).unwrap();
+            let port = v4.local_addr().unwrap().port();
+            // Taken on ::1 already: another port.
+            if let Ok(v6) = StdListener::bind((V6, port)) {
+                return (v4, v6);
+            }
+        }
+        panic!("no port free on both loopbacks");
+    }
+
+    fn port_of(listener: &StdListener) -> u16 {
+        listener.local_addr().unwrap().port()
+    }
+
+    /// The device protocol the fake machines let in.
+    fn device() -> String {
+        format!("threadgarden-device.{}", "7".repeat(64))
+    }
+
+    async fn dial(
+        port: u16,
+        addresses: &[&str],
+        pin: &str,
+        timeout_ms: u64,
+        stagger_ms: u64,
+    ) -> Result<(Link, Peer), LinkError> {
+        let addresses: Vec<String> = addresses.iter().map(|a| a.to_string()).collect();
+        open_first_link(
+            &addresses,
+            port,
+            &device(),
+            Some(pin),
+            Duration::from_millis(timeout_ms),
+            Duration::from_millis(stagger_ms),
+            1024 * 1024,
+        )
+        .await
+    }
+
+    /// Where the link went.
+    fn address_of(link: &Link) -> IpAddr {
+        link.get_ref().get_ref().0.peer_addr().unwrap().ip()
+    }
+
+    fn ip(a: &str) -> IpAddr {
+        a.parse().unwrap()
+    }
+
+    /// Waits up to 3 s for `f`.
+    async fn eventually(what: &str, f: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(3);
+        while !f() {
+            assert!(Instant::now() < until, "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A listener of the tests' own, on its own runtime: what each
+    /// connection gets, and how many came and ended.
+    struct Side {
+        runtime: Option<tokio::runtime::Runtime>,
+        connections: Arc<AtomicUsize>,
+        closed: Arc<AtomicUsize>,
+        connected: watch::Receiver<usize>,
+    }
+
+    impl Side {
+        fn start<F, Fut>(listener: StdListener, serve: F) -> Side
+        where
+            F: Fn(TcpStream) -> Fut + Send + 'static,
+            Fut: Future<Output = ()> + Send + 'static,
+        {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let listener = {
+                let _in = runtime.enter();
+                tokio::net::TcpListener::from_std(listener).unwrap()
+            };
+            let connections = Arc::new(AtomicUsize::new(0));
+            let closed = Arc::new(AtomicUsize::new(0));
+            let (tx, connected) = watch::channel(0);
+            let (c, d) = (connections.clone(), closed.clone());
+            runtime.spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    tx.send_replace(c.fetch_add(1, Ordering::SeqCst) + 1);
+                    let (serving, d) = (serve(tcp), d.clone());
+                    tokio::spawn(async move {
+                        serving.await;
+                        d.fetch_add(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            Side {
+                runtime: Some(runtime),
+                connections,
+                closed,
+                connected,
+            }
+        }
+
+        fn connections(&self) -> usize {
+            self.connections.load(Ordering::SeqCst)
+        }
+
+        /// Connections that ended, from the other side.
+        fn closed(&self) -> usize {
+            self.closed.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Side {
+        fn drop(&mut self) {
+            if let Some(rt) = self.runtime.take() {
+                rt.shutdown_background();
+            }
+        }
+    }
+
+    /// Takes the connection and never says a word; it ends when the dial lets it go.
+    fn black_hole(listener: StdListener) -> Side {
+        Side::start(listener, |mut tcp| async move {
+            let mut buf = [0u8; 1024];
+            while matches!(tcp.read(&mut buf).await, Ok(n) if n > 0) {}
+        })
+    }
+
+    /// Takes the connection and hangs up at once: a failure that comes fast.
+    fn hangs_up(listener: StdListener) -> Side {
+        Side::start(listener, |tcp| async move { drop(tcp) })
+    }
+
+    /// Reads an HTTP request's head off a TLS stream.
+    async fn request_head<S: AsyncReadExt + Unpin>(tls: &mut S) -> String {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            match tls.read(&mut byte).await {
+                Ok(1) => head.push(byte[0]),
+                _ => break,
+            }
+        }
+        String::from_utf8_lossy(&head).into_owned()
+    }
+
+    /// Shows `cert` and answers the upgrade 403, once `before` has a connection.
+    fn refusing(listener: StdListener, cert: &TestCert, before: watch::Receiver<usize>) -> Side {
+        let acceptor = cert.acceptor();
+        Side::start(listener, move |tcp| {
+            let (acceptor, mut before) = (acceptor.clone(), before.clone());
+            async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                request_head(&mut tls).await;
+                let _ = before.wait_for(|n| *n >= 1).await;
+                let _ = tls
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .await;
+                let _ = tls.shutdown().await;
+            }
+        })
+    }
+
+    #[test]
+    fn first_address_wins() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let machine = FakeMachine::start_on(Behaviour::default(), &wobble, v4);
+        let hole = black_hole(v6);
+        block_on(async {
+            // A stagger well past a handshake, even on a busy machine.
+            let (link, peer) = dial(port, &[V4, V6], &wobble.fingerprint, 5_000, 1_000)
+                .await
+                .expect("a link");
+            assert_eq!(address_of(&link), ip(V4));
+            assert_eq!(peer.fingerprint, wobble.fingerprint);
+            eventually("the link is open on the machine", || {
+                machine.devices_open() == 1
+            })
+            .await;
+            // The second address was never tried, and nothing of the dial goes on.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(hole.connections(), 0);
+        });
+    }
+
+    #[test]
+    fn next_joins_after_stagger() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let hole = black_hole(v4);
+        let _machine = FakeMachine::start_on(Behaviour::default(), &wobble, v6);
+        block_on(async {
+            let started = Instant::now();
+            let (link, _) = dial(port, &[V4, V6], &wobble.fingerprint, 5_000, 100)
+                .await
+                .expect("a link");
+            let took = started.elapsed();
+            assert_eq!(address_of(&link), ip(V6));
+            assert!(took >= Duration::from_millis(90), "took {took:?}");
+            assert!(took < Duration::from_secs(2), "took {took:?}");
+            // The losing attempt is let go.
+            assert_eq!(hole.connections(), 1);
+            eventually("the first address's attempt is closed", || {
+                hole.closed() == 1
+            })
+            .await;
+        });
+    }
+
+    #[test]
+    fn fast_failure_moves_on() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let gone = hangs_up(v4);
+        let _machine = FakeMachine::start_on(Behaviour::default(), &wobble, v6);
+        block_on(async {
+            let started = Instant::now();
+            let (link, _) = dial(port, &[V4, V6], &wobble.fingerprint, 10_000, 5_000)
+                .await
+                .expect("a link");
+            let took = started.elapsed();
+            assert_eq!(address_of(&link), ip(V6));
+            assert!(took < Duration::from_secs(2), "took {took:?}");
+            assert_eq!(gone.connections(), 1);
+        });
+    }
+
+    #[test]
+    fn an_address_no_url_can_carry_is_skipped_at_once() {
+        let (v4, _v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let _machine = FakeMachine::start_on(Behaviour::default(), &wobble, v4);
+        block_on(async {
+            let started = Instant::now();
+            let (link, _) = dial(port, &["a/b", V4], &wobble.fingerprint, 10_000, 5_000)
+                .await
+                .expect("a link");
+            assert_eq!(address_of(&link), ip(V4));
+            assert!(started.elapsed() < Duration::from_secs(2));
+        });
+    }
+
+    #[test]
+    fn refused_ends_the_dial() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let hole = black_hole(v6);
+        // Refused only once the other attempt is under way.
+        let _no = refusing(v4, &wobble, hole.connected.clone());
+        block_on(async {
+            let started = Instant::now();
+            let failed = dial(port, &[V4, V6], &wobble.fingerprint, 5_000, 0).await;
+            let took = started.elapsed();
+            assert_eq!(failed.err(), Some(LinkError::Refused(403)));
+            assert!(took < Duration::from_secs(2), "took {took:?}");
+            // The other attempt is cancelled.
+            assert_eq!(hole.connections(), 1);
+            eventually("the other attempt is closed", || hole.closed() == 1).await;
+        });
+    }
+
+    #[test]
+    fn pin_beats_unreachable() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        // Another certificate on one, a hang-up on the other.
+        let impostor_on_v4 = FakeMachine::start_on(Behaviour::default(), &TestCert::new(None), v4);
+        let _gone = hangs_up(v6);
+        block_on(async {
+            for order in [[V4, V6], [V6, V4]] {
+                let failed = dial(port, &order, &wobble.fingerprint, 5_000, 100).await;
+                assert_eq!(failed.err(), Some(LinkError::Pin), "{order:?}");
+            }
+        });
+        // The token never went to the other certificate.
+        assert_eq!(impostor_on_v4.connections(), 2);
+        assert!(impostor_on_v4.protocols().is_empty());
+    }
+
+    #[test]
+    fn bounded_by_timeout() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let holes = [black_hole(v4), black_hole(v6)];
+        block_on(async {
+            let started = Instant::now();
+            let failed = dial(port, &[V4, V6], &wobble.fingerprint, 600, 100).await;
+            let took = started.elapsed();
+            assert!(
+                matches!(failed, Err(LinkError::Unreachable(_))),
+                "{:?}",
+                failed.err()
+            );
+            // From the first start, not the second, nor one per address.
+            assert!(took >= Duration::from_millis(550), "took {took:?}");
+            assert!(took < Duration::from_millis(1_100), "took {took:?}");
+            for hole in &holes {
+                assert_eq!(hole.connections(), 1);
+                eventually("each attempt is closed", || hole.closed() == 1).await;
+            }
+        });
+    }
+
+    #[test]
+    fn late_loser_is_closed() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let on_v4 = FakeMachine::start_on(Behaviour::default(), &wobble, v4);
+        let on_v6 = FakeMachine::start_on(Behaviour::default(), &wobble, v6);
+        block_on(async {
+            // Both at once: either may win, the other is let go at whatever stage it reached.
+            let (mut link, _) = dial(port, &[V4, V6], &wobble.fingerprint, 5_000, 0)
+                .await
+                .expect("a link");
+            let (winner, loser) = if address_of(&link) == ip(V4) {
+                (&on_v4, &on_v6)
+            } else {
+                (&on_v6, &on_v4)
+            };
+            eventually("the losing attempt is closed", || loser.live() == 0).await;
+            assert_eq!(loser.devices_open(), 0);
+            // The winner stays up, and works.
+            assert_eq!(winner.live(), 1);
+            link.send(Message::text("still here")).await.unwrap();
+            let back = tokio::time::timeout(Duration::from_secs(5), link.next())
+                .await
+                .expect("an echo");
+            assert!(
+                matches!(&back, Some(Ok(Message::Text(t))) if t.as_str() == "still here"),
+                "{back:?}"
+            );
+            assert_eq!(winner.devices_open(), 1);
+        });
+    }
+
+    #[test]
+    fn dropping_the_dial_lets_every_attempt_go() {
+        let (v4, v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let holes = [black_hole(v4), black_hole(v6)];
+        block_on(async {
+            let mut dialling = Box::pin(dial(port, &[V4, V6], &wobble.fingerprint, 5_000, 0));
+            tokio::select! {
+                done = &mut dialling => panic!("the black holes never answer: {:?}", done.err()),
+                _ = eventually("both attempts under way", || {
+                    holes.iter().all(|h| h.connections() == 1)
+                }) => {}
+            }
+            // As a relay's `select!` does when its machine is dropped or the core stops.
+            drop(dialling);
+            for hole in &holes {
+                eventually("each attempt is closed", || hole.closed() == 1).await;
+            }
+        });
+    }
+
+    #[test]
+    fn no_address_is_unreachable() {
+        block_on(async {
+            let failed = dial(1, &[], "AA", 1_000, 100).await;
+            assert!(matches!(failed, Err(LinkError::Unreachable(_))));
+        });
+    }
+
+    /// A frame that comes in the same write as the handshake's answer is
+    /// still there for the caller: tungstenite keeps what it read past the
+    /// answer, and nothing reads the link until the caller does. (In Node the
+    /// winner has to be held paused for that; here nothing is needed.)
+    #[test]
+    fn a_frame_sent_with_the_handshake_is_kept() {
+        let (v4, _v6) = listeners();
+        let port = port_of(&v4);
+        let wobble = TestCert::new(None);
+        let acceptor = wobble.acceptor();
+        let _machine = Side::start(v4, move |tcp| {
+            let acceptor = acceptor.clone();
+            async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let head = request_head(&mut tls).await;
+                let key = head
+                    .lines()
+                    .find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("sec-websocket-key")
+                            .then(|| value.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                let accept =
+                    tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+                let mut out = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                     Sec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {}\r\n\r\n",
+                    device()
+                )
+                .into_bytes();
+                out.extend_from_slice(&[0x81, 5]);
+                out.extend_from_slice(b"hello");
+                let _ = tls.write_all(&out).await;
+                let mut buf = [0u8; 1024];
+                while matches!(tls.read(&mut buf).await, Ok(n) if n > 0) {}
+            }
+        });
+        block_on(async {
+            let (mut link, _) = dial(port, &[V4], &wobble.fingerprint, 5_000, 100)
+                .await
+                .expect("a link");
+            let first = tokio::time::timeout(Duration::from_secs(5), link.next())
+                .await
+                .expect("a frame");
+            assert!(
+                matches!(&first, Some(Ok(Message::Text(t))) if t.as_str() == "hello"),
+                "{first:?}"
+            );
+        });
+    }
 }

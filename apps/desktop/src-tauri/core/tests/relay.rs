@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 /// Short enough for a test, the same rules as the 10 s and 15 s of the service.
 const LINK_TIMEOUT: Duration = Duration::from_millis(600);
 const PING: Duration = Duration::from_millis(200);
+const STAGGER: Duration = Duration::from_millis(50);
 
 fn core(dir: &std::path::Path) -> (CoreHandle, Arc<MemorySecrets>) {
     let secrets = Arc::new(MemorySecrets::default());
@@ -31,6 +32,7 @@ fn core(dir: &std::path::Path) -> (CoreHandle, Arc<MemorySecrets>) {
     let timing = Timing {
         link_timeout: LINK_TIMEOUT,
         ping: PING,
+        address_stagger: STAGGER,
         ..Timing::default()
     };
     let core = Core::spawn_with_timing(config, timing).unwrap();
@@ -316,6 +318,42 @@ fn moving_a_machine_closes_its_relays_4502() {
         assert_eq!(closes(&mut relayed).await.0, Some(4404));
     });
     core.stop();
+}
+
+#[test]
+fn a_relay_reaches_the_machine_at_its_next_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = core(dir.path());
+    let desk = FakeMachine::start(Behaviour::default());
+    block_on(async {
+        pair(&core, &desk).await;
+        let mut ws = open(&core).await;
+        // First an address nothing answers at (TEST-NET-1), then the machine's.
+        let moved = call(
+            &mut ws,
+            2,
+            "machines.update",
+            json!({ "machineId": "machine-desk", "addresses": ["192.0.2.1", "127.0.0.1"] }),
+        )
+        .await;
+        assert_eq!(
+            moved["result"]["addresses"],
+            json!(["192.0.2.1", "127.0.0.1"]),
+            "{moved}"
+        );
+        let mut relayed = relay(&core, "machine-desk").await;
+        relayed.send(Message::text("{\"n\":1}")).await.unwrap();
+        assert!(matches!(next(&mut relayed).await, Next::Frame(v) if v == json!({ "n": 1 })));
+    });
+    core.stop();
+}
+
+#[test]
+fn addresses_get_a_second_and_a_half_each_by_default() {
+    assert_eq!(
+        Timing::default().address_stagger,
+        Duration::from_millis(1500)
+    );
 }
 
 #[test]

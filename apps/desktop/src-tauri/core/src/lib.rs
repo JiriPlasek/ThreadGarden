@@ -31,6 +31,9 @@ mod tasmota;
 mod update;
 
 pub use methods::{PLATFORM, REFUSED};
+/// The dial to a paired machine, for its tests.
+#[doc(hidden)]
+pub use pairing::{Link, LinkError, Peer, open_first_link};
 
 use methods::{LocalEvents, Router};
 use secrets::Secrets;
@@ -115,6 +118,9 @@ pub struct Timing {
     pub network_check: Duration,
     /// Between asking a plug to report and reading what it says (`readWaitMs`).
     pub plug_read_wait: Duration,
+    /// How long a machine's address gets before its next one is dialled too
+    /// (`ADDRESS_STAGGER_MS`).
+    pub address_stagger: Duration,
 }
 
 impl Default for Timing {
@@ -127,6 +133,7 @@ impl Default for Timing {
             backoff_max: Duration::from_secs(60),
             network_check: Duration::from_secs(4),
             plug_read_wait: Duration::from_millis(1500),
+            address_stagger: pairing::ADDRESS_STAGGER,
         }
     }
 }

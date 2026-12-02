@@ -70,6 +70,8 @@ struct Seen {
     binaries: Mutex<Vec<Vec<u8>>>,
     protocols: Mutex<Vec<String>>,
     connections: AtomicUsize,
+    /// Connections being served now.
+    live: AtomicUsize,
     on_revoke: Mutex<Option<Hook>>,
     /// Device sockets open now.
     devices_open: AtomicUsize,
@@ -113,32 +115,76 @@ pub fn proof(code: &str, fingerprint: &str, nonce: &str) -> String {
     tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-impl FakeMachine {
-    pub fn start(behaviour: Behaviour) -> FakeMachine {
+/// A machine's certificate and key: a fresh one per machine, or one shared
+/// by listeners that stand for the same machine at several addresses.
+#[derive(Clone)]
+pub struct TestCert {
+    pub der: Vec<u8>,
+    key_der: Vec<u8>,
+    pub fingerprint: String,
+}
+
+impl TestCert {
+    /// Valid now, or for `valid_years` (from, to).
+    pub fn new(valid_years: Option<(i32, i32)>) -> TestCert {
         let mut params =
             rcgen::CertificateParams::new(vec!["threadgarden-test".to_string()]).unwrap();
-        if let Some((from, to)) = behaviour.valid_years {
+        if let Some((from, to)) = valid_years {
             params.not_before = rcgen::date_time_ymd(from, 1, 1);
             params.not_after = rcgen::date_time_ymd(to, 1, 1);
         }
         let key_pair = rcgen::KeyPair::generate().unwrap();
         let der = params.self_signed(&key_pair).unwrap().der().to_vec();
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pair.serialize_der()));
+        TestCert {
+            fingerprint: fingerprint(&der),
+            der,
+            key_der: key_pair.serialize_der(),
+        }
+    }
+
+    /// A TLS acceptor that shows this certificate.
+    pub fn acceptor(&self) -> TlsAcceptor {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key_der.clone()));
         let config =
             ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
-                .with_single_cert(vec![CertificateDer::from(der.clone())], key)
+                .with_single_cert(vec![CertificateDer::from(self.der.clone())], key)
                 .unwrap();
-        let acceptor = TlsAcceptor::from(Arc::new(config));
+        TlsAcceptor::from(Arc::new(config))
+    }
+}
+
+/// Counts a connection down when its task ends, however it ends.
+struct Live(Arc<Seen>);
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl FakeMachine {
+    pub fn start(behaviour: Behaviour) -> FakeMachine {
+        let cert = TestCert::new(behaviour.valid_years);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        FakeMachine::start_on(behaviour, &cert, listener)
+    }
+
+    /// A machine showing `cert` on `listener` (bound already, any address).
+    pub fn start_on(
+        behaviour: Behaviour,
+        cert: &TestCert,
+        std_listener: std::net::TcpListener,
+    ) -> FakeMachine {
+        let acceptor = cert.acceptor();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
         // Bound without `block_on`, so a test may start it from inside its own runtime.
-        let std_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         std_listener.set_nonblocking(true).unwrap();
         let listener = {
             let _in = runtime.enter();
@@ -152,7 +198,7 @@ impl FakeMachine {
         *seen.kick.lock().unwrap() = Some(tokio::sync::watch::channel(0).0);
         let me = Machine {
             behaviour: behaviour.clone(),
-            fingerprint: fingerprint(&der),
+            fingerprint: cert.fingerprint.clone(),
             token: token.clone(),
             device_id: device_id.clone(),
             seen: seen.clone(),
@@ -163,6 +209,8 @@ impl FakeMachine {
                 let (acceptor, me) = (acceptor.clone(), me.clone());
                 tokio::spawn(async move {
                     me.seen.connections.fetch_add(1, Ordering::SeqCst);
+                    me.seen.live.fetch_add(1, Ordering::SeqCst);
+                    let _live = Live(me.seen.clone());
                     if let Ok(tls) = acceptor.accept(tcp).await {
                         me.serve(tls).await;
                     }
@@ -171,7 +219,7 @@ impl FakeMachine {
         });
         FakeMachine {
             port,
-            fingerprint: fingerprint(&der),
+            fingerprint: cert.fingerprint.clone(),
             token,
             device_id,
             behaviour,
@@ -242,6 +290,11 @@ impl FakeMachine {
     /// TCP connections it accepted.
     pub fn connections(&self) -> usize {
         self.seen.connections.load(Ordering::SeqCst)
+    }
+
+    /// Connections still open now, at any stage (TLS, upgrade, open).
+    pub fn live(&self) -> usize {
+        self.seen.live.load(Ordering::SeqCst)
     }
 
     /// Runs `hook` when `devices.revoke` arrives, before it's answered.

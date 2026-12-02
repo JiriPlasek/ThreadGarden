@@ -354,10 +354,11 @@ impl Machines {
 
     /// Pairing went through on the machine but can't be kept here: it revokes the new device.
     fn give_back(&self, address: &str, port: u16, paired: &pairing::Paired) {
-        let (address, pin) = (address.to_string(), paired.peer.fingerprint.clone());
+        // The one address it was paired at.
+        let (addresses, pin) = (vec![address.to_string()], paired.peer.fingerprint.clone());
         let (token, device_id) = (paired.token.clone(), paired.device_id.clone());
         tokio::spawn(async move {
-            pairing::unpair(&address, port, &pin, &token, &device_id).await;
+            pairing::unpair(&addresses, port, &pin, &token, &device_id).await;
         });
     }
 
@@ -426,7 +427,7 @@ impl Machines {
         let revoked = match (revoke, token) {
             (true, Some(token)) => {
                 pairing::unpair(
-                    &machine.address,
+                    &machine.addresses(),
                     machine.port,
                     &machine.fingerprint,
                     &token,
