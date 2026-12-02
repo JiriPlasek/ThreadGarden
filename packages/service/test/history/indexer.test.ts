@@ -284,6 +284,55 @@ describe('Indexer', () => {
     expect(events.some((e) => e.event === 'projects.changed')).toBe(true);
   });
 
+  it('a refreshed chat whose transcript is gone leaves the list, unless it is live or store-backed', async () => {
+    const adapter = generateCorpus({ sessions: 4, projects: 2, bigSessionMessages: 0 });
+    const db = openDb(':memory:');
+    const events: { event: string; data: unknown }[] = [];
+    const [gone, live, stored, kept] = [...adapter.sessions.keys()] as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    let backed: string[] = [];
+    const indexer = new Indexer(adapter, db, (e) => events.push(e), {
+      platform: 'linux',
+      gitCommonDir: () => null,
+      storeBacked: () => backed,
+    });
+    await indexer.fullSync();
+    db.markLive(live, '/work/proj-1');
+    backed = [stored];
+    for (const id of [gone, live, stored]) adapter.sessions.delete(id);
+    events.length = 0;
+    await indexer.refresh([gone, live, stored, kept]);
+    expect(db.getSession(gone)).toBeUndefined();
+    expect(db.getSession(live)).toBeDefined();
+    expect(db.getSession(stored)).toBeDefined();
+    expect(db.getSession(kept)).toBeDefined();
+    expect(events).toContainEqual({ event: 'sessions.changed', data: { sessionIds: [gone] } });
+    db.close();
+  });
+
+  it('pruneVanished drops the listed-no-more chats it owns, keeping live and store-backed ones', async () => {
+    const adapter = generateCorpus({ sessions: 6, projects: 3, bigSessionMessages: 0 });
+    const db = openDb(':memory:');
+    const [a, b, live, stored, notOwned, kept] = [...adapter.sessions.keys()] as string[];
+    const indexer = new Indexer(adapter, db, () => {}, {
+      platform: 'linux',
+      gitCommonDir: () => null,
+      storeBacked: () => [stored!],
+    });
+    await indexer.fullSync();
+    db.markLive(live!, '/work/proj-0');
+    for (const id of [a, b, live, stored, notOwned]) adapter.sessions.delete(id!);
+    await indexer.pruneVanished((id) => id !== notOwned);
+    expect(db.getSession(a!)).toBeUndefined();
+    expect(db.getSession(b!)).toBeUndefined();
+    for (const id of [live, stored, notOwned, kept]) expect(db.getSession(id!)).toBeDefined();
+    db.close();
+  });
+
   it('prunes the "Your turn" state of vanished sessions, not of live or listed ones', async () => {
     const { adapter, db, indexer } = setup(3);
     await indexer.fullSync();

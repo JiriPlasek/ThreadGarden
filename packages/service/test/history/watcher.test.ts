@@ -72,6 +72,20 @@ describe('watchProjects', () => {
     expect(seen.flat().every((x) => x === 'same')).toBe(true);
   });
 
+  it('signals a project folder that comes or goes, which names no session', async () => {
+    await mkdir(join(dir, 'proj-a'));
+    await writeFile(join(dir, 'proj-a', 's1.jsonl'), 'x');
+    const away = await mkdtemp(join(tmpdir(), 'threadgarden-trash-'));
+    let folders = 0;
+    const w = watchProjects(dir, () => {}, { debounceMs: 50, onFolder: () => folders++ });
+    await sleep(150);
+    // Moving the folder out (a file manager's trash) reports only the folder's name.
+    fs.renameSync(join(dir, 'proj-a'), join(away, 'proj-a'));
+    await until(() => folders > 0);
+    w.close();
+    await rm(away, { recursive: true, force: true });
+  });
+
   it('survives a missing directory and starts watching once it appears', async () => {
     const target = join(dir, 'later', 'projects');
     const seen: string[][] = [];
