@@ -16,6 +16,8 @@ import {
   ACCENTS,
   sanitizeFontFamily,
   PairedMachineSchema,
+  MachineAddressesSchema,
+  MAX_MACHINE_ADDRESSES,
   RELAY_CLOSE,
 } from '../src/index.js';
 
@@ -805,6 +807,46 @@ describe('protocol schemas', () => {
         refused: 4403,
         unreachable: 4502,
       });
+    });
+  });
+
+  describe('machine addresses', () => {
+    const base = {
+      id: 'm1',
+      name: 'wobble',
+      address: '192.0.2.10',
+      port: 4000,
+      fingerprint: 'ab',
+      addedAt: 1,
+      unlocked: false,
+    };
+
+    it('accepts one to four distinct addresses', () => {
+      expect(MAX_MACHINE_ADDRESSES).toBe(4);
+      expect(MachineAddressesSchema.safeParse(['192.0.2.10', '100.64.0.7']).success).toBe(true);
+    });
+
+    it('rejects none, too many, and repeats', () => {
+      expect(MachineAddressesSchema.safeParse([]).success).toBe(false);
+      expect(
+        MachineAddressesSchema.safeParse(['a.local', 'b.local', 'c.local', 'd.local', 'e.local'])
+          .success,
+      ).toBe(false);
+      const r = MachineAddressesSchema.safeParse(['Desk.local', 'desk.local']);
+      expect(r.success).toBe(false);
+      expect(r.error?.issues[0]?.message).toBe('Each address only once.');
+    });
+
+    it('carries addresses on a paired machine, optionally', () => {
+      const list = ['192.0.2.10', '100.64.0.7'];
+      expect(PairedMachineSchema.parse({ ...base, addresses: list }).addresses).toEqual(list);
+      expect(PairedMachineSchema.parse(base).addresses).toBeUndefined();
+    });
+
+    it('takes addresses in machines.update', () => {
+      const p = methods['machines.update'].params;
+      expect(p.safeParse({ machineId: 'm1', addresses: ['192.0.2.10'] }).success).toBe(true);
+      expect(p.safeParse({ machineId: 'm1', addresses: [] }).success).toBe(false);
     });
   });
 });

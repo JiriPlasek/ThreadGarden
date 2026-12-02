@@ -53,6 +53,11 @@ export const PairedMachineSchema = z.object({
   fingerprint: z.string(),
   addedAt: z.number(),
   unlocked: z.boolean(),
+  /**
+   * Every address the machine is known by, the one in `address` first. Absent
+   * from machines that predate it: then `address` is the only one.
+   */
+  addresses: z.array(z.string()).optional(),
 });
 export type PairedMachine = z.infer<typeof PairedMachineSchema>;
 
@@ -63,6 +68,16 @@ export const MachineAddressSchema = z
   .min(1)
   .max(253)
   .regex(/^[A-Za-z0-9._:-]+$/, 'An IP address or a host name');
+/** How many addresses a paired machine may keep. */
+export const MAX_MACHINE_ADDRESSES = 4;
+/** One to `MAX_MACHINE_ADDRESSES` addresses, none twice (ignoring case and spaces). */
+export const MachineAddressesSchema = z
+  .array(MachineAddressSchema)
+  .min(1)
+  .max(MAX_MACHINE_ADDRESSES)
+  .refine((list) => new Set(list.map((a) => a.trim().toLowerCase())).size === list.length, {
+    message: 'Each address only once.',
+  });
 export const MachinePortSchema = z.number().int().min(1).max(65535);
 /** A device token: 32 random bytes as hex. */
 export const DeviceTokenSchema = z.string().regex(/^[0-9a-f]{64}$/);
