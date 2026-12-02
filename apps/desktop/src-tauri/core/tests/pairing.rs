@@ -90,6 +90,7 @@ fn a_good_machine_pairs_and_its_token_is_stored_as_a_secret() {
             "id": "machine-desk",
             "name": "Desk",
             "address": "127.0.0.1",
+            "addresses": ["127.0.0.1"],
             "port": desk.port,
             "fingerprint": desk.fingerprint,
             "addedAt": result["machine"]["addedAt"],

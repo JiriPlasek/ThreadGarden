@@ -68,6 +68,30 @@ fn address(p: &Value) -> Result<Option<String>, MethodError> {
     }
 }
 
+/// `MachineAddressesSchema`: one to four addresses, none twice (trimmed, any case).
+fn addresses(p: &Value) -> Result<Option<Vec<String>>, MethodError> {
+    let Some(v) = p.get("addresses") else {
+        return Ok(None);
+    };
+    let Some(items) = v.as_array() else {
+        return Err(MethodError::invalid("addresses: expected a list"));
+    };
+    if !(1..=4).contains(&items.len()) {
+        return Err(MethodError::invalid("addresses: 1 to 4 addresses"));
+    }
+    let mut list: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let one = address(&json!({ "address": item }))
+            .map_err(|e| MethodError::invalid(e.message.replacen("address:", "addresses:", 1)))?;
+        let one = one.unwrap_or_default();
+        if list.iter().any(|a| a.to_lowercase() == one.to_lowercase()) {
+            return Err(MethodError::invalid("addresses: Each address only once."));
+        }
+        list.push(one);
+    }
+    Ok(Some(list))
+}
+
 /// `MachinePortSchema`: a whole number from 1 to 65535.
 fn port(p: &Value) -> Result<Option<u16>, MethodError> {
     let Some(v) = p.get("port") else {
@@ -171,6 +195,7 @@ impl Machines {
             "id": m.id,
             "name": m.name,
             "address": m.address,
+            "addresses": m.addresses(),
             "port": m.port,
             "fingerprint": m.fingerprint,
             "addedAt": m.added_at,
@@ -252,6 +277,7 @@ impl Machines {
             cert_der: base64::engine::general_purpose::STANDARD.encode(&paired.peer.cert_der),
             device_id: paired.device_id.clone(),
             added_at: now_ms(),
+            extra_addresses: vec![],
         };
         let (me, token) = (self.clone(), paired.token.clone());
         let kept = blocking(move || {
@@ -302,23 +328,28 @@ impl Machines {
     fn update(&self, p: &Value) -> Result<Value, MethodError> {
         let id = string_param(p, "machineId")?;
         let (name, address, port) = (trimmed(p, "name", 40)?, address(p)?, port(p)?);
+        let addresses = addresses(p)?;
         let mut moved = false;
         // Checked and changed in one store change: a machine removed meanwhile stays removed.
         let m = self
             .store
             .update_machine(id, |m| {
-                let was = (m.address.clone(), m.port);
+                let was = (m.addresses(), m.port);
                 if let Some(name) = name {
                     m.name = name;
                 }
-                if let Some(address) = address {
+                // A whole list wins over a lone address, which only replaces the first.
+                if let Some(list) = addresses {
+                    m.address = list[0].clone();
+                    m.extra_addresses = list[1..].to_vec();
+                } else if let Some(address) = address {
                     m.address = address;
                 }
                 if let Some(port) = port {
                     m.port = port;
                 }
                 // Its pin stays.
-                moved = (m.address.clone(), m.port) != was;
+                moved = (m.addresses(), m.port) != was;
             })
             .map_err(internal)?
             .ok_or_else(not_found)?;
@@ -460,6 +491,7 @@ mod tests {
             cert_der: String::new(),
             device_id: "d1".into(),
             added_at: 7,
+            extra_addresses: vec![],
         }
     }
 
@@ -482,7 +514,8 @@ mod tests {
         );
         assert_eq!(
             m.list(),
-            json!([{ "id": "m1", "name": "Desk", "address": "192.0.2.10", "port": 47380,
+            json!([{ "id": "m1", "name": "Desk", "address": "192.0.2.10",
+                     "addresses": ["192.0.2.10"], "port": 47380,
                      "fingerprint": "AB:CD", "addedAt": 7, "unlocked": true }])
         );
     }
@@ -513,5 +546,50 @@ mod tests {
             Ok(Some("Study".into()))
         );
         assert!(trimmed(&json!({ "name": "   " }), "name", 40).is_err());
+    }
+
+    #[test]
+    fn addresses_are_checked() {
+        let one = |v: Value| addresses(&json!({ "addresses": v }));
+        let err = one(json!(["desk.local", "Desk.local"])).unwrap_err();
+        assert_eq!(err.message, "addresses: Each address only once.");
+        assert!(one(json!(["desk.local", " desk.local "])).is_err());
+        assert!(one(json!([])).is_err());
+        assert!(one(json!(["a", "b", "c", "d", "e"])).is_err());
+        assert!(one(json!(["a b"])).is_err());
+        assert!(one(json!([5])).is_err());
+        assert!(one(json!("desk.local")).is_err());
+        assert_eq!(
+            one(json!(["192.0.2.10", "100.64.0.7"])),
+            Ok(Some(vec!["192.0.2.10".into(), "100.64.0.7".into()]))
+        );
+        assert_eq!(addresses(&json!({})), Ok(None));
+    }
+
+    #[test]
+    fn update_replaces_the_list_and_restarts_links() {
+        let (_dir, m, _) = machines();
+        m.store.add_machine(desk()).unwrap();
+        let first = m
+            .update(&json!({ "machineId": "m1", "addresses": ["100.64.0.7", "desk.local"] }))
+            .unwrap();
+        assert_eq!(first["addresses"], json!(["100.64.0.7", "desk.local"]));
+        assert_eq!(first["address"], "100.64.0.7");
+        // The same list again: nothing moved, the listing is the same.
+        let again = m
+            .update(&json!({ "machineId": "m1", "addresses": ["100.64.0.7", "desk.local"] }))
+            .unwrap();
+        assert_eq!(again, first);
+        // A lone address replaces the first and keeps the extras.
+        let lone = m
+            .update(&json!({ "machineId": "m1", "address": "192.0.2.99" }))
+            .unwrap();
+        assert_eq!(lone["addresses"], json!(["192.0.2.99", "desk.local"]));
+        // Both: the list wins.
+        let both = m
+            .update(&json!({ "machineId": "m1", "address": "x.local", "addresses": ["y.local"] }))
+            .unwrap();
+        assert_eq!(both["addresses"], json!(["y.local"]));
+        assert_eq!(m.known("m1").unwrap().extra_addresses, Vec::<String>::new());
     }
 }

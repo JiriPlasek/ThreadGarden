@@ -45,6 +45,18 @@ pub struct StoredMachine {
     #[serde(default)]
     pub device_id: String,
     pub added_at: u64,
+    /// Other addresses it answers on, after `address` (at most 3).
+    #[serde(default)]
+    pub extra_addresses: Vec<String>,
+}
+
+impl StoredMachine {
+    /// Every address, `address` first, then the extras.
+    pub fn addresses(&self) -> Vec<String> {
+        std::iter::once(self.address.clone())
+            .chain(self.extra_addresses.iter().cloned())
+            .collect()
+    }
 }
 
 /// A machine's plug: its details as `PowerConfigSchema` has them, and when
@@ -377,7 +389,19 @@ mod tests {
             cert_der: String::new(),
             device_id: "d".into(),
             added_at: 1,
+            extra_addresses: vec![],
         }
+    }
+
+    #[test]
+    fn an_old_machine_has_one_address() {
+        let old: StoredMachine = serde_json::from_value(json!({
+            "id": "m", "name": "Desk", "address": "192.0.2.10", "port": 47380,
+            "fingerprint": "AB:CD", "addedAt": 1
+        }))
+        .unwrap();
+        assert!(old.extra_addresses.is_empty());
+        assert_eq!(old.addresses(), vec!["192.0.2.10".to_string()]);
     }
 
     #[test]

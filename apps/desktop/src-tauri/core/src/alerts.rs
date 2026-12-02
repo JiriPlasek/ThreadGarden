@@ -676,6 +676,7 @@ mod tests {
                 cert_der: String::new(),
                 device_id: "d1".into(),
                 added_at: 1,
+                extra_addresses: vec![],
             })
             .unwrap();
         let need = r#"{"event":"needsYou","data":{"sessionId":"s1","title":"T"}}"#;
