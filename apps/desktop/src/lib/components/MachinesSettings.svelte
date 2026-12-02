@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import {
     MAX_MACHINE_ADDRESSES,
     MachineAddressSchema,
@@ -63,6 +64,25 @@
   const draftOf = (m: MachineEntry): Draft => ({ ...valuesOf(m), ...drafts[m.id] });
   const edit = (m: MachineEntry, patch: Partial<Draft>): void => {
     drafts[m.id] = { ...drafts[m.id], ...patch };
+  };
+
+  /** Once the rows are drawn: focus extra row `i`, or "Also reachable at…" when there's none. */
+  const focusExtra = async (id: string, i: number): Promise<void> => {
+    await tick();
+    (
+      document.getElementById(`machine-extra-${id}-${i}`) ??
+      document.getElementById(`machine-also-${id}`)
+    )?.focus();
+  };
+  const addExtra = (m: MachineEntry, d: Draft): void => {
+    edit(m, { extra: [...d.extra, ''] });
+    void focusExtra(m.id, d.extra.length);
+  };
+  /** The focus goes to the row that takes its place, the one before it, or "Also reachable at…". */
+  const removeExtra = (m: MachineEntry, d: Draft, i: number): void => {
+    const extra = d.extra.filter((_, j) => j !== i);
+    edit(m, { extra });
+    void focusExtra(m.id, Math.min(i, extra.length - 1));
   };
 
   /** The values each machine had when last seen, to tell a change from `machines.changed` from typing. */
@@ -239,7 +259,7 @@
             <input
               id="machine-extra-{m.id}-{i}"
               class={fieldClass}
-              aria-label="Another address"
+              aria-label="Address {i + 2}"
               spellcheck="false"
               autocomplete="off"
               value={row}
@@ -251,9 +271,8 @@
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Remove address"
-              onclick={() => edit(m, { extra: d.extra.filter((_, j) => j !== i) })}
-              ><XIcon aria-hidden="true" /></Button
+              aria-label="Remove address {i + 2}"
+              onclick={() => removeExtra(m, d, i)}><XIcon aria-hidden="true" /></Button
             >
           </div>
         {/each}
@@ -264,7 +283,12 @@
         {/if}
         {#if d.extra.length + 1 < MAX_MACHINE_ADDRESSES}
           <div>
-            <Button variant="ghost" size="sm" onclick={() => edit(m, { extra: [...d.extra, ''] })}>
+            <Button
+              id="machine-also-{m.id}"
+              variant="ghost"
+              size="sm"
+              onclick={() => addExtra(m, d)}
+            >
               Also reachable at…
             </Button>
           </div>
