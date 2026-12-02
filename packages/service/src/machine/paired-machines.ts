@@ -2,8 +2,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { PairedMachine } from '@threadgarden/protocol';
 
 /** A paired machine with what stays in the service: its pinned certificate and this device's id there. */
-export type StoredMachine = PairedMachine & { certPem: string; deviceId: string };
-export type NewMachine = Omit<StoredMachine, 'unlocked'>;
+export type StoredMachine = PairedMachine & {
+  /** Always set from the store: `address` first, then the others. */
+  addresses: string[];
+  certPem: string;
+  deviceId: string;
+};
+/** Pairing is by one address; more come with `update`. */
+export type NewMachine = Omit<StoredMachine, 'unlocked' | 'addresses'>;
 
 type Row = {
   id: string;
@@ -14,9 +20,12 @@ type Row = {
   fingerprint: string;
   device_id: string;
   added_at: number;
+  extra_addresses: string;
 };
 
-const COLUMNS = 'id, name, address, port, cert_pem, fingerprint, device_id, added_at';
+const COLUMNS = 'id, name, address, port, cert_pem, fingerprint, device_id, added_at, extra_addresses';
+
+const extras = (r: Row): string[] => JSON.parse(r.extra_addresses) as string[];
 
 /**
  * The machines this one pairs with and connects to. They live in the
@@ -29,7 +38,7 @@ export class PairedMachines {
 
   constructor(private readonly db: DatabaseSync) {}
 
-  list(): PairedMachine[] {
+  list(): (PairedMachine & { addresses: string[] })[] {
     const rows = this.db
       .prepare(`SELECT ${COLUMNS} FROM machines ORDER BY sort, added_at, id`)
       .all() as Row[];
@@ -46,20 +55,31 @@ export class PairedMachines {
     this.db
       .prepare(
         `INSERT INTO machines (${COLUMNS}, sort)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort) + 1, 0) FROM machines))`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', (SELECT COALESCE(MAX(sort) + 1, 0) FROM machines))`,
       )
       .run(m.id, m.name, m.address, m.port, m.certPem, m.fingerprint, m.deviceId, m.addedAt);
   }
 
   /** Renames or moves a machine; its pin stays. Throws for an unknown machine. */
-  update(id: string, patch: { name?: string; address?: string; port?: number }): PairedMachine {
+  update(
+    id: string,
+    patch: { name?: string; address?: string; addresses?: string[]; port?: number },
+  ): PairedMachine {
     const current = this.row(id);
     if (!current) throw new Error(`unknown machine ${id}`);
+    // `addresses` replaces the list; a lone `address` replaces only the first.
+    const [first, ...extra] = patch.addresses ?? [
+      patch.address ?? current.address,
+      ...extras(current),
+    ];
     this.db
-      .prepare('UPDATE machines SET name = ?, address = ?, port = ? WHERE id = ?')
+      .prepare(
+        'UPDATE machines SET name = ?, address = ?, extra_addresses = ?, port = ? WHERE id = ?',
+      )
       .run(
         patch.name ?? current.name,
-        patch.address ?? current.address,
+        first ?? current.address,
+        JSON.stringify(extra),
         patch.port ?? current.port,
         id,
       );
@@ -86,11 +106,12 @@ export class PairedMachines {
       Row | undefined;
   }
 
-  private toMachine(r: Row): PairedMachine {
+  private toMachine(r: Row): PairedMachine & { addresses: string[] } {
     return {
       id: r.id,
       name: r.name,
       address: r.address,
+      addresses: [r.address, ...extras(r)],
       port: r.port,
       fingerprint: r.fingerprint,
       addedAt: r.added_at,

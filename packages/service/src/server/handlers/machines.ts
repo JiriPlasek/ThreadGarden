@@ -165,15 +165,20 @@ const registerPairedMachineHandlers = (
 
   router.register(
     'machines.update',
-    async ({ machineId, name, address, port }) => {
+    async ({ machineId, name, address, addresses, port }) => {
       const before = known(machineId);
       const updated = paired.update(machineId, {
         ...(name === undefined ? {} : { name }),
         ...(address === undefined ? {} : { address }),
+        ...(addresses === undefined ? {} : { addresses }),
         ...(port === undefined ? {} : { port }),
       });
-      // Relays to the old address end; the UI reconnects to the new one (same pin).
-      if (updated.address !== before.address || updated.port !== before.port) {
+      // Relays to the old addresses end; the UI reconnects on the new list (same pin).
+      // The order counts: the first is dialled first.
+      if (
+        updated.port !== before.port ||
+        JSON.stringify(updated.addresses) !== JSON.stringify(before.addresses)
+      ) {
         deps.relay?.drop(machineId, RELAY_CLOSE.unreachable);
       }
       changed();

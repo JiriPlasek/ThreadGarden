@@ -9,7 +9,7 @@ import { generate } from 'selfsigned';
 import { WebSocket } from 'ws';
 import { openDb } from '../../src/history/db.js';
 import { DeviceRegistry } from '../../src/machine/devices.js';
-import { PairedMachines } from '../../src/machine/paired-machines.js';
+import { PairedMachines, type StoredMachine } from '../../src/machine/paired-machines.js';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import { registerMachineHandlers } from '../../src/server/handlers/machines.js';
 import { RELAY_PING_MS, createRelay } from '../../src/server/relay.js';
@@ -128,6 +128,7 @@ describe('machines and the relay', () => {
       id: expect.any(String),
       name: expect.any(String),
       address: '127.0.0.1',
+      addresses: ['127.0.0.1'],
       port: remote.remote!.port,
       fingerprint: expect.stringMatching(/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/),
       addedAt: expect.any(Number),
@@ -423,12 +424,13 @@ describe('relay', () => {
   let onRemote: (ws: WebSocket) => void;
   let target: { port: number };
 
-  const machineAt = (id: string): (PairedMachine & { certPem: string; deviceId: string }) | null =>
+  const machineAt = (id: string): StoredMachine | null =>
     id === 'm-1'
       ? {
           id,
           name: 'Fake',
           address: '127.0.0.1',
+          addresses: ['127.0.0.1'],
           port: target.port,
           fingerprint: fake.tls.fingerprint256,
           certPem: fake.tls.certPem,
@@ -594,6 +596,7 @@ describe('relay', () => {
                   id,
                   name: 'Fake',
                   address: '127.0.0.1',
+                  addresses: ['127.0.0.1'],
                   port: machine.port,
                   fingerprint: machine.tls.fingerprint256,
                   certPem: machine.tls.certPem,
@@ -648,6 +651,7 @@ describe('relay', () => {
                   id,
                   name: 'Fake',
                   address: '127.0.0.1',
+                  addresses: ['127.0.0.1'],
                   port: machine.port,
                   fingerprint: machine.tls.fingerprint256,
                   certPem: machine.tls.certPem,
@@ -715,6 +719,7 @@ describe('relay', () => {
           id,
           name: 'Fake',
           address: '127.0.0.1',
+          addresses: ['127.0.0.1'],
           port: expired.port,
           fingerprint: expired.tls.fingerprint256,
           certPem: expired.tls.certPem,

@@ -59,6 +59,7 @@ describe("the deliverer's link to a machine", () => {
             id,
             name: 'Fake',
             address: '127.0.0.1',
+            addresses: ['127.0.0.1'],
             port,
             fingerprint: fake.tls.fingerprint256,
             certPem: fake.tls.certPem,

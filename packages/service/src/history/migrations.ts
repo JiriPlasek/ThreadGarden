@@ -517,6 +517,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   TITLE_FAILURES,
   // Links between a chat and the one continuing it with the other agent (see `ensured`).
   CHAT_CONTINUATIONS,
+  // A paired machine's addresses after the first (`ensureMachineAddresses`; also run at every open).
+  ensureMachineAddresses,
 ];
 
 /**
@@ -597,3 +599,14 @@ export const ensureSidebarOrder = (db: DatabaseSync): void => {
   db.exec(SIDEBAR_ORDER);
   db.exec(SIDEBAR_CATCH_UP);
 };
+
+/**
+ * Adds the column holding a paired machine's addresses after the first (a JSON
+ * list), when it is missing. Run as a step and at every open, for the reason
+ * given at `ensured`.
+ */
+export function ensureMachineAddresses(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info('machines')").all();
+  if (columns.length === 0 || columns.some((c) => c.name === 'extra_addresses')) return;
+  db.exec("ALTER TABLE machines ADD COLUMN extra_addresses TEXT NOT NULL DEFAULT '[]'");
+}
