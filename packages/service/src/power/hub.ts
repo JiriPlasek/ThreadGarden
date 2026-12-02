@@ -194,7 +194,12 @@ export class PowerHub {
       await this.uninstallOld(machineId);
       // A different name can reach the same switch (an IP and its host name): the removal
       // then took the new rule too. Installing again is a no-op on a different switch.
-      await this.switchFor(config, pw).ensureInstalled();
+      // Best effort: every cut installs first, so a miss here is repaired then.
+      try {
+        await this.switchFor(config, pw).ensureInstalled();
+      } catch (err) {
+        this.warn(machineId, 'installing the rule again on the new switch', err);
+      }
     }
     this.store(machineId, config);
     this.passwords.set(machineId, pw);

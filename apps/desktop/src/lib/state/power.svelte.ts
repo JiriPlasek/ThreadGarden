@@ -107,7 +107,7 @@ export class PowerState {
    * off line seen so far: a single reading may be a dip on the way down, so a second one
    * confirms it and the lower of the two is kept.
    */
-  private awaitingStandby = new Map<string, number | null>();
+  private awaitingStandby = new Map<string, { watts: number; at: number } | null>();
   /** Machines sent `power.adopt` since their link last opened. */
   private adopted = new Set<string>();
   /** Machines removed here whose own copy of the configuration is still to be cleared. */
@@ -613,15 +613,15 @@ export class PowerState {
       // A plug already cut reads 0 W: that is not the PC's standby draw.
       if (r.on === false) this.awaitingStandby.delete(id);
       else {
-        const first = this.awaitingStandby.get(id) ?? null;
-        if (first === null) this.awaitingStandby.set(id, r.watts);
+        const first = this.firstStandby(id);
+        if (first === null) this.awaitingStandby.set(id, { watts: r.watts, at: Date.now() });
         else {
           this.awaitingStandby.delete(id);
           kind = 'standby';
           watts = Math.min(first, r.watts);
         }
       }
-    } else if (this.awaitingStandby.get(id) != null && r.watts >= config.offWatts) {
+    } else if (this.firstStandby(id) !== null && r.watts >= config.offWatts) {
       // Not down after all: the two readings must follow each other.
       this.awaitingStandby.set(id, null);
     } else if (
@@ -652,11 +652,17 @@ export class PowerState {
   };
 
   /** Starting or shutting down: worth a reading every few seconds. */
+  /** The first standby reading, while a second one can still follow it (not older than the shutdown grace). */
+  private firstStandby = (id: string): number | null => {
+    const first = this.awaitingStandby.get(id);
+    return first && Date.now() - first.at < SHUTDOWN_GRACE_MS ? first.watts : null;
+  };
+
   private active = (id: string): boolean =>
     this.shuttingDownRecently(id) ||
     this.turningOn(id) ||
     // One standby reading is in, and the second is due soon.
-    (this.awaitingStandby.get(id) ?? null) !== null;
+    this.firstStandby(id) !== null;
 
   private wantedMs = (): number => {
     const ids = Object.keys(this.configs);

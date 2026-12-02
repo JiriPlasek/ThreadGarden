@@ -403,4 +403,41 @@ describe('PowerHub', () => {
     expect(f.rules[1].on).toBe(true);
     expect(hub.list()[0]!.config.address).toBe(alias);
   });
+
+  it('a failed second install after leaving the old switch still stores the new config', async () => {
+    const f = await startFakeTasmota();
+    const g = await startFakeTasmota();
+    fakes.push(f, g);
+    const db = openDb(':memory:');
+    dbs.push(db);
+    let oldCleared = false;
+    const flaky: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes(f.address) && decodeURIComponent(url).includes('Timer16 {"Enable":0}'))
+        oldCleared = true;
+      if (oldCleared && url.includes(g.address)) throw new Error('network down');
+      return fetch(input, init);
+    };
+    warnings.length = 0;
+    const hub = new PowerHub(db, {
+      readWaitMs: 0,
+      fetch: flaky,
+      log: { warn: (m: string) => warnings.push(m) },
+    });
+    const config: PowerConfig = {
+      kind: 'tasmota-zigbee',
+      address: f.address,
+      device: 'UbuntuPlug',
+      offWatts: 5,
+      minOffSeconds: 90,
+      measured: { running: null, standby: null },
+    };
+    await hub.configure('m1', config, 'pw');
+    await expect(hub.configure('m1', { ...config, address: g.address })).resolves.toMatchObject({
+      address: g.address,
+    });
+    expect(oldCleared).toBe(true);
+    expect(hub.list()[0]!.config.address).toBe(g.address);
+    expect(warnings.some((w) => w.includes('installing the rule again'))).toBe(true);
+  });
 });
