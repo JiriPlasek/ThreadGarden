@@ -7,6 +7,7 @@
   import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import InboxIcon from '@lucide/svelte/icons/inbox';
+  import InfoIcon from '@lucide/svelte/icons/info';
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
@@ -63,7 +64,8 @@
    * On the desktop the rows never overflow: the title truncates first, the
    * machine and project at a share of the row, beside the fixed buttons; the controls row
    * wraps onto a second line when the pane is narrow, where it also drops the
-   * auth label and the version (a container query on the header's width).
+   * auth label and the version (a container query on the header's width),
+   * whose text an info icon then carries.
    */
   let {
     chat,
@@ -387,6 +389,19 @@
    * they sit side by side with no label beside them.
    */
   const labelled = (what: string, label: string): string => (isPhone ? `${what}: ${label}` : label);
+
+  /** The auth label and the versions, for a header too narrow to show them. */
+  const narrowDetails = $derived(
+    [
+      header.auth?.label,
+      header.claudeVersion ? `claude ${header.claudeVersion}` : undefined,
+      header.runtimeVersion && header.runtime === 'codex'
+        ? `codex ${header.runtimeVersion}`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  );
 
   const selectClass = isPhone
     ? // Readable on the phone: a share of the row each, never squeezed to a letter.
@@ -826,6 +841,17 @@
           <span class="@max-xl:hidden" title="Codex version recorded for this chat"
             >codex {header.runtimeVersion}</span
           >
+        {/if}
+        {#if narrowDetails}
+          <!-- A narrow header hides the three above: their text is here, on hover and to screen readers. -->
+          <span
+            role="img"
+            class="inline-flex @xl:hidden"
+            aria-label="Account and version: {narrowDetails}"
+            title={narrowDetails}
+          >
+            <InfoIcon class="size-3.5" aria-hidden="true" />
+          </span>
         {/if}
       </div>
     </div>

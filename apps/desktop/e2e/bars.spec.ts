@@ -156,6 +156,12 @@ for (const size of [
     await startAgents(page);
     await expect(page.locator('footer button[aria-label^="Usage"]').first()).toBeVisible();
     await page.screenshot({ path: `test-results/bars-${size.width}.png` });
+    // A narrow header (here at 1000 px) hides the auth label and the version; an icon carries them.
+    const details = page.locator('#chat-panel header').getByRole('img', {
+      name: /^Account and version: .*subscription · claude /,
+    });
+    if (size.width === 1000) await expect(details).toBeVisible();
+    else await expect(details).toBeHidden();
     expect(await untidy(page)).toEqual([]);
     await lengthen(page);
     expect(await untidy(page)).toEqual([]);
