@@ -405,6 +405,7 @@ export class Indexer {
     if (now.length === 0) return this.running;
     return this.serial(async () => {
       const infos: SDKSessionInfo[] = [];
+      const missing = new Set<string>();
       for (const id of now) {
         this.check();
         // Busy again by the time this refresh runs (a new turn): wait for that one too.
@@ -416,11 +417,30 @@ export class Indexer {
         try {
           const info = await this.infoOf(id);
           if (info) infos.push(info);
+          // A Claude transcript deleted outside Threadgarden. Codex chats are pruned by their own listing.
+          else if (!isCodexSession(id)) missing.add(id);
         } catch (e) {
           this.onError(e, { sessionId: id, step: 'refresh' });
         }
       }
       await this.process(infos, false);
+      if (missing.size > 0) this.removeVanished(new Set(this.storeBacked()), (id) => missing.has(id));
+    });
+  }
+
+  /**
+   * Re-lists the sessions and removes the vanished ones `owns` covers (a
+   * project folder moved out names none of its transcripts to the watcher).
+   * Store-backed and live chats stay.
+   */
+  pruneVanished(owns: (id: string) => boolean): Promise<void> {
+    return this.serial(async () => {
+      const listed = await this.adapter.listSessions();
+      this.check();
+      this.removeVanished(
+        new Set([...listed.map((i) => i.sessionId), ...this.storeBacked()]),
+        owns,
+      );
     });
   }
 

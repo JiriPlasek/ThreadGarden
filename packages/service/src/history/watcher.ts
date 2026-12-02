@@ -2,6 +2,7 @@
  * Watches Claude Code's `projects` directory for transcript changes (spec §5.1).
  * It only listens for file-system events: it never opens, reads or stats a
  * transcript. Event names `<project>/<sessionId>.jsonl` map to session ids;
+ * a bare `<project>` name (a folder that came or went) raises `onFolder`;
  * everything else (other files, nested subagent logs) is ignored.
  */
 import fs from 'node:fs';
@@ -12,6 +13,12 @@ export type WatchOptions = {
   /** How often to look for a directory that does not exist yet / was removed. Default 3 s. */
   retryMs?: number;
   onError?: (err: unknown) => void;
+  /**
+   * A project folder came or went. A folder moved out (a file manager's
+   * trash) names none of its transcripts, so its chats need a re-list.
+   * Reported after the same debounce as the ids.
+   */
+  onFolder?: () => void;
 };
 
 const SEP = /[\\/]/;
@@ -27,6 +34,12 @@ export const sessionIdFromPath = (name: string): string | undefined => {
   return file.slice(0, -EXT.length);
 };
 
+/** A top-level name with no extension of a transcript: a project folder. */
+const isProjectFolder = (name: string): boolean => {
+  const parts = name.split(SEP).filter(Boolean);
+  return parts.length === 1 && !parts[0]!.endsWith(EXT);
+};
+
 export const watchProjects = (
   projectsDir: string,
   onChanged: (sessionIds: string[]) => void,
@@ -35,7 +48,9 @@ export const watchProjects = (
   const debounceMs = options.debounceMs ?? 500;
   const retryMs = options.retryMs ?? 3000;
   const report = options.onError ?? (() => {});
+  const onFolder = options.onFolder;
   const pending = new Set<string>();
+  let folderChanged = false;
   let flushTimer: NodeJS.Timeout | undefined;
   let retryTimer: NodeJS.Timeout | undefined;
   let watcher: fs.FSWatcher | undefined;
@@ -43,7 +58,16 @@ export const watchProjects = (
 
   const flush = (): void => {
     flushTimer = undefined;
-    if (closed || pending.size === 0) return;
+    if (closed) return;
+    if (folderChanged) {
+      folderChanged = false;
+      try {
+        onFolder?.();
+      } catch (err) {
+        report(err);
+      }
+    }
+    if (pending.size === 0) return;
     const ids = [...pending];
     pending.clear();
     try {
@@ -81,9 +105,11 @@ export const watchProjects = (
     try {
       const w = fs.watch(projectsDir, { recursive: true }, (_event, filename) => {
         if (closed || filename === null || filename === undefined) return;
-        const id = sessionIdFromPath(String(filename));
-        if (!id) return;
-        pending.add(id);
+        const name = String(filename);
+        const id = sessionIdFromPath(name);
+        if (id) pending.add(id);
+        else if (onFolder && isProjectFolder(name)) folderChanged = true;
+        else return;
         if (!flushTimer) {
           flushTimer = setTimeout(flush, debounceMs);
           flushTimer.unref();
@@ -109,6 +135,7 @@ export const watchProjects = (
       clearTimeout(flushTimer);
       clearTimeout(retryTimer);
       pending.clear();
+      folderChanged = false;
       drop();
     },
   };

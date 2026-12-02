@@ -1471,7 +1471,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         path.join(claudeDir, 'projects'),
         (ids) =>
           void index.refresh(ids).catch((err: unknown) => log.error(`refresh: ${String(err)}`)),
-        { onError: (err) => log.error(`watcher: ${String(err)}`) },
+        {
+          onError: (err) => log.error(`watcher: ${String(err)}`),
+          onFolder: () =>
+            void index
+              .pruneVanished((id) => !isCodexSession(id))
+              .catch((err: unknown) => log.error(`prune: ${String(err)}`)),
+        },
       );
       const claudeWatcher = watcher;
       let pollingHistory = false;
