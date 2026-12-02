@@ -102,7 +102,11 @@ the workflow stops before building anything. Then watch **Actions → Release**:
 4. **publish**, only if everything above succeeded.
 
 If anything fails, the release stays a draft (visible only to you under
-**Releases**): fix the cause, delete the draft and its tag
+**Releases**). A failure with no cause in the code (a flaky test, a runner that
+never started, a network blip) needs no new tag: on the run's page, **Re-run
+failed jobs** (or `gh run rerun <id> --failed`) runs them again, with the jobs
+they held back, and the release carries on from there. When the fix needs a new
+commit: fix the cause, delete the draft and its tag
 (`git push --delete origin v0.3.1`, `git tag -d v0.3.1`), and tag again. The
 release notes are generated from the commits since the previous release; edit
 them on GitHub afterwards if you like.

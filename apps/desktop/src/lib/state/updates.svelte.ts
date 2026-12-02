@@ -113,7 +113,7 @@ export class UpdatesState {
     try {
       const found = await deps.updater.check();
       this.lastCheck = (deps.now ?? Date.now)();
-      this.handle = found;
+      this.replaceHandle(found);
       this.available = found ? { version: found.version, notes: found.notes } : null;
       this.phase = found ? 'available' : 'idle';
       // Checking by hand brings back a notice that was dismissed.
@@ -171,7 +171,15 @@ export class UpdatesState {
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    if (this.phase !== 'downloading' && this.phase !== 'installing') this.replaceHandle(null);
   };
+
+  /** Each check's update holds a native resource: the one it replaces is closed. */
+  private replaceHandle(next: UpdateHandle | null): void {
+    const old = this.handle;
+    this.handle = next;
+    if (old && old !== next) void old.close().catch(() => {});
+  }
 }
 
 export const updates = new UpdatesState();

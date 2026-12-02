@@ -25,6 +25,9 @@ const handle = (
     calls.push('install');
     if (opts.failInstall) throw new Error('installer refused');
   },
+  close: async () => {
+    calls.push(`close ${version}`);
+  },
 });
 
 /** A fake updater: `next` is what the next check finds (a version, null, or an error). */
@@ -103,6 +106,39 @@ const start = async (
   await flush();
   return { calls, state, api };
 };
+
+describe('UpdatesState: the update found by a check', () => {
+  it('is closed when a later check replaces it, or finds nothing, and on dispose', async () => {
+    const { calls, state } = await start();
+    state.next = '0.4.0';
+    await updates.check();
+    state.next = '0.4.1';
+    await updates.check();
+    expect(calls).toEqual(['close 0.4.0']);
+    state.next = null;
+    await updates.check();
+    expect(calls).toEqual(['close 0.4.0', 'close 0.4.1']);
+    state.next = '0.4.2';
+    await updates.check();
+    updates.dispose();
+    await flush();
+    expect(calls).toEqual(['close 0.4.0', 'close 0.4.1', 'close 0.4.2']);
+  });
+
+  it('is kept when a check fails, and while it downloads or installs', async () => {
+    const { calls, state } = await start();
+    state.next = '0.4.0';
+    await updates.check();
+    state.next = new Error('offline');
+    await updates.check();
+    expect(calls).toEqual([]);
+    const installing = updates.install();
+    state.next = '0.4.1';
+    await updates.check();
+    await installing;
+    expect(calls.filter((c) => c.startsWith('close'))).toEqual([]);
+  });
+});
 
 describe('UpdatesState', () => {
   it('checks 10 s after start, then every 6 hours', async () => {
