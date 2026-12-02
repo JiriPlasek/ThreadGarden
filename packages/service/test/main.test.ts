@@ -664,6 +664,67 @@ describe('startService', () => {
     expect(await discovered()).toBeNull();
   });
 
+  it('picks up an address that comes seconds after start within seconds, not a minute', async () => {
+    // At boot the service can start before the Wi-Fi has its address.
+    let addresses: string[] = [];
+    let now = 1_000_000;
+    const timers: { fn: () => void; ms: number; handle: NodeJS.Timeout }[] = [];
+    const cleared: unknown[] = [];
+    const svc = await startService({
+      ...headless(),
+      remote: { port: 0, addressSource: () => addresses },
+      clock: () => now,
+      setInterval: (fn, ms) => {
+        const handle = (timers.length + 1) as unknown as NodeJS.Timeout;
+        timers.push({ fn, ms, handle });
+        return handle;
+      },
+      clearInterval: (t) => void cleared.push(t),
+    });
+    expect(svc.remote).toBeUndefined();
+    // The idle tick keeps its minute; a faster one reads the addresses meanwhile.
+    expect(timers.map((t) => t.ms)).toContain(60_000);
+    const fast = timers.find((t) => t.ms <= 5_000)!;
+    expect(fast).toBeDefined();
+
+    // The Wi-Fi gets its address 3 s later: the next fast tick starts the listener.
+    addresses = ['127.0.0.1'];
+    now += 3_000;
+    fast.fn();
+    await expect.poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
+    await expect
+      .poll(async () => (await readDiscovery(join(dir, 'data')))?.remoteAddresses)
+      .toEqual(['127.0.0.1']);
+
+    // Minutes later the fast tick stops itself; the idle tick alone follows from then on.
+    addresses = ['::1'];
+    now += 10 * 60_000;
+    fast.fn();
+    expect(cleared).toContain(fast.handle);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(svc.remote?.addresses).toEqual(['127.0.0.1']);
+    timers.find((t) => t.ms === 60_000)!.fn();
+    await expect.poll(() => svc.remote?.addresses).toEqual(['::1']);
+    await svc.close();
+  });
+
+  it('stops the fast address check when it closes early', async () => {
+    const timers: { ms: number; handle: NodeJS.Timeout }[] = [];
+    const cleared: unknown[] = [];
+    const svc = await startService({
+      ...headless(),
+      remote: { port: 0, addressSource: () => [] },
+      setInterval: (_fn, ms) => {
+        const handle = (timers.length + 1) as unknown as NodeJS.Timeout;
+        timers.push({ ms, handle });
+        return handle;
+      },
+      clearInterval: (t) => void cleared.push(t),
+    });
+    await svc.close();
+    expect(cleared).toEqual(expect.arrayContaining(timers.map((t) => t.handle)));
+  });
+
   it('retries a failed listener start on the next tick', async () => {
     const blocker = createServer();
     const port = await new Promise<number>((resolve) =>
