@@ -203,7 +203,7 @@ const registerPairedMachineHandlers = (
       // Best effort: the machine forgets this device if it can be reached (needs the token).
       if (!revoke || token === null) return { revoked: false };
       const revoked = await unpair({
-        address: machine.address,
+        addresses: machine.addresses,
         port: machine.port,
         pin: { certPem: machine.certPem, fingerprint: machine.fingerprint },
         token,

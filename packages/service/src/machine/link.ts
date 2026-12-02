@@ -165,6 +165,141 @@ export const openLink = (opts: {
   return { ws, opened };
 };
 
+/** How long `openFirstLink` gives an address before the next one joins. */
+export const ADDRESS_STAGGER_MS = 1_500;
+
+/** Which failure the dial reports when every address failed: `refused`, then `pin`, then `unreachable`. */
+const RANK: Record<LinkError['kind'], number> = { refused: 2, pin: 1, unreachable: 0 };
+
+/**
+ * A link to a machine at the first of its `addresses` to answer, all on one
+ * port. Attempt *i+1* starts `staggerMs` after attempt *i*, or at once when
+ * attempt *i* fails; each is an `openLink` (pinned like the rest) with the
+ * time left of `timeoutMs`, counted from the first start, so the whole dial
+ * is bounded by it. The first to open wins; every other attempt is
+ * terminated, one that opens later included, and never handed over.
+ *
+ * `opened` rejects with the strongest failure: a `refused` (which ends the
+ * dial at once, cancelling the rest), else a `pin`, else an `unreachable`.
+ * `cancel()` terminates every attempt and `opened` rejects `unreachable`
+ * (after it resolved it does nothing: the caller owns the link).
+ *
+ * The winner is handed over open, held paused until the `opened`
+ * continuation has run: listeners attached there miss nothing, not even
+ * frames that came with the handshake.
+ */
+export const openFirstLink = (opts: {
+  addresses: string[];
+  port: number;
+  protocol: string;
+  pin?: Pin;
+  timeoutMs: number;
+  /** Default `ADDRESS_STAGGER_MS`. */
+  staggerMs?: number;
+  /** Largest frame accepted from the peer (default ws's 100 MiB). */
+  maxPayload?: number;
+}): {
+  opened: Promise<{ ws: WebSocket; peer: PeerCertificate; address: string }>;
+  cancel(): void;
+} => {
+  const staggerMs = opts.staggerMs ?? ADDRESS_STAGGER_MS;
+  const deadline = Date.now() + opts.timeoutMs;
+  /** Attempts under way. */
+  const attempts = new Set<WebSocket>();
+  let failure: LinkError | undefined;
+  let next = 0;
+  let settled = false;
+  let stagger: ReturnType<typeof setTimeout> | undefined;
+  let resolve!: (won: { ws: WebSocket; peer: PeerCertificate; address: string }) => void;
+  let reject!: (err: LinkError) => void;
+  const opened = new Promise<{ ws: WebSocket; peer: PeerCertificate; address: string }>(
+    (res, rej) => {
+      resolve = res;
+      reject = rej;
+    },
+  );
+  // A caller that cancels without listening must not get an unhandled rejection.
+  opened.catch(() => {});
+
+  const failed = (err: unknown): void => {
+    const e = err instanceof LinkError ? err : new LinkError('unreachable', String(err));
+    if (!failure || RANK[e.kind] > RANK[failure.kind]) failure = e;
+  };
+  /** Ends the dial: every attempt but `keep` terminated, nothing more started. */
+  const settle = (keep?: WebSocket): void => {
+    settled = true;
+    clearTimeout(stagger);
+    for (const ws of attempts) if (ws !== keep) ws.terminate();
+    attempts.clear();
+  };
+  const giveUp = (err: LinkError): void => {
+    if (settled) return;
+    settle();
+    reject(err);
+  };
+
+  const start = (): void => {
+    clearTimeout(stagger);
+    if (settled) return;
+    const left = deadline - Date.now();
+    if (next >= opts.addresses.length || left <= 0) {
+      // Nothing more to try: the dial ends with the last attempt under way.
+      if (attempts.size === 0) giveUp(failure ?? new LinkError('unreachable', 'timed out'));
+      return;
+    }
+    const address = opts.addresses[next++]!;
+    let link: ReturnType<typeof openLink>;
+    try {
+      link = openLink({
+        address,
+        port: opts.port,
+        protocol: opts.protocol,
+        ...(opts.pin ? { pin: opts.pin } : {}),
+        timeoutMs: left,
+        ...(opts.maxPayload === undefined ? {} : { maxPayload: opts.maxPayload }),
+      });
+    } catch (err) {
+      failed(err);
+      start();
+      return;
+    }
+    const { ws } = link;
+    attempts.add(ws);
+    // Held until the caller has attached its listeners (resumed below).
+    ws.once('open', () => {
+      if (!settled) ws.pause();
+    });
+    link.opened.then(
+      (peer) => {
+        if (settled) {
+          // Opened after another won, or after cancel: never used.
+          ws.terminate();
+          return;
+        }
+        settle(ws);
+        resolve({ ws, peer, address });
+        // After the continuations of `opened` (microtasks) have run.
+        setImmediate(() => ws.resume());
+      },
+      (err: unknown) => {
+        attempts.delete(ws);
+        if (settled) return;
+        failed(err);
+        if (err instanceof LinkError && err.kind === 'refused') giveUp(err);
+        else start();
+      },
+    );
+    if (next < opts.addresses.length) {
+      stagger = setTimeout(start, staggerMs);
+      stagger.unref?.();
+    }
+  };
+  if (opts.addresses.length === 0) giveUp(new LinkError('unreachable', 'no address'));
+  else start();
+
+  return { opened, cancel: () => giveUp(new LinkError('unreachable', 'cancelled')) };
+};
+
 type Reply = { id?: unknown; result?: unknown; error?: { code?: unknown; message?: unknown } };
 
 /** An error answer from the other machine. */

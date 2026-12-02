@@ -574,6 +574,73 @@ describe('relay', () => {
     await new Promise<void>((resolve) => silent.close(() => resolve()));
   });
 
+  /** A relay of its own (`o.addresses` for the machine's), served on a port of its own. */
+  const relayWith = async (o: { addresses?: string[]; linkTimeoutMs: number }) => {
+    const own = createRelay({
+      machines: {
+        get: (id) => {
+          const m = machineAt(id);
+          return m && o.addresses ? { ...m, address: o.addresses[0]!, addresses: o.addresses } : m;
+        },
+        token: (id) => (id === 'm-1' ? TOKEN : null),
+      },
+      linkTimeoutMs: o.linkTimeoutMs,
+    });
+    const at = await startWsServer({
+      token: 't',
+      router: new Router(),
+      relay: own,
+      onClientCountChange: () => {},
+    });
+    return {
+      open: () => openRelayAt(at.port, 't', 'm-1'),
+      close: async () => {
+        own.close();
+        await at.close();
+      },
+    };
+  };
+
+  it('reaches the machine at a later address when the first fails', async () => {
+    // Nothing for this machine at IPv6 loopback: it hangs up at once.
+    const hangsUp = createServer((s) => s.destroy());
+    await new Promise<void>((resolve) => hangsUp.listen(fake.port, '::1', resolve));
+    const own = await relayWith({ addresses: ['::1', '127.0.0.1'], linkTimeoutMs: 2_000 });
+    const ws = await own.open();
+    ws.send('hello');
+    expect(await nextFrame(ws)).toEqual({ data: 'hello', binary: false });
+    ws.close();
+    await own.close();
+    await new Promise<void>((resolve) => hangsUp.close(() => resolve()));
+  });
+
+  it('lets the dial go when the UI closes before the link is up', async () => {
+    const held = new Set<Socket>();
+    let released = 0;
+    let reached!: () => void;
+    const dialled = new Promise<void>((resolve) => (reached = resolve));
+    const silent = createServer((s) => {
+      held.add(s);
+      s.resume();
+      s.on('close', () => released++);
+      reached();
+    });
+    target = {
+      port: await new Promise<number>((resolve) =>
+        silent.listen(0, '127.0.0.1', () => resolve((silent.address() as AddressInfo).port)),
+      ),
+    };
+    // A link timeout far off: only the UI closing can end the dial in time.
+    const own = await relayWith({ linkTimeoutMs: 10_000 });
+    const ui = await own.open();
+    await dialled;
+    ui.close();
+    await expect.poll(() => released, { timeout: 1_000 }).toBe(1);
+    await own.close();
+    for (const s of held) s.destroy();
+    await new Promise<void>((resolve) => silent.close(() => resolve()));
+  });
+
   it('closes 4404 for an unknown machine, and when the relay is not offered', async () => {
     expect(await closeCode(await openRelayAt(server.port, 't', 'm-2'))).toBe(4404);
     const bare = await startWsServer({
