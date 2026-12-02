@@ -109,6 +109,15 @@ export const IDLE_EXIT_MS = 30 * 60_000;
  * the precise one).
  */
 const IDLE_CHECK_MS = 60_000;
+/**
+ * Right after a start the network may not be up yet: at boot the service can
+ * start seconds before the Wi-Fi has its address, and a device waiting to
+ * reach it (Turn on) should not wait for the next idle tick. So the listener
+ * follows the addresses this often for the first `FAST_FOLLOW_FOR_MS`, then
+ * only on the idle tick.
+ */
+const FAST_FOLLOW_MS = 3_000;
+const FAST_FOLLOW_FOR_MS = 3 * 60_000;
 /** How long a received message id is remembered; a retry comes within hours, not weeks. */
 const RECEIVED_MESSAGE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** UI-state key of this machine's keep awake setting (it outlives a restart). */
@@ -243,8 +252,9 @@ export type StartOptions = {
    * Headless only: the remote listener's port (default `REMOTE_PORT`; 0 = any
    * free one) and where it listens. `addresses` fixes the addresses (tests:
    * loopback; never re-read); otherwise `addressSource` (default this
-   * machine's private IPv4 addresses) is read at start and on every idle tick,
-   * and the listener follows it (Ruling R12). Without any address there is no
+   * machine's private IPv4 addresses) is read at start, every few seconds for
+   * the first minutes and then on every idle tick, and the listener follows it
+   * (Ruling R12). Without any address there is no
    * remote listener. `reachable` is the mock service's own (`mock.goAway`):
    * while it says no, no device gets in; `bin.ts` never sets it.
    */
@@ -679,7 +689,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   };
   /** The move in progress, if any (one at a time; `close()` waits for it). */
   let following: Promise<void> | undefined;
-  /** On every idle tick: the listener follows the machine's addresses (Ruling R12). */
+  /** On every idle tick (and often soon after start): the listener follows the machine's addresses (Ruling R12). */
   const followAddresses = (): void => {
     const local = server;
     if (!listen || !local || following || closing) return;
@@ -1634,6 +1644,14 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     clearTimeout(timeout);
   };
 
+  /** The address check soon after start (see `FAST_FOLLOW_MS`); none once it has ended. */
+  let fastFollow: NodeJS.Timeout | undefined;
+  const stopFastFollow = (): void => {
+    if (fastFollow === undefined) return;
+    clearTimer(fastFollow);
+    fastFollow = undefined;
+  };
+
   /**
    * Stops everything. Every step runs even if an earlier one throws, and the
    * lock release, the log flush and the closed callbacks (the process exit)
@@ -1646,6 +1664,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       log.info(`stopping: ${reason}`);
       try {
         clearTimer(timer);
+        stopFastFollow();
         await step('scheduled sends', () => scheduled?.dispose());
         // Its links close, and the rows going out wait for the next run.
         await step('away', () => away?.close());
@@ -1725,6 +1744,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     }
   }, IDLE_CHECK_MS);
   timer.unref?.();
+  // Soon after start, the addresses are read every few seconds (see `FAST_FOLLOW_MS`).
+  if (listen) {
+    const until = clock() + FAST_FOLLOW_FOR_MS;
+    fastFollow = setTimer(() => {
+      if (clock() >= until) stopFastFollow();
+      else followAddresses();
+    }, FAST_FOLLOW_MS);
+    fastFollow.unref?.();
+  }
 
   // Quit Threadgarden completely (§4.2): stop all work, then the service.
   router.register(
