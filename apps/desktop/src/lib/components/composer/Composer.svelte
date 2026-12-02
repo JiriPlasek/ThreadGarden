@@ -138,6 +138,7 @@
     resetAt,
     limited = false,
     disabled = false,
+    sendBlocked = false,
     cacheNotice = null,
     editing,
     suggestion = null,
@@ -180,6 +181,8 @@
     limited?: boolean;
     /** Nothing can be sent now (the chat view says why). */
     disabled?: boolean;
+    /** The message can't be sent as it stands (the host says why): Send is dimmed, the box still takes text. */
+    sendBlocked?: boolean;
     /** The next message re-reads the whole context uncached ("Cache expired · re-reads 180k tokens"). */
     cacheNotice?: string | null;
     /** Editing a scheduled message: what it is, how to save it and how to stop. */
@@ -695,7 +698,7 @@
   ): Promise<void> => {
     const prepared = outgoing(text, attachments);
     const value = prepared.text.trim();
-    if ((!value && images.length === 0) || sending || disabled) return;
+    if ((!value && images.length === 0) || sending || disabled || sendBlocked) return;
     sending = true;
     // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
     const recalledMessage = recallIndex >= 0;
@@ -1310,7 +1313,7 @@
               : 'rounded-md'}"
             aria-label={sendLabel}
             aria-keyshortcuts={ariaKeyShortcuts(sendKeys)}
-            disabled={sending || empty || disabled}
+            disabled={sending || empty || disabled || sendBlocked}
             onclick={() => void submit()}
           >
             <ArrowUpIcon class="size-4" aria-hidden="true" />
