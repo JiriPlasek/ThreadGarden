@@ -8,7 +8,7 @@ The phone stores one address per machine. The main PC, paired by its Tailscale `
 
 ## Goals
 
-- A machine has an ordered list of addresses (e.g. home, then Tailscale). The phone, and the desktop, which shares the core, reach it at whichever works.
+- A machine has an ordered list of addresses (e.g. home, then Tailscale). The phone and the desktop reach it at whichever works.
 - At home, the home address is used. Away, the phone falls back to the next one within a couple of seconds, not the 10 s link timeout.
 - Existing pairings keep working with no action (a list of one).
 
@@ -33,20 +33,26 @@ Chosen by the owner: 2.
 
 ## Design
 
+There are two implementations of paired machines, and both change the same way: the desktop's, in the Node service (`packages/service/src/machine`, `server/relay.ts`, `away/deliverer.ts`, `server/handlers/machines.ts`), and the phone's, in the Rust core (`apps/desktop/src-tauri/core`). The core's contract test (`core/tests/contract.rs` with `packages/protocol/test/fixtures/core-answers/`) keeps their answers alike.
+
+**Storage (both).** The first address stays where it is today (`address`); the others are stored beside it as `extraAddresses` (the service: a new `extra_addresses` JSON column, default `'[]'`; the core: a `#[serde(default)] extra_addresses` field). Old records need no conversion.
+
 **Core (`apps/desktop/src-tauri/core`).**
-- `StoredMachine.address: String` becomes `addresses: Vec<String>`, ordered, at least one, no duplicates, at most 4. A stored record with the old `address` field loads as a list of one (serde migration, tested on an old record).
+- The list is `address` followed by `extra_addresses`: at least one, no duplicates, at most 4. A stored record without `extraAddresses` loads as a list of one (tested on an old record).
 - One shared dial, e.g. `pairing::open_any(addresses, port, protocol, pin, timeout, max_frame)`, used by the relay (`relay.rs`), the alerts link (`alerts.rs`) and unpairing (`unpair`). It starts address *i+1* when address *i* hasn't connected after the stagger delay, or at once when address *i* fails. The first `Ok` wins and the other attempts are dropped (cancelled). The overall wait is still bounded by `link_timeout` from the first dial.
 - When all addresses fail, the error reported is the most telling one: `refused` (4403, revoked) over `mismatch` (4409, another certificate answered) over `unreachable`. A `refused` from an address that did connect to the right certificate ends the dial at once: the machine said no.
 - The stagger delay goes in `Timing` (tests set it small), default 1.5 s.
-- `machines.update` takes `addresses` (the full ordered list) in place of `address`. Changing the list ends the machine's relays and alert link, as changing the address does today; they reconnect with the new list.
-- The listing returns `addresses`. Pairing is unchanged: it pairs with one address, which becomes the list's first.
+- `machines.update` takes an optional `addresses` (the full ordered list); a lone `address` still replaces only the first. Changing the list ends the machine's relays and alert link, as changing the address does today; they reconnect with the new list.
+- The listing returns `addresses` beside `address` (the first). Pairing is unchanged: it pairs with one address, which becomes the list's first.
+
+**Service (`packages/service`).** The same rules, with `openFirstLink` beside `openLink` in `machine/link.ts`, used by the relay, the away deliverer and `unpair`; `machines.update` and the listing as in the core.
 
 **UI (`apps/desktop/src/lib`, shared by the desktop and the phone).**
 - Settings → Machines: the **Address** field stays as the first address. Below it, **Also reachable at…** adds a row per extra address, each with a remove button, validated with `MachineAddressSchema`. Save writes the whole list.
 - A short hint under the extra rows: "Tried after the first one: a Tailscale address, say."
 - `docs/phone.md`, the Tailscale section: pair with either address and add the other under **Also reachable at…**.
 
-**Protocol.** No change: `machines.*` is the app's local API (the webview and its own core, always the same version). `PROTOCOL_VERSION` stays 16.
+**Protocol.** No bump: `machines.*` are local-only methods (an app and its own service or core). `PairedMachineSchema` gets an optional `addresses` and `machines.update` an optional `addresses` param, additive as the stable sidebar order's `sortAt` was. A UI facing a service without them reads `addresses ?? [address]`. `PROTOCOL_VERSION` stays 16.
 
 ## Left to the builder
 
