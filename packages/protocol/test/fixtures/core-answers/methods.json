@@ -39,7 +39,9 @@
     "usage.get",
     "work.stopAll"
   ],
+  "deviceProtocolPrefix": "threadgarden-device.",
   "maxRequestBytes": 33554432,
+  "pairProtocol": "threadgarden-pair",
   "protocolVersion": 16,
   "refused": [
     "analytics.get",
@@ -138,5 +140,6 @@
     "shell.stop",
     "update.start",
     "update.status"
-  ]
+  ],
+  "remotePort": 47380
 }
