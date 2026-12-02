@@ -657,6 +657,51 @@ describe('MachineUpdater.reconcile', () => {
     expect(r.calls).toEqual([]);
   });
 
+  it('copies the tail of install.log into the service log, once', async () => {
+    const lines = Array.from({ length: 300 }, (_, i) => `step ${i}`);
+    await writeUpdateFiles({
+      'pending.json': JSON.stringify({ version: NEXT, from: CURRENT }),
+      'install.log': lines.join('\n') + '\n',
+    });
+    const { updater, log } = make({ current: NEXT });
+    await updater.reconcile();
+    expect(log.info).toHaveBeenCalledTimes(1);
+    const text = vi.mocked(log.info).mock.calls[0]![0];
+    expect(text).toContain(`install.log of the update to ${NEXT}`);
+    expect(text).toContain('step 299');
+    expect(text).toContain('step 100');
+    expect(text).not.toContain('step 99\n');
+    expect(text.split('\n').length).toBeLessThanOrEqual(202);
+    await updater.reconcile();
+    expect(log.info).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the copied install.log by size too, and also copies it for a failed update', async () => {
+    const failed = { state: 'failed', version: NEXT, from: CURRENT, reason: 'install' };
+    await writeUpdateFiles({
+      'last.json': JSON.stringify(failed),
+      'pending.json': JSON.stringify({ version: NEXT, from: CURRENT }),
+      'install.log': `HEAD-MARK\n${'x'.repeat(200_000)}\nTAIL-MARK\n`,
+    });
+    const { updater, log } = make({ run: fakeRun({ unitActive: false }).run });
+    await updater.reconcile();
+    const text = vi.mocked(log.info).mock.calls[0]![0];
+    expect(text).toContain('TAIL-MARK');
+    expect(text).not.toContain('HEAD-MARK');
+    expect(text.length).toBeLessThan(70_000);
+  });
+
+  it('copies nothing when there is no install.log or no pending update', async () => {
+    await writeUpdateFiles({ 'pending.json': JSON.stringify({ version: NEXT, from: CURRENT }) });
+    const a = make({ current: NEXT });
+    await a.updater.reconcile();
+    expect(a.log.info).not.toHaveBeenCalled();
+    await writeUpdateFiles({ 'install.log': 'old\n' });
+    const b = make({ current: NEXT });
+    await b.updater.reconcile();
+    expect(b.log.info).not.toHaveBeenCalled();
+  });
+
   it('writes the exact keys the apply script looks for', async () => {
     await writeUpdateFiles({ 'pending.json': JSON.stringify({ version: NEXT, from: CURRENT }) });
     await make({ current: NEXT }).updater.reconcile();

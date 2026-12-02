@@ -15,7 +15,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -77,6 +77,24 @@ const PendingSchema = z.object({
 });
 type Pending = z.infer<typeof PendingSchema>;
 
+/** How much of `install.log` the service log gets. */
+const INSTALL_LOG_LINES = 200;
+const INSTALL_LOG_BYTES = 64 * 1024;
+
+/** The last `bytes` of a file, as text. */
+const readTail = async (file: string, bytes: number): Promise<string> => {
+  const fh = await open(file, 'r');
+  try {
+    const { size } = await fh.stat();
+    const start = Math.max(0, size - bytes);
+    const buf = Buffer.alloc(size - start);
+    await fh.read(buf, 0, buf.length, start);
+    return buf.toString('utf8');
+  } finally {
+    await fh.close();
+  }
+};
+
 /** Only an update's end is ever written to `last.json`. */
 const LastSchema = UpdateStatusSchema.refine((s) => s.state === 'done' || s.state === 'failed');
 
@@ -97,7 +115,7 @@ export type UpdaterDeps = {
   /** How many chats an update would stop. */
   busyCount: () => Promise<number>;
   emit: (s: UpdateStatus) => void;
-  log: Pick<Logger, 'warn' | 'error'>;
+  log: Pick<Logger, 'info' | 'warn' | 'error'>;
 };
 
 export class MachineUpdater {
@@ -201,11 +219,29 @@ export class MachineUpdater {
       if (last?.state !== 'failed' || last.version !== pending.version) {
         await this.finish(pending, here);
       }
+      await this.logInstallTail(pending.version);
       await rm(this.file('pending.json'), { force: true });
       await rm(this.file('apply.pid'), { force: true });
     }
     await rm(this.file('skipped'), { force: true });
     await this.removeDownloads();
+  }
+
+  /** The installer's output stays in the update folder; its end goes in the service log, once per update. */
+  private async logInstallTail(version: string): Promise<void> {
+    try {
+      const text = await readTail(this.file('install.log'), INSTALL_LOG_BYTES);
+      const lines = text.split('\n');
+      if (lines.at(-1) === '') lines.pop();
+      if (lines.length === 0) return;
+      const tail = lines.slice(-INSTALL_LOG_LINES);
+      this.deps.log.info(
+        `update: install.log of the update to ${version} (last lines):\n${tail.join('\n')}`,
+      );
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.deps.log.warn(`update: reading install.log: ${errorText(err)}`);
+    }
   }
 
   private async finish(pending: Pending, here: boolean): Promise<void> {

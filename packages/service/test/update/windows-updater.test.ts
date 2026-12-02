@@ -62,7 +62,7 @@ describe('native Windows updates', () => {
       detach,
       busyCount: async () => 0,
       emit: (s) => stages.push(s),
-      log: { warn() {}, error() {} },
+      log: { info() {}, warn() {}, error() {} },
     });
     return { updater, urls, calls, detach, stages };
   };
