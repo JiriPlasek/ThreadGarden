@@ -206,7 +206,7 @@ describe('openFirstLink', () => {
   it('an address no URL can carry is skipped at once', async () => {
     await good(V4);
     const started = Date.now();
-    const { address } = await dial(['a/b', V4], { staggerMs: 5_000 }).opened;
+    const { address } = await dial(['a b', V4], { staggerMs: 5_000 }).opened;
     expect(address).toBe(V4);
     expect(Date.now() - started).toBeLessThan(1_000);
   });

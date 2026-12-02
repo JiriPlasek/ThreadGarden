@@ -1029,7 +1029,7 @@ mod open_first_link {
         let _machine = FakeMachine::start_on(Behaviour::default(), &wobble, v4);
         block_on(async {
             let started = Instant::now();
-            let (link, _) = dial(port, &["a/b", V4], &wobble.fingerprint, 10_000, 5_000)
+            let (link, _) = dial(port, &["a b", V4], &wobble.fingerprint, 10_000, 5_000)
                 .await
                 .expect("a link");
             assert_eq!(address_of(&link), ip(V4));
