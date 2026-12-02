@@ -234,10 +234,7 @@ describe('New chat: Clone', () => {
     await waitFor(() => expect(env.remote.calls('projects.cancel')).toHaveLength(1));
     expect(env.remote.calls('projects.cancel')[0]!.params).toEqual({ jobId: 'j1' });
 
-    // Polling has stopped: no further job reads, and no second cancel.
-    const polled = env.remote.calls('projects.job').length;
-    await new Promise((r) => setTimeout(r, 1300));
-    expect(env.remote.calls('projects.job')).toHaveLength(polled);
+    // No second cancel; "polling has stopped" is checked on watchClone below, with a fake clock.
     expect(env.remote.calls('projects.cancel')).toHaveLength(1);
     expect(env.remote.calls('chat.create')).toHaveLength(0);
   });
@@ -360,6 +357,45 @@ describe('New chat: Clone', () => {
 
 describe('watchClone', () => {
   afterEach(() => vi.useRealTimers());
+
+  it('cancel stops polling, and settles at once without waiting for a poll in flight', async () => {
+    vi.useFakeTimers();
+    let answer: (j: CloneJob) => void = () => {};
+    const api = {
+      job: vi.fn(() => new Promise<CloneJob>((r) => (answer = r))),
+      cancel: vi.fn(async () => {}),
+    };
+    const watch = watchClone(api, job());
+    await vi.advanceTimersByTimeAsync(CLONE_POLL_MS);
+    expect(api.job).toHaveBeenCalledTimes(1);
+
+    // The poll has not come back: cancel does not wait for it.
+    watch.cancel();
+    await expect(watch.settled).resolves.toBeNull();
+    expect(api.cancel).toHaveBeenCalledTimes(1);
+
+    // Neither its late answer nor the clock brings more polls.
+    answer(job({ state: 'done' }));
+    await vi.advanceTimersByTimeAsync(5 * CLONE_POLL_MS);
+    expect(api.job).toHaveBeenCalledTimes(1);
+    expect(api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('a poll in flight that fails after cancel is not an unhandled rejection', async () => {
+    vi.useFakeTimers();
+    let fail: (e: Error) => void = () => {};
+    const api = {
+      job: vi.fn(() => new Promise<CloneJob>((_, rej) => (fail = rej))),
+      cancel: vi.fn(async () => {}),
+    };
+    const watch = watchClone(api, job());
+    await vi.advanceTimersByTimeAsync(CLONE_POLL_MS);
+    watch.cancel();
+    await expect(watch.settled).resolves.toBeNull();
+    fail(new Error('late'));
+    await vi.advanceTimersByTimeAsync(CLONE_POLL_MS);
+    expect(api.cancel).toHaveBeenCalledTimes(1);
+  });
 
   it('rides out a passing poll failure; three in a row cancel the job', async () => {
     vi.useFakeTimers();
