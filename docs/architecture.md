@@ -1495,7 +1495,8 @@ events and `update.status`. `update.latest` (local only) asks GitHub, on This
 PC, for the newest release; the desktop compares it with each machine's
 version from `hello`, shows the button and puts a dot on Settings while one
 is behind. With chats working, `update.start` answers `{started: false,
-busy}` unless `force` is set. The mock service pretends all of it
+busy}` unless `force` is set. While an update runs (until the new version's
+start ends it), idle shutdown counts the machine as busy. The mock service pretends all of it
 (`mock.failNextUpdate`, `mock.setBusy`, `mock.resetUpdate`; local callers
 only), so the Playwright spec needs no systemd or GitHub.
 

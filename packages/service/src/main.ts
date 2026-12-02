@@ -538,6 +538,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       ? new IdleMonitor({
           sessions: () => host?.list() ?? [],
           external: () => (opts.externals ?? (() => poller?.snapshot() ?? []))(),
+          updating: () => updater.status().state === 'running',
           // null is "never"; 60 until the database is open.
           minutes: () => (db ? db.getSettings().idleShutdownMinutes : 60),
           now: clock,

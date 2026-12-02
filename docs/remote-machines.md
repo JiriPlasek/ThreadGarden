@@ -660,7 +660,8 @@ down** and **Unreachable**; hover over the state to see "Shuts down in 42 min".
 window closed. You can change it only while the machine is On. A machine is busy while a chat on it is mid-turn, while a
 background agent a chat started is still running, or while a Claude Code
 session Threadgarden did not start is working (the last one is only seen while
-the "external sessions" polling setting is on). A chat waiting for your answer
+the "external sessions" polling setting is on). It is also busy while it
+updates itself from Settings → Machines. A chat waiting for your answer
 counts as idle, and a dev server or file watcher left running by a chat does not
 keep the machine awake.
 
