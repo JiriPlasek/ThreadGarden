@@ -226,4 +226,55 @@ describe('FolderBrowser', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onCancel).toHaveBeenCalled();
   });
+
+  it('opening New folder puts the cursor in its name box', async () => {
+    setup(fakeApi());
+    await userEvent.click(await screen.findByRole('button', { name: 'New folder' }));
+    const name = await screen.findByLabelText('Folder name');
+    expect(document.activeElement).toBe(name);
+  });
+
+  it('Tab moves on when the completion fails, rather than failing again each time', async () => {
+    const api = fakeApi({
+      complete: vi.fn(async () => {
+        throw new Error('Permission denied');
+      }),
+    });
+    setup(api);
+    const box = (await screen.findByLabelText('Path')) as HTMLInputElement;
+    await waitFor(() => expect(box.value).toBe('/home/j'));
+    await userEvent.clear(box);
+    await userEvent.type(box, '/locked');
+    expect(tabKey(box)).toBe(false);
+    expect((await screen.findByRole('alert')).textContent).toContain('Permission denied');
+    expect(tabKey(box)).toBe(true);
+    // Typing again tries again.
+    await userEvent.type(box, 'x');
+    expect(tabKey(box)).toBe(false);
+  });
+
+  it('a typed path that could not be opened is marked, until it is edited or another opens', async () => {
+    const api = fakeApi({
+      list: vi.fn(async (p: string) => {
+        if (p === '/nope') throw new Error('No such folder');
+        return listing(p, null);
+      }),
+    });
+    setup(api);
+    const box = (await screen.findByLabelText('Path')) as HTMLInputElement;
+    await waitFor(() => expect(box.value).toBe('/home/j'));
+    expect(box.getAttribute('aria-invalid')).not.toBe('true');
+    await userEvent.clear(box);
+    await userEvent.type(box, '/nope{Enter}');
+    await screen.findByRole('alert');
+    expect(box.value).toBe('/nope');
+    expect(box.getAttribute('aria-invalid')).toBe('true');
+    expect(box.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+    await userEvent.type(box, 'x');
+    expect(box.getAttribute('aria-invalid')).not.toBe('true');
+    await userEvent.clear(box);
+    await userEvent.type(box, '/ok{Enter}');
+    await waitFor(() => expect(box.value).toBe('/ok'));
+    expect(box.getAttribute('aria-invalid')).not.toBe('true');
+  });
 });
