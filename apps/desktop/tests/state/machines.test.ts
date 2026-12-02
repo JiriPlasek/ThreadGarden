@@ -213,6 +213,28 @@ describe('MachinesState', () => {
     expect(remote(M2).sockets).toHaveLength(1);
   });
 
+  it('a named paired machine says a method it lacks is not supported there', async () => {
+    await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    const ask = (c: ServiceClient) =>
+      c.request('chat.timeline', { sessionId: 's' } as never).catch((e: unknown) => e);
+    const p = ask(machines.get(M1)!.client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await p).toMatchObject({
+      code: 'METHOD_NOT_FOUND',
+      message: 'Not supported on Ubuntu PC. Update Threadgarden there.',
+    });
+    // Renamed: the new name.
+    pairedList = [{ ...paired(M1, 'wobble') }];
+    local.push('machines.changed', pairedList);
+    await vi.advanceTimersByTimeAsync(0);
+    const q = ask(machines.get(M1)!.client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await q).toMatchObject({
+      message: 'Not supported on wobble. Update Threadgarden there.',
+    });
+  });
+
   it('accepts a remote on protocol 15 or 17 but not 14 or 18', async () => {
     const proto = (id: string, v: number) => {
       remote(id).handlers.hello = () => ({ serviceVersion: 'x', protocolVersion: v });

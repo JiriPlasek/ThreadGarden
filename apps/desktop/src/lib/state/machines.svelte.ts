@@ -294,6 +294,7 @@ export class MachinesState {
   openForUpdate = async (id: string): Promise<ServiceClient> => {
     const client = this.makeClient({
       acceptProtocol: () => true,
+      machineName: () => machineNameOf(this, id),
       // No retrying: a failed connection is the caller's to report.
       onClose: () => 'stop',
       acceptHello: (hello) => hello.machine?.id === undefined || hello.machine.id === id,
@@ -456,6 +457,7 @@ export class MachinesState {
     const client = this.makeClient({
       acceptProtocol: acceptsRemoteProtocol,
       onClose: (code) => this.onRelayClose(id, code),
+      machineName: () => this.paired.find((x) => x.id === id)?.name ?? m.name,
       // Defence in depth (spec §6): the relay pins the certificate, and the
       // machine must also be the one paired. A service too old to say is let through.
       acceptHello: (hello) => {

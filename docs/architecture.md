@@ -1291,7 +1291,10 @@ same session id or project path on two machines never collide. A machine's
 status is **On**, **Connecting…** or **Unreachable** (retrying), or **Needs
 attention** with a reason: "This address answers as a different machine"
 (4409), "This device was removed on ‹machine›" (4403), "Pair again" (4404:
-no token on this PC) or "Different Threadgarden version". With a paired
+no token on this PC) or "Different Threadgarden version". A request for a
+method a machine's older service lacks (`METHOD_NOT_FOUND`) fails with "Not
+supported on ‹machine›. Update Threadgarden there." (its client knows the
+name; This PC's keeps the raw error). With a paired
 machine the places column shows one group per machine (This PC first: name,
 state, its projects; collapsible); Needs you, Running, the agents strip,
 buckets and Ctrl/Cmd+K cover every connected machine, and their rows carry

@@ -30,6 +30,10 @@ export class RequestError extends Error {
   }
 }
 
+/** What a request to a method machine `name`'s (older) service lacks says. */
+export const notSupportedText = (name: string): string =>
+  `Not supported on ${name}. Update Threadgarden there.`;
+
 export type ClientOptions = {
   WebSocketImpl?: typeof WebSocket;
   requestTimeoutMs?: number;
@@ -47,6 +51,12 @@ export type ClientOptions = {
    * counts as open; false closes it as `close()` does (no retry, no `onClose`).
    */
   acceptHello?: (hello: Result<'hello'>) => boolean;
+  /**
+   * The name of the machine this client talks to (a paired one). A request
+   * for a method its service lacks (`METHOD_NOT_FOUND`, an older version)
+   * then fails with `notSupportedText`, the code unchanged.
+   */
+  machineName?: () => string;
 };
 
 type Pending = {
@@ -72,6 +82,7 @@ export class ServiceClient {
   private readonly acceptProtocol: (v: number) => boolean;
   private readonly onCloseCode: (code: number) => 'retry' | 'stop';
   private readonly acceptHello: (hello: Result<'hello'>) => boolean;
+  private readonly machineName: (() => string) | undefined;
   private ws: WebSocket | null = null;
   private url = '';
   private token = '';
@@ -95,6 +106,7 @@ export class ServiceClient {
     this.acceptProtocol = opts.acceptProtocol ?? ((v) => v === PROTOCOL_VERSION);
     this.onCloseCode = opts.onClose ?? (() => 'retry');
     this.acceptHello = opts.acceptHello ?? (() => true);
+    this.machineName = opts.machineName;
   }
 
   /**
@@ -305,6 +317,14 @@ export class ServiceClient {
     this.firstConnect = null;
   };
 
+  private requestError = ({ code, message }: { code: string; message: string }): RequestError =>
+    new RequestError(
+      code,
+      code === 'METHOD_NOT_FOUND' && this.machineName
+        ? notSupportedText(this.machineName())
+        : message,
+    );
+
   private scheduleRetry = (): void => {
     const delay = Math.min(this.maxMs, this.minMs * 2 ** this.attempt);
     this.attempt++;
@@ -330,7 +350,7 @@ export class ServiceClient {
       if (!p) return;
       this.pending.delete(msg.id);
       clearTimeout(p.timer);
-      if (msg.error) p.reject(new RequestError(msg.error.code, msg.error.message));
+      if (msg.error) p.reject(this.requestError(msg.error));
       else p.resolve(msg.result);
     } else if (typeof msg.event === 'string') {
       for (const cb of this.listeners.get(msg.event) ?? []) cb(msg.data as never);
