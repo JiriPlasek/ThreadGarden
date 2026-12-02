@@ -85,6 +85,26 @@ test('set up power control against a fake switch: the ⏻ button and the plug’
   await expect(power.getByText(FAKE_PLUG, { exact: true })).toBeVisible();
   await expect(power.getByText('47 W', { exact: true })).toBeVisible();
   await expect(power.getByLabel('Shut down after idle')).toBeVisible();
+
+  // Changed after setup: the wait in place, then the switch again with its stored password.
+  const waitSeconds = async () =>
+    (await serviceCall<{ config: { minOffSeconds: number } }[]>('power.list', {}))[0]?.config
+      .minOffSeconds;
+  await power.getByLabel('Wait before switching on (s)').fill('120');
+  await power.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(waitSeconds).toBe(120);
+  await expect(power.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await power.getByRole('button', { name: 'Change switch…' }).click();
+  const change = page.getByRole('dialog', { name: 'Change power control' });
+  await expect(change.getByLabel('Address')).toHaveValue(`127.0.0.1:${FAKE_SWITCH_PORT}`);
+  await expect(change.getByLabel('Password')).toHaveValue('');
+  await change.getByRole('button', { name: 'Connect' }).click();
+  await expect(change.getByRole('radio', { name: new RegExp(`^${FAKE_PLUG} — `) })).toBeChecked();
+  await change.getByRole('button', { name: 'Next' }).click();
+  await expect(change.getByLabel('Wait before switching on (s)')).toHaveValue('120');
+  await change.getByRole('button', { name: 'Save' }).click();
+  await expect(change).toBeHidden();
+  await expect(power.getByText(FAKE_PLUG, { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(settings).toBeHidden();
 

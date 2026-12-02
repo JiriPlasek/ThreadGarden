@@ -1,9 +1,9 @@
 /**
  * Plain words and small rules for the power setup (Settings → Machines →
  * Power): what each failed request says, the name given to a newly paired
- * plug, and the suggested "off" line.
+ * plug, the suggested "off" line, and which typed lines and waits are allowed.
  */
-import { MIN_TASMOTA, POWER_ERRORS } from '@threadgarden/protocol';
+import { MIN_TASMOTA, POWER_ERRORS, type PowerConfig } from '@threadgarden/protocol';
 import { RequestError } from './service/client';
 
 /** A failure as the setup shows it: one sentence, or a list (a conflict on the switch). */
@@ -83,6 +83,36 @@ export const offLineSuggestion = (running: number, standby: number): number | nu
 /** The "off" line between a PC's standby and lowest running draw, a quarter of the way up (spec §10). */
 export const suggestOffWatts = (running: number, standby: number): number =>
   Math.max(2, Math.round(standby + (running - standby) / 4));
+
+const num = (text: string): number => (text.trim() === '' ? NaN : Number(text));
+
+/** The typed "off" line in watts, or null outside 0.5 to 100 W (what the service accepts). */
+export const offWattsFrom = (text: string): number | null => {
+  const w = num(text);
+  return w >= 0.5 && w <= 100 ? w : null;
+};
+
+/** The typed wait before switching on, or null unless whole seconds from 10 to 600. */
+export const waitSecondsFrom = (text: string): number | null => {
+  const s = num(text);
+  return Number.isInteger(s) && s >= 10 && s <= 600 ? s : null;
+};
+
+const sameAddress = (a: string, b: string): boolean =>
+  a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * The draws measured so far, kept only while the switch and the plug stay the
+ * same: another plug (or switch) starts its measuring over.
+ */
+export const keptMeasured = (
+  old: PowerConfig | null,
+  address: string,
+  device: string | null,
+): PowerConfig['measured'] =>
+  old && sameAddress(old.address, address) && old.device === device
+    ? old.measured
+    : { running: null, standby: null };
 
 /** `47 W` for a reading, or no number when the plug gave none. */
 export const wattsText = (watts: number | null): string =>

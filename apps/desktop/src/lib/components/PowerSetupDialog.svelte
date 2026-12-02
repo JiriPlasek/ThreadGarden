@@ -1,14 +1,23 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { POWER_ERRORS, type ProbeResult, type SwitchDevice } from '@threadgarden/protocol';
+  import {
+    POWER_ERRORS,
+    type PowerConfig,
+    type ProbeResult,
+    type SwitchDevice,
+  } from '@threadgarden/protocol';
   import { RequestError } from '#lib/service/client.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
+  import PowerLineFields from '#lib/components/PowerLineFields.svelte';
   import {
     isZigbeeName,
+    keptMeasured,
+    offWattsFrom,
     plugNameFor,
     powerFailure,
     suggestedName,
+    waitSecondsFrom,
     wattsText,
     type PowerFailure,
   } from '#lib/power-setup.js';
@@ -23,6 +32,11 @@
    * `power.configure`, which keeps the password in the keychain and hands the
    * configuration to the machine. Nothing here ever switches the plug off.
    *
+   * Opened for a machine already set up (Change switch…) it is the same steps,
+   * started from what is set up: the address, the plug in use, the line and the
+   * wait. The password is never shown; left empty, the stored one is used. The
+   * draws measured so far are kept only while the switch and the plug stay.
+   *
    * The watts in Check are the plug's reading at the last probe; Refresh reads
    * again, and at most once every 5 seconds.
    */
@@ -35,6 +49,9 @@
 
   type Step = 'connect' | 'choose' | 'check';
 
+  /** What was set up when the dialog opened: null for a first setup. */
+  let current = $state<PowerConfig | null>(null);
+  const changing = $derived(current !== null);
   let step = $state<Step>('connect');
   let address = $state('');
   let password = $state('');
@@ -65,7 +82,7 @@
     clearInterval(pairTimer);
     clearTimeout(lockTimer);
     step = 'connect';
-    address = power.config(machine.id)?.address ?? '';
+    address = current?.address ?? '';
     password = '';
     busy = false;
     failure = null;
@@ -76,14 +93,16 @@
     pairNotice = null;
     pairLeft = null;
     pairAnnounce = '';
-    offWatts = '5';
-    minOffSeconds = '90';
+    offWatts = String(current?.offWatts ?? 5);
+    minOffSeconds = String(current?.minOffSeconds ?? 90);
     refreshLocked = false;
   };
 
   $effect(() => {
     // Every way the dialog closes ends up here; the password never outlives it.
-    if (!open) untrack(reset);
+    // Opening starts from what is set up now (kept as it was while it closes).
+    if (open) untrack(() => (current = power.config(machine.id)));
+    untrack(reset);
   });
 
   const goto = async (next: Step): Promise<void> => {
@@ -115,16 +134,27 @@
 
   const connect = async (e: SubmitEvent): Promise<void> => {
     e.preventDefault();
-    if (busy || !address.trim() || !password) return;
+    if (busy || !address.trim() || (!password && !changing)) return;
     busy = true;
     failure = null;
-    used = { address: address.trim(), password };
+    const my = run;
+    // Changing a switch already set up: an empty password means the stored one.
+    const pw = password || ((await power.storedPassword(machine.id).catch(() => null)) ?? '');
+    if (my !== run) return;
+    if (!pw) {
+      busy = false;
+      failure = { text: "Enter the switch's password." };
+      return;
+    }
+    used = { address: address.trim(), password: pw };
     const r = await probe();
     busy = false;
     if (!r) return;
     probed = r;
     devices = metered(r.devices);
-    chosen = devices.length === 1 ? devices[0]!.id : null;
+    // The plug in use, when this switch still lists it; else the only one there is.
+    const inUse = devices.find((d) => usable(d) && (d.name ?? d.id) === current?.device);
+    chosen = inUse?.id ?? (devices.length === 1 ? devices[0]!.id : null);
     await goto(r.kind === 'tasmota-plug' ? 'check' : 'choose');
   };
 
@@ -201,30 +231,28 @@
     if (!isPlug && chosen && !devices.some((d) => d.id === chosen && usable(d))) chosen = null;
   };
 
-  const num = (text: string): number => (text.trim() === '' ? NaN : Number(text));
-  const offOk = $derived(num(offWatts) >= 0.5 && num(offWatts) <= 100);
-  const waitOk = $derived(
-    Number.isInteger(num(minOffSeconds)) && num(minOffSeconds) >= 10 && num(minOffSeconds) <= 600,
-  );
+  const off = $derived(offWattsFrom(offWatts));
+  const wait = $derived(waitSecondsFrom(minOffSeconds));
 
   const live = $derived(isPlug ? (probed?.plug?.watts ?? null) : (device?.watts ?? null));
 
   const save = async (): Promise<void> => {
-    if (busy || !probed || !used || !offOk || !waitOk) return;
+    if (busy || !probed || !used || off === null || wait === null) return;
     if (!isPlug && !device) return;
     busy = true;
     failure = null;
     const my = run;
+    const plug = isPlug ? null : (device!.name ?? device!.id);
     try {
       await power.configure(
         machine.id,
         {
           kind: probed.kind,
           address: used.address,
-          device: isPlug ? null : (device!.name ?? device!.id),
-          offWatts: num(offWatts),
-          minOffSeconds: num(minOffSeconds),
-          measured: { running: null, standby: null },
+          device: plug,
+          offWatts: off,
+          minOffSeconds: wait,
+          measured: keptMeasured(power.config(machine.id), used.address, plug),
         },
         used.password,
       );
@@ -243,7 +271,9 @@
 <Dialog.Root bind:open>
   <Dialog.Content class="gap-4 p-5 sm:max-w-md">
     <Dialog.Header>
-      <Dialog.Title class="text-base">Set up power control</Dialog.Title>
+      <Dialog.Title class="text-base"
+        >{changing ? 'Change power control' : 'Set up power control'}</Dialog.Title
+      >
       <Dialog.Description class="text-xs"
         >Connect the Tasmota power switch {machine.name} is plugged into, so Threadgarden can turn it
         on and shut it down.</Dialog.Description
@@ -272,6 +302,7 @@
             class={fieldClass}
             autocomplete="off"
             aria-describedby="power-user-note"
+            placeholder={changing ? 'Stored — enter a new one to change it' : undefined}
             bind:value={password}
           />
           <p id="power-user-note" class="text-muted-foreground text-xs">
@@ -283,7 +314,10 @@
           <Button type="button" variant="outline" size="sm" onclick={() => (open = false)}
             >Cancel</Button
           >
-          <Button type="submit" size="sm" disabled={busy || !address.trim() || !password}
+          <Button
+            type="submit"
+            size="sm"
+            disabled={busy || !address.trim() || (!password && !changing)}
             >{busy ? 'Connecting…' : 'Connect'}</Button
           >
         </Dialog.Footer>
@@ -389,34 +423,7 @@
         <p class="text-muted-foreground text-xs">
           Turn the machine on and let it run, then off, and see that the number falls.
         </p>
-        <div class="grid grid-cols-2 gap-2">
-          <div class="grid gap-1">
-            <label for="power-off-watts" class="text-muted-foreground text-xs">Off below (W)</label>
-            <input
-              id="power-off-watts"
-              class={fieldClass}
-              inputmode="decimal"
-              bind:value={offWatts}
-              aria-invalid={!offOk}
-            />
-          </div>
-          <div class="grid gap-1">
-            <label for="power-wait" class="text-muted-foreground text-xs"
-              >Wait before switching on (s)</label
-            >
-            <input
-              id="power-wait"
-              class={fieldClass}
-              inputmode="numeric"
-              bind:value={minOffSeconds}
-              aria-invalid={!waitOk}
-            />
-          </div>
-        </div>
-        <p class="text-muted-foreground text-xs">
-          The machine counts as off below that many watts. Off is 0.5 to 100 W; the wait is 10 to
-          600 seconds.
-        </p>
+        <PowerLineFields idPrefix="power" bind:offWatts bind:minOffSeconds />
         {@render problem()}
         <Dialog.Footer>
           <Button
@@ -429,7 +436,7 @@
           <Button
             type="submit"
             size="sm"
-            disabled={busy || !offOk || !waitOk || (!isPlug && !device)}>Save</Button
+            disabled={busy || off === null || wait === null || (!isPlug && !device)}>Save</Button
           >
         </Dialog.Footer>
       </form>
