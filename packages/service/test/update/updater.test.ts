@@ -857,10 +857,9 @@ describe('MachineUpdater: an apply script that dies', () => {
     await expect(settled(updater)).resolves.toMatchObject({ stage: 'restarting' });
 
     unit.state = 'inactive';
-    const failed = await eventually(() => {
-      const s = updater.status();
-      return s.state === 'failed' ? s : null;
-    });
+    // Cleaned up last of all.
+    await eventually(async () => (await folders()).length === 0);
+    const failed = updater.status();
     expect(failed).toMatchObject({ version: NEXT, from: CURRENT, reason: 'install' });
     expect(await lastJson()).toMatchObject({ state: 'failed', reason: 'install' });
     expect(emitted.at(-1)).toMatchObject({ state: 'failed', reason: 'install' });
