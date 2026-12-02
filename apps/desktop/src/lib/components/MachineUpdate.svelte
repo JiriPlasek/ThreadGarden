@@ -28,20 +28,39 @@
   const outcome = $derived(machineUpdates.outcome(machine.id));
   const behind = $derived(machineUpdates.behind(machine));
   const canStart = $derived(machineUpdates.canStart(machine));
-  // Only a machine that can't answer is helped by turning it on; locked, mismatched and the like are not.
-  const needsTurningOn = $derived(machines.shown(machine) === 'unreachable');
+  // Why a disabled Update can't be pressed, where the owner can do something about it.
+  const blocked = $derived.by((): string | null => {
+    switch (machines.shown(machine)) {
+      // Only a machine that can't answer is helped by turning it on.
+      case 'unreachable':
+        return 'Turn it on to update';
+      case 'locked':
+      case 'refused':
+        return 'Pair it again to update';
+      case 'mismatch':
+        return 'Check its address to update';
+      default:
+        return null;
+    }
+  });
 
-  const stageText = $derived(
-    stage === 'turningOn'
-      ? 'Turning on…'
-      : stage === 'downloading'
-        ? `Downloading ${machineUpdates.target(machine.id)}…`
-        : stage === 'installing'
-          ? 'Installing…'
-          : stage === 'restarting'
-            ? 'Restarting…'
-            : null,
-  );
+  const stageText = $derived.by((): string | null => {
+    switch (stage) {
+      case 'starting':
+        return 'Starting…';
+      case 'turningOn':
+        return 'Turning on…';
+      case 'downloading':
+        return `Downloading ${machineUpdates.target(machine.id)}…`;
+      case 'installing':
+        return 'Installing…';
+      // The install runs until the service goes down for its restart.
+      case 'restarting':
+        return machineUpdates.wentDown(machine.id) ? 'Restarting…' : 'Installing…';
+      default:
+        return null;
+    }
+  });
 
   const failureText = $derived.by((): string | null => {
     if (outcome?.state !== 'failed') return null;
@@ -99,8 +118,8 @@
     {#if behind && latest}
       <!-- The group names the machine; the label says so to assistive technology only. -->
       <div class="flex flex-wrap items-center justify-end gap-1.5">
-        {#if !canStart && needsTurningOn}
-          <span class="text-muted-foreground">Turn it on to update</span>
+        {#if !canStart && blocked}
+          <span class="text-muted-foreground">{blocked}</span>
         {/if}
         <Button
           variant="outline"
