@@ -1291,13 +1291,16 @@ same session id or project path on two machines never collide. A machine's
 status is **On**, **Connecting…** or **Unreachable** (retrying), or **Needs
 attention** with a reason: "This address answers as a different machine"
 (4409), "This device was removed on ‹machine›" (4403), "Pair again" (no
-token for it in this PC's keychain, or the relay still closes 4404 after the
-token was handed over again) or "Different Threadgarden version". A relay
-closed 4404 or 4401 (e.g. the local service restarted and lost the token) is
-Connecting… while the UI hands the token over again and reconnects, once; a
-`machines.unlock` that fails is Connecting… too, tried again after 1 s,
-doubling up to 30 s (when the local link is down, at its next open). On the
-phone the core reads the token itself, so a 4404 there is Pair again at once.
+usable token: none in this PC's keychain, the keychain failed three reads in
+a row, `machines.unlock` refused it with `INVALID_PARAMS` or `NOT_FOUND`, or
+the relay still closes 4404 after the token was handed over again) or
+"Different Threadgarden version". A relay closed 4404 or 4401 (e.g. the local
+service restarted and lost the token) is Connecting… while the UI hands the
+token over again and reconnects, once per start of the local service; a
+`machines.unlock` that times out or fails inside the service is Connecting…
+too, tried again after 1 s, doubling up to 30 s (when the local link is down,
+at its next open; never while the relay is open). On the phone the core reads
+the token itself, so a 4404 there is Pair again at once.
 A request for a method a machine's older service lacks (`METHOD_NOT_FOUND`)
 fails with "Not supported on ‹machine›. Update Threadgarden there." (its
 client knows the name; This PC's keeps the raw error). With a paired

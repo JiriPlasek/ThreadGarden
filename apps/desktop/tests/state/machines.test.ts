@@ -317,7 +317,7 @@ describe('MachinesState', () => {
 
   it('a failed unlock is not tried again once the machine is removed', async () => {
     local.handlers['machines.unlock'] = () => {
-      throw new RpcFail('NOT_FOUND', 'No such machine');
+      throw new RpcFail('INTERNAL', 'busy');
     };
     await setup([paired(M1, 'A')], { [M1]: 'tok' });
     await vi.advanceTimersByTimeAsync(0);
@@ -336,13 +336,99 @@ describe('MachinesState', () => {
     machines.reconnect(M1);
     await vi.advanceTimersByTimeAsync(0);
     expect(local.calls('machines.unlock')).toHaveLength(2);
+    const reads = tokens.get.mock.calls.length;
+    // Down for longer than the first backoff: no timer reads the keychain meanwhile.
+    local.refuse = true;
     local.drop(1006);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(tokens.get.mock.calls.length).toBe(reads);
     expect(machines.get(M1)?.status).not.toBe('locked');
     local.silent.delete('machines.unlock');
-    await vi.advanceTimersByTimeAsync(1_000);
+    local.refuse = false;
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(local.calls('machines.unlock')).toHaveLength(3);
     expect(machines.get(M1)?.status).toBe('on');
+  });
+
+  it.each(['INVALID_PARAMS', 'NOT_FOUND'])(
+    'an unlock refused with %s, which no retry passes, says Pair again',
+    async (code) => {
+      local.handlers['machines.unlock'] = () => {
+        throw new RpcFail(code, code);
+      };
+      await setup([paired(M1, 'A')], { [M1]: 'tok' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(machines.get(M1)?.status).toBe('locked');
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(local.calls('machines.unlock')).toHaveLength(1);
+      expect(remote(M1).sockets).toHaveLength(0);
+    },
+  );
+
+  it('a keychain that fails is read a few more times, then says Pair again', async () => {
+    await setup([], { [M1]: 'tok' });
+    tokens.get.mockRejectedValue(new Error('secret service unavailable'));
+    pairedList = [paired(M1, 'A')];
+    local.push('machines.changed', pairedList);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tokens.get).toHaveBeenCalledTimes(1);
+    expect(machines.get(M1)?.status).toBe('connecting');
+    // Read again after 1 s and 2 s; the third failure is the last.
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(tokens.get).toHaveBeenCalledTimes(2);
+    expect(machines.get(M1)?.status).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(tokens.get).toHaveBeenCalledTimes(3);
+    expect(machines.get(M1)?.status).toBe('locked');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(tokens.get).toHaveBeenCalledTimes(3);
+    expect(local.calls('machines.unlock')).toHaveLength(0);
+  });
+
+  it('a hand-over that times out while the relay is open leaves the working link alone', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(remote(M1).sockets).toHaveLength(1);
+    local.silent.add('machines.unlock');
+    machines.reconnect(M1);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(machines.get(M1)?.status).toBe('on');
+    local.silent.delete('machines.unlock');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    expect(remote(M1).sockets).toHaveLength(1);
+    expect(machines.get(M1)?.status).toBe('on');
+  });
+
+  it('each local service start gives a machine whose relay never opened a fresh hand-over', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    // The service lost the token, and the machine is off: unlocked, it is unreachable.
+    remote(M1).refuseWith = 4404;
+    local.handlers['machines.unlock'] = () => {
+      remote(M1).refuseWith = 4502;
+      return {};
+    };
+    remote(M1).drop(4404);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    // The local service restarts.
+    local.drop(1006);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(local.calls('machines.unlock')).toHaveLength(3);
+    // ...and again: the relay's retry meets it before the token does.
+    local.refuse = true;
+    local.drop(1006);
+    remote(M1).refuseWith = 4404;
+    const sockets = remote(M1).sockets.length;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(remote(M1).sockets.length).toBeGreaterThan(sockets);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    local.refuse = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    expect(local.calls('machines.unlock').length).toBeGreaterThan(3);
   });
 
   it('a named paired machine says a method it lacks is not supported there', async () => {
