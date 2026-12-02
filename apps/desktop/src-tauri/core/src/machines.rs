@@ -131,6 +131,42 @@ fn duplicate(name: &str) -> MethodError {
     MethodError::new("PAIRING_DUPLICATE", format!("Already paired as {name}"))
 }
 
+/// Applies an update to a machine; true when its ordered addresses or port
+/// changed (its links must restart). Refuses, changing nothing, a lone
+/// `address` that is one of the extras. A whole list wins over a lone address,
+/// which only replaces the first.
+fn apply(
+    m: &mut StoredMachine,
+    name: Option<String>,
+    address: Option<String>,
+    port: Option<u16>,
+    addresses: Option<Vec<String>>,
+) -> Result<bool, MethodError> {
+    if addresses.is_none()
+        && let Some(a) = &address
+        && m.extra_addresses
+            .iter()
+            .any(|e| e.to_lowercase() == a.to_lowercase())
+    {
+        return Err(MethodError::invalid("addresses: Each address only once."));
+    }
+    let was = (m.addresses(), m.port);
+    if let Some(name) = name {
+        m.name = name;
+    }
+    if let Some(list) = addresses {
+        m.address = list[0].clone();
+        m.extra_addresses = list[1..].to_vec();
+    } else if let Some(address) = address {
+        m.address = address;
+    }
+    if let Some(port) = port {
+        m.port = port;
+    }
+    // Its pin stays.
+    Ok((m.addresses(), m.port) != was)
+}
+
 #[derive(Clone)]
 pub struct Machines {
     store: Arc<Store>,
@@ -329,30 +365,16 @@ impl Machines {
         let id = string_param(p, "machineId")?;
         let (name, address, port) = (trimmed(p, "name", 40)?, address(p)?, port(p)?);
         let addresses = addresses(p)?;
-        let mut moved = false;
+        let mut outcome = Ok(false);
         // Checked and changed in one store change: a machine removed meanwhile stays removed.
         let m = self
             .store
             .update_machine(id, |m| {
-                let was = (m.addresses(), m.port);
-                if let Some(name) = name {
-                    m.name = name;
-                }
-                // A whole list wins over a lone address, which only replaces the first.
-                if let Some(list) = addresses {
-                    m.address = list[0].clone();
-                    m.extra_addresses = list[1..].to_vec();
-                } else if let Some(address) = address {
-                    m.address = address;
-                }
-                if let Some(port) = port {
-                    m.port = port;
-                }
-                // Its pin stays.
-                moved = (m.addresses(), m.port) != was;
+                outcome = apply(m, name, address, port, addresses);
             })
             .map_err(internal)?
             .ok_or_else(not_found)?;
+        let moved = outcome?;
         // Relays to the old address end; the screens reconnect to the new one (same pin).
         if moved {
             self.relays.drop_machine(&m.id, relay::UNREACHABLE);
@@ -591,5 +613,87 @@ mod tests {
             .unwrap();
         assert_eq!(both["addresses"], json!(["y.local"]));
         assert_eq!(m.known("m1").unwrap().extra_addresses, Vec::<String>::new());
+    }
+
+    fn wobble() -> StoredMachine {
+        StoredMachine {
+            extra_addresses: vec!["desk.local".into(), "100.64.0.7".into()],
+            ..desk()
+        }
+    }
+
+    #[test]
+    fn a_lone_address_is_never_one_of_the_extras() {
+        let (_dir, m, _) = machines();
+        m.store.add_machine(wobble()).unwrap();
+        for a in ["Desk.LOCAL", "  desk.local  ", "100.64.0.7"] {
+            let err = m
+                .update(&json!({ "machineId": "m1", "address": a }))
+                .unwrap_err();
+            assert_eq!(err.code, "INVALID_PARAMS", "{a}");
+            assert_eq!(err.message, "addresses: Each address only once.");
+            assert_eq!(
+                m.known("m1").unwrap().addresses(),
+                wobble().addresses(),
+                "{a}"
+            );
+        }
+        // The same as the first is fine, and so is a new one.
+        assert!(
+            m.update(&json!({ "machineId": "m1", "address": "192.0.2.10" }))
+                .is_ok()
+        );
+        let ok = m
+            .update(&json!({ "machineId": "m1", "address": "wobble.local" }))
+            .unwrap();
+        assert_eq!(
+            ok["addresses"],
+            json!(["wobble.local", "desk.local", "100.64.0.7"])
+        );
+    }
+
+    #[test]
+    fn links_restart_only_when_the_list_or_port_changes() {
+        let go = |f: &dyn Fn(&mut StoredMachine) -> Result<bool, MethodError>| {
+            let mut m = wobble();
+            f(&mut m).unwrap()
+        };
+        let list = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // Unchanged list.
+        assert!(!go(&|m| apply(
+            m,
+            None,
+            None,
+            None,
+            list(&["192.0.2.10", "desk.local", "100.64.0.7"])
+        )));
+        // Reordered.
+        assert!(go(&|m| apply(
+            m,
+            None,
+            None,
+            None,
+            list(&["desk.local", "192.0.2.10", "100.64.0.7"])
+        )));
+        // Port only.
+        assert!(go(&|m| apply(m, None, None, Some(47381), None)));
+        assert!(!go(&|m| apply(m, None, None, Some(47380), None)));
+        // Name only.
+        assert!(!go(&|m| apply(m, Some("Study".into()), None, None, None)));
+        // Lone address: the first changes.
+        assert!(go(&|m| apply(
+            m,
+            None,
+            Some("wobble.local".into()),
+            None,
+            None
+        )));
+        assert!(!go(&|m| apply(
+            m,
+            None,
+            Some("192.0.2.10".into()),
+            None,
+            None
+        )));
     }
 }
