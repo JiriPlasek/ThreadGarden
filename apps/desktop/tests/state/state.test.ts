@@ -572,6 +572,23 @@ describe('places and sessions', () => {
     expect(places.counts.needsYou).toBe(server.calls('places.counts').length);
   });
 
+  it('counts follow the first index as it goes, not only when it ends', async () => {
+    let indexed = 250;
+    server.handlers['places.counts'] = () => ({ needsYou: 0, running: 0, all: indexed });
+    server.handlers['projects.list'] = () => [];
+    const places = new PlacesState();
+    places.init(client);
+    await flushAsync();
+    expect(places.counts.all).toBe(250);
+    // A full sync announces its chats in one sessions.changed at the very end;
+    // until then only its progress says the index grew.
+    indexed = 600;
+    server.push('index.progress', { done: 600, total: 1001 });
+    await flushAsync();
+    await flushAsync();
+    expect(places.counts.all).toBe(600);
+  });
+
   it('sessions list follows the selected place, query and paging', async () => {
     server.handlers['places.counts'] = () => ({ needsYou: 0, running: 0, all: 0 });
     server.handlers['projects.list'] = () => [];

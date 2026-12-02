@@ -128,6 +128,10 @@ export class PlacesState {
     api.on('projects.changed', refresh);
     api.on('sessions.changed', refresh);
     api.on('external.changed', refresh);
+    // A full sync announces its chats only when it ends; its progress says the
+    // index grew meanwhile (a first start with thousands of chats takes a while).
+    // `refresh` coalesces, so a fast index costs a few fetches, not one per batch.
+    api.on('index.progress', refresh);
     // Live status changes move chats in and out of "Needs you" / "Running".
     api.on('chat.status', refresh);
     // Fetch on every successful hello, including the first one (init may run before connect).
