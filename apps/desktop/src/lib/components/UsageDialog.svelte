@@ -6,6 +6,7 @@
   import { useApp } from '#lib/state/context.js';
   import { sortWindows, windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
   import { cn } from '#lib/utils.js';
+  import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
 
   /**
    * v1.3 B "Usage" (spec §3): one bar per known window — 5-hour, weekly,
@@ -46,6 +47,7 @@
       const detail = noLimits ? (kindText ? kindText : null) : plan;
       return {
         key: e.key,
+        codex: a?.runtime === 'codex',
         title: showRuntime ? `${a?.runtime === 'codex' ? 'Codex' : 'Claude'} · ${title}` : title,
         heading: `${showRuntime ? `${a?.runtime === 'codex' ? 'Codex' : 'Claude'} · ` : ''}${detail ? `${title} · ${detail}` : title}`,
         // An email names the account; its machines then sit beside it.
@@ -102,7 +104,9 @@
       <!-- min-w-0: the dialog is a grid, whose column would otherwise grow to a long name. -->
       <section class="flex min-w-0 flex-col gap-3" aria-label={section.title}>
         <div class="flex flex-col gap-0.5">
-          <div class="flex items-baseline gap-2 text-sm">
+          <div class="flex items-center gap-2 text-sm">
+            <!-- The logo the account's chip in the bottom strip shows. -->
+            <ProviderIcon codex={section.codex} decorative />
             <h3 class="min-w-0 flex-1 truncate font-semibold" title={section.heading}>
               {section.heading}
             </h3>

@@ -1122,7 +1122,9 @@ per account: the same claude.ai email is one entry with the newest reading per
 window, while a machine with no known account, an API key or a provider is an
 entry of its own (never guessed onto an account). The meter shows a chip per
 entry and the Usage dialog a section per entry; a machine that is off shows
-its last state "as of" the time it was seen. A chat reads its refusal and the
+its last state "as of" the time it was seen. A chip shows its provider's logo
+(Claude or Codex) and the figures, never the account or machine names: those
+are in its hover, its accessible name and the Usage dialog. A chat reads its refusal and the
 reset behind "When the limit resets" from its own machine's store, never
 This PC's. Accepted limitations of an account switch: a usage reading or
 `rate_limit_event` from a process still on the old login can arrive after
