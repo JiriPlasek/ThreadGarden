@@ -136,6 +136,7 @@ const make = (
     current?: string;
     platform?: NodeJS.Platform;
     arch?: NodeJS.Architecture;
+    applyCheckMs?: number;
   } = {},
 ) => {
   const emitted: UpdateStatus[] = [];
@@ -152,6 +153,8 @@ const make = (
     busyCount: typeof busy === 'function' ? busy : async () => busy,
     emit: (s) => emitted.push(s),
     log,
+    user: 'wobble',
+    ...(o.applyCheckMs === undefined ? {} : { applyCheckMs: o.applyCheckMs }),
   });
   return { updater, emitted, log };
 };
@@ -831,6 +834,141 @@ describe('MachineUpdater.reconcile', () => {
     await reconciling;
     await expect(settled(updater)).resolves.toMatchObject({ stage: 'restarting' });
     expect(await folders()).toEqual([NEXT]);
+  });
+});
+
+describe('MachineUpdater: an apply script that dies', () => {
+  /** systemd's answer about the apply unit, which the test changes. */
+  const unitRun = (): { run: Run; unit: { state: string } } => {
+    const unit = { state: 'active' };
+    const base = fakeRun().run;
+    const run: Run = async (cmd, args) => {
+      if (cmd !== 'systemctl') return base(cmd, args);
+      if (unit.state === 'unanswerable') return { code: 1, stdout: '', stderr: 'no bus' };
+      return { code: unit.state === 'active' ? 0 : 3, stdout: `${unit.state}\n`, stderr: '' };
+    };
+    return { run, unit };
+  };
+
+  it('a unit that ends while this service still runs ends the update as failed', async () => {
+    const { run, unit } = unitRun();
+    const { updater, emitted } = make({ run, applyCheckMs: 20 });
+    await updater.start(NEXT, false);
+    await expect(settled(updater)).resolves.toMatchObject({ stage: 'restarting' });
+
+    unit.state = 'inactive';
+    const failed = await eventually(() => {
+      const s = updater.status();
+      return s.state === 'failed' ? s : null;
+    });
+    expect(failed).toMatchObject({ version: NEXT, from: CURRENT, reason: 'install' });
+    expect(await lastJson()).toMatchObject({ state: 'failed', reason: 'install' });
+    expect(emitted.at(-1)).toMatchObject({ state: 'failed', reason: 'install' });
+    expect(existsSync(join(updateDir, 'pending.json'))).toBe(false);
+    expect(await folders()).toEqual([]);
+    // It can be tried again.
+    unit.state = 'active';
+    await expect(updater.start(NEXT, false)).resolves.toEqual({ started: true });
+    await settled(updater);
+  });
+
+  it("keeps the script's own outcome when it wrote one", async () => {
+    const { run, unit } = unitRun();
+    const { updater, emitted } = make({ run, applyCheckMs: 20 });
+    await updater.start(NEXT, false);
+    await settled(updater);
+    const own = { state: 'failed', version: NEXT, from: CURRENT, reason: 'start' };
+    await writeUpdateFiles({ 'last.json': JSON.stringify(own) });
+    unit.state = 'failed';
+    await eventually(() => emitted.at(-1)?.state === 'failed');
+    expect(emitted.at(-1)).toEqual(own);
+    expect(updater.status()).toEqual(own);
+  });
+
+  it('a unit that is still at work, or that systemd cannot answer for, is waited for', async () => {
+    const { run, unit } = unitRun();
+    const calls: string[] = [];
+    const counting: Run = async (cmd, args) => {
+      if (cmd === 'systemctl') calls.push(unit.state);
+      return run(cmd, args);
+    };
+    const { updater } = make({ run: counting, applyCheckMs: 20 });
+    await updater.start(NEXT, false);
+    await settled(updater);
+    unit.state = 'activating';
+    await eventually(() => calls.filter((c) => c === 'activating').length >= 2);
+    expect(updater.status()).toMatchObject({ state: 'running', stage: 'restarting' });
+    unit.state = 'unanswerable';
+    await eventually(() => calls.filter((c) => c === 'unanswerable').length >= 2);
+    expect(updater.status()).toMatchObject({ state: 'running', stage: 'restarting' });
+  });
+});
+
+describe('MachineUpdater: skipped steps fixed by hand', () => {
+  const withSkipped = (skipped: string[]) =>
+    writeUpdateFiles({
+      'last.json': JSON.stringify({ state: 'done', version: CURRENT, from: '0.6.9', skipped }),
+    });
+  /** loginctl and pkcheck answer as given; `null` is a command that can't run. */
+  const checks = (o: { linger: string | null; pkcheck: number | null }) => {
+    const calls: Call[] = [];
+    const run: Run = async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'loginctl') {
+        return o.linger === null
+          ? { code: 1, stdout: '', stderr: 'spawn loginctl ENOENT' }
+          : { code: 0, stdout: `${o.linger}\n`, stderr: '' };
+      }
+      if (cmd === 'pkcheck') {
+        return o.pkcheck === null
+          ? { code: 127, stdout: '', stderr: 'spawn pkcheck ENOENT' }
+          : { code: o.pkcheck, stdout: '', stderr: '' };
+      }
+      throw new Error(`unexpected command ${cmd}`);
+    };
+    return { run, calls };
+  };
+
+  it('drops a step that is in place by now, and keeps one that is still missing', async () => {
+    await withSkipped(['linger', 'polkit']);
+    const c = checks({ linger: 'Linger=yes', pkcheck: 1 });
+    const { updater, emitted } = make({ run: c.run });
+    await updater.reconcile();
+    const now = { state: 'done', version: CURRENT, from: '0.6.9', skipped: ['polkit'] };
+    expect(updater.status()).toEqual(now);
+    expect(await lastJson()).toEqual(now);
+    expect(emitted).toEqual([now]);
+    expect(c.calls).toEqual([
+      { cmd: 'loginctl', args: ['show-user', 'wobble', '-p', 'Linger'] },
+      {
+        cmd: 'pkcheck',
+        args: ['--action-id', 'org.freedesktop.login1.power-off', '--process', String(process.pid)],
+      },
+    ]);
+  });
+
+  it('a polkit rule that polkit now allows drops its note', async () => {
+    await withSkipped(['polkit']);
+    const { updater } = make({ run: checks({ linger: 'Linger=no', pkcheck: 0 }).run });
+    await updater.reconcile();
+    expect(updater.status()).toMatchObject({ state: 'done', skipped: [] });
+  });
+
+  it('keeps every note it cannot tell about, and writes nothing', async () => {
+    await withSkipped(['linger', 'polkit']);
+    const { updater, emitted } = make({ run: checks({ linger: null, pkcheck: null }).run });
+    await updater.reconcile();
+    expect(updater.status()).toMatchObject({ skipped: ['linger', 'polkit'] });
+    expect(emitted).toEqual([]);
+  });
+
+  it('asks nothing without a note, or on Windows', async () => {
+    await withSkipped([]);
+    const c = checks({ linger: 'Linger=yes', pkcheck: 0 });
+    await make({ run: c.run }).updater.reconcile();
+    await withSkipped(['polkit']);
+    await make({ run: c.run, platform: 'win32' }).updater.reconcile();
+    expect(c.calls).toEqual([]);
   });
 });
 

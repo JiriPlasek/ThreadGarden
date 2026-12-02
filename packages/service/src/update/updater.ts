@@ -47,6 +47,8 @@ const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const RUN_TIMEOUT_MS = 5 * 60_000;
 /** The status carries a reason for the card; the service log has the rest. */
 const DETAIL_MAX_CHARS = 200;
+/** How often this service looks whether the apply script it launched still runs. */
+const APPLY_CHECK_MS = 10_000;
 
 export type Run = (
   cmd: string,
@@ -98,6 +100,10 @@ export type UpdaterDeps = {
   busyCount: () => Promise<number>;
   emit: (s: UpdateStatus) => void;
   log: Pick<Logger, 'warn' | 'error'>;
+  /** Whose lingering a skipped step was about (default the user running this service). */
+  user?: string;
+  /** Default `APPLY_CHECK_MS`. */
+  applyCheckMs?: number;
 };
 
 export class MachineUpdater {
@@ -206,6 +212,7 @@ export class MachineUpdater {
     }
     await rm(this.file('skipped'), { force: true });
     await this.removeDownloads();
+    if (!pending) await this.dropFixedSteps();
   }
 
   private async finish(pending: Pending, here: boolean): Promise<void> {
@@ -224,6 +231,47 @@ export class MachineUpdater {
     }
     await this.writeFileAtomic('last.json', JSON.stringify(outcome));
     this.tell(outcome);
+  }
+
+  /**
+   * A step the last update skipped that the owner has put in place by hand since
+   * (running install.sh over SSH, which also restarts this service) stops showing.
+   * Only a check that says so drops a step: one that can't tell keeps the note.
+   */
+  private async dropFixedSteps(): Promise<void> {
+    if (this.memory || (this.deps.platform ?? process.platform) === 'win32') return;
+    const last = this.readLast();
+    if (last?.state !== 'done' || last.skipped.length === 0) return;
+    const still: SkippedStep[] = [];
+    for (const step of last.skipped) {
+      if (!(await this.inPlace(step))) still.push(step);
+    }
+    if (still.length === last.skipped.length) return;
+    const now: UpdateStatus = { ...last, skipped: still };
+    await this.writeFileAtomic('last.json', JSON.stringify(now));
+    this.tell(now);
+  }
+
+  /** The same questions install.sh asks, unattended. */
+  private async inPlace(step: SkippedStep): Promise<boolean> {
+    try {
+      if (step === 'linger') {
+        const user = this.deps.user ?? os.userInfo().username;
+        const r = await this.run('loginctl', ['show-user', user, '-p', 'Linger']);
+        return r.code === 0 && r.stdout.trim() === 'Linger=yes';
+      }
+      // polkit's own answer for this service: whatever allows it, the rule or another.
+      const r = await this.run('pkcheck', [
+        '--action-id',
+        'org.freedesktop.login1.power-off',
+        '--process',
+        String(process.pid),
+      ]);
+      return r.code === 0;
+    } catch (err) {
+      this.deps.log.warn(`update: checking the skipped step ${step}: ${errorText(err)}`);
+      return false;
+    }
   }
 
   private async unitActive(version: string): Promise<boolean> {
@@ -282,8 +330,51 @@ export class MachineUpdater {
         path.join(download, folder, windows ? 'install.ps1' : 'install.sh'),
       );
       this.stage(version, 'restarting');
+      this.watchApply(version);
     } catch (err) {
       await this.fail(version, reason, errorText(err));
+    }
+  }
+
+  /**
+   * The apply script restarts this service, so while this service still runs the
+   * script should too. One that is gone (killed, or its unit stopped before it got
+   * to the install's restart) would leave the update reading running for good.
+   */
+  private watchApply(version: string): void {
+    const timer = setTimeout(() => {
+      this.checkApply(version).catch((err: unknown) =>
+        this.deps.log.error(`update: following the apply script: ${errorText(err)}`),
+      );
+    }, this.deps.applyCheckMs ?? APPLY_CHECK_MS);
+    timer.unref();
+  }
+
+  private async checkApply(version: string): Promise<void> {
+    const s = this.memory;
+    if (s?.state !== 'running' || s.version !== version) return;
+    if (this.readPending()?.version !== version) return;
+    if (!(await this.applyGone(version))) return this.watchApply(version);
+    this.deps.log.error(
+      `update: the apply script for ${version} ended, and this service still runs`,
+    );
+    this.memory = undefined;
+    await this.settle();
+    // An outcome the script wrote itself is the status now; `finish` told its own.
+    if (!this.memory) this.tell(this.status());
+  }
+
+  /** The apply script is known to have ended; anything unclear counts as still at work. */
+  private async applyGone(version: string): Promise<boolean> {
+    try {
+      if ((this.deps.platform ?? process.platform) === 'win32') {
+        const pid = Number(await readFile(this.file('apply.pid'), 'utf8'));
+        return Number.isSafeInteger(pid) && pid > 0 && !isAlive(pid);
+      }
+      const r = await this.run('systemctl', ['--user', 'is-active', unitName(version)]);
+      return r.code !== 0 && ['inactive', 'failed'].includes(r.stdout.trim());
+    } catch {
+      return false;
     }
   }
 

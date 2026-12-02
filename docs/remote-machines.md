@@ -1019,7 +1019,8 @@ power off). The update still counts as done, and the card says which step was
 skipped and what to run: `~/.local/share/threadgarden-headless/current/install.sh`
 once over SSH. The card says so only when the step is known to be missing: on
 a system with no polkit rules directory, or where neither the rule nor polkit
-can tell, the only word is in `install.log`.
+can tell, the only word is in `install.log`. Once the step is in place (running
+`install.sh` restarts the service), the note goes away.
 
 If an update fails, the card says why (the download, the checksum, the
 unpacking, the install or the start) and the machine is on, or back on, its
