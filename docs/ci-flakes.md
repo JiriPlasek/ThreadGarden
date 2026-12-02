@@ -82,7 +82,10 @@ not failed.
 ## macOS e2e: `!` command on a paired machine
 
 - **Test and job:** `shell.spec.ts` "a command on a paired machine shows its
-  output once, live", in `bundle (macos-latest)` only.
+  output once, live", in `bundle (macos-latest)`, and once in
+  `bundle (windows-latest)` (PR #80, 2026-12-02: both attempts failed, at
+  "Runs on Ubuntu" and then at the shell block; no crash in the snapshot; the
+  re-run passed).
 - **Symptom:** the shell block (`[data-shell-block]`) never appears.
 - **Seen on:** PRs #49, #54 and #52 (2026-11-29/30); each re-run passed.
 - **Status:** open, recurring. Worth investigating if it keeps showing up.
