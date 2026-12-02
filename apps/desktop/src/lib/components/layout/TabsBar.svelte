@@ -5,6 +5,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
   import ShortcutHint from '#lib/components/ShortcutHint.svelte';
+  import { dragScroll } from '#lib/actions/drag-scroll.js';
   import { useApp } from '#lib/state/context.js';
   import { machineAway } from '#lib/state/machines.svelte.js';
   import { parseChatKey } from '#lib/state/refs.js';
@@ -22,6 +23,8 @@
    * A right-click on a tab offers Close, Close others, Close to the right and Close all.
    * "+" (Ctrl/Cmd+N) starts a new chat, in the selected project if there is one.
    * Tabs are keyed by chat key (`machineId/sessionId`); each is described by its machine's scope.
+   * The strip scrolls sideways by dragging or the mouse wheel (`dragScroll`); a tab clips its
+   * own content, the title giving way first.
    */
   const { tabs, places, interaction, usage, scopes, machines } = useApp();
 
@@ -167,7 +170,8 @@
     role="tablist"
     aria-label="Open chats"
     tabindex="-1"
-    class="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]"
+    class="scroll-fade flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]"
+    use:dragScroll
     onkeydown={onTabsKey}
   >
     {#if tabs.analyticsOpen}
@@ -179,7 +183,7 @@
               {...props}
               role="presentation"
               class={cn(
-                'group relative flex max-w-56 min-w-28 shrink-0 items-center border-r',
+                'group relative flex max-w-56 min-w-28 shrink-0 items-center overflow-hidden border-r',
                 tabs.analyticsShown
                   ? 'bg-background text-foreground after:bg-primary after:absolute after:inset-x-0 after:top-0 after:h-0.5'
                   : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
@@ -192,7 +196,7 @@
                 aria-selected={tabs.analyticsShown}
                 aria-controls="chat-panel"
                 tabindex={tabs.analyticsShown ? 0 : -1}
-                class="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 pr-1 pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset"
+                class="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pr-1 pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset"
                 onclick={tabs.showAnalytics}
                 onmousedown={(e) => e.button === 1 && e.preventDefault()}
                 onauxclick={(e) => e.button === 1 && tabs.closeAnalytics()}
@@ -235,7 +239,7 @@
               {...props}
               role="presentation"
               class={cn(
-                'group relative flex max-w-56 min-w-28 shrink-0 items-center border-r',
+                'group relative flex max-w-56 min-w-28 shrink-0 items-center overflow-hidden border-r',
                 active
                   ? 'bg-background text-foreground after:bg-primary after:absolute after:inset-x-0 after:top-0 after:h-0.5'
                   : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
@@ -255,15 +259,15 @@
                 )} to close{active
                   ? ` · ${formatCombos(shortcut('chat-rename').combos).join(' or ')} to rename`
                   : ''}"
-                class="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 pr-1 pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset"
+                class="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pr-1 pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset"
                 onclick={() => tabs.activate(key)}
                 onmousedown={(e) => e.button === 1 && e.preventDefault()}
                 onauxclick={(e) => onAux(e, key)}
               >
                 <StatusIcon status={t.status} raw={t.raw} />
-                <span class="truncate">{t.title}</span>
+                <span class="min-w-0 truncate">{t.title}</span>
                 {#if t.running > 0}
-                  <RunningBadge count={t.running} />
+                  <RunningBadge count={t.running} compact />
                 {/if}
                 {#if t.scheduled.length > 0}
                   <ScheduledBadge sends={t.scheduled} now={usage.now} />
