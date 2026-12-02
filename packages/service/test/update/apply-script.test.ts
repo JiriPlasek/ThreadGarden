@@ -310,6 +310,17 @@ describe.skipIf(process.platform === 'win32' || isRoot)('the apply script', () =
     expect(await last()).toEqual(failed('start'));
   }, 30_000);
 
+  it('a SIGTERM just after the new version said it started keeps the update', async () => {
+    // The machine shuts down a moment after the new service wrote done, before the
+    // script's once-a-second look saw it.
+    const body = `${SWITCH}\n(sleep 3; ${finished(DONE)}; kill -TERM $PPID) > /dev/null 2>&1 &`;
+    const { code } = await apply(body, 60);
+    expect(code).toBe(0);
+    expect(await current()).toBe(join(base, '0.7.1'));
+    expect(await calls()).toEqual([]);
+    expect((await last()).state).toBe('done');
+  }, 30_000);
+
   it.each(['', '.', '..', 'current'])(
     'a from of %j is never linked to: current stays at the new version',
     async (from) => {
