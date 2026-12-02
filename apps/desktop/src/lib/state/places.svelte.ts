@@ -6,6 +6,8 @@ import type { Scopes } from './scope';
 
 type WireProjectPlace = Extract<WirePlace, { kind: 'project' }>;
 
+/** How often the index's progress may refresh the counts. */
+export const PROGRESS_REFRESH_MS = 1_000;
 /**
  * A place in the left column. A project lives on one machine: `machineId`
  * names it (absent: This PC, for callers that do not know machines yet). The
@@ -130,13 +132,32 @@ export class PlacesState {
     api.on('external.changed', refresh);
     // A full sync announces its chats only when it ends; its progress says the
     // index grew meanwhile (a first start with thousands of chats takes a while).
-    // `refresh` coalesces, so a fast index costs a few fetches, not one per batch.
-    api.on('index.progress', refresh);
+    // Progress comes every 20 chats: at most one refresh a second, and a last one.
+    api.on('index.progress', this.throttled(refresh, PROGRESS_REFRESH_MS));
     // Live status changes move chats in and out of "Needs you" / "Running".
     api.on('chat.status', refresh);
     // Fetch on every successful hello, including the first one (init may run before connect).
     api.onOpen(() => this.refresh());
     if (api.status === 'open') refresh();
+  };
+
+  /** `fn` at once, then at most once per `ms`; calls meanwhile make one trailing call. */
+  private throttled = (fn: () => void, ms: number): (() => void) => {
+    let last = Number.NEGATIVE_INFINITY;
+    let trailing: ReturnType<typeof setTimeout> | null = null;
+    return () => {
+      const wait = last + ms - Date.now();
+      if (wait <= 0) {
+        last = Date.now();
+        fn();
+        return;
+      }
+      trailing ??= setTimeout(() => {
+        trailing = null;
+        last = Date.now();
+        fn();
+      }, wait);
+    };
   };
 
   /** Called after the selected place changes. */
