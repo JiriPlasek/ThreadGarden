@@ -25,6 +25,21 @@ not failed.
 - **Status:** open. The e2e retry added in 9a45bcc may absorb it.
 - **Do:** `gh run rerun <id> --failed`; merge when green.
 
+## Windows: `main.test.ts` "retries a failed listener start on the next tick"
+
+- **Test and job:** `packages/service/test/main.test.ts`, in
+  `check (windows-latest)` (seen during the machine-update work, and on PR #86,
+  2026-12-02).
+- **Symptom:** the listener comes up on its port, but `service.json` never
+  shows the new `remotePort` within the poll (`expected undefined to be <port>`).
+- **Cause (likely):** on Windows, renaming the temp file over `service.json`
+  fails with `EPERM` while another handle has it open; the test reads it every
+  50 ms. The write wasn't retried, so the file stayed stale (only a log line).
+  Real readers (the desktop, an antivirus scan) can hit the same.
+- **Status:** fixed by `replaceFile` (retries a replacing rename on Windows for
+  about a second), used by every atomic write in the service.
+- **Do:** if it shows again, the cause is something else: read the job log.
+
 ## Windows e2e: pairing a second machine
 
 - **Test and job:** `machines.spec.ts` "pair with a second machine...", times

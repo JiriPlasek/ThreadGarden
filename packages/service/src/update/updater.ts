@@ -15,7 +15,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { replaceFile } from '../replace-file.js';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -414,7 +415,7 @@ export class MachineUpdater {
     const tmp = `${target}.${process.pid}.tmp`;
     try {
       await writeFile(tmp, text);
-      await rename(tmp, target);
+      await replaceFile(tmp, target);
     } catch (err) {
       await rm(tmp, { force: true });
       throw err;
