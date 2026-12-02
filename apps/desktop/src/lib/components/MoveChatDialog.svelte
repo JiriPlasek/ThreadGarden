@@ -387,7 +387,11 @@
     {/if}
     {#if moved && move.oldCopyShown}
       <p class="text-xs" role="alert">
-        <span>The old copy on {sourceName} is still shown</span>
+        <span
+          >{move.waitingForSource
+            ? `The old copy on ${sourceName} is still shown; it is hidden once ${sourceName} is back`
+            : `The old copy on ${sourceName} is still shown`}</span
+        >
       </p>
     {/if}
 
@@ -398,7 +402,7 @@
           <Button size="sm" variant="outline" onclick={() => move.abandon()}>Cancel</Button>
         {/if}
       {:else if moved}
-        {#if move.oldCopyShown}
+        {#if move.oldCopyShown && !move.waitingForSource}
           <Button size="sm" variant="outline" onclick={() => void move.retryMarkMoved()}
             >Retry</Button
           >

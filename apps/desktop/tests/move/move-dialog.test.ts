@@ -511,6 +511,33 @@ describe('the Move dialog', () => {
     expect(server.calls('move.markMoved')).toHaveLength(2);
   });
 
+  it('a source that drops as the old copy is hidden: no Retry while it is waited for', async () => {
+    let dropped = false;
+    const env = await openDialog();
+    const local = env.app.machines.get(LOCAL)!;
+    env.server.handlers['move.markMoved'] = () => {
+      if (dropped) return {};
+      dropped = true;
+      local.status = 'unreachable';
+      throw new RpcFail('DISCONNECTED', 'dropped');
+    };
+    const { dialog } = env;
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Move' }));
+    expect(await within(dialog).findByText('Moved to Ubuntu PC')).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        'The old copy on This PC is still shown; it is hidden once This PC is back',
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Retry' })).toBeNull();
+
+    local.status = 'on';
+    await waitFor(() => expect(env.server.calls('move.markMoved')).toHaveLength(2), {
+      timeout: 5_000,
+    });
+    await waitFor(() => expect(within(dialog).queryByText(/is still shown/)).toBeNull());
+  });
+
   it('a failed first note offers Send again', async () => {
     let fails = true;
     const { dialog, remote } = await openDialog({

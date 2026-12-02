@@ -16,7 +16,7 @@ import { supportsMove } from '../projects';
 import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
 import { bringUp, pause, waitUntilOn } from '../state/bring-up';
-import type { InteractionState, PendingMark } from '../state/interaction.svelte';
+import type { InteractionState, PendingMark, SavedDraft } from '../state/interaction.svelte';
 import { machineNameOf, type MachinesState } from '../state/machines.svelte';
 import type { PowerState } from '../state/power.svelte';
 import { chatKey, type ChatRef } from '../state/refs';
@@ -124,6 +124,8 @@ type Waiting = {
   retryMs: number;
   /** Throws when the wait is over (an abandoned move). */
   alive?: () => void;
+  /** How long a lost answer waits for the machine to be on again (default `RECONNECT_WAIT_MS`). */
+  reconnectMs?: number;
 };
 
 /**
@@ -139,7 +141,7 @@ const retryLost = async <T>(w: Waiting, machineId: string, call: () => Promise<T
     } catch (e) {
       if (e instanceof Cancelled || i >= TRIES || !lost(e)) throw e;
       await pause(w.retryMs);
-      if (!(await waitUntilOn(w, machineId, RECONNECT_WAIT_MS))) throw e;
+      if (!(await waitUntilOn(w, machineId, w.reconnectMs ?? RECONNECT_WAIT_MS))) throw e;
     }
   }
 };
@@ -206,28 +208,52 @@ const carrySends = async (
   }
 };
 
-/** The composer's unsent text and images go along; `clear`: and is gone from `from` once it is on `to`. */
-const carryDraft = async (from: Api, to: Api, key: string, clear: boolean): Promise<void> => {
+const sameDraft = (a: SavedDraft, b: SavedDraft | undefined): boolean =>
+  !!b &&
+  a.text === b.text &&
+  a.images.length === b.images.length &&
+  a.images.every((x, i) => x.data === b.images[i]!.data && x.number === b.images[i]!.number);
+
+/**
+ * The composer's unsent text and images go along; the draft carried, if any.
+ * `over` (when given): `to`'s own draft is replaced only when it is empty or
+ * still that one, so a draft written there since stays, and so does `from`'s.
+ * `clear`: the draft is gone from `from` once it is on `to`.
+ */
+const carryDraft = async (
+  from: Api,
+  to: Api,
+  key: string,
+  o: { over?: SavedDraft | null; clear?: boolean } = {},
+): Promise<SavedDraft | null> => {
   try {
     const { text, images = [] } = await from.request('drafts.get', { key });
-    if (!text && images.length === 0) return;
+    if (!text && images.length === 0) return null;
+    if (o.over !== undefined) {
+      const { text: t, images: i = [] } = await to.request('drafts.get', { key });
+      const theirs = { text: t, images: i };
+      if ((t || i.length > 0) && !sameDraft(theirs, o.over ?? undefined)) return null;
+    }
     await to.request('drafts.set', { key, text, images });
-    if (clear) await from.request('drafts.set', { key, text: '', images: [] });
+    if (o.clear) await from.request('drafts.set', { key, text: '', images: [] });
+    return { text, images };
   } catch {
     // A draft is a convenience; the move is done without it.
+    return null;
   }
 };
 
 /**
  * `move.markMoved` for the chat now at `there`: `done`, `expired` (the chat
  * went on on its source, where it stays), or `failed` (kept in the app as
- * pending, for Retry). A lost answer is asked again once the source is back.
+ * pending, for Retry). A lost answer is asked again once the source is back
+ * (waiting at most `reconnectMs` for it, default `RECONNECT_WAIT_MS`).
  */
 export const markOldCopy = async (
   app: MarkApp,
   there: ChatRef,
   mark: PendingMark,
-  o: { retryMs?: number } = {},
+  o: { retryMs?: number; reconnectMs?: number } = {},
 ): Promise<'done' | 'expired' | 'failed'> => {
   const source = app.scopes.get(mark.source)?.api;
   try {
@@ -238,9 +264,12 @@ export const markOldCopy = async (
       begunAt: mark.begunAt,
       to: mark.to,
     };
-    await retryLost({ machines: app.machines, retryMs: o.retryMs ?? RETRY_MS }, mark.source, () =>
-      source.request('move.markMoved', params),
-    );
+    const w: Waiting = {
+      machines: app.machines,
+      retryMs: o.retryMs ?? RETRY_MS,
+      ...(o.reconnectMs === undefined ? {} : { reconnectMs: o.reconnectMs }),
+    };
+    await retryLost(w, mark.source, () => source.request('move.markMoved', params));
     app.interaction.markDone(there);
     return 'done';
   } catch (e) {
@@ -277,7 +306,7 @@ export const retryOldCopy = async (
   const source = app.scopes.get(mark.source)?.api;
   if (target && source) {
     await carrySends(target, source, there.sessionId, o.retryMs ?? RETRY_MS);
-    await carryDraft(target, source, there.sessionId, true);
+    await carryDraft(target, source, there.sessionId, { over: mark.draft ?? null, clear: true });
   }
   return 'expired';
 };
@@ -325,6 +354,12 @@ export class MoveChat {
     if (!move || move.phase !== 'after') return false;
     return chatKey(this.thereOf(move)) in this.app.interaction.pendingMarks;
   }
+
+  /**
+   * The source dropped as the old copy was being hidden: it is asked again
+   * once the source is back (`markLater`), and Retry waits meanwhile.
+   */
+  waitingForSource = $state(false);
 
   /** The move in flight can still be given up (`abandon`): its commit was not sent yet. */
   get cancellable(): boolean {
@@ -451,7 +486,7 @@ export class MoveChat {
    */
   retryMarkMoved = async (): Promise<void> => {
     const move = this.lastMove;
-    if (this.busy || !move || !this.oldCopyShown) return;
+    if (this.busy || this.waitingForSource || !move || !this.oldCopyShown) return;
     this.busy = true;
     try {
       const marked = await retryOldCopy(this.app, this.thereOf(move), { retryMs: this.retryMs });
@@ -561,7 +596,9 @@ export class MoveChat {
 
     // 7. The old copy on the source is hidden. Before the scheduled sends: a
     // chat that went on there (EXPIRED) stays, its sends with it. One that
-    // fails is kept in the app (`pendingMarks`) for Retry, dialog or not.
+    // fails is kept in the app (`pendingMarks`) for Retry, dialog or not. A
+    // source that is not on doesn't hold the tab and the note: it is asked
+    // again once it is back (`markLater`), the sends and the draft with it.
     const mark = {
       source: ref.machineId,
       exportId,
@@ -571,13 +608,12 @@ export class MoveChat {
     };
     const marked = await markOldCopy(this.app, this.thereOf(move), mark, {
       retryMs: this.retryMs,
+      reconnectMs: 0,
     });
     if (marked === 'expired') return this.expired(move);
 
-    // 6. Scheduled sends follow the chat (R7); 8. so does the draft.
-    const target = this.api(targetId);
-    await carrySends(source, target, ref.sessionId, this.retryMs);
-    await carryDraft(source, target, ref.sessionId, false);
+    if (marked === 'failed' && !this.isOn(ref.machineId)) void this.markLater(move);
+    else await this.carryRest(move);
     // 9. The tab follows it.
     this.app.tabs.retarget(ref, { machineId: targetId, sessionId: ref.sessionId });
     // 10. Claude's first note (R4).
@@ -612,6 +648,42 @@ export class MoveChat {
       this.problem = reason(e);
       this.app.interaction.notePending(there, { text, problem: this.problem });
       this.state = 'noting';
+    }
+  };
+
+  /**
+   * 6. Scheduled sends follow the chat (R7); 8. so does the draft. `late`: the
+   * tab showed the chat on the target meanwhile, so a draft written there stays.
+   */
+  private carryRest = async (move: Move, late = false): Promise<void> => {
+    const target = this.app.scopes.get(move.targetId)?.api;
+    if (!target) return;
+    const id = move.ref.sessionId;
+    await carrySends(move.source, target, id, this.retryMs);
+    const draft = await carryDraft(move.source, target, id, late ? { over: null } : {});
+    // Carried while the old copy is still shown: a Retry that answers EXPIRED
+    // then tells it from a draft written on the source since (which stays).
+    const there = this.thereOf(move);
+    const pending = this.app.interaction.pendingMarks[chatKey(there)];
+    if (pending && draft) this.app.interaction.markPending(there, { ...pending, draft });
+  };
+
+  /**
+   * The source was not on to hide the old copy: once it is back (within
+   * `RECONNECT_WAIT_MS`) it is asked again, and the scheduled sends and the
+   * draft follow then. Until then the old copy is still shown; past that wait,
+   * Retry is offered as for any failure.
+   */
+  private markLater = async (move: Move): Promise<void> => {
+    this.waitingForSource = true;
+    try {
+      const back = await waitUntilOn(this.app, move.ref.machineId, RECONNECT_WAIT_MS);
+      if (!back) return;
+      const marked = await retryOldCopy(this.app, this.thereOf(move), { retryMs: this.retryMs });
+      if (marked === 'done') await this.carryRest(move, true);
+      else if (marked === 'expired' && this.lastMove === move) this.expired(move);
+    } finally {
+      this.waitingForSource = false;
     }
   };
 

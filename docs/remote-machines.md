@@ -451,7 +451,9 @@ If something goes wrong:
   and usable, with the reason in the dialog.
 - "The old copy on ‹machine› is still shown": the move is done, but the first
   machine didn't hide its copy yet. Click **Retry**, in the dialog or, once it
-  is closed, in the chat on its new machine.
+  is closed, in the chat on its new machine. If the first machine had just
+  dropped off, the dialog adds "it is hidden once ‹machine› is back" and
+  Threadgarden tries again by itself when it is (for up to 2 minutes).
 - "This chat is already on ‹machine›": that machine has the chat already (it
   lives there, or is a chat of its own there), so the move stored nothing.
 - "The move took too long and ‹machine› went on with this chat, so it stays

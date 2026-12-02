@@ -42,6 +42,8 @@ export type PendingMark = {
   begunAt: number;
   to: MovePeer;
   problem: string | null;
+  /** The draft the move carried to the new machine, as the source had it (none: no draft). */
+  draft?: SavedDraft;
 };
 
 /**

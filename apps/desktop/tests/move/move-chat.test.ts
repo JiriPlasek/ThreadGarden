@@ -374,6 +374,43 @@ describe('MoveChat', () => {
     expect(app.interaction.pendingMarks).toEqual({});
   });
 
+  it('a source that drops as the old copy is hidden holds neither the tab nor the note; it is hidden once back', async () => {
+    vi.useFakeTimers({ toFake: FAKE });
+    const { move, server, remote, app } = await start({
+      source: { 'scheduled.list': () => ({ items: [pending({ id: 'q1' })] }) },
+    });
+    const local = app.machines.get(LOCAL)!;
+    let dropped = false;
+    server.handlers['move.markMoved'] = () => {
+      if (dropped) return {};
+      dropped = true;
+      local.status = 'unreachable';
+      throw new RpcFail('DISCONNECTED', 'dropped');
+    };
+    await move.prepare(REF, M1);
+    const running = move.run({ moveAnyway: false });
+    // Far less than a reconnect wait.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(move.state).toBe('done');
+    await running;
+    expect(app.tabs.open).toEqual([`${M1}/s1`]);
+    expect(paramsOf(remote, 'chat.send')).toEqual([{ sessionId: 's1', text: noteFor() }]);
+    expect(move.oldCopyShown).toBe(true);
+
+    // The source is back: asked again, and the sends and the draft follow then.
+    local.status = 'on';
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(server.calls('move.markMoved')).toHaveLength(2);
+    expect(move.oldCopyShown).toBe(false);
+    expect(app.interaction.pendingMarks).toEqual({});
+    expect(paramsOf(remote, 'scheduled.create').map((p) => p.id)).toEqual(['q1']);
+    expect(paramsOf(remote, 'drafts.set')).toContainEqual({
+      key: 's1',
+      text: 'half a thought',
+      images: [],
+    });
+  });
+
   it('a source that never comes back: the old copy is still shown, kept in the app for the chat', async () => {
     vi.useFakeTimers({ toFake: FAKE });
     const { move, server, app } = await start({
@@ -532,6 +569,30 @@ describe('MoveChat', () => {
     expect(paramsOf(remote, 'drafts.set')).toContainEqual({ key: 's1', text: '', images: [] });
     expect(app.tabs.open).toEqual([`${LOCAL}/s1`]);
     expect(app.interaction.pendingMarks).toEqual({});
+  });
+
+  it('retryMarkMoved answering EXPIRED leaves a draft written on the source since as it is', async () => {
+    let answer: 'fail' | 'expired' = 'fail';
+    const { move, server, remote } = await start({
+      source: {
+        'move.markMoved': () => {
+          if (answer === 'fail') throw new RpcFail('INTERNAL', 'db locked');
+          throw new RpcFail(MOVE_ERRORS.expired, 'This chat went on here');
+        },
+        'drafts.set': () => ({}),
+      },
+      target: { 'drafts.get': () => ({ text: 'typed there' }) },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    // The chat went on on the source, where a newer draft was written.
+    server.handlers['drafts.get'] = () => ({ text: 'typed here since' });
+
+    answer = 'expired';
+    await move.retryMarkMoved();
+
+    expect(paramsOf(server, 'drafts.set')).toEqual([]);
+    expect(paramsOf(remote, 'drafts.set')).not.toContainEqual({ key: 's1', text: '', images: [] });
   });
 
   it('a source that cannot move: prepare refuses with the update text, asking nothing', async () => {
