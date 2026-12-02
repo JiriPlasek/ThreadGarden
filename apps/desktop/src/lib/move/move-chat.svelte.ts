@@ -293,7 +293,11 @@ type Move = {
   /** The folder the owner picked (Browse…); else the target's choice. */
   picked: string | null;
   exportId: string;
-  /** When the move began: just before `move.exportBegin` (for `move.markMoved`). */
+  /**
+   * When the move began (for `move.markMoved`): by the source's clock as
+   * `move.exportBegin` answers it, else (an older source) by this desktop's,
+   * just before it.
+   */
   begunAt: number;
   /** `before` the commit was sent (it may be abandoned), `committing`, `after` it succeeded. */
   phase: 'before' | 'committing' | 'after';
@@ -522,6 +526,8 @@ export class MoveChat {
       const begun = await this.again(move, ref.machineId, () =>
         source.request('move.exportBegin', { sessionId: ref.sessionId, exportId }),
       );
+      // The source compares it with its own times: its clock, not this one.
+      if (begun.begunAt !== undefined) move.begunAt = begun.begunAt;
       const importId = crypto.randomUUID();
       for (let index = 0; index < begun.parts; index++) {
         const { keys } = await this.again(move, ref.machineId, () =>

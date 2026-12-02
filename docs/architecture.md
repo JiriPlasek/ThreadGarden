@@ -502,7 +502,9 @@ service and the UI; the service validates every request.
   `chat.status`, and `order: 'stable'` to `sessions.list` (no protocol bump:
   a service that predates it ignores the param and sends no `sortAt`, and a
   caller that does not ask gets the status-first order; "Sidebar order"
-  under Data flows).
+  under Data flows). Moving a chat adds an optional `begunAt` to the answer
+  of `move.exportBegin` (no protocol bump: a desktop facing an older source
+  uses its own clock, as before; [Moving a chat](#moving-a-chat)).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -1587,10 +1589,12 @@ which talks to both services; neither service calls the other.
    chat only if the target has no copy of it or holds it `away`; one that
    lives here, or a local chat here that never moved away, answers
    `ALREADY_HERE` ("This chat is already on ‹target›") and nothing is stored,
-   so a duplicate import can never delete newer history. It creates the
-   chat's folder, empty, when it is missing (Claude Code starts in it; Claude
-   then clones the repo into it), never touches an existing one and never
-   makes one inside Claude Code's config dir. It ends any process it had for
+   so a duplicate import can never delete newer history. A folder that isn't
+   a full path or is inside Claude Code's config dir is refused first, before
+   the parts are looked at. It creates the chat's folder, empty, when it is
+   missing (Claude Code starts in it; Claude then clones the repo into it),
+   never touches an existing one, and refuses a file at that path
+   (`NOT_A_FOLDER`). It ends any process it had for
    the chat, stores the entries as the chat's whole history, marks it `here`
    and answers its summary once indexed (waiting at most 5 seconds for a busy
    index queue; `summary` is null past that, and the chat is listed once it
@@ -1598,12 +1602,16 @@ which talks to both services; neither service calls the other.
    failure before it leaves the chat where it was, and the desktop sends
    `move.abort` to unlock it. The transfer calls are idempotent: the desktop
    asks again with the same ids after a lost answer (three tries, waiting up
-   to 2 minutes each for the machine to be On again). If the commit's answer
-   never comes, the dialog says "The move may have reached ‹target›; check
-   there before moving again."
+   to 2 minutes each for the machine to be On again). The target keeps the
+   ids of the imports it committed for an hour in its db (`move_commits`), so
+   a commit asked again answers as committed, after a restart too. If the
+   commit's answer never comes, the dialog says "The move may have reached
+   ‹target›; check there before moving again."
 4. `move.markMoved {exportId, sessionId, begunAt, to}` on the source marks
    the chat `away`, ends its process there and unlocks it. `begunAt` is when
-   the desktop began the move, so it works without the source's memory of the
+   the move began by the source's own clock: `move.exportBegin` answers it
+   (optional, no protocol bump; with an older source the desktop sends its
+   own clock's time). So markMoved works without the source's memory of the
    export: after the 10-minute lock ran out, past the hour, or after a
    restart. A chat that came back to the source since (its last commit there
    is after `begunAt`) is left as it is (`{}`). One that went on on the source

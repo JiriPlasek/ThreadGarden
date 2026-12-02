@@ -1619,6 +1619,26 @@ export class Db implements LiveRegistry {
       .run(at, sessionId);
   }
 
+  /** An import committed here (`move.commit`), so a commit asked again finds it after a restart. */
+  setMoveCommit(importId: string, sessionId: string, at: number): void {
+    this.raw
+      .prepare('INSERT OR REPLACE INTO move_commits (import_id, session_id, at) VALUES (?, ?, ?)')
+      .run(importId, sessionId, at);
+  }
+
+  /** The chat of a committed import, and when it was committed. */
+  getMoveCommit(importId: string): { sessionId: string; at: number } | undefined {
+    const r = this.raw
+      .prepare('SELECT session_id, at FROM move_commits WHERE import_id = ?')
+      .get(importId);
+    return r ? { sessionId: r.session_id as string, at: r.at as number } : undefined;
+  }
+
+  /** Forgets the imports committed before `at`. */
+  forgetMoveCommitsBefore(at: number): void {
+    this.raw.prepare('DELETE FROM move_commits WHERE at < ?').run(at);
+  }
+
   // --- received messages (a client that retries) ------------------------------------
 
   /**

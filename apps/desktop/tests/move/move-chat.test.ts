@@ -266,6 +266,31 @@ describe('MoveChat', () => {
     expect(app.tabs.active).toBe(`${M1}/s1`);
   });
 
+  it("markMoved sends back the source's own begunAt when exportBegin answers one", async () => {
+    let fail = true;
+    const { move, server, app } = await start({
+      source: {
+        'move.exportBegin': (p) => ({
+          exportId: (p as P).exportId,
+          parts: 1,
+          bytes: 10,
+          begunAt: 12_345,
+        }),
+        'move.markMoved': () => {
+          if (fail) throw new RpcFail('INTERNAL', 'db locked');
+          return {};
+        },
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(server, 'move.markMoved')[0]!.begunAt).toBe(12_345);
+    expect(app.interaction.pendingMarks[`${M1}/s1`]?.begunAt).toBe(12_345);
+    fail = false;
+    await move.retryMarkMoved();
+    expect(paramsOf(server, 'move.markMoved')[1]!.begunAt).toBe(12_345);
+  });
+
   it('a folder picked in the dialog is the one the chat moves to', async () => {
     const { move, remote } = await start();
     await move.prepare(REF, M1, '/home/u/elsewhere');

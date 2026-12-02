@@ -16,7 +16,13 @@ describe('protocol 9', () => {
   it('is protocol 16 and accepts remotes at 15 to 17', () => {
     expect(PROTOCOL_VERSION).toBe(16);
     expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 15, max: 17 });
-    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
+    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      false,
+    ]);
   });
 
   it('has the move capability and error codes', () => {
@@ -120,6 +126,12 @@ describe('move methods', () => {
     const p = methods['move.exportBegin'].params;
     expect(p.safeParse({ sessionId: 's' }).success).toBe(false);
     expect(p.parse({ sessionId: 's', exportId: 'e' }).exportId).toBe('e');
+  });
+
+  it("move.exportBegin may answer begunAt (the source's clock); an older service leaves it out", () => {
+    const r = methods['move.exportBegin'].result;
+    expect(r.parse({ exportId: 'e', parts: 1, bytes: 9, begunAt: 5 }).begunAt).toBe(5);
+    expect(r.parse({ exportId: 'e', parts: 1, bytes: 9 }).begunAt).toBeUndefined();
   });
 
   it('round-trips entries with arbitrary fields and rejects ones without a type', () => {
