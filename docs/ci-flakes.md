@@ -79,14 +79,23 @@ not failed.
 - **Do:** rerun the failed jobs. If it repeats, find the row with `chatRow`
   (which scrolls) instead of expecting it drawn.
 
-## macOS e2e: `!` command on a paired machine
+## macOS and Windows e2e: `!` command on a paired machine
 
 - **Test and job:** `shell.spec.ts` "a command on a paired machine shows its
-  output once, live", in `bundle (macos-latest)` only.
-- **Symptom:** the shell block (`[data-shell-block]`) never appears.
-- **Seen on:** PRs #49, #54 and #52 (2026-11-29/30); each re-run passed.
-- **Status:** open, recurring. Worth investigating if it keeps showing up.
-- **Do:** rerun the failed job.
+  output once, live", in `bundle (macos-latest)` and `bundle (windows-latest)`.
+- **Symptom:** the shell block (`[data-shell-block]`) never appears, or
+  "Runs on Ubuntu" never shows; the retry fails too.
+- **Seen on:** PRs #49, #54, #52 (2026-11-29/30), #80 and #82 (2026-12-02).
+- **Cause:** the test, not the app. It waited for the mock's reply text, which
+  Ubuntu's session-19 already showed (mcp.spec.ts says hello there), so it
+  typed the `!` line while its own message was still being sent; the box
+  ignores Enter until a send returns. A retry always failed: the first try had
+  ended the chat seconds before, so the message asked "Continue this chat
+  here?" first. Separately, the row search could find This PC's session-19
+  before Ubuntu's chats were listed.
+- **Status:** fixed (PR #PRNUM): the test opens the chat from Ubuntu's tg-cli,
+  answers Continue here, and waits for the box to clear and End session.
+- **Do:** if it fails again, it is a new cause.
 
 ## Ubuntu: `tests/power.rs` bridge test
 
