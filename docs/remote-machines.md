@@ -1000,8 +1000,10 @@ machine updates itself:
 1. It downloads the release from GitHub and checks it against the published
    checksum.
 2. It installs it next to the old version and restarts. The card shows
-   Downloading, Installing and Restarting while it goes, and ends with
-   "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Starting, Downloading, Installing and Restarting while it goes, and ends
+   with "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Restarting shows once the service has gone down; until then the install
+   is still at work.
 3. If the new version does not answer within about 90 seconds, the machine
    goes back to the previous one and the card says what failed.
 
@@ -1009,7 +1011,9 @@ If chats are working on the machine, Threadgarden asks first: the restart
 stops them (they become resumable afterwards, as after any restart).
 **Update anyway** goes ahead. A machine that is Off can be updated too: the
 button turns it on first, if it has power control. Without power control the
-button is disabled, and the card says "Turn it on to update".
+button is disabled, and the card says "Turn it on to update". A machine that
+needs pairing again says "Pair it again to update", and one whose address
+answers as a different machine says "Check its address to update".
 
 Two steps of the install need `sudo`: lingering (so the service starts at
 boot) and the rule that lets idle shutdown power the machine off. An update

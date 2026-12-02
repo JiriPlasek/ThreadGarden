@@ -1485,10 +1485,16 @@ The machine updates itself: `update.start {version, force}` makes its service
 download the release from GitHub, check the checksum and unpack it
 (`update/updater.ts`), then hand the install to a script in a transient
 systemd unit of its own (`update/apply-script.ts`), because the install
-restarts the service. The script runs with `sudo -n`, so a step that needs a
-password (lingering, the polkit rule) is skipped and recorded, not waited on,
-and it puts the previous version back if the new one does not answer within
-about 90 seconds. What must outlive the restart (the pending update, the
+restarts the service. The script runs install.sh with `sudo -n`, so a step
+that needs a password (lingering, the polkit rule) fails at once rather than
+wait. Such a step is recorded as skipped (for the card's note) only when it is
+known to be missing: lingering is off, or the rule is missing or not the
+release's, or, where the rules directory can't be read, `pkcheck` says no. A
+system with no rules directory, a rule nobody can tell about, and WSL (which
+needs no rule) are not recorded; `install.log` has the word. install.sh gets 5
+minutes; a stop signal (the unit stopped, the machine shutting down) rolls back
+too. The script puts the previous version back if the new one does not answer
+within about 90 seconds, and tries the restart once more if it fails. What must outlive the restart (the pending update, the
 skipped steps, how the last update ended, `install.log`) is in
 `<data dir>/update/`. While the script runs, the old service checks every 10
 seconds that its unit (on Windows, its process) is still there: one that ended
