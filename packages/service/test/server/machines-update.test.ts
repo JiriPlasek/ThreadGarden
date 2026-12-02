@@ -65,8 +65,48 @@ describe('machines.update addresses', () => {
   it('refuses the same address twice', async () => {
     const t = setup();
     expect(
-      await t.call('machines.update', { machineId: 'm-1', addresses: ['desk.local', 'Desk.local'] }),
+      await t.call('machines.update', {
+        machineId: 'm-1',
+        addresses: ['desk.local', 'Desk.local'],
+      }),
     ).toMatchObject({ error: { code: 'INVALID_PARAMS' } });
     expect(t.relay.drop).not.toHaveBeenCalled();
+  });
+
+  it('refuses a lone address that is one of the extras', async () => {
+    const t = setup();
+    await t.call('machines.update', { machineId: 'm-1', addresses: ['192.0.2.10', 'desk.local'] });
+    t.relay.drop.mockClear();
+    expect(
+      await t.call('machines.update', { machineId: 'm-1', address: '  Desk.LOCAL ' }),
+    ).toMatchObject({
+      error: { code: 'INVALID_PARAMS', message: 'Each address only once.' },
+    });
+    expect(t.relay.drop).not.toHaveBeenCalled();
+    expect(await t.call('machines.list', {})).toMatchObject({
+      result: [{ address: '192.0.2.10', addresses: ['192.0.2.10', 'desk.local'] }],
+    });
+  });
+
+  it('allows a lone address equal to the first', async () => {
+    const t = setup();
+    await t.call('machines.update', { machineId: 'm-1', addresses: ['192.0.2.10', 'desk.local'] });
+    expect(
+      await t.call('machines.update', { machineId: 'm-1', address: '192.0.2.10' }),
+    ).toMatchObject({
+      result: { addresses: ['192.0.2.10', 'desk.local'] },
+    });
+  });
+
+  it('the list wins when address and addresses are both given', async () => {
+    const t = setup();
+    await t.call('machines.update', { machineId: 'm-1', addresses: ['192.0.2.10', 'desk.local'] });
+    expect(
+      await t.call('machines.update', {
+        machineId: 'm-1',
+        address: 'desk.local',
+        addresses: ['10.0.0.1', 'desk.local'],
+      }),
+    ).toMatchObject({ result: { address: '10.0.0.1', addresses: ['10.0.0.1', 'desk.local'] } });
   });
 });

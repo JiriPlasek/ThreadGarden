@@ -167,6 +167,13 @@ const registerPairedMachineHandlers = (
     'machines.update',
     async ({ machineId, name, address, addresses, port }) => {
       const before = known(machineId);
+      // A lone address replaces only the first: it may not repeat an extra.
+      if (addresses === undefined && address !== undefined) {
+        const key = address.trim().toLowerCase();
+        if (before.addresses.slice(1).some((a) => a.trim().toLowerCase() === key)) {
+          throw new ServiceError('INVALID_PARAMS', 'Each address only once.');
+        }
+      }
       const updated = paired.update(machineId, {
         ...(name === undefined ? {} : { name }),
         ...(address === undefined ? {} : { address }),
