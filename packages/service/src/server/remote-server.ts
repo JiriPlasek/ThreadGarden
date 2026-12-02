@@ -21,6 +21,12 @@ export const PAIRING_SOCKET_TTL_MS = 60_000;
 /** TCP connections each address's server holds at once (TLS handshakes included); more are dropped. */
 export const REMOTE_MAX_CONNECTIONS = 64;
 /**
+ * Of those, how many one remote IP address may hold: one host can't take every
+ * slot. Generous, because devices behind one router (a Tailscale subnet
+ * router, say) all arrive from its address.
+ */
+export const REMOTE_MAX_CONNECTIONS_PER_IP = 32;
+/**
  * A TLS handshake not finished by then closes its connection, so idle TCP
  * connections cannot hold the `REMOTE_MAX_CONNECTIONS` slots (Node's default: 120 s).
  */
@@ -70,12 +76,29 @@ const listen = (server: Server, port: number, host: string): Promise<number> =>
 
 /** Each server's TCP connections from accept on, TLS handshakes included. */
 const accepted = new WeakMap<Server, Set<Socket>>();
-const trackConnections = (https: Server): void => {
+/** An IPv4 peer on a dual-stack socket shows as `::ffff:a.b.c.d`: one address either way. */
+const peerKey = (socket: Socket): string =>
+  (socket.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+
+const trackConnections = (https: Server, perIp: number): void => {
   const sockets = new Set<Socket>();
+  const fromIp = new Map<string, number>();
   accepted.set(https, sockets);
   https.on('connection', (socket: Socket) => {
+    const ip = peerKey(socket);
+    const held = fromIp.get(ip) ?? 0;
+    if (held >= perIp) {
+      socket.destroy();
+      return;
+    }
+    fromIp.set(ip, held + 1);
     sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
+    socket.once('close', () => {
+      sockets.delete(socket);
+      const left = (fromIp.get(ip) ?? 1) - 1;
+      if (left > 0) fromIp.set(ip, left);
+      else fromIp.delete(ip);
+    });
   });
 };
 
@@ -133,6 +156,8 @@ export const startRemoteServer = async (opts: {
   pairingTtlMs?: number;
   /** Tests: the TLS handshake timeout (default `REMOTE_HANDSHAKE_TIMEOUT_MS`). */
   handshakeTimeoutMs?: number;
+  /** Tests: connections one IP address may hold (default `REMOTE_MAX_CONNECTIONS_PER_IP`). */
+  maxConnectionsPerIp?: number;
 }): Promise<{
   addresses: string[];
   port: number;
@@ -287,7 +312,7 @@ export const startRemoteServer = async (opts: {
         },
       );
       https.maxConnections = REMOTE_MAX_CONNECTIONS;
-      trackConnections(https);
+      trackConnections(https, opts.maxConnectionsPerIp ?? REMOTE_MAX_CONNECTIONS_PER_IP);
       https.on('upgrade', onUpgrade);
       servers.push(https);
       // The first address picks the port (0 = any free one); the others share it.

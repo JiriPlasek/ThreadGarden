@@ -1716,6 +1716,12 @@ no Claude Code, and the app contains no Node.
   live, at most 4 at once, each closed after 60 s, frames up to 4 KiB, and
   only `hello`, `pair.proof` and `pair.claim` run on them. Before pairing,
   `hello` and `pair.proof` leave the machine's home folder out.
+- **Connection limits.** Each listening address holds at most 64 TCP
+  connections, and one remote IP address at most 32 of them, so a single host
+  can't take every slot (generous, because devices behind one router, such as
+  a Tailscale subnet router, share its address). A connection over either
+  limit is cut before its TLS handshake; one that doesn't finish its handshake
+  within 10 s is closed.
 - **Device tokens.** 32 random bytes, sent only in the WebSocket subprotocol,
   never in a URL. The machine stores only their sha256; the desktop keeps the
   token in the OS credential store and its local service holds it in memory
