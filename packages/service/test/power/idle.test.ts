@@ -348,6 +348,8 @@ describe('power on a service', () => {
       headless,
       host: null,
       shell: { pty: null }, // the capability list below doesn't depend on the PTY module
+      // An empty install folder, so a real headless install on this machine can't add `update`.
+      update: { installBase: join(dir, 'install') },
       ...(headless ? { remote: { addresses: ['127.0.0.1'], port: 0 } } : {}),
       logger: { debug() {}, info() {}, warn() {}, error() {}, flush: async () => {} },
     });
