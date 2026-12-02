@@ -31,9 +31,9 @@ network: install Tailscale on the phone and on each machine, and sign in to
 the same account. Each device then has a `100.x.y.z` address that works from
 anywhere.
 
-Pair with each machine's Tailscale address, and it works both at home and
-away. A machine paired by its home address can be given its Tailscale address
-later in Settings → Machines (the pairing stays).
+Pair with either address of a machine, then add the other in Settings →
+Machines, under **Also reachable at…** (the pairing stays). The phone tries the
+addresses in order, so it works both at home and away.
 
 ## Pairing
 

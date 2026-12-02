@@ -31,6 +31,8 @@ export type MachineEntry = {
   id: string;
   name: string;
   address: string;
+  /** Every address, in the order tried (the first is `address`); absent: the service does not say. */
+  addresses?: string[];
   port: number;
   local: boolean;
   status: MachineStatus;
@@ -365,6 +367,16 @@ export class MachinesState {
     this.applyOne(m);
   };
 
+  /** Replaces the machine's addresses (the first is the main one, the rest are tried after it). */
+  setAddresses = async (id: string, addresses: string[], port?: number): Promise<void> => {
+    const m = await this.localApi.request('machines.update', {
+      machineId: id,
+      addresses,
+      ...(port === undefined ? {} : { port }),
+    });
+    this.applyOne(m);
+  };
+
   /** Forgets the machine; true when it confirmed revoking this device (false: it still lists this PC). */
   remove = (id: string): Promise<boolean> => {
     // A second call while one is in flight shares it, so the first `finally` cannot clear the mark early.
@@ -490,6 +502,7 @@ export class MachinesState {
       id,
       name: m.name,
       address: m.address,
+      addresses: m.addresses,
       port: m.port,
       local: false,
       status: 'connecting',
@@ -505,9 +518,13 @@ export class MachinesState {
 
   /** Copies the service's view onto the entry; true when the address or port changed. */
   private update = (entry: MachineEntry, m: PairedMachine): boolean => {
-    const moved = entry.address !== m.address || entry.port !== m.port;
+    const moved =
+      entry.address !== m.address ||
+      entry.port !== m.port ||
+      (entry.addresses ?? []).join('\n') !== (m.addresses ?? []).join('\n');
     entry.name = m.name;
     entry.address = m.address;
+    entry.addresses = m.addresses;
     entry.port = m.port;
     return moved;
   };
