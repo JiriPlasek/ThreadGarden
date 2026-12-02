@@ -2,7 +2,10 @@
   "extends": "$app/tsconfig",
   "compilerOptions": {
     "strict": true,
-    "noUncheckedIndexedAccess": true
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@threadgarden/protocol": ["../../packages/protocol/src/index.ts"]
+    }
   },
   "include": ["src", "tests", "e2e", "vite.config.ts"]
 }
