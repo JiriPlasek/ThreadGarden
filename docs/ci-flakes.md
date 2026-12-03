@@ -20,9 +20,14 @@ not failed.
   `bundle (windows-latest)`.
 - **Symptom:** the Active count stays at a low number (250, 62) instead of
   1001 for the whole 60 s wait.
-- **Cause:** the mock is still indexing on a slow runner; a timing race, not a
-  regression.
-- **Status:** open. The e2e retry added in 9a45bcc may absorb it.
+- **Cause:** the mock is still indexing on a slow runner. The count looked
+  stuck because a full sync announces its chats in one `sessions.changed` at
+  the very end, and until 2026-12-02 the places counts refreshed only on that
+  (and on a new project), not on `index.progress`. Locally the mock's first
+  index of 1001 chats takes about 4 s.
+- **Status:** open, not seen in the 40 failed runs before 2026-12-02. The e2e
+  retry added in 9a45bcc may absorb it; the counts now also follow
+  `index.progress`, so a slow index shows as a climbing count.
 - **Do:** `gh run rerun <id> --failed`; merge when green.
 
 ## Windows: `main.test.ts` "retries a failed listener start on the next tick"
