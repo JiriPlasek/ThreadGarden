@@ -75,7 +75,20 @@ test('sent previews escape virtual-list clipping and follow badges near the top 
     .getByRole('region', { name: 'Chat list' })
     .locator('[data-session-id="session-998"]')
     .click();
+  const messages = page.getByLabel('Messages', { exact: true });
+  // Shown with the chat's status: from here on, Stop means a turn is running.
+  await expect(messages).toBeVisible();
   const box = page.getByRole('textbox', { name: 'Message' });
+  // Each message is sent once the turn before it has ended (the test before's, or
+  // this one's first try's, too). Sent during a turn, it would wait in the queue,
+  // its badge redrawn when Claude reads it, and the list would move while measured.
+  // The service says a turn started before it answers the send.
+  const stop = page.getByRole('button', { name: 'Stop', exact: true });
+  const send = async () => {
+    await expect(stop).toHaveCount(0);
+    await box.press('Enter');
+    await expect(box).toHaveText('');
+  };
   await box.fill('Preview placement example: ');
   await box.evaluate((el) => {
     const data = new DataTransfer();
@@ -84,22 +97,30 @@ test('sent previews escape virtual-list clipping and follow badges near the top 
       new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
     );
   });
-  await box.press('Enter');
-  await expect(box).toHaveText('');
+  await send();
   // Well over a screen below the badge, so it can scroll to the top. One long
   // message isn't: past 3,000 characters it's clamped, and how far it reaches
   // depends on the fonts' wrapping.
   for (let i = 0; i < 3; i++) {
     await box.fill('context '.repeat(350));
-    await box.press('Enter');
-    await expect(box).toHaveText('');
+    await send();
   }
-  const messages = page.getByLabel('Messages', { exact: true });
+  await expect(stop).toHaveCount(0);
   // The newest: a retry on CI sends the same paste again.
   const badge = messages
     .getByRole('button', { name: '[Pasted text #1 +100 lines]', exact: true })
     .last();
-  await badge.scrollIntoViewIfNeeded();
+  // The list draws only rows near the view, and the replies pushed the badge above
+  // them: scroll up to it. Coming from the bottom, the newest badge is drawn first.
+  await expect(async () => {
+    if ((await badge.count()) === 0) {
+      await messages.evaluate((el) => {
+        el.scrollTop -= el.clientHeight * 0.8;
+      });
+      throw new Error('the badge is not drawn');
+    }
+    await badge.scrollIntoViewIfNeeded({ timeout: 1_000 });
+  }).toPass({ intervals: [50], timeout: 15_000 });
   const offset = (await badge.boundingBox())!.y - (await messages.boundingBox())!.y - 24;
   await messages.evaluate((el, offset) => {
     el.scrollTop += offset;
