@@ -356,6 +356,14 @@ export class PowerState {
     return saved;
   };
 
+  /**
+   * The machine's switch password from the keychain (null: none), so a change
+   * of the switch can be checked without typing it again. Never shown; the
+   * phone's core keeps its own.
+   */
+  storedPassword = async (id: string): Promise<string | null> =>
+    isPhone ? null : this.passwords.get(id);
+
   /** Whether the window is visible: plug readings stop entirely while it is not. */
   visible = (v: boolean): void => {
     const was = this.isVisible;
