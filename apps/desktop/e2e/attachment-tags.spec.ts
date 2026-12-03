@@ -40,24 +40,31 @@ test('image and paste tiles coexist with inline badges before and after sending'
   });
   await expect(box).toContainText('[Pasted text #1 +41 lines]');
   await expect(box).toContainText('[Image #1]');
-  await expect(page.getByRole('list', { name: 'Attached images' }).getByRole('img')).toBeVisible();
+  // The draft's lists come after any sent message's (the composer is below the list).
+  await expect(
+    page.getByRole('list', { name: 'Attached images' }).last().getByRole('img'),
+  ).toBeVisible();
   await expect(
     page
       .getByRole('list', { name: 'Attached pasted text' })
+      .last()
       .getByRole('button', { name: 'Paste #1, preview' }),
   ).toBeVisible();
   await page.screenshot({ path: 'test-results/attachment-tiles-draft.png' });
   await box.press('Enter');
   await expect(box).toHaveText('');
   const messages = page.getByLabel('Messages', { exact: true });
-  await expect(messages.getByRole('button', { name: '[Image #1]', exact: true })).toBeVisible();
+  // session-998 keeps earlier runs' messages (a retry, --repeat-each): the newest is last.
   await expect(
-    messages.getByRole('button', { name: '[Pasted text #1 +41 lines]', exact: true }),
+    messages.getByRole('button', { name: '[Image #1]', exact: true }).last(),
   ).toBeVisible();
-  const image = messages.getByRole('img', { name: 'Attached image 1' });
+  await expect(
+    messages.getByRole('button', { name: '[Pasted text #1 +41 lines]', exact: true }).last(),
+  ).toBeVisible();
+  const image = messages.getByRole('img', { name: 'Attached image 1' }).last();
   await expect(image).toBeVisible();
   expect(await image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
-  const tile = messages.getByRole('button', { name: 'Paste #1, preview' });
+  const tile = messages.getByRole('button', { name: 'Paste #1, preview' }).last();
   await expect(tile).toBeVisible();
   await tile.click();
   await expect(page.getByRole('tooltip', { name: 'Paste #1', exact: true })).toContainText(
