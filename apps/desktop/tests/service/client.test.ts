@@ -71,6 +71,31 @@ describe('ServiceClient', () => {
     });
   });
 
+  it('a method the service lacks: the raw error without a machine name, plain copy with one', async () => {
+    await connected();
+    await expect(
+      client.request('chat.timeline', { sessionId: 's' } as never),
+    ).rejects.toMatchObject({ code: 'METHOD_NOT_FOUND', message: 'METHOD_NOT_FOUND' });
+    client.close();
+    client = new ServiceClient({ WebSocketImpl: server.Impl, machineName: () => 'wobble' });
+    await connected();
+    const err = await client
+      .request('chat.timeline', { sessionId: 's' } as never)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RequestError);
+    expect(err).toMatchObject({
+      code: 'METHOD_NOT_FOUND',
+      message: 'Not supported on wobble. Update Threadgarden there.',
+    });
+    // Other errors keep their message.
+    server.handlers['chat.since'] = () => {
+      throw new RpcFail('GAP', 'gap');
+    };
+    await expect(client.request('chat.since', { sessionId: 's', seq: 1 })).rejects.toMatchObject({
+      message: 'gap',
+    });
+  });
+
   it('refuses a request larger than the service accepts, with a clear error, without sending it', async () => {
     const { MAX_REQUEST_BYTES } = await import('@threadgarden/protocol');
     server.handlers['chat.send'] = () => ({ queued: false });

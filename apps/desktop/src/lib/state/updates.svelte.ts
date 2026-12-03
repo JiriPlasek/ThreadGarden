@@ -113,13 +113,20 @@ export class UpdatesState {
     try {
       const found = await deps.updater.check();
       this.lastCheck = (deps.now ?? Date.now)();
-      this.handle = found;
+      // Restart to update was pressed while this check was out: the update being
+      // installed stays, and what this check found isn't wanted.
+      if (this.busyInstalling) {
+        void found?.close().catch(() => {});
+        return;
+      }
+      this.replaceHandle(found);
       this.available = found ? { version: found.version, notes: found.notes } : null;
       this.phase = found ? 'available' : 'idle';
       // Checking by hand brings back a notice that was dismissed.
       if (opts.manual && found && found.version === this.dismissedVersion)
         this.dismissedVersion = null;
     } catch {
+      if (this.busyInstalling) return;
       this.phase = this.available ? 'available' : 'idle';
       if (opts.manual) this.lastError = UNREACHABLE;
     }
@@ -167,11 +174,24 @@ export class UpdatesState {
     await deps.updater.relaunch();
   };
 
+  /** An update is downloading, downloaded or installing: its handle is in use. */
+  private get busyInstalling(): boolean {
+    return this.phase === 'downloading' || this.phase === 'ready' || this.phase === 'installing';
+  }
+
   dispose = (): void => {
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    if (!this.busyInstalling) this.replaceHandle(null);
   };
+
+  /** Each check's update holds a native resource: the one it replaces is closed. */
+  private replaceHandle(next: UpdateHandle | null): void {
+    const old = this.handle;
+    this.handle = next;
+    if (old && old !== next) void old.close().catch(() => {});
+  }
 }
 
 export const updates = new UpdatesState();

@@ -42,14 +42,33 @@ const absolute = (p: string, home?: string): string => {
   return expanded;
 };
 
-const fsError = (err: unknown): ServiceError => {
+/** A disk error as a short plain sentence (what the folder browser shows). */
+export const fsError = (err: unknown): ServiceError => {
   const code = (err as NodeJS.ErrnoException).code;
-  if (code === 'ENOENT') return new ServiceError('NOT_FOUND', 'No such folder');
-  if (code === 'ENOTDIR') return new ServiceError('NOT_A_FOLDER', 'Not a folder');
-  if (code === 'EACCES' || code === 'EPERM') {
-    return new ServiceError('PERMISSION', 'Permission denied');
+  switch (code) {
+    case 'ENOENT':
+      return new ServiceError('NOT_FOUND', 'No such folder');
+    case 'ENOTDIR':
+      return new ServiceError('NOT_A_FOLDER', 'Not a folder');
+    case 'EACCES':
+    case 'EPERM':
+      return new ServiceError('PERMISSION', 'Permission denied');
+    case 'ELOOP':
+      return new ServiceError('NOT_FOUND', 'That path links back to itself');
+    case 'ENAMETOOLONG':
+      return new ServiceError('NOT_FOUND', 'That path is too long');
+    case 'ENOSPC':
+      return new ServiceError('NOT_FOUND', 'The disk is full');
+    case 'EROFS':
+      return new ServiceError('PERMISSION', 'The disk is read-only');
+    case 'EIO':
+      return new ServiceError('NOT_FOUND', 'The disk could not be read');
+    case 'EMFILE':
+    case 'ENFILE':
+      return new ServiceError('NOT_FOUND', 'Too many files are open on that machine');
+    default:
+      return new ServiceError('NOT_FOUND', 'That folder could not be opened');
   }
-  return new ServiceError('NOT_FOUND', 'No such folder');
 };
 
 const exists = (p: string): Promise<boolean> =>
@@ -66,9 +85,20 @@ const childFolders = async (dir: string, withHidden: boolean): Promise<FolderEnt
   } catch (err) {
     throw fsError(err);
   }
-  const dirs = entries
-    .filter((e) => e.isDirectory() && (withHidden || !e.name.startsWith('.')))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const visible = entries.filter((e) => withHidden || !e.name.startsWith('.'));
+  // A link counts when it points at a folder (stat follows it); broken and looping ones don't.
+  // Each listing is one level, so a link back up the tree never loops.
+  const isFolder = async (e: (typeof entries)[number]): Promise<boolean> => {
+    if (e.isDirectory()) return true;
+    if (!e.isSymbolicLink()) return false;
+    try {
+      return (await stat(path.join(dir, e.name))).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const kept = await Promise.all(visible.map(isFolder));
+  const dirs = visible.filter((_, i) => kept[i]).sort((a, b) => a.name.localeCompare(b.name));
   return Promise.all(
     dirs.map(async (e) => {
       const full = path.join(dir, e.name);

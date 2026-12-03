@@ -643,7 +643,17 @@ up power control…**:
    machine's heading now has a **⏻** menu, and Settings shows the plug, its
    watts and the settings. After the first shutdown Threadgarden measured,
    Settings suggests an off line between the lowest running draw and the
-   shut-down reading.
+   shut-down reading. That reading counts once two in a row are under the off
+   line (the lower one is kept), so one dip on the way down doesn't set it.
+
+**Changing it later** (Settings → Power). **Off below** and **Wait before
+switching on** are changed in place: type the new values and press **Save**
+(the same limits as in setup). **Change switch…** goes through the setup steps
+again, starting from what is set up, for a new address, password or plug. The
+password is never shown; leave it empty to keep the stored one. Connect checks
+the switch again, and nothing changes until Save. A new switch gets
+Threadgarden's rule first, and only then is it taken off the old one. With
+another switch or plug, the measured draws start over.
 
 **The ⏻ menu.** **Turn on** switches the plug on (if the PC is standing by with
 the plug already on, it cuts power, waits, and switches it on again; it does
@@ -944,8 +954,8 @@ under the heading's **Open settings** and in Settings → Machines.
 | **Needs attention:** Pair again | This PC no longer has the machine's device token (for example the Windows credential store entry was deleted). | **Remove** it, then pair again. |
 | **Starting…** then **Unreachable** | The plug came on but the service did not answer within 5 minutes. | Check the BIOS setting and the wait (see "Stays Off after Turn on" below), that Wi-Fi connects at boot without a login, and that the service starts (`systemctl --user status threadgarden`). A first headless boot can take a few minutes. Press **Turn on** again once it is up or has been reset. |
 | **Shutdown paused: unpushed work** | Needs you shows "Unpushed work on ‹machine›": a repository there has changes, commits or stashes that are on no remote branch, or it could not be checked. | **Ask Claude to push it**, or push over SSH, then shut down again. **Shut down anyway** leaves the work on the machine's disk. |
-| **The power switch refused the password** | The switch rejected `admin` with the saved password, so the machine stays on. | Set the password again in Settings → Power (remove power control and set it up again). On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console. |
-| **Stays Off after Turn on** | The plug is on but the PC does not boot. | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, start the PC by hand (its power button) and wait until it shows On, then remove power control and set it up again with a longer wait (90 s is proven). |
+| **The power switch refused the password** | The switch rejected `admin` with the saved password, so the machine stays on. | Set the password again in Settings → Power → **Change switch…**. On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console. |
+| **Stays Off after Turn on** | The plug is on but the PC does not boot. | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, set a longer wait in Settings → Power and press Save (90 s is proven); this works while the machine is off. |
 | **Needs attention:** Different Threadgarden version | The two versions are too far apart (more than one protocol version). | If the machine runs 0.8.0 or newer, press **Update to ‹version›** on its card in Settings → Machines. Older ones need the manual steps in [Upgrading](#upgrading). Or update the desktop app. |
 
 ### When pairing fails

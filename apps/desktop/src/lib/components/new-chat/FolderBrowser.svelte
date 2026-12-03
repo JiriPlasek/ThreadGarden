@@ -28,6 +28,8 @@
   let chain = $state<string[]>([]);
   let pathText = $state('');
   let error = $state<string | null>(null);
+  /** The path box holds text that could not be opened or completed (until it is edited). */
+  let pathBad = $state(false);
   /** The start folder, when it didn't exist and home opened instead (a move's folder is made later). */
   let missing = $state<string | null>(null);
   let busy = $state(false);
@@ -67,8 +69,13 @@
       else chain = [next.path];
       listing = next;
       pathText = next.path;
+      pathBad = false;
     } catch (e) {
-      if (mine === seq) error = message(e);
+      if (mine === seq) {
+        error = message(e);
+        // Marked only when the box holds the path that failed (not a clicked folder or crumb).
+        pathBad = path === pathText;
+      }
     } finally {
       if (mine === seq) busy = false;
     }
@@ -101,10 +108,19 @@
         stuckAt = null;
       } else stuckAt = typed;
       error = null;
+      pathBad = false;
     } catch (e) {
-      if (pathText === typed) error = message(e);
+      if (pathText === typed) {
+        error = message(e);
+        pathBad = true;
+        // Tab moves on from text that can't be completed, as it does from one with no matches.
+        stuckAt = typed;
+      }
     }
   };
+
+  /** Focuses its element when it appears (the New folder name box). */
+  const focusOnMount = (node: HTMLElement): void => node.focus();
 
   const onPathKey = (e: KeyboardEvent): void => {
     if (e.key === 'Enter') {
@@ -147,10 +163,13 @@
       <label for="folder-browser-path" class="text-muted-foreground text-xs">Path</label>
       <input
         id="folder-browser-path"
-        class="bg-background h-8 w-full min-w-0 rounded-md border px-2 font-mono text-sm"
+        class="bg-background aria-invalid:border-destructive h-8 w-full min-w-0 rounded-md border px-2 font-mono text-sm"
         spellcheck="false"
         autocomplete="off"
+        aria-invalid={pathBad}
+        aria-describedby={pathBad && error ? 'folder-browser-error' : undefined}
         bind:value={pathText}
+        oninput={() => (pathBad = false)}
         onkeydown={onPathKey}
       />
     </div>
@@ -206,6 +225,7 @@
       >
         <input
           aria-label="Folder name"
+          use:focusOnMount
           class="bg-background h-8 w-full min-w-0 rounded-md border px-2 text-sm"
           spellcheck="false"
           autocomplete="off"
@@ -229,7 +249,7 @@
     {/if}
 
     {#if error}
-      <p class="text-destructive text-sm" role="alert">{error}</p>
+      <p id="folder-browser-error" class="text-destructive text-sm" role="alert">{error}</p>
     {/if}
 
     <Dialog.Footer class="sm:justify-between">

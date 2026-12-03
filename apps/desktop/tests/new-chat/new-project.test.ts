@@ -196,6 +196,40 @@ describe('New chat tabs', () => {
     expect(within(dialog).queryByText(/only \(at most 100\)|can't end/)).toBeNull();
   });
 
+  it('Send looks disabled for an invalid name, and the box still takes text', async () => {
+    const dialog = await open(await twoMachines());
+    const name = await newProject(dialog, '/home/jiri/threadgarden/projects');
+    await userEvent.type(message(dialog), 'hi');
+    const send = within(dialog).getByRole('button', { name: /^Send/ }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    await userEvent.type(name, 'plant logger');
+    expect(send.disabled).toBe(true);
+    expect((message(dialog) as HTMLDivElement).textContent).toBe('hi');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'plant');
+    expect(send.disabled).toBe(false);
+  });
+
+  it('a / command still runs with an invalid name', async () => {
+    const dialog = await open(await twoMachines());
+    const name = await newProject(dialog, '/home/jiri/threadgarden/projects');
+    await userEvent.type(name, 'my project');
+    await userEvent.type(message(dialog), '/model {Enter}');
+    await waitFor(() => expect((message(dialog) as HTMLDivElement).textContent).toBe(''));
+    expect(document.activeElement).toBe(document.getElementById('new-chat-model'));
+  });
+
+  it('changing the tab leaves the focus on the tab, not in the message box', async () => {
+    const dialog = await open(await twoMachines());
+    const tab = within(dialog).getByRole('tab', { name: 'New project' });
+    await userEvent.click(tab);
+    await within(dialog).findByRole('textbox', { name: 'Name' });
+    expect(document.activeElement).toBe(tab);
+    const clone = within(dialog).getByRole('tab', { name: 'Clone' });
+    await userEvent.click(clone);
+    expect(document.activeElement).toBe(clone);
+  });
+
   it('GitHub tick disabled with the reason when gh is not ready', async () => {
     const problem = 'Run `gh auth login` on ubuntu-pc (over SSH)';
     const dialog = await open(
@@ -261,6 +295,28 @@ describe('New chat tabs', () => {
     await waitFor(() =>
       expect((message(dialog) as HTMLDivElement).textContent).toBe('scaffold it'),
     );
+  });
+
+  it('Start there on a machine that was removed says so, and the message stays', async () => {
+    const env = await twoMachines({
+      configureRemote: (s) => {
+        s.handlers['chat.create'] = () => {
+          throw new RpcFail('SPAWN_FAILED', 'the relay dropped');
+        };
+      },
+    });
+    const dialog = await open(env);
+    const name = await newProject(dialog, '/home/jiri/threadgarden/projects');
+    await userEvent.type(name, 'plant-logger');
+    await userEvent.type(message(dialog), 'scaffold it{Enter}');
+    const alert = await within(dialog).findByRole('alert');
+    await waitFor(() => expect(alert.textContent).toContain("the chat didn't start"));
+
+    await env.app.machines.remove(M1);
+    await waitFor(() =>
+      expect(within(dialog).getByRole('alert').textContent).toContain('machine was removed'),
+    );
+    expect(within(dialog).queryByRole('button', { name: 'Start there' })).toBeNull();
   });
 
   it('a project made without its repo offers Start there with the reason', async () => {
