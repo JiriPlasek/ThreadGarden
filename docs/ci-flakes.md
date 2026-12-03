@@ -25,6 +25,17 @@ not failed.
 - **Status:** open. The e2e retry added in 9a45bcc may absorb it.
 - **Do:** `gh run rerun <id> --failed`; merge when green.
 
+## Windows: core `an_oversized_frame_is_refused` (Rust)
+
+- **Test and job:** `apps/desktop/src-tauri/core/tests/server.rs`, in
+  `rust (windows-latest)` (PR #81, 2026-12-03), and on the owner's Windows PC.
+- **Symptom:** `not refused: Error("IO error: An existing connection was
+  forcibly closed by the remote host. (os error 10054)")`.
+- **Cause:** Windows resets (RST) a socket closed with unread data in it, here
+  the rest of the oversized frame, so the client can see the reset before the
+  core's 1009 close frame. The frame is refused either way.
+- **Status:** fixed: the test accepts a reset on Windows only.
+
 ## Windows e2e: pairing a second machine
 
 - **Test and job:** `machines.spec.ts` "pair with a second machine...", times
