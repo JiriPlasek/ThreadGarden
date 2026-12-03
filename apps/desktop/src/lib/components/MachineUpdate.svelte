@@ -30,8 +30,8 @@
     if (!v) return null;
     if (updates.dismissed || updates.phase !== 'available') return `This PC has ${v} too.`;
     return updates.canSelfUpdate
-      ? `This PC has ${v} too. Restart to update at the top.`
-      : `This PC has ${v} too. Download it at the top.`;
+      ? `This PC has ${v} too. Restart to update in the bar at the bottom.`
+      : `This PC has ${v} too. Download it from the bar at the bottom.`;
   });
   const SCRIPT = '~/.local/share/threadgarden-headless/current/install.sh';
 

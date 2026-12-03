@@ -178,19 +178,23 @@ describe('Settings → Machines → updating', () => {
     env.app.updates.available = { version: '9.9.9', notes: null };
     env.app.updates.phase = 'available';
     await waitFor(() =>
-      expect(card.getByText('This PC has 9.9.9 too. Restart to update at the top.')).toBeTruthy(),
+      expect(
+        card.getByText('This PC has 9.9.9 too. Restart to update in the bar at the bottom.'),
+      ).toBeTruthy(),
     );
     // One button only: This PC's own is the notice's.
     expect(card.queryByRole('button', { name: /Restart/ })).toBeNull();
   });
 
-  it('says Download at the top when This PC cannot update itself', async () => {
+  it('says Download from the bottom bar when This PC cannot update itself', async () => {
     const env = await start();
     vi.spyOn(env.app.updates, 'canSelfUpdate', 'get').mockReturnValue(false);
     env.app.updates.available = { version: '9.9.9', notes: null };
     env.app.updates.phase = 'available';
     const card = await openSettings(env);
-    expect(card.getByText('This PC has 9.9.9 too. Download it at the top.')).toBeTruthy();
+    expect(
+      card.getByText('This PC has 9.9.9 too. Download it from the bar at the bottom.'),
+    ).toBeTruthy();
   });
 
   it('names This PC without a pointer once its notice is dismissed', async () => {
