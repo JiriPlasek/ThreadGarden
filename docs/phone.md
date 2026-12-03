@@ -94,10 +94,12 @@ alerts arrive with the app closed: `‹machine›: ‹chat› needs you` and
   and similar phones, also open the app's settings (long-press the icon → App
   info → Battery) and allow background activity, or set it to Unrestricted.
 
-**Data use.** In the background the phone receives every chat's streamed
-output from each machine, not only the alerts: around 180 MB in a busy hour.
-Mind it on mobile data, or Disconnect when you don't need alerts. This is a
-known limitation for now.
+**Data use.** In the background the phone asks each machine for the alerts
+only: a few hundred bytes per alert, not the chats' streamed output. With the
+app open, the screens get everything as they need it. A machine on a
+Threadgarden version from before this still sends the background link every
+chat's streamed output, around 180 MB in a busy hour: update it, or Disconnect
+on mobile data when you don't need alerts.
 
 ## Updates
 

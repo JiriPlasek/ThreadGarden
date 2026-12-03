@@ -503,6 +503,9 @@ service and the UI; the service validates every request.
   a service that predates it ignores the param and sends no `sortAt`, and a
   caller that does not ask gets the status-first order; "Sidebar order"
   under Data flows).
+  The alert links add an optional `events` list to `hello` (no protocol
+  bump: a service that predates it ignores the param and sends every event,
+  which the link drops unread; see Alert links under the phone).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -513,7 +516,8 @@ service and the UI; the service validates every request.
   `auth.setApiKey` and `service.shutdown`. `devices.revoke` runs remotely only for the caller's
   own device. Everything else (chats, lists, `work.stopAll`, …) is open to a
   paired device: every paired device has full control.
-- **Events** `{event, data}` are pushed to every client: `chat.items` and
+- **Events** `{event, data}` are pushed to every client (a paired device's
+  socket whose `hello` named `events` gets only those): `chat.items` and
   `chat.status` per chat, plus list-level events (`sessions.changed`,
   `projects.changed`, `external.changed`, `index.progress`). `needsYou` and
   `chatFinished` (a Threadgarden chat ended a turn) tell the UI when to notify.
@@ -1666,9 +1670,16 @@ no Claude Code, and the app contains no Node.
   "finished") unless that chat is on screen (`alerts.setActive`). It never sends
   `ui.visibility` or `power.adopt`, which would change state for the machine's
   other clients. It pings every 15 s, and a dropped link retries from 2 s,
-  doubling to 60 s, sooner on a network change. These links receive every
-  chat's streamed output and drop what isn't an alert: about 180 MB in a busy
-  hour.
+  doubling to 60 s, sooner on a network change. Its `hello` carries
+  `events: ["needsYou", "chatFinished"]`, and the machine sends that socket
+  only those (a Set check per socket in the remote server's `broadcast`;
+  answers are never filtered). One table in `alerts.rs`, `ALERT_EVENTS`,
+  is both that list and what the link reads, so they can't drift. Without the
+  list a machine sends every chat's streamed output (about 180 MB in a busy
+  hour); a busy mock turn is about 12.8 kB of events without it, 0.3 kB with.
+  A machine from before the list sends everything anyway, and the link drops
+  what isn't an alert unread. The screens' relays never send the list: they
+  need every event.
 - **The plug:** the core talks to the Tasmota switch itself, with the hub's
   rules: a fresh reading, the minimum off time, one operation at a time, a
   standby cycle only through the desktop's own rule for that plug. It never
