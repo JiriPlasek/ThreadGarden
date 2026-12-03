@@ -643,7 +643,17 @@ up power control…**:
    machine's heading now has a **⏻** menu, and Settings shows the plug, its
    watts and the settings. After the first shutdown Threadgarden measured,
    Settings suggests an off line between the lowest running draw and the
-   shut-down reading.
+   shut-down reading. That reading counts once two in a row are under the off
+   line (the lower one is kept), so one dip on the way down doesn't set it.
+
+**Changing it later** (Settings → Power). **Off below** and **Wait before
+switching on** are changed in place: type the new values and press **Save**
+(the same limits as in setup). **Change switch…** goes through the setup steps
+again, starting from what is set up, for a new address, password or plug. The
+password is never shown; leave it empty to keep the stored one. Connect checks
+the switch again, and nothing changes until Save. A new switch gets
+Threadgarden's rule first, and only then is it taken off the old one. With
+another switch or plug, the measured draws start over.
 
 **The ⏻ menu.** **Turn on** switches the plug on (if the PC is standing by with
 the plug already on, it cuts power, waits, and switches it on again; it does
@@ -660,7 +670,8 @@ down** and **Unreachable**; hover over the state to see "Shuts down in 42 min".
 window closed. You can change it only while the machine is On. A machine is busy while a chat on it is mid-turn, while a
 background agent a chat started is still running, or while a Claude Code
 session Threadgarden did not start is working (the last one is only seen while
-the "external sessions" polling setting is on). A chat waiting for your answer
+the "external sessions" polling setting is on). It is also busy while it
+updates itself from Settings → Machines. A chat waiting for your answer
 counts as idle, and a dev server or file watcher left running by a chat does not
 keep the machine awake.
 
@@ -943,8 +954,8 @@ under the heading's **Open settings** and in Settings → Machines.
 | **Needs attention:** Pair again | This PC no longer has the machine's device token (for example the Windows credential store entry was deleted). | **Remove** it, then pair again. |
 | **Starting…** then **Unreachable** | The plug came on but the service did not answer within 5 minutes. | Check the BIOS setting and the wait (see "Stays Off after Turn on" below), that Wi-Fi connects at boot without a login, and that the service starts (`systemctl --user status threadgarden`). A first headless boot can take a few minutes. Press **Turn on** again once it is up or has been reset. |
 | **Shutdown paused: unpushed work** | Needs you shows "Unpushed work on ‹machine›": a repository there has changes, commits or stashes that are on no remote branch, or it could not be checked. | **Ask Claude to push it**, or push over SSH, then shut down again. **Shut down anyway** leaves the work on the machine's disk. |
-| **The power switch refused the password** | The switch rejected `admin` with the saved password, so the machine stays on. | Set the password again in Settings → Power (remove power control and set it up again). On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console. |
-| **Stays Off after Turn on** | The plug is on but the PC does not boot. | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, start the PC by hand (its power button) and wait until it shows On, then remove power control and set it up again with a longer wait (90 s is proven). |
+| **The power switch refused the password** | The switch rejected `admin` with the saved password, so the machine stays on. | Set the password again in Settings → Power → **Change switch…**. On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console. |
+| **Stays Off after Turn on** | The plug is on but the PC does not boot. | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, set a longer wait in Settings → Power and press Save (90 s is proven); this works while the machine is off. |
 | **Needs attention:** Different Threadgarden version | The two versions are too far apart (more than one protocol version). | If the machine runs 0.8.0 or newer, press **Update to ‹version›** on its card in Settings → Machines. Older ones need the manual steps in [Upgrading](#upgrading). Or update the desktop app. |
 
 ### When pairing fails
@@ -999,8 +1010,10 @@ machine updates itself:
 1. It downloads the release from GitHub and checks it against the published
    checksum.
 2. It installs it next to the old version and restarts. The card shows
-   Downloading, Installing and Restarting while it goes, and ends with
-   "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Starting, Downloading, Installing and Restarting while it goes, and ends
+   with "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Restarting shows once the service has gone down; until then the install
+   is still at work.
 3. If the new version does not answer within about 90 seconds, the machine
    goes back to the previous one and the card says what failed.
 
@@ -1008,7 +1021,9 @@ If chats are working on the machine, Threadgarden asks first: the restart
 stops them (they become resumable afterwards, as after any restart).
 **Update anyway** goes ahead. A machine that is Off can be updated too: the
 button turns it on first, if it has power control. Without power control the
-button is disabled, and the card says "Turn it on to update".
+button is disabled, and the card says "Turn it on to update". A machine that
+needs pairing again says "Pair it again to update", and one whose address
+answers as a different machine says "Check its address to update".
 
 Two steps of the install need `sudo`: lingering (so the service starts at
 boot) and the rule that lets idle shutdown power the machine off. An update
@@ -1018,7 +1033,8 @@ power off). The update still counts as done, and the card says which step was
 skipped and what to run: `~/.local/share/threadgarden-headless/current/install.sh`
 once over SSH. The card says so only when the step is known to be missing: on
 a system with no polkit rules directory, or where neither the rule nor polkit
-can tell, the only word is in `install.log`.
+can tell, the only word is in `install.log`. Once the step is in place (running
+`install.sh` restarts the service), the note goes away.
 
 If an update fails, the card says why (the download, the checksum, the
 unpacking, the install or the start) and the machine is on, or back on, its
@@ -1046,6 +1062,14 @@ ls ~/.local/share/threadgarden-headless/
 
 The desktop accepts a machine whose service is one protocol version older
 or newer than its own.
+
+### An arm64 machine
+
+Releases include an x64 package only, so Settings can't update an arm64 PC
+(its card says so). Build the package yourself from a checkout of the new
+version with `pnpm build:headless -- --arch arm64`, copy the `.tar.gz` and its
+`.sha256` over, and install it as in [By hand](#by-hand). The first install
+is the same, see [the install step](#the-threadgarden-headless-service).
 
 ## Uninstalling
 

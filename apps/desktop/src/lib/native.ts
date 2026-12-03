@@ -366,6 +366,8 @@ export type UpdateHandle = {
   download(onProgress: (done: number, total: number | null) => void): Promise<void>;
   /** Installs a downloaded update (on Windows the installer then exits the app). */
   install(): Promise<void>;
+  /** Frees what the native side holds for it (the downloaded bytes too): call once it's no longer wanted. */
+  close(): Promise<void>;
 };
 
 export type Updater = {
@@ -397,6 +399,7 @@ export const updater: Updater = {
         });
       },
       install: () => update.install(),
+      close: () => update.close(),
     };
   },
   relaunch: async () => {

@@ -440,7 +440,9 @@ service and the UI; the service validates every request.
   in Codex / Claude only with `continuation`. A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
-  as Windows (WSL). On an older machine the New project and Clone tabs and
+  as Windows (WSL). `machine.arch` (optional too) says `x64` or `arm64`: the
+  card of a machine without `update` says releases have no arm64 build when
+  it is arm64. On an older machine the New project and Clone tabs and
   Browse… show disabled with "Update ‹machine› to use this", and Move to… lists
   it disabled with "Update ‹machine› to move chats there"; power control without
   `power` isn't offered at all. A method a service lacks still answers
@@ -1290,8 +1292,20 @@ reached, revokes this device there (`devices.revoke` with its own device id).
 same session id or project path on two machines never collide. A machine's
 status is **On**, **Connecting…** or **Unreachable** (retrying), or **Needs
 attention** with a reason: "This address answers as a different machine"
-(4409), "This device was removed on ‹machine›" (4403), "Pair again" (4404:
-no token on this PC) or "Different Threadgarden version". With a paired
+(4409), "This device was removed on ‹machine›" (4403), "Pair again" (no
+usable token: none in this PC's keychain, the keychain failed three reads in
+a row, `machines.unlock` refused it with `INVALID_PARAMS` or `NOT_FOUND`, or
+the relay still closes 4404 after the token was handed over again) or
+"Different Threadgarden version". A relay closed 4404 or 4401 (e.g. the local
+service restarted and lost the token) is Connecting… while the UI hands the
+token over again and reconnects, once per start of the local service; a
+`machines.unlock` that times out or fails inside the service is Connecting…
+too, tried again after 1 s, doubling up to 30 s (when the local link is down,
+at its next open; never while the relay is open). On the phone the core reads
+the token itself, so a 4404 there is Pair again at once.
+A request for a method a machine's older service lacks (`METHOD_NOT_FOUND`)
+fails with "Not supported on ‹machine›. Update Threadgarden there." (its
+client knows the name; This PC's keeps the raw error). With a paired
 machine the places column shows one group per machine (This PC first: name,
 state, its projects; collapsible); Needs you, Running, the agents strip,
 buckets and Ctrl/Cmd+K cover every connected machine, and their rows carry
@@ -1485,17 +1499,30 @@ The machine updates itself: `update.start {version, force}` makes its service
 download the release from GitHub, check the checksum and unpack it
 (`update/updater.ts`), then hand the install to a script in a transient
 systemd unit of its own (`update/apply-script.ts`), because the install
-restarts the service. The script runs with `sudo -n`, so a step that needs a
-password (lingering, the polkit rule) is skipped and recorded, not waited on,
-and it puts the previous version back if the new one does not answer within
-about 90 seconds. What must outlive the restart (the pending update, the
+restarts the service. The script runs install.sh with `sudo -n`, so a step
+that needs a password (lingering, the polkit rule) fails at once rather than
+wait. Such a step is recorded as skipped (for the card's note) only when it is
+known to be missing: lingering is off, or the rule is missing or not the
+release's, or, where the rules directory can't be read, `pkcheck` says no. A
+system with no rules directory, a rule nobody can tell about, and WSL (which
+needs no rule) are not recorded; `install.log` has the word. install.sh gets 5
+minutes; a stop signal (the unit stopped, the machine shutting down) rolls back
+too. The script puts the previous version back if the new one does not answer
+within about 90 seconds, and tries the restart once more if it fails. What must outlive the restart (the pending update, the
 skipped steps, how the last update ended, `install.log`) is in
-`<data dir>/update/`. Progress reaches the desktop as `update.progress`
+`<data dir>/update/`. While the script runs, the old service checks every 10
+seconds that its unit (on Windows, its process) is still there: one that ended
+without restarting the service ends the update as failed. At each start, a
+skipped step from the last update that is in place by now (`loginctl`
+says Linger=yes; the polkit rule is the release's, or, only where it can't
+be read, `pkcheck` allows power-off) is dropped from its note.
+Progress reaches the desktop as `update.progress`
 events and `update.status`. `update.latest` (local only) asks GitHub, on This
 PC, for the newest release; the desktop compares it with each machine's
 version from `hello`, shows the button and puts a dot on Settings while one
 is behind. With chats working, `update.start` answers `{started: false,
-busy}` unless `force` is set. The mock service pretends all of it
+busy}` unless `force` is set. While an update runs (until the new version's
+start ends it), idle shutdown counts the machine as busy. The mock service pretends all of it
 (`mock.failNextUpdate`, `mock.setBusy`, `mock.resetUpdate`; local callers
 only), so the Playwright spec needs no systemd or GitHub.
 
@@ -1716,6 +1743,12 @@ no Claude Code, and the app contains no Node.
   live, at most 4 at once, each closed after 60 s, frames up to 4 KiB, and
   only `hello`, `pair.proof` and `pair.claim` run on them. Before pairing,
   `hello` and `pair.proof` leave the machine's home folder out.
+- **Connection limits.** Each listening address holds at most 64 TCP
+  connections, and one remote IP address at most 32 of them, so a single host
+  can't take every slot (generous, because devices behind one router, such as
+  a Tailscale subnet router, share its address). A connection over either
+  limit is cut before its TLS handshake; one that doesn't finish its handshake
+  within 10 s is closed.
 - **Device tokens.** 32 random bytes, sent only in the WebSocket subprotocol,
   never in a URL. The machine stores only their sha256; the desktop keeps the
   token in the OS credential store and its local service holds it in memory

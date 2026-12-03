@@ -138,6 +138,7 @@
     resetAt,
     limited = false,
     disabled = false,
+    sendBlocked = false,
     cacheNotice = null,
     editing,
     suggestion = null,
@@ -180,6 +181,8 @@
     limited?: boolean;
     /** Nothing can be sent now (the chat view says why). */
     disabled?: boolean;
+    /** The message can't be sent as it stands (the host says why): Send is dimmed, the box still takes text. */
+    sendBlocked?: boolean;
     /** The next message re-reads the whole context uncached ("Cache expired · re-reads 180k tokens"). */
     cacheNotice?: string | null;
     /** Editing a scheduled message: what it is, how to save it and how to stop. */
@@ -720,6 +723,8 @@
           return;
         }
       }
+      // Only a real send is blocked: a / command above still runs.
+      if (sendBlocked) return;
       const sentText = text;
       const sentImages = prepared.images;
       const sentAttachments = attachments;
@@ -1310,7 +1315,7 @@
               : 'rounded-md'}"
             aria-label={sendLabel}
             aria-keyshortcuts={ariaKeyShortcuts(sendKeys)}
-            disabled={sending || empty || disabled}
+            disabled={sending || empty || disabled || sendBlocked}
             onclick={() => void submit()}
           >
             <ArrowUpIcon class="size-4" aria-hidden="true" />

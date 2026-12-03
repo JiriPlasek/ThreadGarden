@@ -372,6 +372,11 @@ fn an_unknown_method_gets_method_not_found() {
     core.stop();
 }
 
+/// A connection reset, as Windows reports it (WSAECONNRESET, 10054).
+fn is_reset(error: &str) -> bool {
+    error.contains("10054") || error.to_ascii_lowercase().contains("reset")
+}
+
 #[test]
 fn an_oversized_frame_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -398,6 +403,9 @@ fn an_oversized_frame_is_refused() {
         let _ = ws.send(Message::text(frame)).await;
         match next(&mut ws).await {
             Next::Closed(Some(1009)) => {}
+            // Windows resets a socket closed with unread data in it (the rest of this
+            // frame), so the screen may see the reset before the 1009: refused all the same.
+            Next::Error(e) if cfg!(windows) && is_reset(&e) => {}
             other => panic!("not refused: {other:?}"),
         }
 

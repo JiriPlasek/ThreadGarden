@@ -572,6 +572,42 @@ describe('places and sessions', () => {
     expect(places.counts.needsYou).toBe(server.calls('places.counts').length);
   });
 
+  it('counts follow the first index as it goes, not only when it ends', async () => {
+    let indexed = 250;
+    server.handlers['places.counts'] = () => ({ needsYou: 0, running: 0, all: indexed });
+    server.handlers['projects.list'] = () => [];
+    const places = new PlacesState();
+    places.init(client);
+    await flushAsync();
+    expect(places.counts.all).toBe(250);
+    // A full sync announces its chats in one sessions.changed at the very end;
+    // until then only its progress says the index grew.
+    indexed = 600;
+    server.push('index.progress', { done: 600, total: 1001 });
+    await flushAsync();
+    await flushAsync();
+    expect(places.counts.all).toBe(600);
+  });
+
+  it('a long index refreshes the counts about once a second, with a last one at the end', async () => {
+    let indexed = 0;
+    server.handlers['places.counts'] = () => ({ needsYou: 0, running: 0, all: indexed });
+    server.handlers['projects.list'] = () => [];
+    const places = new PlacesState();
+    places.init(client);
+    await flushAsync();
+    const before = server.calls('places.counts').length;
+    // Fifty batches in under a second.
+    for (let i = 1; i <= 50; i++) {
+      indexed = i * 20;
+      server.push('index.progress', { done: indexed, total: 1000 });
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(server.calls('places.counts').length - before).toBeLessThanOrEqual(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(places.counts.all).toBe(1000);
+  });
+
   it('sessions list follows the selected place, query and paging', async () => {
     server.handlers['places.counts'] = () => ({ needsYou: 0, running: 0, all: 0 });
     server.handlers['projects.list'] = () => [];

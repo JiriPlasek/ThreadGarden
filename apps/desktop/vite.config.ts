@@ -1,6 +1,7 @@
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
 // Tauri serves the static build; `tauri dev` loads the Vite dev server on this fixed port.
@@ -39,10 +40,6 @@ export default defineConfig({
         assets: process.env.THREADGARDEN_UI_OUT ?? 'build',
         fallback: 'index.html',
       }),
-      // The workspace protocol package from its source (its package.json entry),
-      // so the pnpm link in node_modules is never followed: some sandboxed and
-      // agent environments on Windows cannot follow links. Also sets tsconfig paths.
-      alias: { '@threadgarden/protocol': '../../packages/protocol/src/index.ts' },
     }),
   ],
   // Build flags (see src/lib/build-flags.ts): baked in at build time.
@@ -57,7 +54,18 @@ export default defineConfig({
     watch: { ignored: ['**/src-tauri/**'] },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_'],
-  resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
+  resolve: {
+    // The workspace protocol package from its source (its package.json entry),
+    // so the pnpm link in node_modules is never followed: some sandboxed and
+    // agent environments on Windows cannot follow links. tsconfig.json's
+    // `paths` says the same for type checking.
+    alias: {
+      '@threadgarden/protocol': fileURLToPath(
+        new URL('../../packages/protocol/src/index.ts', import.meta.url),
+      ),
+    },
+    ...(process.env.VITEST ? { conditions: ['browser'] } : {}),
+  },
   test: {
     environment: 'jsdom',
     include: ['tests/**/*.test.ts'],

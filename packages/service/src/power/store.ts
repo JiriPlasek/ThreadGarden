@@ -1,4 +1,5 @@
-import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { replaceFileSync } from '../replace-file.js';
 import path from 'node:path';
 import { PowerConfigSchema, type PowerConfig } from '@threadgarden/protocol';
 import { z } from 'zod';
@@ -49,6 +50,6 @@ export class PowerStore {
     writeFileSync(tmp, JSON.stringify({ config, password: pw }), { mode: 0o600 });
     // `mode` only applies to a new file; an existing one keeps its old mode.
     if (process.platform !== 'win32') chmodSync(tmp, 0o600);
-    renameSync(tmp, this.file);
+    replaceFileSync(tmp, this.file);
   }
 }

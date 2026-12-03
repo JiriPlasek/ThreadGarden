@@ -45,7 +45,9 @@
       <ToolStatus status={item.status} />
       <span class="shrink-0 font-medium">{summary.verb}</span>
       {#if summary.target}
-        <span class="text-muted-foreground min-w-0 truncate font-mono">{summary.target}</span>
+        <span class="text-muted-foreground min-w-0 truncate font-mono" title={summary.target}
+          >{summary.target}</span
+        >
       {/if}
       {#if summary.stats}
         <span class="shrink-0 font-mono">
@@ -55,8 +57,10 @@
       {/if}
       {#if summary.detail}
         <span
-          class="shrink-0 {item.status === 'error' ? 'text-destructive' : 'text-muted-foreground'}"
-          >· {summary.detail}</span
+          class="max-w-[50%] shrink-0 truncate {item.status === 'error'
+            ? 'text-destructive'
+            : 'text-muted-foreground'}"
+          title={summary.detail}>· {summary.detail}</span
         >
       {/if}
       {#if item.checkingPermission && item.status === 'running'}

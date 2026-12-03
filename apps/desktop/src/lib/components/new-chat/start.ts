@@ -65,6 +65,8 @@ export type NotStarted = {
   reason: string;
   draftKey: string;
   text: string;
+  /** The images sent with it. */
+  images: ImageRef[];
 };
 
 export const errorText = (err: unknown): string =>
@@ -80,6 +82,10 @@ export const noteMissingClaude = (target: MachineScope, err: unknown): void => {
 /** What the dialog's alert says about a folder made without its chat. */
 export const notStartedText = (n: NotStarted): string =>
   `${n.name} was created, but the chat didn't start: ${n.reason}`;
+
+/** What the alert says when the machine of a made folder was removed before Start there. */
+export const removedText = (n: NotStarted): string =>
+  `${n.name} was created, but its machine was removed, so the chat can't start there.`;
 
 /**
  * Starts the chat in `made.path` with `start`, unless the service reported a
@@ -97,6 +103,7 @@ export const startInMade = async (
     reason,
     draftKey: send.draftKey,
     text: send.text,
+    images: send.chat.images,
   });
   if (made.problem) return left(made.problem);
   try {
@@ -117,7 +124,7 @@ export const moveDraft = (
 ): void => {
   interaction.saveDraft(
     newChatDraftKey(n.path),
-    interaction.cachedDraft(n.draftKey) ?? { text: n.text, images: [] },
+    interaction.cachedDraft(n.draftKey) ?? { text: n.text, images: n.images },
   );
   interaction.moveAttachments(n.draftKey, newChatDraftKey(n.path));
   interaction.clearDraft(n.draftKey);

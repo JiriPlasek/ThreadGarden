@@ -71,10 +71,18 @@ check in the pull request or release notes.
       a chat that needs you posts a notification. Clicking it focuses Threadgarden
       and opens Needs you (and the chat, when it is the only one waiting).
       Turning notifications off in Settings stops them.
+- [ ] **Windows installer while running:** with a chat working, run the
+      `-setup.exe` by hand. It asks once to close Threadgarden and stop its
+      service (Cancel stops the installation, changing nothing), then installs
+      without "Error writing to file"; launching Threadgarden again shows the
+      chat as interrupted, and it resumes in one click. The uninstaller does the
+      same before removing files.
 - [ ] **Restart-service banner:** with an older service still running
       (install the previous build, start a chat, quit keeping agents running,
       install the new build, launch it), Threadgarden shows the "older version" bar;
       **Restart service** lists the running agents, restarts, and reconnects.
+      On Windows the installer stops the old service, so check this on macOS
+      or Linux.
 - [ ] After a reboot (or killing the service process), chats that were
       running show as interrupted and resume in one click.
 

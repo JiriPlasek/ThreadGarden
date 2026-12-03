@@ -716,6 +716,64 @@ describe('startService', () => {
     await svc.close();
   });
 
+  it('checks the addresses every few seconds again after a resume from sleep', async () => {
+    let addresses = ['127.0.0.1'];
+    let now = 1_000_000;
+    const timers: { fn: () => void; ms: number; handle: NodeJS.Timeout }[] = [];
+    const cleared: unknown[] = [];
+    const svc = await startService({
+      ...headless(),
+      remote: { port: 0, addressSource: () => addresses },
+      clock: () => now,
+      setInterval: (fn, ms) => {
+        const handle = (timers.length + 1) as unknown as NodeJS.Timeout;
+        timers.push({ fn, ms, handle });
+        return handle;
+      },
+      clearInterval: (t) => void cleared.push(t),
+    });
+    const idle = timers.find((t) => t.ms === 60_000)!;
+    const fastTimers = () => timers.filter((t) => t.ms <= 5_000);
+    expect(fastTimers()).toHaveLength(1);
+    // The first minutes pass (idle ticks every minute); the start's fast check ends.
+    for (let i = 0; i < 4; i++) {
+      now += 60_000;
+      idle.fn();
+    }
+    fastTimers()[0]!.fn();
+    expect(cleared).toContain(fastTimers()[0]!.handle);
+    // Ordinary idle ticks, a minute apart, start nothing.
+    for (let i = 0; i < 5; i++) {
+      now += 60_000;
+      idle.fn();
+    }
+    expect(fastTimers()).toHaveLength(1);
+
+    // The machine sleeps for an hour; the first tick after it is an hour late.
+    addresses = ['::1'];
+    now += 60 * 60_000;
+    idle.fn();
+    expect(fastTimers()).toHaveLength(2);
+    const again = fastTimers()[1]!;
+    // A check already running skips a tick, so the fast ticks go on until it has followed.
+    const followed = () => {
+      again.fn();
+      return svc.remote?.addresses;
+    };
+    await expect.poll(followed).toEqual(['::1']);
+
+    // The Wi-Fi gets its address a few seconds after the resume: the fast check sees it.
+    addresses = ['127.0.0.1'];
+    now += 3_000;
+    await expect.poll(followed).toEqual(['127.0.0.1']);
+
+    // It ends by itself after its minutes.
+    now += 4 * 60_000;
+    again.fn();
+    expect(cleared).toContain(again.handle);
+    await svc.close();
+  });
+
   it('stops the fast address check when it closes early', async () => {
     const timers: { ms: number; handle: NodeJS.Timeout }[] = [];
     const cleared: unknown[] = [];

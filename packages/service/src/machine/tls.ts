@@ -1,5 +1,6 @@
 import { X509Certificate, createPrivateKey, randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { replaceFile } from '../replace-file.js';
 import { join } from 'node:path';
 
 export type TlsIdentity = { keyPem: string; certPem: string; fingerprint256: string };
@@ -12,7 +13,7 @@ const writePrivate = async (target: string, data: string): Promise<void> => {
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     await writeFile(tmp, data, { mode: 0o600 });
-    await rename(tmp, target);
+    await replaceFile(tmp, target);
   } catch (err) {
     await unlink(tmp).catch(() => {});
     throw err;

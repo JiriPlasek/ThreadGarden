@@ -15,6 +15,8 @@ export type IdleMonitorOptions = {
   }[];
   /** Same fields as the external poller's sessions (see `externalStatus`). */
   external: () => { status?: string; state?: string }[];
+  /** This machine is updating itself: powering off would cut the install short. */
+  updating?: () => boolean;
   /** The "Shut down after idle" setting; null is never. */
   minutes: () => number | null;
   now?: () => number;
@@ -22,8 +24,8 @@ export type IdleMonitorOptions = {
 
 /**
  * Tracks how long a headless machine has had nothing to do (spec §10). Busy is a live
- * chat in a turn, any chat with running agents, a live chat holding a `/loop` timer, or an
- * external session at work; a chat
+ * chat in a turn, any chat with running agents, a live chat holding a `/loop` timer, an
+ * external session at work, or an update of this machine in progress; a chat
  * waiting on the owner is idle unless it has running agents. Idle never starts before
  * the newest chat activity or the end of a keep awake.
  */
@@ -48,7 +50,9 @@ export class IdleMonitor {
           (s.runningAgents ?? 0) > 0 ||
           (s.live && s.scheduled === true) ||
           (s.live && s.status !== 'needsYou' && IN_TURN.has(s.status)),
-      ) || this.o.external().some((e) => e.status === 'busy' || e.state === 'working');
+      ) ||
+      this.o.external().some((e) => e.status === 'busy' || e.state === 'working') ||
+      this.o.updating?.() === true;
     if (this.busy) {
       this.idleSince = null;
       return;
