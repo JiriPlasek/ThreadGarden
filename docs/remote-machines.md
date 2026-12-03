@@ -530,16 +530,17 @@ The plug powers the PC, so the PC has to boot by itself whenever power returns
 
 ### 4.1 Choose a switch
 
-- **A ZB Bridge-P with a Zigbee plug**: a SONOFF ZBBridge-P running Tasmota,
-  and a Zigbee plug that reports watts, such as the SONOFF S60ZBTPF. This is
-  the route that has been tried on real hardware. The bridge can keep serving
-  other Zigbee devices; Threadgarden leaves them alone (4.5). Prepare it as in
-  4.2.
-- **A Tasmota Wi-Fi plug with power metering**, several makers sell them
-  pre-flashed. Join it to your Wi-Fi with its own setup page, set a web
-  password and reserve its address on the router (as in 4.2, steps 5 and 6).
-  This route is **Experimental**: it is covered by tests against a fake
-  Tasmota but has not been tried on a real plug.
+- **The easiest: a Tasmota Wi-Fi plug with power metering.** Several makers
+  sell them with Tasmota already on, so there's nothing to flash and no bridge.
+  Join it to your Wi-Fi with its own setup page, set a web password and reserve
+  its address on the router (as in 4.2, steps 5 and 6). This route is
+  **Experimental**: it is covered by tests against a fake Tasmota but has not
+  been tried on a real plug yet.
+- **For tinkerers: a ZB Bridge-P with a Zigbee plug**: a SONOFF ZBBridge-P
+  flashed with Tasmota over a serial adapter, and a Zigbee plug that reports
+  watts, such as the SONOFF S60ZBTPF. This is the route that has been tried on
+  real hardware. The bridge can keep serving other Zigbee devices;
+  Threadgarden leaves them alone (4.5). Prepare it as in 4.2.
 
 ### 4.2 Prepare a ZB Bridge-P
 
