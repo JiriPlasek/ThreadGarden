@@ -12,6 +12,8 @@ const BASE = 'https://github.com/JiriPlasek/ThreadGarden/releases/download/v0.3.
 const ASSETS = [
   'Threadgarden_0.3.0_x64-setup.exe',
   'Threadgarden_0.3.0_x64-setup.exe.sig',
+  'Threadgarden_0.3.0_x64_en-US.msi',
+  'Threadgarden_0.3.0_x64_en-US.msi.sig',
   'Threadgarden_aarch64.app.tar.gz',
   'Threadgarden_aarch64.app.tar.gz.sig',
   'Threadgarden_0.3.0_amd64.AppImage',
@@ -24,6 +26,11 @@ const manifest = () => ({
   pub_date: '2026-11-01T00:00:00Z',
   platforms: {
     'windows-x86_64': { signature: 'sig-w', url: `${BASE}/Threadgarden_0.3.0_x64-setup.exe` },
+    'windows-x86_64-nsis': {
+      signature: 'sig-w',
+      url: `${BASE}/Threadgarden_0.3.0_x64-setup.exe`,
+    },
+    'windows-x86_64-msi': { signature: 'sig-msi', url: `${BASE}/Threadgarden_0.3.0_x64_en-US.msi` },
     'darwin-aarch64': { signature: 'sig-m', url: `${BASE}/Threadgarden_aarch64.app.tar.gz` },
     'linux-x86_64': { signature: 'sig-l', url: `${BASE}/Threadgarden_0.3.0_amd64.AppImage` },
   },
@@ -44,6 +51,12 @@ describe('checkManifest', () => {
     const m = manifest();
     delete (m.platforms as Record<string, unknown>)['darwin-aarch64'];
     expect(checkManifest(m, '0.3.0', ASSETS)).toEqual(['darwin-aarch64 is missing']);
+  });
+
+  it('refuses a manifest that would update an MSI install with the NSIS installer', () => {
+    const m = manifest();
+    delete (m.platforms as Record<string, unknown>)['windows-x86_64-msi'];
+    expect(checkManifest(m, '0.3.0', ASSETS)).toEqual(['windows-x86_64-msi is missing']);
   });
 
   it('refuses a url naming a file the release does not have', () => {
@@ -101,7 +114,7 @@ describe('makeManifest', () => {
     'Threadgarden_0.3.0_amd64.AppImage.sig': 'sig-appimage',
   };
 
-  it('points each platform at its updater file and signature (NSIS on Windows)', () => {
+  it('points each platform at its updater file and signature (Windows: NSIS, and the MSI for an MSI install)', () => {
     const m = makeManifest({
       version: '0.3.0',
       pubDate: '2026-11-01T00:00:00Z',
@@ -117,6 +130,14 @@ describe('makeManifest', () => {
         'windows-x86_64': {
           signature: 'sig-nsis',
           url: `${BASE}/Threadgarden_0.3.0_x64-setup.exe`,
+        },
+        'windows-x86_64-nsis': {
+          signature: 'sig-nsis',
+          url: `${BASE}/Threadgarden_0.3.0_x64-setup.exe`,
+        },
+        'windows-x86_64-msi': {
+          signature: 'sig-msi',
+          url: `${BASE}/Threadgarden_0.3.0_x64_en-US.msi`,
         },
         'darwin-aarch64': { signature: 'sig-mac', url: `${BASE}/Threadgarden_aarch64.app.tar.gz` },
         'linux-x86_64': {
@@ -136,7 +157,12 @@ describe('makeManifest', () => {
       files: files.filter((f) => !f.includes('AppImage')),
       sigs,
     });
-    expect(Object.keys(m.platforms)).toEqual(['windows-x86_64', 'darwin-aarch64']);
+    expect(Object.keys(m.platforms)).toEqual([
+      'windows-x86_64',
+      'windows-x86_64-nsis',
+      'windows-x86_64-msi',
+      'darwin-aarch64',
+    ]);
     expect(checkManifest(m, '0.3.0', files)).toEqual(['linux-x86_64 is missing']);
   });
 });

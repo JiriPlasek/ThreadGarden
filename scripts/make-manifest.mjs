@@ -10,9 +10,17 @@ import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-/** Which file updates each platform: the NSIS installer on Windows, the app archive on macOS, the AppImage on Linux. */
+/**
+ * Which file updates each platform: the NSIS installer on Windows, the app
+ * archive on macOS, the AppImage on Linux. The updater looks for
+ * `<os>-<arch>-<installer>` first, so an app installed from the MSI gets the
+ * MSI (not the NSIS installer, which would install a second copy beside it);
+ * plain `windows-x86_64` is what apps without an installer type ask for.
+ */
 const UPDATER_FILES = {
   'windows-x86_64': (f) => /_x64-setup\.exe$/.test(f),
+  'windows-x86_64-nsis': (f) => /_x64-setup\.exe$/.test(f),
+  'windows-x86_64-msi': (f) => /_x64_[A-Za-z-]+\.msi$/.test(f),
   'darwin-aarch64': (f) => /\.app\.tar\.gz$/.test(f),
   'linux-x86_64': (f) => /\.AppImage$/.test(f),
 };
