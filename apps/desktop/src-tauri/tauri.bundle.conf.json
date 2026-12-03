@@ -8,6 +8,11 @@
     "resources": {
       "../../../packages/service/dist/service.mjs": "service/service.mjs",
       "../../../packages/service/dist/node_modules/": "service/node_modules/"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
     }
   }
 }
