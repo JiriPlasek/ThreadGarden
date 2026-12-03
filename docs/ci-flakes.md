@@ -180,7 +180,7 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
   window resized, the layout settling a frame later), the preview stayed
   where it was, hidden or above the badge.
 - **Status:** fixed (PR #100). The list keeps a scroll it has not heard of yet
-  (`message-list.spec.ts` holds the service's messages to land one in
+  (`message-scroll.spec.ts` holds the service's messages to land one in
   between); a preview follows its badge every frame. The test sends each
   message once the turn before has ended, and scrolls up to the badge.
 - **Do:** if it fails again, it is a new cause; download the artifact.
