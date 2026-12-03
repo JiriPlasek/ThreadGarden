@@ -92,9 +92,17 @@ describe.skipIf(!hasGit)('gitState', () => {
     });
   });
 
-  it('a detached HEAD has no branch', async () => {
+  it('a detached HEAD has no branch, and names its commit', async () => {
     git(repo, 'checkout', '--detach');
-    expect(await gitState(repo)).toEqual({ kind: 'clean', branch: null, origin: bare });
+    const sha = git(repo, 'rev-parse', 'HEAD').trim();
+    expect(await gitState(repo)).toEqual({ kind: 'clean', branch: null, origin: bare, sha });
+  });
+
+  it('a detached HEAD with changes names its commit too', async () => {
+    git(repo, 'checkout', '--detach');
+    writeFileSync(join(repo, 'a.txt'), 'changed\n');
+    const sha = git(repo, 'rev-parse', 'HEAD').trim();
+    expect(await gitState(repo)).toMatchObject({ kind: 'dirty', branch: null, sha });
   });
 
   it('a repo without a remote has origin null', async () => {

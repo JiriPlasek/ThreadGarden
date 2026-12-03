@@ -12,6 +12,8 @@ const MACHINE = 'Ubuntu';
 /** A This PC chat no other spec opens (the remote mock's own ids stop at session-19). */
 const CHAT = 'session-995';
 const NOTE = '[Threadgarden] This chat moved from';
+/** The name the chat is given before it moves: it goes along. */
+const NAME = 'Moving day';
 const REPLY = 'This is the Threadgarden mock service answering.';
 
 /** Forgets every paired machine, so the specs after this one see This PC only. */
@@ -34,6 +36,8 @@ test.afterEach(async () => {
   // The mock's test reset: a move that failed half-way leaves no chat moved away from This PC
   // (the specs after this one count This PC's chats).
   await serviceCall('mock.forgetMoves', {});
+  // The name and pin the spec gave the chat.
+  await serviceCall('meta.update', { sessionId: CHAT, customTitle: null, pinned: false });
   await forgetMachines();
   await resetTabs();
   await markAllSeen();
@@ -78,7 +82,7 @@ const moveTo = async (page: Page, machine: string): Promise<void> => {
   await expect(dialog).toBeHidden();
 };
 
-test('move a This PC chat to Ubuntu and back: one chat, its history, the first notes', async ({
+test('move a This PC chat to Ubuntu and back: one chat, its history, its name and pin, the first notes', async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -97,6 +101,8 @@ test('move a This PC chat to Ubuntu and back: one chat, its history, the first n
     .filter((i) => i.kind === 'user')
     .at(-1)!
     .text!.slice(0, 40);
+  // Renamed and pinned here: both go along, and come back as they are then.
+  await serviceCall('meta.update', { sessionId: CHAT, customTitle: NAME, pinned: true });
 
   await (await chatRow(page, CHAT)).click();
   await expect(tab).toHaveAttribute('data-tab', CHAT);
@@ -117,6 +123,13 @@ test('move a This PC chat to Ubuntu and back: one chat, its history, the first n
   await chatRow(page, CHAT);
   await expect(row).toHaveCount(1);
   await expect(row.getByText(MACHINE, { exact: true })).toBeVisible();
+  await expect(row.getByText(NAME)).toBeVisible();
+  await expect(row.getByLabel('Pinned')).toBeVisible();
+
+  // Unpinned on Ubuntu: This PC's pin from before must not come back with it.
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Unpin' }).click();
+  await expect(row.getByLabel('Pinned')).toHaveCount(0);
 
   // And back, once the note's turn has ended (a chat mid-turn can't move): one chat on This PC
   // again, with the turn it had on Ubuntu and a second note.
@@ -132,4 +145,6 @@ test('move a This PC chat to Ubuntu and back: one chat, its history, the first n
   await chatRow(page, CHAT);
   await expect(row).toHaveCount(1);
   await expect(row.getByText(MACHINE, { exact: true })).toHaveCount(0);
+  await expect(row.getByText(NAME)).toBeVisible();
+  await expect(row.getByLabel('Pinned')).toHaveCount(0);
 });

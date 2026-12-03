@@ -1585,8 +1585,8 @@ target, both read-only):
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;
-  otherwise `clean` or `dirty` with the branch (null when detached), the
-  origin URL, the changed files (untracked, non-ignored ones included) and the
+  otherwise `clean` or `dirty` with the branch (null when detached; then
+  `sha`, the commit, optional with no protocol bump), the origin URL, the changed files (untracked, non-ignored ones included) and the
   commits not pushed: those the upstream lacks, or with no upstream those on
   no remote branch. A git failure is an error, never "clean".
 - **The folder there:** a recent folder (or `<Create in>/<repo name>`) whose
@@ -1674,14 +1674,35 @@ which talks to both services; neither service calls the other.
    target's own reset, a timed one keeps its time. While a chat is locked or
    away, its sends stay pending on the source rather than fire into it. The
    **draft** follows too.
-   Threadgarden's other metadata (custom title, bucket, pin, hold) stays with
-   the old copy.
+   The chat's **name, pin and bucket** (with its hold) follow it as well, set
+   on the target with `meta.update` and `chat.setBucket` (no protocol
+   change): read from the source's `sessions.summaries` while the chat is
+   locked, just before the commit, and set once markMoved is done or has
+   failed (not after `EXPIRED`: the copy on the target is left as it was),
+   before the first note. Only what the target lists otherwise is set, every
+   value explicitly, so nothing left from an earlier stay there remains. The
+   name: a custom name the target had goes first; only a name the target
+   doesn't then show on its own is set as the chat's custom name (and, should
+   that go wrong part way, the carried name all the same). A target that
+   hasn't listed the chat yet (its commit answered `summary: null`) is asked
+   again, three times in all; one that still doesn't gets the pin only, since
+   it can't say which name it would show and refuses the bucket of a chat it
+   can't list (`NOT_FOUND`). A name the
+   target shows too (the first message, Claude Code's own title, the name
+   Threadgarden gave it when it lived there) stays automatic, so naming goes
+   on after a move back; Threadgarden's generated name on a machine the chat
+   never lived on becomes its custom name there (no method sets a generated
+   one). The first note is a message, so it brings an archived or on-hold
+   chat back to Active (R36). Other metadata (unread, the naming schedule)
+   stays with the old copy.
 6. The **tab** follows the chat to the target.
 7. **Claude's first note:** one user message sent in the chat on the target,
    whose first line is `[Threadgarden] This chat moved from ‹source› to
    ‹target›.` (`move/note.ts`). It names the folder, the repo and the branch,
    asks Claude to clone the repo into the folder if it is empty (`git clone
-   ‹origin› .`), else fetch, and then check out the branch, never to stash, reset, overwrite or switch a working
+   ‹origin› .`), else fetch, and then check out the branch (a detached
+   HEAD: its commit; one not pushed, moved anyway, is only on the source, so
+   the note says so and asks Claude to stop and ask), never to stash, reset, overwrite or switch a working
    copy with changes or one other chats use (stop and ask instead), and says
    what Move anyway left behind. The chat shows it with a small **Sent by
    Threadgarden** label and no Fork. If it fails to send, the chat on the

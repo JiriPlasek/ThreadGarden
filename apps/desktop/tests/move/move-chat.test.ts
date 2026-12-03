@@ -2,6 +2,7 @@ import {
   MOVE_CAPABILITY,
   MOVE_ERRORS,
   POWER_CAPABILITY,
+  type ChatSummary,
   type GitState,
   type MachinePowerStatus,
   type PowerConfig,
@@ -84,6 +85,10 @@ const start = async (
     localMove?: boolean;
     source?: Record<string, Handler>;
     target?: Record<string, Handler>;
+    /** The chat as the source lists it (its name, pin, bucket). */
+    chat?: Partial<ChatSummary>;
+    /** The chat as the target lists it: answered by the commit, and by `sessions.summaries` after. */
+    there?: Partial<ChatSummary>;
   } = {},
 ) => {
   const log: string[] = [];
@@ -128,6 +133,7 @@ const start = async (
         'scheduled.cancel': () => ({}),
         'drafts.get': () => ({ text: 'half a thought' }),
         'chat.send': () => ({ queued: false }),
+        'sessions.summaries': () => ({ items: [summary('s1', o.chat)] }),
         ...o.source,
       });
       // The scheduled store lists every chat's ({}); only the move lists s1's.
@@ -150,10 +156,15 @@ const start = async (
       record('target', s, {
         'move.target': () => ({ folder: TARGET_FOLDER, matched: true, inUse: null }),
         'move.importPart': () => ({}),
-        'move.commit': (p) => ({ summary: summary('s1', { cwd: (p as P).cwd as string }) }),
+        'move.commit': (p) => ({
+          summary: summary('s1', { cwd: (p as P).cwd as string, ...o.there }),
+        }),
         'scheduled.create': (p) => pending(p as Partial<ScheduledSend>),
         'drafts.set': () => ({}),
         'chat.send': () => ({ queued: false }),
+        'meta.update': () => ({}),
+        'chat.setBucket': () => ({ updated: 1, skipped: [] }),
+        'sessions.summaries': () => ({ items: [summary('s1', o.there)] }),
         ...o.target,
       });
       if (o.off) s.refuse = true;
@@ -205,6 +216,8 @@ describe('MoveChat', () => {
       'target move.importPart',
       'source move.exportPart',
       'target move.importPart',
+      // The chat's name, pin and bucket, read while it is locked; the target shows them alike.
+      'source sessions.summaries',
       'target move.commit',
       'source move.markMoved',
       'source scheduled.list',
@@ -212,6 +225,7 @@ describe('MoveChat', () => {
       'target drafts.set',
       'target chat.send',
     ]);
+    expect(paramsOf(server, 'sessions.summaries')).toEqual([{ sessionIds: ['s1'] }]);
     const { exportId } = paramsOf(server, 'move.exportBegin')[0]!;
     expect(exportId).toMatch(/^[0-9a-f-]{36}$/);
     expect(paramsOf(server, 'move.exportBegin')[0]).toEqual({ sessionId: 's1', exportId });
@@ -1081,6 +1095,30 @@ describe('MoveChat', () => {
     ]);
   });
 
+  it('a detached HEAD: the note names its commit', async () => {
+    const sha = '3f2c9e1a7b0d4c5e6f708192a3b4c5d6e7f80912';
+    const { move, remote } = await start({
+      git: { kind: 'clean', branch: null, origin: ORIGIN, sha },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    const [{ text }] = paramsOf(remote, 'chat.send') as [{ text: string }];
+    expect(text).toContain(`the chat was on commit \`${sha}\` (a detached HEAD)`);
+    expect(text).toContain(`2. Check out commit \`${sha}\`.`);
+  });
+
+  it('a detached HEAD not pushed, moved anyway: the note says to stop and ask', async () => {
+    const sha = '3f2c9e1a7b0d4c5e6f708192a3b4c5d6e7f80912';
+    const { move, remote } = await start({
+      git: { kind: 'dirty', branch: null, origin: ORIGIN, changed: 0, unpushed: 1, sha },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: true });
+    const [{ text }] = paramsOf(remote, 'chat.send') as [{ text: string }];
+    expect(text).toContain('That commit was not pushed: it is only on This PC.');
+    expect(text).not.toContain('Check out commit');
+  });
+
   it('askToPush sends the request in the chat and moves nothing', async () => {
     const dirty: GitState = {
       kind: 'dirty',
@@ -1133,4 +1171,210 @@ describe('a source that is away', () => {
     expect(remote.calls('move.markMoved')).toHaveLength(1);
     expect(app.interaction.pendingMarks).toEqual({});
   }, 20_000);
+});
+
+describe("the chat's name, pin and bucket follow it", () => {
+  const HOLD = { holdUntil: Date.now() + 86_400_000, holdNote: 'waiting for Petr' };
+
+  it('a renamed, pinned chat on hold is so on the target, before the note', async () => {
+    const { move, log, remote } = await start({
+      chat: { title: 'Fix the usage bar', pinned: true, bucket: 'onHold', ...HOLD },
+      // The target names it by its first message.
+      there: { title: 'hello' },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+
+    expect(move.state).toBe('done');
+    expect(paramsOf(remote, 'meta.update')).toEqual([
+      // Its own name there first (a name left from an earlier stay goes), then the one it had.
+      { sessionId: 's1', pinned: true, customTitle: null },
+      { sessionId: 's1', customTitle: 'Fix the usage bar' },
+    ]);
+    expect(paramsOf(remote, 'chat.setBucket')).toEqual([
+      { sessionIds: ['s1'], bucket: 'onHold', ...HOLD },
+    ]);
+    // After the commit and the old copy hidden; before the note, which starts a turn.
+    const at = (entry: string) => log.indexOf(entry);
+    expect(at('target meta.update')).toBeGreaterThan(at('source move.markMoved'));
+    expect(at('target chat.setBucket')).toBeGreaterThan(at('source move.markMoved'));
+    expect(at('target chat.send')).toBeGreaterThan(at('target chat.setBucket'));
+  });
+
+  it('a name the target shows on its own stays automatic there; a stale pin and bucket go', async () => {
+    // Back where it lived before: the copy here still has the name, pin and bucket of then.
+    const { move, remote } = await start({
+      chat: { title: 'Usage bar colours', pinned: false, bucket: 'active' },
+      there: { title: 'Old name', pinned: true, bucket: 'archived' },
+      target: {
+        // Without the old custom name, its own (generated) name is the one the source showed.
+        'sessions.summaries': () => ({ items: [summary('s1', { title: 'Usage bar colours' })] }),
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+
+    expect(paramsOf(remote, 'meta.update')).toEqual([
+      { sessionId: 's1', pinned: false, customTitle: null },
+    ]);
+    expect(paramsOf(remote, 'chat.setBucket')).toEqual([{ sessionIds: ['s1'], bucket: 'active' }]);
+  });
+
+  it('only a pin that differs: the name is left alone', async () => {
+    const { move, remote } = await start({ chat: { pinned: true } });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(remote, 'meta.update')).toEqual([{ sessionId: 's1', pinned: true }]);
+    expect(remote.calls('chat.setBucket')).toHaveLength(0);
+  });
+
+  it('a target that lists the chat only after the commit: asked again, then it gets all three', async () => {
+    let asked = 0;
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar', pinned: true, bucket: 'archived' },
+      target: {
+        'move.commit': () => ({ summary: null }),
+        // Indexed by the second time it is asked; its own name is its first message.
+        'sessions.summaries': () => ({
+          items: ++asked < 2 ? [] : [summary('s1', { title: 'hello' })],
+        }),
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(remote, 'meta.update')).toEqual([
+      { sessionId: 's1', pinned: true, customTitle: null },
+      { sessionId: 's1', customTitle: 'Fix the usage bar' },
+    ]);
+    expect(paramsOf(remote, 'chat.setBucket')).toEqual([
+      { sessionIds: ['s1'], bucket: 'archived' },
+    ]);
+  });
+
+  it('a target that never lists the chat gets its pin only: no name made custom, no bucket it would refuse', async () => {
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar', pinned: true, bucket: 'archived' },
+      target: {
+        'move.commit': () => ({ summary: null }),
+        'sessions.summaries': () => ({ items: [] }),
+        // As the service answers for a chat it can't list.
+        'chat.setBucket': () => ({
+          updated: 0,
+          skipped: [{ sessionId: 's1', reason: 'NOT_FOUND' }],
+        }),
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(move.state).toBe('done');
+    // Asked a few times (3), then let go: the name may be one it shows on its own once indexed.
+    expect(remote.calls('sessions.summaries')).toHaveLength(3);
+    expect(paramsOf(remote, 'meta.update')).toEqual([{ sessionId: 's1', pinned: true }]);
+    expect(remote.calls('chat.setBucket')).toHaveLength(0);
+  });
+
+  it('the custom name cleared but the re-read failing: the carried name is set all the same', async () => {
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar' },
+      there: { title: 'Old name' },
+      target: {
+        'sessions.summaries': () => {
+          throw new RpcFail('TIMEOUT', 'no answer');
+        },
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(remote, 'meta.update')).toEqual([
+      { sessionId: 's1', pinned: false, customTitle: null },
+      { sessionId: 's1', pinned: false, customTitle: 'Fix the usage bar' },
+    ]);
+  });
+
+  it('the custom name cleared but setting the carried one failing once: it is tried again', async () => {
+    let updates = 0;
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar' },
+      there: { title: 'Old name' },
+      target: {
+        'meta.update': () => {
+          if (++updates === 2) throw new RpcFail('INTERNAL', 'db locked');
+          return {};
+        },
+        'sessions.summaries': () => ({ items: [summary('s1', { title: 'hello' })] }),
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(remote, 'meta.update').at(-1)).toEqual({
+      sessionId: 's1',
+      pinned: false,
+      customTitle: 'Fix the usage bar',
+    });
+  });
+
+  it('a name, pin or bucket the target refuses does not fail the move', async () => {
+    const { move, remote, app } = await start({
+      chat: { title: 'Fix the usage bar', pinned: true, bucket: 'archived' },
+      target: {
+        'meta.update': () => {
+          throw new RpcFail('INTERNAL', 'db locked');
+        },
+        'chat.setBucket': () => {
+          throw new RpcFail('INTERNAL', 'db locked');
+        },
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(move.state).toBe('done');
+    expect(app.tabs.open).toEqual([`${M1}/s1`]);
+    expect(remote.calls('chat.send')).toHaveLength(1);
+  });
+
+  it('a source that cannot say them: the move goes on without them', async () => {
+    const { move, remote } = await start({
+      source: {
+        'sessions.summaries': () => {
+          throw new RpcFail('INTERNAL', 'db locked');
+        },
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(move.state).toBe('done');
+    expect(remote.calls('meta.update')).toHaveLength(0);
+    expect(remote.calls('chat.setBucket')).toHaveLength(0);
+  });
+
+  it('the old copy still shown (markMoved failed): they follow all the same', async () => {
+    const { move, remote } = await start({
+      chat: { pinned: true },
+      source: {
+        'move.markMoved': () => {
+          throw new RpcFail('INTERNAL', 'db locked');
+        },
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(move.oldCopyShown).toBe(true);
+    expect(paramsOf(remote, 'meta.update')).toEqual([{ sessionId: 's1', pinned: true }]);
+  });
+
+  it('EXPIRED: the copy on the target is left as it was', async () => {
+    const { move, remote } = await start({
+      chat: { title: 'Fix the usage bar', pinned: true, bucket: 'archived' },
+      source: {
+        'move.markMoved': () => {
+          throw new RpcFail(MOVE_ERRORS.expired, 'This chat went on here');
+        },
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(move.state).toBe('failed');
+    expect(remote.calls('meta.update')).toHaveLength(0);
+    expect(remote.calls('chat.setBucket')).toHaveLength(0);
+  });
 });
