@@ -312,6 +312,8 @@ export const setupTwoMachines = async (
     await vi.waitFor(() => expect(app.machines.get(M1)?.status).toBe('on'));
   const status = o.m1Status ?? 'on';
   if (status !== 'on') {
+    // Locked for good: a 4404 is tried once more with the token handed over again.
+    if (status === 'locked') remote.refuseWith = RELAY_CLOSE.locked;
     remote.drop(RELAY_CLOSE[status]);
     await vi.waitFor(() => expect(app.machines.get(M1)?.status).toBe(status));
   }
