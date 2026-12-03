@@ -172,6 +172,18 @@ describe('githubStatus', () => {
   });
 });
 
+describe('githubStatus on a timeout', () => {
+  it('says gh did not answer, not that the sign-in is missing', async () => {
+    const t = fakeTools([{ cmd: 'gh', match: AUTH, result: { code: -1, stderr: 'timed out' } }]);
+    for (const platform of ['linux', 'win32'] as const) {
+      const status = await githubStatus(t, platform);
+      expect(status.ready).toBe(false);
+      expect(status.problem).toMatch(/did not answer in time/);
+      expect(status.problem).not.toMatch(/auth login/);
+    }
+  });
+});
+
 describe('listRepos', () => {
   const repo = (full: string, at: string, priv = false) => ({
     full_name: full,

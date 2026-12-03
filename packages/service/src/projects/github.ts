@@ -156,11 +156,13 @@ export const githubStatus = async (
   const problem =
     r.code === 127
       ? 'GitHub CLI (gh) is not installed on this machine.'
-      : platform === 'win32'
-        ? 'Run gh auth login on this machine (over Remote Desktop).'
-        : /keyring/i.test(r.stderr)
-          ? 'gh cannot read its keyring. Run gh auth login --insecure-storage on this machine (over SSH).'
-          : 'Run gh auth login on this machine (over SSH).';
+      : r.code === -1 && r.stderr === 'timed out'
+        ? "gh did not answer in time. Check this machine's network and try again."
+        : platform === 'win32'
+          ? 'Run gh auth login on this machine (over Remote Desktop).'
+          : /keyring/i.test(r.stderr)
+            ? 'gh cannot read its keyring. Run gh auth login --insecure-storage on this machine (over SSH).'
+            : 'Run gh auth login on this machine (over SSH).';
   return { ready: false, login: null, problem };
 };
 
