@@ -1,7 +1,7 @@
 /** Runs outside the service: installing replaces the Node process which launched it. */
 export const WINDOWS_APPLY_SCRIPT = String.raw`param(
   [string]$installSh, [string]$version, [string]$from,
-  [string]$installBase, [string]$updateDir, [int]$timeoutS = 90
+  [string]$installBase, [string]$updateDir, [int]$timeoutS = 90, [int]$installTimeoutS = 300
 )
 $ErrorActionPreference = 'Stop'
 $last = Join-Path $updateDir 'last.json'
@@ -50,7 +50,7 @@ try {
   $null = $installer.Handle
   # The parameterless overload also drains redirected streams, which descendants
   # may still hold. The timed overload waits only for this process to exit.
-  if (-not $installer.WaitForExit(300000)) {
+  if (-not $installer.WaitForExit($installTimeoutS * 1000)) {
     try { $installer.Kill() } catch {}
     Rollback 'install'
   }

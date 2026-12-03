@@ -670,7 +670,8 @@ down** and **Unreachable**; hover over the state to see "Shuts down in 42 min".
 window closed. You can change it only while the machine is On. A machine is busy while a chat on it is mid-turn, while a
 background agent a chat started is still running, or while a Claude Code
 session Threadgarden did not start is working (the last one is only seen while
-the "external sessions" polling setting is on). A chat waiting for your answer
+the "external sessions" polling setting is on). It is also busy while it
+updates itself from Settings → Machines. A chat waiting for your answer
 counts as idle, and a dev server or file watcher left running by a chat does not
 keep the machine awake.
 
@@ -1009,8 +1010,10 @@ machine updates itself:
 1. It downloads the release from GitHub and checks it against the published
    checksum.
 2. It installs it next to the old version and restarts. The card shows
-   Downloading, Installing and Restarting while it goes, and ends with
-   "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Starting, Downloading, Installing and Restarting while it goes, and ends
+   with "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Restarting shows once the service has gone down; until then the install
+   is still at work.
 3. If the new version does not answer within about 90 seconds, the machine
    goes back to the previous one and the card says what failed.
 
@@ -1018,7 +1021,9 @@ If chats are working on the machine, Threadgarden asks first: the restart
 stops them (they become resumable afterwards, as after any restart).
 **Update anyway** goes ahead. A machine that is Off can be updated too: the
 button turns it on first, if it has power control. Without power control the
-button is disabled, and the card says "Turn it on to update".
+button is disabled, and the card says "Turn it on to update". A machine that
+needs pairing again says "Pair it again to update", and one whose address
+answers as a different machine says "Check its address to update".
 
 Two steps of the install need `sudo`: lingering (so the service starts at
 boot) and the rule that lets idle shutdown power the machine off. An update
@@ -1028,7 +1033,8 @@ power off). The update still counts as done, and the card says which step was
 skipped and what to run: `~/.local/share/threadgarden-headless/current/install.sh`
 once over SSH. The card says so only when the step is known to be missing: on
 a system with no polkit rules directory, or where neither the rule nor polkit
-can tell, the only word is in `install.log`.
+can tell, the only word is in `install.log`. Once the step is in place (running
+`install.sh` restarts the service), the note goes away.
 
 If an update fails, the card says why (the download, the checksum, the
 unpacking, the install or the start) and the machine is on, or back on, its

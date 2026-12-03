@@ -162,6 +162,14 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Status:** open; seen once, passed on re-run.
 - **Do:** rerun the failed job.
 
+## Windows: `pty.real-module.test.ts` real command
+
+- **Test and job:** "runs a real command in a PTY", exit code -2147483644
+  instead of 0 (pty.real-module.test.ts:56), in `check (windows-latest)` (PR
+  #90, 2026-12-02).
+- **Status:** open; seen once, passed on the next run of the PR.
+- **Do:** rerun the failed job.
+
 ## Windows: `titles.test.ts` refinement naming call
 
 - **Test and job:** "after the first turn a small model names the chat

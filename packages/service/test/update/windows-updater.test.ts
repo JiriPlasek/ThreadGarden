@@ -101,6 +101,7 @@ describe('native Windows updates', () => {
       installBase,
       join(dataDir, 'update'),
       '90',
+      '300',
     ]);
     expect(r.stages.map((s) => s.state === 'running' && s.stage)).toEqual([
       'downloading',

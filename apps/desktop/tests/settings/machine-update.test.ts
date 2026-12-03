@@ -186,11 +186,35 @@ describe('Settings → Machines → updating', () => {
     });
     say(running('installing'));
     await card.findByText('Installing…');
+    // The install itself runs until the service goes down for its restart.
     say(running('restarting'));
+    await waitFor(() => expect(env.app.machineUpdates.stage(M1)).toBe('restarting'));
+    expect(card.getByRole('status').textContent).toBe('Installing…');
+    env.remote.drop();
     await card.findByText('Restarting…');
+    // Back, and (as its hello would say) on the new version.
+    await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('on'), { timeout: 10_000 });
     env.app.machines.get(M1)!.version = '0.7.1';
     say({ state: 'done', version: '0.7.1', from: '0.7.0', skipped: [] });
     await card.findByText('Threadgarden 0.7.1 ✓');
+  });
+
+  it('shows Starting… from the press until the machine answers', async () => {
+    const env = await start();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const answer = env.remote.handlers['update.start']!;
+    env.remote.handlers['update.start'] = async (p: unknown) => {
+      await gate;
+      return answer(p);
+    };
+    env.say.status = { state: 'running', version: '0.7.1', from: '0.7.0', stage: 'downloading' };
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    expect((await card.findByRole('status')).textContent).toBe('Starting…');
+    expect(card.queryByRole('button', { name: /Update to/ })).toBeNull();
+    release();
+    await card.findByText('Downloading 0.7.1…');
   });
 
   it('Downloading names the running update, not the latest release', async () => {
@@ -277,6 +301,21 @@ describe('Settings → Machines → updating', () => {
       true,
     );
     expect(card.getByText('Turn it on to update')).toBeTruthy();
+  });
+
+  it.each([
+    ['locked', 'Pair it again to update'],
+    ['refused', 'Pair it again to update'],
+    ['mismatch', 'Check its address to update'],
+  ] as const)('%s: disabled, with a hint of its own', async (status, hint) => {
+    const env = await start();
+    env.app.machines.get(M1)!.status = status;
+    const card = await openSettings(env);
+    expect((card.getByRole('button', { name: updateButton }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(card.getByText(hint)).toBeTruthy();
+    expect(card.queryByText('Turn it on to update')).toBeNull();
   });
 
   it('an Off machine with power control shows an enabled Update', async () => {
