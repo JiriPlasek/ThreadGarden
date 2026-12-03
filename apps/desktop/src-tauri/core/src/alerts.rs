@@ -1,8 +1,9 @@
 //! Alert links: the core's own link to each paired machine with a token,
 //! separate from the screens' relays, so the phone knows a chat needs you (or
-//! finished) with no screen open. Machines send `needsYou` and `chatFinished`
-//! to every device already; these links listen for them and drop everything
-//! else (the chats' streamed output) unread and unstored.
+//! finished) with no screen open. A link's `hello` asks the machine for only
+//! the events it alerts on (`ALERT_EVENTS`: `needsYou`, `chatFinished`), so
+//! the chats' streamed output never goes over mobile data. A machine from
+//! before that sends every event anyway: the rest is dropped unread and unstored.
 //!
 //! As the desktop's `notifications.ts` (Rulings R12, R13): every live
 //! `needsYou` alerts when the `notifications` setting is on, every
@@ -47,6 +48,13 @@ const LINK_MAX_FRAME: usize = 100 * 1024 * 1024;
 /// The longest a ping or `hello` may take to go out (a few bytes: longer means the link backed up).
 const SEND_WAIT: Duration = Duration::from_secs(1);
 const HELLO_ID: u64 = 1;
+/// The events a link alerts on, and as what: the only ones it reads, and the
+/// only ones its `hello` asks the machine for. An event read from anywhere
+/// else would never arrive from a machine that honours the list.
+const ALERT_EVENTS: [(&str, AlertKind); 2] = [
+    ("needsYou", AlertKind::NeedsYou),
+    ("chatFinished", AlertKind::Finished),
+];
 /// What a machine that refused this device is reported as.
 pub const REFUSED: &str = "refused: pair again";
 
@@ -408,8 +416,7 @@ impl Alerts {
         network: &mut watch::Receiver<u64>,
         backoff: &mut Backoff,
     ) -> End {
-        let hello = json!({ "id": HELLO_ID, "method": "hello",
-                            "params": { "protocolVersion": PROTOCOL_VERSION, "client": "threadgarden-phone-core" } });
+        let hello = hello();
         // A ping at once too: its pong, with the hello's answer, proves the link.
         for frame in [
             Message::text(hello.to_string()),
@@ -505,7 +512,7 @@ impl Alerts {
     /// Reads a frame: the `hello` answer, or an event to alert.
     fn read(&self, machine_id: &str, frame: &str) -> Read {
         let parsed = match event_name(frame) {
-            Some("needsYou" | "chatFinished") => serde_json::from_str::<Value>(frame).ok(),
+            Some(name) if alert_kind(name).is_some() => serde_json::from_str::<Value>(frame).ok(),
             // Streamed output and every other event: dropped, unread.
             Some(_) => return Read::Other,
             // Not written as the service writes events: an answer, or keys another way round.
@@ -520,10 +527,8 @@ impl Alerts {
                 Err(version.clone())
             });
         }
-        let kind = match v["event"].as_str() {
-            Some("needsYou") => AlertKind::NeedsYou,
-            Some("chatFinished") => AlertKind::Finished,
-            _ => return Read::Other,
+        let Some(kind) = v["event"].as_str().and_then(alert_kind) else {
+            return Read::Other;
         };
         let data = &v["data"];
         if let Some(session_id) = data["sessionId"].as_str() {
@@ -605,6 +610,23 @@ fn describe(e: &LinkError) -> String {
         LinkError::Refused(status) => format!("HTTP {status}"),
         LinkError::Unreachable(why) => why.clone(),
     }
+}
+
+/// What `event` alerts as, if it does (`ALERT_EVENTS`).
+fn alert_kind(event: &str) -> Option<AlertKind> {
+    ALERT_EVENTS
+        .iter()
+        .find(|(name, _)| *name == event)
+        .map(|(_, kind)| *kind)
+}
+
+/// A link's `hello`: with the events it alerts on, the only ones the machine
+/// sends it then (an older machine ignores the list and sends them all).
+fn hello() -> Value {
+    let events: Vec<&str> = ALERT_EVENTS.iter().map(|(name, _)| *name).collect();
+    json!({ "id": HELLO_ID, "method": "hello",
+            "params": { "protocolVersion": PROTOCOL_VERSION, "client": "threadgarden-phone-core",
+                        "events": events } })
 }
 
 /// The event name of a frame the service wrote (`{"event":"<name>",…}`), read
@@ -695,6 +717,56 @@ mod tests {
             got.push(session_id);
         }
         assert_eq!(got, ["s1", "s1", "s2"]);
+    }
+
+    /// What the link's `hello` asks for is exactly what alerts: an event read
+    /// but not asked for would never come from a machine that honours the list.
+    #[test]
+    fn the_hello_asks_for_every_event_that_alerts_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let alerts = for_tests(dir.path());
+        alerts
+            .store
+            .add_machine(crate::store::StoredMachine {
+                id: "m1".into(),
+                name: "Desk".into(),
+                address: "192.0.2.10".into(),
+                port: 47380,
+                fingerprint: "AB:CD".into(),
+                cert_der: String::new(),
+                device_id: "d1".into(),
+                added_at: 1,
+            })
+            .unwrap();
+        // (Both alert by default.)
+        let alerted = |event: &str| {
+            let mut events = alerts.events.subscribe();
+            let frame = json!({ "event": event, "data": { "sessionId": "s1", "title": "T" } });
+            alerts.read("m1", &frame.to_string());
+            matches!(events.try_recv(), Ok(CoreEvent::Alert { .. }))
+        };
+        let asked: Vec<String> = hello()["params"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(asked, ["needsYou", "chatFinished"]);
+        for event in &asked {
+            assert!(alerted(event), "{event} is asked for but doesn't alert");
+        }
+        // Every other event the machines send: none alerts, so none is asked for.
+        for event in [
+            "chat.items",
+            "chat.status",
+            "chat.tasks",
+            "sessions.changed",
+            "settings.changed",
+            "usage.changed",
+            "update.progress",
+        ] {
+            assert!(!alerted(event), "{event} alerts but isn't asked for");
+        }
     }
 
     #[test]

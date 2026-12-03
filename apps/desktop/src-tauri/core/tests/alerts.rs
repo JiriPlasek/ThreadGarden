@@ -200,6 +200,43 @@ fn an_event_alerts_once() {
     core.stop();
 }
 
+/// The `hello` params the machine received, in order.
+fn hellos(machine: &FakeMachine) -> Vec<Value> {
+    machine
+        .frames()
+        .iter()
+        .filter_map(|f| serde_json::from_str::<Value>(f).ok())
+        .filter(|v| v["method"] == "hello")
+        .map(|v| v["params"].clone())
+        .collect()
+}
+
+#[test]
+fn the_link_asks_only_for_the_events_it_alerts_on_and_a_screen_for_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let desk = FakeMachine::start(Behaviour::default());
+    block_on(async {
+        pair(&core, &desk).await;
+        linked(&core, &desk).await;
+        // The machine sends this link nothing else: no streamed output on mobile data.
+        assert_eq!(
+            hellos(&desk)[0],
+            json!({ "protocolVersion": 16, "client": "threadgarden-phone-core",
+                    "events": ["needsYou", "chatFinished"] })
+        );
+        // A screen's hello goes to the machine as the screen wrote it: every event.
+        let protocols = [format!("threadgarden.{}", core.token())];
+        let mut screen = support::open_with(core.port(), "/relay?machine=machine-desk", &protocols)
+            .await
+            .unwrap();
+        let params = json!({ "protocolVersion": 16, "client": "threadgarden-desktop" });
+        call(&mut screen, 7, "hello", params.clone()).await;
+        assert_eq!(hellos(&desk)[1..], [params]);
+    });
+    core.stop();
+}
+
 #[test]
 fn an_alert_names_the_machine_as_it_is_called_now() {
     let dir = tempfile::tempdir().unwrap();
