@@ -27,6 +27,11 @@ export const MachineInfoSchema = z.object({
    * Absent everywhere else, and from machines that predate it.
    */
   host: z.enum(['wsl']).optional(),
+  /**
+   * The CPU architecture (`x64`, `arm64`), so a card can say why a machine can't
+   * update itself. Absent from machines that predate it.
+   */
+  arch: z.string().optional(),
 });
 export type MachineInfo = z.infer<typeof MachineInfoSchema>;
 
@@ -62,6 +67,13 @@ export const PairedMachineSchema = z.object({
 export type PairedMachine = z.infer<typeof PairedMachineSchema>;
 
 /** Where a paired machine's listener is: an IP address or a host name (`ubuntu-pc.local`). */
+/** The port a machine listens on for paired devices unless told otherwise. */
+export const REMOTE_PORT = 47380;
+/** The WebSocket subprotocol of a device being paired (only `hello`, `pair.proof`, `pair.claim`). */
+export const PAIR_PROTOCOL = 'threadgarden-pair';
+/** A paired device's subprotocol: this prefix, then its token. */
+export const DEVICE_PROTOCOL_PREFIX = 'threadgarden-device.';
+
 export const MachineAddressSchema = z
   .string()
   .trim()

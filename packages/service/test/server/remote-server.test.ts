@@ -17,6 +17,7 @@ import {
   PAIRING_SOCKET_TTL_MS,
   REMOTE_HANDSHAKE_TIMEOUT_MS,
   REMOTE_MAX_CONNECTIONS,
+  REMOTE_MAX_CONNECTIONS_PER_IP,
   REMOTE_PORT,
   startRemoteServer,
 } from '../../src/server/remote-server.js';
@@ -391,22 +392,54 @@ describe('remote server', () => {
 
   it(`accepts at most ${REMOTE_MAX_CONNECTIONS} connections per address`, async () => {
     expect(REMOTE_MAX_CONNECTIONS).toBe(64);
+    // All from one test address: the per-IP cap is lifted to see the address's own.
+    const all = await startAnother({ maxConnectionsPerIp: REMOTE_MAX_CONNECTIONS + 1 });
     const sockets: Socket[] = [];
     try {
       for (let i = 0; i < REMOTE_MAX_CONNECTIONS; i++) {
         sockets.push(
           await new Promise<Socket>((resolve, reject) => {
-            const sock = connect(s.port, '127.0.0.1', () => resolve(sock));
+            const sock = connect(all.port, '127.0.0.1', () => resolve(sock));
             sock.once('error', reject);
           }),
         );
       }
-      await expect(openTls(s, `threadgarden-device.${token}`)).rejects.toThrow();
+      await expect(openTls(all, `threadgarden-device.${token}`)).rejects.toThrow();
       for (const sock of sockets.splice(0)) sock.destroy();
       await expect
         .poll(async () => {
           try {
-            (await openTls(s, `threadgarden-device.${token}`)).close();
+            (await openTls(all, `threadgarden-device.${token}`)).close();
+            return true;
+          } catch {
+            return false;
+          }
+        })
+        .toBe(true);
+    } finally {
+      for (const sock of sockets) sock.destroy();
+    }
+  });
+
+  it(`accepts at most ${REMOTE_MAX_CONNECTIONS_PER_IP} connections from one IP address`, async () => {
+    expect(REMOTE_MAX_CONNECTIONS_PER_IP).toBe(32);
+    const capped = await startAnother({ maxConnectionsPerIp: 3 });
+    const tcp = () =>
+      new Promise<Socket>((resolve, reject) => {
+        const sock = connect(capped.port, '127.0.0.1', () => resolve(sock));
+        sock.once('error', reject);
+      });
+    const sockets: Socket[] = [];
+    try {
+      for (let i = 0; i < 3; i++) sockets.push(await tcp());
+      // The fourth from the same address is cut; nothing is sent to it.
+      await expect(openTls(capped, `threadgarden-device.${token}`)).rejects.toThrow();
+      // A slot comes back when one of the three closes.
+      sockets.shift()!.destroy();
+      await expect
+        .poll(async () => {
+          try {
+            (await openTls(capped, `threadgarden-device.${token}`)).close();
             return true;
           } catch {
             return false;

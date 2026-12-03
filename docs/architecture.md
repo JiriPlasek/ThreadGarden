@@ -440,7 +440,9 @@ service and the UI; the service validates every request.
   in Codex / Claude only with `continuation`. A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
-  as Windows (WSL). On an older machine the New project and Clone tabs and
+  as Windows (WSL). `machine.arch` (optional too) says `x64` or `arm64`: the
+  card of a machine without `update` says releases have no arm64 build when
+  it is arm64. On an older machine the New project and Clone tabs and
   Browse… show disabled with "Update ‹machine› to use this", and Move to… lists
   it disabled with "Update ‹machine› to move chats there"; power control without
   `power` isn't offered at all. A method a service lacks still answers
@@ -502,7 +504,9 @@ service and the UI; the service validates every request.
   `chat.status`, and `order: 'stable'` to `sessions.list` (no protocol bump:
   a service that predates it ignores the param and sends no `sortAt`, and a
   caller that does not ask gets the status-first order; "Sidebar order"
-  under Data flows).
+  under Data flows). Moving a chat adds an optional `begunAt` to the answer
+  of `move.exportBegin` (no protocol bump: a desktop facing an older source
+  uses its own clock, as before; [Moving a chat](#moving-a-chat)).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -1290,8 +1294,20 @@ reached, revokes this device there (`devices.revoke` with its own device id).
 same session id or project path on two machines never collide. A machine's
 status is **On**, **Connecting…** or **Unreachable** (retrying), or **Needs
 attention** with a reason: "This address answers as a different machine"
-(4409), "This device was removed on ‹machine›" (4403), "Pair again" (4404:
-no token on this PC) or "Different Threadgarden version". With a paired
+(4409), "This device was removed on ‹machine›" (4403), "Pair again" (no
+usable token: none in this PC's keychain, the keychain failed three reads in
+a row, `machines.unlock` refused it with `INVALID_PARAMS` or `NOT_FOUND`, or
+the relay still closes 4404 after the token was handed over again) or
+"Different Threadgarden version". A relay closed 4404 or 4401 (e.g. the local
+service restarted and lost the token) is Connecting… while the UI hands the
+token over again and reconnects, once per start of the local service; a
+`machines.unlock` that times out or fails inside the service is Connecting…
+too, tried again after 1 s, doubling up to 30 s (when the local link is down,
+at its next open; never while the relay is open). On the phone the core reads
+the token itself, so a 4404 there is Pair again at once.
+A request for a method a machine's older service lacks (`METHOD_NOT_FOUND`)
+fails with "Not supported on ‹machine›. Update Threadgarden there." (its
+client knows the name; This PC's keeps the raw error). With a paired
 machine the places column shows one group per machine (This PC first: name,
 state, its projects; collapsible); Needs you, Running, the agents strip,
 buckets and Ctrl/Cmd+K cover every connected machine, and their rows carry
@@ -1485,17 +1501,30 @@ The machine updates itself: `update.start {version, force}` makes its service
 download the release from GitHub, check the checksum and unpack it
 (`update/updater.ts`), then hand the install to a script in a transient
 systemd unit of its own (`update/apply-script.ts`), because the install
-restarts the service. The script runs with `sudo -n`, so a step that needs a
-password (lingering, the polkit rule) is skipped and recorded, not waited on,
-and it puts the previous version back if the new one does not answer within
-about 90 seconds. What must outlive the restart (the pending update, the
+restarts the service. The script runs install.sh with `sudo -n`, so a step
+that needs a password (lingering, the polkit rule) fails at once rather than
+wait. Such a step is recorded as skipped (for the card's note) only when it is
+known to be missing: lingering is off, or the rule is missing or not the
+release's, or, where the rules directory can't be read, `pkcheck` says no. A
+system with no rules directory, a rule nobody can tell about, and WSL (which
+needs no rule) are not recorded; `install.log` has the word. install.sh gets 5
+minutes; a stop signal (the unit stopped, the machine shutting down) rolls back
+too. The script puts the previous version back if the new one does not answer
+within about 90 seconds, and tries the restart once more if it fails. What must outlive the restart (the pending update, the
 skipped steps, how the last update ended, `install.log`) is in
-`<data dir>/update/`. Progress reaches the desktop as `update.progress`
+`<data dir>/update/`. While the script runs, the old service checks every 10
+seconds that its unit (on Windows, its process) is still there: one that ended
+without restarting the service ends the update as failed. At each start, a
+skipped step from the last update that is in place by now (`loginctl`
+says Linger=yes; the polkit rule is the release's, or, only where it can't
+be read, `pkcheck` allows power-off) is dropped from its note.
+Progress reaches the desktop as `update.progress`
 events and `update.status`. `update.latest` (local only) asks GitHub, on This
 PC, for the newest release; the desktop compares it with each machine's
 version from `hello`, shows the button and puts a dot on Settings while one
 is behind. With chats working, `update.start` answers `{started: false,
-busy}` unless `force` is set. The mock service pretends all of it
+busy}` unless `force` is set. While an update runs (until the new version's
+start ends it), idle shutdown counts the machine as busy. The mock service pretends all of it
 (`mock.failNextUpdate`, `mock.setBusy`, `mock.resetUpdate`; local callers
 only), so the Playwright spec needs no systemd or GitHub.
 
@@ -1548,14 +1577,16 @@ target, both read-only):
 - **Busy:** a live chat mid-turn (`turn`), waiting on a permission prompt or a
   question (`prompt`), or with background tasks running (`subagents`) can't
   move. The dialog offers Stop the chat: the turn's stop, or for background
-  agents `chat.end`, which ends the chat's process. A chat Threadgarden does
-  not run that resume safety finds running in another Claude Code process
-  (`terminal`) can't move either: "This chat is running in a terminal".
+  agents End session (`chat.end`), which ends the chat's process. A chat
+  Threadgarden does not run that resume safety finds running in another
+  Claude Code process, a terminal's or a background session (`terminal`),
+  can't move either: "This chat is running in Claude Code outside
+  Threadgarden".
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;
-  otherwise `clean` or `dirty` with the branch (null when detached), the
-  origin URL, the changed files (untracked, non-ignored ones included) and the
+  otherwise `clean` or `dirty` with the branch (null when detached; then
+  `sha`, the commit, optional with no protocol bump), the origin URL, the changed files (untracked, non-ignored ones included) and the
   commits not pushed: those the upstream lacks, or with no upstream those on
   no remote branch. A git failure is an error, never "clean".
 - **The folder there:** a recent folder (or `<Create in>/<repo name>`) whose
@@ -1566,7 +1597,12 @@ target, both read-only):
 - **The target is on.** An Off target with power control is turned on
   (`power.turnOn`) and the move waits until its link is On, at most 10
   minutes ("Starting ‹target›…"; Cancel gives up). One without power control
-  that is not On is refused: "‹target› is off".
+  that is not On can't be chosen ("‹target› (off)" in the list), and one that
+  goes off after it was chosen is refused: "‹target› is off". `move.target`
+  is asked once the target is on; when the target was off for the checks and
+  its folder is `inUse`, the move stops there, before `move.exportBegin`
+  ("Nothing moved: the folder on ‹target› is in use."), so the dialog shows
+  the warning and Move anyway first.
 
 A dirty project, a folder that isn't a git repo or a folder in use moves only
 with **Move anyway**; **Ask Claude to commit and push** sends that request in
@@ -1587,10 +1623,12 @@ which talks to both services; neither service calls the other.
    chat only if the target has no copy of it or holds it `away`; one that
    lives here, or a local chat here that never moved away, answers
    `ALREADY_HERE` ("This chat is already on ‹target›") and nothing is stored,
-   so a duplicate import can never delete newer history. It creates the
-   chat's folder, empty, when it is missing (Claude Code starts in it; Claude
-   then clones the repo into it), never touches an existing one and never
-   makes one inside Claude Code's config dir. It ends any process it had for
+   so a duplicate import can never delete newer history. A folder that isn't
+   a full path or is inside Claude Code's config dir is refused first, before
+   the parts are looked at. It creates the chat's folder, empty, when it is
+   missing (Claude Code starts in it; Claude then clones the repo into it),
+   never touches an existing one, and refuses a file at that path
+   (`NOT_A_FOLDER`). It ends any process it had for
    the chat, stores the entries as the chat's whole history, marks it `here`
    and answers its summary once indexed (waiting at most 5 seconds for a busy
    index queue; `summary` is null past that, and the chat is listed once it
@@ -1598,24 +1636,37 @@ which talks to both services; neither service calls the other.
    failure before it leaves the chat where it was, and the desktop sends
    `move.abort` to unlock it. The transfer calls are idempotent: the desktop
    asks again with the same ids after a lost answer (three tries, waiting up
-   to 2 minutes each for the machine to be On again). If the commit's answer
-   never comes, the dialog says "The move may have reached ‹target›; check
-   there before moving again."
+   to 2 minutes each for the machine to be On again). The target keeps the
+   ids of the imports it committed for an hour in its db (`move_commits`), so
+   a commit asked again answers as committed, after a restart too. If the
+   commit's answer never comes, the dialog says "The move may have reached
+   ‹target›; check there before moving again."
 4. `move.markMoved {exportId, sessionId, begunAt, to}` on the source marks
    the chat `away`, ends its process there and unlocks it. `begunAt` is when
-   the desktop began the move, so it works without the source's memory of the
+   the move began by the source's own clock: `move.exportBegin` answers it
+   (optional, no protocol bump; with an older source the desktop sends its
+   own clock's time). So markMoved works without the source's memory of the
    export: after the 10-minute lock ran out, past the hour, or after a
    restart. A chat that came back to the source since (its last commit there
    is after `begunAt`) is left as it is (`{}`). One that went on on the source
    after the lock ran out answers `EXPIRED`: the chat stays on the source (its
    tab goes back there) and the desktop says "The move took too long and
    ‹source› went on with this chat, so it stays there. The copy on ‹target› is
-   left as it was." A lost answer is asked again once the source is back (as
-   in step 3). A markMoved that still fails is kept in the app (by the chat on
+   left as it was." A lost answer is asked again at once while the source is
+   on. A source that is not on doesn't hold the tab and the first note: they
+   go on, the dialog says "The old copy on ‹source› is still shown; it is
+   hidden once ‹source› is back" (no Retry meanwhile), and markMoved is asked
+   again once the source is back (waiting up to 2 minutes, as in step 3). The
+   scheduled sends and the draft follow once markMoved is done, by that
+   retry or by any later Retry (`carry` on the pending mark; a draft written
+   on the target meanwhile stays). The source's draft is asked for before
+   the tab moves, so an `EXPIRED` answer can tell it from one written there
+   since. A markMoved that still fails is kept in the app (by the chat on
    the target): the dialog and the chat there both say "The old copy on
    ‹source› is still shown" with Retry, so closing the dialog loses nothing.
    A Retry that answers `EXPIRED` also brings the scheduled sends and the
-   draft back to the source. A lock nobody ends lets go after 10 minutes.
+   draft back to the source; a draft written on the source since the move
+   stays there. A lock nobody ends lets go after 10 minutes.
 5. The chat's pending **scheduled sends** are re-created on the target with
    the same id (`scheduled.create` with that `id` again returns it unchanged,
    or makes a failed one pending again with the new text and time), then
@@ -1623,14 +1674,35 @@ which talks to both services; neither service calls the other.
    target's own reset, a timed one keeps its time. While a chat is locked or
    away, its sends stay pending on the source rather than fire into it. The
    **draft** follows too.
-   Threadgarden's other metadata (custom title, bucket, pin, hold) stays with
-   the old copy.
+   The chat's **name, pin and bucket** (with its hold) follow it as well, set
+   on the target with `meta.update` and `chat.setBucket` (no protocol
+   change): read from the source's `sessions.summaries` while the chat is
+   locked, just before the commit, and set once markMoved is done or has
+   failed (not after `EXPIRED`: the copy on the target is left as it was),
+   before the first note. Only what the target lists otherwise is set, every
+   value explicitly, so nothing left from an earlier stay there remains. The
+   name: a custom name the target had goes first; only a name the target
+   doesn't then show on its own is set as the chat's custom name (and, should
+   that go wrong part way, the carried name all the same). A target that
+   hasn't listed the chat yet (its commit answered `summary: null`) is asked
+   again, three times in all; one that still doesn't gets the pin only, since
+   it can't say which name it would show and refuses the bucket of a chat it
+   can't list (`NOT_FOUND`). A name the
+   target shows too (the first message, Claude Code's own title, the name
+   Threadgarden gave it when it lived there) stays automatic, so naming goes
+   on after a move back; Threadgarden's generated name on a machine the chat
+   never lived on becomes its custom name there (no method sets a generated
+   one). The first note is a message, so it brings an archived or on-hold
+   chat back to Active (R36). Other metadata (unread, the naming schedule)
+   stays with the old copy.
 6. The **tab** follows the chat to the target.
 7. **Claude's first note:** one user message sent in the chat on the target,
    whose first line is `[Threadgarden] This chat moved from ‹source› to
    ‹target›.` (`move/note.ts`). It names the folder, the repo and the branch,
    asks Claude to clone the repo into the folder if it is empty (`git clone
-   ‹origin› .`), else fetch, and then check out the branch, never to stash, reset, overwrite or switch a working
+   ‹origin› .`), else fetch, and then check out the branch (a detached
+   HEAD: its commit; one not pushed, moved anyway, is only on the source, so
+   the note says so and asks Claude to stop and ask), never to stash, reset, overwrite or switch a working
    copy with changes or one other chats use (stop and ask instead), and says
    what Move anyway left behind. The chat shows it with a small **Sent by
    Threadgarden** label and no Fork. If it fails to send, the chat on the
@@ -1716,6 +1788,12 @@ no Claude Code, and the app contains no Node.
   live, at most 4 at once, each closed after 60 s, frames up to 4 KiB, and
   only `hello`, `pair.proof` and `pair.claim` run on them. Before pairing,
   `hello` and `pair.proof` leave the machine's home folder out.
+- **Connection limits.** Each listening address holds at most 64 TCP
+  connections, and one remote IP address at most 32 of them, so a single host
+  can't take every slot (generous, because devices behind one router, such as
+  a Tailscale subnet router, share its address). A connection over either
+  limit is cut before its TLS handshake; one that doesn't finish its handshake
+  within 10 s is closed.
 - **Device tokens.** 32 random bytes, sent only in the WebSocket subprotocol,
   never in a URL. The machine stores only their sha256; the desktop keeps the
   token in the OS credential store and its local service holds it in memory

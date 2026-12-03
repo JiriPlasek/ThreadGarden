@@ -24,12 +24,19 @@ export const watchClone = (
   let over = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let wake = (): void => {};
+  let stop = (): void => {};
+
+  /** Settles on cancel, so a poll still in flight is not waited for. */
+  const cancelled = new Promise<null>((resolve) => {
+    stop = () => resolve(null);
+  });
 
   const cancel = (): void => {
     if (over) return;
     over = true;
     clearTimeout(timer);
     wake();
+    stop();
     api.cancel(first.jobId).catch(() => {});
   };
 
@@ -43,7 +50,12 @@ export const watchClone = (
       });
       if (over) return null;
       try {
-        job = await api.job(first.jobId);
+        const poll = api.job(first.jobId);
+        // A poll that fails after a cancel is nobody's to handle.
+        poll.catch(() => {});
+        const got = await Promise.race([poll, cancelled]);
+        if (got === null) return null;
+        job = got;
         failed = 0;
       } catch (err) {
         if (over) return null;

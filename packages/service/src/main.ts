@@ -118,6 +118,11 @@ const IDLE_CHECK_MS = 60_000;
  */
 const FAST_FOLLOW_MS = 3_000;
 const FAST_FOLLOW_FOR_MS = 3 * 60_000;
+/**
+ * An idle tick this much later than its minute means the machine was asleep (or
+ * stalled): the network may have changed, so the fast follow starts again.
+ */
+const RESUME_GAP_MS = 90_000;
 /** How long a received message id is remembered; a retry comes within hours, not weeks. */
 const RECEIVED_MESSAGE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** UI-state key of this machine's keep awake setting (it outlives a restart). */
@@ -264,6 +269,11 @@ export type StartOptions = {
     addressSource?: () => string[];
     reachable?: () => boolean;
     /**
+     * The mock service's pretend restart: gets the function that closes every
+     * paired device's sockets (they stay paired), each time the listener starts.
+     */
+    exposeDrop?: (drop: () => void) => void;
+    /**
      * Tests only: awaited in every move of the listener, once the old one is
      * taken off and before anything is closed or started (a race's window).
      */
@@ -316,11 +326,6 @@ export type ServiceHandle = {
    * the locks). For the mock service's test reset only: no method calls it.
    */
   forgetMoves(): Promise<void>;
-  /**
-   * Closes every paired device's sockets, as a restart would; the devices stay
-   * paired. For the mock service's pretend update restart only: no method calls it.
-   */
-  dropDevices(): void;
   /** v1.4: where paired devices reach this service (headless, with a private address only). */
   remote?: { addresses: string[]; port: number };
   /** Sends an event to every local client and paired device. */
@@ -435,6 +440,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       id,
       name,
       platform,
+      arch: opts.update?.arch ?? process.arch,
       headless,
       home: os.homedir(),
       // `away` is every service's (This PC too): it takes message and chat ids. It is added
@@ -538,6 +544,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       ? new IdleMonitor({
           sessions: () => host?.list() ?? [],
           external: () => (opts.externals ?? (() => poller?.snapshot() ?? []))(),
+          updating: () => updater.status().state === 'running',
           // null is "never"; 60 until the database is open.
           minutes: () => (db ? db.getSettings().idleShutdownMinutes : 60),
           now: clock,
@@ -667,6 +674,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // Pairing sockets only while the owner has a code out (`threadgarden pair`).
         pairingOpen: () => devices.hasLiveCode(),
         ...(opts.remote?.reachable ? { reachable: opts.remote.reachable } : {}),
+        ...(opts.remote?.exposeDrop ? { exposeDrop: opts.remote.exposeDrop } : {}),
         onClientCountChange: (n) => {
           if (generation !== remoteGeneration) return;
           remoteClients = n;
@@ -867,7 +875,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         shutdown = new ShutdownSequence({
           store,
           idle,
-          dirs: () => opened.recentCwds(),
+          // A chat started moments ago is not in the index until its transcript is read.
+          dirs: () => {
+            const live = (host?.list() ?? [])
+              .filter((c) => c.live && c.cwd !== '')
+              .map((c) => ({ cwd: c.cwd, sessionId: c.sessionId }));
+            return [...live, ...opened.recentCwds()];
+          },
           scheduled: () => scheduled?.list() ?? [],
           stopAll: async () => {
             host?.stopAll();
@@ -1651,6 +1665,17 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     clearTimer(fastFollow);
     fastFollow = undefined;
   };
+  /** (Re)starts the address check every `FAST_FOLLOW_MS` for `FAST_FOLLOW_FOR_MS`. */
+  function startFastFollow(): void {
+    if (!listen) return;
+    stopFastFollow();
+    const until = clock() + FAST_FOLLOW_FOR_MS;
+    fastFollow = setTimer(() => {
+      if (clock() >= until) stopFastFollow();
+      else followAddresses();
+    }, FAST_FOLLOW_MS);
+    fastFollow.unref?.();
+  }
 
   /**
    * Stops everything. Every step runs even if an earlier one throws, and the
@@ -1724,10 +1749,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   };
   // A headless service belongs to its machine: it never exits on its own. Nor
   // does a desktop's while Let my phone connect is on (the phone may come any time).
+  let lastIdleTick = clock();
   const timer = setTimer(() => {
+    const at = clock();
+    const resumed = at - lastIdleTick > RESUME_GAP_MS;
+    lastIdleTick = at;
     sweepHolds();
     checkScheduled();
     followAddresses();
+    if (resumed && !closing) startFastFollow();
     try {
       powerMachine?.notify();
     } catch (err) {
@@ -1744,15 +1774,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     }
   }, IDLE_CHECK_MS);
   timer.unref?.();
-  // Soon after start, the addresses are read every few seconds (see `FAST_FOLLOW_MS`).
-  if (listen) {
-    const until = clock() + FAST_FOLLOW_FOR_MS;
-    fastFollow = setTimer(() => {
-      if (clock() >= until) stopFastFollow();
-      else followAddresses();
-    }, FAST_FOLLOW_MS);
-    fastFollow.unref?.();
-  }
+  // Soon after start, and after a resume from sleep, the addresses are read every few seconds.
+  startFastFollow();
 
   // Quit Threadgarden completely (§4.2): stop all work, then the service.
   router.register(
@@ -1791,7 +1814,6 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     router,
     moveLocks,
     forgetMoves: async () => moveHandlers?.forgetAll(),
-    dropDevices: () => remote?.dropDevices(),
     ...(host ? { host } : {}),
     ...(usage ? { usage } : {}),
     ...(scheduled ? { scheduled } : {}),

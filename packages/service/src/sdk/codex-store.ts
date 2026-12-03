@@ -4,10 +4,10 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { replaceFileSync } from '../replace-file.js';
 import path from 'node:path';
 import type { HistoryRevision, SDKMessage, SDKSessionInfo, SessionMessage } from './adapter.js';
 import { isCodexSession } from './providers.js';
@@ -57,7 +57,7 @@ export class CodexStore {
   save(record: CodexRecord): void {
     const target = this.file(record.id, 'json');
     writeFileSync(`${target}.tmp`, JSON.stringify(record));
-    renameSync(`${target}.tmp`, target);
+    replaceFileSync(`${target}.tmp`, target);
     if (record.threadId) this.byThread?.set(record.threadId, record);
   }
 

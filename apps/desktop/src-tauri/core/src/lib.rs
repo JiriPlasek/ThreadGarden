@@ -17,6 +17,11 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, watch};
 
+/// Where and how a machine is dialled: the protocol package's `REMOTE_PORT`,
+/// `PAIR_PROTOCOL` and `DEVICE_PROTOCOL_PREFIX` (the contract test checks them).
+pub use machines::REMOTE_PORT;
+pub use pairing::{DEVICE_PROTOCOL_PREFIX, PAIR_PROTOCOL};
+
 mod alerts;
 mod machines;
 mod methods;

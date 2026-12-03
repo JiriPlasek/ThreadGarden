@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { link, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { replaceFile } from './replace-file.js';
 import { join } from 'node:path';
 import { z } from 'zod';
 
@@ -24,7 +25,7 @@ export const writeDiscovery = async (dataDir: string, d: Discovery): Promise<voi
   const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     await writeFile(tmp, JSON.stringify(d), { mode: 0o600 });
-    await rename(tmp, target);
+    await replaceFile(tmp, target);
   } catch (err) {
     await unlink(tmp).catch(() => {});
     throw err;

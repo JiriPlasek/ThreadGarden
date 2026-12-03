@@ -1,5 +1,5 @@
 import type { ChatItem } from '@threadgarden/protocol';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
@@ -362,6 +362,19 @@ describe('tool rows', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /side by side/i }));
     expect(container.querySelector('[data-diff-mode="split"]')).toBeTruthy();
+  });
+
+  it('a long Grep or Glob path ends in an ellipsis and says the whole of it on hover', () => {
+    const long = `${'/home/jiri/projects/threadgarden/'.repeat(4)}src/**/*.ts`;
+    render(ToolCallRow, { item: tool('g1', 'Grep', { pattern: 'needle', path: long }) });
+    const detail = screen.getByText(`· in ${long}`);
+    expect(detail.className).toContain('truncate');
+    expect(detail.getAttribute('title')).toBe(`in ${long}`);
+    cleanup();
+    render(ToolCallRow, { item: tool('g2', 'Glob', { pattern: long }) });
+    const target = screen.getByText(long);
+    expect(target.className).toContain('truncate');
+    expect(target.getAttribute('title')).toBe(long);
   });
 
   it('Bash shows the command and exit status; truncated output is flagged', async () => {

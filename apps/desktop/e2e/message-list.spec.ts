@@ -86,15 +86,15 @@ test('a row wider than the list does not make following the bottom loop', async 
   // a row's top then sits less than a scrollbar's thickness below the top of the view:
   // there the wide row used to drop out of the rendered window, and with it the scrollbar.
   const size = page.viewportSize()!;
+  const heightBefore = await list.evaluate((el) => el.clientHeight);
   await page.setViewportSize({
     width: size.width,
     height: size.height - Math.round(before.gap - before.bar / 2),
   });
 
-  // The resize reaches the list's ResizeObserver within a frame or two.
-  for (let i = 0; i < 5; i++) {
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
-  }
+  // The list has taken the new height (its ResizeObserver has run), then it settles again.
+  await expect.poll(() => list.evaluate((el) => el.clientHeight)).toBeLessThan(heightBefore);
+  await settled(list);
   expect(errors.filter((e) => /effect_update_depth_exceeded/.test(e))).toEqual([]);
   await expect(page.getByRole('alert').filter({ hasText: 'Something went wrong' })).toHaveCount(0);
   await settled(list);

@@ -569,6 +569,34 @@ describe('clone', () => {
     });
   });
 
+  it('a cancel that lands while a failed clone is being removed stays cancelled', async () => {
+    const { maker, tools } = setup({ replies: [ghReady] });
+    await maker.clone({ createIn: code, repo: 'me/thing' });
+    mkdirSync(path.join(code, 'thing', '.git', 'objects'), { recursive: true });
+    tools.spawned[0]!.finish({ code: 1, stderr: 'fatal: nope' });
+    // The failure is being handled (the folder removal is in flight): a cancel arrives now.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    maker.cancel('job-1');
+    await vi.waitFor(() => expect(existsSync(path.join(code, 'thing'))).toBe(false));
+    await new Promise((r) => setImmediate(r));
+    expect(maker.job('job-1')).toMatchObject({ state: 'cancelled', error: null });
+  });
+
+  it('a record write that fails still finishes the job, and it is forgotten after 10 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const { maker, tools, values } = setup({ replies: [ghReady] });
+    await maker.clone({ createIn: code, repo: 'me/thing' });
+    const store = (maker as unknown as { deps: ProjectMakerDeps }).deps.store;
+    store.set = (k: string) => {
+      if (k === MADE_KEY) throw new Error('disk full');
+      values.set(k, null);
+    };
+    tools.spawned[0]!.finish({ code: 0 });
+    await vi.waitFor(() => expect(maker.job('job-1').state).toBe('done'));
+    vi.advanceTimersByTime(10 * 60 * 1000);
+    expect(() => maker.job('job-1')).toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
+  });
+
   it('clone never removes a target that existed before the job', async () => {
     const target = path.join(code, 'thing');
     const { maker, tools } = setup({
@@ -658,5 +686,30 @@ describe('origins', () => {
       ],
     });
     expect(await maker.origins()).toEqual(['me/a', 'me/e']);
+  });
+
+  it('checks only a few projects at once', async () => {
+    let active = 0;
+    let most = 0;
+    const cwds = Array.from({ length: 20 }, (_, i) => path.join(code, `p${i}`));
+    const { maker } = setup({
+      recent: cwds,
+      replies: [
+        {
+          cmd: 'git',
+          match: /^remote get-url origin/,
+          result: async () => {
+            active++;
+            most = Math.max(most, active);
+            await new Promise((r) => setTimeout(r, 5));
+            active--;
+            return { code: 2 };
+          },
+        },
+      ],
+    });
+    expect(await maker.origins()).toEqual([]);
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(4);
   });
 });

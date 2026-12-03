@@ -52,6 +52,7 @@ describe('startInMade', () => {
       reason: 'the repo name is taken',
       draftKey: 'new:project:m1',
       text: 'scaffold it',
+      images: [],
     });
     expect(start).not.toHaveBeenCalled();
   });
@@ -82,6 +83,7 @@ describe('moveDraft', () => {
       reason: '',
       draftKey: 'source',
       text: '',
+      images: [],
     });
     expect(interaction.cachedAttachments('source')).toBeUndefined();
     expect(interaction.cachedAttachments('new:/p')).toBe(draft);
@@ -98,6 +100,7 @@ describe('moveDraft', () => {
     reason: 'x',
     draftKey: 'new:project:m1',
     text: 'scaffold it',
+    images: [],
   };
   const drafts = (cached: string | undefined) => ({
     cachedDraft: vi.fn(() => (cached === undefined ? undefined : { text: cached, images: [] })),
@@ -114,6 +117,30 @@ describe('moveDraft', () => {
       images: [],
     });
     expect(d.clearDraft).toHaveBeenCalledWith('new:project:m1');
+  });
+
+  it('falls back to the images as sent, with the text', () => {
+    const image = { mediaType: 'image/png', data: 'YWJj', number: 1 };
+    const d = drafts(undefined);
+    moveDraft(d, { ...left, images: [image] });
+    expect(d.saveDraft).toHaveBeenCalledWith('new:/p/plant', {
+      text: 'scaffold it',
+      images: [image],
+    });
+  });
+
+  it('a send with images leaves them in what was not started', async () => {
+    const image = { mediaType: 'image/png', data: 'YWJj', number: 1 };
+    const withImage = sendOf({
+      target,
+      draftKey: 'k',
+      text: 't',
+      images: [image],
+      model: '',
+      mode: 'plan',
+    });
+    const left = await startInMade(withImage, { ...made, problem: 'x' }, async () => {});
+    expect(left?.images).toEqual([image]);
   });
 
   it('falls back to the message as sent', () => {
