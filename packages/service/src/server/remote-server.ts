@@ -38,6 +38,9 @@ const DEVICE_PREFIX = 'threadgarden-device.';
 const PAIR_PROTOCOL = 'threadgarden-pair';
 const PAIR_METHODS: ReadonlySet<string> = new Set(['hello', 'pair.proof', 'pair.claim']);
 
+/** A paired device's socket: whose, and the events its `hello` named (none: every event). */
+type DeviceSocket = { deviceId: string; events?: ReadonlySet<string> };
+
 const isOurs = (p: string): boolean => p === PAIR_PROTOCOL || p.startsWith(DEVICE_PREFIX);
 /** The first subprotocol of ours the client offers, if any. */
 const offeredProtocol = (req: IncomingMessage): string | undefined =>
@@ -155,8 +158,11 @@ export const startRemoteServer = async (opts: {
   const report = (err: unknown): void => tell(err, 'service');
   const reportPeer = (err: unknown): void => tell(err, 'peer');
   const pairingTtlMs = opts.pairingTtlMs ?? PAIRING_SOCKET_TTL_MS;
-  /** Each paired device's open sockets (event targets; closed on revoke). */
-  const deviceSockets = new Map<WebSocket, string>();
+  /**
+   * Each paired device's open sockets (event targets; closed on revoke), with
+   * the events its `hello` asked for (none named: every event).
+   */
+  const deviceSockets = new Map<WebSocket, DeviceSocket>();
   const pairingSockets = new Set<WebSocket>();
 
   const handleProtocols = (protocols: Set<string>): string | false =>
@@ -191,11 +197,19 @@ export const startRemoteServer = async (opts: {
       ws.close(INTERNAL_ERROR, 'internal error');
       return;
     }
-    deviceSockets.set(ws, deviceId);
+    const socket: DeviceSocket = { deviceId };
+    deviceSockets.set(ws, socket);
     opts.onClientCountChange(deviceSockets.size);
     serveFrames(ws, {
       router: opts.router,
-      ctx: { clientId: randomUUID(), origin: 'remote', deviceId },
+      ctx: {
+        clientId: randomUUID(),
+        origin: 'remote',
+        deviceId,
+        setEvents: (events) => {
+          socket.events = events && new Set(events);
+        },
+      },
       report,
     });
     ws.on('close', () => {
@@ -301,14 +315,15 @@ export const startRemoteServer = async (opts: {
   }
 
   const unsubscribe = opts.devices.onRevoke((deviceId) => {
-    for (const [ws, id] of deviceSockets) if (id === deviceId) ws.close(REVOKED, 'revoked');
+    for (const [ws, s] of deviceSockets) if (s.deviceId === deviceId) ws.close(REVOKED, 'revoked');
   });
 
   return {
     addresses: [...opts.addresses],
     port,
     broadcast: (e) => {
-      for (const ws of deviceSockets.keys()) sendFrame(ws, e);
+      for (const [ws, { events }] of deviceSockets)
+        if (!events || events.has(e.event)) sendFrame(ws, e);
     },
     dropDevices: () => {
       for (const ws of deviceSockets.keys()) ws.close(SERVICE_RESTART, 'restarting');

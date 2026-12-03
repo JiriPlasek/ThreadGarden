@@ -59,11 +59,11 @@ beforeEach(async () => {
   devices = new DeviceRegistry(db.raw);
   machineId = 'm-1';
   router = new Router();
-  router.register('hello', async (_p, ctx) => ({
-    serviceVersion: 't',
-    protocolVersion: 5,
-    machine: machineFor(ctx, machine()),
-  }));
+  // As main.ts's: a device socket's hello may name the events it wants.
+  router.register('hello', async (p, ctx) => {
+    ctx.setEvents?.(p.events);
+    return { serviceVersion: 't', protocolVersion: 5, machine: machineFor(ctx, machine()) };
+  });
   registerMachineHandlers(router, { db, devices, identity: machine, tls });
   counts = [];
   s = await startRemoteServer({
@@ -503,6 +503,40 @@ describe('remote server', () => {
     expect(onPairing).toEqual([]);
     device.close();
     pairing.close();
+  });
+
+  it('sends a device socket only the events its hello named, and every answer', async () => {
+    const alerts = await openTls(s, `threadgarden-device.${token}`);
+    const screen = await openTls(s, `threadgarden-device.${token}`);
+    const onAlerts = events(alerts);
+    const onScreen = events(screen);
+    await call(alerts, 'hello', { protocolVersion: 5, client: 'a', events: ['needsYou'] });
+    await call(screen, 'hello', { protocolVersion: 5, client: 's' });
+    const items = { event: 'chat.items', data: { sessionId: 's1', seq: 1, items: [] } } as const;
+    const needsYou = {
+      event: 'needsYou',
+      data: { sessionId: 's1', title: 'T', projectName: 'p', what: 'needs permission' },
+    } as const;
+    s.broadcast(items);
+    s.broadcast(needsYou);
+    s.broadcast({ event: 'sessions.changed', data: { sessionIds: ['s1'] } });
+    // Answers are not events: they still come.
+    expect((await call(alerts, 'machine.get', {})).result).toMatchObject({ id: machineId });
+    await call(screen, 'machine.get', {});
+    expect(onAlerts).toEqual([needsYou]);
+    expect(onScreen.map((e) => (e as { event: string }).event)).toEqual([
+      'chat.items',
+      'needsYou',
+      'sessions.changed',
+    ]);
+
+    // A later hello without the list: everything again.
+    await call(alerts, 'hello', { protocolVersion: 5, client: 'a' });
+    s.broadcast(items);
+    await call(alerts, 'machine.get', {});
+    expect(onAlerts).toEqual([needsYou, items]);
+    alerts.close();
+    screen.close();
   });
 
   it('counts paired devices only', async () => {

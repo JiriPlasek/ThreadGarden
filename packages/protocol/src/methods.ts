@@ -102,7 +102,16 @@ const def = <P extends z.ZodType, R extends z.ZodType>(params: P, result: R) => 
 
 export const methods = {
   hello: def(
-    z.object({ protocolVersion: z.number(), client: z.string() }),
+    z.object({
+      protocolVersion: z.number(),
+      client: z.string(),
+      /**
+       * A paired device's socket only: the events it wants (the phone's alert
+       * links: `needsYou`, `chatFinished`). Absent: every event, as before.
+       * Answers come either way. An older service ignores it and sends all.
+       */
+      events: z.array(z.string().max(64)).max(64).optional(),
+    }),
     z.object({
       serviceVersion: z.string(),
       protocolVersion: z.number(),

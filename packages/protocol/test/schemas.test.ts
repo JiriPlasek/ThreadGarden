@@ -83,6 +83,20 @@ describe('protocol schemas', () => {
     expect(RequestSchema.safeParse({ id: 1, method: 'hello', params: {} }).success).toBe(true);
   });
 
+  it('hello may name the events a device socket wants, and needs not', () => {
+    const base = { protocolVersion: PROTOCOL_VERSION, client: 'phone' };
+    expect(methods.hello.params.parse(base)).toEqual(base);
+    const wanted = { ...base, events: ['needsYou', 'chatFinished'] };
+    expect(methods.hello.params.parse(wanted)).toEqual(wanted);
+    // Bounded: a few short names, never a flood.
+    expect(methods.hello.params.safeParse({ ...base, events: ['x'.repeat(65)] }).success).toBe(
+      false,
+    );
+    expect(
+      methods.hello.params.safeParse({ ...base, events: Array(65).fill('needsYou') }).success,
+    ).toBe(false);
+  });
+
   it("parses an unknown future ChatItem kind as invalid (service must map to kind 'unknown' instead)", () => {
     expect(ChatItemSchema.safeParse({ kind: 'holo', id: 'x' }).success).toBe(false);
   });
