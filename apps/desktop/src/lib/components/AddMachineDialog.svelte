@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { MachineAddressSchema, MachinePortSchema } from '@threadgarden/protocol';
+  import { MachineAddressSchema, MachinePortSchema, REMOTE_PORT } from '@threadgarden/protocol';
   import { Button } from '#lib/components/ui/button/index.js';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
   import { deviceNameFrom } from '#lib/device-name.js';
@@ -16,10 +16,8 @@
    */
   const { interaction, machines } = useApp();
 
-  const DEFAULT_PORT = 47380;
-
   let address = $state('');
-  let port = $state(String(DEFAULT_PORT));
+  let port = $state(String(REMOTE_PORT));
   let code = $state('');
   let deviceName = $state('');
   let busy = $state(false);
@@ -33,7 +31,7 @@
   /** Back to a blank form: the one-time code and the errors about it never outlive the dialog. */
   const reset = (): void => {
     address = '';
-    port = String(DEFAULT_PORT);
+    port = String(REMOTE_PORT);
     code = '';
     deviceName = defaultName();
     error = null;

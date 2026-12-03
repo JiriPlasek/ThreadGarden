@@ -1,12 +1,17 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { DeviceTokenSchema, methods, type MachineInfo } from '@threadgarden/protocol';
+import {
+  DEVICE_PROTOCOL_PREFIX,
+  DeviceTokenSchema,
+  methods,
+  PAIR_PROTOCOL,
+  type MachineInfo,
+} from '@threadgarden/protocol';
 import { ServiceError } from '../server/router.js';
 import { isWellFormedPairingCode, normalisePairingCode, pairingProof } from './devices.js';
 import { LinkError, RemoteError, openLink, request, type Pin } from './link.js';
 
 /** The subprotocol of a device being paired, and of a paired one (followed by its token). */
-export const PAIR_PROTOCOL = 'threadgarden-pair';
-export const DEVICE_PROTOCOL_PREFIX = 'threadgarden-device.';
+export { DEVICE_PROTOCOL_PREFIX, PAIR_PROTOCOL };
 /** How long pairing may take in all (connecting, proof and claim). */
 export const PAIRING_TIMEOUT_MS = 10_000;
 /** How long removing a machine waits for it to revoke this device. */

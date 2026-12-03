@@ -4,14 +4,20 @@ import { createServer, type Server } from 'node:https';
 import { BlockList, isIP, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { MAX_REQUEST_BYTES, type EventMsg } from '@threadgarden/protocol';
+import {
+  DEVICE_PROTOCOL_PREFIX,
+  MAX_REQUEST_BYTES,
+  PAIR_PROTOCOL,
+  REMOTE_PORT,
+  type EventMsg,
+} from '@threadgarden/protocol';
 import type { DeviceRegistry } from '../machine/devices.js';
 import type { TlsIdentity } from '../machine/tls.js';
 import { dropOnError, sendFrame, serveFrames } from './frames.js';
 import type { Router } from './router.js';
 
-/** The remote listener's port unless told otherwise. */
-export const REMOTE_PORT = 47380;
+/** The remote listener's port unless told otherwise (the protocol's). */
+export { REMOTE_PORT };
 /** Largest frame a socket that is not a verified device may send (pairing requests are tiny). */
 export const PAIRING_MAX_PAYLOAD = 4096;
 /** Pairing sockets open at once; more are refused with HTTP 503. */
@@ -38,13 +44,9 @@ const PAIRING_TIMEOUT = 4408;
 const INTERNAL_ERROR = 1011;
 /** 1012: the standard "service restart" close code. */
 const SERVICE_RESTART = 1012;
-/** A paired device: `threadgarden-device.<token>`, the full protocol. */
-const DEVICE_PREFIX = 'threadgarden-device.';
-/** A device being paired: only the methods below, no events. */
-const PAIR_PROTOCOL = 'threadgarden-pair';
 const PAIR_METHODS: ReadonlySet<string> = new Set(['hello', 'pair.proof', 'pair.claim']);
 
-const isOurs = (p: string): boolean => p === PAIR_PROTOCOL || p.startsWith(DEVICE_PREFIX);
+const isOurs = (p: string): boolean => p === PAIR_PROTOCOL || p.startsWith(DEVICE_PROTOCOL_PREFIX);
 /** The first subprotocol of ours the client offers, if any. */
 const offeredProtocol = (req: IncomingMessage): string | undefined =>
   req.headers['sec-websocket-protocol']
@@ -263,8 +265,8 @@ export const startRemoteServer = async (opts: {
       return;
     }
     const protocol = offeredProtocol(req);
-    if (protocol?.startsWith(DEVICE_PREFIX)) {
-      const token = protocol.slice(DEVICE_PREFIX.length);
+    if (protocol?.startsWith(DEVICE_PROTOCOL_PREFIX)) {
+      const token = protocol.slice(DEVICE_PROTOCOL_PREFIX.length);
       let deviceId: string | undefined;
       try {
         deviceId = opts.devices.verify(token)?.id;
