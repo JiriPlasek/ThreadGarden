@@ -47,7 +47,7 @@ not failed.
 ## Windows: `release.test.ts` sumsFor timeout
 
 - **Test and job:** `release.test.ts > sumsFor > lists every file but
-  SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
+SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Seen on:** a release run, where it blocked the draft and publish jobs.
 - **Status:** open. Service tests have a longer timeout on CI since 9a45bcc;
   not seen since.
@@ -168,6 +168,30 @@ not failed.
   the bottom the preview rightly opens above.
 - **Status:** fixed (3f59431): three shorter messages below it, a check that
   the badge reached the top, and the newest badge, so a retry works.
+- **Do:** if it fails again, it is a new cause; download the artifact.
+
+## Not a flake: preview placement e2e, the badge moving while measured
+
+- **Test and job:** `attachment-tags.spec.ts:70` again, passed on retry, in
+  `bundle (ubuntu-22.04)` (PR #95: the badge stuck at `368` px from the top)
+  and `bundle (macos-latest)` (PR #98: "Element is not attached to the DOM",
+  then the gap `-352` on the retry), 2026-12-02/03. Locally 4 in 20 with
+  `--repeat-each 20`.
+- **Cause:** the test sent its four messages back to back (since 3f59431),
+  and it started while the test before's turn still ran, so its messages
+  waited in the queue. The trace shows the badge in a "Queued message" row at
+  the send; when Claude read it, the row was drawn again, and the replies
+  streamed in while the test scrolled and measured. That uncovered two real
+  bugs. A scroll the browser had not reported yet (its event comes with the
+  next frame) was undone when the queue changed first: the list put the view
+  back where it was, and stayed there. And a preview followed its badge only
+  on a scroll or resize event, so when the badge moved without one (the
+  window resized, the layout settling a frame later), the preview stayed
+  where it was, hidden or above the badge.
+- **Status:** fixed (PR #100). The list keeps a scroll it has not heard of yet
+  (`message-scroll.spec.ts` holds the service's messages to land one in
+  between); a preview follows its badge every frame. The test sends each
+  message once the turn before has ended, and scrolls up to the badge.
 - **Do:** if it fails again, it is a new cause; download the artifact.
 
 ## Not a flake: smoke "Last 24 hours" header
