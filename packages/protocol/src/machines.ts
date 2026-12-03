@@ -27,6 +27,11 @@ export const MachineInfoSchema = z.object({
    * Absent everywhere else, and from machines that predate it.
    */
   host: z.enum(['wsl']).optional(),
+  /**
+   * The CPU architecture (`x64`, `arm64`), so a card can say why a machine can't
+   * update itself. Absent from machines that predate it.
+   */
+  arch: z.string().optional(),
 });
 export type MachineInfo = z.infer<typeof MachineInfoSchema>;
 

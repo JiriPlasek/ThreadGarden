@@ -440,7 +440,9 @@ service and the UI; the service validates every request.
   in Codex / Claude only with `continuation`. A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
-  as Windows (WSL). On an older machine the New project and Clone tabs and
+  as Windows (WSL). `machine.arch` (optional too) says `x64` or `arm64`: the
+  card of a machine without `update` says releases have no arm64 build when
+  it is arm64. On an older machine the New project and Clone tabs and
   Browse… show disabled with "Update ‹machine› to use this", and Move to… lists
   it disabled with "Update ‹machine› to move chats there"; power control without
   `power` isn't offered at all. A method a service lacks still answers

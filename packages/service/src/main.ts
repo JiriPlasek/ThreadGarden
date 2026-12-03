@@ -440,6 +440,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       id,
       name,
       platform,
+      arch: opts.update?.arch ?? process.arch,
       headless,
       home: os.homedir(),
       // `away` is every service's (This PC too): it takes message and chat ids. It is added

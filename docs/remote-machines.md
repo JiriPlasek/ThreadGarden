@@ -1063,6 +1063,14 @@ ls ~/.local/share/threadgarden-headless/
 The desktop accepts a machine whose service is one protocol version older
 or newer than its own.
 
+### An arm64 machine
+
+Releases include an x64 package only, so Settings can't update an arm64 PC
+(its card says so). Build the package yourself from a checkout of the new
+version with `pnpm build:headless -- --arch arm64`, copy the `.tar.gz` and its
+`.sha256` over, and install it as in [By hand](#by-hand). The first install
+is the same, see [the install step](#the-threadgarden-headless-service).
+
 ## Uninstalling
 
 In Threadgarden on Windows, **Remove** the machine in Settings → Machines

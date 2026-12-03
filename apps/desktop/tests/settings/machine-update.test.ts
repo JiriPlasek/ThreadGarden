@@ -20,6 +20,9 @@ vi.setConfig({ testTimeout: 20_000 });
 const GUIDE =
   'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#upgrading';
 
+const ARM64_GUIDE =
+  'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#an-arm64-machine';
+
 let apps: AppState[] = [];
 afterEach(() => {
   for (const app of apps) app.machineUpdates.dispose();
@@ -165,6 +168,50 @@ describe('Settings → Machines → updating', () => {
         'This PC has an update too; install it as well so they keep talking.',
       ),
     ).toBeTruthy();
+  });
+
+  it("This PC's own update is named on the card too, pointing to Restart to update", async () => {
+    const env = await start();
+    vi.spyOn(env.app.updates, 'canSelfUpdate', 'get').mockReturnValue(true);
+    const card = await openSettings(env);
+    expect(card.queryByText(/This PC has/)).toBeNull();
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    await waitFor(() =>
+      expect(
+        card.getByText('This PC has 9.9.9 too. Restart to update in the bar at the bottom.'),
+      ).toBeTruthy(),
+    );
+    // One button only: This PC's own is the notice's.
+    expect(card.queryByRole('button', { name: /Restart/ })).toBeNull();
+  });
+
+  it('says Download from the bottom bar when This PC cannot update itself', async () => {
+    const env = await start();
+    vi.spyOn(env.app.updates, 'canSelfUpdate', 'get').mockReturnValue(false);
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    const card = await openSettings(env);
+    expect(
+      card.getByText('This PC has 9.9.9 too. Download it from the bar at the bottom.'),
+    ).toBeTruthy();
+  });
+
+  it('names This PC without a pointer once its notice is dismissed', async () => {
+    const env = await start();
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    vi.spyOn(env.app.updates, 'dismissed', 'get').mockReturnValue(true);
+    const card = await openSettings(env);
+    expect(card.getByText('This PC has 9.9.9 too.')).toBeTruthy();
+  });
+
+  it('has no This PC line when the machine is not offered an update', async () => {
+    const env = await start({ version: '0.7.1' });
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    const card = await openSettings(env);
+    expect(card.queryByText(/This PC has/)).toBeNull();
   });
 
   it('stages show in order, then Threadgarden 0.7.1 ✓', async () => {
@@ -363,6 +410,23 @@ describe('Settings → Machines → updating', () => {
     expect(link.getAttribute('href')).toBe(GUIDE);
     await userEvent.click(link);
     expect(open).toHaveBeenCalledWith(GUIDE);
+  });
+
+  it('a self-built arm64 machine says releases have no arm64 build, not "this once"', async () => {
+    const env = await start({ canUpdate: false });
+    const open = vi.spyOn(native, 'openExternal').mockResolvedValue(true);
+    const machine = env.app.machines.get(M1)!;
+    machine.info = { ...machine.info!, arch: 'arm64' };
+    const card = await openSettings(env);
+    expect(card.queryByText(/this once/)).toBeNull();
+    expect(card.queryByRole('button', { name: /Update to/ })).toBeNull();
+    expect(
+      card.getByText("Releases have no arm64 build, so Settings can't update this machine."),
+    ).toBeTruthy();
+    const link = card.getByRole('link', { name: 'How to build it for arm64' });
+    expect(link.getAttribute('href')).toBe(ARM64_GUIDE);
+    await userEvent.click(link);
+    expect(open).toHaveBeenCalledWith(ARM64_GUIDE);
   });
 
   it('a native Windows machine links to its own update instructions', async () => {

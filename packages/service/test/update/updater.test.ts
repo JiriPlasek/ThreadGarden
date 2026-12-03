@@ -1203,6 +1203,16 @@ describe('the service', () => {
     expect(await capabilities(notInstalled)).not.toContain('update');
   });
 
+  it("hello says the machine's architecture, for the card of one that can't update", async () => {
+    const hello = async (svc: ServiceHandle) =>
+      (await (await connect(svc)).call<{ machine: { arch?: string } }>('hello', HELLO)).machine;
+    const arm = await start({ update: { installBase, platform: 'linux', arch: 'arm64' } });
+    expect((await hello(arm)).arch).toBe('arm64');
+    await arm.close();
+    const x64 = await start({ update: { installBase, platform: 'linux', arch: 'x64' } });
+    expect((await hello(x64)).arch).toBe('x64');
+  });
+
   it('update.start throws NOT_SUPPORTED where the capability is not offered', async () => {
     const otherOs = await start({ update: { installBase, platform: 'darwin', arch: 'x64' } });
     await expect(

@@ -21,6 +21,18 @@
       ? 'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/windows-machines.md#updating'
       : 'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#upgrading',
   );
+  const arm64 = $derived(machine.info?.arch === 'arm64');
+  const ARM64_GUIDE =
+    'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#an-arm64-machine';
+  // This PC's own update, named here too: its Restart to update (or Download) is the notice's.
+  const pcUpdate = $derived.by((): string | null => {
+    const v = updates.available?.version;
+    if (!v) return null;
+    if (updates.dismissed || updates.phase !== 'available') return `This PC has ${v} too.`;
+    return updates.canSelfUpdate
+      ? `This PC has ${v} too. Restart to update in the bar at the bottom.`
+      : `This PC has ${v} too. Download it from the bar at the bottom.`;
+  });
   const SCRIPT = '~/.local/share/threadgarden-headless/current/install.sh';
 
   const latest = $derived(machineUpdates.latest);
@@ -129,6 +141,21 @@
           onclick={() => void press()}>Update to {latest}</Button
         >
       </div>
+      {#if pcUpdate}
+        <p class="text-muted-foreground break-words">{pcUpdate}</p>
+      {/if}
+    {:else if machineUpdates.tooOld(machine) && arm64}
+      <p class="text-muted-foreground break-words">
+        Releases have no arm64 build, so Settings can't update this machine.
+      </p>
+      <a
+        href={ARM64_GUIDE}
+        class="underline underline-offset-2"
+        onclick={(e) => {
+          e.preventDefault();
+          openExternal(ARM64_GUIDE).catch(() => {});
+        }}>How to build it for arm64</a
+      >
     {:else if machineUpdates.tooOld(machine)}
       <a
         href={guide}
