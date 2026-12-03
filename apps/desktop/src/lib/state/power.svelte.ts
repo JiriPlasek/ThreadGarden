@@ -102,8 +102,12 @@ export class PowerState {
   private wasActive = new Set<string>();
   /** Whether each machine's link was open when its status last changed. */
   private linkOpen = new Map<string, boolean>();
-  /** Machines whose standby draw is still to be measured (after a `shuttingDown`). */
-  private awaitingStandby = new Set<string>();
+  /**
+   * Machines whose standby draw is still to be measured, (after a `shuttingDown`), with the one reading under the
+   * off line seen so far: a single reading may be a dip on the way down, so a second one
+   * confirms it and the lower of the two is kept.
+   */
+  private awaitingStandby = new Map<string, { watts: number; at: number } | null>();
   /** Machines sent `power.adopt` since their link last opened. */
   private adopted = new Set<string>();
   /** Machines removed here whose own copy of the configuration is still to be cleared. */
@@ -453,7 +457,7 @@ export class PowerState {
       this.shutSeenAt[id] = Date.now();
       delete this.startedAt[id];
       delete this.waits[id];
-      this.awaitingStandby.add(id);
+      this.awaitingStandby.set(id, null);
     } else {
       delete this.shutSeenAt[id];
       this.awaitingStandby.delete(id);
@@ -604,10 +608,22 @@ export class PowerState {
     if (r.watts === null || !this.api) return;
     const link = this.machines?.get(id)?.status;
     let kind: 'running' | 'standby' | null = null;
+    let watts = r.watts;
     if (this.awaitingStandby.has(id) && r.watts < config.offWatts) {
-      this.awaitingStandby.delete(id);
       // A plug already cut reads 0 W: that is not the PC's standby draw.
-      if (r.on !== false) kind = 'standby';
+      if (r.on === false) this.awaitingStandby.delete(id);
+      else {
+        const first = this.firstStandby(id);
+        if (first === null) this.awaitingStandby.set(id, { watts: r.watts, at: Date.now() });
+        else {
+          this.awaitingStandby.delete(id);
+          kind = 'standby';
+          watts = Math.min(first, r.watts);
+        }
+      }
+    } else if (this.firstStandby(id) !== null && r.watts >= config.offWatts) {
+      // Not down after all: the two readings must follow each other.
+      this.awaitingStandby.set(id, null);
     } else if (
       link === 'on' &&
       this.statuses[id]?.phase !== 'shuttingDown' &&
@@ -619,7 +635,6 @@ export class PowerState {
       kind = 'running';
     }
     if (!kind) return;
-    const watts = r.watts;
     this.configs[id] = { ...config, measured: { ...config.measured, [kind]: watts } };
     this.api.request('power.noteMeasurement', { machineId: id, kind, watts }).catch(() => {});
   };
@@ -637,7 +652,17 @@ export class PowerState {
   };
 
   /** Starting or shutting down: worth a reading every few seconds. */
-  private active = (id: string): boolean => this.shuttingDownRecently(id) || this.turningOn(id);
+  /** The first standby reading, while a second one can still follow it (not older than the shutdown grace). */
+  private firstStandby = (id: string): number | null => {
+    const first = this.awaitingStandby.get(id);
+    return first && Date.now() - first.at < SHUTDOWN_GRACE_MS ? first.watts : null;
+  };
+
+  private active = (id: string): boolean =>
+    this.shuttingDownRecently(id) ||
+    this.turningOn(id) ||
+    // One standby reading is in, and the second is due soon.
+    this.firstStandby(id) !== null;
 
   private wantedMs = (): number => {
     const ids = Object.keys(this.configs);

@@ -643,7 +643,8 @@ up power control…**:
    machine's heading now has a **⏻** menu, and Settings shows the plug, its
    watts and the settings. After the first shutdown Threadgarden measured,
    Settings suggests an off line between the lowest running draw and the
-   shut-down reading.
+   shut-down reading. That reading counts once two in a row are under the off
+   line (the lower one is kept), so one dip on the way down doesn't set it.
 
 **The ⏻ menu.** **Turn on** switches the plug on (if the PC is standing by with
 the plug already on, it cuts power, waits, and switches it on again; it does
