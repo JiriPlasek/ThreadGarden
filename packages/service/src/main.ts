@@ -482,11 +482,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     updater,
     supported: canUpdate,
   });
-  router.register('hello', async (_p, ctx) => ({
-    serviceVersion: (opts.serviceVersion ?? (() => pkg.version))(),
-    protocolVersion: PROTOCOL_VERSION,
-    ...(db ? { machine: machineFor(ctx, machineOf(db)) } : {}),
-  }));
+  router.register('hello', async (p, ctx) => {
+    // A device socket may want only some events (the phone's alert links).
+    ctx.setEvents?.(p.events);
+    return {
+      serviceVersion: (opts.serviceVersion ?? (() => pkg.version))(),
+      protocolVersion: PROTOCOL_VERSION,
+      ...(db ? { machine: machineFor(ctx, machineOf(db)) } : {}),
+    };
+  });
 
   const broadcastRef: { fn: (e: EventMsg) => void } = { fn: () => {} };
   /** v1.2: runs once the catalog exists (the poller is created before it). */

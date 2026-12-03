@@ -21,6 +21,11 @@ export type HandlerCtx = {
   origin: 'local' | 'remote';
   /** The paired device behind a remote connection. */
   deviceId?: string;
+  /**
+   * A paired device's socket only: `hello` sets the events it is sent
+   * (`undefined`: every event). Answers are not filtered.
+   */
+  setEvents?: (events: readonly string[] | undefined) => void;
 };
 type Handler = (params: unknown, ctx: HandlerCtx) => Promise<unknown>;
 type Entry = { handler: Handler; localOnly: boolean };

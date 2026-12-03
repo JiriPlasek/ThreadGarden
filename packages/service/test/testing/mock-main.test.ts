@@ -522,6 +522,83 @@ describe('mock service --remote (v1.4)', () => {
   });
 });
 
+describe("mock service --remote: a device socket's hello names its events", () => {
+  it('an alert link gets the alerts of a busy turn, not its streamed output', async () => {
+    mock = await startMockService({
+      remote: { port: 0, pairingCode: 'TEST-TEST-TEST' },
+      sessions: 3,
+      installSignalHandlers: false,
+    });
+    const c = (client = await TestClient.connect(mock.svc.port, mock.svc.token));
+    const { token } = await pairWithMachine({
+      address: '127.0.0.1',
+      port: mock.svc.remote!.port,
+      code: 'TEST-TEST-TEST',
+      deviceName: 'Phone',
+    });
+    /** A device socket that said hello (with `events`, or without), and what it received. */
+    const device = async (events?: string[]) => {
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(
+          `wss://127.0.0.1:${mock!.svc.remote!.port}`,
+          [`threadgarden-device.${token}`],
+          { rejectUnauthorized: false },
+        );
+        s.once('open', () => resolve(s));
+        s.once('error', reject);
+      });
+      const got = { bytes: 0, events: [] as string[], answers: new Map<number, unknown>() };
+      ws.on('message', (d) => {
+        const text = String(d);
+        const m = JSON.parse(text) as { id?: number; event?: string };
+        if (m.event === undefined) got.answers.set(m.id!, m);
+        else {
+          got.bytes += Buffer.byteLength(text);
+          got.events.push(m.event);
+        }
+      });
+      ws.send(JSON.stringify({ id: 1, method: 'hello', params: { ...HELLO, events } }));
+      await eventually(async () => got.answers.has(1));
+      return { ws, got };
+    };
+    const alerts = await device(['needsYou', 'chatFinished']);
+    const screen = await device();
+
+    // A busy turn: streamed text, a permission request, a tool call, more text.
+    const chat = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: REMOTE_PROJECT_PATH,
+      text: 'check perm please',
+    });
+    await c.waitFor(chatStatus(chat.sessionId, 'needsYou'), 10_000);
+    const req = itemsOf(c.events, chat.sessionId).find((i) => i.kind === 'permissionRequest') as {
+      requestId: string;
+    };
+    await c.call('chat.respond', {
+      sessionId: chat.sessionId,
+      requestId: req.requestId,
+      decision: 'allow',
+    });
+    await c.waitFor(chatStatus(chat.sessionId, 'idle'), 10_000);
+    await eventually(async () => alerts.got.events.includes('chatFinished'), 5_000);
+    // A round trip on each: whatever was sent before it has arrived.
+    for (const d of [alerts, screen]) {
+      d.ws.send(JSON.stringify({ id: 2, method: 'machine.get', params: {} }));
+      await eventually(async () => d.got.answers.has(2));
+    }
+
+    expect(alerts.got.events).toEqual(['needsYou', 'chatFinished']);
+    expect(screen.got.events).toEqual(expect.arrayContaining(['chat.items', 'chat.status']));
+    expect(screen.got.events).toEqual(expect.arrayContaining(['needsYou', 'chatFinished']));
+    // Most of a busy turn is streamed output the alert link no longer gets.
+    expect(alerts.got.bytes * 10).toBeLessThan(screen.got.bytes);
+    console.info(
+      `busy mock turn: ${screen.got.bytes} bytes of events without the list, ${alerts.got.bytes} with it`,
+    );
+    alerts.ws.close();
+    screen.ws.close();
+  }, 30_000);
+});
+
 describe('mock service: updating a machine (protocol 10)', () => {
   type Progress = {
     state: string;
