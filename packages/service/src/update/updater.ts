@@ -15,16 +15,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import {
-  access,
-  constants,
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { access, constants, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { replaceFile } from '../replace-file.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -144,6 +135,12 @@ export type UpdaterDeps = {
   busyCount: () => Promise<number>;
   emit: (s: UpdateStatus) => void;
   log: Pick<Logger, 'info' | 'warn' | 'error'>;
+  /** Whose lingering a skipped step was about (default the user running this service). */
+  user?: string;
+  /** Default `APPLY_CHECK_MS`. */
+  applyCheckMs?: number;
+  /** Default `POLKIT_RULES_DIR`. */
+  polkitRulesDir?: string;
 };
 
 export class MachineUpdater {
