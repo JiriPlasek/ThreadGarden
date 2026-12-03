@@ -38,7 +38,7 @@ const failureCode = (err: unknown): number => {
 
 const REASONS: Record<number, string> = {
   [RELAY_CLOSE.locked]: 'unknown or locked machine',
-  [RELAY_CLOSE.mismatch]: 'another certificate answered at this address',
+  [RELAY_CLOSE.mismatch]: 'another certificate answered at one of its addresses',
   [RELAY_CLOSE.refused]: 'the machine refused this device',
   [RELAY_CLOSE.unreachable]: 'the machine cannot be reached',
 };
