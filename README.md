@@ -21,7 +21,7 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 
 <img src="docs/images/move-chat.png" alt="The Move this chat dialog: the machine Ubuntu chosen, a folder there, and three passed checks: the chat isn't busy, the project is clean, Ubuntu is on." width="420">
 
-<img src="docs/images/settings-machines.png" alt="Settings, Machines: a paired machine that is On, showing its Threadgarden version, that a newer one is available, and an Update button." width="700">
+<img src="docs/images/settings-machines.png" alt="Settings, Machines: a paired machine that is On, showing its Threadgarden version, that a newer one is available, its address with Also reachable at… for more, and an Update button." width="700">
 
 <img src="docs/images/usage.png" alt="The Usage dialog: 5-hour and weekly limits as bars, listed separately for each machine's Claude account." width="360">
 
