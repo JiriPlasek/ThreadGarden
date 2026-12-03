@@ -6,9 +6,10 @@ import {
   PAIR_PROTOCOL,
   type MachineInfo,
 } from '@threadgarden/protocol';
+import type { WebSocket } from 'ws';
 import { ServiceError } from '../server/router.js';
 import { isWellFormedPairingCode, normalisePairingCode, pairingProof } from './devices.js';
-import { LinkError, RemoteError, openLink, request, type Pin } from './link.js';
+import { LinkError, RemoteError, openFirstLink, openLink, request, type Pin } from './link.js';
 
 /** The subprotocol of a device being paired, and of a paired one (followed by its token). */
 export { DEVICE_PROTOCOL_PREFIX, PAIR_PROTOCOL };
@@ -173,11 +174,12 @@ export const pairWithMachine = async (opts: {
 
 /**
  * Asks a paired machine to revoke this device, over a short-lived pinned
- * link. True when it did (it may close the link with 4403 before answering);
- * false when it could not be asked. Never throws.
+ * link to the first of its `addresses` to answer. True when it did (it may
+ * close the link with 4403 before answering); false when it could not be
+ * asked. Never throws.
  */
 export const unpairFromMachine = async (opts: {
-  address: string;
+  addresses: string[];
   port: number;
   pin: Pin;
   token: string;
@@ -186,25 +188,19 @@ export const unpairFromMachine = async (opts: {
 }): Promise<boolean> => {
   const deadline = Date.now() + (opts.timeoutMs ?? UNPAIR_TIMEOUT_MS);
   const left = (): number => Math.max(1, deadline - Date.now());
-  let link: ReturnType<typeof openLink>;
+  let ws: WebSocket | undefined;
+  let closedWith: number | undefined;
   try {
-    link = openLink({
-      address: opts.address,
+    ({ ws } = await openFirstLink({
+      addresses: opts.addresses,
       port: opts.port,
       protocol: `${DEVICE_PROTOCOL_PREFIX}${opts.token}`,
       pin: opts.pin,
       timeoutMs: left(),
+    }).opened);
+    ws.on('close', (c) => {
+      closedWith = c;
     });
-  } catch {
-    return false;
-  }
-  const { ws, opened } = link;
-  let closedWith: number | undefined;
-  ws.on('close', (c) => {
-    closedWith = c;
-  });
-  try {
-    await opened;
     const answer = (await request(ws, 'devices.revoke', { deviceId: opts.deviceId }, left())) as {
       revoked?: unknown;
     };
@@ -212,6 +208,6 @@ export const unpairFromMachine = async (opts: {
   } catch {
     return closedWith === REVOKED;
   } finally {
-    closeNow(ws);
+    if (ws) closeNow(ws);
   }
 };

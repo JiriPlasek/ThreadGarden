@@ -86,7 +86,7 @@ fn cases() -> Vec<(&'static str, Value)> {
         ),
         (
             "machines.update",
-            json!({ "machineId": "m1", "name": "Desk" }),
+            json!({ "machineId": "m1", "name": "Desk", "addresses": ["192.0.2.10", "wobble.local"] }),
         ),
         (
             "machines.unlock",

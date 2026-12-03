@@ -1,6 +1,7 @@
 import type { AwayItem, AwayState, EventMsg } from '@threadgarden/protocol';
+import type { WebSocket } from 'ws';
 import type { Timers } from '../chat/live-session.js';
-import { LinkError, openLink, RemoteError, request } from '../machine/link.js';
+import { LinkError, openFirstLink, RemoteError, request } from '../machine/link.js';
 import type { StoredMachine } from '../machine/paired-machines.js';
 import { DEVICE_PROTOCOL_PREFIX } from '../machine/pairing-client.js';
 import type { AwayPayload, AwayQueue, AwayReason, AwayRow, NewAwayRow } from './queue.js';
@@ -73,8 +74,9 @@ const REFUSED_CLOSE: ReadonlySet<number> = new Set([4401, 4403]);
 const CLOSE_CODE_WAIT_MS = 1_000;
 
 /**
- * Links as the relay opens them (TLS pinned to the machine's certificate, the
- * device token in the subprotocol), or null: no token yet, or not reachable.
+ * Links as the relay opens them (to the first of the machine's addresses to
+ * answer, TLS pinned to its certificate, the device token in the
+ * subprotocol), or null: no token yet, or not reachable.
  * A machine that turns this device away (the upgrade answered 401 or 403, or
  * the link closed 4401 or 4403, as its listener does) gives `DeviceRefused`,
  * from here or from the call that met it.
@@ -89,23 +91,18 @@ export const connectToMachine =
     const token = machines.token(machineId);
     if (!machine || token === null) return null;
     const refused = () => new DeviceRefused(`${machine.name} refused this device; pair it again`);
-    let link: ReturnType<typeof openLink>;
+    let ws: WebSocket;
+    let closedWith: Promise<number>;
     try {
-      link = openLink({
-        address: machine.address,
+      ({ ws } = await openFirstLink({
+        addresses: machine.addresses,
         port: machine.port,
         protocol: `${DEVICE_PROTOCOL_PREFIX}${token}`,
         pin: { certPem: machine.certPem, fingerprint: machine.fingerprint },
         timeoutMs: o.linkTimeoutMs ?? AWAY_LINK_TIMEOUT_MS,
-      });
-    } catch {
-      return null;
-    }
-    const { ws } = link;
-    // Listened for from the start: the listener may close a refused link right after it opens.
-    const closedWith = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
-    try {
-      await link.opened;
+      }).opened);
+      // Listened for at once: the listener may close a refused link right after it opens.
+      closedWith = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
     } catch (err) {
       if (
         err instanceof LinkError &&

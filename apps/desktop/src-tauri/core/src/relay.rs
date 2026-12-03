@@ -41,7 +41,7 @@ const LINK_MAX_FRAME: usize = 100 * 1024 * 1024;
 fn reason(code: u16) -> &'static str {
     match code {
         LOCKED => "unknown or locked machine",
-        MISMATCH => "another certificate answered at this address",
+        MISMATCH => "another certificate answered at one of its addresses",
         REFUSED => "the machine refused this device",
         UNREACHABLE => "the machine cannot be reached",
         1001 => "shutting down",
@@ -183,12 +183,14 @@ impl Relays {
             return Some(LOCKED);
         };
         let protocol = format!("{DEVICE_PROTOCOL_PREFIX}{token}");
-        let opening = pairing::open_link(
-            &machine.address,
+        let addresses = machine.addresses();
+        let opening = pairing::open_first_link(
+            &addresses,
             machine.port,
             &protocol,
             Some(&machine.fingerprint),
             self.timing.link_timeout,
+            self.timing.address_stagger,
             LINK_MAX_FRAME,
         );
         tokio::pin!(opening);

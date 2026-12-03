@@ -20,7 +20,13 @@ import {
 import { z, type ZodType } from 'zod';
 import type { LiveRegistry } from '../chat/live-session.js';
 import type { SDKSessionInfo } from '../sdk/adapter.js';
-import { ensureSidebarOrder, ensureStatsTotals, migrate, SORT_AT_AHEAD_MS } from './migrations.js';
+import {
+  ensureMachineAddresses,
+  ensureSidebarOrder,
+  ensureStatsTotals,
+  migrate,
+  SORT_AT_AHEAD_MS,
+} from './migrations.js';
 import { localDay, type SessionStats } from './stats.js';
 
 const DraftImagesSchema = z.array(ImageRefSchema);
@@ -1697,5 +1703,6 @@ export const openDb = (path: string): Db => {
   migrate(raw);
   ensureStatsTotals(raw);
   ensureSidebarOrder(raw);
+  ensureMachineAddresses(raw);
   return new Db(raw);
 };

@@ -342,12 +342,14 @@ impl Alerts {
             };
             network.borrow_and_update();
             let protocol = format!("{DEVICE_PROTOCOL_PREFIX}{token}");
-            let opening = pairing::open_link(
-                &machine.address,
+            let addresses = machine.addresses();
+            let opening = pairing::open_first_link(
+                &addresses,
                 machine.port,
                 &protocol,
                 Some(&machine.fingerprint),
                 self.timing.link_timeout,
+                self.timing.address_stagger,
                 LINK_MAX_FRAME,
             );
             let opened = tokio::select! {
@@ -676,6 +678,7 @@ mod tests {
                 cert_der: String::new(),
                 device_id: "d1".into(),
                 added_at: 1,
+                extra_addresses: vec![],
             })
             .unwrap();
         let need = r#"{"event":"needsYou","data":{"sessionId":"s1","title":"T"}}"#;

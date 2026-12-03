@@ -1,6 +1,6 @@
 import { MAX_REQUEST_BYTES, RELAY_CLOSE } from '@threadgarden/protocol';
 import type { RawData, WebSocket } from 'ws';
-import { LinkError, openLink } from '../machine/link.js';
+import { LinkError, openFirstLink } from '../machine/link.js';
 import type { StoredMachine } from '../machine/paired-machines.js';
 import { DEVICE_PROTOCOL_PREFIX } from '../machine/pairing-client.js';
 
@@ -38,7 +38,7 @@ const failureCode = (err: unknown): number => {
 
 const REASONS: Record<number, string> = {
   [RELAY_CLOSE.locked]: 'unknown or locked machine',
-  [RELAY_CLOSE.mismatch]: 'another certificate answered at this address',
+  [RELAY_CLOSE.mismatch]: 'another certificate answered at one of its addresses',
   [RELAY_CLOSE.refused]: 'the machine refused this device',
   [RELAY_CLOSE.unreachable]: 'the machine cannot be reached',
 };
@@ -57,12 +57,13 @@ export type Relay = {
 
 /**
  * The local end of the UI's connections to paired machines. Each UI socket
- * gets its own link (`openLink`: TLS pinned to the machine's certificate,
- * the device token in the subprotocol) and the two are piped: frames go
- * through verbatim both ways, text as text and binary as binary, and are
- * never parsed, logged or rewritten. Frames the UI sends before the link is
- * up wait for it. Either side closing closes the other; the UI learns why
- * through `RELAY_CLOSE` codes.
+ * gets its own link (`openFirstLink`: to the first of the machine's
+ * addresses to answer, TLS pinned to its certificate, the device token in
+ * the subprotocol) and the two are piped: frames go through verbatim both
+ * ways, text as text and binary as binary, and are never parsed, logged or
+ * rewritten. Frames the UI sends before the link is up wait for it. Either
+ * side closing closes the other; the UI learns why through `RELAY_CLOSE`
+ * codes.
  */
 export const createRelay = (deps: {
   machines: { get(id: string): StoredMachine | null; token(id: string): string | null };
@@ -96,22 +97,15 @@ export const createRelay = (deps: {
       ui.close(RELAY_CLOSE.locked, REASONS[RELAY_CLOSE.locked]);
       return;
     }
-    let link: ReturnType<typeof openLink>;
-    try {
-      link = openLink({
-        address: machine.address,
-        port: machine.port,
-        protocol: `${DEVICE_PROTOCOL_PREFIX}${token}`,
-        pin: { certPem: machine.certPem, fingerprint: machine.fingerprint },
-        timeoutMs: deps.linkTimeoutMs ?? RELAY_LINK_TIMEOUT_MS,
-      });
-    } catch (err) {
-      deps.onLinkFailed?.(machine.id, err);
-      ui.close(RELAY_CLOSE.unreachable, REASONS[RELAY_CLOSE.unreachable]);
-      return;
-    }
-    const { ws: remote, opened } = link;
-    let linked = false;
+    const link = openFirstLink({
+      addresses: machine.addresses,
+      port: machine.port,
+      protocol: `${DEVICE_PROTOCOL_PREFIX}${token}`,
+      pin: { certPem: machine.certPem, fingerprint: machine.fingerprint },
+      timeoutMs: deps.linkTimeoutMs ?? RELAY_LINK_TIMEOUT_MS,
+    });
+    /** The link once it opened (until then frames from the UI wait). */
+    let remote: WebSocket | undefined;
     let ended = false;
     const waiting: { data: RawData; binary: boolean }[] = [];
     let waitingBytes = 0;
@@ -124,14 +118,15 @@ export const createRelay = (deps: {
       relays.delete(ui);
       waiting.length = 0;
       ui.close(code, REASONS[code] ?? '');
-      if (remote.readyState === remote.OPEN) remote.close(1000);
+      if (!remote) link.cancel();
+      else if (remote.readyState === remote.OPEN) remote.close(1000);
       else remote.terminate();
     };
     relays.set(ui, { machineId: machine.id, end });
 
     ui.on('message', (data, binary) => {
       if (ended) return;
-      if (linked) {
+      if (remote) {
         remote.send(data, { binary });
         return;
       }
@@ -142,46 +137,50 @@ export const createRelay = (deps: {
     });
     ui.on('close', () => end(1000));
 
-    remote.on('open', () => {
-      if (ended) return;
-      linked = true;
-      for (const f of waiting.splice(0)) remote.send(f.data, { binary: f.binary });
-      waitingBytes = 0;
-      try {
-        deps.onLinkOpened?.(machine.id);
-      } catch (err) {
-        // Its business (the database may be closing at shutdown): the link and its pinger go on.
-        deps.log?.debug(
-          `relay to machine ${machine.id}: onLinkOpened failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      let answered = true;
-      remote.on('pong', () => {
-        answered = true;
-      });
-      pinger = setInterval(() => {
-        if (!answered) {
-          deps.onLinkFailed?.(machine.id, new Error('no pong: the link is dead'));
-          remote.terminate();
-          end(RELAY_CLOSE.unreachable);
+    link.opened.then(
+      ({ ws }) => {
+        if (ended) {
+          // Ended in the same turn it opened: the link is not used.
+          ws.terminate();
           return;
         }
-        answered = false;
-        remote.ping();
-      }, pingMs);
-      pinger.unref?.();
-    });
-    remote.on('message', (data, binary) => {
-      if (ui.readyState === ui.OPEN) ui.send(data, { binary });
-    });
-    // Before it opened, `opened` says why it failed.
-    remote.on('close', (code) => {
-      if (linked) end(relayCloseFor(code));
-    });
-    opened.catch((err: unknown) => {
-      if (!ended) deps.onLinkFailed?.(machine.id, err);
-      end(failureCode(err));
-    });
+        remote = ws;
+        ws.on('message', (data, binary) => {
+          if (ui.readyState === ui.OPEN) ui.send(data, { binary });
+        });
+        ws.on('close', (code) => end(relayCloseFor(code)));
+        for (const f of waiting.splice(0)) ws.send(f.data, { binary: f.binary });
+        waitingBytes = 0;
+        try {
+          deps.onLinkOpened?.(machine.id);
+        } catch (err) {
+          // Its business (the database may be closing at shutdown): the link and its pinger go on.
+          deps.log?.debug(
+            `relay to machine ${machine.id}: onLinkOpened failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        let answered = true;
+        ws.on('pong', () => {
+          answered = true;
+        });
+        pinger = setInterval(() => {
+          if (!answered) {
+            deps.onLinkFailed?.(machine.id, new Error('no pong: the link is dead'));
+            ws.terminate();
+            end(RELAY_CLOSE.unreachable);
+            return;
+          }
+          answered = false;
+          ws.ping();
+        }, pingMs);
+        pinger.unref?.();
+      },
+      // It never opened: `opened` says why.
+      (err: unknown) => {
+        if (!ended) deps.onLinkFailed?.(machine.id, err);
+        end(failureCode(err));
+      },
+    );
   };
 
   return {

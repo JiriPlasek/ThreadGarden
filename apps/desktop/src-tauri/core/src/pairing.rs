@@ -18,6 +18,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -349,6 +350,94 @@ pub async fn open_link(
         .unwrap_or_else(|_| Err(LinkError::Unreachable("timed out".into())))
 }
 
+/// How long an address gets before the next one joins (`ADDRESS_STAGGER_MS` in `link.ts`).
+pub const ADDRESS_STAGGER: Duration = Duration::from_millis(1500);
+
+/// Which failure a dial reports when every address failed: `Refused`, then `Pin`, then `Unreachable`.
+fn rank(e: &LinkError) -> u8 {
+    match e {
+        LinkError::Refused(_) => 2,
+        LinkError::Pin => 1,
+        LinkError::Unreachable(_) => 0,
+    }
+}
+
+/// A link to a machine at the first of its `addresses` to answer, all on
+/// one `port`, as `openFirstLink` in `link.ts`. Attempt *i+1* starts
+/// `stagger` after attempt *i*, or at once when an attempt fails; each is an
+/// [`open_link`], pinned like the rest, and the whole dial is bounded by
+/// `timeout` from the first start. The first to open wins.
+///
+/// When every address failed, the strongest failure: a `Refused` (which
+/// ends the dial at once: the machine said no), else a `Pin`, else an
+/// `Unreachable`.
+///
+/// Every attempt lives inside this future: once it returns, or is dropped
+/// (a `select!` that took another branch), the attempts still under way are
+/// dropped with it, their sockets and timers too. A loser that would have
+/// opened is never polled to the end, so never handed over or left open.
+pub async fn open_first_link(
+    addresses: &[String],
+    port: u16,
+    protocol: &str,
+    pin: Option<&str>,
+    timeout: Duration,
+    stagger: Duration,
+    max_frame: usize,
+) -> Result<(Link, Peer), LinkError> {
+    let deadline = Instant::now() + timeout;
+    let gave_up = |failure: Option<LinkError>| {
+        failure.unwrap_or_else(|| {
+            LinkError::Unreachable(
+                if addresses.is_empty() {
+                    "no address"
+                } else {
+                    "timed out"
+                }
+                .into(),
+            )
+        })
+    };
+    let mut waiting = addresses.iter();
+    let mut attempts = FuturesUnordered::new();
+    let mut failure: Option<LinkError> = None;
+    let next_start = tokio::time::sleep(stagger);
+    let ends = tokio::time::sleep_until(deadline);
+    tokio::pin!(next_start, ends);
+    let mut start_next = true;
+    loop {
+        if std::mem::take(&mut start_next)
+            && let Some(address) = waiting.next()
+            && Instant::now() < deadline
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            attempts.push(open_link(address, port, protocol, pin, left, max_frame));
+            next_start.as_mut().reset(Instant::now() + stagger);
+        }
+        // Each one failed, and nothing more can start.
+        if attempts.is_empty() {
+            return Err(gave_up(failure));
+        }
+        tokio::select! {
+            biased;
+            Some(done) = attempts.next() => match done {
+                Ok(won) => return Ok(won),
+                // The machine said no: the rest won't say otherwise.
+                Err(e @ LinkError::Refused(_)) => return Err(e),
+                Err(e) => {
+                    if failure.as_ref().is_none_or(|f| rank(&e) > rank(f)) {
+                        failure = Some(e);
+                    }
+                    // Failed: the next one doesn't wait for the stagger.
+                    start_next = true;
+                }
+            },
+            () = &mut ends => return Err(gave_up(failure)),
+            () = &mut next_start, if waiting.len() > 0 => start_next = true,
+        }
+    }
+}
+
 /// A request's failure over a link: the machine's error answer, or the link itself.
 #[derive(Debug)]
 pub enum RequestError {
@@ -559,17 +648,25 @@ async fn claim(
 }
 
 /// Asks a paired machine to revoke this device, over a short-lived pinned
-/// link. True when it did (it may close the link 4403 before answering);
-/// false when it couldn't be asked. Never fails.
-pub async fn unpair(address: &str, port: u16, pin: &str, token: &str, device_id: &str) -> bool {
+/// link to the first of its `addresses` to answer. True when it did (it may
+/// close the link 4403 before answering); false when it couldn't be asked.
+/// Never fails.
+pub async fn unpair(
+    addresses: &[String],
+    port: u16,
+    pin: &str,
+    token: &str,
+    device_id: &str,
+) -> bool {
     let deadline = Instant::now() + UNPAIR_TIMEOUT;
     let protocol = format!("{DEVICE_PROTOCOL_PREFIX}{token}");
-    let Ok((mut link, _)) = open_link(
-        address,
+    let Ok((mut link, _)) = open_first_link(
+        addresses,
         port,
         &protocol,
         Some(pin),
         UNPAIR_TIMEOUT,
+        ADDRESS_STAGGER,
         MAX_REQUEST_BYTES,
     )
     .await
