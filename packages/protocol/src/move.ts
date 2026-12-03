@@ -46,7 +46,7 @@ export const GitStateSchema = z.discriminatedUnion('kind', [
 ]);
 export type GitState = z.infer<typeof GitStateSchema>;
 
-/** What keeps a chat from moving now; `terminal`: a Claude Code process outside Threadgarden runs it. */
+/** What keeps a chat from moving now; `terminal`: a Claude Code process outside Threadgarden runs it (a terminal or a background session). */
 export const MoveBusySchema = z.enum(['turn', 'prompt', 'subagents', 'terminal', 'command']);
 export type MoveBusy = z.infer<typeof MoveBusySchema>;
 

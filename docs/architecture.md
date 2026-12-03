@@ -504,7 +504,9 @@ service and the UI; the service validates every request.
   `chat.status`, and `order: 'stable'` to `sessions.list` (no protocol bump:
   a service that predates it ignores the param and sends no `sortAt`, and a
   caller that does not ask gets the status-first order; "Sidebar order"
-  under Data flows).
+  under Data flows). Moving a chat adds an optional `begunAt` to the answer
+  of `move.exportBegin` (no protocol bump: a desktop facing an older source
+  uses its own clock, as before; [Moving a chat](#moving-a-chat)).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -1575,9 +1577,11 @@ target, both read-only):
 - **Busy:** a live chat mid-turn (`turn`), waiting on a permission prompt or a
   question (`prompt`), or with background tasks running (`subagents`) can't
   move. The dialog offers Stop the chat: the turn's stop, or for background
-  agents `chat.end`, which ends the chat's process. A chat Threadgarden does
-  not run that resume safety finds running in another Claude Code process
-  (`terminal`) can't move either: "This chat is running in a terminal".
+  agents End session (`chat.end`), which ends the chat's process. A chat
+  Threadgarden does not run that resume safety finds running in another
+  Claude Code process, a terminal's or a background session (`terminal`),
+  can't move either: "This chat is running in Claude Code outside
+  Threadgarden".
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;
@@ -1593,7 +1597,12 @@ target, both read-only):
 - **The target is on.** An Off target with power control is turned on
   (`power.turnOn`) and the move waits until its link is On, at most 10
   minutes ("Starting ‹target›…"; Cancel gives up). One without power control
-  that is not On is refused: "‹target› is off".
+  that is not On can't be chosen ("‹target› (off)" in the list), and one that
+  goes off after it was chosen is refused: "‹target› is off". `move.target`
+  is asked once the target is on; when the target was off for the checks and
+  its folder is `inUse`, the move stops there, before `move.exportBegin`
+  ("Nothing moved: the folder on ‹target› is in use."), so the dialog shows
+  the warning and Move anyway first.
 
 A dirty project, a folder that isn't a git repo or a folder in use moves only
 with **Move anyway**; **Ask Claude to commit and push** sends that request in
@@ -1614,10 +1623,12 @@ which talks to both services; neither service calls the other.
    chat only if the target has no copy of it or holds it `away`; one that
    lives here, or a local chat here that never moved away, answers
    `ALREADY_HERE` ("This chat is already on ‹target›") and nothing is stored,
-   so a duplicate import can never delete newer history. It creates the
-   chat's folder, empty, when it is missing (Claude Code starts in it; Claude
-   then clones the repo into it), never touches an existing one and never
-   makes one inside Claude Code's config dir. It ends any process it had for
+   so a duplicate import can never delete newer history. A folder that isn't
+   a full path or is inside Claude Code's config dir is refused first, before
+   the parts are looked at. It creates the chat's folder, empty, when it is
+   missing (Claude Code starts in it; Claude then clones the repo into it),
+   never touches an existing one, and refuses a file at that path
+   (`NOT_A_FOLDER`). It ends any process it had for
    the chat, stores the entries as the chat's whole history, marks it `here`
    and answers its summary once indexed (waiting at most 5 seconds for a busy
    index queue; `summary` is null past that, and the chat is listed once it
@@ -1625,24 +1636,37 @@ which talks to both services; neither service calls the other.
    failure before it leaves the chat where it was, and the desktop sends
    `move.abort` to unlock it. The transfer calls are idempotent: the desktop
    asks again with the same ids after a lost answer (three tries, waiting up
-   to 2 minutes each for the machine to be On again). If the commit's answer
-   never comes, the dialog says "The move may have reached ‹target›; check
-   there before moving again."
+   to 2 minutes each for the machine to be On again). The target keeps the
+   ids of the imports it committed for an hour in its db (`move_commits`), so
+   a commit asked again answers as committed, after a restart too. If the
+   commit's answer never comes, the dialog says "The move may have reached
+   ‹target›; check there before moving again."
 4. `move.markMoved {exportId, sessionId, begunAt, to}` on the source marks
    the chat `away`, ends its process there and unlocks it. `begunAt` is when
-   the desktop began the move, so it works without the source's memory of the
+   the move began by the source's own clock: `move.exportBegin` answers it
+   (optional, no protocol bump; with an older source the desktop sends its
+   own clock's time). So markMoved works without the source's memory of the
    export: after the 10-minute lock ran out, past the hour, or after a
    restart. A chat that came back to the source since (its last commit there
    is after `begunAt`) is left as it is (`{}`). One that went on on the source
    after the lock ran out answers `EXPIRED`: the chat stays on the source (its
    tab goes back there) and the desktop says "The move took too long and
    ‹source› went on with this chat, so it stays there. The copy on ‹target› is
-   left as it was." A lost answer is asked again once the source is back (as
-   in step 3). A markMoved that still fails is kept in the app (by the chat on
+   left as it was." A lost answer is asked again at once while the source is
+   on. A source that is not on doesn't hold the tab and the first note: they
+   go on, the dialog says "The old copy on ‹source› is still shown; it is
+   hidden once ‹source› is back" (no Retry meanwhile), and markMoved is asked
+   again once the source is back (waiting up to 2 minutes, as in step 3). The
+   scheduled sends and the draft follow once markMoved is done, by that
+   retry or by any later Retry (`carry` on the pending mark; a draft written
+   on the target meanwhile stays). The source's draft is asked for before
+   the tab moves, so an `EXPIRED` answer can tell it from one written there
+   since. A markMoved that still fails is kept in the app (by the chat on
    the target): the dialog and the chat there both say "The old copy on
    ‹source› is still shown" with Retry, so closing the dialog loses nothing.
    A Retry that answers `EXPIRED` also brings the scheduled sends and the
-   draft back to the source. A lock nobody ends lets go after 10 minutes.
+   draft back to the source; a draft written on the source since the move
+   stays there. A lock nobody ends lets go after 10 minutes.
 5. The chat's pending **scheduled sends** are re-created on the target with
    the same id (`scheduled.create` with that `id` again returns it unchanged,
    or makes a failed one pending again with the new text and time), then

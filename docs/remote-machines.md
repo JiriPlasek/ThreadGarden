@@ -383,9 +383,10 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
 1. **The chat isn't busy.** A chat in the middle of a turn, waiting for your
    answer to a permission prompt or a question, or with background agents
    running can't move: moving would cut them off. **Stop the chat** stops it
-   (for background agents it ends the chat's process, like End session), or
-   wait; then **Check again**. A chat open in Claude Code in a terminal says
-   "This chat is running in a terminal": exit it there, then Check again.
+   (for background agents the button is **End session**: it ends the chat's
+   process, and the agents with it), or wait; then **Check again**. A chat
+   open in Claude Code outside Threadgarden, in a terminal or as a background
+   session, says so: end it there, then Check again.
 2. **The project is clean** on the machine the chat is on: no uncommitted
    changes (untracked files count, unless git ignores them) and no commits
    that aren't pushed. If it isn't, the dialog lists what would stay behind,
@@ -404,15 +405,19 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
 3. **The other machine is on.** If it is Off and has [power
    control](#4-power-control), the move turns it on first and shows
    "Starting ‹machine›…" (for up to 10 minutes; Cancel gives up). Without
-   power control an Off machine can't be chosen. If it can't be reached, the
-   move fails and nothing changes.
+   power control an Off machine is listed as "‹machine› (off)" and can't be
+   chosen; one that goes off after you chose it says "‹machine› is off". If
+   it can't be reached, the move fails and nothing changes.
 
 If the chosen folder there is on another branch while other chats run in it,
 the dialog says so, for example "wobbletron's threadgarden is on main; 1
 chat is running there". Pick another folder with Browse…, or move anyway:
-Claude is then told to stop and ask you instead of switching branches. If you
-want a worktree for the chat, make it first (in any chat) and pick it with
-Browse…; Claude never makes one for a move.
+Claude is then told to stop and ask you instead of switching branches. If the
+machine was off, this is only known once it has started: the move stops
+there, before anything moves ("Nothing moved: the folder on ‹machine› is in
+use."), and shows the warning. If you want a worktree for the chat, make it
+first (in any chat) and pick it with Browse…; Claude never makes one for a
+move.
 
 Threadgarden only reads git for these checks (`git status`, `git rev-list`
 and the like). It never clones, fetches, checks out, pushes, stashes or makes
@@ -451,7 +456,9 @@ If something goes wrong:
   and usable, with the reason in the dialog.
 - "The old copy on ‹machine› is still shown": the move is done, but the first
   machine didn't hide its copy yet. Click **Retry**, in the dialog or, once it
-  is closed, in the chat on its new machine.
+  is closed, in the chat on its new machine. If the first machine had just
+  dropped off, the dialog adds "it is hidden once ‹machine› is back" and
+  Threadgarden tries again by itself when it is (for up to 2 minutes).
 - "This chat is already on ‹machine›": that machine has the chat already (it
   lives there, or is a chat of its own there), so the move stored nothing.
 - "The move took too long and ‹machine› went on with this chat, so it stays

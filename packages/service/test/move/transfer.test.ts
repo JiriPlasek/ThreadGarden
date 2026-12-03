@@ -738,7 +738,7 @@ describe('final review fixes', () => {
   });
 
   // ── I2 ──
-  it('a chat running in a terminal is busy for move.check and exportBegin', async () => {
+  it('a chat running in Claude Code outside Threadgarden (a terminal) is busy for move.check and exportBegin', async () => {
     const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f), {
       externalRun: async () =>
         JSON.stringify([
@@ -748,7 +748,10 @@ describe('final review fixes', () => {
     const check = await laptop.ok<{ busy: string | null }>('move.check', { sessionId: 's1' });
     expect(check.busy).toBe('terminal');
     const r = await laptop.call('move.exportBegin', { exportId: randomUUID(), sessionId: 's1' });
-    expect(r.error).toEqual({ code: 'BUSY', message: 'This chat is running in a terminal' });
+    expect(r.error).toEqual({
+      code: 'BUSY',
+      message: 'This chat is running in Claude Code outside Threadgarden',
+    });
     expect(laptop.svc.moveLocks.isLocked('s1')).toBe(false);
   });
 
@@ -911,6 +914,82 @@ describe('final review fixes', () => {
     });
     const all = await ubuntu.ok<{ items: unknown[] }>('scheduled.list', { sessionId: 's1' });
     expect(all.items).toHaveLength(1);
+  });
+});
+
+describe('move follow-ups', () => {
+  it('a commit retried after its answer was lost and the target restarted answers as committed', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    let ubuntu = await machine('ubuntu', UBUNTU);
+    const begin = await laptop.ok<Begin>('move.exportBegin', {
+      exportId: randomUUID(),
+      sessionId: 's1',
+    });
+    const { importId } = await copyParts(laptop, ubuntu, 's1', begin);
+    const commit = { importId, sessionId: 's1', cwd: ubuntu.folder, from: LAPTOP };
+    await ubuntu.ok('move.commit', commit);
+
+    ubuntu = await restart(ubuntu, 'ubuntu');
+    const r = await ubuntu.call('move.commit', commit);
+    expect(r.error).toBeUndefined();
+    expect((r.result as { summary: ChatSummary | null }).summary?.sessionId).toBe('s1');
+    // Another import of the chat is still refused.
+    const other = randomUUID();
+    await ubuntu.ok('move.importPart', {
+      importId: other,
+      sessionId: 's1',
+      index: 0,
+      parts: 1,
+      keys: [],
+    });
+    expect((await ubuntu.call('move.commit', { ...commit, importId: other })).error?.code).toBe(
+      'ALREADY_HERE',
+    );
+  });
+
+  it("a file at the chat's path is not a folder: refused, nothing stored", async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    const begin = await laptop.ok<Begin>('move.exportBegin', {
+      exportId: randomUUID(),
+      sessionId: 's1',
+    });
+    const { importId } = await copyParts(laptop, ubuntu, 's1', begin);
+    const cwd = join(ubuntu.folder, 'notes.txt');
+    await writeFile(cwd, 'mine');
+    const r = await ubuntu.call('move.commit', { importId, sessionId: 's1', cwd, from: LAPTOP });
+    expect(r.error?.code).toBe('NOT_A_FOLDER');
+    expect(await list(ubuntu)).toEqual([]);
+  });
+
+  it("a commit into Claude Code's own folder is refused before its parts are looked at", async () => {
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    await ubuntu.ok('move.importPart', {
+      importId: 'i1',
+      sessionId: 's1',
+      index: 0,
+      parts: 2,
+      keys: [],
+    });
+    const cwd = join(dir, 'ubuntu', 'claude', 'projects', 'repo');
+    const r = await ubuntu.call('move.commit', {
+      importId: 'i1',
+      sessionId: 's1',
+      cwd,
+      from: LAPTOP,
+    });
+    expect(r.error?.code).toBe('INVALID_PARAMS');
+  });
+
+  it("exportBegin answers when the move began by the source's own clock, the same when asked again", async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    skew = 3_600_000;
+    const before = Date.now() + skew;
+    const p = { exportId: randomUUID(), sessionId: 's1' };
+    const begin = await laptop.ok<Begin & { begunAt?: number }>('move.exportBegin', p);
+    expect(begin.begunAt).toBeGreaterThanOrEqual(before);
+    expect(begin.begunAt).toBeLessThanOrEqual(Date.now() + skew);
+    expect(await laptop.ok('move.exportBegin', p)).toEqual(begin);
   });
 });
 

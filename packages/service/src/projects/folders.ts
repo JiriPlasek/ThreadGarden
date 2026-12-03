@@ -151,28 +151,47 @@ const isInside = (dir: string, p: string): boolean => {
   return !outside;
 };
 
+const isFolder = (p: string): Promise<boolean> =>
+  stat(p).then(
+    (s) => s.isDirectory(),
+    () => false,
+  );
+
 /**
- * A chat moved here into `cwd`: makes that folder, empty, when it is missing
- * (with its missing parents). Claude Code starts in it, so it must exist;
- * Claude then clones the repo into it. An existing folder is never touched.
- * Nothing is ever made in Claude Code's own config dir (`claudeConfigDir`).
- * `folderExists` is a seam: the mock service's folders are not on disk.
+ * Why a chat moved here can't live in `cwd` (it throws): a path that isn't
+ * full, or one in Claude Code's own config dir (`claudeConfigDir`).
  */
-export const makeChatFolder = async (
-  cwd: string,
-  claudeConfigDir: string,
-  folderExists: (p: string) => Promise<boolean> = exists,
-): Promise<void> => {
+export const refuseChatFolder = (cwd: string, claudeConfigDir: string): void => {
   if (!path.isAbsolute(cwd)) {
     throw new ServiceError('INVALID_PARAMS', 'The folder must be a full path');
   }
   if (isInside(claudeConfigDir, cwd)) {
     throw new ServiceError('INVALID_PARAMS', "A chat can't live in Claude Code's own folder");
   }
+};
+
+/**
+ * A chat moved here into `cwd`: makes that folder, empty, when it is missing
+ * (with its missing parents). Claude Code starts in it, so it must exist;
+ * Claude then clones the repo into it. An existing folder is never touched;
+ * a file there is refused (`NOT_A_FOLDER`). Nothing is ever made in Claude
+ * Code's own config dir (`refuseChatFolder`). `folderExists` is a seam: the
+ * mock service's folders are not on disk.
+ */
+export const makeChatFolder = async (
+  cwd: string,
+  claudeConfigDir: string,
+  folderExists: (p: string) => Promise<boolean> = isFolder,
+): Promise<void> => {
+  refuseChatFolder(cwd, claudeConfigDir);
   if (await folderExists(cwd)) return;
   try {
     await mkdir(cwd, { recursive: true });
   } catch (err) {
+    // `mkdir` finds something that is not a folder there: a file.
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new ServiceError('NOT_A_FOLDER', `${cwd} is a file, not a folder`);
+    }
     throw fsError(err);
   }
 };

@@ -12,6 +12,7 @@ import {
   markOldCopy,
   MoveChat,
   RECONNECT_WAIT_MS,
+  retryOldCopy,
   START_WAIT_MS,
 } from '../../src/lib/move/move-chat.svelte';
 import { moveNote } from '../../src/lib/move/note';
@@ -266,6 +267,31 @@ describe('MoveChat', () => {
     expect(app.tabs.active).toBe(`${M1}/s1`);
   });
 
+  it("markMoved sends back the source's own begunAt when exportBegin answers one", async () => {
+    let fail = true;
+    const { move, server, app } = await start({
+      source: {
+        'move.exportBegin': (p) => ({
+          exportId: (p as P).exportId,
+          parts: 1,
+          bytes: 10,
+          begunAt: 12_345,
+        }),
+        'move.markMoved': () => {
+          if (fail) throw new RpcFail('INTERNAL', 'db locked');
+          return {};
+        },
+      },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    expect(paramsOf(server, 'move.markMoved')[0]!.begunAt).toBe(12_345);
+    expect(app.interaction.pendingMarks[`${M1}/s1`]?.begunAt).toBe(12_345);
+    fail = false;
+    await move.retryMarkMoved();
+    expect(paramsOf(server, 'move.markMoved')[1]!.begunAt).toBe(12_345);
+  });
+
   it('a folder picked in the dialog is the one the chat moves to', async () => {
     const { move, remote } = await start();
     await move.prepare(REF, M1, '/home/u/elsewhere');
@@ -347,6 +373,110 @@ describe('MoveChat', () => {
     expect(calls[2]).toEqual(calls[0]);
     expect(move.oldCopyShown).toBe(false);
     expect(app.interaction.pendingMarks).toEqual({});
+  });
+
+  it('a source that drops as the old copy is hidden holds neither the tab nor the note; it is hidden once back', async () => {
+    vi.useFakeTimers({ toFake: FAKE });
+    const { move, server, remote, app } = await start({
+      source: { 'scheduled.list': () => ({ items: [pending({ id: 'q1' })] }) },
+    });
+    const local = app.machines.get(LOCAL)!;
+    let dropped = false;
+    server.handlers['move.markMoved'] = () => {
+      if (dropped) return {};
+      dropped = true;
+      local.status = 'unreachable';
+      throw new RpcFail('DISCONNECTED', 'dropped');
+    };
+    await move.prepare(REF, M1);
+    const running = move.run({ moveAnyway: false });
+    // Far less than a reconnect wait.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(move.state).toBe('done');
+    await running;
+    expect(app.tabs.open).toEqual([`${M1}/s1`]);
+    expect(paramsOf(remote, 'chat.send')).toEqual([{ sessionId: 's1', text: noteFor() }]);
+    expect(move.oldCopyShown).toBe(true);
+
+    // The source is back: asked again, and the sends and the draft follow then.
+    local.status = 'on';
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(server.calls('move.markMoved')).toHaveLength(2);
+    expect(move.oldCopyShown).toBe(false);
+    expect(app.interaction.pendingMarks).toEqual({});
+    expect(paramsOf(remote, 'scheduled.create').map((p) => p.id)).toEqual(['q1']);
+    expect(paramsOf(remote, 'drafts.set')).toContainEqual({
+      key: 's1',
+      text: 'half a thought',
+      images: [],
+    });
+  });
+
+  it('a Retry after the wait for the source ran out carries the sends and the draft', async () => {
+    vi.useFakeTimers({ toFake: FAKE });
+    const { move, server, remote, app } = await start({
+      source: { 'scheduled.list': () => ({ items: [pending({ id: 'q1' })] }) },
+    });
+    const local = app.machines.get(LOCAL)!;
+    let down = true;
+    server.handlers['move.markMoved'] = () => {
+      if (!down) return {};
+      local.status = 'unreachable';
+      throw new RpcFail('DISCONNECTED', 'dropped');
+    };
+    await move.prepare(REF, M1);
+    const running = move.run({ moveAnyway: false });
+    await vi.advanceTimersByTimeAsync(RECONNECT_WAIT_MS + 10_000);
+    await running;
+    expect(move.oldCopyShown).toBe(true);
+    expect(remote.calls('scheduled.create')).toHaveLength(0);
+
+    // Back long after: Retry (here the chat's own, with the dialog gone) hides it and carries the rest.
+    down = false;
+    local.status = 'on';
+    expect(await retryOldCopy(app, { machineId: M1, sessionId: 's1' }, { retryMs: 0 })).toBe(
+      'done',
+    );
+    expect(app.interaction.pendingMarks).toEqual({});
+    expect(paramsOf(remote, 'scheduled.create').map((p) => p.id)).toEqual(['q1']);
+    expect(paramsOf(remote, 'drafts.set')).toContainEqual({
+      key: 's1',
+      text: 'half a thought',
+      images: [],
+    });
+  });
+
+  it('a source back after it dropped answering EXPIRED brings the draft typed on the target back', async () => {
+    vi.useFakeTimers({ toFake: FAKE });
+    const { move, server, remote, app } = await start({
+      source: { 'drafts.set': () => ({}) },
+      target: { 'drafts.get': () => ({ text: '' }) },
+    });
+    const local = app.machines.get(LOCAL)!;
+    let dropped = false;
+    server.handlers['move.markMoved'] = () => {
+      if (dropped) throw new RpcFail(MOVE_ERRORS.expired, 'This chat went on here');
+      dropped = true;
+      local.status = 'unreachable';
+      throw new RpcFail('DISCONNECTED', 'dropped');
+    };
+    await move.prepare(REF, M1);
+    const running = move.run({ moveAnyway: false });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await running;
+    expect(app.tabs.open).toEqual([`${M1}/s1`]);
+    // Typed on the target while the source was away; the source still has its first draft.
+    remote.handlers['drafts.get'] = () => ({ text: 'typed there' });
+
+    local.status = 'on';
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(app.tabs.open).toEqual([`${LOCAL}/s1`]);
+    expect(paramsOf(server, 'drafts.set')).toContainEqual({
+      key: 's1',
+      text: 'typed there',
+      images: [],
+    });
+    expect(paramsOf(remote, 'drafts.set')).toContainEqual({ key: 's1', text: '', images: [] });
   });
 
   it('a source that never comes back: the old copy is still shown, kept in the app for the chat', async () => {
@@ -509,6 +639,30 @@ describe('MoveChat', () => {
     expect(app.interaction.pendingMarks).toEqual({});
   });
 
+  it('retryMarkMoved answering EXPIRED leaves a draft written on the source since as it is', async () => {
+    let answer: 'fail' | 'expired' = 'fail';
+    const { move, server, remote } = await start({
+      source: {
+        'move.markMoved': () => {
+          if (answer === 'fail') throw new RpcFail('INTERNAL', 'db locked');
+          throw new RpcFail(MOVE_ERRORS.expired, 'This chat went on here');
+        },
+        'drafts.set': () => ({}),
+      },
+      target: { 'drafts.get': () => ({ text: 'typed there' }) },
+    });
+    await move.prepare(REF, M1);
+    await move.run({ moveAnyway: false });
+    // The chat went on on the source, where a newer draft was written.
+    server.handlers['drafts.get'] = () => ({ text: 'typed here since' });
+
+    answer = 'expired';
+    await move.retryMarkMoved();
+
+    expect(paramsOf(server, 'drafts.set')).toEqual([]);
+    expect(paramsOf(remote, 'drafts.set')).not.toContainEqual({ key: 's1', text: '', images: [] });
+  });
+
   it('a source that cannot move: prepare refuses with the update text, asking nothing', async () => {
     const { move, log } = await start({ localMove: false });
     await move.prepare(REF, M1);
@@ -567,6 +721,48 @@ describe('MoveChat', () => {
       'source move.exportBegin',
     ]);
     expect(app.tabs.open).toEqual([`${M1}/s1`]);
+  });
+
+  it('Off target whose folder turns out in use: nothing moves until the owner has seen it', async () => {
+    vi.useFakeTimers({ toFake: FAKE });
+    const { move, server, remote, app } = await start({
+      off: true,
+      power: true,
+      target: {
+        'move.target': () => ({
+          folder: TARGET_FOLDER,
+          matched: true,
+          inUse: { branch: 'main', running: 1 },
+        }),
+      },
+    });
+    await vi.waitFor(() => expect(shownOf(app)).toBe('off'));
+    await move.prepare(REF, M1);
+    const running = move.run({ moveAnyway: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await running;
+
+    // Started, asked where, and stopped there: the dialog now shows the warning.
+    expect(move.state).toBe('ready');
+    expect(move.problem).toBe('Nothing moved: the folder on Ubuntu PC is in use.');
+    expect(move.check?.target?.inUse).toEqual({ branch: 'main', running: 1 });
+    expect(server.calls('move.exportBegin')).toHaveLength(0);
+    expect(app.tabs.open).toEqual([`${LOCAL}/s1`]);
+
+    // Move anyway, now that it was shown.
+    await move.run({ moveAnyway: true });
+    expect(move.state).toBe('done');
+    expect(paramsOf(remote, 'chat.send')[0]!.text).toBe(
+      moveNote({
+        from: 'This PC',
+        to: 'Ubuntu PC',
+        folder: TARGET_FOLDER,
+        origin: ORIGIN,
+        branch: 'main',
+        leftBehind: null,
+        inUse: true,
+      }),
+    );
   });
 
   it('Off target that never comes up: fails after 10 min (fake timers) and aborts', async () => {

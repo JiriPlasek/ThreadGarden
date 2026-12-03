@@ -719,11 +719,18 @@ export const methods = {
   /**
    * Source: starts an export and locks the chat (`chat.send` answers `MOVING`).
    * The desktop makes `exportId` (uuid): the same one again (a lost answer)
-   * gives the same answer.
+   * gives the same answer. `begunAt` (optional, no protocol bump; an older
+   * service leaves it out) is when the export locked the chat, by the source's
+   * own clock: the desktop sends it back in `move.markMoved`.
    */
   'move.exportBegin': def(
     z.object({ sessionId: z.string(), exportId: z.string() }),
-    z.object({ exportId: z.string(), parts: z.number().int(), bytes: z.number() }),
+    z.object({
+      exportId: z.string(),
+      parts: z.number().int(),
+      bytes: z.number(),
+      begunAt: z.number().optional(),
+    }),
   ),
   'move.exportPart': def(
     z.object({ exportId: z.string(), index: z.number().int() }),
