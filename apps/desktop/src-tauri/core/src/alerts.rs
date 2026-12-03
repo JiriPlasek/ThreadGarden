@@ -660,6 +660,22 @@ pub fn for_tests(dir: &std::path::Path) -> Arc<Alerts> {
 mod tests {
     use super::*;
 
+    /// The machine the tests pair with, from JSON: a field added later with a
+    /// default (`extraAddresses`, say) never needs this to change.
+    fn desk() -> crate::store::StoredMachine {
+        serde_json::from_value(serde_json::json!({
+            "id": "m1",
+            "name": "Desk",
+            "address": "192.0.2.10",
+            "port": 47380,
+            "fingerprint": "AB:CD",
+            "certDer": "",
+            "deviceId": "d1",
+            "addedAt": 1
+        }))
+        .expect("a stored machine")
+    }
+
     #[test]
     fn the_back_off_doubles_to_its_cap_and_starts_over() {
         let mut b = Backoff::new(Duration::from_secs(2), Duration::from_secs(60));
@@ -687,19 +703,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let alerts = for_tests(dir.path());
         let mut events = alerts.events.subscribe();
-        alerts
-            .store
-            .add_machine(crate::store::StoredMachine {
-                id: "m1".into(),
-                name: "Desk".into(),
-                address: "192.0.2.10".into(),
-                port: 47380,
-                fingerprint: "AB:CD".into(),
-                cert_der: String::new(),
-                device_id: "d1".into(),
-                added_at: 1,
-            })
-            .unwrap();
+        alerts.store.add_machine(desk()).unwrap();
         let need = r#"{"event":"needsYou","data":{"sessionId":"s1","title":"T"}}"#;
         assert!(matches!(alerts.read("m1", need), Read::Other));
         assert!(matches!(alerts.read("m1", need), Read::Other));
@@ -725,19 +729,7 @@ mod tests {
     fn the_hello_asks_for_every_event_that_alerts_and_no_other() {
         let dir = tempfile::tempdir().unwrap();
         let alerts = for_tests(dir.path());
-        alerts
-            .store
-            .add_machine(crate::store::StoredMachine {
-                id: "m1".into(),
-                name: "Desk".into(),
-                address: "192.0.2.10".into(),
-                port: 47380,
-                fingerprint: "AB:CD".into(),
-                cert_der: String::new(),
-                device_id: "d1".into(),
-                added_at: 1,
-            })
-            .unwrap();
+        alerts.store.add_machine(desk()).unwrap();
         // (Both alert by default.)
         let alerted = |event: &str| {
             let mut events = alerts.events.subscribe();
