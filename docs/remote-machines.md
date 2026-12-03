@@ -401,6 +401,7 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
    A folder that isn't a git repo has nothing to check, but its files can't
    come along either: "This folder isn't a git repo; its files stay on This
    PC", with Move anyway and Cancel.
+
 3. **The other machine is on.** If it is Off and has [power
    control](#4-power-control), the move turns it on first and shows
    "Starting ‹machine›…" (for up to 10 minutes; Cancel gives up). Without
@@ -571,6 +572,7 @@ secure boot); a different board revision may differ.
    `--erase-all` wipes the stock firmware for good, and there is no way back
    to eWeLink's cloud-only firmware from this guide. Then unplug the bridge's
    power and plug it in again, without GPIO0 held.
+
 3. **Join your Wi-Fi over the serial line.** Tasmota 16 may offer no setup
    access point. Open the adapter's port in a serial terminal and enter:
 
@@ -581,6 +583,7 @@ secure boot); a different board revision may differ.
    The bridge restarts and joins; its address is printed on the serial line
    (or look it up in your router). Open `http://<address>/` in a browser to
    check.
+
 4. **Update the Zigbee chip.** Download the newest `SonoffZBPro_coord_*.hex`
    from
    [Tasmota's Zigbee bridge firmware folder](https://github.com/arendst/Tasmota/tree/development/tools/fw_SonoffZigbeeBridgePro_cc2652)
@@ -602,6 +605,7 @@ secure boot); a different board revision may differ.
    interrupted flash can leave the Zigbee chip unusable. It ends with
    **Flashing completed: OK**. Then restart the bridge and check that its
    console says **Started as coordinator**.
+
 5. **Set a web password** (Configuration → Configure Other → Web Admin
    Password). Threadgarden signs in as `admin` with it.
 6. **Reserve the bridge's address** in your router (a DHCP reservation, as for
@@ -802,7 +806,7 @@ every change it would make without making any.
 5. It adds a scheduled task, `Threadgarden worker`, which starts the distro
    at boot with nobody signed in, and again every 5 minutes if it has stopped
    (a run still going is left alone). It runs `wsl.exe -d threadgarden --exec
-   sleep infinity` as you, without storing your password. The distro's systemd
+sleep infinity` as you, without storing your password. The distro's systemd
    then starts the worker, as on Ubuntu.
 6. It tells you if Windows would put the PC to sleep (see below).
 7. It offers `wsl --shutdown`, so that WSL restarts with mirrored networking
@@ -866,6 +870,7 @@ the Windows PC's address (`threadgarden status` lists it).
   ```powershell
   Start-ScheduledTask 'Threadgarden worker'
   ```
+
 - **Sleep.** A sleeping PC can't be reached, by Threadgarden or by power
   control. The script tells you when Windows would sleep on mains power; to
   turn that off:
@@ -935,28 +940,28 @@ The machine's heading in the places column and its entry in Settings →
 Machines show its state. **Needs attention** comes with a reason, shown
 under the heading's **Open settings** and in Settings → Machines.
 
-| State or reason | What it means | What to do |
-| --- | --- | --- |
-| **Connecting…** | Threadgarden is connecting. | Wait a few seconds. |
-| **Unreachable** | No answer at the address. Threadgarden keeps retrying. | Check that the PC is on and on the network (`ping 192.168.1.50` or `ssh` from Windows), then that the service runs (`systemctl --user status threadgarden`, `threadgarden status`). If the PC's address changed, enter the new one in Settings → Machines and click **Save ‹name›**: the pairing stays. |
-| **Needs attention:** This address answers as a different machine | Something answers at the address, but not with the certificate that was paired. Nothing was sent to it. | Usually the address now belongs to another device (DHCP): find the PC's address (`hostname -I`) and change it in Settings → Machines. If the Ubuntu PC's Threadgarden data was reset (or its TLS identity was replaced; its log says "created a new one — paired devices must pair again"), **Remove** the machine and pair again. |
-| **Needs attention:** This device was removed on ‹name› | The Ubuntu PC revoked this desktop (`threadgarden revoke`). | **Remove** it in Settings → Machines, then `threadgarden pair` and **Add machine…** again. |
-| **Needs attention:** Pair again | This PC no longer has the machine's device token (for example the Windows credential store entry was deleted). | **Remove** it, then pair again. |
-| **Starting…** then **Unreachable** | The plug came on but the service did not answer within 5 minutes. | Check the BIOS setting and the wait (see "Stays Off after Turn on" below), that Wi-Fi connects at boot without a login, and that the service starts (`systemctl --user status threadgarden`). A first headless boot can take a few minutes. Press **Turn on** again once it is up or has been reset. |
-| **Shutdown paused: unpushed work** | Needs you shows "Unpushed work on ‹machine›": a repository there has changes, commits or stashes that are on no remote branch, or it could not be checked. | **Ask Claude to push it**, or push over SSH, then shut down again. **Shut down anyway** leaves the work on the machine's disk. |
-| **The power switch refused the password** | The switch rejected `admin` with the saved password, so the machine stays on. | Set the password again in Settings → Power (remove power control and set it up again). On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console. |
-| **Stays Off after Turn on** | The plug is on but the PC does not boot. | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, start the PC by hand (its power button) and wait until it shows On, then remove power control and set it up again with a longer wait (90 s is proven). |
-| **Needs attention:** Different Threadgarden version | The two versions are too far apart (more than one protocol version). | If the machine runs 0.8.0 or newer, press **Update to ‹version›** on its card in Settings → Machines. Older ones need the manual steps in [Upgrading](#upgrading). Or update the desktop app. |
+| State or reason                                                  | What it means                                                                                                                                              | What to do                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Connecting…**                                                  | Threadgarden is connecting.                                                                                                                                | Wait a few seconds.                                                                                                                                                                                                                                                                                                                                 |
+| **Unreachable**                                                  | No answer at the address. Threadgarden keeps retrying.                                                                                                     | Check that the PC is on and on the network (`ping 192.168.1.50` or `ssh` from Windows), then that the service runs (`systemctl --user status threadgarden`, `threadgarden status`). If the PC's address changed, enter the new one in Settings → Machines and click **Save ‹name›**: the pairing stays.                                             |
+| **Needs attention:** This address answers as a different machine | Something answers at the address, but not with the certificate that was paired. Nothing was sent to it.                                                    | Usually the address now belongs to another device (DHCP): find the PC's address (`hostname -I`) and change it in Settings → Machines. If the Ubuntu PC's Threadgarden data was reset (or its TLS identity was replaced; its log says "created a new one — paired devices must pair again"), **Remove** the machine and pair again.                  |
+| **Needs attention:** This device was removed on ‹name›           | The Ubuntu PC revoked this desktop (`threadgarden revoke`).                                                                                                | **Remove** it in Settings → Machines, then `threadgarden pair` and **Add machine…** again.                                                                                                                                                                                                                                                          |
+| **Needs attention:** Pair again                                  | This PC no longer has the machine's device token (for example the Windows credential store entry was deleted).                                             | **Remove** it, then pair again.                                                                                                                                                                                                                                                                                                                     |
+| **Starting…** then **Unreachable**                               | The plug came on but the service did not answer within 5 minutes.                                                                                          | Check the BIOS setting and the wait (see "Stays Off after Turn on" below), that Wi-Fi connects at boot without a login, and that the service starts (`systemctl --user status threadgarden`). A first headless boot can take a few minutes. Press **Turn on** again once it is up or has been reset.                                                |
+| **Shutdown paused: unpushed work**                               | Needs you shows "Unpushed work on ‹machine›": a repository there has changes, commits or stashes that are on no remote branch, or it could not be checked. | **Ask Claude to push it**, or push over SSH, then shut down again. **Shut down anyway** leaves the work on the machine's disk.                                                                                                                                                                                                                      |
+| **The power switch refused the password**                        | The switch rejected `admin` with the saved password, so the machine stays on.                                                                              | Set the password again in Settings → Power (remove power control and set it up again). On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console.                                                                                                                                         |
+| **Stays Off after Turn on**                                      | The plug is on but the PC does not boot.                                                                                                                   | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, start the PC by hand (its power button) and wait until it shows On, then remove power control and set it up again with a longer wait (90 s is proven). |
+| **Needs attention:** Different Threadgarden version              | The two versions are too far apart (more than one protocol version).                                                                                       | If the machine runs 0.8.0 or newer, press **Update to ‹version›** on its card in Settings → Machines. Older ones need the manual steps in [Upgrading](#upgrading). Or update the desktop app.                                                                                                                                                       |
 
 ### When pairing fails
 
-| Message in Add machine | What to do |
-| --- | --- |
-| Can't reach ‹address›. Is the machine on and Threadgarden running there? | Check the address and the port (under More), and on the PC `threadgarden status` (it must say it is listening, on that address). |
-| The machine at ‹address› couldn't prove it knows this code. Nothing was sent. | A typo in the code, a newer `threadgarden pair` replaced it, or the address belongs to another device. Check both. |
-| That code isn't valid. / That code has expired. | Run `threadgarden pair` again and use the new code. The PC accepts pairing only while a code is live (5 minutes, one use); five wrong tries also invalidate it. |
-| That's this machine. | The address is your desktop's own. |
-| Already paired as ‹name›. | It is paired already; see Settings → Machines. |
+| Message in Add machine                                                        | What to do                                                                                                                                                      |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Can't reach ‹address›. Is the machine on and Threadgarden running there?      | Check the address and the port (under More), and on the PC `threadgarden status` (it must say it is listening, on that address).                                |
+| The machine at ‹address› couldn't prove it knows this code. Nothing was sent. | A typo in the code, a newer `threadgarden pair` replaced it, or the address belongs to another device. Check both.                                              |
+| That code isn't valid. / That code has expired.                               | Run `threadgarden pair` again and use the new code. The PC accepts pairing only while a code is live (5 minutes, one use); five wrong tries also invalidate it. |
+| That's this machine.                                                          | The address is your desktop's own.                                                                                                                              |
+| Already paired as ‹name›.                                                     | It is paired already; see Settings → Machines.                                                                                                                  |
 
 ### On the Ubuntu PC
 
@@ -1049,6 +1054,14 @@ so going back is one command:
 ls ~/.local/share/threadgarden-headless/
 ~/.local/share/threadgarden-headless/<previous-version>/install.sh
 ```
+
+### An arm64 machine
+
+Releases include an x64 package only, so Settings can't update an arm64 PC
+(its card says so). Build the package yourself from a checkout of the new
+version with `pnpm build:headless -- --arch arm64`, copy the `.tar.gz` and its
+`.sha256` over, and install it as in [By hand](#by-hand). The first install
+is the same, see [the install step](#the-threadgarden-headless-service).
 
 The desktop accepts a machine whose service is one protocol version older
 or newer than its own.
