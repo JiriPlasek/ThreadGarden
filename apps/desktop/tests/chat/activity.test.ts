@@ -676,6 +676,10 @@ describe('running badge', () => {
     render(TabsBar, { context });
     const tab = screen.getByRole('tab');
     await waitFor(() => expect(tab.textContent).toContain('2 running'));
+    // Compact in a tab: the count on show, "running" for screen readers, the title keeps its room.
+    const badge = within(tab).getByTitle('2 agents or processes running');
+    expect(badge.querySelector('.sr-only')?.textContent).toBe(' running');
+    expect(badge.firstChild?.textContent).toBe('2');
     pushTasks(server, 2, [shell({ status: 'stopped', endedAt: Date.now() }), agent()]);
     await waitFor(() => expect(tab.textContent).toContain('1 running'));
     pushTasks(server, 3, []);
@@ -728,6 +732,11 @@ describe('running badge', () => {
     const [first, second] = within(strip).getAllByRole('listitem');
     expect(first!.textContent).toContain('dev one');
     expect(first!.textContent).toContain('1 running');
+    expect(
+      within(first!)
+        .getByTitle(/running/)
+        .querySelector('.sr-only'),
+    ).not.toBeNull();
     expect(second!.textContent).not.toContain('running');
   });
 });

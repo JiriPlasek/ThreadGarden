@@ -16,7 +16,13 @@ describe('protocol 9', () => {
   it('is protocol 16 and accepts remotes at 15 to 17', () => {
     expect(PROTOCOL_VERSION).toBe(16);
     expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 15, max: 17 });
-    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([false, true, true, true, false]);
+    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      false,
+    ]);
   });
 
   it('has the move capability and error codes', () => {
@@ -122,6 +128,12 @@ describe('move methods', () => {
     expect(p.parse({ sessionId: 's', exportId: 'e' }).exportId).toBe('e');
   });
 
+  it("move.exportBegin may answer begunAt (the source's clock); an older service leaves it out", () => {
+    const r = methods['move.exportBegin'].result;
+    expect(r.parse({ exportId: 'e', parts: 1, bytes: 9, begunAt: 5 }).begunAt).toBe(5);
+    expect(r.parse({ exportId: 'e', parts: 1, bytes: 9 }).begunAt).toBeUndefined();
+  });
+
   it('round-trips entries with arbitrary fields and rejects ones without a type', () => {
     const p = methods['move.importPart'].params;
     const ok = p.parse(cases['move.importPart']!.params);
@@ -141,6 +153,24 @@ describe('move methods', () => {
     ).toBe(true);
     expect(r.safeParse({ ...base, git: { kind: 'notRepo' } }).success).toBe(true);
     expect(r.safeParse({ ...base, git: { kind: 'weird' } }).success).toBe(false);
+  });
+
+  it('a detached HEAD may name its commit (sha); an older service leaves it out', () => {
+    const r = methods['move.check'].result;
+    const base = { cwd: '/x', busy: null };
+    const detached = { kind: 'clean', branch: null, origin: null, sha: 'abc123' };
+    expect(r.parse({ ...base, git: detached }).git).toEqual(detached);
+    const dirty = {
+      kind: 'dirty',
+      branch: null,
+      origin: null,
+      changed: 1,
+      unpushed: 0,
+      sha: 'abc',
+    };
+    expect(r.parse({ ...base, git: dirty }).git).toEqual(dirty);
+    const older = r.parse({ ...base, git: { kind: 'clean', branch: null, origin: null } }).git;
+    expect(older).not.toHaveProperty('sha');
   });
 
   it('adds scheduled.create id and chat.open movedTo as optional', () => {

@@ -1,17 +1,19 @@
 <script lang="ts">
-  import GaugeIcon from '@lucide/svelte/icons/gauge';
   import type { UsageWindow } from '@threadgarden/protocol';
   import { clockTime, percentText, resetText } from '#lib/format/usage.js';
   import { useApp } from '#lib/state/context.js';
   import { windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
   import { chipWindows } from '#lib/usage/accounts.js';
   import { cn } from '#lib/utils.js';
+  import ProviderIcon from './ProviderIcon.svelte';
 
   /**
    * The bottom strip's usage: one chip per claude.ai account (usage-per-account
-   * design §4) with its 5-hour, weekly and per-model figures; amber at a
-   * warning, red while the limit refuses. Hovering lists the email and every
-   * window with its reset. No chip for an API key, a provider, or an account
+   * design §4): its provider's logo (Claude or Codex), then its 5-hour, weekly
+   * and per-model figures; amber at a warning, red while the limit refuses. The
+   * chip names no account or machine: hovering (and its accessible name) gives
+   * the provider, the email, the machines and every window with its reset, and
+   * the Usage dialog it opens names them too. No chip for an API key, a provider, or an account
    * with none of those figures. A plan without a 5-hour limit (Ultra) leads
    * with its weekly figure. A narrow bar shows each chip's first figure alone.
    * Any chip opens the Usage dialog.
@@ -21,7 +23,7 @@
     compact?: boolean;
   };
   const { compact }: Props = $props();
-  const { usageAccounts, machines } = useApp();
+  const { usageAccounts } = useApp();
 
   /** Below this bar width the chips shrink to their first figure. */
   const NARROW = 960;
@@ -39,9 +41,6 @@
   });
 
   const now = $derived(usageAccounts.now);
-  const showRuntime = $derived(
-    usageAccounts.entries.some((entry) => entry.account?.runtime === 'codex'),
-  );
   const hasReset = (w: UsageWindow): boolean => w.resetsAt !== undefined && w.resetsAt <= now;
 
   const SHORT: Record<string, string> = {
@@ -85,7 +84,7 @@
   type Chip = {
     key: string;
     windows: UsageWindow[];
-    where: string;
+    codex: boolean;
     asOf: string | undefined;
     title: string;
     label: string;
@@ -100,8 +99,9 @@
       if (windows.length === 0) continue;
       const asOf = e.asOf === undefined ? undefined : clockTime(e.asOf);
       const names = e.machines.map((m) => m.name).join(', ');
+      const codex = e.account?.runtime === 'codex';
       const lines = [
-        `${showRuntime ? `${e.account?.runtime === 'codex' ? 'Codex' : 'Claude'} · ` : ''}${e.account?.email ?? 'Account not known yet'}`,
+        `${codex ? 'Codex' : 'Claude'} · ${e.account?.email ?? 'Account not known yet'}`,
         `Machines: ${names}`,
         ...e.windows.map(line),
         ...(asOf ? [`As of ${asOf}`] : []),
@@ -109,11 +109,7 @@
       out.push({
         key: e.key,
         windows,
-        where: showRuntime
-          ? `${e.account?.runtime === 'codex' ? 'Codex' : 'Claude'}${machines.several ? ` · ${names}` : ''}`
-          : machines.several
-            ? names
-            : '',
+        codex,
         asOf,
         title: lines.join('\n'),
         label: `Usage: ${lines.join('; ')}`,
@@ -135,10 +131,7 @@
         data-usage-status={windowStatus(chip.windows[0]!, now) ?? 'unknown'}
         onclick={() => usageAccounts.open()}
       >
-        <GaugeIcon class="size-3.5" aria-hidden="true" />
-        {#if chip.where}
-          <span>{chip.where} ·</span>
-        {/if}
+        <ProviderIcon codex={chip.codex} decorative />
         {#each shown as w, i (w.key)}
           <span class={cn(tone(w))}>{i > 0 ? ' · ' : ''}{figure(w)}</span>
         {/each}

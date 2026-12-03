@@ -1,5 +1,5 @@
 import type { ChatItem } from '@threadgarden/protocol';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
@@ -364,6 +364,19 @@ describe('tool rows', () => {
     expect(container.querySelector('[data-diff-mode="split"]')).toBeTruthy();
   });
 
+  it('a long Grep or Glob path ends in an ellipsis and says the whole of it on hover', () => {
+    const long = `${'/home/jiri/projects/threadgarden/'.repeat(4)}src/**/*.ts`;
+    render(ToolCallRow, { item: tool('g1', 'Grep', { pattern: 'needle', path: long }) });
+    const detail = screen.getByText(`· in ${long}`);
+    expect(detail.className).toContain('truncate');
+    expect(detail.getAttribute('title')).toBe(`in ${long}`);
+    cleanup();
+    render(ToolCallRow, { item: tool('g2', 'Glob', { pattern: long }) });
+    const target = screen.getByText(long);
+    expect(target.className).toContain('truncate');
+    expect(target.getAttribute('title')).toBe(long);
+  });
+
   it('Bash shows the command and exit status; truncated output is flagged', async () => {
     const item = tool(
       'b1',
@@ -531,6 +544,35 @@ describe('chat view', () => {
     render(ChatView, { context, props: { ref: { machineId: LOCAL, sessionId: 'keyed' } } });
     const cost = await screen.findByText('$0.4200');
     expect(cost.getAttribute('title')).toBe('Session cost (API billing)');
+  });
+
+  it('the auth label and the version stay reachable when a narrow header hides them', async () => {
+    const { app, context } = await setup((server) => {
+      server.handlers['chat.open'] = (p) => ({
+        summary: summary((p as { sessionId: string }).sessionId, { status: 'idle', live: true }),
+        header: {
+          model: 'opus',
+          auth: { kind: 'subscription', label: 'Claude Max subscription' },
+          claudeVersion: '2.1.9',
+        },
+        items: [user('u1', 'hi'), text('a1', 'hello')],
+        hasMore: false,
+        seq: 1,
+      });
+      server.handlers['chat.models'] = () => [];
+    });
+    await app.chats.open('narrow');
+    render(ChatView, { context, props: { ref: { machineId: LOCAL, sessionId: 'narrow' } } });
+    // Shown in full on a wide header; below 36rem a details icon carries both.
+    const details = await screen.findByRole('img', { name: /^Account and version: / });
+    expect(details.getAttribute('aria-label')).toBe(
+      'Account and version: Claude Max subscription · claude 2.1.9',
+    );
+    expect(details.getAttribute('title')).toBe('Claude Max subscription · claude 2.1.9');
+    expect(details.getAttribute('class')).toContain('@xl:hidden');
+    expect(screen.getByText('Claude Max subscription').getAttribute('class')).toContain(
+      '@max-xl:hidden',
+    );
   });
 
   it('copy resume command copies claude --resume <id>', async () => {

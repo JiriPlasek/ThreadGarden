@@ -42,6 +42,9 @@ export const MADE_KEY = 'projects.made';
 /** How long a finished clone job stays readable. */
 const JOB_TTL_MS = 10 * 60 * 1000;
 
+/** How many projects `origins` asks git about at once. */
+const ORIGIN_CHECKS_AT_ONCE = 4;
+
 const isMadeEntry = (v: unknown): v is MadeEntry => {
   const e = v as Partial<MadeEntry> | null;
   return (
@@ -228,9 +231,17 @@ export class ProjectMaker {
   }
 
   async origins(): Promise<string[]> {
-    const found = await Promise.all(
-      this.deps.recentCwds().map((cwd) => originOf(this.deps.tools, cwd)),
-    );
+    const cwds = this.deps.recentCwds();
+    const found: (string | null)[] = new Array<string | null>(cwds.length).fill(null);
+    let next = 0;
+    // A few at a time: each project is a git process.
+    const worker = async (): Promise<void> => {
+      while (next < cwds.length) {
+        const i = next++;
+        found[i] = await originOf(this.deps.tools, cwds[i]!);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(ORIGIN_CHECKS_AT_ONCE, cwds.length) }, worker));
     return [...new Set(found.filter((o): o is string => o !== null))];
   }
 
@@ -240,25 +251,35 @@ export class ProjectMaker {
   }
 
   private async finish(job: CloneJob, r: RunResult, createIn: string): Promise<void> {
-    if (job.state === 'cancelled') {
-      await removeMade(job.path);
-    } else if (r.code === 0) {
-      job.state = 'done';
-      this.record(
-        { path: job.path, repo: job.repo, kind: 'clone', createdAt: this.now() },
-        createIn,
-      );
-    } else {
-      // Removed before it reads as failed, so a retry finds the place free.
-      await removeMade(job.path);
-      job.state = 'failed';
-      job.error =
-        r.stderr
-          .split('\n')
-          .map((l) => l.trim())
-          .find((l) => l.startsWith('fatal:')) ?? 'git clone failed';
+    try {
+      if (job.state === 'cancelled') {
+        await removeMade(job.path);
+      } else if (r.code === 0) {
+        job.state = 'done';
+        try {
+          this.record(
+            { path: job.path, repo: job.repo, kind: 'clone', createdAt: this.now() },
+            createIn,
+          );
+        } catch {
+          // The clone is on disk and done; a record that could not be written is not the job's end.
+        }
+      } else {
+        // Removed before it reads as failed, so a retry finds the place free.
+        await removeMade(job.path);
+        // A cancel that arrived during the removal stays a cancel.
+        if (job.state === 'running') {
+          job.state = 'failed';
+          job.error =
+            r.stderr
+              .split('\n')
+              .map((l) => l.trim())
+              .find((l) => l.startsWith('fatal:')) ?? 'git clone failed';
+        }
+      }
+    } finally {
+      setTimeout(() => this.jobs.delete(job.jobId), JOB_TTL_MS).unref?.();
     }
-    setTimeout(() => this.jobs.delete(job.jobId), JOB_TTL_MS).unref?.();
   }
 
   private record(entry: MadeEntry, createIn: string): void {

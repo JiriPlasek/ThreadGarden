@@ -796,6 +796,7 @@ describe('mock service: a machine that is away', () => {
       id: paired.machine.id,
       name: paired.machine.name,
       address: '127.0.0.1',
+      addresses: ['127.0.0.1'],
       port: mock.svc.remote!.port,
       certPem: paired.certPem,
       fingerprint: paired.fingerprint,

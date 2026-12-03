@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openApp, resetTabs, serviceCall } from './helpers';
+import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
 
 test.beforeEach(async () => {
   await resetTabs();
@@ -19,7 +19,7 @@ test('shortcut hints appear in tooltips and menus, and F2 renames the active cha
     animations: 'disabled',
   });
 
-  const row = page.locator('[role="option"][data-session-id="session-998"]');
+  const row = await chatRow(page, 'session-998');
   await row.click({ button: 'right' });
   const renameItem = page.getByRole('menuitem', { name: 'Rename…', exact: true });
   await expect(renameItem.locator('[data-shortcut-hint]')).toHaveText('F2');

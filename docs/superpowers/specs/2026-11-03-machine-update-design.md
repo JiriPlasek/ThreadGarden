@@ -94,7 +94,7 @@ The wording is the builder's within that meaning. With nothing busy, there's no 
 - Fetches go over HTTPS only. They start at `github.com` and follow redirects only to GitHub's own download hosts (`*.githubusercontent.com`) (my call: release downloads redirect there).
 - The method is available only to paired devices, as every remote method is.
 
-**A sudo step skipped during an update (my call):** the update still counts as done, with a quiet note on the card. This happens when lingering or the polkit power-off rule is missing, or the rule's text changed in the new release, so `sudo -n` can't write it.
+**A sudo step skipped during an update (my call):** the update still counts as done, with a quiet note on the card. This happens when lingering is off, or the polkit power-off rule is missing or its text changed in the new release, so `sudo -n` can't write it. *(Updated after the polkit rulings: the note shows only when the step is known to be missing. Where the rules directory can't be read, polkit itself is asked (`pkcheck`); a system with no rules directory, or one where neither the rule nor polkit can tell, gets no note, only a line in `install.log`. In WSL no rule is needed, so none is asked for or noted.)*
 - Example: "Updated. Idle shutdown can't power wobbletron off until you run `~/.local/share/threadgarden-headless/current/install.sh` once over SSH."
 - `install.sh` must report a skipped step in a form the service can read (an exit code or a marker file, the builder's choice), so it isn't lost in output nobody reads.
 - It's not a rollback: the new version runs fine.
@@ -120,7 +120,7 @@ The wording is the builder's within that meaning. With nothing busy, there's no 
 
 - `packaging/headless/install.sh`:
   - copies the release to `~/.local/share/threadgarden-headless/<version>`, points `current` at it, and keeps the previous release;
-  - prompts with sudo for `loginctl enable-linger` and a polkit rule only when they are missing;
+  - prompts with sudo for `loginctl enable-linger` when lingering is off, and for the polkit rule unless it is known to be in place (where the rules directory can't be read, a run by hand asks every time; in WSL it asks nothing);
   - ends with `systemctl --user restart threadgarden`.
 - The unit is `packaging/headless/threadgarden.service`: `Restart=on-failure`; ExecStart is `current/bin/threadgarden serve --headless`.
 - Release assets: both the unversioned (`threadgarden-headless-linux-x64.tar.gz`) and the versioned (`threadgarden-headless-<version>-linux-x64.tar.gz`) names exist, each with `.sha256`, plus `SHA256SUMS` and `latest.json`.

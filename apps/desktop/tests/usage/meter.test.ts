@@ -61,14 +61,15 @@ const mine = [
 ];
 
 describe('usage chips', () => {
-  it('one account: one chip, no machine names when only This PC exists', () => {
+  it('one account: one chip, its provider logo, then the figures', () => {
     renderMeter([machine('pc', login('me@x.cz'), mine)]);
     const chips = screen.getAllByRole('button', { name: /^usage/i });
     expect(chips).toHaveLength(1);
+    expect(chips[0]!.querySelector('[data-provider="claude"]')).not.toBeNull();
     expect(text(chips[0]!)).toBe('5h 42% · Week 18% · Fable 30%');
   });
 
-  it('two accounts: two chips with their machine names; either opens the dialog', async () => {
+  it('two accounts: two chips, logos and figures only; either opens the dialog', async () => {
     const { open } = renderMeter(
       [
         machine('pc', login('me@x.cz'), mine),
@@ -78,7 +79,19 @@ describe('usage chips', () => {
       true,
     );
     const chips = screen.getAllByRole('button', { name: /^usage/i });
-    expect(chips.map(text)).toEqual(['This PC, m1 · 5h 42% · Week 18% · Fable 30%', 'm2 · 5h 7%']);
+    expect(chips.map(text)).toEqual(['5h 42% · Week 18% · Fable 30%', '5h 7%']);
+    for (const chip of chips) {
+      expect(text(chip)).not.toMatch(/This PC|m1|m2|@/);
+      expect(chip.querySelector('[data-provider="claude"]')).not.toBeNull();
+    }
+    // The full names are in each chip's accessible name and its hover.
+    expect(chips[0]!.getAttribute('aria-label')).toMatch(
+      /^Usage: Claude · me@x\.cz; Machines: This PC, m1; /,
+    );
+    expect(chips[1]!.getAttribute('aria-label')).toMatch(
+      /^Usage: Claude · work@y\.cz; Machines: m2; /,
+    );
+    expect(chips[1]!.title.split('\n').slice(0, 2)).toEqual(['Claude · work@y.cz', 'Machines: m2']);
     await userEvent.click(chips[1]!);
     await userEvent.click(chips[0]!);
     expect(open).toHaveBeenCalledTimes(2);
@@ -87,7 +100,7 @@ describe('usage chips', () => {
   it('the hover lists the email, then one line per window with its reset', () => {
     renderMeter([machine('pc', login('me@x.cz'), mine)]);
     const lines = screen.getByRole('button', { name: /^usage/i }).title.split('\n');
-    expect(lines[0]).toBe('me@x.cz');
+    expect(lines[0]).toBe('Claude · me@x.cz');
     expect(lines[1]).toBe('Machines: This PC');
     expect(lines[2]).toBe('5-hour limit: 42%, resets in 2 h, at ' + clockTime(NOW + 2 * HOUR));
     expect(lines).toHaveLength(2 + mine.length);
@@ -97,7 +110,7 @@ describe('usage chips', () => {
   it('says when the account is not known yet', () => {
     renderMeter([machine('pc', undefined, mine)]);
     expect(screen.getByRole('button', { name: /^usage/i }).title.split('\n')[0]).toBe(
-      'Account not known yet',
+      'Claude · Account not known yet',
     );
   });
 
@@ -165,7 +178,7 @@ describe('usage chips', () => {
     expect(text(chip)).toContain('Limit reached');
   });
 
-  it('compact keeps machine names and as-of, dropping only the breakdown', () => {
+  it('compact keeps the logo and as-of, dropping only the breakdown', () => {
     renderMeter(
       [
         machine('pc', login('me@x.cz'), mine),
@@ -175,8 +188,9 @@ describe('usage chips', () => {
       true,
     );
     const chips = screen.getAllByRole('button', { name: /^usage/i });
-    expect(text(chips[0]!)).toBe('This PC · 5h 42%');
-    expect(text(chips[1]!)).toBe('m2 · 5h 7% · as of ' + clockTime(NOW - 60_000));
+    expect(text(chips[0]!)).toBe('5h 42%');
+    expect(text(chips[1]!)).toBe('5h 7% · as of ' + clockTime(NOW - 60_000));
+    expect(chips[1]!.querySelector('[data-provider="claude"]')).not.toBeNull();
   });
 
   it('unknown-account chips from different machines are told apart', () => {
@@ -185,7 +199,7 @@ describe('usage chips', () => {
     expect(chips).toHaveLength(2);
     expect(chips[0]!.title).not.toBe(chips[1]!.title);
     expect(chips[0]!.title.split('\n').slice(0, 2)).toEqual([
-      'Account not known yet',
+      'Claude · Account not known yet',
       'Machines: m1',
     ]);
     expect(chips[0]!.getAttribute('aria-label')).toContain('m1');
@@ -221,10 +235,7 @@ describe('usage chips', () => {
       true,
     );
     const chips = screen.getAllByRole('button', { name: /^usage/i });
-    expect(chips.map(text)).toEqual([
-      'This PC · 5h 42% · Week 18% · Fable 30%',
-      'm1 · Week 40% · Fable 0%',
-    ]);
+    expect(chips.map(text)).toEqual(['5h 42% · Week 18% · Fable 30%', 'Week 40% · Fable 0%']);
   });
 
   it('compact shows the weekly figure when the plan has no 5-hour limit', () => {
@@ -233,6 +244,21 @@ describe('usage chips', () => {
       true,
       true,
     );
-    expect(text(screen.getByRole('button', { name: /^usage/i }))).toBe('m1 · Week 40%');
+    expect(text(screen.getByRole('button', { name: /^usage/i }))).toBe('Week 40%');
+  });
+
+  it('a Codex account shows the Codex logo, and says Codex in its label', () => {
+    renderMeter(
+      [
+        machine('pc', login('me@x.cz'), mine),
+        machine('m1', { ...login('me@x.cz'), runtime: 'codex' }, [win('five_hour', 12)]),
+      ],
+      true,
+    );
+    const [claude, codex] = screen.getAllByRole('button', { name: /^usage/i });
+    expect(claude!.querySelector('[data-provider="claude"]')).not.toBeNull();
+    expect(codex!.querySelector('[data-provider="codex"]')).not.toBeNull();
+    expect(text(codex!)).toBe('5h 12%');
+    expect(codex!.getAttribute('aria-label')).toMatch(/^Usage: Codex · me@x\.cz; Machines: m1; /);
   });
 });

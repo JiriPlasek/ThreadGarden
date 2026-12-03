@@ -28,12 +28,20 @@ export const MoveKeySchema = z.object({
 });
 export type MoveKey = z.infer<typeof MoveKeySchema>;
 
+/**
+ * The commit a detached HEAD is on (`branch` null), so the first note can name
+ * it. Absent on a branch, in a repository without commits, and from older
+ * services (no protocol bump: an older desktop ignores it).
+ */
+const sha = z.string().optional();
+
 /** What the chat's folder looks like in git; `origin` is the remote.origin URL. */
 export const GitStateSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('clean'),
     branch: z.string().nullable(),
     origin: z.string().nullable(),
+    sha,
   }),
   z.object({
     kind: z.literal('dirty'),
@@ -41,12 +49,13 @@ export const GitStateSchema = z.discriminatedUnion('kind', [
     origin: z.string().nullable(),
     changed: z.number().int(),
     unpushed: z.number().int(),
+    sha,
   }),
   z.object({ kind: z.literal('notRepo') }),
 ]);
 export type GitState = z.infer<typeof GitStateSchema>;
 
-/** What keeps a chat from moving now; `terminal`: a Claude Code process outside Threadgarden runs it. */
+/** What keeps a chat from moving now; `terminal`: a Claude Code process outside Threadgarden runs it (a terminal or a background session). */
 export const MoveBusySchema = z.enum(['turn', 'prompt', 'subagents', 'terminal', 'command']);
 export type MoveBusy = z.infer<typeof MoveBusySchema>;
 

@@ -155,6 +155,33 @@
   }
 }
 
+/*
+ * A sideways strip with more to scroll (the tabs, the running agents): that side
+ * fades out. `dragScroll` sets the data attributes; a drag shows the grabbing hand.
+ */
+@layer components {
+  .scroll-fade[data-scroll-start] {
+    mask-image: linear-gradient(to right, transparent, #000 1rem);
+  }
+  .scroll-fade[data-scroll-end] {
+    mask-image: linear-gradient(to left, transparent, #000 1rem);
+  }
+  .scroll-fade[data-scroll-start][data-scroll-end] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 1rem,
+      #000 calc(100% - 1rem),
+      transparent
+    );
+  }
+  .scroll-fade[data-dragging],
+  .scroll-fade[data-dragging] * {
+    cursor: grabbing;
+    user-select: none;
+  }
+}
+
 /* Chat markdown (rendered by src/lib/markdown.ts): dense, readable, theme-aware. */
 @layer components {
   .md {

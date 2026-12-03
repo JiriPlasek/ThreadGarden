@@ -146,6 +146,19 @@ export const ensureStatsTotals = (db: DatabaseSync): void => {
 };
 
 /**
+ * Moving a chat: the imports this machine committed, so a commit asked again
+ * after a lost answer and a restart is answered as committed (`MoveImports`).
+ * Rows go after an hour (`MOVE_RECENT_MS`).
+ */
+const MOVE_COMMITS = `
+  CREATE TABLE IF NOT EXISTS move_commits (
+    import_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+`;
+
+/**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
  * have run; every statement is also `IF NOT EXISTS` (a function step checks
  * first), so re-running is harmless.
@@ -517,6 +530,10 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   TITLE_FAILURES,
   // Links between a chat and the one continuing it with the other agent (see `ensured`).
   CHAT_CONTINUATIONS,
+  // Moving a chat: the imports committed here (see `ensured`).
+  MOVE_COMMITS,
+  // A paired machine's addresses after the first (`ensureMachineAddresses`; also run at every open).
+  ensureMachineAddresses,
 ];
 
 /**
@@ -531,6 +548,7 @@ const ensured: string[] = [
   TITLE_REVISIONS,
   TITLE_FAILURES,
   CHAT_CONTINUATIONS,
+  MOVE_COMMITS,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
@@ -597,3 +615,14 @@ export const ensureSidebarOrder = (db: DatabaseSync): void => {
   db.exec(SIDEBAR_ORDER);
   db.exec(SIDEBAR_CATCH_UP);
 };
+
+/**
+ * Adds the column holding a paired machine's addresses after the first (a JSON
+ * list), when it is missing. Run as a step and at every open, for the reason
+ * given at `ensured`.
+ */
+export function ensureMachineAddresses(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info('machines')").all();
+  if (columns.length === 0 || columns.some((c) => c.name === 'extra_addresses')) return;
+  db.exec("ALTER TABLE machines ADD COLUMN extra_addresses TEXT NOT NULL DEFAULT '[]'");
+}

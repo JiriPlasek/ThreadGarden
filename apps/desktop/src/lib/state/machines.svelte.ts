@@ -6,7 +6,12 @@ import {
   type PairedMachine,
 } from '@threadgarden/protocol';
 import { isPhone, machineTokens } from '../native';
-import { ServiceClient, type ClientOptions, type ClientStatus } from '../service/client';
+import {
+  RequestError,
+  ServiceClient,
+  type ClientOptions,
+  type ClientStatus,
+} from '../service/client';
 import { quietly, type Api } from './api';
 import { LOCAL_FALLBACK_ID, THIS_PC } from './refs';
 
@@ -31,6 +36,8 @@ export type MachineEntry = {
   id: string;
   name: string;
   address: string;
+  /** Every address, in the order tried (the first is `address`); absent: the service does not say. */
+  addresses?: string[];
   port: number;
   local: boolean;
   status: MachineStatus;
@@ -61,6 +68,14 @@ export type MachinesOptions = {
 export type TokenStore = Pick<typeof machineTokens, 'get' | 'set' | 'clear'> & {
   heldByCore?: boolean;
 };
+
+/** The first wait before a failed `machines.unlock` is tried again; it doubles up to `UNLOCK_RETRY_MAX_MS`. */
+export const UNLOCK_RETRY_MIN_MS = 1_000;
+export const UNLOCK_RETRY_MAX_MS = 30_000;
+/** How many times in a row the keychain may fail to read a token before the machine says Pair again. */
+export const KEYCHAIN_TRIES = 3;
+/** `machines.unlock` errors a later try can get past (DISCONNECTED waits for the next local open). */
+const PASSING_UNLOCK_ERRORS: ReadonlySet<string> = new Set(['DISCONNECTED', 'TIMEOUT', 'INTERNAL']);
 
 /** `uiState` key: the machines whose group in the places column is collapsed (their ids). */
 export const COLLAPSED_KEY = 'machines.collapsed';
@@ -143,6 +158,16 @@ export class MachinesState {
   private pairing = 0;
   private removing = new Set<string>();
   private removals = new Map<string, Promise<boolean>>();
+  /** Machines waiting to have their token handed over again: the timer and how many tries failed. */
+  private unlockRetries = new Map<
+    string,
+    { timer?: ReturnType<typeof setTimeout>; tries: number; keychainFails: number }
+  >();
+  /**
+   * Machines whose relay closed 4404 (or 4401) and got their token handed over
+   * again since their link was last on: one more such close means Pair again.
+   */
+  private rehanded = new Set<string>();
   private readonly added = new Set<(m: MachineEntry) => void>();
   private readonly removedCbs = new Set<(id: string) => void>();
   private readonly listedCbs = new Set<() => void>();
@@ -294,6 +319,7 @@ export class MachinesState {
   openForUpdate = async (id: string): Promise<ServiceClient> => {
     const client = this.makeClient({
       acceptProtocol: () => true,
+      machineName: () => machineNameOf(this, id),
       // No retrying: a failed connection is the caller's to report.
       onClose: () => 'stop',
       acceptHello: (hello) => hello.machine?.id === undefined || hello.machine.id === id,
@@ -365,6 +391,16 @@ export class MachinesState {
     this.applyOne(m);
   };
 
+  /** Replaces the machine's addresses (the first is the main one, the rest are tried after it). */
+  setAddresses = async (id: string, addresses: string[], port?: number): Promise<void> => {
+    const m = await this.localApi.request('machines.update', {
+      machineId: id,
+      addresses,
+      ...(port === undefined ? {} : { port }),
+    });
+    this.applyOne(m);
+  };
+
   /** Forgets the machine; true when it confirmed revoking this device (false: it still lists this PC). */
   remove = (id: string): Promise<boolean> => {
     // A second call while one is in flight shares it, so the first `finally` cannot clear the mark early.
@@ -393,6 +429,8 @@ export class MachinesState {
   };
 
   private onLocalOpen = async (): Promise<void> => {
+    // A new start of the local service: every machine gets a fresh hand-over after a 4404.
+    this.rehanded.clear();
     const hello = this.localClient.hello;
     const machine = hello?.machine ?? null;
     if (!this.localEntry) {
@@ -456,6 +494,7 @@ export class MachinesState {
     const client = this.makeClient({
       acceptProtocol: acceptsRemoteProtocol,
       onClose: (code) => this.onRelayClose(id, code),
+      machineName: () => this.paired.find((x) => x.id === id)?.name ?? m.name,
       // Defence in depth (spec §6): the relay pins the certificate, and the
       // machine must also be the one paired. A service too old to say is let through.
       acceptHello: (hello) => {
@@ -474,6 +513,8 @@ export class MachinesState {
       if (!e) return;
       if (s === 'open') {
         this.everOn.add(id);
+        this.rehanded.delete(id);
+        this.stopUnlockRetry(id);
         e.status = 'on';
       } else if (s === 'incompatible') {
         e.status = 'incompatible';
@@ -490,6 +531,7 @@ export class MachinesState {
       id,
       name: m.name,
       address: m.address,
+      addresses: m.addresses,
       port: m.port,
       local: false,
       status: 'connecting',
@@ -505,9 +547,13 @@ export class MachinesState {
 
   /** Copies the service's view onto the entry; true when the address or port changed. */
   private update = (entry: MachineEntry, m: PairedMachine): boolean => {
-    const moved = entry.address !== m.address || entry.port !== m.port;
+    const moved =
+      entry.address !== m.address ||
+      entry.port !== m.port ||
+      (entry.addresses ?? []).join('\n') !== (m.addresses ?? []).join('\n');
     entry.name = m.name;
     entry.address = m.address;
+    entry.addresses = m.addresses;
     entry.port = m.port;
     return moved;
   };
@@ -518,6 +564,8 @@ export class MachinesState {
     this.paired[i]!.client.close();
     this.paired.splice(i, 1);
     this.everOn.delete(id);
+    this.rehanded.delete(id);
+    this.stopUnlockRetry(id);
     if (id in this.versions) {
       delete this.versions[id];
       this.saveVersions();
@@ -531,7 +579,17 @@ export class MachinesState {
       if (e) e.status = status;
       return 'stop';
     };
-    if (code === RELAY_CLOSE.locked || code === 4401) return stop('locked');
+    // No machine or no token at the local service (4404), or our local token
+    // refused (4401): e.g. it restarted and lost the token before it was handed
+    // over again. The phone's core reads the token itself: none means it's gone.
+    if (code === RELAY_CLOSE.locked || code === 4401) {
+      if (this.tokens.heldByCore || this.rehanded.has(id)) return stop('locked');
+      // Handed over again once; a relay that still closes so says Pair again.
+      this.rehanded.add(id);
+      if (e) e.status = 'connecting';
+      this.connectEntry(id);
+      return 'stop';
+    }
     if (code === RELAY_CLOSE.mismatch) return stop('mismatch');
     if (code === RELAY_CLOSE.refused) return stop('refused');
     if (e) {
@@ -543,25 +601,69 @@ export class MachinesState {
 
   /**
    * Hands the keychain token (or `token`, just paired) to the local service and
-   * (re)connects the machine's relay client. No token: the machine stays locked.
-   * On the phone the core holds the tokens: only the relay is (re)connected.
+   * (re)connects the machine's relay client. No token in the keychain: the
+   * machine is locked (Pair again). A failed hand-over is only a wait
+   * (Connecting…): tried again after a backoff, or at the next local open when
+   * the local link is down. On the phone the core holds the tokens: only the
+   * relay is (re)connected.
    */
   private connectEntry = (id: string, token?: string): void => {
+    clearTimeout(this.unlockRetries.get(id)?.timer);
     void (async () => {
       if (this.removing.has(id) || !this.paired.some((e) => e.id === id)) return;
+      // The core has the token already (it paired, and keeps it): straight to the relay.
+      if (this.tokens.heldByCore) return this.openRelay(id);
+      let t: string | null;
       try {
-        // The core has the token already (it paired, and keeps it): straight to the relay.
-        if (this.tokens.heldByCore) return this.openRelay(id);
-        const t = token ?? (await this.tokens.get(id));
-        if (this.removing.has(id)) return;
-        if (!t) return this.lock(id, true);
-        await this.localApi.request('machines.unlock', { machineId: id, token: t });
+        t = token ?? (await this.tokens.get(id));
       } catch {
-        // Unlock failed (local link down or machine unknown): the next local open retries.
-        return this.lock(id, false);
+        // The keychain is unavailable (or its prompt dismissed): a few more tries, not forever.
+        if (this.removing.has(id)) return;
+        const r = this.retryOf(id);
+        if (++r.keychainFails >= KEYCHAIN_TRIES) return this.lock(id);
+        return this.unlockLater(id, true);
+      }
+      if (this.removing.has(id)) return;
+      if (!t) return this.lock(id);
+      this.retryOf(id).keychainFails = 0;
+      try {
+        await this.localApi.request('machines.unlock', { machineId: id, token: t });
+      } catch (err) {
+        const code = err instanceof RequestError ? err.code : '';
+        // A token the service refuses (not 64 hex) or a machine it doesn't know: no retry passes.
+        if (!PASSING_UNLOCK_ERRORS.has(code)) return this.lock(id);
+        return this.unlockLater(id, code !== 'DISCONNECTED');
       }
       this.openRelay(id);
     })();
+  };
+
+  /** The token could not be handed over: Connecting…, and with `retry` tried again after a backoff. */
+  private unlockLater = (id: string, retry: boolean): void => {
+    const e = this.paired.find((x) => x.id === id);
+    if (!e || this.removing.has(id)) return;
+    // A relay still open works with the token the service already holds: nothing to retry
+    // (a retry would reconnect it, dropping the working link).
+    if (e.client.status === 'open') return this.stopUnlockRetry(id);
+    e.status = 'connecting';
+    // The local link is down: its next open hands every token over again.
+    if (!retry) return;
+    const r = this.retryOf(id);
+    const wait = Math.min(UNLOCK_RETRY_MAX_MS, UNLOCK_RETRY_MIN_MS * 2 ** r.tries);
+    r.tries++;
+    clearTimeout(r.timer);
+    r.timer = setTimeout(() => this.connectEntry(id), wait);
+  };
+
+  private retryOf = (id: string) => {
+    let r = this.unlockRetries.get(id);
+    if (!r) this.unlockRetries.set(id, (r = { tries: 0, keychainFails: 0 }));
+    return r;
+  };
+
+  private stopUnlockRetry = (id: string): void => {
+    clearTimeout(this.unlockRetries.get(id)?.timer);
+    this.unlockRetries.delete(id);
   };
 
   /** (Re)connects the machine's relay client. */
@@ -572,10 +674,12 @@ export class MachinesState {
     e.client.connect(this.opts.relayUrl(id), this.opts.localToken()).catch(() => {});
   };
 
-  private lock = (id: string, closeClient: boolean): void => {
+  /** No usable token for the machine (none in the keychain, or refused by the service): Pair again. */
+  private lock = (id: string): void => {
     const e = this.paired.find((x) => x.id === id);
     if (!e) return;
-    if (closeClient) e.client.close();
+    this.stopUnlockRetry(id);
+    e.client.close();
     e.status = 'locked';
   };
 }

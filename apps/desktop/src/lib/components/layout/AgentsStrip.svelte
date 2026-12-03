@@ -9,6 +9,7 @@
   import { chatKey } from '#lib/state/refs.js';
   import type { MachineScope } from '#lib/state/scope.js';
   import { cn } from '#lib/utils.js';
+  import { dragScroll } from '#lib/actions/drag-scroll.js';
   import { baseName, externalLabel, previewLine, rawStatus } from './chat-info';
   import RunningBadge from './RunningBadge.svelte';
   import StatusIcon, { statusLabel } from './StatusIcon.svelte';
@@ -24,6 +25,9 @@
    * usage meter sits before it (hidden while nothing is known). With paired
    * machines, every connected machine's agents are listed (each opens on its
    * machine), and "Stop all work" stops the work of every connected machine.
+   * The list scrolls sideways by dragging or the mouse wheel (`dragScroll`).
+   * Each chip clips its own content: its title gives way, the machine and
+   * project names keep capped widths, the badges and icons always fit.
    */
   const { agents, tabs, scopes, machines } = useApp();
   const local = scopes.local();
@@ -52,8 +56,9 @@
     <span class="text-muted-foreground flex-1 truncate">No agents running</span>
   {:else}
     <ul
-      class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
+      class="scroll-fade flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
       aria-label="Running agents"
+      use:dragScroll
     >
       {#each agents.items as agent (chatKey(agent))}
         {@const project = namesOn.get(agent.machineId)?.get(agent.projectId) ?? baseName(agent.cwd)}
@@ -67,7 +72,7 @@
           <button
             type="button"
             class={cn(
-              'hover:bg-accent focus-visible:ring-ring/50 flex h-6 max-w-60 items-center gap-1.5 rounded px-2 outline-none focus-visible:ring-2',
+              'hover:bg-accent focus-visible:ring-ring/50 flex h-6 max-w-72 items-center gap-1.5 overflow-hidden rounded px-2 outline-none focus-visible:ring-2 focus-visible:ring-inset',
               chatKey(agent) === tabs.active && 'bg-accent text-accent-foreground',
             )}
             title={[
@@ -80,18 +85,23 @@
             onclick={() => tabs.openTab({ machineId: agent.machineId, sessionId: agent.sessionId })}
           >
             <StatusIcon status={agent.status} raw={rawStatus(agent)} unread={agent.unread} />
-            <span class="truncate">{agent.title}</span>
+            <!-- The title gives way first; the names keep their capped widths. -->
+            <span class="min-w-0 truncate">{agent.title}</span>
             {#if multi}
-              <span class="bg-muted max-w-24 shrink-0 truncate rounded px-1 text-[0.6875rem]"
+              <span class="bg-muted max-w-20 shrink-0 truncate rounded px-1 text-[0.6875rem]"
                 >{machineNameOf(machines, agent.machineId)}</span
               >
             {/if}
             <span class="text-muted-foreground max-w-24 shrink-0 truncate">{project}</span>
             {#if running > 0}
-              <RunningBadge count={running} />
+              <RunningBadge count={running} compact />
             {/if}
             {#if agent.external}
-              <span role="img" aria-label={externalLabel(agent)} class="text-muted-foreground">
+              <span
+                role="img"
+                aria-label={externalLabel(agent)}
+                class="text-muted-foreground shrink-0"
+              >
                 <SquareTerminalIcon class="size-3.5" aria-hidden="true" />
               </span>
             {/if}

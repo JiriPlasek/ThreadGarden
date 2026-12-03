@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use support::{block_on, call, core, open};
-use threadgarden_core::{MAX_REQUEST_BYTES, PROTOCOL_VERSION, REFUSED};
+use threadgarden_core::{
+    DEVICE_PROTOCOL_PREFIX, MAX_REQUEST_BYTES, PAIR_PROTOCOL, PROTOCOL_VERSION, REFUSED,
+    REMOTE_PORT,
+};
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -83,7 +86,7 @@ fn cases() -> Vec<(&'static str, Value)> {
         ),
         (
             "machines.update",
-            json!({ "machineId": "m1", "name": "Desk" }),
+            json!({ "machineId": "m1", "name": "Desk", "addresses": ["192.0.2.10", "wobble.local"] }),
         ),
         (
             "machines.unlock",
@@ -179,6 +182,9 @@ fn answers() -> BTreeMap<String, Value> {
         json!({
             "protocolVersion": PROTOCOL_VERSION,
             "maxRequestBytes": MAX_REQUEST_BYTES,
+            "remotePort": REMOTE_PORT,
+            "pairProtocol": PAIR_PROTOCOL,
+            "deviceProtocolPrefix": DEVICE_PROTOCOL_PREFIX,
             "answered": answered,
             "refused": REFUSED.iter().collect::<BTreeSet<_>>(),
         }),

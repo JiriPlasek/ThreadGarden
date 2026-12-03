@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { markAllSeen, openApp, resetTabs } from './helpers';
+import { chatRow, markAllSeen, openApp, resetTabs } from './helpers';
 
 /*
  * v1.3 B: the per-account usage chip and a chat refused by the (mock) usage limit. The
@@ -22,14 +22,16 @@ test('usage meter, Usage dialog, limit notice and "Send when the limit resets"',
   await expect(dialog.getByRole('meter', { name: '5-hour limit used' }).first()).toBeVisible();
   await expect(dialog.getByRole('meter', { name: 'Weekly limit used' }).first()).toBeVisible();
   // A long machine name or email truncates; it never widens the dialog past its edge.
-  await dialog.locator('section h3').first().evaluate((h) => {
-    h.textContent = `wobbletron-Q42-Turbo-X9-${'x'.repeat(80)}`;
-  });
+  await dialog
+    .locator('section h3')
+    .first()
+    .evaluate((h) => {
+      h.textContent = `wobbletron-Q42-Turbo-X9-${'x'.repeat(80)}`;
+    });
   expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(0);
   await page.keyboard.press('Escape');
 
-  const list = page.getByRole('region', { name: 'Chat list' });
-  await list.locator('[role="option"][data-session-id="session-996"]').click();
+  await (await chatRow(page, 'session-996')).click();
   const composer = page.getByRole('textbox', { name: 'Message' });
   await composer.fill('Use up the limit');
   await composer.press('Enter');

@@ -199,6 +199,8 @@ describe('the Needs you count', () => {
   it('ignores a blocked status while the machine link is closed', async () => {
     const env = await start();
     await screen.findByRole('region', { name: 'Unpushed work on Ubuntu PC' });
+    // Locked for good: the token handed over again does not help.
+    env.remote.refuseWith = RELAY_CLOSE.locked;
     env.remote.drop(RELAY_CLOSE.locked);
     await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('locked'));
     await waitFor(() => expect(screen.queryByRole('region', { name: /Unpushed work/ })).toBeNull());

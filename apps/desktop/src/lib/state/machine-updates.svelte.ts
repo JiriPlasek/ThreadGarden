@@ -7,7 +7,7 @@ import { UPDATE_ERRORS, type UpdateStage, type UpdateStatus } from '@threadgarde
 import { RECONNECT_WAIT_MS, START_WAIT_MS } from '../move/move-chat.svelte';
 import { RequestError, type ServiceClient } from '../service/client';
 import type { Api } from './api';
-import { bringUp, pause } from './bring-up';
+import { bringUp } from './bring-up';
 import { compareVersions } from './connection.svelte';
 import { machineNameOf, type MachineEntry, type MachinesState } from './machines.svelte';
 import type { PowerState } from './power.svelte';
@@ -35,8 +35,8 @@ export type MachineUpdatesDeps = {
 
 type Versioned = Pick<MachineEntry, 'version' | 'canUpdate'>;
 
-/** What the card shows while updating. */
-type Stage = 'turningOn' | UpdateStage;
+/** What the card shows while updating; `starting`: pressed, and the machine hasn't answered yet. */
+type Stage = 'starting' | 'turningOn' | UpdateStage;
 
 /** How an update ended. */
 export type UpdateOutcome = Extract<UpdateStatus, { state: 'done' | 'failed' }>;
@@ -50,10 +50,16 @@ type Watch = Target & {
   side: ServiceClient | null;
   /** When to stop waiting for the machine (null: it answers, and isn't restarting). */
   giveUpAt: number | null;
+  /** The stage the machine last said (null: not heard yet). */
+  stage: UpdateStage | null;
+  /** Ends the wait between two reads early (null: not waiting). */
+  wake: (() => void) | null;
 };
 
 /** A machine turned on came up too new or too old for this desktop's client: its link never reads on. */
 const OUT_OF_RANGE = new Error('Outside the protocol range');
+/** The machine was removed (or the state disposed) while it was being turned on. */
+const GONE = new Error('Removed');
 
 const errorText = (e: unknown): string =>
   e instanceof Error && e.message ? e.message : 'Something went wrong.';
@@ -66,6 +72,8 @@ export class MachineUpdatesState {
   /** The version each followed update goes to; `latest` may be another, or not known. */
   private targets = $state<Record<string, string>>({});
   private outcomes = $state<Record<string, UpdateOutcome>>({});
+  /** Machines whose service has gone down for its restart: what `restarting` is about now. */
+  private down = $state<Record<string, true>>({});
 
   private deps = $state.raw<MachineUpdatesDeps | null>(null);
   /** Machines whose `update.start` is under way: what they say meanwhile is not read yet. */
@@ -96,6 +104,12 @@ export class MachineUpdatesState {
 
   /** The version the machine's running update goes to (null: none followed here). */
   target = (id: string): string | null => this.targets[id] ?? null;
+
+  /**
+   * The machine's service has gone down since it said `restarting`. Until then
+   * that stage is still the install, which ends with the restart.
+   */
+  wentDown = (id: string): boolean => this.down[id] === true;
 
   /**
    * How the machine's last update ended (done or failed), until a new one
@@ -141,25 +155,30 @@ export class MachineUpdatesState {
     if (this.busyWith(id)) return null;
     const from = m.version;
     this.starting.add(id);
+    this.stages[id] = 'starting';
+    // Removed meanwhile (or the state disposed): nothing more is done or shown for it.
+    const gone = (): boolean => this.deps !== deps || !deps.machines.get(id);
     let side: ServiceClient | null = null;
     try {
       const shown = deps.machines.shown(m);
       if (shown === 'off' || shown === 'starting') {
         this.stages[id] = 'turningOn';
-        await this.bringUpEither(deps, id);
-        delete this.stages[id];
+        await this.bringUpEither(deps, id, gone);
+        this.stages[id] = 'starting';
       }
       // Its fresh hello may say otherwise now.
       const fresh = deps.machines.get(id);
       if (!fresh || !this.behind(fresh)) return null;
       if (fresh.client.status !== 'open') side = await this.openSide(id);
       const answer = await (side ?? fresh.client).request('update.start', { version, force });
+      if (gone()) return null;
       if (!answer.started) return { busy: answer.busy };
       this.stages[id] = 'downloading';
-      this.watch(id, { version, from }, side);
+      this.watch(id, { version, from, stage: 'downloading' }, side);
       side = null;
       return null;
     } catch (e) {
+      if (gone()) return null;
       const code = e instanceof RequestError ? e.code : null;
       if (code === UPDATE_ERRORS.UPDATE_RUNNING) {
         // Another desktop got there first: this one shows that update.
@@ -173,12 +192,18 @@ export class MachineUpdatesState {
     } finally {
       side?.close();
       this.starting.delete(id);
+      if (this.stages[id] === 'starting') delete this.stages[id];
     }
   };
 
   /** Brings an Off machine up; one that comes up outside this desktop's protocol range is up too. */
-  private bringUpEither = async (deps: MachineUpdatesDeps, id: string): Promise<void> => {
+  private bringUpEither = async (
+    deps: MachineUpdatesDeps,
+    id: string,
+    gone: () => boolean,
+  ): Promise<void> => {
     const alive = (): void => {
+      if (gone()) throw GONE;
       if (deps.machines.get(id)?.status === 'incompatible') throw OUT_OF_RANGE;
     };
     try {
@@ -203,10 +228,16 @@ export class MachineUpdatesState {
       if (!w) return this.watch(id, s, null);
       w.version = s.version;
       w.from = s.from;
+      w.stage = s.stage;
+      if (s.stage !== 'restarting') delete this.down[id];
       this.targets[id] = s.version;
       return;
     }
-    const followed = this.watches.has(id);
+    const w = this.watches.get(id);
+    // Its service started over before the update got anywhere (it knows only its
+    // files, and a download leaves none): without this, the card would just go quiet.
+    if (w && s.state === 'idle') return this.failed(id, w, this.vanished(id, w));
+    const followed = w !== undefined;
     this.end(id);
     if (s.state === 'idle') delete this.outcomes[id];
     else this.outcomes[id] = s;
@@ -218,9 +249,21 @@ export class MachineUpdatesState {
   };
 
   /** Follows machine `id`'s running update until it ends. */
-  private watch = (id: string, target: Target, side: ServiceClient | null): void => {
+  private watch = (
+    id: string,
+    target: Target & { stage?: UpdateStage },
+    side: ServiceClient | null,
+  ): void => {
     delete this.outcomes[id];
-    const w: Watch = { version: target.version, from: target.from, side, giveUpAt: null };
+    delete this.down[id];
+    const w: Watch = {
+      version: target.version,
+      from: target.from,
+      side,
+      giveUpAt: null,
+      stage: target.stage ?? null,
+      wake: null,
+    };
     this.watches.set(id, w);
     this.targets[id] = target.version;
     void this.poll(id, w);
@@ -237,16 +280,36 @@ export class MachineUpdatesState {
       const s = await this.readStatus(id, w);
       // It ended while this one was opening a client.
       if (this.watches.get(id) !== w) return w.side?.close();
+      if (!s && w.stage === 'restarting') this.down[id] = true;
       if (s) this.apply(id, s);
       if (this.watches.get(id) !== w) return;
       if (s?.state === 'running' && s.stage !== 'restarting') w.giveUpAt = null;
       else w.giveUpAt ??= now() + FOLLOW_WAIT_MS;
       if (w.giveUpAt !== null && now() >= w.giveUpAt) {
-        return this.failed(id, w, this.notBack(id, w.version));
+        this.failed(id, w, this.notBack(id, w.version));
+        // Its client gave up on the old version for good: connected again, it hears
+        // the machine when it is back, whichever version it runs then.
+        const m = this.deps?.machines.get(id);
+        if (m?.client.status === 'incompatible') this.deps?.machines.reconnect(id);
+        return;
       }
-      await pause(POLL_MS);
+      await this.nap(w);
     }
   };
+
+  /** The wait between two reads; ending the watch ends it at once. */
+  private nap = (w: Watch): Promise<void> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        w.wake = null;
+        resolve();
+      }, POLL_MS);
+      w.wake = () => {
+        clearTimeout(timer);
+        w.wake = null;
+        resolve();
+      };
+    });
 
   /**
    * The machine's status (null: it can't say now), through its entry's client
@@ -275,6 +338,9 @@ export class MachineUpdatesState {
     }
   };
 
+  private vanished = (id: string, w: Target): string =>
+    `The update to ${w.version} stopped before it finished; ${machineNameOf(this.deps!.machines, id)} is still on ${w.from}`;
+
   private notBack = (id: string, version: string): string => {
     const name = machineNameOf(this.deps!.machines, id);
     const access =
@@ -296,8 +362,11 @@ export class MachineUpdatesState {
   private end = (id: string): void => {
     delete this.stages[id];
     delete this.targets[id];
-    this.watches.get(id)?.side?.close();
+    delete this.down[id];
+    const w = this.watches.get(id);
     this.watches.delete(id);
+    w?.side?.close();
+    w?.wake?.();
   };
 
   init = (deps: MachineUpdatesDeps): void => {
@@ -319,6 +388,8 @@ export class MachineUpdatesState {
       m.client.on('update.progress', (s) => this.onProgress(id, s)),
       m.client.onOpen(() => this.read(id)),
       m.client.onStatus((s) => {
+        // The service going down while it restarts: the install is over.
+        if (s !== 'open' && this.watches.get(id)?.stage === 'restarting') this.down[id] = true;
         // It never opens, but its update may well have ended, or be running.
         if (s === 'incompatible') void this.read(id);
       }),

@@ -1193,6 +1193,14 @@ const MOCK_SIGN_IN_CODE = 'MOCK-CODE';
 const MOCK_START_ACCOUNT = { kind: 'login', email: 'mock@example.com', plan: 'max' } as const;
 const MOCK_OTHER_ACCOUNT = { kind: 'login', email: 'other@example.com', plan: 'pro' } as const;
 
+/** The listener's way to close the paired devices' sockets (a pretend restart), once it listens. */
+class DeviceDrop {
+  drop: () => void = () => {};
+  readonly expose = (drop: () => void): void => {
+    this.drop = drop;
+  };
+}
+
 /**
  * The mock's fake Claude sign-in (protocol 14), in memory: `MOCK-CODE` signs in as
  * `other@example.com`; the remote mock starts expired (its `session-2` fails on login).
@@ -1542,6 +1550,8 @@ export const MOCK_BOOT_MS = 2_000;
  * `MOCK_BOOT_MS` later; `comeBack` brings it back at once.
  */
 class MockPresence {
+  constructor(private readonly devices: DeviceDrop) {}
+
   private away = false;
   private booting: ReturnType<typeof setTimeout> | undefined;
   private svc: ServiceHandle | undefined;
@@ -1578,7 +1588,7 @@ class MockPresence {
   goAway(): void {
     this.stopBooting();
     this.away = true;
-    this.svc?.dropDevices();
+    this.devices.drop();
     if (this.plug) this.plug.on = false;
   }
 
@@ -1625,6 +1635,8 @@ const SetBusyParams = z.object({ count: z.number().int().min(0) });
  * in later `hello`s. No download, no systemd.
  */
 class MockUpdater implements Updater {
+  constructor(private readonly devices: DeviceDrop) {}
+
   /** What `hello` reports; the pretend restart changes it. */
   version = pkg.version;
   private current: UpdateStatus = { state: 'idle' };
@@ -1711,7 +1723,7 @@ class MockUpdater implements Updater {
     if (this.closed || epoch !== this.epoch) return;
     // The restart: the devices lose their sockets, the new version answers the next hello.
     this.version = version;
-    this.svc?.dropDevices();
+    this.devices.drop();
     this.tell({ state: 'done', version, from, skipped: [] });
   }
 
@@ -2002,7 +2014,8 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       ]
     : [];
 
-  const presence = remote ? new MockPresence() : undefined;
+  const devices = new DeviceDrop();
+  const presence = remote ? new MockPresence(devices) : undefined;
   let fakeTasmota: FakeTasmota | undefined;
   try {
     if (o.fakeTasmota) {
@@ -2017,7 +2030,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
         presence?.makePlug() ?? { name: 'MockPlug', on: true, watts: 47 },
       );
     }
-    const updater = new MockUpdater();
+    const updater = new MockUpdater(devices);
     const svc = await startService({
       dataDir,
       serviceVersion: () => updater.version,
@@ -2053,6 +2066,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
               port: remote.port,
               addresses: ['127.0.0.1'],
               reachable: presence!.reachable,
+              exposeDrop: devices.expose,
             },
             pairingRandom: fixedPairingRandom(remote.pairingCode),
           }

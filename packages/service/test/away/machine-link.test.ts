@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:https';
-import type { AddressInfo } from 'node:net';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { connectToMachine, DeviceRefused } from '../../src/away/deliverer.js';
 import { LinkError, RemoteError } from '../../src/machine/link.js';
 import type { StoredMachine } from '../../src/machine/paired-machines.js';
@@ -59,6 +59,7 @@ describe("the deliverer's link to a machine", () => {
             id,
             name: 'Fake',
             address: '127.0.0.1',
+            addresses: ['127.0.0.1'],
             port,
             fingerprint: fake.tls.fingerprint256,
             certPem: fake.tls.certPem,
@@ -105,6 +106,26 @@ describe("the deliverer's link to a machine", () => {
     );
     expect(atTheDoor).toBeInstanceOf(DeviceRefused);
     expect(atTheDoor).toMatchObject({ message });
+  });
+
+  it('reaches the machine at a later address when the first fails', async () => {
+    // Nothing for this machine at IPv6 loopback: it hangs up at once.
+    const hangsUp = createNetServer((s) => s.destroy());
+    await new Promise<void>((resolve) => hangsUp.listen(fake.port, '::1', resolve));
+    const m = machines(fake.port);
+    const at = {
+      ...m,
+      get: (id: string) => {
+        const found = m.get(id);
+        return found && { ...found, address: '::1', addresses: ['::1', '127.0.0.1'] };
+      },
+    };
+    const link = await connectToMachine(at, { linkTimeoutMs: 2_000 })('m-1');
+    await expect(link!.request('chat.send', { sessionId: 's', text: 'hi' })).resolves.toEqual({
+      queued: false,
+    });
+    link!.close();
+    await new Promise<void>((resolve) => hangsUp.close(() => resolve()));
   });
 
   it('is null without a token, or for a machine that does not answer', async () => {

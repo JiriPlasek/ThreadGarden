@@ -82,6 +82,20 @@
     const schedule = (): void => {
       if (!frame) frame = requestAnimationFrame(position);
     };
+    // The anchor can also move with no scroll or resize of its own: a virtual list
+    // moving its rows, or a window resize whose layout settles a frame later. Follow
+    // it each frame.
+    let anchorAt = '';
+    let watch = 0;
+    const follow = (): void => {
+      const r = target!.getBoundingClientRect();
+      const at = `${r.left} ${r.top} ${r.width} ${r.height}`;
+      if (at !== anchorAt) {
+        anchorAt = at;
+        position();
+      }
+      watch = requestAnimationFrame(follow);
+    };
     media?.addEventListener('load', position);
     media?.addEventListener('error', position);
     const observer = new ResizeObserver(schedule);
@@ -90,7 +104,9 @@
     window.addEventListener('resize', schedule);
     document.addEventListener('scroll', schedule, true);
     position();
+    if (target) watch = requestAnimationFrame(follow);
     return () => {
+      cancelAnimationFrame(watch);
       cancelAnimationFrame(frame);
       observer.disconnect();
       media?.removeEventListener('load', position);

@@ -8,7 +8,11 @@ import { render, screen } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MachineHeading from '../../src/lib/components/layout/MachineHeading.svelte';
-import { PENDING_REMOVALS_KEY, PowerState } from '../../src/lib/state/power.svelte';
+import {
+  PENDING_REMOVALS_KEY,
+  PowerState,
+  SHUTDOWN_GRACE_MS,
+} from '../../src/lib/state/power.svelte';
 import type { AppState } from '../../src/lib/state/context';
 import { M1, setupTwoMachines } from '../layout/harness';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
@@ -182,6 +186,53 @@ describe('PowerState', () => {
         .filter((c) => (c.params as { kind: string }).kind === 'standby')
         .map((c) => c.params),
     ).toEqual([{ machineId: M1, kind: 'standby', watts: 1.5 }]);
+  });
+
+  it('one reading under the off line is not taken as the standby draw; the lowest of two is', async () => {
+    plug = { on: true, watts: 46 };
+    const { app, server, remote } = await start();
+    const standby = () =>
+      server
+        .calls('power.noteMeasurement')
+        .filter((c) => (c.params as { kind: string }).kind === 'standby')
+        .map((c) => c.params);
+    await vi.waitFor(() => expect(server.calls('power.noteMeasurement')).toHaveLength(1));
+    remote.push('power.changed', machineStatus({ phase: 'shuttingDown' }));
+    await settle();
+    // A dip on the way down: one reading under the line, then the PC is started again.
+    plug = { on: true, watts: 3 };
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(app.power.reading(M1)?.watts).toBe(3);
+    expect(standby()).toEqual([]);
+    remote.push('power.changed', machineStatus({ phase: 'running' }));
+    await settle();
+    plug = { on: true, watts: 1.5 };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(standby()).toEqual([]);
+    // A real shutdown: two readings, and the lower one is kept.
+    remote.push('power.changed', machineStatus({ phase: 'shuttingDown' }));
+    await settle();
+    plug = { on: true, watts: 3 };
+    await vi.advanceTimersByTimeAsync(5_000);
+    plug = { on: true, watts: 1.5 };
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(standby()).toEqual([{ machineId: M1, kind: 'standby', watts: 1.5 }]);
+  });
+
+  it('a lone standby reading does not keep the fast polling going when no second one comes', async () => {
+    plug = { on: true, watts: 46 };
+    const { server, remote } = await start();
+    await vi.waitFor(() => expect(server.calls('power.noteMeasurement')).toHaveLength(1));
+    remote.push('power.changed', machineStatus({ phase: 'shuttingDown' }));
+    await settle();
+    plug = { on: true, watts: 3 };
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The bridge stops reporting watts, and the shutdown phase moves on.
+    plug = { on: true, watts: null };
+    await vi.advanceTimersByTimeAsync(SHUTDOWN_GRACE_MS + 10_000);
+    const before = server.calls('power.reading').length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(server.calls('power.reading').length - before).toBeLessThanOrEqual(1);
   });
 
   it('adopt is sent once per link open while this PC has a config', async () => {

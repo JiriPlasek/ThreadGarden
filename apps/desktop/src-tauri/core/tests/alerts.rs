@@ -29,6 +29,7 @@ fn timing() -> Timing {
         backoff_start: BACKOFF_START,
         backoff_max: BACKOFF_MAX,
         network_check: Duration::from_millis(300),
+        address_stagger: Duration::from_millis(50),
         ..Timing::default()
     }
 }
@@ -266,6 +267,39 @@ fn an_alert_names_the_machine_as_it_is_called_now() {
             }
         };
         assert_eq!(name, "Study");
+    });
+    core.stop();
+}
+
+#[test]
+fn the_alert_link_reaches_the_machine_at_its_next_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let desk = FakeMachine::start(Behaviour::default());
+    let mut events = core.events();
+    block_on(async {
+        pair(&core, &desk).await;
+        linked(&core, &desk).await;
+        let before = desk.device_times().len();
+        let mut ws = open(&core).await;
+        // First an address nothing answers at (TEST-NET-1), then the machine's.
+        let moved = call(
+            &mut ws,
+            1,
+            "machines.update",
+            json!({ "machineId": "machine-desk", "addresses": ["192.0.2.1", "127.0.0.1"] }),
+        )
+        .await;
+        assert!(moved.get("result").is_some(), "{moved}");
+        // The link starts over on the new list and gets through.
+        until("a new alert link", || desk.device_times().len() > before).await;
+        until("the link counts as connected", || {
+            core.link_status().connected >= 1
+        })
+        .await;
+        desk.emit("needsYou", needs_you("s1", "A"));
+        let got = alerts_within(&mut events, Duration::from_secs(2)).await;
+        assert_eq!(got, [("s1".into(), "A".into(), AlertKind::NeedsYou)]);
     });
     core.stop();
 }

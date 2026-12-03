@@ -37,13 +37,34 @@ test.afterEach(async () => {
 const composer = (page: Page): Locator => page.getByRole('textbox', { name: 'Message' });
 const block = (page: Page): Locator => page.locator('[data-shell-block]');
 
+/**
+ * Makes the open chat live with one message, and waits until the message went
+ * through: until then the box is busy, and a `!` line sent next goes nowhere.
+ * A chat that changed in the last 2 minutes and isn't running here asks first
+ * (an earlier try of the test ended it): Continue here. A reply on screen
+ * proves nothing: the chat may hold one from an earlier try or spec.
+ */
+const makeLive = async (page: Page): Promise<void> => {
+  await composer(page).fill('Hello from the shell test');
+  await composer(page).press('Enter');
+  const ask = page.getByRole('alertdialog', { name: 'Continue this chat here?' });
+  // The box clears once the service took the message.
+  await expect(async () => {
+    if (await ask.isVisible()) {
+      await ask.getByRole('button', { name: 'Continue here' }).click({ timeout: 2_000 });
+    }
+    await expect(composer(page)).toHaveText('', { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+  // Threadgarden's own process runs it now: a command starts without asking.
+  await expect(page.getByRole('button', { name: 'End session', exact: true })).toBeEnabled();
+};
+
 /** Opens a This PC chat from the list and makes it live with one message. */
 const openLiveChat = async (page: Page, sessionId: string): Promise<void> => {
   await openApp(page);
   await (await chatRow(page, sessionId)).click();
   await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-tab', sessionId);
-  await composer(page).fill('Hello from the shell test');
-  await composer(page).press('Enter');
+  await makeLive(page);
   await expect(page.getByText(REPLY).first()).toBeVisible();
 };
 
@@ -125,9 +146,17 @@ test('the next message carries the output to Claude', async ({ page }) => {
   await run(page, 'ls');
   await expect(block(page)).toContainText('✓ exit 0 ·');
   await expectShownOnce(page, 'package.json');
-  await composer(page).fill('What do you see?');
+  // The chat can hold this answer from an earlier try: only one after this try's question counts.
+  const question = `What do you see? (try ${test.info().repeatEachIndex}.${test.info().retry})`;
+  await composer(page).fill(question);
   await composer(page).press('Enter');
-  await expect(page.getByText(/I can see the output of/)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const shown = await page.getByRole('region', { name: 'Messages' }).innerText();
+      const at = shown.lastIndexOf(question);
+      return at >= 0 && shown.slice(at).includes('I can see the output of');
+    })
+    .toBe(true);
 });
 
 /**
@@ -206,11 +235,16 @@ test('a command on a paired machine shows its output once, live', async ({ page 
   try {
     await openApp(page);
     await pairUbuntu(page);
+    // From Ubuntu's tg-cli: This PC has a session-19 too, further down the list, and the
+    // list can still be without Ubuntu's chats when the search for the row starts.
+    await page
+      .getByRole('navigation', { name: 'Places' })
+      .getByRole('group', { name: 'Ubuntu' })
+      .getByRole('button', { name: 'tg-cli' })
+      .click();
     await (await chatRow(page, REMOTE_CHAT)).click();
     await expect(page.getByTitle('Runs on Ubuntu')).toBeVisible();
-    await composer(page).fill('Hello from the shell test');
-    await composer(page).press('Enter');
-    await expect(page.getByText(REPLY).first()).toBeVisible();
+    await makeLive(page);
 
     await run(page, 'echo hi');
     await expect(block(page)).toContainText('✓ exit 0 ·');
