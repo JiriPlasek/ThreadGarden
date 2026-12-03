@@ -7,6 +7,7 @@
   import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import InboxIcon from '@lucide/svelte/icons/inbox';
+  import InfoIcon from '@lucide/svelte/icons/info';
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
@@ -59,6 +60,12 @@
    * on-hold chat shows until when and its note (v1.2 §3). With more than one
    * machine it also offers Move to… (move-chat §3), except on a moved-away copy
    * or when the chat's own machine's service can't move chats.
+   *
+   * On the desktop the rows never overflow: the title truncates first, the
+   * machine and project at a share of the row, beside the fixed buttons; the controls row
+   * wraps onto a second line when the pane is narrow, where it also drops the
+   * auth label and the version (a container query on the header's width),
+   * whose text an info icon then carries.
    */
   let {
     chat,
@@ -383,10 +390,23 @@
    */
   const labelled = (what: string, label: string): string => (isPhone ? `${what}: ${label}` : label);
 
+  /** The auth label and the versions, for a header too narrow to show them. */
+  const narrowDetails = $derived(
+    [
+      header.auth?.label,
+      header.claudeVersion ? `claude ${header.claudeVersion}` : undefined,
+      header.runtimeVersion && header.runtime === 'codex'
+        ? `codex ${header.runtimeVersion}`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  );
+
   const selectClass = isPhone
     ? // Readable on the phone: a share of the row each, never squeezed to a letter.
       'bg-background hover:bg-muted min-w-[5.5rem] max-w-[9rem] flex-1 truncate rounded border px-1 text-xs disabled:cursor-not-allowed disabled:opacity-60'
-    : 'bg-background hover:bg-muted h-6 max-w-40 truncate rounded border px-1 text-xs disabled:cursor-not-allowed disabled:opacity-60';
+    : 'bg-background hover:bg-muted h-6 max-w-40 min-w-0 truncate rounded border px-1 text-xs disabled:cursor-not-allowed disabled:opacity-60';
 </script>
 
 <svelte:window onkeydown={onWindowKey} />
@@ -646,31 +666,37 @@
     {@render continuationLinks()}
   </header>
 {:else}
-  <header class="shrink-0 border-b">
+  <header class="@container shrink-0 border-b">
     <div class="flex h-10 items-center gap-2 px-4">
       {#if chat.loaded}
         <StatusIcon {status} raw={rawStatus(summary)} />
       {/if}
-      <h1 class="min-w-0 truncate text-sm font-semibold">{summary?.title ?? 'Loading…'}</h1>
+      <!-- The title gives way first; the machine and project keep up to a share of the row. -->
+      <h1 class="min-w-0 truncate text-sm font-semibold">
+        {summary?.title ?? 'Loading…'}
+      </h1>
       {#if machineName}
         <span
-          class="bg-muted text-muted-foreground max-w-40 shrink-0 truncate rounded px-1.5 text-xs leading-5"
+          class="bg-muted text-muted-foreground max-w-[min(10rem,20%)] shrink-0 truncate rounded px-1.5 text-xs leading-5"
           title="Runs on {machineName}">{machineName}</span
         >
       {/if}
       {#if project && summary}
-        <span class="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs">
+        <span
+          class="text-muted-foreground flex max-w-[min(12rem,25%)] shrink-0 items-center gap-1.5 text-xs"
+          title={project}
+        >
           <ProjectIcon projectId={summary.projectId} name={project} icons={places.icons} />
-          {project}
+          <span class="truncate">{project}</span>
         </span>
       {/if}
       {#if bucket === 'onHold'}
         <span
-          class="bg-muted text-muted-foreground flex min-w-0 shrink items-center gap-1 rounded px-1.5 text-xs leading-5"
+          class="bg-muted text-muted-foreground flex min-w-0 shrink items-center gap-1 overflow-hidden rounded px-1.5 text-xs leading-5"
         >
           <PauseIcon class="size-3.5 shrink-0" aria-hidden="true" />
           <span
-            class="shrink-0"
+            class="min-w-0 truncate"
             title={summary?.holdUntil ? fullTime(summary.holdUntil) : undefined}
             >On hold{summary?.holdUntil !== undefined
               ? ` until ${formatHoldUntil(summary.holdUntil, now)}`
@@ -725,7 +751,7 @@
     </div>
 
     <div
-      class="text-muted-foreground flex h-8 items-center gap-2 overflow-hidden px-4 text-xs"
+      class="text-muted-foreground flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 px-4 py-1 text-xs"
       title={live
         ? undefined
         : external
@@ -757,7 +783,7 @@
         >
       {/if}
 
-      <div class="ml-auto flex shrink-0 items-center gap-3">
+      <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
         {@render viewSwitcher()}
         {#if usage}
           <span class="flex items-center gap-1.5" title="Context: {usage.text}">
@@ -798,6 +824,7 @@
         {/if}
         {#if header.auth}
           <span
+            class="@max-xl:hidden"
             title={header.auth.kind === 'apiKey'
               ? 'API billing'
               : header.auth.kind === 'subscription'
@@ -806,10 +833,25 @@
           >
         {/if}
         {#if header.claudeVersion}
-          <span title="Claude Code version">claude {header.claudeVersion}</span>
+          <span class="@max-xl:hidden" title="Claude Code version"
+            >claude {header.claudeVersion}</span
+          >
         {/if}
         {#if header.runtimeVersion && header.runtime === 'codex'}
-          <span title="Codex version recorded for this chat">codex {header.runtimeVersion}</span>
+          <span class="@max-xl:hidden" title="Codex version recorded for this chat"
+            >codex {header.runtimeVersion}</span
+          >
+        {/if}
+        {#if narrowDetails}
+          <!-- A narrow header hides the three above: their text is here, on hover and to screen readers. -->
+          <span
+            role="img"
+            class="inline-flex @xl:hidden"
+            aria-label="Account and version: {narrowDetails}"
+            title={narrowDetails}
+          >
+            <InfoIcon class="size-3.5" aria-hidden="true" />
+          </span>
         {/if}
       </div>
     </div>

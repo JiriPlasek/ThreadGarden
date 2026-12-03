@@ -546,6 +546,35 @@ describe('chat view', () => {
     expect(cost.getAttribute('title')).toBe('Session cost (API billing)');
   });
 
+  it('the auth label and the version stay reachable when a narrow header hides them', async () => {
+    const { app, context } = await setup((server) => {
+      server.handlers['chat.open'] = (p) => ({
+        summary: summary((p as { sessionId: string }).sessionId, { status: 'idle', live: true }),
+        header: {
+          model: 'opus',
+          auth: { kind: 'subscription', label: 'Claude Max subscription' },
+          claudeVersion: '2.1.9',
+        },
+        items: [user('u1', 'hi'), text('a1', 'hello')],
+        hasMore: false,
+        seq: 1,
+      });
+      server.handlers['chat.models'] = () => [];
+    });
+    await app.chats.open('narrow');
+    render(ChatView, { context, props: { ref: { machineId: LOCAL, sessionId: 'narrow' } } });
+    // Shown in full on a wide header; below 36rem a details icon carries both.
+    const details = await screen.findByRole('img', { name: /^Account and version: / });
+    expect(details.getAttribute('aria-label')).toBe(
+      'Account and version: Claude Max subscription · claude 2.1.9',
+    );
+    expect(details.getAttribute('title')).toBe('Claude Max subscription · claude 2.1.9');
+    expect(details.getAttribute('class')).toContain('@xl:hidden');
+    expect(screen.getByText('Claude Max subscription').getAttribute('class')).toContain(
+      '@max-xl:hidden',
+    );
+  });
+
   it('copy resume command copies claude --resume <id>', async () => {
     const writeText = vi.fn(async (text: string) => void text);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });

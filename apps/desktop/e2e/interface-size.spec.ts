@@ -4,7 +4,7 @@
  * the chat header, the running-agents strip and the places column.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, resetTabs, serviceCall } from './helpers';
+import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
 
 const SCALE_KEY = 'interface.scale';
 
@@ -57,10 +57,7 @@ for (const [label, presses] of [
 ] as const) {
   test(`dense rows hold their content at ${label}`, async ({ page }) => {
     await openApp(page);
-    await page
-      .getByRole('region', { name: 'Chat list' })
-      .locator('[role="option"][data-session-id="session-996"]')
-      .click();
+    await (await chatRow(page, 'session-996')).click();
     await expect(page.locator('#chat-panel header')).toBeVisible();
     for (let i = 0; i < presses.times; i++) await page.keyboard.press(presses.key);
     const scale = Number(label.replace(' %', '')) / 100;

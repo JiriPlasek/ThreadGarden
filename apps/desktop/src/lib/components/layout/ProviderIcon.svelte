@@ -1,13 +1,16 @@
 <script lang="ts">
   import { providerMarks } from '#lib/assets/provider-marks.js';
-  let { codex }: { codex: boolean } = $props();
+  /** `decorative`: a mark beside text that already names the provider (no label, no hover). */
+  let { codex, decorative = false }: { codex: boolean; decorative?: boolean } = $props();
   const label = $derived(codex ? 'Codex (ChatGPT)' : 'Claude');
 </script>
 
 <span
-  role="img"
-  aria-label={label}
-  title={label}
+  role={decorative ? undefined : 'img'}
+  aria-label={decorative ? undefined : label}
+  aria-hidden={decorative ? 'true' : undefined}
+  title={decorative ? undefined : label}
+  data-provider={codex ? 'codex' : 'claude'}
   class="inline-flex size-3 shrink-0 items-center justify-center"
 >
   <svg viewBox="0 0 24 24" class="size-3" fill="currentColor" aria-hidden="true">
