@@ -269,6 +269,11 @@ export type StartOptions = {
     addressSource?: () => string[];
     reachable?: () => boolean;
     /**
+     * The mock service's pretend restart: gets the function that closes every
+     * paired device's sockets (they stay paired), each time the listener starts.
+     */
+    exposeDrop?: (drop: () => void) => void;
+    /**
      * Tests only: awaited in every move of the listener, once the old one is
      * taken off and before anything is closed or started (a race's window).
      */
@@ -321,11 +326,6 @@ export type ServiceHandle = {
    * the locks). For the mock service's test reset only: no method calls it.
    */
   forgetMoves(): Promise<void>;
-  /**
-   * Closes every paired device's sockets, as a restart would; the devices stay
-   * paired. For the mock service's pretend update restart only: no method calls it.
-   */
-  dropDevices(): void;
   /** v1.4: where paired devices reach this service (headless, with a private address only). */
   remote?: { addresses: string[]; port: number };
   /** Sends an event to every local client and paired device. */
@@ -674,6 +674,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // Pairing sockets only while the owner has a code out (`threadgarden pair`).
         pairingOpen: () => devices.hasLiveCode(),
         ...(opts.remote?.reachable ? { reachable: opts.remote.reachable } : {}),
+        ...(opts.remote?.exposeDrop ? { exposeDrop: opts.remote.exposeDrop } : {}),
         onClientCountChange: (n) => {
           if (generation !== remoteGeneration) return;
           remoteClients = n;
@@ -1813,7 +1814,6 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     router,
     moveLocks,
     forgetMoves: async () => moveHandlers?.forgetAll(),
-    dropDevices: () => remote?.dropDevices(),
     ...(host ? { host } : {}),
     ...(usage ? { usage } : {}),
     ...(scheduled ? { scheduled } : {}),

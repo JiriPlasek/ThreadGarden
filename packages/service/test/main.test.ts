@@ -15,6 +15,14 @@ import type { ClaudeFound } from '../src/sdk/claude-path.js';
 import { generateCorpus } from '../src/testing/corpus.js';
 import { fakePtyFactory } from '../src/testing/fake-pty.js';
 
+/**
+ * Waits for a condition the service reaches on its own (a listener starting, a file
+ * rewritten). The listener start needs a TLS handshake and disk writes, which on a loaded
+ * machine take far longer than `expect.poll`'s 1 s default; the wait ends as soon as the
+ * condition holds, so the long limit only matters when something is really wrong.
+ */
+const poll = <T>(fn: () => T | Promise<T>) => expect.poll(fn, { timeout: 20_000 });
+
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'threadgarden-main-'));
@@ -628,9 +636,9 @@ describe('startService', () => {
     // An address appears: the listener starts there.
     addresses = ['127.0.0.1'];
     tick();
-    await expect.poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
+    await poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
     const first = svc.remote!.port;
-    await expect.poll(async () => (await discovered())?.remoteAddresses).toEqual(['127.0.0.1']);
+    await poll(async () => (await discovered())?.remoteAddresses).toEqual(['127.0.0.1']);
     expect((await discovered())?.remotePort).toBe(first);
     const ws = await openTlsAt('127.0.0.1', first, device);
     expect(await tlsCall(ws, 'machine.get', {})).toMatchObject({ result: { headless: true } });
@@ -639,13 +647,13 @@ describe('startService', () => {
     const dropped = new Promise((r) => ws.once('close', r));
     addresses = ['::1'];
     tick();
-    await expect.poll(() => svc.remote?.addresses).toEqual(['::1']);
+    await poll(() => svc.remote?.addresses).toEqual(['::1']);
     await dropped;
     await expect(openTlsAt('127.0.0.1', first, device)).rejects.toThrow();
     const moved = await openTlsAt('::1', svc.remote!.port, device);
     expect(await tlsCall(moved, 'machine.get', {})).toMatchObject({ result: { headless: true } });
     moved.close();
-    await expect.poll(async () => (await discovered())?.remoteAddresses).toEqual(['::1']);
+    await poll(async () => (await discovered())?.remoteAddresses).toEqual(['::1']);
 
     // The same set again: nothing moves.
     const port = svc.remote!.port;
@@ -656,8 +664,8 @@ describe('startService', () => {
     // The addresses vanish: the listener stops and service.json says so.
     addresses = [];
     tick();
-    await expect.poll(() => svc.remote).toBeUndefined();
-    await expect.poll(async () => 'remotePort' in ((await discovered()) ?? {})).toBe(false);
+    await poll(() => svc.remote).toBeUndefined();
+    await poll(async () => 'remotePort' in ((await discovered()) ?? {})).toBe(false);
     expect(await discovered()).toMatchObject({ port: svc.port, token: svc.token });
     await expect(openTlsAt('::1', port, device)).rejects.toThrow();
     await svc.close();
@@ -691,10 +699,10 @@ describe('startService', () => {
     addresses = ['127.0.0.1'];
     now += 3_000;
     fast.fn();
-    await expect.poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
-    await expect
-      .poll(async () => (await readDiscovery(join(dir, 'data')))?.remoteAddresses)
-      .toEqual(['127.0.0.1']);
+    await poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
+    await poll(async () => (await readDiscovery(join(dir, 'data')))?.remoteAddresses).toEqual([
+      '127.0.0.1',
+    ]);
 
     // Minutes later the fast tick stops itself; the idle tick alone follows from then on.
     addresses = ['::1'];
@@ -704,7 +712,7 @@ describe('startService', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(svc.remote?.addresses).toEqual(['127.0.0.1']);
     timers.find((t) => t.ms === 60_000)!.fn();
-    await expect.poll(() => svc.remote?.addresses).toEqual(['::1']);
+    await poll(() => svc.remote?.addresses).toEqual(['::1']);
     await svc.close();
   });
 
@@ -804,12 +812,12 @@ describe('startService', () => {
     expect(svc.remote).toBeUndefined();
     expect(errors).toEqual([expect.stringMatching(/listening for devices on 127\.0\.0\.1 failed/)]);
     timers[0]!();
-    await expect.poll(() => errors.length).toBe(2);
+    await poll(() => errors.length).toBe(2);
     expect(svc.remote).toBeUndefined();
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
     timers[0]!();
-    await expect.poll(() => svc.remote?.port).toBe(port);
-    await expect.poll(async () => (await readDiscovery(join(dir, 'data')))?.remotePort).toBe(port);
+    await poll(() => svc.remote?.port).toBe(port);
+    await poll(async () => (await readDiscovery(join(dir, 'data')))?.remotePort).toBe(port);
     await svc.close();
   });
 

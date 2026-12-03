@@ -158,14 +158,17 @@ export const startRemoteServer = async (opts: {
   pairingTtlMs?: number;
   /** Tests: the TLS handshake timeout (default `REMOTE_HANDSHAKE_TIMEOUT_MS`). */
   handshakeTimeoutMs?: number;
+  /**
+   * The mock service only: gets the function that closes the paired devices'
+   * sockets without revoking anything (a pretend restart), once listening.
+   */
+  exposeDrop?(drop: () => void): void;
   /** Tests: connections one IP address may hold (default `REMOTE_MAX_CONNECTIONS_PER_IP`). */
   maxConnectionsPerIp?: number;
 }): Promise<{
   addresses: string[];
   port: number;
   broadcast(e: EventMsg): void;
-  /** Closes the paired devices' sockets without revoking anything (a pretend restart). */
-  dropDevices(): void;
   close(): Promise<void>;
 }> => {
   for (const address of opts.addresses) {
@@ -331,14 +334,15 @@ export const startRemoteServer = async (opts: {
     for (const [ws, id] of deviceSockets) if (id === deviceId) ws.close(REVOKED, 'revoked');
   });
 
+  opts.exposeDrop?.(() => {
+    for (const ws of deviceSockets.keys()) ws.close(SERVICE_RESTART, 'restarting');
+  });
+
   return {
     addresses: [...opts.addresses],
     port,
     broadcast: (e) => {
       for (const ws of deviceSockets.keys()) sendFrame(ws, e);
-    },
-    dropDevices: () => {
-      for (const ws of deviceSockets.keys()) ws.close(SERVICE_RESTART, 'restarting');
     },
     close: async () => {
       unsubscribe();
