@@ -13,6 +13,7 @@
   import { loadEditor, type EditorHandle } from '#lib/editor/load.js';
   import { languageName } from '#lib/editor/names.js';
   import { editorColorStyle } from '#lib/editor/palette.js';
+  import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import type { FileDoc } from '#lib/files/file-doc.svelte.js';
   import { fileProblemText } from '#lib/files/messages.js';
   import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
@@ -137,6 +138,13 @@
   $effect(() => {
     const ro = doc.readOnly;
     editor?.setReadOnly(ro);
+  });
+
+  // Quick open asked for this file: its editor takes the focus once it is ready.
+  $effect(() => {
+    if (!editor || editorFocus.doc !== doc) return;
+    editorFocus.doc = null;
+    editor.focus();
   });
 
   $effect(() => {
