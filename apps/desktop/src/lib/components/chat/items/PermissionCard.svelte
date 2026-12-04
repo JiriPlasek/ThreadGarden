@@ -67,19 +67,19 @@
   };
 
   const btn =
-    'inline-flex h-7 items-center rounded-md border px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-50';
+    'inline-flex h-7 items-center rounded-md border px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-needs-you-500/60 disabled:opacity-50';
 </script>
 
 {#if item.state !== 'pending'}
   <RequestSettled {item} decision={requests?.decision(item.requestId)} />
 {:else}
   <div
-    class="rounded-lg border border-amber-500/60 bg-amber-500/5 p-3 text-sm shadow-xs"
+    class="rounded-lg border border-needs-you-500/60 bg-needs-you-500/5 p-3 text-sm shadow-xs"
     role="group"
     aria-label="Permission request: {item.toolName}"
     data-request-id={item.requestId}
   >
-    <div class="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+    <div class="flex items-center gap-2 text-needs-you-900 dark:text-needs-you-200">
       <HandIcon class="size-4 shrink-0" aria-hidden="true" />
       <span class="font-medium">{item.title ?? `Allow ${item.toolName}?`}</span>
     </div>
@@ -119,7 +119,7 @@
       <div class="mt-3 flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          class="{btn} border-amber-600 bg-amber-500 text-amber-950 hover:bg-amber-400"
+          class="{btn} border-needs-you-600 bg-needs-you-500 text-needs-you-950 hover:bg-needs-you-400"
           data-autofocus
           disabled={busy}
           onclick={() => answer('allow')}>Allow</button

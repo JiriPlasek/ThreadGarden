@@ -3,10 +3,12 @@
  * Settings dialog changes the tokens at once, without a reload, and the
  * next start paints with it before the service answers.
  *
- * `THREADGARDEN_E2E_SHOTS=<dir>` also saves screenshots of a few combinations there.
+ * `THREADGARDEN_E2E_SHOTS=<dir>` also saves a screenshot of every look there, and of the
+ * Settings galleries.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, opened, resetTabs, serviceCall } from './helpers';
+import { DARK_STYLES, LIGHT_STYLES } from '@threadgarden/protocol';
+import { chatRow, markAllSeen, openApp, opened, resetTabs, serviceCall } from './helpers';
 
 const DEFAULTS = {
   theme: 'system',
@@ -43,6 +45,13 @@ const pickAccent = async (dialog: Locator, name: string): Promise<void> => {
   await expect(dialog.getByRole('radio', { name })).toBeChecked();
 };
 
+/** Picks a look from a gallery ("Light looks", "Dark looks"): a card whose radio is hidden too. */
+const pickLook = async (dialog: Locator, gallery: string, name: string): Promise<void> => {
+  const group = dialog.getByRole('radiogroup', { name: gallery });
+  await group.locator('label').filter({ hasText: name }).click();
+  await expect(group.getByRole('radio', { name })).toBeChecked();
+};
+
 const openSettings = async (page: Page) => {
   await page
     .getByRole('navigation', { name: 'Places' })
@@ -68,7 +77,7 @@ test('a saved accent and dark style apply at once and on the next start', async 
   const dialog = await openSettings(page);
   await dialog.getByLabel('Theme').selectOption('dark');
   await pickAccent(dialog, 'Teal');
-  await dialog.getByLabel('Dark style').selectOption('midnight');
+  await pickLook(dialog, 'Dark looks', 'Midnight');
   await dialog.getByLabel('Code font').fill('Courier New');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -97,8 +106,8 @@ test('a named theme applies at once, follows System, and paints on the next star
   await openApp(page);
   const dialog = await openSettings(page);
   await dialog.getByLabel('Theme').selectOption('system');
-  await dialog.getByLabel('Dark style').selectOption({ label: 'Tokyo Night' });
-  await dialog.getByLabel('Light style').selectOption({ label: 'Solarized Light' });
+  await pickLook(dialog, 'Dark looks', 'Tokyo Night');
+  await pickLook(dialog, 'Light looks', 'Solarized Light');
   await expect(
     dialog.getByText("Graphite keeps a theme's own colour.", { exact: false }),
   ).toBeVisible();
@@ -127,57 +136,77 @@ test('a named theme applies at once, follows System, and paints on the next star
   }));
   expect(early).toEqual({ dark: 'tokyo-night', light: 'solarized-light' });
 });
-
 const SHOTS = process.env.THREADGARDEN_E2E_SHOTS;
-const COMBOS = [
-  { theme: 'light', accent: 'graphite', lightStyle: 'default', darkStyle: 'default' },
-  { theme: 'light', accent: 'blue', lightStyle: 'warm', darkStyle: 'default' },
-  { theme: 'dark', accent: 'graphite', lightStyle: 'default', darkStyle: 'default' },
-  { theme: 'dark', accent: 'violet', lightStyle: 'default', darkStyle: 'dim' },
-  { theme: 'dark', accent: 'amber', lightStyle: 'default', darkStyle: 'midnight' },
-  { theme: 'light', accent: 'rose', lightStyle: 'default', darkStyle: 'default' },
-  ...(['github-light', 'solarized-light', 'catppuccin-latte'] as const).map((lightStyle) => ({
-    theme: 'light' as const,
-    accent: 'graphite' as const,
-    lightStyle,
-    darkStyle: 'default' as const,
-  })),
-  ...(
-    [
-      'github-dark',
-      'one-dark',
-      'dracula',
-      'nord',
-      'tokyo-night',
-      'catppuccin-mocha',
-      'gruvbox-dark',
-    ] as const
-  ).map((darkStyle) => ({
-    theme: 'dark' as const,
-    accent: 'graphite' as const,
-    lightStyle: 'default' as const,
-    darkStyle,
-  })),
+/** Every look, built-in styles included: one picture each, named by its value. */
+const LOOKS = [
+  ...LIGHT_STYLES.map((style) => ({ theme: 'light' as const, style })),
+  ...DARK_STYLES.map((style) => ({ theme: 'dark' as const, style })),
 ];
+const shotName = (l: (typeof LOOKS)[number]): string =>
+  l.style === 'default' ? `default-${l.theme}` : l.style;
 
-test('screenshots of a few combinations', async ({ page }) => {
+/** Sends `text` in the chat `sessionId` (opened as a tab) and waits for `done`. */
+const chatIn = async (page: Page, sessionId: string, text: string, done: Locator) => {
+  await (await chatRow(page, sessionId)).click();
+  const composer = page.getByRole('textbox', { name: 'Message' });
+  await composer.fill(text);
+  await composer.press('Enter');
+  await expect(done).toBeVisible();
+};
+
+test('screenshots of every look', async ({ page }) => {
   test.skip(!SHOTS, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
-  for (const c of COMBOS) {
-    await serviceCall('settings.set', { ...DEFAULTS, ...c });
-    await openApp(page);
-    await page.getByRole('option').first().click();
-    await page.screenshot({
-      path: `${SHOTS}/app-${c.theme}-${c.accent}-${c[c.theme === 'light' ? 'lightStyle' : 'darkStyle']}.png`,
+  test.setTimeout(600_000);
+  await markAllSeen();
+  await openApp(page);
+  // A realistic window: four tabs, each a live chat in the running agents bar (one runs a
+  // server, one waits for a permission), the last with a code block and an edit.
+  await chatIn(page, 'session-990', 'start the dev server', page.getByText(/npm run dev/).first());
+  await chatIn(
+    page,
+    'session-991',
+    'Please list the files, perm needed',
+    page.getByRole('group', { name: 'Permission request: Bash' }),
+  );
+  await chatIn(
+    page,
+    'session-992',
+    'hello',
+    page.getByText(/^This is the Threadgarden mock service answering/),
+  );
+  await chatIn(
+    page,
+    'session-993',
+    'showcase the colours',
+    page.getByText('Done: greet now trims the name and has a fallback.'),
+  );
+  const edit = page.getByRole('button', { name: /Edit .*greet\.ts/ });
+  for (const l of LOOKS) {
+    await serviceCall('settings.set', {
+      ...DEFAULTS,
+      theme: l.theme,
+      [l.theme === 'light' ? 'lightStyle' : 'darkStyle']: l.style,
     });
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', l.theme);
+    await edit.click();
+    await expect(page.locator('[data-diff="add"]').first()).toBeVisible();
+    await expect(page.locator('.md .code-block pre.shiki')).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: `${SHOTS}/${shotName(l)}.png`, animations: 'disabled' });
   }
-  await serviceCall('settings.set', { ...DEFAULTS, accent: 'green', uiFont: 'system' });
+  await serviceCall('settings.set', { ...DEFAULTS, theme: 'dark', accent: 'violet' });
   await openApp(page);
   const dialog = await openSettings(page);
-  await pickAccent(dialog, 'Violet');
-  await dialog.getByLabel('Dark style').selectOption('midnight');
-  await dialog.getByLabel('Light style').selectOption('warm');
-  await dialog.getByRole('group', { name: 'Appearance preview' }).scrollIntoViewIfNeeded();
-  await dialog.screenshot({ path: `${SHOTS}/settings-appearance.png` });
+  await opened(dialog);
+  await dialog.getByRole('radiogroup', { name: 'Dark looks' }).scrollIntoViewIfNeeded();
+  await dialog.screenshot({ path: `${SHOTS}/settings-appearance.png`, animations: 'disabled' });
+  await page.setViewportSize({ width: 412, height: 800 });
+  await dialog.getByRole('radiogroup', { name: 'Light looks' }).scrollIntoViewIfNeeded();
+  await dialog.screenshot({
+    path: `${SHOTS}/settings-appearance-narrow.png`,
+    animations: 'disabled',
+  });
 });
 
 test('the Settings dialog is wide, and does not scroll sideways', async ({ page }) => {

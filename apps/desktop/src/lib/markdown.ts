@@ -10,11 +10,14 @@
  * its own block (escaped code or shiki output, a language label and a Copy
  * button). `highlightMarkdown` highlights with shiki, loaded on first use
  * (JavaScript regex engine, no WASM) with each language fetched on demand;
- * huge blocks are never highlighted.
+ * huge blocks are never highlighted. Colours follow the look in use
+ * (`codeStyles`, code-themes.ts): each code theme is loaded when first needed.
  */
 import DOMPurify from 'dompurify';
 import { Marked, type Tokens } from 'marked';
-import type { HighlighterCore } from 'shiki/core';
+import type { HighlighterCore, ThemeRegistrationAny } from 'shiki/core';
+import { codeStyles } from './code-style.svelte';
+import { codeThemeFor, ownCodeTheme } from './code-themes';
 
 /** Blocks longer than this stay plain text (highlighting them would stall the UI). */
 export const HIGHLIGHT_MAX_LINES = 2000;
@@ -258,17 +261,16 @@ export const renderMarkdown = (md: string): string => render(md);
 
 let highlighter: Promise<HighlighterCore> | null = null;
 let languages: Promise<Record<string, () => Promise<unknown>>> | null = null;
+let themes: Promise<Record<string, () => Promise<unknown>>> | null = null;
 
 const loadHighlighter = (): Promise<HighlighterCore> =>
   (highlighter ??= (async () => {
-    const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledThemes }] =
-      await Promise.all([
-        import('shiki/core'),
-        import('shiki/engine/javascript'),
-        import('shiki/themes'),
-      ]);
+    const [{ createHighlighterCore }, { createJavaScriptRegexEngine }] = await Promise.all([
+      import('shiki/core'),
+      import('shiki/engine/javascript'),
+    ]);
     return createHighlighterCore({
-      themes: [bundledThemes['github-light'](), bundledThemes['github-dark']()],
+      themes: [],
       langs: [],
       engine: createJavaScriptRegexEngine({ forgiving: true }),
     });
@@ -279,13 +281,32 @@ const loadLanguages = () =>
     (m) => m.bundledLanguages as unknown as Record<string, () => Promise<unknown>>,
   ));
 
+const loadThemes = () =>
+  (themes ??= import('shiki/themes').then(
+    (m) => m.bundledThemes as unknown as Record<string, () => Promise<unknown>>,
+  ));
+
+/** Loads a code theme into the highlighter unless it has it: one of ours, or shiki's own. */
+const ensureTheme = async (hl: HighlighterCore, name: string): Promise<void> => {
+  if (hl.getLoadedThemes().includes(name)) return;
+  const theme = ownCodeTheme(name) ?? (await (await loadThemes())[name]?.());
+  if (theme) await hl.loadTheme(theme as ThemeRegistrationAny);
+};
+
+/** The light and dark code themes of the look in use. */
+const codeThemes = (): { light: string; dark: string } => ({
+  light: codeThemeFor('light', codeStyles.light),
+  dark: codeThemeFor('dark', codeStyles.dark),
+});
+
 const codeCache = new Map<string, string | null>();
 
 /** Highlighted `<pre>` for one block, or null (unknown language, too big, or failure). */
 export const highlightCode = async (code: string, lang: string): Promise<string | null> => {
   const id = lang.toLowerCase();
   if (!id || code.split('\n').length > HIGHLIGHT_MAX_LINES) return null;
-  const key = codeKey(id, hashText(code));
+  const pair = codeThemes();
+  const key = `${pair.light}|${pair.dark}|${codeKey(id, hashText(code))}`;
   if (codeCache.has(key)) return codeCache.get(key) ?? null;
   let html: string | null = null;
   try {
@@ -295,11 +316,8 @@ export const highlightCode = async (code: string, lang: string): Promise<string 
       if (!hl.getLoadedLanguages().includes(id)) {
         await hl.loadLanguage(importer() as Parameters<HighlighterCore['loadLanguage']>[0]);
       }
-      html = hl.codeToHtml(code, {
-        lang: id,
-        themes: { light: 'github-light', dark: 'github-dark' },
-        defaultColor: false,
-      });
+      await Promise.all([ensureTheme(hl, pair.light), ensureTheme(hl, pair.dark)]);
+      html = hl.codeToHtml(code, { lang: id, themes: pair, defaultColor: false });
     }
   } catch {
     html = null;
@@ -343,7 +361,11 @@ const remember = <V>(cache: Map<string, V>, key: string, value: V): void => {
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value as string);
 };
 
-const itemKey = (id: string, md: string): string => `${id}:${hashText(md)}`;
+/** An item's cache key: highlighted HTML depends on the look's code themes too. */
+const itemKey = (id: string, md: string): string => {
+  const pair = codeThemes();
+  return `${pair.light}|${pair.dark}|${id}:${hashText(md)}`;
+};
 
 /** Cached HTML for an item's markdown: the highlighted version once known, else plain. */
 export const renderCached = (id: string, md: string): string => {
@@ -361,7 +383,8 @@ export const needsHighlight = (id: string, md: string): boolean =>
 
 /** Highlights an item's markdown and caches the result under the same key as `renderCached`. */
 export const highlightCached = async (id: string, md: string): Promise<string> => {
+  const key = itemKey(id, md);
   const html = await highlightMarkdown(md);
-  remember(htmlCache, itemKey(id, md), { html, highlighted: true });
+  remember(htmlCache, key, { html, highlighted: true });
   return html;
 };

@@ -246,6 +246,24 @@ const SENTENCES = [
   'Nothing here talks to a real model.',
 ];
 
+/** The "showcase" turn's reply: some prose and a code block to highlight. */
+const SHOWCASE_REPLY = [
+  'Here is the **greeting** helper, with a `name` fallback:',
+  '',
+  '```ts',
+  "import { log } from './log';",
+  '',
+  '// Greets someone by name.',
+  'export const greet = (name: string, times = 2): string => {',
+  "  const who = name.trim() || 'there';",
+  '  log(`greeting ${who}`, { times, loud: true });',
+  '  return `Hello, ${who}!`.repeat(times);',
+  '};',
+  '```',
+  '',
+  'I will update the file now.',
+].join('\n');
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const msg = (m: Record<string, unknown>): SDKMessage => m as unknown as SDKMessage;
 
@@ -761,6 +779,7 @@ class ScriptedSession extends FakeSession {
     else if (lower.includes('plan')) await this.planTurn();
     else if (lower.includes('agent')) await this.agentTurn();
     else if (lower.includes('server')) await this.serverTurn();
+    else if (lower.includes('showcase')) await this.showcaseTurn();
     else await this.say(`${seenNote}${SENTENCES.slice(0, 3).join(' ')}`);
     const interrupted = this.abort.signal.aborted;
     this.out(
@@ -1149,6 +1168,26 @@ class ScriptedSession extends FakeSession {
       plan: '## Plan\n\n1. Read the module\n2. Write the failing test\n3. Fix it\n',
     });
     await this.say(r?.behavior === 'allow' ? 'Plan approved, starting.' : 'I will keep planning.');
+  }
+
+  /** A reply with a code block, then a file edit: what the theme screenshots show. */
+  private async showcaseTurn(): Promise<void> {
+    await this.say(SHOWCASE_REPLY);
+    const input = {
+      file_path: '/work/src/greet.ts',
+      old_string: "export const greet = (name: string) => 'Hi ' + name;\n",
+      new_string: [
+        'export const greet = (name: string): string => {',
+        "  const who = name.trim() || 'there';",
+        '  return `Hello, ${who}!`;',
+        '};',
+        '',
+      ].join('\n'),
+    };
+    const toolUseId = this.toolUse('Edit', input);
+    await sleep(DELTA_MS * 3);
+    this.toolResult(toolUseId, 'The file /work/src/greet.ts has been updated.');
+    await this.say('Done: greet now trims the name and has a fallback.');
   }
 
   /** Streams `text` (message_start, a text block, deltas) and then the final message. */

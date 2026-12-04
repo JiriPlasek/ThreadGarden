@@ -729,7 +729,7 @@
             {#if !activityOpen && !readOnly && chat.running > 0}
               <!-- Running tasks while the panel is hidden: the tab badge says how many. -->
               <span
-                class="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                class="absolute top-0.5 right-0.5 size-1.5 bg-working-600 dark:bg-working-400 rounded-full"
                 aria-hidden="true"
               ></span>
             {/if}
@@ -798,7 +798,7 @@
             >
               <span
                 class="absolute inset-y-0 left-0 rounded-full {usage.pct >= 80
-                  ? 'bg-amber-500'
+                  ? 'bg-needs-you-500'
                   : 'bg-foreground/50'}"
                 style:width="{usage.pct}%"
               ></span>

@@ -208,13 +208,13 @@
           aria-hidden="true"
           class={cn(
             'size-1.5 rounded-full',
-            shown.tone === 'green' && 'bg-emerald-500',
-            shown.tone === 'amber' && 'bg-amber-500',
-            shown.tone === 'red' && 'bg-red-500',
+            shown.tone === 'green' && 'bg-success-500',
+            shown.tone === 'amber' && 'bg-needs-you-500',
+            shown.tone === 'red' && 'bg-danger-500',
           )}
         ></span>
         <span
-          class={cn(shown.tone === 'red' && 'text-red-700 dark:text-red-400')}
+          class={cn(shown.tone === 'red' && 'text-danger-700 dark:text-danger-400')}
           title={shown.reason ?? powerTitle}>{shown.label}</span
         >
         {#if shown.reason}
@@ -345,7 +345,7 @@
     </p>
   {/if}
   <!-- Always present, so assistive technology announces what is put in it. -->
-  <p class="px-2 text-xs text-red-700 empty:hidden dark:text-red-400" role="status">
+  <p class="px-2 text-xs text-danger-700 empty:hidden dark:text-danger-400" role="status">
     {failure ?? ''}
   </p>
 </div>

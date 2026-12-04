@@ -176,9 +176,10 @@ export type ChatHeaderInfo = z.infer<typeof ChatHeaderInfoSchema>;
 /** Accent colours; `graphite` is the neutral look Threadgarden had before v1.3 and stays the default. */
 export const ACCENTS = ['graphite', 'blue', 'teal', 'green', 'violet', 'rose', 'amber'] as const;
 /**
- * Dark and light styles: the built-in ones, then named themes after popular
- * editor colour schemes. A value this build does not know reads as `default`
- * (`SettingsSchema`), so new names need no protocol bump.
+ * Dark and light styles: the built-in ones, named themes after popular editor
+ * colour schemes, then Threadgarden's own palettes. A value this build does
+ * not know reads as `default` (`SettingsSchema`), so new names need no
+ * protocol bump.
  */
 export const DARK_STYLES = [
   'default',
@@ -191,6 +192,12 @@ export const DARK_STYLES = [
   'tokyo-night',
   'catppuccin-mocha',
   'gruvbox-dark',
+  'synthwave',
+  'cyberpunk',
+  'retro-terminal',
+  'forest',
+  'ocean',
+  'autumn',
 ] as const;
 export const LIGHT_STYLES = [
   'default',
@@ -198,6 +205,11 @@ export const LIGHT_STYLES = [
   'github-light',
   'solarized-light',
   'catppuccin-latte',
+  'desert',
+  'sakura',
+  'matcha',
+  'lavender',
+  'peach',
 ] as const;
 /** `inter` is the bundled Inter Variable; `system` the platform's UI font. */
 export const UI_FONTS = ['inter', 'system'] as const;

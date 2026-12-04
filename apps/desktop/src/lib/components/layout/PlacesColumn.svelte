@@ -208,8 +208,8 @@
     <span
       class={cn(
         'ml-auto shrink-0 rounded-full px-1.5 text-[0.6875rem] leading-4 font-medium tabular-nums',
-        tone === 'amber' && 'bg-amber-500/20 text-amber-800 dark:text-amber-300',
-        tone === 'green' && 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+        tone === 'amber' && 'bg-needs-you-500/20 text-needs-you-800 dark:text-needs-you-300',
+        tone === 'green' && 'bg-working-500/15 text-working-700 dark:text-working-300',
         tone === 'muted' && 'text-muted-foreground font-normal',
       )}
       title={label}>{count}</span

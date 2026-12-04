@@ -145,7 +145,7 @@ describe('mock service', () => {
       3,
     );
   }, 30_000);
-  it('"agent" runs a subagent task to completion; "server" keeps a shell task until stopped', async () => {
+  it('"agent" runs a subagent task to completion; "server" keeps a shell task until stopped; "showcase" shows code and an edit', async () => {
     mock = await startMockService({
       sessions: 2,
       projects: 1,
@@ -226,7 +226,28 @@ describe('mock service', () => {
     expect(tasksOf(server.sessionId)?.[0]?.status).toBe('running');
     await c.call('chat.stopTask', { sessionId: server.sessionId, taskId: opened.tasks[0]!.taskId });
     await eventually(() => tasksOf(server.sessionId)?.[0]?.status === 'stopped', 5_000);
-  }, 30_000);
+
+    // "showcase": a reply with a code block, then a file edit (the theme screenshots use it).
+    const showcase = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: '/work',
+      text: 'showcase the colours',
+    });
+    await c.waitFor(chatStatus(showcase.sessionId, 'idle'), 15_000);
+    const shown = itemsOf(c.events, showcase.sessionId);
+    const texts = shown
+      .filter((i) => i.kind === 'assistantText')
+      .map((i) => (i as { markdown: string }).markdown);
+    expect(texts.some((t) => /```ts\n[\s\S]+\n```/.test(t))).toBe(true);
+    expect(shown.find((i) => i.kind === 'toolCall')).toMatchObject({
+      name: 'Edit',
+      status: 'ok',
+      input: {
+        file_path: expect.stringMatching(/\.ts$/),
+        old_string: expect.any(String),
+        new_string: expect.any(String),
+      },
+    });
+  }, 45_000);
 
   it('v1.3 B: shows usage from the start; "limit" refuses turns until the reset', async () => {
     mock = await startMockService({

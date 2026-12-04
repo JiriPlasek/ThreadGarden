@@ -1112,22 +1112,50 @@ WCAG AA (4.5:1) for text pairs and the primary button in all of them. (The
 default light muted text is 0.54, darkened in v1.3 from shadcn's 0.556, which
 was 4.34:1 on the muted grey.)
 
-**Named themes.** The style lists also hold ten looks after popular editor
-colour schemes: dark `github-dark`, `one-dark`, `dracula`, `nord`,
-`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`; light `github-light`,
-`solarized-light`, `catppuccin-latte`. So System still switches between the
-chosen light and dark look. Each sets every colour token from its published
-palette (MIT; credits in `themes.css`), mixing muted text and an error red
-from its own colours where the palette has none that meets AA. With the
-default accent (graphite) a named theme shows its own primary, and the ring
-and selection tint follow it; any other accent replaces the primary (and so
-the ring and tint), and the theme's surfaces and text stay. Code highlighting
-keeps shiki's GitHub light and dark colours, and status and diff colours stay
-Tailwind's. No protocol bump: they are new values of `darkStyle` and
-`lightStyle`, which read an unknown value as `default` (service, phone core
-and the UI's cache). A patch with one is rejected by an older local service,
-which only happens while an app update waits for **Restart service** (the
-"older version" bar); remote machines never get appearance settings.
+**Named themes.** The style lists also hold 21 named looks. Ten follow
+popular editor colour schemes: dark `github-dark`, `one-dark`, `dracula`,
+`nord`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`; light
+`github-light`, `solarized-light`, `catppuccin-latte`. Each sets every
+colour token from its published palette (MIT; credits in `themes.css`),
+mixing muted text and an error red from its own colours where the palette
+has none that meets AA. Eleven are our own palettes: dark `synthwave`,
+`cyberpunk`, `retro-terminal`, `forest`, `ocean`, `autumn`; light `desert`,
+`sakura`, `matcha`, `lavender`, `peach`. System still switches between the
+chosen light and dark look. With the default accent (graphite) a named theme
+shows its own primary, and the ring and selection tint follow it; any other
+accent replaces the primary (and so the ring and tint), and the theme's
+surfaces, bars and text stay. Settings shows the looks as two galleries of
+small cards (radio buttons), each card painted by its look's own tokens.
+
+Named looks are two-tone: the sidebar, the chat list and the bars have their
+own colour around the chat. The tokens: `--sidebar` (places), `--list` (the
+chat list), and for the tab bar and the running agents bar `--bar`,
+`--bar-foreground`, `--bar-muted-foreground`, `--bar-border`, `--bar-accent`
+and `--bar-accent-foreground` (a hovered or open running agent). The `.bar`
+class (layout.css) paints a bar and points muted text, borders and the
+accent inside it at the bar tokens. Status and diff colours are five token
+families in Tailwind's shade numbering: `needs-you` (was amber), `working`
+and `success` (emerald), `your-turn` (blue) and `danger` (red), plus
+`--link`. A named theme sets one colour per family and the shades the
+components use are mixed from it (themes.css). The built-in styles keep
+their look: the bar is `muted` at 40% as before, the list the page
+background, the families Tailwind's own values, which a test checks.
+
+Code blocks follow the look (`src/lib/code-themes.ts`): the built-in styles
+keep shiki's `github-light` and `github-dark`; a theme after an editor scheme
+uses shiki's theme of that scheme (`github-light-default`,
+`github-dark-default`, `one-dark-pro`, `dracula`, `nord`, `tokyo-night`,
+`catppuccin-latte`, `catppuccin-mocha`, `gruvbox-dark-medium`,
+`solarized-light`); our palettes get a theme made from a few syntax colours
+(`paletteTheme`), each AA on that look's code blocks. The highlighter loads a
+theme the first time a look needs it, and a change of look highlights the
+open messages again.
+
+No protocol bump: they are new values of `darkStyle` and `lightStyle`, which
+read an unknown value as `default` (service, phone core and the UI's cache).
+A patch with one is rejected by an older local service, which only happens
+while an app update waits for **Restart service** (the "older version" bar);
+remote machines never get appearance settings.
 
 **Usage limits** (v1.3, `src/usage/usage.ts`). Every live session streams
 `rate_limit_event`s (`rate_limit_info`: `status`, `resetsAt`,

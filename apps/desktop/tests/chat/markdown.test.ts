@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   HIGHLIGHT_MAX_LINES,
   MAX_DATA_IMAGE_CHARS,
+  highlightCached,
   highlightMarkdown,
+  needsHighlight,
   renderCached,
   renderMarkdown,
 } from '../../src/lib/markdown';
+import { CODE_PALETTES } from '../../src/lib/code-themes';
+import { codeStyles, setCodeStyles } from '../../src/lib/code-style.svelte';
 
 describe('markdown', () => {
   it('markdown strips script tags', () => {
@@ -142,6 +146,38 @@ describe('markdown', () => {
     expect(html).toContain('--shiki-dark');
     expect(html).toContain('plain');
     expect(html).not.toMatch(/<script/i);
+  }, 20_000);
+
+  it('built-in styles highlight with GitHub light and dark', async () => {
+    setCodeStyles('warm', 'midnight');
+    const html = await highlightMarkdown('```ts\nconst a = 1;\n```');
+    // `const` in github-light's and github-dark's keyword red.
+    expect(html).toMatch(/--shiki-light:#D73A49/i);
+    expect(html).toMatch(/--shiki-dark:#F97583/i);
+  }, 20_000);
+
+  it('a named look highlights with its own code colours, loaded when first needed', async () => {
+    setCodeStyles('sakura', 'dracula');
+    expect(codeStyles).toEqual({ light: 'sakura', dark: 'dracula' });
+    const html = await highlightMarkdown('```ts\nconst a = 1;\n```');
+    expect(html).toMatch(new RegExp(`--shiki-light:${CODE_PALETTES.sakura.keyword}`, 'i'));
+    // Dracula's pink keywords.
+    expect(html).toMatch(/--shiki-dark:#FF79C6/i);
+    setCodeStyles('default', 'default');
+  }, 20_000);
+
+  it('a change of look highlights cached items again', async () => {
+    setCodeStyles('default', 'default');
+    const md = '```ts\nlet b = 2;\n```';
+    await highlightCached('item-look', md);
+    expect(needsHighlight('item-look', md)).toBe(false);
+    setCodeStyles('default', 'synthwave');
+    expect(needsHighlight('item-look', md)).toBe(true);
+    const html = await highlightCached('item-look', md);
+    expect(html).toMatch(new RegExp(`--shiki-dark:${CODE_PALETTES.synthwave.keyword}`, 'i'));
+    expect(needsHighlight('item-look', md)).toBe(false);
+    setCodeStyles('default', 'default');
+    expect(needsHighlight('item-look', md)).toBe(false);
   }, 20_000);
 
   it('skips highlighting huge blocks', async () => {

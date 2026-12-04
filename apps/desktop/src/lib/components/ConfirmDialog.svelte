@@ -86,7 +86,8 @@
     <AlertDialog.Footer
       class="flex-wrap group-data-[size=sm]/alert-dialog-content:flex sm:justify-between"
     >
-      <AlertDialog.Cancel size="sm" class="flex-1" disabled={busy}>{cancelLabel}</AlertDialog.Cancel>
+      <AlertDialog.Cancel size="sm" class="flex-1" disabled={busy}>{cancelLabel}</AlertDialog.Cancel
+      >
       <AlertDialog.Action
         size="sm"
         variant={destructive ? 'destructive' : 'default'}

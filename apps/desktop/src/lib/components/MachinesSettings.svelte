@@ -206,7 +206,8 @@
     {@const d = draftOf(m)}
     <div class="grid min-w-0 gap-2 rounded-md border p-2" role="group" aria-label={m.name}>
       <div class="flex items-center justify-between gap-2 text-xs">
-        <span class={cn('font-medium', shown.tone === 'red' && 'text-red-700 dark:text-red-400')}
+        <span
+          class={cn('font-medium', shown.tone === 'red' && 'text-danger-700 dark:text-danger-400')}
           >{shown.label}</span
         >
         {#if shown.reason}<span class="text-muted-foreground">{shown.reason}</span>{/if}

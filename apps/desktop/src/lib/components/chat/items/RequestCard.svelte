@@ -21,7 +21,7 @@
 
 {#if item.state === 'pending' && elsewhere && !docked}
   <div
-    class="flex items-center gap-2 rounded-md bg-amber-500/5 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
+    class="flex items-center gap-2 rounded-md bg-needs-you-500/5 px-3 py-1.5 text-xs text-needs-you-900 dark:text-needs-you-200"
     role="status"
     data-waiting-request={item.requestId}
   >

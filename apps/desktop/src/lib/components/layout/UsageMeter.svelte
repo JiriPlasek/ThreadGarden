@@ -66,9 +66,9 @@
   const tone = (w: UsageWindow): string => {
     const status = windowStatus(w, now);
     return status === 'rejected'
-      ? 'text-red-700 dark:text-red-400'
+      ? 'text-danger-700 dark:text-danger-400'
       : status === 'allowed_warning'
-        ? 'text-amber-700 dark:text-amber-400'
+        ? 'text-needs-you-700 dark:text-needs-you-400'
         : '';
   };
 
