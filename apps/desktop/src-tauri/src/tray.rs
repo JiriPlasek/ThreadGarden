@@ -22,7 +22,7 @@ static QUIT_HEARD: AtomicU64 = AtomicU64::new(0);
 /// Quit (keep agents running): the UI may ask about unsaved files first. With
 /// no window to ask in, or no answer from it (still loading, stuck), the app
 /// quits at once.
-fn quit<R: Runtime>(app: &AppHandle<R>) {
+fn ask_to_quit<R: Runtime>(app: &AppHandle<R>) {
     let id = QUIT_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
     if app.get_webview_window("main").is_none() || app.emit(EVENT_QUIT, id).is_err() {
         app.exit(0);
@@ -104,7 +104,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 show_main_window(app);
                 let _ = app.emit(EVENT_QUIT_ALL, ());
             }
-            "quit" => quit(app),
+            "quit" => ask_to_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
