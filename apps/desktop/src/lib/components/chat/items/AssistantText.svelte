@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ChatItem } from '@threadgarden/protocol';
   import { onDestroy } from 'svelte';
+  import { codeStyles } from '#lib/code-style.svelte.js';
   import { highlightCached, needsHighlight, renderCached, renderMarkdown } from '#lib/markdown.js';
   import { copyText, openExternal } from '#lib/native.js';
 
@@ -54,10 +55,14 @@
     frame = 0;
     pending = null;
     shownMarkdown = markdown;
+    // Reading the look here re-runs this when it changes: code blocks take its colours.
+    const look = `${codeStyles.light}|${codeStyles.dark}`;
     html = renderCached(id, markdown);
     if (needsHighlight(id, markdown)) {
       void highlightCached(id, markdown).then((highlighted) => {
-        if (item.id === id && item.markdown === markdown && !item.streaming) html = highlighted;
+        const same = `${codeStyles.light}|${codeStyles.dark}` === look;
+        if (same && item.id === id && item.markdown === markdown && !item.streaming)
+          html = highlighted;
       });
     }
   });

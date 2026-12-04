@@ -1,4 +1,5 @@
 import { SettingsSchema, sanitizeFontFamily, type Settings } from '@threadgarden/protocol';
+import { setCodeStyles } from './code-style.svelte';
 
 /**
  * The appearance settings (spec v1.3 §6) as attributes and one custom
@@ -14,17 +15,17 @@ const KEYS = ['theme', 'accent', 'darkStyle', 'lightStyle', 'uiFont', 'codeFont'
 
 type Style = Settings['darkStyle'] | Settings['lightStyle'];
 
-/** The styles Threadgarden had first; the others are named themes after editor colour schemes. */
+/** The styles Threadgarden had first; the others are named themes (editor schemes and our own). */
 const BUILT_IN_STYLES: ReadonlySet<Style> = new Set<Style>(['default', 'dim', 'midnight', 'warm']);
 
-/** A named theme (Dracula, Nord, …) rather than a built-in style. */
+/** A named theme (Dracula, Synthwave, …) rather than a built-in style. */
 export const isNamedStyle = (style: Style): boolean => !BUILT_IN_STYLES.has(style);
 
-/** The pickers' labels, in the protocol's order. */
+/** The galleries' names, in the protocol's order. */
 export const DARK_STYLE_NAMES: Record<Settings['darkStyle'], string> = {
   default: 'Default',
-  dim: 'Dim (softer grey)',
-  midnight: 'Midnight (true black, OLED)',
+  dim: 'Dim',
+  midnight: 'Midnight',
   'github-dark': 'GitHub Dark',
   'one-dark': 'One Dark',
   dracula: 'Dracula',
@@ -32,13 +33,31 @@ export const DARK_STYLE_NAMES: Record<Settings['darkStyle'], string> = {
   'tokyo-night': 'Tokyo Night',
   'catppuccin-mocha': 'Catppuccin Mocha',
   'gruvbox-dark': 'Gruvbox Dark',
+  synthwave: 'Synthwave',
+  cyberpunk: 'Cyberpunk',
+  'retro-terminal': 'Retro Terminal',
+  forest: 'Forest',
+  ocean: 'Ocean',
+  autumn: 'Autumn',
 };
 export const LIGHT_STYLE_NAMES: Record<Settings['lightStyle'], string> = {
   default: 'Default',
-  warm: 'Warm (paper)',
+  warm: 'Warm',
   'github-light': 'GitHub Light',
   'solarized-light': 'Solarized Light',
   'catppuccin-latte': 'Catppuccin Latte',
+  desert: 'Desert',
+  sakura: 'Sakura',
+  matcha: 'Matcha',
+  lavender: 'Lavender',
+  peach: 'Peach',
+};
+
+/** What the built-in styles are, shown when hovering their cards. */
+export const STYLE_HINTS: Partial<Record<Style, string>> = {
+  dim: 'A softer grey, with less glare',
+  midnight: 'True black, for OLED screens',
+  warm: 'A paper tint instead of white',
 };
 
 /** Tailwind's default `--font-mono`, the fallback behind a custom code font. */
@@ -68,12 +87,13 @@ export const appearanceAttributes = (
   'data-ui-font': a.uiFont,
 });
 
-/** Sets the attributes and the code font on `root` (live, no reload). */
+/** Sets the attributes and the code font on `root` (live, no reload); code blocks follow the styles. */
 export const applyAppearance = (
   a: Omit<Appearance, 'theme'>,
   root: HTMLElement = document.documentElement,
 ): void => {
   for (const [k, v] of Object.entries(appearanceAttributes(a))) root.setAttribute(k, v);
+  setCodeStyles(a.lightStyle, a.darkStyle);
   const mono = codeFontStack(a.codeFont);
   if (mono === null) root.style.removeProperty('--font-mono');
   else root.style.setProperty('--font-mono', mono);
