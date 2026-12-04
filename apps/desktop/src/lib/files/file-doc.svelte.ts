@@ -33,12 +33,37 @@ const problemOf = (err: unknown): FileProblem =>
 /** Plain line breaks: what the editor shows (CodeMirror splits on any). */
 const toLf = (s: string): string => s.replace(/\r\n?/g, '\n');
 
+/**
+ * The longest wait for `files.format` before saving unformatted. The service
+ * gives each tool 10 s (a formatter, then ESLint); a request gives up at 30 s.
+ */
+export const FORMAT_WAIT_MS = 25_000;
+
+/** The editor showing a file, as the file sees it while the tab is shown. */
+export type EditorLink = {
+  /** Replaces the editor's text with `text` (plain line breaks) as one undo step. */
+  replaceAll: (text: string) => void;
+};
+
+/** What `files.format` gave: text, nothing to apply, or why not. */
+type Formatted =
+  | { kind: 'text'; text: string }
+  | { kind: 'none' }
+  | { kind: 'failed'; reason: string }
+  | { kind: 'unsupported' };
+
 export type FileDocOptions = {
   /** The client of the chat's machine; null while it isn't connected. */
   api: () => Api | null;
   sessionId: string;
   path: string;
   ask: Ask;
+  /** The chat's machine formats files (`files-format`); default: no. */
+  canFormat?: () => boolean;
+  /** Save formats first (the `formatOnSave` setting); default: yes. */
+  formatOnSave?: () => boolean;
+  /** Tests: the wait for `files.format` (default `FORMAT_WAIT_MS`). */
+  formatWaitMs?: number;
 };
 
 /**
@@ -53,6 +78,12 @@ export type FileDocOptions = {
  * reloads a tab without edits silently; one with edits shows the bar. Keep
  * mine makes the next Save overwrite the version on disk then, after a
  * question; a deleted file is put back the same way.
+ *
+ * Format on save (spec "Format on save"): Save first formats the text with
+ * the project's tools (`files.format`) and puts the result in the editor as
+ * one undo step, then writes it. A format that fails (or takes too long)
+ * never stops the save: the text is saved as it is, and `formatNote` says
+ * why. Typing while it formats wins over the formatted text.
  */
 export class FileDoc {
   readonly sessionId: string;
@@ -75,7 +106,11 @@ export class FileDoc {
   /** The file on disk is not the version the edits apply to (or is gone): the bar. */
   disk = $state<'same' | 'changed' | 'deleted'>('same');
   saving = $state(false);
+  /** `files.format` is out (while saving, or Format document). */
+  formatting = $state(false);
   saveError = $state<string | null>(null);
+  /** Why the last save wasn't formatted, or what Format document found (shown quietly). */
+  formatNote = $state<string | null>(null);
   /**
    * Bumped whenever the text is replaced from outside the editor (a load, a
    * reload, Revert): the editor shows the new text.
@@ -103,13 +138,35 @@ export class FileDoc {
   private replaceWanted = false;
   private readonly api: () => Api | null;
   private readonly ask: Ask;
+  private readonly canFormat: () => boolean;
+  private readonly formatOnSave: () => boolean;
+  private readonly formatWaitMs: number;
+  /** The editor while the tab is shown. */
+  private link: EditorLink | null = null;
 
   constructor(o: FileDocOptions) {
     this.api = o.api;
     this.sessionId = o.sessionId;
     this.path = o.path;
     this.ask = o.ask;
+    this.canFormat = o.canFormat ?? (() => false);
+    this.formatOnSave = o.formatOnSave ?? (() => true);
+    this.formatWaitMs = o.formatWaitMs ?? FORMAT_WAIT_MS;
   }
+
+  /** The tab's editor came (or went: null); a formatted text goes through it. */
+  attach = (link: EditorLink | null): void => {
+    this.link = link;
+  };
+
+  /** Detaches `link` if it is still the one attached (an older editor going late). */
+  detach = (link: EditorLink): void => {
+    if (this.link === link) this.link = null;
+  };
+
+  dismissFormatNote = (): void => {
+    this.formatNote = null;
+  };
 
   get name(): string {
     return baseName(this.path);
@@ -205,8 +262,97 @@ export class FileDoc {
     }
   };
 
-  /** Saves the edits; false when nothing was written (refused, cancelled, failed). */
-  save = async (): Promise<boolean> => {
+  /** `text` with the file's line ending, as it is sent. */
+  private withEol = (text: string): string =>
+    this.eol === 'crlf' ? text.replace(/\n/g, '\r\n') : text;
+
+  /** `text` formatted by the project's tools; never throws, gives up after the wait. */
+  private formatted = async (api: Api, text: string): Promise<Formatted> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new RequestError('TIMEOUT', 'formatting took too long')),
+        this.formatWaitMs,
+      );
+    });
+    this.formatting = true;
+    try {
+      const r = await Promise.race([
+        api.request('files.format', {
+          sessionId: this.sessionId,
+          path: this.path,
+          content: this.withEol(text),
+          eol: this.eol,
+        }),
+        late,
+      ]);
+      return r.content === null ? { kind: 'none' } : { kind: 'text', text: toLf(r.content) };
+    } catch (err) {
+      const problem = problemOf(err);
+      // Advertised, yet not known there (an older service behind it): as if not advertised.
+      if (problem.code === 'METHOD_NOT_FOUND') return { kind: 'unsupported' };
+      return {
+        kind: 'failed',
+        reason: problem.code === 'TIMEOUT' ? 'formatting took too long' : problem.message,
+      };
+    } finally {
+      clearTimeout(timer);
+      this.formatting = false;
+    }
+  };
+
+  /**
+   * Puts `formatted` in place of `typed` (the text formatting started from),
+   * unless the text changed meanwhile; true when the text is `formatted` now.
+   */
+  private applyFormatted = (typed: string, formatted: string): boolean => {
+    if (String(this.text) !== typed) return false;
+    if (formatted === typed) return true;
+    if (this.link) {
+      // The editor reports the edit back (`edit`), and can undo it in one step.
+      this.link.replaceAll(formatted);
+      if (String(this.text) === formatted) return true;
+    }
+    this.text = formatted;
+    this.dirty = formatted !== this.base;
+    // No editor (the tab isn't shown): it is made with the new text next time.
+    this.editorState = null;
+    this.revision++;
+    return true;
+  };
+
+  /**
+   * Format document (Shift+Alt+F): formats the text in the editor without
+   * saving; false (and a note) when nothing was formatted.
+   */
+  format = async (): Promise<boolean> => {
+    if (this.readOnly || this.saving || this.formatting || this.status !== 'ready') return false;
+    const api = this.api();
+    if (!api) return false;
+    this.formatNote = null;
+    if (!this.canFormat()) {
+      this.formatNote =
+        "Not formatted: formatting needs a newer Threadgarden on this chat's machine.";
+      return false;
+    }
+    const typed = String(this.text);
+    const r = await this.formatted(api, typed);
+    if (r.kind === 'text') return this.applyFormatted(typed, r.text);
+    this.formatNote =
+      r.kind === 'failed'
+        ? `Not formatted: ${r.reason}`
+        : r.kind === 'none'
+          ? 'Not formatted: no formatter is set up for this file.'
+          : "Not formatted: formatting needs a newer Threadgarden on this chat's machine.";
+    return false;
+  };
+
+  /**
+   * Saves the edits, formatted first while format on save is on (`format`
+   * false: this once without, Ctrl+K S); false when nothing was written
+   * (refused, cancelled, failed).
+   */
+  save = async (o: { format?: boolean } = {}): Promise<boolean> => {
     if (this.readOnly || this.saving || this.status !== 'ready') return false;
     const api = this.api();
     if (!api) return false;
@@ -231,12 +377,18 @@ export class FileDoc {
     } else if (!this.dirty) {
       return true;
     }
-    const text = String(this.text);
-    const content = this.eol === 'crlf' ? text.replace(/\n/g, '\r\n') : text;
     this.saving = true;
     this.saveError = null;
+    this.formatNote = null;
     this.lateNotice = null;
     try {
+      let text = String(this.text);
+      if ((o.format ?? this.formatOnSave()) && this.canFormat()) {
+        const r = await this.formatted(api, text);
+        if (r.kind === 'text' && this.applyFormatted(text, r.text)) text = r.text;
+        else if (r.kind === 'failed') this.formatNote = `Saved without formatting: ${r.reason}`;
+      }
+      const content = this.withEol(text);
       const { version } = await api.request('files.write', {
         sessionId: this.sessionId,
         path: this.path,

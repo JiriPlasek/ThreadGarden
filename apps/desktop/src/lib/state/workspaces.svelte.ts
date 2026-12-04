@@ -4,7 +4,7 @@ import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
 import { isPhone } from '../native';
 import { moveBefore } from './strip-order';
-import { supportsFiles } from '../projects';
+import { supportsFiles, supportsFilesFormat } from '../projects';
 import { quietly, type Api } from './api';
 import { machineAway, type MachinesState } from './machines.svelte';
 import { parseChatKey } from './refs';
@@ -433,7 +433,14 @@ export class Workspace {
     if (t.kind === 'file') {
       this.docs.set(
         id,
-        new FileDoc({ api, sessionId: this.sessionId, path: t.path, ask: this.owner.ask }),
+        new FileDoc({
+          api,
+          sessionId: this.sessionId,
+          path: t.path,
+          ask: this.owner.ask,
+          canFormat: () => this.owner.formats(this.machineId),
+          formatOnSave: this.owner.formatOnSave,
+        }),
       );
     } else {
       this.diffs.set(
@@ -491,6 +498,10 @@ export type WorkspacesOptions = {
   clientFor?: (machineId: string) => Api | null;
   /** The machine serves `files.*` (protocol 17). */
   supports?: (machineId: string) => boolean;
+  /** The machine formats files (`files-format`); default: no. */
+  formats?: (machineId: string) => boolean;
+  /** Saving formats first (the setting); default: yes. */
+  formatOnSave?: () => boolean;
   /** How a question is asked; default: the app's dialog (`question`). */
   ask?: Ask;
   saveDelayMs?: number;
@@ -522,6 +533,12 @@ export class WorkspacesState {
   };
 
   apiFor = (machineId: string): Api | null => this.opts.apiFor(machineId);
+
+  /** The machine formats files (format on save, Shift+Alt+F). */
+  formats = (machineId: string): boolean => this.opts.formats?.(machineId) ?? false;
+
+  /** Saving a file formats it first. */
+  formatOnSave = (): boolean => this.opts.formatOnSave?.() ?? true;
 
   /** Chats' own splits wait (see `Workspace.paused`). */
   paused = (): boolean => this.opts.paused?.() ?? false;
@@ -846,12 +863,16 @@ export const wireWorkspaces = (
     tabs: TabsState;
     scopes: Pick<Scopes, 'get'>;
     machines: Pick<MachinesState, 'get' | 'onAdded'>;
+    /** "Format files on save" (on without it). */
+    settings?: { readonly formatOnSave: boolean };
   },
 ): void => {
   w.init(d.local, {
     apiFor: (id) => (machineAway(d.machines, id) ? null : (d.scopes.get(id)?.api ?? null)),
     clientFor: (id) => d.scopes.get(id)?.api ?? null,
     supports: (id) => supportsFiles(d.machines.get(id)),
+    formats: (id) => supportsFilesFormat(d.machines.get(id)),
+    formatOnSave: () => d.settings?.formatOnSave ?? true,
     // One level of split at a time, and none on the phone. Chats side by side
     // but too narrow show one chat alone: its own split is back then.
     paused: () => isPhone || (d.tabs.split !== null && d.tabs.splitFits),

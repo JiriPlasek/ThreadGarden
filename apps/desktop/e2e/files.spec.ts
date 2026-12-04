@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
@@ -126,4 +126,57 @@ test('a diff tab shows what the chat changed, in one column or side by side', as
     'true',
   );
   await expect(editor(page)).toContainText('export const greet');
+});
+
+test("Save formats with the project's formatter (one undo step); Ctrl+K S saves without; Ctrl+K alone opens the switcher", async ({
+  page,
+}) => {
+  const file = onDisk('src/index.ts');
+  const before = await readFile(file, 'utf8');
+  // A stand-in Prettier in the sample project: turns double quotes into single ones.
+  const pkg = onDisk('node_modules/prettier');
+  await mkdir(pkg, { recursive: true });
+  await writeFile(
+    path.join(pkg, 'package.json'),
+    JSON.stringify({ name: 'prettier', bin: 'p.js' }),
+  );
+  await writeFile(
+    path.join(pkg, 'p.js'),
+    `let s = ''; process.stdin.on('data', (d) => (s += d)); process.stdin.on('end', () => process.stdout.write(s.replace(/"/g, "'")));`,
+  );
+  await writeFile(onDisk('.prettierrc'), '{}');
+  try {
+    const panel = await openFiles(page);
+    await panel.getByRole('treeitem', { name: 'src' }).click();
+    await panel.getByRole('treeitem', { name: 'index.ts' }).click();
+    await expect(editor(page)).toContainText("console.log(greet('world'));");
+    const tabs = page.getByRole('tablist', { name: 'Chat and files' });
+
+    await editor(page).click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('const q = "formatted";\n');
+    await page.keyboard.press('Control+s');
+    await expect(tabs.getByRole('tab', { name: 'index.ts', exact: true })).toBeVisible();
+    await expect.poll(() => readFile(file, 'utf8')).toContain("const q = 'formatted';");
+    await expect(editor(page)).toContainText("const q = 'formatted';");
+
+    // The format is one undo step: the typed text comes back.
+    await page.keyboard.press('Control+z');
+    await expect(editor(page)).toContainText('const q = "formatted";');
+    // Ctrl+K, then S: saved as it is, and no quick switcher.
+    await page.keyboard.press('Control+k');
+    await page.keyboard.press('s');
+    await expect.poll(() => readFile(file, 'utf8')).toContain('const q = "formatted";');
+    await expect(editor(page)).toContainText('const q = "formatted";');
+    await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toHaveCount(0);
+
+    // Ctrl+K alone, inside the editor: the quick switcher, after a moment.
+    await page.keyboard.press('Control+k');
+    await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toBeVisible();
+    await page.keyboard.press('Escape');
+  } finally {
+    await writeFile(file, before);
+    await rm(onDisk('.prettierrc'), { force: true });
+    await rm(pkg, { recursive: true, force: true });
+  }
 });

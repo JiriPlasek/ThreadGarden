@@ -26,6 +26,8 @@ export const FILES_KEY = 'files.open';
 export const HIDDEN_FILES_KEY = 'files.showHidden';
 /** `uiState` key of the file editor's "Wrap lines". */
 export const WRAP_KEY = 'files.wrap';
+/** `uiState` key of "Format files on save". */
+export const FORMAT_ON_SAVE_KEY = 'files.formatOnSave';
 /** Column widths are written this long after the last change (dragging fires many). */
 export const COLUMNS_SAVE_DELAY_MS = 300;
 export type ColumnWidths = Record<string, number>;
@@ -79,6 +81,12 @@ export class SettingsState {
 
   /** The file editor wraps long lines (at first on the phone, whose screen is narrow). */
   wrapLines = $state(isPhone);
+
+  /**
+   * Saving a file formats it first with the project's formatter and ESLint
+   * (spec "Format on save"); on until turned off. Remembered in `uiState`.
+   */
+  formatOnSave = $state(true);
 
   /** An API key is stored (spec §5.5); the key itself never leaves the credential store and the service. */
   hasApiKey = $state(false);
@@ -196,15 +204,17 @@ export class SettingsState {
   private restoreFiles = async (): Promise<void> => {
     if (!this.api) return;
     try {
-      const [open, hidden, wrap] = await Promise.all([
+      const [open, hidden, wrap, format] = await Promise.all([
         this.api.request('uiState.get', { key: FILES_KEY }),
         this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
         this.api.request('uiState.get', { key: WRAP_KEY }),
+        this.api.request('uiState.get', { key: FORMAT_ON_SAVE_KEY }),
       ]);
       // One panel at a time: Activity wins a tie (it was there first).
       if (open.value === true && !this.activityOpen) this.filesOpen = true;
       if (typeof hidden.value === 'boolean') this.showHiddenFiles = hidden.value;
       if (typeof wrap.value === 'boolean') this.wrapLines = wrap.value;
+      if (typeof format.value === 'boolean') this.formatOnSave = format.value;
     } catch {
       // Closed and hiding is fine.
     }
@@ -231,6 +241,13 @@ export class SettingsState {
     if (wrap === this.wrapLines) return;
     this.wrapLines = wrap;
     if (this.api) quietly(this.api.request('uiState.set', { key: WRAP_KEY, value: wrap }));
+  };
+
+  /** Formats files on save, or not, and remembers it. */
+  setFormatOnSave = (on: boolean): void => {
+    if (on === this.formatOnSave) return;
+    this.formatOnSave = on;
+    if (this.api) quietly(this.api.request('uiState.set', { key: FORMAT_ON_SAVE_KEY, value: on }));
   };
 
   /** Shows or hides the ignored entries in the Files panel and remembers it. */

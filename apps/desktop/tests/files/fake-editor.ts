@@ -5,6 +5,7 @@
  * `editors` and `diffs` hold what was made, newest last.
  */
 import type { DiffOptions, EditorOptions } from '../../src/lib/editor/editor';
+import { createSaveKeys } from '../../src/lib/editor/save-keys';
 
 export type FakeEditor = {
   options: EditorOptions;
@@ -13,6 +14,8 @@ export type FakeEditor = {
   readOnly: boolean;
   searches: number;
   gotos: number;
+  /** Texts put in by `replaceAll` (a format: one undo step in the real editor). */
+  replaced: string[];
   destroyed: boolean;
 };
 
@@ -41,25 +44,40 @@ const createEditor = async (o: EditorOptions) => {
     readOnly: o.readOnly,
     searches: 0,
     gotos: 0,
+    replaced: [],
     destroyed: false,
   };
-  textarea.addEventListener('input', () => {
+  const changed = (): void =>
     // The real editor hands over its document; the file takes any text.
     o.onChange(
       textarea.value as unknown as Parameters<EditorOptions['onChange']>[0],
       textarea.value !== o.base(),
     );
-  });
+  textarea.addEventListener('input', changed);
+  // The save and format keys, as the real editor installs them (jsdom isn't a Mac).
+  const saveKeys = createSaveKeys(
+    {
+      save: () => o.onSave(),
+      saveUnformatted: () => o.onSaveUnformatted(),
+      format: () => o.onFormat(),
+      openSwitcher: () => o.onSwitcher(),
+    },
+    { mac: false },
+  );
   textarea.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      o.onSave();
-    }
+    if (!saveKeys.keydown(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
   });
   o.parent.append(textarea);
   editors.push(made);
   return {
     setText: (text: string) => void (textarea.value = text),
+    replaceAll: (text: string) => {
+      made.replaced.push(text);
+      textarea.value = text;
+      changed();
+    },
     setWrap: (on: boolean) => void (made.wrap = on),
     setReadOnly: (on: boolean) => {
       made.readOnly = on;
@@ -71,6 +89,7 @@ const createEditor = async (o: EditorOptions) => {
     saveState: () => ({ text: textarea.value }),
     scrollTop: 0,
     destroy: () => {
+      saveKeys.cancel();
       made.destroyed = true;
       textarea.remove();
     },
