@@ -164,6 +164,29 @@ test('no room for the panes beside the Files panel: it is a drawer, and a file o
   await expect(tab(page, 'index.ts')).toBeVisible();
 });
 
+test('the chat is made once: its composer and draft survive Side by side and Unsplit', async ({
+  page,
+}) => {
+  await chatAndFile(page);
+  await row(page).getByRole('button', { name: 'Unsplit' }).click();
+  await tab(page, 'Chat').click();
+  const box = page.getByRole('textbox', { name: 'Message' });
+  await box.click();
+  await page.keyboard.type('kept');
+  await box.evaluate((el) => (el.dataset.mark = 'same'));
+  await tab(page, 'index.ts').click({ modifiers: ['ControlOrMeta'] });
+  await row(page).getByRole('button', { name: 'Side by side' }).click();
+  await expect(composer(page)).toHaveAttribute('data-mark', 'same');
+  await expect(composer(page)).toHaveText('kept');
+  await composer(page).click();
+  await row(page).getByRole('button', { name: 'Unsplit' }).click();
+  await expect(page.getByRole('separator', { name: 'Resize tabs' })).toHaveCount(0);
+  await expect(box).toHaveAttribute('data-mark', 'same');
+  await expect(box).toHaveText('kept');
+  // The mock keeps drafts: leave none behind.
+  await box.fill('');
+});
+
 test('Ctrl+W closes the focused file pane; one pane left is no split', async ({ page }) => {
   await chatAndFile(page);
   await editor(page).click();

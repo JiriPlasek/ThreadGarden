@@ -184,7 +184,88 @@ describe('the focused pane', () => {
   });
 });
 
+describe('one chat view', () => {
+  it('the chat is made once: its composer survives Side by side, its pane replaced, Unsplit', async () => {
+    const { workspace, user } = await withReadme(['src/a.ts']);
+    workspace.activate('chat');
+    const box = await screen.findByRole('textbox', { name: /^Message/ });
+    await user.click(box);
+    await user.keyboard('half typed');
+
+    workspace.sideBySide(['chat', README]);
+    await waitFor(() => expect(panes()).toHaveLength(2));
+    expect(composerIn(panes()[0]!)).toBe(box);
+    // Still focused where the user left it.
+    expect(document.activeElement).toBe(box);
+
+    // A tab outside the split takes the chat's pane; the chat comes back to it.
+    await user.click(tab(A));
+    await waitFor(() => expect(paneLabels()).toEqual(['src/a.ts', 'README.md']));
+    expect(box.isConnected).toBe(true);
+    workspace.activate('chat');
+    await waitFor(() => expect(paneLabels()).toEqual(['Chat', 'README.md']));
+    expect(composerIn(panes()[0]!)).toBe(box);
+
+    workspace.unsplit();
+    await waitFor(() => expect(panes()).toHaveLength(0));
+    expect(screen.getByRole('textbox', { name: /^Message/ })).toBe(box);
+    expect(box.textContent).toContain('half typed');
+  });
+
+  it("a new chat's composer takes the focus once, not from a file pane later", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { workspace } = await renderChat({ focusComposer: true });
+    const box = await screen.findByRole('textbox', { name: /^Message/ });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await openPanel(user);
+    await openFile(user, 'README.md');
+
+    const composerFocused = () =>
+      document.activeElement === screen.getByRole('textbox', { name: /^Message/, hidden: true });
+    for (let i = 0; i < 2; i++) {
+      // The file in front, focused; then the chat beside it, then back to the file alone.
+      const alone = editors.filter((e) => !e.destroyed && e.options.path === 'README.md').at(-1)!;
+      alone.textarea.focus();
+      workspace.sideBySide(['chat', README]);
+      await waitFor(() => expect(panes()).toHaveLength(2));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(composerFocused()).toBe(false);
+      expect(workspace.active).toBe(README);
+      (await editorOf('README.md')).textarea.focus();
+      workspace.unsplit();
+      await waitFor(() => expect(panes()).toHaveLength(0));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(composerFocused()).toBe(false);
+      expect(box.isConnected).toBe(true);
+    }
+  });
+});
+
 describe('closing and keys', () => {
+  it("Esc drops a pick and never stops the chat's turn, from the chat or the tab row", async () => {
+    const { workspace, server } = await withReadme();
+    server.handlers['chat.interrupt'] = () => ({});
+    server.push('chat.status', { sessionId: SID, seq: 2, status: 'working' });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Stop/ }).length).toBe(1));
+
+    await ctrlClick(tab('chat'));
+    expect(workspace.selection).toHaveLength(2);
+    await fireEvent.keyDown(tab('chat'), { key: 'Escape' });
+    expect(workspace.selection).toEqual([]);
+
+    workspace.activate('chat');
+    await ctrlClick(tab(README));
+    expect(workspace.selection).toHaveLength(2);
+    await fireEvent.keyDown(screen.getByRole('textbox', { name: /^Message/ }), { key: 'Escape' });
+    expect(workspace.selection).toEqual([]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(server.calls('chat.interrupt')).toHaveLength(0);
+
+    // With no pick, Esc in the chat stops the turn as before.
+    await fireEvent.keyDown(screen.getByRole('textbox', { name: /^Message/ }), { key: 'Escape' });
+    await waitFor(() => expect(server.calls('chat.interrupt')).toHaveLength(1));
+  });
+
   it("Ctrl+W closes the focused pane's file; with the chat pane focused, the chat's tab", async () => {
     const { workspace, context, app } = await withReadme();
     render(TabsBar, { context });

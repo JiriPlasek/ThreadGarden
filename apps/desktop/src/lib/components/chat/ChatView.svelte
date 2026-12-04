@@ -125,8 +125,11 @@
   const { chats, interaction, scheduled } = scope;
   const sessionId = $derived(ref.sessionId);
   const agentName = $derived(agentNameOf(runtimeOfChat(sessionId)));
-  /** A chat just created from the new-chat dialog starts with its composer focused. */
-  const focusComposer = untrack(() => interaction.takeComposerFocus(sessionId));
+  /**
+   * A chat just created from the new-chat dialog starts with its composer
+   * focused: once, not again if the composer is made again later.
+   */
+  let focusComposer = $state(untrack(() => interaction.takeComposerFocus(sessionId)));
   const chat = $derived(chats.get(sessionId));
   /** Where a moved-away chat went, named as this app names it (never the stored name). */
   const movedTo = $derived(
@@ -275,6 +278,11 @@
   let composerBox = $state<HTMLDivElement | HTMLTextAreaElement | null>(null);
   let list = $state<ReturnType<typeof MessageList> | null>(null);
   let composer = $state<ReturnType<typeof Composer> | null>(null);
+
+  // The composer took the focus it was asked for (on its mount, after a tick): once only.
+  $effect(() => {
+    if (composerBox && focusComposer) void tick().then(() => (focusComposer = false));
+  });
 
   let forkError = $state<string | null>(null);
   let sendError = $state<string | null>(null);
@@ -685,12 +693,18 @@
     });
   };
 
-  /** In a file or diff tab (one pane side by side): its keys are the file's, not the chat's. */
-  const inFileTab = (target: EventTarget | null): boolean =>
-    target instanceof Element && target.closest('[data-file-tab], [data-diff-tab]') !== null;
+  /**
+   * Esc here is not "stop": in a file or diff tab (its keys are the file's),
+   * in the chat's tab row, or while tabs are picked (Esc drops the pick).
+   */
+  const escIsNotStop = (target: EventTarget | null): boolean =>
+    workspace.selection.length > 0 ||
+    tabs.selection.length > 0 ||
+    (target instanceof Element &&
+      target.closest('[data-file-tab], [data-diff-tab], [data-chat-tab-row]') !== null);
 
   const onkeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && !e.defaultPrevented && stoppable && !inFileTab(e.target)) {
+    if (e.key === 'Escape' && !e.defaultPrevented && stoppable && !escIsNotStop(e.target)) {
       e.preventDefault();
       interrupt();
     }
@@ -918,6 +932,51 @@
   const focusPane = (id: string): void => {
     if (workspace.active !== id) workspace.activate(id);
   };
+
+  // The chat is made once (`chatHost`, in `chatHome`); side by side its element
+  // moves into the chat's pane (`chatSlot`) and back, so nothing in it is made
+  // again: scroll, draft, undo, a half-answered request. Moving an element
+  // drops the keyboard focus, so a focus inside it is put back.
+  let chatHome = $state<HTMLElement | null>(null);
+  let chatHost = $state<HTMLElement | null>(null);
+  let chatSlot = $state<HTMLElement | null>(null);
+  /** Where the focus was in the chat when the split changed (put back after the move). */
+  let refocus: HTMLElement | null = null;
+  const chatHidden = $derived(split ? !split.tabs.includes(CHAT_TAB) : !chatTabShown);
+
+  /** The chat's pane: the chat moves in while it is there. */
+  const chatPane = (node: HTMLElement) => {
+    chatSlot = node;
+    return {
+      destroy: () => {
+        if (chatSlot === node) chatSlot = null;
+      },
+    };
+  };
+
+  $effect.pre(() => {
+    void split;
+    untrack(() => {
+      const a = document.activeElement;
+      if (chatHost && a instanceof HTMLElement && chatHost.contains(a)) refocus = a;
+    });
+  });
+
+  $effect(() => {
+    void split;
+    const host = chatHost;
+    const to = chatSlot?.isConnected ? chatSlot : chatHome;
+    if (!host || !to) return;
+    if (host.parentElement !== to) to.append(host);
+    const f = refocus;
+    if (!f || !host.isConnected) return;
+    refocus = null;
+    untrack(() => {
+      if (!chatHidden && host.contains(f) && document.activeElement !== f) {
+        f.focus({ preventScroll: true });
+      }
+    });
+  });
 
   const openTab = (tab: NewTab): void => {
     workspace.open(tab);
@@ -1579,7 +1638,8 @@
               onfocusin={() => focusPane(t.id)}
             >
               {#if t.kind === 'chat'}
-                {@render chatContent()}
+                <!-- The chat itself moves in here (see `chatHost`). -->
+                <div class="contents" use:chatPane></div>
               {:else}
                 {@render tabContent(t)}
               {/if}
@@ -1587,33 +1647,34 @@
           {/if}
         {/snippet}
       </SplitPanes>
-      {#if !split.tabs.includes(CHAT_TAB)}
-        <!-- The chat stays mounted beside the panes: its scroll, draft and focus keep. -->
-        <div class="hidden" hidden>{@render chatContent()}</div>
-      {/if}
-    {:else}
-      {#if !chatTabShown}
-        <div
-          class="flex min-h-0 min-w-0 flex-1 flex-col"
-          id={tabPanelId}
-          role="tabpanel"
-          aria-label={activeTab.kind === 'chat' ? 'Chat' : activeTab.path}
-        >
-          {#key activeTab.id}
-            {@render tabContent(activeTab)}
-          {/key}
-        </div>
-      {/if}
-      <!-- The chat stays mounted behind a file tab: its scroll, draft and focus keep. -->
+    {:else if !chatTabShown}
       <div
-        class={cn('flex min-h-0 min-w-0 flex-1 flex-col', !chatTabShown && 'hidden')}
-        id={chatTabShown ? tabPanelId : undefined}
-        role={workspace.tabs.length > 1 ? 'tabpanel' : undefined}
-        aria-label={workspace.tabs.length > 1 ? 'Chat' : undefined}
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+        id={tabPanelId}
+        role="tabpanel"
+        aria-label={activeTab.kind === 'chat' ? 'Chat' : activeTab.path}
+      >
+        {#key activeTab.id}
+          {@render tabContent(activeTab)}
+        {/key}
+      </div>
+    {/if}
+    <!--
+      The chat itself, made once and never again while this view lives: behind
+      a file tab it is hidden here; side by side its element moves into its
+      pane and back. Its scroll, draft, focus and undo keep throughout.
+    -->
+    <div class="contents" bind:this={chatHome}>
+      <div
+        bind:this={chatHost}
+        class={cn('flex min-h-0 min-w-0 flex-1 flex-col', chatHidden && 'hidden')}
+        id={!split && chatTabShown ? tabPanelId : undefined}
+        role={!split && workspace.tabs.length > 1 ? 'tabpanel' : undefined}
+        aria-label={!split && workspace.tabs.length > 1 ? 'Chat' : undefined}
       >
         {@render chatContent()}
       </div>
-    {/if}
+    </div>
     {#if chat && sidePanel}
       {#if overlay && !(isPhone && filesShown)}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->

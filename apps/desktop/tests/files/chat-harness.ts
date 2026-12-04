@@ -129,6 +129,8 @@ export type Options = {
   project?: Project;
   capabilities?: string[];
   stored?: Record<string, unknown>;
+  /** The chat was just made from the new-chat dialog: its composer takes the focus. */
+  focusComposer?: boolean;
 };
 
 export const renderChat = async (o: Options = {}) => {
@@ -155,6 +157,7 @@ export const renderChat = async (o: Options = {}) => {
   });
   await env.app.settings.restoreActivity();
   env.app.tabs.openTab(SID);
+  if (o.focusComposer) env.app.interaction.focusComposer(SID);
   const view = render(ChatView, {
     props: { ref: { machineId: LOCAL, sessionId: SID } },
     context: env.context,
