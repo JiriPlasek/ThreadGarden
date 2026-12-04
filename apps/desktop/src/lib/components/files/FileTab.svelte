@@ -1,0 +1,366 @@
+<script lang="ts">
+  import ArrowDownToLineIcon from '@lucide/svelte/icons/arrow-down-to-line';
+  import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
+  import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
+  import FileXIcon from '@lucide/svelte/icons/file-x';
+  import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
+  import SearchIcon from '@lucide/svelte/icons/search';
+  import TextWrapIcon from '@lucide/svelte/icons/text-wrap';
+  import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
+  import { untrack } from 'svelte';
+  import IconButton from '#lib/components/layout/IconButton.svelte';
+  import { codeStyles } from '#lib/code-style.svelte.js';
+  import { loadEditor, type EditorHandle } from '#lib/editor/load.js';
+  import { languageName } from '#lib/editor/names.js';
+  import { editorColorStyle } from '#lib/editor/palette.js';
+  import type { FileDoc } from '#lib/files/file-doc.svelte.js';
+  import { fileProblemText } from '#lib/files/messages.js';
+  import { opensAsProgram, parentOf, sizeText } from '#lib/files/paths.js';
+  import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
+  import { useApp } from '#lib/state/context.js';
+  import { isPhone } from '#lib/native.js';
+  import { cn } from '#lib/utils.js';
+
+  /**
+   * A file tab (files in a chat, spec "File tab"): the file in an editor,
+   * editable at once; ● in its tab while unsaved. Save (Ctrl/Cmd+S) and
+   * Revert; search (Ctrl/Cmd+F) and Go to line; highlighting in the look's
+   * colours. Images show as images; a binary or too large file says so. A
+   * change on disk reloads a tab without edits, else shows "Changed on disk"
+   * with Reload and Keep mine; a deleted file says so, and Save puts it back.
+   * The editor (CodeMirror) loads on first use.
+   */
+  let {
+    doc,
+    machineName,
+    openLocal,
+    onClose,
+  }: {
+    doc: FileDoc;
+    /** The chat's machine, as the app names it. */
+    machineName: string;
+    /** "Open in editor" (This PC only); resolves when handed to the system. */
+    openLocal?: () => Promise<void>;
+    /** Closes the tab (the deleted bar's Close). */
+    onClose: () => void;
+  } = $props();
+
+  const { settings } = useApp();
+
+  let host = $state<HTMLDivElement | null>(null);
+  let editor = $state.raw<EditorHandle | null>(null);
+  let editorProblem = $state<string | null>(null);
+  let line = $state(1);
+  let column = $state(1);
+  let openProblem = $state<string | null>(null);
+  /** The revision of the text the editor shows. */
+  let shown = -1;
+
+  $effect(() => {
+    void doc.ensure();
+    // Shown again: anything that changed while nobody watched comes in.
+    if (untrack(() => doc.status) === 'ready') void doc.revalidate();
+  });
+
+  const editable = $derived(doc.status === 'ready' && doc.kind === 'text');
+
+  // The editor, while the tab shows text; what it holds is kept on the file when it goes.
+  $effect(() => {
+    const el = host;
+    if (!el || !editable) return;
+    // The tab may be gone by the time this cleans up: its file is kept here.
+    const d = doc;
+    let gone = false;
+    let made: EditorHandle | null = null;
+    untrack(() => {
+      editorProblem = null;
+      loadEditor()
+        .then((m) =>
+          m.createEditor({
+            parent: el,
+            path: doc.path,
+            name: doc.name,
+            text: String(doc.text),
+            state: doc.editorState,
+            base: () => doc.baseText,
+            readOnly: doc.readOnly,
+            wrap: settings.wrapLines,
+            onChange: (text, dirty) => doc.edit(text, dirty),
+            onSave: () => void doc.save(),
+            onCursor: (l, c) => {
+              line = l;
+              column = c;
+            },
+          }),
+        )
+        .then((e) => {
+          if (gone) return e.destroy();
+          made = e;
+          shown = doc.revision;
+          e.scrollTop = doc.scrollTop;
+          editor = e;
+        })
+        .catch((err: unknown) => {
+          editorProblem = `The editor didn't load: ${err instanceof Error ? err.message : String(err)}`;
+        });
+    });
+    return () => {
+      gone = true;
+      if (made) {
+        d.editorState = made.saveState();
+        d.scrollTop = made.scrollTop;
+        made.destroy();
+      }
+      editor = null;
+    };
+  });
+
+  // New text from outside the editor (a reload, Revert): shown where the tab was scrolled.
+  $effect(() => {
+    const revision = doc.revision;
+    const e = editor;
+    if (!e || revision === shown) return;
+    shown = revision;
+    untrack(() => e.setText(String(doc.text)));
+  });
+
+  $effect(() => {
+    const ro = doc.readOnly;
+    editor?.setReadOnly(ro);
+  });
+
+  $effect(() => {
+    const wrap = settings.wrapLines;
+    editor?.setWrap(wrap);
+  });
+
+  const canSave = $derived(!doc.readOnly && !doc.saving && (doc.dirty || doc.disk === 'deleted'));
+
+  const save = (): void => {
+    void doc.save();
+  };
+
+  /** Ctrl/Cmd+S anywhere in the tab (the editor handles its own). */
+  const onWindowKey = (e: KeyboardEvent): void => {
+    if (e.defaultPrevented || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey)) return;
+    if (e.key.toLowerCase() !== 's') return;
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+    e.preventDefault();
+    if (canSave) save();
+  };
+
+  const program = $derived(opensAsProgram(doc.path));
+  const openOutside = async (): Promise<void> => {
+    openProblem = null;
+    try {
+      await openLocal?.();
+    } catch (err) {
+      openProblem = err instanceof Error ? err.message : String(err);
+    }
+  };
+
+  const folder = $derived(parentOf(doc.path));
+  const colorStyle = $derived(editorColorStyle(codeStyles.light, codeStyles.dark));
+  const kindLabel = $derived(
+    doc.image
+      ? doc.image.mime
+          .replace(/^image\//, '')
+          .replace('+xml', '')
+          .toUpperCase()
+      : '',
+  );
+
+  const barButton =
+    'bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 text-xs';
+</script>
+
+<svelte:window onkeydown={onWindowKey} />
+
+<div class="flex min-h-0 min-w-0 flex-1 flex-col" data-file-tab={doc.path}>
+  <div
+    class={cn(
+      'flex shrink-0 items-center gap-2 border-b pr-1.5 pl-3 text-xs',
+      isPhone ? 'h-11' : 'h-8',
+    )}
+  >
+    <span class="text-muted-foreground min-w-0 truncate" title={doc.path}>
+      {#if folder}<span>{folder}/</span>{/if}<span class="text-foreground font-medium"
+        >{doc.name}</span
+      >
+    </span>
+    {#if doc.dirty}
+      <span class="text-muted-foreground shrink-0">Unsaved</span>
+    {/if}
+    {#if doc.status === 'ready' && doc.readOnly && doc.kind === 'text'}
+      <span class="bg-muted text-muted-foreground shrink-0 rounded px-1.5 leading-5">Read-only</span
+      >
+    {/if}
+    <div class="ml-auto flex shrink-0 items-center gap-0.5">
+      {#if editable}
+        <IconButton
+          label="Search in the file"
+          shortcut={shortcut('file-search').combos[0]}
+          disabled={!editor}
+          onclick={() => editor?.openSearch()}
+        >
+          <SearchIcon />
+        </IconButton>
+        <IconButton
+          label="Go to line"
+          shortcut={shortcut('file-goto-line').combos[0]}
+          disabled={!editor}
+          onclick={() => editor?.gotoLine()}
+        >
+          <ArrowDownToLineIcon />
+        </IconButton>
+        <IconButton
+          label="Wrap lines"
+          pressed={settings.wrapLines}
+          onclick={() => settings.setWrapLines(!settings.wrapLines)}
+        >
+          <TextWrapIcon />
+        </IconButton>
+      {/if}
+      {#if openLocal}
+        <IconButton label={program ? 'Show in folder' : 'Open in editor'} onclick={openOutside}>
+          {#if program}<FolderOpenIcon />{:else}<ExternalLinkIcon />{/if}
+        </IconButton>
+      {/if}
+      {#if editable && !doc.readOnly}
+        <span class="bg-border mx-1 h-4 w-px" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="{barButton} disabled:opacity-50"
+          disabled={!doc.dirty || doc.saving}
+          onclick={doc.revert}>Revert</button
+        >
+        <button
+          type="button"
+          class="bg-primary text-primary-foreground hover:bg-primary/80 focus-visible:ring-ring/50 ml-1 inline-flex h-6 shrink-0 items-center rounded px-2 text-xs font-medium outline-none focus-visible:ring-3 disabled:opacity-50"
+          disabled={!canSave}
+          title="Save · {formatCombos(shortcut('file-save').combos).join(' or ')}"
+          aria-keyshortcuts={ariaKeyShortcuts(shortcut('file-save').combos)}
+          onclick={save}>{doc.saving ? 'Saving…' : 'Save'}</button
+        >
+      {/if}
+    </div>
+  </div>
+
+  {#if doc.disk === 'changed'}
+    <div
+      class="flex shrink-0 items-center gap-2 bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
+      role="alert"
+      aria-label="Changed on disk"
+    >
+      <TriangleAlertIcon class="size-4 shrink-0" aria-hidden="true" />
+      <span class="min-w-0 flex-1"
+        ><span class="font-medium">Changed on disk.</span> Someone else saved this file after you opened
+        it.</span
+      >
+      <button type="button" class="{barButton} text-foreground" onclick={() => void doc.reload()}
+        >Reload</button
+      >
+      <button type="button" class="{barButton} text-foreground" onclick={() => void doc.keepMine()}
+        >Keep mine</button
+      >
+    </div>
+  {:else if doc.disk === 'deleted'}
+    <div
+      class="flex shrink-0 items-center gap-2 bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
+      role="alert"
+      aria-label="Deleted on disk"
+    >
+      <FileXIcon class="size-4 shrink-0" aria-hidden="true" />
+      <span class="min-w-0 flex-1"
+        ><span class="font-medium">Deleted on disk.</span>
+        {doc.readOnly ? '' : 'Save creates it again.'}</span
+      >
+      <button type="button" class="{barButton} text-foreground" onclick={onClose}>Close tab</button>
+    </div>
+  {/if}
+  {#if doc.saveError}
+    <p class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
+      Not saved: {doc.saveError}
+    </p>
+  {/if}
+  {#if openProblem}
+    <p class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
+      {openProblem}
+    </p>
+  {/if}
+  {#if doc.status === 'ready' && doc.kind === 'text' && doc.lossy}
+    <p class="bg-muted/60 text-muted-foreground shrink-0 px-3 py-1 text-xs" role="note">
+      This file isn't valid UTF-8, so it opens read-only. Characters that can't be read show as �.
+    </p>
+  {/if}
+
+  <div class="relative min-h-0 flex-1">
+    {#if doc.status === 'loading'}
+      <div class="flex h-full items-center justify-center p-6">
+        <p class="text-muted-foreground text-sm" role="status">Loading…</p>
+      </div>
+    {:else if doc.status === 'error' && doc.error}
+      <div class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+        <CircleAlertIcon class="text-muted-foreground size-6" aria-hidden="true" />
+        <p class="text-muted-foreground max-w-sm text-sm" role="alert">
+          {fileProblemText(doc.error, machineName)}
+        </p>
+        <div class="flex gap-2">
+          <button type="button" class={barButton} onclick={() => void doc.load()}>Try again</button>
+          {#if openLocal && doc.error.code === 'TOO_LARGE'}
+            <button type="button" class={barButton} onclick={openOutside}
+              >{program ? 'Show in folder' : 'Open in editor'}</button
+            >
+          {/if}
+        </div>
+      </div>
+    {:else if doc.kind === 'image' && doc.image}
+      <div class="flex h-full flex-col items-center justify-center gap-2 overflow-auto p-6">
+        <img
+          src="data:{doc.image.mime};base64,{doc.image.base64}"
+          alt={doc.name}
+          class="max-h-[calc(100%-2rem)] max-w-full rounded border object-contain"
+        />
+        <p class="text-muted-foreground text-xs">{kindLabel} · {sizeText(doc.size)}</p>
+      </div>
+    {:else if doc.kind === 'binary'}
+      <div class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+        <p class="text-muted-foreground max-w-sm text-sm" role="note">
+          This file isn't text ({sizeText(doc.size)}), so it can't be shown here.
+        </p>
+        {#if openLocal}
+          <button type="button" class={barButton} onclick={openOutside}
+            >{program ? 'Show in folder' : 'Open in editor'}</button
+          >
+        {/if}
+      </div>
+    {:else if editable}
+      {#if editorProblem}
+        <p class="text-destructive p-6 text-sm" role="alert">{editorProblem}</p>
+      {:else if !editor}
+        <p class="text-muted-foreground absolute inset-0 p-6 text-sm" role="status">Loading…</p>
+      {/if}
+      <div
+        bind:this={host}
+        class={cn('code-colors absolute inset-0', !editor && 'invisible')}
+        style={colorStyle}
+        data-editor
+      ></div>
+    {/if}
+  </div>
+
+  {#if editable}
+    <div
+      class="text-muted-foreground flex h-6 shrink-0 items-center gap-3 border-t px-3 text-[0.6875rem] tabular-nums"
+      aria-label="File details"
+      role="group"
+    >
+      <span>Ln {line}, Col {column}</span>
+      <span title="Line endings: kept as the file has them"
+        >{doc.eol === 'crlf' ? 'CRLF' : 'LF'}</span
+      >
+      <span>{doc.lossy ? 'Not UTF-8' : 'UTF-8'}</span>
+      <span class="ml-auto">{languageName(doc.path)}</span>
+    </div>
+  {/if}
+</div>

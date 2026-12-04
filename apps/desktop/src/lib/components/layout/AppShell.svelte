@@ -19,6 +19,7 @@
   import SettingsDialog from '#lib/components/SettingsDialog.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
   import UsageDialog from '#lib/components/UsageDialog.svelte';
+  import WorkspaceAsk from '#lib/components/files/WorkspaceAsk.svelte';
   import { scaleKeyAction } from '#lib/interface-scale.js';
   import { isPhone } from '#lib/native.js';
   import PhoneShell from '#lib/components/phone/PhoneShell.svelte';
@@ -198,3 +199,4 @@
 <KeyboardShortcutsDialog />
 <BucketDialogs />
 <UsageDialog />
+<WorkspaceAsk />

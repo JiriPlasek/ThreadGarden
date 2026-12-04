@@ -10,6 +10,7 @@
   import { useApp } from '#lib/state/context.js';
   import { machineAway } from '#lib/state/machines.svelte.js';
   import { parseChatKey } from '#lib/state/refs.js';
+  import { CHAT_TAB } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
   import { formatCombos, shortcut } from '#lib/shortcuts.js';
   import { ANALYTICS_TAB_ID, rawStatus, shownStatus, tabId } from './chat-info';
@@ -29,7 +30,7 @@
    * on a focused tab. The Analytics tab stays first. A tab clips its own content, the title
    * giving way first.
    */
-  const { tabs, places, interaction, usage, scopes, machines } = useApp();
+  const { tabs, places, interaction, usage, scopes, machines, workspaces } = useApp();
 
   /** In the selected project, on its machine (This PC's when it names none). */
   const newChat = (): void => {
@@ -128,6 +129,12 @@
     focusTab(tabs.open[next]!);
   };
 
+  /** The active chat shows one of its file or diff tabs. */
+  const filesTabShown = (): boolean => {
+    const w = tabs.active && !tabs.analyticsShown ? workspaces.find(tabs.active) : undefined;
+    return !!w && w.active !== CHAT_TAB;
+  };
+
   const onWindowKey = (e: KeyboardEvent): void => {
     const mod = e.ctrlKey || e.metaKey;
     if (!mod || e.altKey || e.defaultPrevented) return;
@@ -141,7 +148,16 @@
       tabs.closeAnalytics();
     } else if (e.key.toLowerCase() === 'w' && !e.shiftKey && tabs.active) {
       e.preventDefault();
-      tabs.close(tabs.active);
+      // A file or diff tab of the chat is shown: that tab closes (files in a chat).
+      const w = workspaces.find(tabs.active);
+      if (w && w.active !== CHAT_TAB) void w.close(w.active);
+      else tabs.close(tabs.active);
+    } else if (e.key === 'Tab' && e.ctrlKey && filesTabShown()) {
+      e.preventDefault();
+      const w = workspaces.find(tabs.active!)!;
+      const ids = w.tabs.map((t) => t.id);
+      const n = ids.length;
+      w.activate(ids[(ids.indexOf(w.active) + (e.shiftKey ? -1 : 1) + n) % n]!);
     } else if (e.key === 'Tab' && e.ctrlKey && tabs.open.length > 1) {
       e.preventDefault();
       const n = tabs.open.length;

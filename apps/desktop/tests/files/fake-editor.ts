@@ -1,0 +1,97 @@
+/**
+ * A stand-in for `src/lib/editor/load` in component tests (jsdom has no
+ * layout for CodeMirror): the editor is a textarea, the diff a pair of
+ * `<pre>`s. `vi.mock('../../src/lib/editor/load', () => import('./fake-editor'))`.
+ * `editors` and `diffs` hold what was made, newest last.
+ */
+import type { DiffOptions, EditorOptions } from '../../src/lib/editor/editor';
+
+export type FakeEditor = {
+  options: EditorOptions;
+  textarea: HTMLTextAreaElement;
+  wrap: boolean;
+  readOnly: boolean;
+  searches: number;
+  gotos: number;
+  destroyed: boolean;
+};
+
+export const editors: FakeEditor[] = [];
+export const diffs: { options: DiffOptions; destroyed: boolean }[] = [];
+
+export const resetFakes = (): void => {
+  editors.length = 0;
+  diffs.length = 0;
+};
+
+const createEditor = async (o: EditorOptions) => {
+  const textarea = document.createElement('textarea');
+  textarea.setAttribute('aria-label', `Contents of ${o.name}`);
+  textarea.value = o.text;
+  textarea.readOnly = o.readOnly;
+  const made: FakeEditor = {
+    options: o,
+    textarea,
+    wrap: o.wrap,
+    readOnly: o.readOnly,
+    searches: 0,
+    gotos: 0,
+    destroyed: false,
+  };
+  textarea.addEventListener('input', () => {
+    // The real editor hands over its document; the file takes any text.
+    o.onChange(
+      textarea.value as unknown as Parameters<EditorOptions['onChange']>[0],
+      textarea.value !== o.base(),
+    );
+  });
+  textarea.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      o.onSave();
+    }
+  });
+  o.parent.append(textarea);
+  editors.push(made);
+  return {
+    setText: (text: string) => void (textarea.value = text),
+    setWrap: (on: boolean) => void (made.wrap = on),
+    setReadOnly: (on: boolean) => {
+      made.readOnly = on;
+      textarea.readOnly = on;
+    },
+    openSearch: () => void made.searches++,
+    gotoLine: () => void made.gotos++,
+    focus: () => textarea.focus(),
+    saveState: () => ({ text: textarea.value }),
+    scrollTop: 0,
+    destroy: () => {
+      made.destroyed = true;
+      textarea.remove();
+    },
+  };
+};
+
+const createDiff = async (o: DiffOptions) => {
+  const box = document.createElement('div');
+  box.dataset.fakeDiff = o.layout;
+  const before = document.createElement('pre');
+  before.dataset.side = 'before';
+  before.textContent = o.before;
+  const after = document.createElement('pre');
+  after.dataset.side = 'after';
+  after.textContent = o.after;
+  box.append(before, after);
+  o.parent.append(box);
+  const made = { options: o, destroyed: false };
+  diffs.push(made);
+  return {
+    scrollTop: 0,
+    destroy: () => {
+      made.destroyed = true;
+      box.remove();
+    },
+  };
+};
+
+export const loadEditor = async () => ({ createEditor, createDiff });

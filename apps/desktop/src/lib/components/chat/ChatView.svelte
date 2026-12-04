@@ -33,9 +33,10 @@
     supportsMcp,
     supportsMcpConfig,
     supportsCodexFork,
+    supportsFiles,
     supportsShell,
   } from '#lib/projects.js';
-  import { copyText } from '#lib/native.js';
+  import { copyText, isPhone, openProjectFile } from '#lib/native.js';
   import { RequestError } from '#lib/service/client.js';
   import type { ResumeCheck } from '#lib/state/chats.svelte.js';
   import { quietly } from '#lib/state/api.js';
@@ -47,6 +48,12 @@
   import { chatKey, type ChatRef } from '#lib/state/refs.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import ActivityPanel from './ActivityPanel.svelte';
+  import ChatTabRow from '#lib/components/files/ChatTabRow.svelte';
+  import DiffTab from '#lib/components/files/DiffTab.svelte';
+  import FilesPanel from '#lib/components/files/FilesPanel.svelte';
+  import FileTab from '#lib/components/files/FileTab.svelte';
+  import type { NewTab } from '#lib/state/workspaces.svelte.js';
+  import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
@@ -103,7 +110,15 @@
   let { ref }: { ref: ChatRef } = $props();
 
   const app = useApp();
-  const { tabs, settings, usageAccounts, machines, interaction: appInteraction, away } = app;
+  const {
+    tabs,
+    settings,
+    usageAccounts,
+    machines,
+    interaction: appInteraction,
+    away,
+    workspaces,
+  } = app;
   /** The chat's machine (`ChatPane` shows it inside that machine's scope). */
   const scope = useScope();
   const { chats, interaction, scheduled } = scope;
@@ -773,56 +788,106 @@
   );
   let dismissedSetup = $state<string | null>(null);
 
-  // ── Activity panel ──────────────────────────────────────────────────────
+  // ── Activity and Files panels ──────────────────────────────────────────
 
   /** Narrower chat panes (≈ 720 px at 100 %) get the panel as an overlay drawer. */
   const SIDE_PANEL_MIN_REM = 42.5;
   /** The chat body's width (0 until measured: then the side column applies). */
   let bodyWidth = $state(0);
-  const overlay = $derived(bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale));
-  let drawerOpen = $state(false);
+  const overlay = $derived(
+    isPhone || (bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale)),
+  );
+  /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
+  type Side = 'activity' | 'files' | null;
+  let drawerPanel = $state<Side>(null);
   let drawer = $state<HTMLElement | null>(null);
 
-  let timelineActivityOpen = $state(false);
+  let timelinePanel = $state<Side>(null);
   /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
   const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
-  const activityShown = $derived(
-    chat?.loaded === true &&
-      (overlay ? drawerOpen : timelineShown ? timelineActivityOpen : settings.activityOpen),
+  const remembered = $derived<Side>(
+    settings.activityOpen ? 'activity' : settings.filesOpen ? 'files' : null,
   );
+  const sidePanel = $derived<Side>(
+    chat?.loaded !== true
+      ? null
+      : overlay
+        ? drawerPanel
+        : timelineShown
+          ? timelinePanel
+          : remembered,
+  );
+  const activityShown = $derived(sidePanel === 'activity');
+  const filesShown = $derived(sidePanel === 'files');
 
-  const activityToggle = (): HTMLElement | null =>
-    root?.querySelector<HTMLElement>('header button[aria-label="Activity panel"]') ?? null;
+  const TOGGLES = { activity: 'Activity panel', files: 'Files panel' } as const;
+  const CLOSERS = { activity: 'Hide activity', files: 'Hide files' } as const;
+  const panelToggle = (which: 'activity' | 'files'): HTMLElement | null =>
+    root?.querySelector<HTMLElement>(`header button[aria-label="${TOGGLES[which]}"]`) ?? null;
 
-  const openDrawer = async (): Promise<void> => {
-    drawerOpen = true;
+  const openDrawer = async (which: 'activity' | 'files'): Promise<void> => {
+    drawerPanel = which;
     await tick();
-    drawer?.querySelector<HTMLElement>('button[aria-label="Hide activity"]')?.focus();
+    drawer?.querySelector<HTMLElement>(`button[aria-label="${CLOSERS[which]}"]`)?.focus();
   };
 
   const closeDrawer = async (): Promise<void> => {
+    const which = drawerPanel;
     const a = document.activeElement;
     const inside = !!a && (a === document.body || !!drawer?.contains(a));
-    drawerOpen = false;
+    drawerPanel = null;
     await tick();
-    if (inside) activityToggle()?.focus();
+    if (inside && which) panelToggle(which)?.focus();
   };
 
-  const toggleActivity = (): void => {
+  /** Shows the panel (in the other's place), or hides it when it is the one shown. */
+  const toggleSide = (which: 'activity' | 'files'): void => {
     if (!chats.get(sessionId)) return;
-    if (overlay) void (drawerOpen ? closeDrawer() : openDrawer());
-    else if (timelineShown) timelineActivityOpen = !timelineActivityOpen;
-    else settings.setActivityOpen(!settings.activityOpen);
+    if (overlay) void (drawerPanel === which ? closeDrawer() : openDrawer(which));
+    else if (timelineShown) timelinePanel = timelinePanel === which ? null : which;
+    else if (which === 'activity') settings.setActivityOpen(!settings.activityOpen);
+    else settings.setFilesOpen(!settings.filesOpen);
   };
+  const toggleActivity = (): void => toggleSide('activity');
+  const toggleFiles = (): void => toggleSide('files');
 
   const onWindowKey = (e: KeyboardEvent): void => {
-    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return;
     if (e.defaultPrevented) return;
-    if (e.key !== '.' && e.code !== 'Period') return;
+    const which =
+      !e.shiftKey && (e.key === '.' || e.code === 'Period')
+        ? 'activity'
+        : e.shiftKey && (e.code === 'KeyE' || e.key.toLowerCase() === 'e')
+          ? 'files'
+          : null;
+    if (!which) return;
     // A modal dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     e.preventDefault();
-    toggleActivity();
+    toggleSide(which);
+  };
+
+  // ── the chat's own tabs (files in a chat) ───────────────────────────────
+
+  const workspace = $derived(workspaces.of(chatKey(ref)));
+  const filesSupported = $derived(supportsFiles(entry));
+  const activeTab = $derived(
+    workspace.tabs.find((t) => t.id === workspace.active) ?? workspace.tabs[0]!,
+  );
+  const chatTabShown = $derived(activeTab.kind === 'chat');
+  const cwd = $derived(chat?.summary?.cwd ?? '');
+  /** Open in editor: files of chats on This PC, from the desktop app. */
+  const openLocal = $derived(
+    entry?.local === true && !isPhone && cwd !== ''
+      ? (path: string): Promise<void> => openProjectFile(cwd, path).then(() => undefined)
+      : undefined,
+  );
+  const tabPanelId = $derived(`chat-tab-panel-${sessionId}`);
+
+  const openTab = (tab: NewTab): void => {
+    workspace.open(tab);
+    // A drawer (or the phone's sheet) would cover the file.
+    if (overlay && drawerPanel === 'files') void closeDrawer();
   };
 
   /** Shows the tool call that started an agent, when it is among the loaded items. */
@@ -1011,6 +1076,8 @@
       {readOnly}
       activityOpen={activityShown}
       onToggleActivity={toggleActivity}
+      filesOpen={filesShown}
+      onToggleFiles={chat.loaded ? toggleFiles : undefined}
       viewMode={chats.viewOf(sessionId)}
       onViewModeChange={(mode) => chats.setView(sessionId, mode)}
       onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
@@ -1021,8 +1088,55 @@
       {forkError}
     </div>
   {/if}
+  {#if workspace.tabs.length > 1}
+    <ChatTabRow
+      {workspace}
+      panelId={tabPanelId}
+      onOpenLocal={openLocal ? (path) => void openLocal(path).catch(() => {}) : undefined}
+    />
+  {/if}
   <div class="relative flex min-h-0 flex-1" data-chat-body bind:clientWidth={bodyWidth}>
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+    {#if !chatTabShown}
+      <div
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+        id={tabPanelId}
+        role="tabpanel"
+        aria-label={activeTab.kind === 'chat' ? 'Chat' : activeTab.path}
+      >
+        {#key activeTab.id}
+          {#if activeTab.kind === 'file'}
+            {@const doc = workspace.doc(activeTab.id)}
+            {#if doc}
+              {@const path = activeTab.path}
+              {@const id = activeTab.id}
+              <FileTab
+                {doc}
+                {machineName}
+                openLocal={openLocal ? () => openLocal(path) : undefined}
+                onClose={() => void workspace.close(id)}
+              />
+            {/if}
+          {:else if activeTab.kind === 'diff'}
+            {@const diff = workspace.diff(activeTab.id)}
+            {#if diff}
+              {@const path = activeTab.path}
+              <DiffTab
+                doc={diff}
+                {machineName}
+                onOpenFile={() => openTab({ kind: 'file', path })}
+              />
+            {/if}
+          {/if}
+        {/key}
+      </div>
+    {/if}
+    <!-- The chat stays mounted behind a file tab: its scroll, draft and focus keep. -->
+    <div
+      class={cn('flex min-h-0 min-w-0 flex-1 flex-col', !chatTabShown && 'hidden')}
+      id={chatTabShown ? tabPanelId : undefined}
+      role={workspace.tabs.length > 1 ? 'tabpanel' : undefined}
+      aria-label={workspace.tabs.length > 1 ? 'Chat' : undefined}
+    >
       {#if chat?.error && !chat.loaded}
         <div class="flex min-h-0 flex-1 items-center justify-center p-6">
           <p class="text-destructive text-sm" role="alert">
@@ -1415,8 +1529,8 @@
         {/if}
       {/if}
     </div>
-    {#if chat && activityShown}
-      {#if overlay}
+    {#if chat && sidePanel}
+      {#if overlay && !(isPhone && filesShown)}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
@@ -1426,13 +1540,29 @@
           onclick={() => void closeDrawer()}
         ></div>
       {/if}
-      <ActivityPanel
-        {chat}
-        {overlay}
-        bind:element={drawer}
-        onClose={toggleActivity}
-        onShowAgent={showAgent}
-      />
+      {#if filesShown}
+        <FilesPanel
+          {workspace}
+          {chat}
+          {cwd}
+          supported={filesSupported}
+          away={machineAway}
+          {machineName}
+          overlay={overlay && !isPhone}
+          sheet={isPhone}
+          bind:element={drawer}
+          onOpen={openTab}
+          onClose={toggleFiles}
+        />
+      {:else}
+        <ActivityPanel
+          {chat}
+          {overlay}
+          bind:element={drawer}
+          onClose={toggleActivity}
+          onShowAgent={showAgent}
+        />
+      {/if}
     {/if}
   </div>
 </div>

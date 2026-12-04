@@ -52,6 +52,7 @@ describe('shortcut list', () => {
       'Chat list',
       'Composer',
       'Pickers',
+      'Files',
       'Interface',
     ]);
     const ids = SHORTCUTS.map((s) => s.id);
@@ -61,6 +62,17 @@ describe('shortcut list', () => {
       expect(s.combos.length).toBeGreaterThan(0);
     }
     for (const g of SHORTCUT_GROUPS) expect(SHORTCUTS.some((s) => s.group === g)).toBe(true);
+  });
+
+  it('has the Files panel beside Activity, and the file keys', () => {
+    const keys = (id: string) =>
+      SHORTCUTS.find((s) => s.id === id)?.combos.map((c) => formatShortcut(c, 'other'));
+    expect(keys('activity-toggle')).toEqual(['Ctrl+.']);
+    expect(keys('files-toggle')).toEqual(['Ctrl+Shift+E']);
+    expect(keys('file-save')).toEqual(['Ctrl+S']);
+    expect(keys('file-search')).toEqual(['Ctrl+F']);
+    expect(keys('file-goto-line')).toEqual(['Ctrl+Alt+G']);
+    expect(SHORTCUTS.find((s) => s.id === 'files-toggle')?.group).toBe('Interface');
   });
 
   it('lists the composer keys that match the "Enter sends" setting', () => {
