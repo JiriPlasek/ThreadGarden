@@ -20,6 +20,7 @@ test.beforeEach(async () => {
   await serviceCall('uiState.set', { key: 'files.open', value: false });
 });
 
+const ADD_TO_CHAT = process.platform === 'darwin' ? 'Meta+Alt+k' : 'Alt+k';
 const editor = (page: Page) => page.locator('[data-editor] .cm-content');
 const tabs = (page: Page) => page.getByRole('tablist', { name: 'Chat and files' });
 
@@ -79,14 +80,13 @@ test("paths in Claude's text open the file; a missing one says so", async ({ pag
   await expect(tabs(page).getByRole('tab')).toHaveText(['Chat', 'index.ts']);
 });
 
-test('Ctrl+Alt+K (Cmd+Option+K on macOS) adds the selected lines to the chat as a badge', async ({
-  page,
-}) => {
+test('Alt+K (⌘⌥K on macOS) adds the selected lines to the chat as a badge', async ({ page }) => {
   const card = await openChat(page);
   await card.click();
   await expect(page.locator('[data-editor] .cm-editor.cm-focused')).toBeVisible();
+  const before = await editor(page).innerText();
   // The card left lines 4–7 selected.
-  await page.keyboard.press('ControlOrMeta+Alt+k');
+  await page.keyboard.press(ADD_TO_CHAT);
   const composer = page.getByRole('textbox', { name: 'Message' });
   const chip = composer.locator('[data-kind="snippet"]');
   await expect(chip).toHaveText('[src/greet.ts:4-7]');
@@ -100,4 +100,10 @@ test('Ctrl+Alt+K (Cmd+Option+K on macOS) adds the selected lines to the chat as 
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Delete');
   await expect(chip).toHaveCount(0);
+  // In the composer the key types nothing either.
+  await page.keyboard.press(ADD_TO_CHAT);
+  await expect(composer).toHaveText('');
+  // Nor into the file.
+  await tabs(page).getByRole('tab', { name: 'greet.ts' }).click();
+  await expect.poll(() => editor(page).innerText()).toBe(before);
 });

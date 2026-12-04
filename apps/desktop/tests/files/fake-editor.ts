@@ -30,9 +30,9 @@ export type FakeDiff = {
 export const editors: FakeEditor[] = [];
 export const diffs: FakeDiff[] = [];
 
-/** Ctrl/Cmd+Alt+K, as the real editor and diff bind it. */
+/** Alt+K (Windows and Linux), as the real editor and diff bind it (`add-to-chat-key.ts`). */
 const addToChatKey = (e: KeyboardEvent): boolean =>
-  (e.ctrlKey || e.metaKey) && e.altKey && e.code === 'KeyK';
+  e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyK';
 
 /** While set, `createEditor` waits for it (as the real one waits for its language). */
 export const editorGate: { hold: Promise<void> | null } = { hold: null };

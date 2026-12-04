@@ -25,6 +25,7 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view';
+import { addToChatKeymap } from './add-to-chat-key';
 import { languageFor } from './languages';
 import { linesOf, type LineSelection } from './selection';
 import { editorHighlight, editorTheme } from './theme';
@@ -59,7 +60,7 @@ export type EditorOptions = {
   onChange: (text: Text, dirty: boolean) => void;
   onSave: () => void;
   onCursor: (line: number, column: number) => void;
-  /** Add to chat (Mod+Alt+K): the tab takes `selectedLines`. */
+  /** Add to chat (Alt+K, ⌘⌥K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
 };
 
@@ -82,20 +83,6 @@ export type EditorHandle = {
 };
 
 const readOnlyOf = (on: boolean): Extension => (on ? [EditorState.readOnly.of(true)] : []);
-
-/**
- * Add to chat (`file-add-to-chat`). Matched on the key's name, so AltGr+K on a
- * layout where it types a letter (Czech `ł`, as Ctrl+Alt on Windows) still types it.
- */
-const addToChatKey = (handler: () => (() => void) | undefined) => ({
-  key: 'Mod-Alt-k',
-  preventDefault: true,
-  run: () => {
-    const h = handler();
-    h?.();
-    return h !== undefined;
-  },
-});
 
 const selectedIn = (view: EditorView): LineSelection => {
   const { anchor, head } = view.state.selection.main;
@@ -182,9 +169,9 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
             return true;
           },
         },
-        addToChatKey(() => callbacks.onAddToChat),
       ]),
     ),
+    addToChatKeymap(() => callbacks.onAddToChat),
   ];
 
   const stateFor = (text: string): EditorState =>
@@ -294,7 +281,7 @@ export type DiffOptions = {
   before: string | null;
   after: string;
   layout: 'unified' | 'split';
-  /** Add to chat (Mod+Alt+K): the tab takes `selectedLines`. */
+  /** Add to chat (Alt+K, ⌘⌥K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
 };
 
@@ -322,7 +309,7 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
     EditorView.updateListener.of((u) => {
       if (u.selectionSet || (u.focusChanged && u.view.hasFocus)) lastSide = side;
     }),
-    Prec.highest(keymap.of([addToChatKey(() => onAddToChat)])),
+    addToChatKeymap(() => onAddToChat),
   ];
   if (o.layout === 'unified' || o.before === null) {
     const view = new EditorView({
