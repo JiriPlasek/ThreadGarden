@@ -11,9 +11,11 @@
   let { children }: LayoutProps = $props();
 
   // Theme setting (system follows the OS preference live), as `data-theme` on <html>.
-  $effect(() => applyTheme(settings.value.theme));
+  // Both follow the look being tried in Settings (`settings.preview`) until it closes.
+  const theme = $derived(settings.appearance.theme);
+  $effect(() => applyTheme(theme));
   // Accent, light/dark style and fonts (spec v1.3 §6), as attributes next to it; live.
-  $effect(() => applyAppearance(settings.value));
+  $effect(() => applyAppearance(settings.appearance));
   // Errors nothing else handled go to the service log (the webview keeps none).
   $effect(() => installErrorReporting(window, reportUiError));
 </script>
