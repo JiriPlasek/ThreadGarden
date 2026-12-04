@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { tabLabels } from '../../src/lib/files/paths';
+import { answerQuit } from '../../src/lib/native';
 import { WORKSPACES_KEY, WorkspacesState } from '../../src/lib/state/workspaces.svelte';
 import { fakeApi } from './fake-api';
 
@@ -286,6 +287,46 @@ describe('watching the open files', () => {
     expect(ws.find('mac/s1')?.tabs.map((t) => t.kind)).toEqual(['chat', 'file']);
   });
 
+  it('tabs of a machine that is away are watched once it connects', async () => {
+    const local = fakeApi();
+    const mac = fakeApi();
+    let macOn = false;
+    const ws = new WorkspacesState();
+    ws.init(local.api, {
+      apiFor: (id) => (id === 'mac' ? (macOn ? mac.api : null) : local.api),
+      clientFor: (id) => (id === 'mac' ? mac.api : local.api),
+      supports: (id) => id !== 'mac' || macOn,
+      saveDelayMs: 0,
+    });
+    ws.of('mac/s1').open({ kind: 'file', path: 'src/a.ts' });
+    await flush();
+    expect(mac.calls('files.watch')).toEqual([]);
+    macOn = true;
+    mac.reopen();
+    await flush();
+    expect(mac.calls('files.watch')).toEqual([{ sessionId: 's1', paths: ['src/a.ts'] }]);
+    // Nothing new to say on the next change of another tab's order.
+    ws.of('mac/s1').open({ kind: 'file', path: 'src/a.ts' });
+    await flush();
+    expect(mac.calls('files.watch')).toHaveLength(1);
+  });
+
+  it('a chat moved where it already has tabs keeps those (and their edits), and adds its own', async () => {
+    const { ws } = make();
+    const there = ws.of('mac/s1');
+    const kept = there.open({ kind: 'file', path: 'b.ts' });
+    there.doc(kept)!.edit('mine\n');
+    const here = ws.of('pc/s1');
+    here.open({ kind: 'file', path: 'b.ts' });
+    const a = here.open({ kind: 'file', path: 'a.ts' });
+    ws.retarget('pc/s1', 'mac/s1');
+    const moved = ws.find('mac/s1')!;
+    expect(moved.tabs.map((t) => t.id)).toEqual(['chat', kept, a]);
+    expect(moved.active).toBe(a);
+    expect(moved.doc(kept)?.dirty).toBe(true);
+    expect(ws.find('pc/s1')).toBeUndefined();
+  });
+
   it('a change on disk reaches the open file of that chat', async () => {
     const { ws, files, change, emit } = make();
     files.set('a.ts', 'one\n');
@@ -314,5 +355,47 @@ describe('tab labels', () => {
       'src/y/b.ts': 'y/b.ts',
       'c.ts': 'c.ts',
     });
+  });
+});
+
+describe('quitting with unsaved files', () => {
+  it('nothing unsaved: quits without a question', () => {
+    const { ws, ask } = make();
+    ws.of(CHAT).open({ kind: 'file', path: 'a.ts' });
+    expect(ws.confirmQuit()).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('asks first, naming the files; No keeps the app', async () => {
+    const { ws, ask } = make(false);
+    const w = ws.of(CHAT);
+    w.doc(w.open({ kind: 'file', path: 'src/a.ts' }))!.edit('mine\n');
+    expect(await ws.confirmQuit()).toBe(false);
+    expect(ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Quit with unsaved files?',
+        description: 'Your changes to a.ts will be lost.',
+        confirmLabel: 'Quit without saving',
+      }),
+    );
+    expect(await ws.confirmQuit('update')).toBe(false);
+    expect(ask).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Update with unsaved files?' }),
+    );
+    expect(ws.unsavedNames()).toEqual(['a.ts']);
+  });
+
+  it("the tray's Quit: heard at once, the window shown only to ask, quit only on yes", async () => {
+    const log: string[] = [];
+    const heard = async (ask: boolean) => void log.push(`heard ask=${ask}`);
+    const quit = async () => void log.push('quit');
+    await answerQuit(() => true, heard, quit);
+    expect(log).toEqual(['heard ask=false', 'quit']);
+    log.length = 0;
+    await answerQuit(async () => false, heard, quit);
+    expect(log).toEqual(['heard ask=true']);
+    log.length = 0;
+    await answerQuit(async () => true, heard, quit);
+    expect(log).toEqual(['heard ask=true', 'quit']);
   });
 });

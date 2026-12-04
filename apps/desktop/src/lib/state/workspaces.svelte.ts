@@ -12,6 +12,10 @@ import type { TabsState } from './tabs.svelte';
 
 /** `uiState` key of every chat's own tabs (stored on the local service, like the chat tabs). */
 export const WORKSPACES_KEY = 'workspaces';
+/** A question the dialog asks: its confirm button, Cancel, and maybe a third answer. */
+export type Choice = Question & { alternative?: string };
+export type Answer = 'confirm' | 'alternative' | 'cancel';
+
 /** The chat's own tab: always there, always first. */
 export const CHAT_TAB = 'chat';
 /** Saves wait this long after the last change (a drag moves a tab many times). */
@@ -176,6 +180,24 @@ export class Workspace {
     }
   };
 
+  /**
+   * Adds stored tabs to these (a chat moved where it already had tabs): the
+   * tabs here stay, with their edits; the others come after, and the stored
+   * active tab is shown.
+   */
+  adopt = (s: Stored): void => {
+    const tabs = [...this.tabs];
+    for (const t of s.tabs) {
+      const id = tabIdOf(t);
+      if (tabs.some((x) => x.id === id)) continue;
+      this.add(t);
+      tabs.push({ id, ...t });
+    }
+    this.tabs = tabs;
+    if (tabs.some((t) => t.id === s.active)) this.active = s.active;
+    this.split ??= s.split;
+  };
+
   /** Restores stored tabs (no save). */
   restore = (s: Stored): void => {
     const tabs: WorkspaceTab[] = [CHAT];
@@ -256,6 +278,11 @@ export class Workspace {
 export type WorkspacesOptions = {
   /** The client of a chat's machine; null while it isn't connected. */
   apiFor: (machineId: string) => Api | null;
+  /**
+   * The machine's client even while it is away, to hear it connect (default:
+   * `apiFor`); null when there is none yet.
+   */
+  clientFor?: (machineId: string) => Api | null;
   /** The machine serves `files.*` (protocol 17). */
   supports?: (machineId: string) => boolean;
   /** How a question is asked; default: the app's dialog (`question`). */
@@ -272,14 +299,14 @@ export type WorkspacesOptions = {
 export class WorkspacesState {
   restored = $state(false);
   /** The question on screen (an unsaved-edits confirmation), answered by `answer`. */
-  question = $state<Question | null>(null);
+  question = $state<Choice | null>(null);
 
   private readonly all = new Map<string, Workspace>();
   private local: Api | null = null;
   private opts: WorkspacesOptions = { apiFor: () => null };
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly listening = new WeakSet<Api>();
-  private pendingAnswer: ((yes: boolean) => void) | null = null;
+  private pendingAnswer: ((a: Answer) => void) | null = null;
 
   init = (local: Api, opts: WorkspacesOptions): void => {
     this.local = local;
@@ -289,19 +316,50 @@ export class WorkspacesState {
   apiFor = (machineId: string): Api | null => this.opts.apiFor(machineId);
 
   /** Asks the user (the dialog, or the injected `ask`). */
-  ask: Ask = (q) => {
-    if (this.opts.ask) return this.opts.ask(q);
-    this.pendingAnswer?.(false);
+  ask: Ask = (q) => (this.opts.ask ? this.opts.ask(q) : this.pose(q).then((a) => a === 'confirm'));
+
+  /** Asks with a third answer (`alternative`, beside the confirm button and Cancel). */
+  choose = (q: Choice): Promise<Answer> => this.pose(q);
+
+  private pose = (q: Choice): Promise<Answer> => {
+    this.pendingAnswer?.('cancel');
     this.question = q;
     return new Promise((resolve) => (this.pendingAnswer = resolve));
   };
 
-  /** The dialog's answer to `question`. */
-  answer = (yes: boolean): void => {
+  /** The dialog's answer to `question`: its confirm button (true), Cancel (false) or the alternative. */
+  answer = (a: boolean | 'alternative'): void => {
     const resolve = this.pendingAnswer;
     this.pendingAnswer = null;
     this.question = null;
-    resolve?.(yes);
+    resolve?.(a === true ? 'confirm' : a === false ? 'cancel' : 'alternative');
+  };
+
+  /**
+   * Before a chat moves to another machine: its unsaved files are saved
+   * (where they are), or dropped, as the user says; false: Cancel, or a save
+   * that didn't go through (its tab says why).
+   */
+  beforeMove = (chatKey: string, machineName: string): true | Promise<boolean> => {
+    const docs = this.all.get(chatKey)?.unsaved() ?? [];
+    return docs.length === 0 || this.saveBeforeMove(docs, machineName);
+  };
+
+  private saveBeforeMove = async (docs: FileDoc[], machineName: string): Promise<boolean> => {
+    const names = docs.map((d) => d.name);
+    const answer = await this.choose({
+      title:
+        docs.length === 1
+          ? `Save ${names[0]} before moving?`
+          : `Save ${docs.length} files before moving?`,
+      description: `Your changes to ${namesText(names)} aren't saved. Saving writes them on ${machineName}; moving without saving drops them.`,
+      confirmLabel: 'Save and move',
+      alternative: 'Move without saving',
+    });
+    if (answer === 'cancel') return false;
+    if (answer === 'alternative') return true;
+    for (const d of docs) if (!(await d.save())) return false;
+    return true;
   };
 
   /** "Close without saving?" for these files; true to go ahead. */
@@ -357,6 +415,35 @@ export class WorkspacesState {
   /** Every open file with unsaved edits. */
   anyUnsaved = (): boolean => [...this.all.values()].some((w) => w.unsaved().length > 0);
 
+  /** The names of the files with unsaved edits, every chat's. */
+  unsavedNames = (): string[] =>
+    [...this.all.values()].flatMap((w) => w.unsaved().map((d) => d.name));
+
+  /**
+   * Before the app quits (the tray's Quit) or restarts to update: true at once
+   * when nothing is unsaved, else the user's answer.
+   */
+  confirmQuit = (reason: 'quit' | 'update' = 'quit'): true | Promise<boolean> => {
+    const names = this.unsavedNames();
+    if (names.length === 0) return true;
+    const lost = `Your changes to ${namesText(names)} will be lost.`;
+    return this.ask(
+      reason === 'quit'
+        ? {
+            title: 'Quit with unsaved files?',
+            description: lost,
+            confirmLabel: 'Quit without saving',
+            destructive: true,
+          }
+        : {
+            title: 'Update with unsaved files?',
+            description: `Threadgarden restarts to update. ${lost}`,
+            confirmLabel: 'Update without saving',
+            destructive: true,
+          },
+    );
+  };
+
   /** Keeps the workspaces of these chats only (the others' tabs closed). */
   keep = (chatKeys: readonly string[]): void => {
     const keys = new Set(chatKeys);
@@ -374,14 +461,17 @@ export class WorkspacesState {
   /** The chat `from` is now `to` (moved to another machine): its tabs follow. */
   retarget = (from: string, to: string): void => {
     const w = this.all.get(from);
-    if (!w || this.all.has(to)) return;
+    if (!w || from === to) return;
     const s = w.stored();
     this.all.delete(from);
     this.statuses.delete(from);
     if (s) {
-      // The new machine is told which files to watch (the old one let go with the move).
-      const moved = this.of(to);
-      moved.restore(s);
+      // Tabs it already has there stay (with their edits); the new machine is
+      // told which files to watch (the old one let go with the move).
+      const there = this.all.get(to);
+      const moved = there ?? this.of(to);
+      if (there) there.adopt(s);
+      else moved.restore(s);
       this.syncWatch(moved);
     }
     this.scheduleSave();
@@ -421,15 +511,17 @@ export class WorkspacesState {
    * chat's watches then).
    */
   listen = (machineId: string): void => {
-    const api = this.opts.apiFor(machineId);
+    const api = (this.opts.clientFor ?? this.opts.apiFor)(machineId);
     if (!api || this.listening.has(api)) return;
     this.listening.add(api);
     api.on('files.changed', (e) => {
       this.all.get(`${machineId}/${e.sessionId}`)?.diskChanged(e.path, e.version);
     });
+    // Connected (again): every open file there is watched, whatever was said before.
     api.onOpen(() => {
       for (const w of this.all.values()) {
-        if (w.machineId === machineId && w.watched.length > 0) this.sendWatch(w, w.watched);
+        if (w.machineId === machineId && (w.watched.length > 0 || w.paths().length > 0))
+          this.syncWatch(w, true);
       }
     });
     api.on('sessions.changed', (e) => {
@@ -464,6 +556,12 @@ export class WorkspacesState {
     this.rewatching.add(chatKey);
   };
 
+  /** A machine's client may be there now: its open files are watched (it connected already) or will be. */
+  listenFor = (machineId: string): void => {
+    this.listen(machineId);
+    for (const w of this.all.values()) if (w.machineId === machineId) this.syncWatch(w);
+  };
+
   /** A workspace's tabs changed: saved, and the files it watches follow. */
   changed = (w: Workspace, o: { watch?: boolean } = {}): void => {
     if (o.watch !== false) this.syncWatch(w);
@@ -478,12 +576,14 @@ export class WorkspacesState {
     this.sendWatch(w, paths);
   };
 
+  /** Sends `files.watch`; not recorded as said unless it went (the machine away: once it connects). */
   private sendWatch = (w: Workspace, paths: string[]): void => {
-    w.watched = paths;
-    if (this.opts.supports && !this.opts.supports(w.machineId)) return;
     this.listen(w.machineId);
+    if (this.opts.supports && !this.opts.supports(w.machineId)) return;
     const api = this.opts.apiFor(w.machineId);
-    if (api) quietly(api.request('files.watch', { sessionId: w.sessionId, paths }));
+    if (!api) return;
+    w.watched = paths;
+    quietly(api.request('files.watch', { sessionId: w.sessionId, paths }));
   };
 
   private scheduleSave = (): void => {
@@ -520,13 +620,16 @@ export const wireWorkspaces = (
     local: Api;
     tabs: TabsState;
     scopes: Pick<Scopes, 'get'>;
-    machines: Pick<MachinesState, 'get'>;
+    machines: Pick<MachinesState, 'get' | 'onAdded'>;
   },
 ): void => {
   w.init(d.local, {
     apiFor: (id) => (machineAway(d.machines, id) ? null : (d.scopes.get(id)?.api ?? null)),
+    clientFor: (id) => d.scopes.get(id)?.api ?? null,
     supports: (id) => supportsFiles(d.machines.get(id)),
   });
+  // A machine paired (or listed) after its chats' tabs came back: heard from once its client is there.
+  d.machines.onAdded((m) => queueMicrotask(() => w.listenFor(m.id)));
   d.tabs.setGuard(w.guardChats, w.retarget);
   d.tabs.subscribe(() => {
     if (d.tabs.restored && w.restored) w.keep(d.tabs.open);

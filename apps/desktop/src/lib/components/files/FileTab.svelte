@@ -15,7 +15,7 @@
   import { editorColorStyle } from '#lib/editor/palette.js';
   import type { FileDoc } from '#lib/files/file-doc.svelte.js';
   import { fileProblemText } from '#lib/files/messages.js';
-  import { opensAsProgram, parentOf, sizeText } from '#lib/files/paths.js';
+  import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
   import { isPhone } from '#lib/native.js';
@@ -59,10 +59,13 @@
   /** The revision of the text the editor shows. */
   let shown = -1;
 
+  // A file (newly) shown: read once, or, shown again, anything that changed while nobody watched.
   $effect(() => {
-    void doc.ensure();
-    // Shown again: anything that changed while nobody watched comes in.
-    if (untrack(() => doc.status) === 'ready') void doc.revalidate();
+    const d = doc;
+    untrack(() => {
+      if (d.status === 'ready') void d.revalidate();
+      else void d.ensure();
+    });
   });
 
   const editable = $derived(doc.status === 'ready' && doc.kind === 'text');
@@ -77,9 +80,12 @@
     let made: EditorHandle | null = null;
     untrack(() => {
       editorProblem = null;
+      /** The revision of the text the editor is made with (a reload may land while it's made). */
+      let madeAt = -1;
       loadEditor()
-        .then((m) =>
-          m.createEditor({
+        .then((m) => {
+          madeAt = doc.revision;
+          return m.createEditor({
             parent: el,
             path: doc.path,
             name: doc.name,
@@ -94,12 +100,13 @@
               line = l;
               column = c;
             },
-          }),
-        )
+          });
+        })
         .then((e) => {
           if (gone) return e.destroy();
           made = e;
-          shown = doc.revision;
+          // Newer text since (a reload): the effect below shows it.
+          shown = madeAt;
           e.scrollTop = doc.scrollTop;
           editor = e;
         })
@@ -152,7 +159,7 @@
     if (canSave) save();
   };
 
-  const program = $derived(opensAsProgram(doc.path));
+  const program = $derived(showsInFolder(doc.path));
   const openOutside = async (): Promise<void> => {
     openProblem = null;
     try {

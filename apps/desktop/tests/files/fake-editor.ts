@@ -19,12 +19,17 @@ export type FakeEditor = {
 export const editors: FakeEditor[] = [];
 export const diffs: { options: DiffOptions; destroyed: boolean }[] = [];
 
+/** While set, `createEditor` waits for it (as the real one waits for its language). */
+export const editorGate: { hold: Promise<void> | null } = { hold: null };
+
 export const resetFakes = (): void => {
   editors.length = 0;
   diffs.length = 0;
+  editorGate.hold = null;
 };
 
 const createEditor = async (o: EditorOptions) => {
+  if (editorGate.hold) await editorGate.hold;
   const textarea = document.createElement('textarea');
   textarea.setAttribute('aria-label', `Contents of ${o.name}`);
   textarea.value = o.text;

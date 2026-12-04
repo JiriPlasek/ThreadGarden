@@ -62,17 +62,38 @@ export const sizeText = (bytes: number): string => {
 };
 
 /**
- * Extensions whose default app can run code: "Open in editor" shows such a
- * file in its folder instead. As src-tauri/src/project_files.rs's `RUNNABLE`.
+ * Extensions whose default app only shows the file: "Open in editor" opens
+ * these; anything else (a script, a program, a kind nobody listed) is shown
+ * in its folder. As src-tauri/src/project_files.rs's `OPENABLE`.
  */
-const RUNNABLE = new Set(
+export const OPENABLE: ReadonlySet<string> = new Set(
   (
-    'exe com bat cmd msi msc msp scr cpl pif lnk url reg inf ps1 psm1 psd1 vbs vbe js jse mjs cjs ' +
-    'wsf wsh hta jar app command tool sh bash zsh csh ksh fish run bin appimage desktop py pyw rb ' +
-    'pl php scpt applescript workflow action pkg dmg deb rpm apk appx msix application gadget ' +
-    'settingcontent-ms library-ms scf xbap website'
+    'txt md markdown mdx rst adoc org log csv tsv json jsonc json5 yaml yml toml ini cfg conf ' +
+    'properties env xml xsd html htm css scss sass less lock diff patch tex bib srt vtt ts tsx ' +
+    'mts cts jsx vue svelte astro c h cc cpp cxx hpp hh hxx rs go java kt kts swift m mm cs fs ' +
+    'dart scala clj cljs edn ex exs erl hrl hs elm ml mli zig nim lua r sql graphql gql proto ' +
+    'prisma tf tfvars hcl gradle cmake mk sol ' +
+    'png jpg jpeg gif webp bmp ico svg tif tiff avif heic ' +
+    'pdf doc docx xls xlsx ppt pptx odt ods odp rtf ' +
+    'mp3 wav ogg oga flac m4a aac opus mp4 m4v mov webm mkv avi'
   ).split(' '),
 );
 
-/** Opening this file with its default app could run it (it is shown in its folder instead). */
-export const opensAsProgram = (path: string): boolean => RUNNABLE.has(extensionOf(path));
+/** Files without an extension that open, by name (lower case). As `OPENABLE_NAMES` there. */
+export const OPENABLE_NAMES: ReadonlySet<string> = new Set(
+  'makefile dockerfile license licence readme changelog authors contributors notice copying gemfile procfile'.split(
+    ' ',
+  ),
+);
+
+/**
+ * "Open in editor" shows this file in its folder instead of opening it (it
+ * isn't a kind known to be a document; the app also does so for an
+ * executable file, which only it can tell).
+ */
+export const showsInFolder = (path: string): boolean => {
+  const ext = extensionOf(path);
+  if (ext) return !OPENABLE.has(ext);
+  const name = baseName(path).toLowerCase();
+  return !(name.startsWith('.') || OPENABLE_NAMES.has(name));
+};

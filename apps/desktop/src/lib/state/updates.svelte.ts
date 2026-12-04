@@ -30,6 +30,8 @@ export type UpdatesDeps = {
   stopLocalService(): Promise<void>;
   /** Starts (or finds) This PC's service again and reconnects, after a failed install. */
   restoreLocalService(): Promise<void>;
+  /** Unsaved files: asks before the app restarts (true at once when there are none). */
+  confirmQuit?: () => true | Promise<boolean>;
   now?: () => number;
 };
 
@@ -145,6 +147,13 @@ export class UpdatesState {
     const deps = this.deps;
     const handle = this.handle;
     if (!deps || !handle || !this.canSelfUpdate) return;
+    // The app restarts at the end: unsaved files are asked about first.
+    const go = deps.confirmQuit?.() ?? true;
+    if (go !== true) {
+      if (!(await go)) return;
+      // While it asked, the update may have changed or begun installing.
+      if (this.handle !== handle || this.busyInstalling) return;
+    }
     this.lastError = null;
     this.phase = 'downloading';
     this.progress = 0;

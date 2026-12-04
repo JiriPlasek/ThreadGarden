@@ -183,10 +183,18 @@ async fn power_password_clear(machine_id: String) -> Result<(), String> {
     blocking(move || secrets::power_password_clear(&machine_id)).await
 }
 
-/// Exits the app only; the service and its agents keep running.
+/// Exits the app only; the service and its agents keep running. The UI asks
+/// about unsaved files before it calls this (the tray's Quit goes through it).
 #[tauri::command]
 fn app_quit(app: AppHandle) {
     app.exit(0);
+}
+
+/// The UI heard the tray's Quit (`tray://quit`); `ask`: it asks about unsaved files first.
+#[cfg(desktop)]
+#[tauri::command]
+fn app_quit_heard(app: AppHandle, id: u64, ask: bool) {
+    tray::quit_heard(&app, id, ask);
 }
 
 /// An image from the latest file drop on the window, for the composer (ruling R24).
@@ -268,6 +276,7 @@ pub fn run() {
             power_password_set,
             power_password_clear,
             app_quit,
+            app_quit_heard,
             set_tray_needs_you,
             read_dropped_image,
             install_kind,

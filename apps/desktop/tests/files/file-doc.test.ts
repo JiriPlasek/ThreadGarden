@@ -252,6 +252,76 @@ describe('a file tab: changes on disk', () => {
     expect(doc.dirty).toBe(false);
   });
 
+  /** Holds each `files.read` until `release()`: a reload in flight. */
+  const slowReads = (f: ReturnType<typeof make>) => {
+    const read = f.handlers['files.read']!;
+    const waiting: Array<() => void> = [];
+    f.handlers['files.read'] = async (p) => {
+      const r = read(p); // what is on disk when the read starts
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return r;
+    };
+    return {
+      release: async () => {
+        waiting.splice(0).forEach((r) => r());
+        await new Promise((r) => setTimeout(r, 5));
+      },
+      started: () => waiting.length,
+    };
+  };
+
+  it('typing while a quiet reload is out keeps the typing, and shows the bar', async () => {
+    const f = make();
+    const { doc, files, change } = f;
+    files.set('src/a.ts', 'one\n');
+    await doc.load();
+    const slow = slowReads(f);
+    doc.diskChanged(change('src/a.ts', 'two\n'));
+    await vi.waitFor(() => expect(slow.started()).toBe(1));
+    doc.edit('one, mine\n');
+    await slow.release();
+    expect(String(doc.text)).toBe('one, mine\n');
+    expect(doc.dirty).toBe(true);
+    expect(doc.disk).toBe('changed');
+    // Save is refused (the edits apply to the old version), never silent.
+    expect(await doc.save()).toBe(false);
+    expect(files.get('src/a.ts')).toBe('two\n');
+  });
+
+  it('Reload while a quiet reload is out still drops my edits', async () => {
+    const f = make();
+    const { doc, files, change } = f;
+    files.set('src/a.ts', 'one\n');
+    await doc.load();
+    const slow = slowReads(f);
+    doc.diskChanged(change('src/a.ts', 'two\n'));
+    await vi.waitFor(() => expect(slow.started()).toBe(1));
+    doc.edit('one, mine\n');
+    const reloading = doc.reload();
+    await slow.release();
+    await reloading;
+    expect(String(doc.text)).toBe('two\n');
+    expect(doc.dirty).toBe(false);
+    expect(doc.disk).toBe('same');
+  });
+
+  it('a second change while a reload is out is read too', async () => {
+    const f = make();
+    const { doc, files, change } = f;
+    files.set('src/a.ts', 'one\n');
+    await doc.load();
+    const slow = slowReads(f);
+    doc.diskChanged(change('src/a.ts', 'two\n'));
+    await vi.waitFor(() => expect(slow.started()).toBe(1));
+    doc.diskChanged(change('src/a.ts', 'three\n'));
+    await slow.release();
+    await vi.waitFor(() => expect(slow.started()).toBe(1));
+    await slow.release();
+    expect(String(doc.text)).toBe('three\n');
+    expect(doc.version).toBe(f.versionOf('src/a.ts'));
+    expect(doc.disk).toBe('same');
+  });
+
   it('deleted on disk: Save puts it back after a question', async () => {
     const { doc, files, change, ask, calls } = make();
     files.set('src/a.ts', 'one\n');

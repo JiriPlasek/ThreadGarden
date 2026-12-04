@@ -373,6 +373,32 @@ export const quitApp = async (): Promise<void> => {
   if (isTauri) await invoke('app_quit');
 };
 
+/**
+ * The tray's Quit, answered: says it was heard at once (`ask`: the window is
+ * shown for a question), then quits once `confirm` says so. The shell quits
+ * by itself when no answer comes.
+ */
+export const answerQuit = async (
+  confirm: () => true | Promise<boolean>,
+  heard: (ask: boolean) => Promise<void>,
+  quit: () => Promise<void>,
+): Promise<void> => {
+  const answer = confirm();
+  await heard(answer !== true).catch(() => {});
+  if (await answer) await quit();
+};
+
+/**
+ * The tray's "Quit Threadgarden (keep agents running)": `confirm` decides (it
+ * asks about unsaved files). Resolves to an unsubscribe function.
+ */
+export const onTrayQuit = async (confirm: () => true | Promise<boolean>): Promise<() => void> =>
+  desktopTauri
+    ? listen<number>('tray://quit', (e) =>
+        answerQuit(confirm, (ask) => invoke('app_quit_heard', { id: e.payload, ask }), quitApp),
+      )
+    : () => {};
+
 export const setAutostart = async (on: boolean): Promise<void> => {
   if (!desktopTauri) return;
   const autostart = await import('@tauri-apps/plugin-autostart');

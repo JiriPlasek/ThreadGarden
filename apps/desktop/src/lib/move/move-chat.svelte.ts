@@ -23,6 +23,7 @@ import type { PowerState } from '../state/power.svelte';
 import { chatKey, type ChatRef } from '../state/refs';
 import type { Scopes } from '../state/scope';
 import type { TabsState } from '../state/tabs.svelte';
+import type { WorkspacesState } from '../state/workspaces.svelte';
 import { moveNote } from './note';
 
 /** How long a move waits for an Off target it turned on to come up (ruling R1). */
@@ -66,6 +67,8 @@ export type MarkApp = {
 export type MoveApp = MarkApp & {
   machines: Pick<MachinesState, 'get' | 'shown'>;
   power: Pick<PowerState, 'turnOn' | 'config' | 'error'>;
+  /** The chat's open files: unsaved edits are saved or dropped first, as the user says. */
+  workspaces?: Pick<WorkspacesState, 'beforeMove'>;
 };
 
 export type MoveOptions = {
@@ -557,6 +560,14 @@ export class MoveChat {
       targetName,
     );
     if (refused) return this.fail(refused);
+    // Unsaved files of the chat: saved, dropped, or the move waits (Cancel).
+    const asked = this.app.workspaces?.beforeMove(chatKey(ref), sourceName) ?? true;
+    if (asked !== true) {
+      // Busy while it asks: a second Move now is ignored.
+      this.busy = true;
+      const go = await asked.finally(() => (this.busy = false));
+      if (!go || this.prepared !== prepared) return;
+    }
     const source = this.app.scopes.get(ref.machineId)?.api;
     if (!source) return this.fail(`${sourceName} is not paired`);
     const move: Move = {

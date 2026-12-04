@@ -11,12 +11,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
+import ServiceDialogs from '../../src/lib/components/ServiceDialogs.svelte';
 import WorkspaceAsk from '../../src/lib/components/files/WorkspaceAsk.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import { ACTIVITY_KEY, FILES_KEY } from '../../src/lib/state/settings.svelte';
 import { LOCAL, here, machineInfo, setup, summary } from '../layout/harness';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
-import { diffs, editors, resetFakes } from './fake-editor';
+import { diffs, editorGate, editors, resetFakes } from './fake-editor';
 
 vi.mock('../../src/lib/editor/load', () => import('./fake-editor'));
 vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
@@ -386,6 +387,101 @@ describe('file tabs', () => {
     expect((server.calls('files.write')[0]!.params as { content: string }).content).toBe(
       '# Hi\r\nworld\r\n',
     );
+  });
+
+  it('a question with a third answer: each button answers it', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { app } = await renderChat();
+    const q = {
+      title: 'Save a.ts before moving?',
+      description: 'x',
+      confirmLabel: 'Save and move',
+      alternative: 'Move without saving',
+    };
+    for (const [button, answer] of [
+      ['Move without saving', 'alternative'],
+      ['Save and move', 'confirm'],
+      ['Cancel', 'cancel'],
+    ] as const) {
+      const asked = app.workspaces.choose(q);
+      const dialog = await screen.findByRole('alertdialog', { name: q.title });
+      await user.click(within(dialog).getByRole('button', { name: button }));
+      expect(await asked).toBe(answer);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    }
+  });
+
+  it('Quit completely names the files whose changes would be lost', async () => {
+    const { app, workspace, context } = await renderChat();
+    render(ServiceDialogs, { context });
+    const id = workspace.open({ kind: 'file', path: 'README.md' });
+    await workspace.doc(id)!.load();
+    workspace.doc(id)!.edit('# Mine\n');
+    app.lifecycle.dialog = 'quitAll';
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Quit Threadgarden completely?',
+    });
+    expect(within(dialog).getByText('Unsaved changes to README.md will be lost.')).toBeTruthy();
+  });
+
+  it('reads a file once when its tab opens', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await renderChat();
+    await openPanel(user);
+    await openFile(user, 'README.md');
+    await new Promise((r) => setTimeout(r, 30));
+    const reads = server
+      .calls('files.read')
+      .filter((c) => (c.params as { path: string }).path === 'README.md');
+    expect(reads).toHaveLength(1);
+  });
+
+  it('a file that fails to read is read once, until Try again', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server, workspace } = await renderChat();
+    workspace.open({ kind: 'file', path: 'gone.ts' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 50));
+    const reads = () =>
+      server.calls('files.read').filter((c) => (c.params as { path: string }).path === 'gone.ts');
+    expect(reads()).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(reads()).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(reads()).toHaveLength(2);
+  });
+
+  it('a reload while the editor is still being made shows the new text, and saves over it', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server, touch, project } = await renderChat();
+    let release: () => void = () => {};
+    editorGate.hold = new Promise<void>((r) => (release = r));
+    await openPanel(user);
+    await user.click(row('README.md'));
+    await waitFor(() =>
+      expect(
+        server.calls('files.read').some((c) => (c.params as { path: string }).path === 'README.md'),
+      ).toBe(true),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    touch('README.md', '# Changed\n');
+    await waitFor(() =>
+      expect(
+        server
+          .calls('files.read')
+          .filter((c) => (c.params as { path: string }).path === 'README.md'),
+      ).toHaveLength(2),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    release();
+    await waitFor(() => expect(editors.at(-1)?.options.path).toBe('README.md'));
+    const ed = editors.at(-1)!;
+    await waitFor(() => expect(ed.textarea.value).toBe('# Changed\n'));
+
+    typeInto(ed.textarea, '# Changed, mine\n');
+    await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await waitFor(() => expect(server.calls('files.write')).toHaveLength(1));
+    expect(project.files['README.md']).toBe('# Changed, mine\n');
   });
 
   it('reloads a file without edits when it changes on disk', async () => {

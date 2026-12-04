@@ -35,8 +35,10 @@
   let view = $state.raw<DiffHandle | null>(null);
   let viewProblem = $state<string | null>(null);
 
+  // Read once per diff shown (its status isn't tracked: an error waits for Try again).
   $effect(() => {
-    void doc.ensure();
+    const d = doc;
+    untrack(() => void d.ensure());
   });
 
   const before = $derived(doc.status === 'ready' ? doc.before : null);

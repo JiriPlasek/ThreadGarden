@@ -1,6 +1,9 @@
 //! The tray icon (spec §4.2): closing the window hides it here; the menu
-//! reopens it, quits the app only, or asks the UI to confirm stopping work.
+//! reopens it, quits the app only (once the UI has asked about unsaved
+//! files), or asks the UI to confirm stopping work.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -9,6 +12,46 @@ const TRAY_ID: &str = "threadgarden";
 /// Emitted to the webview; the UI confirms, then calls the service.
 pub const EVENT_STOP_ALL: &str = "tray://stop-all";
 pub const EVENT_QUIT_ALL: &str = "tray://quit-all";
+/// Quit: the UI asks about unsaved files, then calls `app_quit` (payload: the request's id).
+pub const EVENT_QUIT: &str = "tray://quit";
+/// How long the UI has to say it heard a Quit before the app quits anyway.
+const QUIT_ANSWER: Duration = Duration::from_secs(2);
+static QUIT_ASKED: AtomicU64 = AtomicU64::new(0);
+static QUIT_HEARD: AtomicU64 = AtomicU64::new(0);
+
+/// Quit (keep agents running): the UI may ask about unsaved files first. With
+/// no window to ask in, or no answer from it (still loading, stuck), the app
+/// quits at once.
+fn quit<R: Runtime>(app: &AppHandle<R>) {
+    let id = QUIT_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+    if app.get_webview_window("main").is_none() || app.emit(EVENT_QUIT, id).is_err() {
+        app.exit(0);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(QUIT_ANSWER);
+        if !heard(id) {
+            app.exit(0);
+        }
+    });
+}
+
+/// The UI heard Quit request `id`; `ask`: it asks about unsaved files, in the window.
+pub fn quit_heard<R: Runtime>(app: &AppHandle<R>, id: u64, ask: bool) {
+    note_heard(id);
+    if ask {
+        show_main_window(app);
+    }
+}
+
+fn note_heard(id: u64) {
+    QUIT_HEARD.fetch_max(id, Ordering::SeqCst);
+}
+
+fn heard(id: u64) -> bool {
+    QUIT_HEARD.load(Ordering::SeqCst) >= id
+}
 
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
@@ -61,7 +104,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 show_main_window(app);
                 let _ = app.emit(EVENT_QUIT_ALL, ());
             }
-            "quit" => app.exit(0),
+            "quit" => quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -101,6 +144,18 @@ pub fn set_needs_you<R: Runtime>(app: &AppHandle<R>, count: u32) -> tauri::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quit_counts_as_heard_once_the_ui_says_so() {
+        let id = QUIT_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(!heard(id));
+        note_heard(id);
+        assert!(heard(id));
+        // An answer to an older request is not one to this one.
+        let next = QUIT_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
+        note_heard(id);
+        assert!(!heard(next));
+    }
 
     #[test]
     fn tooltip_counts_chats_waiting() {

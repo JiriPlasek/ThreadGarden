@@ -149,6 +149,7 @@ const run = async (): Promise<void> => {
       appVersion,
       stopLocalService: lifecycle.stopLocalService,
       restoreLocalService: lifecycle.startLocalService,
+      confirmQuit: () => workspaces.confirmQuit('update'),
     });
   }
   await connectTo(await serviceConnection());

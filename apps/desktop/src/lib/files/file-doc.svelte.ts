@@ -97,6 +97,10 @@ export class FileDoc {
   /** A change notice that came while saving: judged once the save answered. */
   private lateNotice: { version: string | null } | null = null;
   private loading: Promise<void> | null = null;
+  /** A change notice that came while reading: judged once the read is done. */
+  private noticeWhileLoading: { version: string | null } | null = null;
+  /** Reload was asked for: the read out replaces the text even over edits. */
+  private replaceWanted = false;
   private readonly api: () => Api | null;
   private readonly ask: Ask;
 
@@ -122,7 +126,22 @@ export class FileDoc {
   }
 
   /** Reads the file (once at a time); edits are dropped. */
-  load = (): Promise<void> => (this.loading ??= this.read().finally(() => (this.loading = null)));
+  load = (): Promise<void> => this.startRead(false);
+
+  /**
+   * Reads the file after a change on disk, for a tab without edits: edits
+   * typed while it is out are kept (the bar shows instead).
+   */
+  private quietLoad = (): Promise<void> => this.startRead(true);
+
+  private startRead = (quiet: boolean): Promise<void> =>
+    (this.loading ??= this.read(quiet).finally(() => {
+      this.loading = null;
+      this.replaceWanted = false;
+      const late = this.noticeWhileLoading;
+      this.noticeWhileLoading = null;
+      if (late) this.diskChanged(late.version);
+    }));
 
   /** Loads the file unless it is loaded or loading. */
   ensure = (): Promise<void> =>
@@ -161,6 +180,7 @@ export class FileDoc {
   /** "Changed on disk" → Reload: the file as it is now, the edits dropped. */
   reload = async (): Promise<void> => {
     this.overwrite = undefined;
+    this.replaceWanted = true;
     await this.load();
   };
 
@@ -256,10 +276,15 @@ export class FileDoc {
       this.lateNotice = { version };
       return;
     }
+    if (this.loading) {
+      // The read out may have started before this change: judged again once it's in.
+      this.noticeWhileLoading = { version };
+      return;
+    }
     if (version !== null && version === this.version) return;
     if (this.overwrite !== undefined && version === this.overwrite) return;
     if (this.status !== 'ready') {
-      if (!this.loading) void this.load();
+      void this.load();
       return;
     }
     if (!this.dirty && this.overwrite === undefined) {
@@ -268,14 +293,14 @@ export class FileDoc {
         this.version = null;
         return;
       }
-      void this.load();
+      void this.quietLoad();
       return;
     }
     this.overwrite = undefined;
     this.disk = version === null ? 'deleted' : 'changed';
   };
 
-  private read = async (): Promise<void> => {
+  private read = async (quiet: boolean): Promise<void> => {
     const api = this.api();
     if (!api) {
       this.status = 'error';
@@ -285,6 +310,11 @@ export class FileDoc {
     if (this.status !== 'ready') this.status = 'loading';
     try {
       const c = await api.request('files.read', { sessionId: this.sessionId, path: this.path });
+      if (quiet && !this.replaceWanted && this.status === 'ready' && this.dirty) {
+        // Typed while the read was out: the typing stays, over the version it applies to.
+        if (c.version !== this.version) this.disk = 'changed';
+        return;
+      }
       this.kind = c.kind;
       this.version = c.version;
       this.size = c.size;

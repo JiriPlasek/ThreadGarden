@@ -1,8 +1,9 @@
 //! "Open in editor" for a file of a chat on This PC (files in a chat): the
 //! system's default app opens it. The path comes from the chat's own folder
-//! and stays inside it (symlinks resolved). A file that could run as a program
-//! when opened (a script, an executable, a shortcut) is shown in its folder
-//! instead: opening it with its default app would run it.
+//! and stays inside it (symlinks resolved). Only kinds known to be documents
+//! open (text and code, images, PDF, office documents, audio and video);
+//! anything else, which could run as a program when opened (a script, an
+//! executable, a shortcut, a kind nobody listed), is shown in its folder.
 use std::path::{Component, Path, PathBuf};
 
 /// How the file is handed to the system.
@@ -14,85 +15,172 @@ pub enum Opening {
     Reveal(PathBuf),
 }
 
-/// Extensions whose default app can run code. Kept in step with the UI's
-/// `opensAsProgram` (src/lib/files/paths.ts), which labels the button.
-pub const RUNNABLE: &[&str] = &[
-    "exe",
-    "com",
-    "bat",
-    "cmd",
-    "msi",
-    "msc",
-    "msp",
-    "scr",
-    "cpl",
-    "pif",
-    "lnk",
-    "url",
-    "reg",
-    "inf",
-    "ps1",
-    "psm1",
-    "psd1",
-    "vbs",
-    "vbe",
-    "js",
-    "jse",
-    "mjs",
-    "cjs",
-    "wsf",
-    "wsh",
-    "hta",
-    "jar",
-    "app",
-    "command",
-    "tool",
-    "sh",
-    "bash",
-    "zsh",
-    "csh",
-    "ksh",
-    "fish",
-    "run",
-    "bin",
-    "appimage",
-    "desktop",
-    "py",
-    "pyw",
-    "rb",
-    "pl",
-    "php",
-    "scpt",
-    "applescript",
-    "workflow",
-    "action",
-    "pkg",
-    "dmg",
-    "deb",
-    "rpm",
-    "apk",
-    "appx",
-    "msix",
-    "application",
-    "gadget",
-    "settingcontent-ms",
-    "library-ms",
-    "scf",
-    "xbap",
-    "website",
+/// Extensions whose default app shows the file (none runs it). Kept in step
+/// with the UI's `OPENABLE` (src/lib/files/paths.ts), which labels the button.
+pub const OPENABLE: &[&str] = &[
+    // Text and code (none that a default app runs: no js, py, sh, ps1, ...).
+    "txt",
+    "md",
+    "markdown",
+    "mdx",
+    "rst",
+    "adoc",
+    "org",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "jsonc",
+    "json5",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "properties",
+    "env",
+    "xml",
+    "xsd",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "lock",
+    "diff",
+    "patch",
+    "tex",
+    "bib",
+    "srt",
+    "vtt",
+    "ts",
+    "tsx",
+    "mts",
+    "cts",
+    "jsx",
+    "vue",
+    "svelte",
+    "astro",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "cxx",
+    "hpp",
+    "hh",
+    "hxx",
+    "rs",
+    "go",
+    "java",
+    "kt",
+    "kts",
+    "swift",
+    "m",
+    "mm",
+    "cs",
+    "fs",
+    "dart",
+    "scala",
+    "clj",
+    "cljs",
+    "edn",
+    "ex",
+    "exs",
+    "erl",
+    "hrl",
+    "hs",
+    "elm",
+    "ml",
+    "mli",
+    "zig",
+    "nim",
+    "lua",
+    "r",
+    "sql",
+    "graphql",
+    "gql",
+    "proto",
+    "prisma",
+    "tf",
+    "tfvars",
+    "hcl",
+    "gradle",
+    "cmake",
+    "mk",
+    "sol",
+    // Images.
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "ico",
+    "svg",
+    "tif",
+    "tiff",
+    "avif",
+    "heic",
+    // PDF and office documents (not the macro-enabled kinds).
+    "pdf",
+    "doc",
+    "docx",
+    "xls",
+    "xlsx",
+    "ppt",
+    "pptx",
+    "odt",
+    "ods",
+    "odp",
+    "rtf",
+    // Audio and video.
+    "mp3",
+    "wav",
+    "ogg",
+    "oga",
+    "flac",
+    "m4a",
+    "aac",
+    "opus",
+    "mp4",
+    "m4v",
+    "mov",
+    "webm",
+    "mkv",
+    "avi",
 ];
 
-/// Whether opening this file with its default app could run it.
-pub fn runs_as_program(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
+/// Files without an extension that are documents, by name (lower case).
+pub const OPENABLE_NAMES: &[&str] = &[
+    "makefile",
+    "dockerfile",
+    "license",
+    "licence",
+    "readme",
+    "changelog",
+    "authors",
+    "contributors",
+    "notice",
+    "copying",
+    "gemfile",
+    "procfile",
+];
+
+/// Whether the default app only shows this file: a known kind, not executable.
+pub fn opens_safely(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if RUNNABLE.contains(&ext.as_str()) {
-        return true;
-    }
-    executable(path)
+    let known = match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) => OPENABLE.contains(&ext.to_ascii_lowercase().as_str()),
+        // A dot file (`.gitignore`, `.env`) is settings, read by its tools.
+        None => name.starts_with('.') || OPENABLE_NAMES.contains(&name.as_str()),
+    };
+    known && !executable(path)
 }
 
 #[cfg(unix)]
@@ -141,10 +229,10 @@ pub fn project_file(cwd: &str, rel: &str) -> Result<Opening, String> {
     // Plain paths for the shell (no `\\?\` prefix on Windows).
     #[cfg(windows)]
     let target = dunce::simplified(&target).to_path_buf();
-    Ok(if runs_as_program(&target) {
-        Opening::Reveal(target)
-    } else {
+    Ok(if opens_safely(&target) {
         Opening::Open(target)
+    } else {
+        Opening::Reveal(target)
     })
 }
 
@@ -194,6 +282,45 @@ mod tests {
             project_file(&cwd(&dir), "tool.js").unwrap(),
             Opening::Reveal(_)
         ));
+    }
+
+    #[test]
+    fn opens_only_what_is_known_to_be_a_document() {
+        let dir = project();
+        for name in [
+            "notes.TXT",
+            "page.html",
+            "data.json",
+            "photo.jpeg",
+            "manual.pdf",
+            "report.docx",
+            "song.mp3",
+            "clip.mp4",
+            "main.rs",
+            ".gitignore",
+            "Makefile",
+        ] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+            assert!(
+                matches!(project_file(&cwd(&dir), name).unwrap(), Opening::Open(_)),
+                "{name} should open"
+            );
+        }
+        // Anything else is shown in its folder: unknown kinds, macros, scripts.
+        for name in [
+            "thing.xyz",
+            "budget.xlsm",
+            "setup.py",
+            "install.ps1",
+            "notes",
+            "archive.tar.gz",
+        ] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+            assert!(
+                matches!(project_file(&cwd(&dir), name).unwrap(), Opening::Reveal(_)),
+                "{name} should be shown in its folder"
+            );
+        }
     }
 
     #[cfg(unix)]
