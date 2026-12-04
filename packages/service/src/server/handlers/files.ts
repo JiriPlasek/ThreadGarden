@@ -1,14 +1,16 @@
 /**
  * Router handlers for files: `@` mention suggestions (`files.suggest`), and
  * files in a chat (protocol 17, the `files` capability): browse, read and
- * save the chat's project files, what the chat changed and the earlier
- * versions, and change notices for the files a connection has open. Every
+ * save the chat's project files, format them with the project's own tools
+ * (`files-format`), what the chat changed and the earlier versions, and
+ * change notices for the files a connection has open. Every
  * path is relative to the chat's working folder and stays inside it.
  */
 import { FILES_ERRORS } from '@threadgarden/protocol';
 import type { ChatFiles } from '../../files/changes.js';
 import { readContent, writeContent } from '../../files/content.js';
 import type { FileIndex } from '../../files/file-index.js';
+import { formatContent } from '../../files/format.js';
 import { listFolder } from '../../files/listing.js';
 import type { FileWatches } from '../../files/watch.js';
 import { ServiceError, type Router } from '../router.js';
@@ -38,6 +40,9 @@ export const registerFileHandlers = (
   router.register('files.read', async (p) => readContent(await project(p.sessionId), p.path));
   router.register('files.write', async (p) =>
     writeContent(await project(p.sessionId), p.path, p.content, p.version),
+  );
+  router.register('files.format', async (p) =>
+    formatContent(await project(p.sessionId), p.path, p.content, p.eol),
   );
   router.register('files.changes', async (p) =>
     files.chatFiles.changes(p.sessionId, await project(p.sessionId)),

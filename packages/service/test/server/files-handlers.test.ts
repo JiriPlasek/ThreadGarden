@@ -6,6 +6,7 @@ import path, { join } from 'node:path';
 import {
   FILES_CAPABILITY,
   FILES_ERRORS,
+  FILES_FORMAT_CAPABILITY,
   PROTOCOL_VERSION,
   type FileChanges,
   type FileContent,
@@ -76,6 +77,45 @@ describe('files.* in the service', () => {
       client: 't',
     });
     expect(hello.machine.capabilities).toContain(FILES_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(FILES_FORMAT_CAPABILITY);
+  });
+
+  it("formats a chat's file with the project's formatter, without writing it", async () => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    put(
+      root,
+      'node_modules/prettier/package.json',
+      JSON.stringify({ name: 'prettier', bin: 'p.js' }),
+    );
+    put(
+      root,
+      'node_modules/prettier/p.js',
+      "let s = ''; process.stdin.on('data', (d) => (s += d)); process.stdin.on('end', () => process.stdout.write(s.toUpperCase()));",
+    );
+    put(root, 'src/a.ts', 'on disk\r\n');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const r = await c.call<{ content: string | null; tools: string[] }>('files.format', {
+      sessionId: 'chat-1',
+      path: 'src/a.ts',
+      content: 'mine\r\n',
+      eol: 'crlf',
+    });
+    expect(r).toEqual({ content: 'MINE\r\n', tools: ['prettier'] });
+    expect(readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('on disk\r\n');
+    const none = await c.call('files.format', {
+      sessionId: 'chat-1',
+      path: 'notes.txt',
+      content: 'x',
+      eol: 'lf',
+    });
+    expect(none).toEqual({ content: null, tools: [] });
+    expect(
+      (await c.raw('files.format', { sessionId: 'nope', path: 'a.ts', content: '', eol: 'lf' }))
+        .error?.code,
+    ).toBe(FILES_ERRORS.noProject);
   });
 
   it("lists, reads and saves a chat's files, and refuses a stale save", async () => {
