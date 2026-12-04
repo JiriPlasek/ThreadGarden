@@ -2,7 +2,8 @@
  * The top and bottom bars stay tidy with several running agents: the tabs, the
  * chat header's rows, the running-agents strip and the usage chips never spill
  * out of their boxes or overlap, at a narrow window and a normal one. The tab
- * strip and the running-agents list scroll by dragging and by the mouse wheel.
+ * strip and the running-agents list scroll by dragging and by the mouse wheel,
+ * and a drag on a tab or a chip moves it.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { chatRow, markAllSeen, openApp, resetTabs, serviceCall } from './helpers';
@@ -13,9 +14,13 @@ import { chatRow, markAllSeen, openApp, resetTabs, serviceCall } from './helpers
  */
 const AGENTS = ['session-940', 'session-941', 'session-942', 'session-943'];
 
+/** `uiState` key of the strip's dragged order (`AGENTS_ORDER_KEY`); null: the automatic order. */
+const ORDER = 'agents.order';
+
 test.beforeEach(async () => {
   await markAllSeen();
   await resetTabs();
+  await serviceCall('uiState.set', { key: ORDER, value: null });
 });
 // Ends only these chats: other specs' live chats stay live (ending one makes its
 // next message ask "Continue this chat here?").
@@ -23,6 +28,7 @@ test.afterAll(async () => {
   for (const sessionId of AGENTS) await serviceCall('chat.end', { sessionId });
   await markAllSeen();
   await resetTabs();
+  await serviceCall('uiState.set', { key: ORDER, value: null });
 });
 
 /** Opens each chat in a tab, starting its dev server unless an earlier test did. */
@@ -179,39 +185,133 @@ test('the running-agents strip and the tabs scroll by drag and by wheel', async 
   const active = page.getByRole('tab', { selected: true });
   await expect(active).toHaveAttribute('data-tab', quiet);
 
-  for (const [name, list, item] of [
-    [
-      'strip',
-      page.getByRole('list', { name: 'Running agents' }),
-      page.getByRole('list', { name: 'Running agents' }).getByRole('button').first(),
-    ],
-    ['tabs', page.getByRole('tablist', { name: 'Open chats' }), page.getByRole('tab').first()],
+  const strip = page.getByRole('list', { name: 'Running agents' });
+  const tablist = page.getByRole('tablist', { name: 'Open chats' });
+  for (const [name, list] of [
+    ['strip', strip],
+    ['tabs', tablist],
   ] as const) {
     const scroll = () => list.evaluate((el) => el.scrollLeft);
     const room = await list.evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(room, `${name} overflows`).toBeGreaterThan(40);
     await list.evaluate((el) => (el.scrollLeft = 0));
+    const first = list.locator('[data-reorder-key]').first();
+    const box = (await first.boundingBox())!;
+    const y = box.y + box.height / 2;
 
-    // A drag scrolls, and does not open the chat it started on.
-    const box = (await item.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 - 30, box.y + box.height / 2, { steps: 3 });
-    await page.mouse.move(box.x + box.width / 2 - 120, box.y + box.height / 2, { steps: 5 });
-    await page.mouse.up();
-    await expect.poll(scroll, `${name} drags`).toBeGreaterThan(20);
+    if (name === 'strip') {
+      // A drag on the space between two chips scrolls the strip.
+      const next = (await list.locator('[data-reorder-key]').nth(1).boundingBox())!;
+      const x = (box.x + box.width + next.x) / 2;
+      const hit = await page.evaluate(
+        ([px, py]) => document.elementFromPoint(px!, py!)?.getAttribute('aria-label'),
+        [x, y],
+      );
+      expect(hit, 'the press lands between the chips').toBe('Running agents');
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x - 30, y, { steps: 3 });
+      await page.mouse.move(x - 120, y, { steps: 5 });
+      await page.mouse.up();
+      await expect.poll(scroll, `${name} drags`).toBeGreaterThan(20);
+    } else {
+      // A tab held at the strip's side scrolls it until released.
+      const side = (await list.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(side.x + side.width - 4, y, { steps: 10 });
+      await expect(list.locator('[data-moving]')).toHaveCount(1);
+      await expect
+        .poll(scroll, `${name} scrolls while a tab is held at its side`)
+        .toBeGreaterThan(20);
+      await page.mouse.up();
+      await expect(list.locator('[data-moving]')).toHaveCount(0);
+    }
+    // Neither opened the chat it started on.
     await expect(active).toHaveAttribute('data-tab', quiet);
 
     // The mouse wheel scrolls it sideways.
     const before = await scroll();
-    await page.mouse.move(box.x + 10, box.y + box.height / 2);
+    await page.mouse.move(box.x + 10, y);
     await page.mouse.wheel(0, -400);
     await expect.poll(scroll, `${name} wheels`).toBeLessThan(before);
   }
 
   // A plain click still opens a chat.
-  const first = page.getByRole('list', { name: 'Running agents' }).getByRole('button').first();
+  const first = strip.getByRole('button').first();
   await first.evaluate((el) => el.scrollIntoView({ inline: 'nearest' }));
   await first.click();
   await expect(active).not.toHaveAttribute('data-tab', quiet);
+});
+
+test('a tab drags to a new place and keeps it after a reload', async ({ page }) => {
+  const ids = ['session-936', 'session-937', 'session-938'] as const;
+  await serviceCall('uiState.set', { key: 'tabs', value: { open: ids, active: ids[2] } });
+  await openApp(page);
+  const order = () =>
+    page.getByRole('tab').evaluateAll((els) => els.map((el) => el.getAttribute('data-tab')));
+  await expect.poll(order).toEqual(ids);
+  const active = page.getByRole('tab', { selected: true });
+  await expect(active).toHaveAttribute('data-tab', ids[2]);
+
+  // The first tab, dragged past the middle of the last one, goes after it.
+  const from = (await page.locator(`[role="tab"][data-tab="${ids[0]}"]`).boundingBox())!;
+  const to = (await page.locator(`[data-reorder-key$="/${ids[2]}"]`).boundingBox())!;
+  const y = from.y + from.height / 2;
+  await page.mouse.move(from.x + from.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width * 0.75, y, { steps: 10 });
+  await expect.poll(order).toEqual([ids[1], ids[2], ids[0]]);
+  await page.mouse.up();
+  // The drag opened nothing.
+  await expect(active).toHaveAttribute('data-tab', ids[2]);
+  await expect
+    .poll(async () => {
+      const { value } = await serviceCall<{ value: { open: string[] } }>('uiState.get', {
+        key: 'tabs',
+      });
+      return value.open.map((k) => k.split('/').pop());
+    })
+    .toEqual([ids[1], ids[2], ids[0]]);
+
+  await openApp(page);
+  await expect.poll(order).toEqual([ids[1], ids[2], ids[0]]);
+});
+
+test('a running agent drags to a new place in the strip and keeps it after a reload', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await openApp(page);
+  await startAgents(page);
+  const quiet = 'session-939';
+  await (await chatRow(page, quiet)).click();
+  const active = page.getByRole('tab', { selected: true });
+  await expect(active).toHaveAttribute('data-tab', quiet);
+  // Turns that are still finishing would re-sort the strip under the drag.
+  await markAllSeen();
+
+  const strip = page.getByRole('list', { name: 'Running agents' });
+  const chips = strip.locator('[data-reorder-key]');
+  const keys = () =>
+    chips.evaluateAll((els) => els.map((el) => el.getAttribute('data-reorder-key')));
+  await strip.evaluate((el) => (el.scrollLeft = 0));
+  const [a, b] = await keys();
+  const from = (await chips.nth(0).boundingBox())!;
+  const to = (await chips.nth(1).boundingBox())!;
+  const y = from.y + from.height / 2;
+  await page.mouse.move(from.x + from.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width * 0.75, y, { steps: 10 });
+  await expect.poll(async () => (await keys()).slice(0, 2)).toEqual([b, a]);
+  await page.mouse.up();
+  await expect(active).toHaveAttribute('data-tab', quiet);
+  // What is saved is the whole strip as shown.
+  const shown = await keys();
+  await expect
+    .poll(async () => (await serviceCall<{ value: unknown }>('uiState.get', { key: ORDER })).value)
+    .toEqual(shown);
+
+  await openApp(page);
+  await expect.poll(async () => (await keys()).slice(0, 2)).toEqual([b, a]);
 });

@@ -398,6 +398,52 @@ describe('tabs', () => {
     expect(seen).toEqual([[k('s3'), k('s2')]]);
   });
 
+  it('move puts a tab at a place and saves; moving it nowhere saves nothing', async () => {
+    const t = new TabsState();
+    t.init(client);
+    for (const id of ['s1', 's2', 's3']) t.openTab(id);
+    await flushAsync();
+    const saves = () => server.calls('uiState.set').length;
+    const before = saves();
+    t.move('s1', 1);
+    expect(t.open).toEqual([k('s2'), k('s1'), k('s3')]);
+    t.move('s1', 9);
+    expect(t.open).toEqual([k('s2'), k('s3'), k('s1')]);
+    t.move('s1', -1);
+    expect(t.open).toEqual([k('s1'), k('s2'), k('s3')]);
+    await flushAsync();
+    expect(saves()).toBe(before + 3);
+    expect(store.get('tabs')).toEqual({ open: [k('s1'), k('s2'), k('s3')], active: k('s3') });
+    t.move('s1', 0);
+    t.move('nope', 1);
+    await flushAsync();
+    expect(saves()).toBe(before + 3);
+    expect(t.active).toBe(k('s3'));
+  });
+
+  it('a drag moves a tab live and saves the order once, when dropped', async () => {
+    const t = new TabsState();
+    t.init(client);
+    for (const id of ['s1', 's2', 's3']) t.openTab(id);
+    await flushAsync();
+    const saves = () => server.calls('uiState.set').length;
+    const before = saves();
+    t.moveBefore(k('s1'), k('s3'));
+    expect(t.open).toEqual([k('s2'), k('s1'), k('s3')]);
+    t.moveBefore(k('s1'), null);
+    expect(t.open).toEqual([k('s2'), k('s3'), k('s1')]);
+    await flushAsync();
+    expect(saves()).toBe(before);
+    t.saveOrder();
+    await flushAsync();
+    expect(saves()).toBe(before + 1);
+    expect(store.get('tabs')).toEqual({ open: [k('s2'), k('s3'), k('s1')], active: k('s3') });
+    // A drop with nothing moved saves nothing.
+    t.saveOrder();
+    await flushAsync();
+    expect(saves()).toBe(before + 1);
+  });
+
   it('retarget swaps a tab to another machine in place, keeps it active and persists', async () => {
     const t = new TabsState();
     t.init(client);

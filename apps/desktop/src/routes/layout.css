@@ -157,7 +157,8 @@
 
 /*
  * A sideways strip with more to scroll (the tabs, the running agents): that side
- * fades out. `dragScroll` sets the data attributes; a drag shows the grabbing hand.
+ * fades out. `dragScroll` sets the data attributes; a drag shows the grabbing hand,
+ * and a tab or chip being moved is marked `data-moving`.
  */
 @layer components {
   .scroll-fade[data-scroll-start] {
@@ -179,6 +180,17 @@
   .scroll-fade[data-dragging] * {
     cursor: grabbing;
     user-select: none;
+  }
+  /* A tab or chip being dragged to a new place looks lifted (inset: the strip clips outside). */
+  .scroll-fade [data-moving] {
+    position: relative;
+    z-index: 1;
+    background-color: var(--background);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    opacity: 0.85;
+  }
+  .scroll-fade li[data-moving] {
+    border-radius: 0.25rem;
   }
 }
 

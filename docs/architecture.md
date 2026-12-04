@@ -2283,6 +2283,16 @@ Decisions made during the build that change behaviour described in the design:
 - **Running agents strip** lists every live Threadgarden chat (needs-you, working and
   idle, since an idle live chat still holds a process; idle ones that are
   archived are left out) plus external sessions that need you or are working.
+  It is sorted needs-you → working → idle until you drag a chip. Then your
+  order wins: the strip as shown is saved on drop (`uiState` key
+  `agents.order` on This PC's service, chat keys), and a chip not in it, such
+  as a chat that newly needs you, joins at the end in the usual order.
+- **Moving tabs and chips.** A drag on a chat tab or a running agent's chip
+  moves it, like browser tabs; held near a side, it scrolls the strip. A drag
+  on the empty space between them, or the mouse wheel, scrolls. Escape ends a
+  move where it is. Ctrl+Shift+Left/Right moves the focused tab. The tab
+  order is saved with the tab layout (`uiState` key `tabs`) on drop. The
+  Analytics tab stays first. Touch keeps its own scrolling and moves nothing.
 - **Messages that produce no item.** SDK messages that carry no content for
   the reader (progress, status, rate-limit and init events, the CLI's
   `command_lifecycle` frames, which only move queued messages into the

@@ -1,11 +1,18 @@
 import type { ChatStatus, ChatSummary } from '@threadgarden/protocol';
 import { quietly, type Api } from './api';
 import { mergeSorted, type MachineChat } from './merged-list.svelte';
-import { LOCAL_FALLBACK_ID } from './refs';
+import { chatKey, LOCAL_FALLBACK_ID } from './refs';
 import type { Scopes } from './scope';
+import { applyManualOrder, moveBefore } from './strip-order';
 
 /** More agents than this at once is not a realistic workload; the strip shows what fits. */
 export const AGENTS_LIMIT = 200;
+
+/**
+ * `uiState` key of the strip's order once the user dragged a chip: chat keys
+ * (see `refs.ts`). Stored on the local service (the layout belongs to this desktop).
+ */
+export const AGENTS_ORDER_KEY = 'agents.order';
 
 /** One machine's part of the strip. */
 type Feed = {
@@ -24,6 +31,8 @@ type Feed = {
  * every live Threadgarden chat (needs you, working, idle) plus external sessions that
  * need the user or are working, ordered needs-you → working → idle. With paired
  * machines (`follow`), the agents of every connected machine, each with its machine.
+ * Once the user dragged a chip, their order wins (`applyManualOrder`): the chats
+ * they placed first, any other after them in the automatic order.
  */
 export class AgentsState {
   items = $state.raw<MachineChat[]>([]);
@@ -32,10 +41,48 @@ export class AgentsState {
   /** This PC first, then the paired machines in the order they appeared. */
   private feeds: Feed[] = [];
   private localFeed: Feed | null = null;
+  /** The agents in the automatic order (needs-you → working → idle). */
+  private auto: MachineChat[] = [];
+  /** The chat keys in the order the user dragged the strip into; null until the first drag. */
+  private order: string[] | null = null;
 
   /** This PC's client; `machineId` names This PC in `items` (default `local`). */
   init = (api: Api, o: { machineId?: () => string } = {}): void => {
     this.localFeed = this.add(api, o.machineId ?? (() => LOCAL_FALLBACK_ID), true);
+  };
+
+  /** Loads the order the user last dragged the strip into; none (or unreadable): the automatic one. */
+  restoreOrder = async (): Promise<void> => {
+    const api = this.localFeed?.api;
+    if (!api) return;
+    try {
+      const { value } = await api.request('uiState.get', { key: AGENTS_ORDER_KEY });
+      if (!Array.isArray(value) || !value.every((k) => typeof k === 'string')) return;
+      this.order = value;
+      this.show();
+    } catch {
+      // The automatic order; the strip's order is a convenience.
+    }
+  };
+
+  /**
+   * Moves the chip of `key` to just before `before`'s (null: to the end), as a
+   * drag goes on: the strip as shown becomes the user's order. Saved by `saveOrder`.
+   */
+  moveBefore = (key: string, before: string | null): void => {
+    const shown = this.items.map(chatKey);
+    const next = moveBefore(shown, key, before);
+    if (next === shown) return;
+    this.order = next;
+    this.show();
+  };
+
+  /** A drag ended: the strip's whole order as shown is the one to keep (chats gone from it drop out). */
+  saveOrder = (): void => {
+    const api = this.localFeed?.api;
+    if (this.order === null || !api) return;
+    this.order = this.items.map(chatKey);
+    quietly(api.request('uiState.set', { key: AGENTS_ORDER_KEY, value: this.order }));
   };
 
   /** Lists every paired machine's agents too, while it is connected. */
@@ -121,13 +168,19 @@ export class AgentsState {
   /** One machine's rows as they are; several machines' merged by group, then recency. */
   private merge = (): void => {
     const [only, ...more] = this.feeds;
-    this.items =
+    this.auto =
       only && more.length === 0
         ? only.items
         : mergeSorted(
             this.feeds.map((f) => f.items),
             byGroup,
           );
+    this.show();
+  };
+
+  /** The strip as shown: the automatic order, the user's first once they dragged a chip. */
+  private show = (): void => {
+    this.items = applyManualOrder(this.auto, this.order);
   };
 
   /** Re-fetches one machine's lists; overlapping calls coalesce into one trailing fetch. */
