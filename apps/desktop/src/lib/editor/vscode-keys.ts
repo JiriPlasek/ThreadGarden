@@ -112,9 +112,37 @@ const REPLACED = new Set<Command>(
   ].filter((c) => c !== openSearchPanel),
 );
 
-/** A CodeMirror keymap without its bindings of the commands the layer moved to VS Code's keys. */
+/**
+ * Whether a CodeMirror key name is Ctrl+Alt with a character: what AltGr sends
+ * on Windows, where Czech AltGr+Q types "\" and AltGr+F "[". Such a binding
+ * would eat the character, so it has no place off a Mac (⌘⌥ is no AltGr).
+ */
+const isAltGrKey = (name: string | undefined): boolean => {
+  if (!name) return false;
+  const parts = name.split(/-(?!$)/);
+  const mods = parts.slice(0, -1).map((m) => m.toLowerCase());
+  return (
+    [...parts.at(-1)!].length === 1 &&
+    mods.some((m) => ['ctrl', 'control', 'c', 'mod'].includes(m)) &&
+    mods.some((m) => ['alt', 'a'].includes(m))
+  );
+};
+
+/**
+ * A CodeMirror keymap without its bindings of the commands the layer moved to
+ * VS Code's keys, and with no Ctrl+Alt+character off a Mac (`isAltGrKey`):
+ * `Mod-Alt-\` (indent selection) and `Ctrl-Alt-[`/`]` (fold all) stay Mac only.
+ */
 export const withoutVsCodeKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
-  bindings.filter((b) => !(b.run && REPLACED.has(b.run)));
+  bindings.flatMap((b) => {
+    if (b.run && REPLACED.has(b.run)) return [];
+    if (!isAltGrKey(b.key) && !isAltGrKey(b.win) && !isAltGrKey(b.linux)) return [b];
+    const mac = b.mac ?? b.key;
+    const win = isAltGrKey(b.win ?? b.key) ? undefined : (b.win ?? b.key);
+    const linux = isAltGrKey(b.linux ?? b.key) ? undefined : (b.linux ?? b.key);
+    const kept: KeyBinding = { ...b, key: undefined, mac, win, linux };
+    return mac || win || linux ? [kept] : [];
+  });
 
 /** The key layer, and Alt+click (⌥-click) adding a cursor as in VS Code. */
 export const vscodeKeys = (platform: Platform): Extension => {

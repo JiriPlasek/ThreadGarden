@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import KeyboardShortcutsDialog from '../../src/lib/components/KeyboardShortcutsDialog.svelte';
+import { withoutVsCodeKeys } from '../../src/lib/editor/vscode-keys';
 import { SHORTCUTS, combosFor, type Combo, type Platform } from '../../src/lib/shortcuts';
 import { setup } from '../layout/harness';
 import { mountEditor, type Mods } from './real-editor';
@@ -138,6 +139,25 @@ describe("the editor's VS Code keys", () => {
     expect(e.text()).toBe('// const a = 1;\nconst b = a;\n');
   });
 
+  it('AltGr (Ctrl+Alt on Windows) types its character and runs nothing', async () => {
+    // Czech and Polish: AltGr+K types "ł", AltGr+Q "\", AltGr+F "[", AltGr+G "]".
+    const ALTGR: Mods = { ctrl: true, alt: true };
+    const NESTED = 'function f() {\n  if (x) {\n    y();\n  }\n}\n';
+    const e = await mountEditor(NESTED, { cursor: 0 });
+    for (const [code, key] of [
+      ['KeyK', 'ł'],
+      ['KeyQ', '\\'],
+      ['KeyF', '['],
+      ['KeyG', ']'],
+      ['KeyV', '@'],
+    ] as const) {
+      expect(e.press(code, ALTGR, key).defaultPrevented, `AltGr+${code}`).toBe(false);
+      expect(e.text()).toBe(NESTED);
+      expect(foldedRanges(e.state()).size).toBe(0);
+      expect(e.parent.querySelector('.cm-goto-line, .cm-search')).toBeNull();
+    }
+  });
+
   it('a read-only file keeps the keys to itself, and stays unchanged', async () => {
     const e = await mountEditor(TS, { readOnly: true, cursor: 0 });
     expect(e.press('Slash', CTRL).defaultPrevented).toBe(true);
@@ -206,6 +226,38 @@ describe('no key does two things', () => {
         document.body.innerHTML = '';
       }
     }
+  });
+
+  it('no editor key is Ctrl+Alt with a character off a Mac (AltGr types it), nor Alt+K', () => {
+    const altGr = editorCombos('other').filter(
+      (c) =>
+        (c.includes('Ctrl') || c.includes('Mod')) &&
+        c.includes('Alt') &&
+        !c.includes('Up') &&
+        !c.includes('Down'),
+    );
+    expect(altGr).toEqual([]);
+    for (const platform of ['other', 'mac'] as const) {
+      expect(editorCombos(platform).filter((c) => c.includes('Alt') && c.includes('K'))).toEqual(
+        [],
+      );
+    }
+  });
+
+  it("CodeMirror's Ctrl+Alt+character bindings stay on the Mac only", () => {
+    const run = () => true;
+    const kept = withoutVsCodeKeys([
+      { key: 'Mod-Alt-\\', run },
+      { key: 'Ctrl-Alt-[', run },
+      { key: 'Ctrl-Shift-[', mac: 'Cmd-Alt-[', run },
+      { key: 'Mod-Alt-ArrowUp', run },
+    ]);
+    expect(kept.map((b) => [b.key, b.mac, b.win, b.linux])).toEqual([
+      [undefined, 'Mod-Alt-\\', undefined, undefined],
+      [undefined, 'Ctrl-Alt-[', undefined, undefined],
+      ['Ctrl-Shift-[', 'Cmd-Alt-[', undefined, undefined],
+      ['Mod-Alt-ArrowUp', undefined, undefined, undefined],
+    ]);
   });
 
   it("the app's own keys pass through the editor (quick open, save, close, switcher)", async () => {
