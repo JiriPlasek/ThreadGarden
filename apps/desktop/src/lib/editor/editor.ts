@@ -67,6 +67,8 @@ export type EditorHandle = {
   setReadOnly: (on: boolean) => void;
   openSearch: () => void;
   gotoLine: () => void;
+  /** Selects lines `line` to `endLine` (1-based, clamped) and scrolls them to the middle. */
+  revealLines: (line: number, endLine?: number) => void;
   focus: () => void;
   /** What to keep while the tab isn't shown. */
   saveState: () => unknown;
@@ -226,6 +228,16 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
     },
     gotoLine: () => {
       gotoLine(view);
+    },
+    revealLines: (line, endLine = line) => {
+      const doc = view.state.doc;
+      const clamp = (n: number) => Math.min(Math.max(1, Math.floor(n)), doc.lines);
+      const from = doc.line(clamp(line)).from;
+      const to = doc.line(clamp(Math.max(line, endLine))).to;
+      view.dispatch({
+        selection: { anchor: from, head: to },
+        effects: EditorView.scrollIntoView(from, { y: 'center' }),
+      });
     },
     focus: () => view.focus(),
     saveState: () => view.state,

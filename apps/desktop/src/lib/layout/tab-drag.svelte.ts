@@ -8,7 +8,8 @@
  * drag: the pointer is captured, a ghost follows it (`ghost`), and the group
  * under it (`group` registers each) offers five zones: its edges (the outer
  * quarter: a new group on that side) and its middle (into that group), or,
- * over its tab row, a place between two tabs. Releasing over one drops the
+ * over its tab row, a place between two tabs (held near the row's side, the
+ * row scrolls). Releasing over one drops the
  * tab there (`DragHandlers.drop`); anywhere else, Esc, a cancelled pointer,
  * a lost capture, a window losing focus or the tab leaving the page cancels
  * it, changing nothing. Esc then goes no further (it never stops a turn).
@@ -23,6 +24,10 @@ import type { Edge } from '../state/layout.svelte';
 export const DRAG_THRESHOLD_PX = 4;
 /** The share of a group's side that is its edge zone. */
 export const EDGE_ZONE = 0.25;
+/** How near a tab row's side (px) a dragged tab scrolls it. */
+const SCROLL_EDGE_PX = 40;
+/** The most a row scrolls in a frame (px), right at its side. */
+const SCROLL_STEP_PX = 14;
 
 export type Zone = Edge | 'middle';
 export type DropTarget =
@@ -75,6 +80,7 @@ export class TabDrag {
   private pointer = { x: 0, y: 0 };
   private frame = 0;
   private ghostEl: HTMLElement | null = null;
+  private ghostWidth = 0;
 
   constructor(private readonly handlers: DragHandlers) {}
 
@@ -100,6 +106,8 @@ export class TabDrag {
   /** The ghost element that follows the pointer (a Svelte action). */
   ghost = (node: HTMLElement): { destroy: () => void } => {
     this.ghostEl = node;
+    // Measured once: reading it each frame would lay a streaming chat out again.
+    this.ghostWidth = node.offsetWidth;
     this.moveGhost();
     return {
       destroy: () => {
@@ -192,13 +200,50 @@ export class TabDrag {
     if (!p || !this.dragging) return;
     if (!p.el.isConnected) return this.end(false);
     this.moveGhost();
+    const scrolled = this.scrollRow();
     const next = this.targetAt(p, this.pointer.x, this.pointer.y);
     if (!sameTarget(next, this.target)) this.target = next;
+    // Held at a row's side: it keeps scrolling, frame by frame, with the pointer still.
+    if (scrolled) this.frame = requestAnimationFrame(this.tick);
+  };
+
+  /**
+   * A tab held near either side of a tab row that has more to scroll scrolls
+   * it that way (faster the nearer the side), so a tab can be put anywhere in
+   * a long row. Whether it scrolled.
+   */
+  private scrollRow = (): boolean => {
+    const { x, y } = this.pointer;
+    for (const el of this.groups.values()) {
+      if (!el.isConnected || el.closest('[hidden]')) continue;
+      const list = el.querySelector<HTMLElement>(':scope > [data-group-tabrow] [role="tablist"]');
+      if (!list) continue;
+      const b = list.getBoundingClientRect();
+      if (!inside(b, x, y)) continue;
+      const edge = Math.min(SCROLL_EDGE_PX, b.width / 4);
+      const by =
+        x < b.left + edge
+          ? -(1 - (x - b.left) / edge)
+          : x >= b.right - edge
+            ? 1 - (b.right - x) / edge
+            : 0;
+      if (by === 0) return false;
+      const before = list.scrollLeft;
+      list.scrollLeft = before + (Math.round(by * SCROLL_STEP_PX) || Math.sign(by));
+      return list.scrollLeft !== before;
+    }
+    return false;
   };
 
   private moveGhost = (): void => {
     if (!this.ghostEl) return;
-    this.ghostEl.style.transform = `translate3d(${this.pointer.x + 12}px, ${this.pointer.y + 10}px, 0)`;
+    // Right of the pointer, or left of it near the window's right edge.
+    const right = this.pointer.x + 12;
+    const x =
+      right + this.ghostWidth > window.innerWidth - 4
+        ? this.pointer.x - 12 - this.ghostWidth
+        : right;
+    this.ghostEl.style.transform = `translate3d(${x}px, ${this.pointer.y + 10}px, 0)`;
   };
 
   /** Where tab `p` would go if released at (x, y). */

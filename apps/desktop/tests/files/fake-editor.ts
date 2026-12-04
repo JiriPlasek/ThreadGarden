@@ -13,6 +13,8 @@ export type FakeEditor = {
   readOnly: boolean;
   searches: number;
   gotos: number;
+  /** The lines each `revealLines` asked for. */
+  reveals: [number, number | undefined][];
   destroyed: boolean;
 };
 
@@ -41,6 +43,7 @@ const createEditor = async (o: EditorOptions) => {
     readOnly: o.readOnly,
     searches: 0,
     gotos: 0,
+    reveals: [],
     destroyed: false,
   };
   textarea.addEventListener('input', () => {
@@ -67,6 +70,7 @@ const createEditor = async (o: EditorOptions) => {
     },
     openSearch: () => void made.searches++,
     gotoLine: () => void made.gotos++,
+    revealLines: (line: number, endLine?: number) => void made.reveals.push([line, endLine]),
     focus: () => textarea.focus(),
     saveState: () => ({ text: textarea.value }),
     scrollTop: 0,

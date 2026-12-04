@@ -296,6 +296,12 @@
   .scroll-fade li[data-moving] {
     border-radius: 0.25rem;
   }
+  /* A tab dragged between editor groups (`TabDrag`): the grabbing hand everywhere, no text picked. */
+  [data-tab-dragging],
+  [data-tab-dragging] * {
+    cursor: grabbing !important;
+    user-select: none;
+  }
 }
 
 /* Chat markdown (rendered by src/lib/markdown.ts): dense, readable, theme-aware. */

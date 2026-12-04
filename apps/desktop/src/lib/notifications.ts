@@ -190,7 +190,7 @@ const watch = (scope: MachineScope, deps: AttentionDeps, shared: AttentionShared
   shared.reporters.add(report);
 
   const keyOf = (sessionId: string): string => chatKey({ machineId: scope.machineId, sessionId });
-  /** The chat is on screen (the active tab, or side by side) in a focused window: in front of the user. */
+  /** The chat is on screen (the active tab of a group shown) in a focused window: in front of the user. */
   const visible = (sessionId: string): boolean =>
     shared.focused && tabs.shown.includes(keyOf(sessionId));
   /** With more than one machine, another machine's notification names it first. */

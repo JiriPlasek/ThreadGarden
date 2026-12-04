@@ -139,6 +139,17 @@
     editor?.setReadOnly(ro);
   });
 
+  // Lines asked for from the chat (`FileDoc.revealLines`): shown once, by whichever editor shows the file.
+  $effect(() => {
+    const r = doc.reveal;
+    const e = editor;
+    if (!r || !e) return;
+    untrack(() => {
+      e.revealLines(r.line, r.endLine);
+      doc.reveal = null;
+    });
+  });
+
   $effect(() => {
     const wrap = settings.wrapLines;
     editor?.setWrap(wrap);

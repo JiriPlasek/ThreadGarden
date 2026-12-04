@@ -298,6 +298,34 @@ describe('every way a drag is cancelled leaves everything as it was', () => {
   });
 });
 
+describe('a long tab row', () => {
+  it('held near its right side, it scrolls each frame until the pointer leaves the side', () => {
+    const { tabs, groups } = setup();
+    const list = boxed(document.createElement('div'), { left: 0, top: 0, width: 400, height: 30 });
+    list.setAttribute('role', 'tablist');
+    let left = 0;
+    Object.defineProperty(list, 'scrollLeft', {
+      get: () => left,
+      set: (v: number) => (left = Math.max(0, Math.min(200, v))),
+    });
+    groups[0]!.el.querySelector('[data-group-tabrow]')!.append(list);
+    start(tabs.get('a')!, 50, 15, 396, 15);
+    const first = left;
+    expect(first).toBeGreaterThan(0);
+    // The pointer stays still: the row keeps scrolling, frame by frame.
+    frame();
+    frame();
+    expect(left).toBeGreaterThan(first);
+    // Away from the side: it stops.
+    pointer(window, 'pointermove', 200, 15);
+    frame();
+    const stopped = left;
+    frame();
+    expect(left).toBe(stopped);
+    pointer(window, 'pointerup', 200, 15);
+  });
+});
+
 describe('the ghost', () => {
   it('follows the pointer while dragging and is gone after', () => {
     const { drag, tabs } = setup();
@@ -313,5 +341,15 @@ describe('the ghost', () => {
     action.destroy();
     pointer(window, 'pointerup', 650, 170);
     expect(document.documentElement.dataset.tabDragging).toBeUndefined();
+  });
+
+  it('near the window’s right edge it goes left of the pointer instead', () => {
+    const { drag, tabs } = setup();
+    start(tabs.get('a')!, 50, 15, window.innerWidth - 50, 160);
+    const ghost = document.createElement('div');
+    Object.defineProperty(ghost, 'offsetWidth', { value: 200 });
+    drag.ghost(ghost);
+    expect(ghost.style.transform).toBe(`translate3d(${window.innerWidth - 262}px, 170px, 0)`);
+    pointer(window, 'pointerup', window.innerWidth - 50, 160);
   });
 });

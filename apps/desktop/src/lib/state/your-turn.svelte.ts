@@ -1,13 +1,13 @@
 /**
  * "Your turn" (v1.1 §3): the service marks a chat unread whenever one of its
  * turns ends; only the UI knows whether the user was looking. A chat counts as
- * seen while it is on screen in a focused window (the active tab, or a chat
- * side by side while the row holds every pane: `tabs.shown`), so:
+ * seen while it is on screen in a focused window (the active tab of a group
+ * shown: `tabs.shown`), so:
  *
  * - `chatFinished` for the chat on screen is marked seen at once (keeps the
  *   unread flash in the lists as short as possible);
  * - a chat that comes on screen in a focused window (opened, tab switched,
- *   put side by side, window focused) is marked seen when it is known to be unread,
+ *   put in a group, window focused) is marked seen when it is known to be unread,
  *   debounced so tabs only passed through (Ctrl+Tab) stay unread.
  *
  * v1.2 "Back from hold" works the same way: a chat whose hold ran out counts

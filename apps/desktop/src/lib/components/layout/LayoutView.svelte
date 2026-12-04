@@ -278,8 +278,8 @@
     use:drag.ghost
     data-drag-ghost
     aria-hidden="true"
-    class="bg-popover text-popover-foreground pointer-events-none fixed top-0 left-0 z-50 flex max-w-56 items-center gap-1.5 truncate rounded-md border px-2.5 py-1 text-xs opacity-90 shadow-lg"
+    class="bg-popover text-popover-foreground pointer-events-none fixed top-0 left-0 z-50 flex max-w-56 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs opacity-90 shadow-lg"
   >
-    {drag.source.label}
+    <span class="min-w-0 truncate">{drag.source.label}</span>
   </div>
 {/if}
