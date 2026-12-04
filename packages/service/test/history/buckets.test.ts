@@ -45,7 +45,14 @@ const setup = async (sessions = 12, projects = 3, db: Db = openDb(':memory:')) =
     now: () => now,
     ...opts,
   });
-  const buckets = new Buckets({ db, catalog, emit: (e) => events.push(e), now: () => now });
+  const bucketMoves: [string[], string][] = [];
+  const buckets = new Buckets({
+    db,
+    catalog,
+    emit: (e) => events.push(e),
+    now: () => now,
+    onChanged: (ids, bucket) => bucketMoves.push([[...ids], bucket]),
+  });
   const router = new Router();
   registerHistoryHandlers(router, {
     db,
@@ -85,6 +92,7 @@ const setup = async (sessions = 12, projects = 3, db: Db = openDb(':memory:')) =
     catalog,
     buckets,
     events,
+    bucketMoves,
     call,
     list,
     ids,
@@ -256,6 +264,17 @@ describe('buckets: chat.setBucket', () => {
     expect(t.catalog.summary('fresh')).toMatchObject({ bucket: 'onHold', holdNote: 'later' });
     expect(await t.ids({ kind: 'onHold' })).toEqual(['fresh']);
     expect((await t.call('places.counts')).onHold).toBe(1);
+  });
+
+  // Files in a chat: an archived chat's watched files are let go of.
+  it('tells its owner which chats moved to which bucket', async () => {
+    const t = await setup();
+    await t.setBucket(['session-1', 'session-2'], 'archived');
+    await t.setBucket(['session-3'], 'onHold');
+    expect(t.bucketMoves).toEqual([
+      [['session-1', 'session-2'], 'archived'],
+      [['session-3'], 'onHold'],
+    ]);
   });
 
   it('rejects a note over 200 characters', async () => {

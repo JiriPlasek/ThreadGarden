@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fdir } from 'fdir';
 import fuzzysort from 'fuzzysort';
 import ignore, { type Ignore } from 'ignore';
+import { gitPath } from './git.js';
 
 export type FileSuggestion = { path: string; kind: 'file' | 'dir' };
 
@@ -50,8 +51,11 @@ export const cacheKey = (cwd: string, platform: string = process.platform): stri
 
 const gitList = (cwd: string): Promise<string[] | null> =>
   new Promise((resolve) => {
+    // By its full path: a bare `git` on Windows may run a `git.exe` from `cwd`.
+    const git = gitPath();
+    if (!git) return resolve(null);
     execFile(
-      'git',
+      git,
       ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
       { cwd, timeout: 5000, maxBuffer: 512 * 1024 * 1024, windowsHide: true, encoding: 'utf8' },
       (err, stdout) => {

@@ -93,6 +93,8 @@ export const ORPHAN_LINK_MS = 24 * 60 * 60_000;
 export type ChatHandlerDeps = {
   /** Reconciles runtime state from the history already fetched for the chat. */
   onHistoryRead?: (sessionId: string, messages: readonly SessionMessage[]) => void;
+  /** A chat was let go of (`chat.end`, a move): what else is held for it can go too. */
+  onReleased?: (sessionId: string) => void;
   host: SessionHost;
   /** The history files `chat.continue` hands to its targets (`<dataDir>/handoffs`). */
   handoffs: Handoffs;
@@ -1165,6 +1167,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   const release = (sessionId: string): void => {
     forget(sessionId); // the next read sees the live turns, or the chat's new history
     timelineReads.forget(sessionId);
+    deps.onReleased?.(sessionId);
     if (!host.get(sessionId)) return;
     host.end(sessionId);
     changed([sessionId]);

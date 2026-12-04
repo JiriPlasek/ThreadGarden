@@ -1,8 +1,10 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { rmSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { FILE_TEXT_MAX } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { ChatFiles, editsIn, type Transcripts } from '../../src/files/changes.js';
+import { GitError, runGit } from '../../src/files/git.js';
 import { FILE_TABLES, FilesStore } from '../../src/files/store.js';
 import { commitAll, git, hasGit, initRepo, put, tmpProject } from './helpers.js';
 
@@ -461,6 +463,54 @@ describe('ChatFiles.baseline', () => {
     expect(await files.baseline('s', root, 'a.ts', 'sinceStart')).toEqual({ kind: 'unknown' });
   });
 
+  // A file deleted with its folder can still be diffed: baselines don't need the disk.
+  it.skipIf(!hasGit)('answers for a file whose folder is gone', async () => {
+    const root = tmpProject();
+    initRepo(root);
+    put(root, 'lib/old/a.ts', 'committed\n');
+    commitAll(root);
+    const main = [assistant(T0, use('1', 'Edit', { file_path: path.join(root, 'lib/old/a.ts') }))];
+    const files = chatFiles(fakeTranscripts(main));
+    await files.changes('s', root);
+    rmSync(path.join(root, 'lib'), { recursive: true });
+    for (const source of ['edited', 'sinceStart'] as const) {
+      expect(await files.baseline('s', root, 'lib/old/a.ts', source)).toMatchObject({
+        kind: 'text',
+        content: 'committed\n',
+      });
+    }
+    await expect(files.baseline('s', root, '../x.ts', 'edited')).rejects.toMatchObject({
+      code: 'OUTSIDE_PROJECT',
+    });
+  });
+
+  it.skipIf(!hasGit)(
+    'caps what git hands back for a baseline: TOO_LARGE past the text limit',
+    async () => {
+      const root = tmpProject();
+      initRepo(root);
+      put(root, 'a.ts', 'x'.repeat(200));
+      commitAll(root);
+      const asked: (number | undefined)[] = [];
+      const files = new ChatFiles({
+        store: newStore(),
+        transcripts: fakeTranscripts([]),
+        now: () => T0,
+        // A filter (LFS, say) can hand back far more than the blob's size: here, past 100 bytes.
+        git: (args, cwd, opts) => {
+          if (!args.includes('--filters')) return runGit(args, cwd, opts);
+          asked.push(opts?.maxBytes);
+          return runGit(args, cwd, { ...opts, maxBytes: 100 });
+        },
+      });
+      await files.changes('s', root);
+      await expect(files.baseline('s', root, 'a.ts', 'sinceStart')).rejects.toMatchObject({
+        code: 'TOO_LARGE',
+      });
+      expect(asked).toEqual([FILE_TEXT_MAX]);
+    },
+  );
+
   it.skipIf(!hasGit)("the start commit's version when the repo has a CRLF checkout", async () => {
     const root = tmpProject();
     initRepo(root);
@@ -476,5 +526,157 @@ describe('ChatFiles.baseline', () => {
     expect(await files.baseline('s', root, 'a.txt', 'sinceStart')).toMatchObject({
       content: 'one\r\ntwo\r\n',
     });
+  });
+});
+
+describe.skipIf(!hasGit)('ChatFiles: the start commit when git fails', () => {
+  it('keeps the recorded start when git cannot tell whether it is there', async () => {
+    const root = tmpProject();
+    initRepo(root);
+    put(root, 'a.ts', 'a\n');
+    const start = commitAll(root);
+    const store = newStore();
+    await chatFiles(fakeTranscripts([]), { store }).changes('s', root);
+    put(root, 'a.ts', 'b\n');
+    commitAll(root, 'later');
+    // Busy (or timed out): no answer, not "missing".
+    const busy = new ChatFiles({
+      store,
+      transcripts: fakeTranscripts([]),
+      now: () => T0,
+      git: (args, cwd, opts) =>
+        args[0] === 'cat-file' && args[1] === '-e'
+          ? Promise.reject(new GitError('git is busy', null, '', 'busy'))
+          : runGit(args, cwd, opts),
+    });
+    expect((await busy.changes('s', root)).sinceStart?.commit).toBe(start);
+    expect(store.start('s')?.commit).toBe(start);
+  });
+
+  it('starts again from HEAD when the recorded commit is really gone', async () => {
+    const root = tmpProject();
+    initRepo(root);
+    put(root, 'a.ts', 'a\n');
+    const head = commitAll(root);
+    const store = newStore();
+    store.setStart('s', 'f'.repeat(40), T0);
+    const { sinceStart } = await chatFiles(fakeTranscripts([]), { store }).changes('s', root);
+    expect(sinceStart?.commit).toBe(head);
+  });
+});
+
+describe('ChatFiles: live turns', () => {
+  it("reads a live chat's transcript again when it sees an edit, not on every message", async () => {
+    const root = tmpProject();
+    const t = fakeTranscripts([]);
+    const files = new ChatFiles({
+      store: newStore(),
+      transcripts: t,
+      now: () => T0,
+      revision: () => 'unchanged',
+    });
+    const reads = () => t.reads.filter((r) => r === 'main').length;
+    await files.changes('s', root);
+    files.noteLive('s', root, assistant(T0, { type: 'text', text: 'thinking' }));
+    await files.changes('s', root);
+    expect(reads()).toBe(1);
+    files.noteLive(
+      's',
+      root,
+      assistant(T0, use('t1', 'Edit', { file_path: path.join(root, 'a.ts'), old_string: 'x' })),
+    );
+    await files.idle();
+    await files.changes('s', root);
+    expect(reads()).toBe(2);
+    files.forget('s');
+    await files.changes('s', root);
+    expect(reads()).toBe(3);
+  });
+
+  it("keeps the first edit's baseline when two quick edits' snapshots race", async () => {
+    const root = tmpProject();
+    const file = put(root, 'a.ts', 'one\n');
+    const files = chatFiles(fakeTranscripts([]));
+    files.noteLive(
+      's',
+      root,
+      assistant(T0, use('t1', 'Edit', { file_path: file, old_string: 'one', new_string: 'two' })),
+    );
+    // The first edit ran before its snapshot read the file; the second comes at once.
+    writeFileSync(file, 'two\n');
+    files.noteLive(
+      's',
+      root,
+      assistant(T0, use('t2', 'Edit', { file_path: file, old_string: 'two', new_string: '3' })),
+    );
+    await files.idle();
+    // Not the file after the first edit.
+    expect(await files.baseline('s', root, 'a.ts', 'edited')).toEqual({ kind: 'unknown' });
+    const record = (id: string, original: string) =>
+      result(id, T0 + 1, { toolUseResult: { filePath: file, originalFile: original } });
+    files.noteLive('s', root, record('t1', 'one\n'));
+    files.noteLive('s', root, record('t2', 'two\n'));
+    expect(await files.baseline('s', root, 'a.ts', 'edited')).toMatchObject({ content: 'one\n' });
+  });
+
+  it("stops keeping snapshots past a chat's byte cap", async () => {
+    const root = tmpProject();
+    const a = put(root, 'a.ts', '123456\n');
+    const b = put(root, 'b.ts', 'abcdef\n');
+    const files = new ChatFiles({
+      store: newStore(),
+      transcripts: fakeTranscripts([]),
+      now: () => T0,
+      maxBaselineBytes: 10,
+    });
+    files.noteLive('s', root, assistant(T0, use('t1', 'Edit', { file_path: a, old_string: '1' })));
+    await files.idle();
+    files.noteLive('s', root, assistant(T0, use('t2', 'Edit', { file_path: b, old_string: 'a' })));
+    await files.idle();
+    expect(await files.baseline('s', root, 'a.ts', 'edited')).toMatchObject({ kind: 'text' });
+    expect(await files.baseline('s', root, 'b.ts', 'edited')).toEqual({ kind: 'unknown' });
+  });
+});
+
+describe('ChatFiles: long lists', () => {
+  it('keeps the newest edited files when there are more than the list holds', async () => {
+    const root = tmpProject();
+    const names = ['old.ts', 'mid.ts', 'new.ts'];
+    for (const n of names) put(root, n);
+    const main = names.map((n, i) =>
+      assistant(T0 + i * 1000, use(`t${i}`, 'Edit', { file_path: path.join(root, n) })),
+    );
+    const files = new ChatFiles({
+      store: newStore(),
+      transcripts: fakeTranscripts(main),
+      now: () => T0,
+      listMax: 2,
+    });
+    expect((await files.changes('s', root)).edited.map((f) => f.path)).toEqual([
+      'new.ts',
+      'mid.ts',
+    ]);
+  });
+
+  it.skipIf(!hasGit)('keeps the newest changes since start when there are more', async () => {
+    const root = tmpProject();
+    initRepo(root);
+    put(root, 'keep.ts');
+    commitAll(root);
+    const files = new ChatFiles({
+      store: newStore(),
+      transcripts: fakeTranscripts([]),
+      now: () => T0,
+      listMax: 2,
+    });
+    await files.changes('s', root);
+    const s = Math.floor(Date.now() / 1000);
+    // Named so that their order by name is not their order by time.
+    ['b-new.ts', 'a-mid.ts', 'c-old.ts'].forEach((n, i) => {
+      const p = put(root, n);
+      utimesSync(p, s - i * 100, s - i * 100);
+    });
+    const { sinceStart } = await files.changes('s', root);
+    expect(sinceStart?.files.map((f) => f.path)).toEqual(['b-new.ts', 'a-mid.ts']);
   });
 });

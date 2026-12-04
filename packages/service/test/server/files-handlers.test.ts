@@ -176,6 +176,40 @@ describe('files.* in the service', () => {
     expect(other.events.filter((e) => e.event === 'files.changed')).toEqual([]);
   });
 
+  it('stops telling about an archived chat’s files', async () => {
+    const root = tmpProject();
+    const file = put(root, 'a.ts', '1');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    withChat(adapter, 'chat-2', root);
+    const c = await connect(await start(adapter));
+    // Watched by chat-1 first: its notice would come first.
+    await c.call('files.watch', { sessionId: 'chat-1', paths: ['a.ts'] });
+    await c.call('files.watch', { sessionId: 'chat-2', paths: ['a.ts'] });
+    await eventually(async () => {
+      const r = await c.call<{ updated: number }>('chat.setBucket', {
+        sessionIds: ['chat-1'],
+        bucket: 'archived',
+      });
+      return r.updated === 1;
+    }, 10_000);
+    writeFileSync(file, '22');
+    await eventually(
+      () =>
+        c.events.find(
+          (e) =>
+            e.event === 'files.changed' && (e.data as { sessionId: string }).sessionId === 'chat-2',
+        ),
+      10_000,
+    );
+    expect(
+      c.events.filter(
+        (e) =>
+          e.event === 'files.changed' && (e.data as { sessionId: string }).sessionId === 'chat-1',
+      ),
+    ).toEqual([]);
+  });
+
   it('snapshots a file when a live turn starts editing it (its baseline)', async () => {
     const root = tmpProject();
     const file = put(root, 'a.ts', 'before\n');

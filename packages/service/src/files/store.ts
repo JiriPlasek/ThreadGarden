@@ -99,6 +99,16 @@ export class FilesStore {
     return r.n;
   }
 
+  /** The bytes the chat's baselines hold (a cap keeps one chat from filling the database). */
+  bytes(sessionId: string): number {
+    const r = this.raw
+      .prepare(
+        'SELECT COALESCE(SUM(LENGTH(content)), 0) AS n FROM file_baselines WHERE session_id = ?',
+      )
+      .get(sessionId) as { n: number };
+    return r.n;
+  }
+
   /** Keeps the first baseline of a file; a later one is ignored. */
   addFirst(
     sessionId: string,
