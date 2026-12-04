@@ -1112,6 +1112,23 @@ WCAG AA (4.5:1) for text pairs and the primary button in all of them. (The
 default light muted text is 0.54, darkened in v1.3 from shadcn's 0.556, which
 was 4.34:1 on the muted grey.)
 
+**Named themes.** The style lists also hold ten looks after popular editor
+colour schemes: dark `github-dark`, `one-dark`, `dracula`, `nord`,
+`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`; light `github-light`,
+`solarized-light`, `catppuccin-latte`. So System still switches between the
+chosen light and dark look. Each sets every colour token from its published
+palette (MIT; credits in `themes.css`), mixing muted text and an error red
+from its own colours where the palette has none that meets AA. With the
+default accent (graphite) a named theme shows its own primary, and the ring
+and selection tint follow it; any other accent replaces the primary (and so
+the ring and tint), and the theme's surfaces and text stay. Code highlighting
+keeps shiki's GitHub light and dark colours, and status and diff colours stay
+Tailwind's. No protocol bump: they are new values of `darkStyle` and
+`lightStyle`, which read an unknown value as `default` (service, phone core
+and the UI's cache). A patch with one is rejected by an older local service,
+which only happens while an app update waits for **Restart service** (the
+"older version" bar); remote machines never get appearance settings.
+
 **Usage limits** (v1.3, `src/usage/usage.ts`). Every live session streams
 `rate_limit_event`s (`rate_limit_info`: `status`, `resetsAt`,
 `rateLimitType`, `utilization`, overage fields); the normalizer renders none
