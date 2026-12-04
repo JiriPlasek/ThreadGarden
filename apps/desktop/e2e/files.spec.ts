@@ -153,25 +153,26 @@ test("Save formats with the project's formatter (one undo step); Ctrl+K S saves 
     const tabs = page.getByRole('tablist', { name: 'Chat and files' });
 
     await editor(page).click();
-    await page.keyboard.press('Control+End');
+    // Cmd on macOS, as the editor's own keys there.
+    await page.keyboard.press('ControlOrMeta+End');
     await page.keyboard.type('const q = "formatted";\n');
-    await page.keyboard.press('Control+s');
+    await page.keyboard.press('ControlOrMeta+s');
     await expect(tabs.getByRole('tab', { name: 'index.ts', exact: true })).toBeVisible();
     await expect.poll(() => readFile(file, 'utf8')).toContain("const q = 'formatted';");
     await expect(editor(page)).toContainText("const q = 'formatted';");
 
     // The format is one undo step: the typed text comes back.
-    await page.keyboard.press('Control+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await expect(editor(page)).toContainText('const q = "formatted";');
     // Ctrl+K, then S: saved as it is, and no quick switcher.
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ControlOrMeta+k');
     await page.keyboard.press('s');
     await expect.poll(() => readFile(file, 'utf8')).toContain('const q = "formatted";');
     await expect(editor(page)).toContainText('const q = "formatted";');
     await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toHaveCount(0);
 
     // Ctrl+K alone, inside the editor: the quick switcher, after a moment.
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('ControlOrMeta+k');
     await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toBeVisible();
     await page.keyboard.press('Escape');
   } finally {
