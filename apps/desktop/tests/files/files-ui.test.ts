@@ -350,6 +350,26 @@ describe('file tabs', () => {
     expect(project.files['src/a.ts']).toBe('export const a = 2;\n');
   });
 
+  it('leaves Ctrl+S to the focused pane when chats are side by side', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server, app } = await renderChat();
+    await openPanel(user);
+    const ed = await openFile(user, 'README.md');
+    typeInto(ed.textarea, '# Mine\n');
+
+    // Another chat side by side, focused: this one is in the other pane.
+    app.tabs.openTab('s2');
+    app.tabs.sideBySide([KEY, here('s2')]);
+    expect(app.tabs.inUnfocusedPane(KEY)).toBe(true);
+    await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(server.calls('files.write')).toHaveLength(0);
+
+    app.tabs.activate(KEY);
+    await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await waitFor(() => expect(server.calls('files.write')).toHaveLength(1));
+  });
+
   it('keeps CRLF line endings when saving', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const project = structuredClone(PROJECT);

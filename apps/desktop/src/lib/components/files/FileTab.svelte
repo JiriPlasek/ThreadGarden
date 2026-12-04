@@ -35,6 +35,7 @@
     machineName,
     openLocal,
     onClose,
+    focused = () => true,
   }: {
     doc: FileDoc;
     /** The chat's machine, as the app names it. */
@@ -43,6 +44,8 @@
     openLocal?: () => Promise<void>;
     /** Closes the tab (the deleted bar's Close). */
     onClose: () => void;
+    /** Its chat is the one in front (side by side, the focused pane): Ctrl/Cmd+S is its. */
+    focused?: () => boolean;
   } = $props();
 
   const { settings } = useApp();
@@ -143,7 +146,7 @@
   /** Ctrl/Cmd+S anywhere in the tab (the editor handles its own). */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (e.defaultPrevented || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey)) return;
-    if (e.key.toLowerCase() !== 's') return;
+    if (e.key.toLowerCase() !== 's' || !focused()) return;
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     e.preventDefault();
     if (canSave) save();
