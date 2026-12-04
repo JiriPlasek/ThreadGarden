@@ -79,19 +79,25 @@ test("paths in Claude's text open the file; a missing one says so", async ({ pag
   await expect(tabs(page).getByRole('tab')).toHaveText(['Chat', 'index.ts']);
 });
 
-test('Ctrl+Alt+K adds the selected lines to the chat as a badge', async ({ page }) => {
+test('Ctrl+Alt+K (Cmd+Option+K on macOS) adds the selected lines to the chat as a badge', async ({
+  page,
+}) => {
   const card = await openChat(page);
   await card.click();
   await expect(page.locator('[data-editor] .cm-editor.cm-focused')).toBeVisible();
   // The card left lines 4–7 selected.
-  await page.keyboard.press('Control+Alt+k');
+  await page.keyboard.press('ControlOrMeta+Alt+k');
   const composer = page.getByRole('textbox', { name: 'Message' });
   const chip = composer.locator('[data-kind="snippet"]');
   await expect(chip).toHaveText('[src/greet.ts:4-7]');
   await expect(composer).toBeFocused();
-  await shot(page, composer.locator('xpath=ancestor::div[contains(@class, "rounded-lg")][1]'), 'badge');
+  await shot(
+    page,
+    composer.locator('xpath=ancestor::div[contains(@class, "rounded-lg")][1]'),
+    'badge',
+  );
   // Leave the draft empty for the specs after this one.
-  await page.keyboard.press('Control+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Delete');
   await expect(chip).toHaveCount(0);
 });
