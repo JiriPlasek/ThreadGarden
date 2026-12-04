@@ -818,6 +818,8 @@
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
     if (e.defaultPrevented) return;
+    // Side by side, the shortcut belongs to the focused pane.
+    if (tabs.inUnfocusedPane(ref)) return;
     if (e.key !== '.' && e.code !== 'Period') return;
     // A modal dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;

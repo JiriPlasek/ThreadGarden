@@ -325,24 +325,26 @@ export class ChatsState {
   get = (sessionId: string): ChatState | undefined => this.byId.get(sessionId);
 
   /**
-   * Follows the open tabs: the active chat is opened (and stays resident while
-   * its tab is open, so switching back is instant); background tabs that were
-   * never shown are not read at all, only summarised; closed tabs are dropped.
-   * Restoring ten big chats at launch must not mean ten full transcript reads.
+   * Follows the open tabs: the chats on screen (the active one, or those side
+   * by side) are opened (and stay resident while their tabs are open, so
+   * switching back is instant); background tabs that were never shown are not
+   * read at all, only summarised; closed tabs are dropped. Restoring ten big
+   * chats at launch must not mean ten full transcript reads.
    */
-  sync = (sessionIds: readonly string[], active: string | null): void => {
+  sync = (sessionIds: readonly string[], shown: readonly string[]): void => {
     const wanted = new Set(sessionIds);
     this.wanted = wanted;
     for (const id of [...this.byId.keys()]) if (!wanted.has(id)) this.drop(id);
     for (const id of [...this.peeks.keys()]) if (!wanted.has(id)) this.peeks.delete(id);
     for (const id of [...this.offline]) if (!wanted.has(id)) this.offline.delete(id);
-    if (
-      active !== null &&
-      wanted.has(active) &&
-      (!this.byId.has(active) ||
-        ((this.offline.has(active) || this.copiedLinkOpen(active)) && !this.opening.has(active)))
-    ) {
-      quietly(this.open(active));
+    for (const id of shown) {
+      if (
+        wanted.has(id) &&
+        (!this.byId.has(id) ||
+          ((this.offline.has(id) || this.copiedLinkOpen(id)) && !this.opening.has(id)))
+      ) {
+        quietly(this.open(id));
+      }
     }
     const unseen = [...wanted].filter(
       (id) => !this.byId.has(id) && !this.peeks.has(id) && !this.peeking.has(id),
