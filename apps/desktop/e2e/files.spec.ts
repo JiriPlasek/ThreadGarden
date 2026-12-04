@@ -130,12 +130,12 @@ test('a diff tab shows what the chat changed, in one column or side by side', as
 
 test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", async ({ page }) => {
   await openFiles(page);
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   const quick = page.getByRole('dialog', { name: 'Open a file' });
   await expect(quick).toBeVisible();
   // Closed and at once opened again (while it fades out).
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await expect(quick).toBeVisible();
   await quick.getByRole('combobox', { name: 'Find a file by name' }).fill('math');
   await expect(quick.getByRole('option').first()).toHaveAttribute('data-path', 'src/util/math.ts');
@@ -149,8 +149,8 @@ test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", asyn
   // Typing goes straight into the file.
   await expect(editor(page)).toBeFocused();
 
-  // Ctrl+/ comments the line instead of opening the shortcuts help; Alt+↓ moves it.
-  await page.keyboard.press('Control+/');
+  // Ctrl+/ (⌘/ on a Mac) comments the line instead of opening the shortcuts help; Alt+↓ moves it.
+  await page.keyboard.press('ControlOrMeta+/');
   await expect(editor(page)).toContainText('// export const add');
   await expect(page.getByRole('dialog', { name: /keyboard shortcuts/i })).toHaveCount(0);
   await page.keyboard.press('Alt+ArrowDown');
@@ -158,8 +158,8 @@ test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", asyn
     '// export const add = (a: number, b: number): number => a + b;',
   );
   // Undone, the file has no edits to ask about.
-  await page.keyboard.press('Control+z');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await expect(tabs.getByRole('tab', { name: 'math.ts', exact: true })).toBeVisible();
 });
 
