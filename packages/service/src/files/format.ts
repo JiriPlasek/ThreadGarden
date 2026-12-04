@@ -27,7 +27,7 @@
  * tool's first error line. Running the project's tools runs project code on
  * this machine; the chat's agent can already do that, so this adds no reach.
  */
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX, type FileFormatResult } from '@threadgarden/protocol';
@@ -381,18 +381,29 @@ const plan = async (
 
 type Ran = { code: number | null; stdout: Buffer; stderr: string };
 
-/** Kills a process and everything it started (a node bin often starts the real tool). */
-const killTree = (pid: number | undefined): void => {
-  if (pid === undefined) return;
+/** The longest wait for taskkill (Windows) before giving up on it. */
+const KILL_WAIT_MS = 5_000;
+
+/**
+ * Kills a process and everything it started (a node bin often starts the
+ * real tool); resolves once that's done, so the files it held are let go.
+ */
+const killTree = (pid: number | undefined): Promise<void> => {
+  if (pid === undefined) return Promise.resolve();
   if (process.platform === 'win32') {
     const root = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
-    execFile(
-      path.join(root, 'System32', 'taskkill.exe'),
-      ['/PID', String(pid), '/T', '/F'],
-      { windowsHide: true },
-      () => {},
-    );
-    return;
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, KILL_WAIT_MS);
+      execFile(
+        path.join(root, 'System32', 'taskkill.exe'),
+        ['/PID', String(pid), '/T', '/F'],
+        { windowsHide: true },
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+      );
+    });
   }
   try {
     process.kill(-pid, 'SIGKILL');
@@ -403,6 +414,7 @@ const killTree = (pid: number | undefined): void => {
       // Gone already.
     }
   }
+  return Promise.resolve();
 };
 
 /**
@@ -423,21 +435,27 @@ const run = (
       launch && step.file !== node
         ? launch(step.file, step.args)
         : { file: step.file, args: step.args };
-    const child = spawn(how.file, how.args, {
-      cwd: step.cwd,
-      env: {
-        ...env,
-        ...step.env,
-        NO_COLOR: '1',
-        FORCE_COLOR: '0',
-        PYTHONIOENCODING: 'utf-8',
-        PYTHONUTF8: '1',
-      },
-      windowsHide: true,
-      // Its own process group, so the whole tree can be killed (Windows: taskkill /T).
-      detached: process.platform !== 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(how.file, how.args, {
+        cwd: step.cwd,
+        env: {
+          ...env,
+          ...step.env,
+          NO_COLOR: '1',
+          FORCE_COLOR: '0',
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONUTF8: '1',
+        },
+        windowsHide: true,
+        // Its own process group, so the whole tree can be killed (Windows: taskkill /T).
+        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      reject(failed(`${step.name} could not start: ${e instanceof Error ? e.message : String(e)}`));
+      return;
+    }
     const out: Buffer[] = [];
     let size = 0;
     let stderr = '';
@@ -453,10 +471,9 @@ const run = (
     };
     const stop = (err: ServiceError): void =>
       finish(() => {
-        killTree(child.pid);
         child.stdout.destroy();
         child.stderr.destroy();
-        reject(err);
+        void killTree(child.pid).then(() => reject(err));
       });
     const timer = setTimeout(
       () => stop(failed(`${step.name} took longer than ${Math.round(timeoutMs / 1000)} s`)),
@@ -481,7 +498,7 @@ const run = (
         child.stderr.destroy();
         // Its group outlives it while a child holds on (POSIX); on Windows the
         // pid of an exited process may already be someone else's.
-        if (process.platform !== 'win32') killTree(child.pid);
+        if (process.platform !== 'win32') void killTree(child.pid);
         done();
       }, CLOSE_GRACE_MS);
     });
@@ -507,7 +524,8 @@ const firstErrorLine = (text: string, abs: string, rel: string): string | null =
     if (!line) continue;
     // ESLint's crash banner says nothing about the problem.
     if (/^Oops! Something went wrong/i.test(line) || /^ESLint: \d/.test(line)) continue;
-    return line.split(abs).join(rel).slice(0, 300);
+    // The path as the tool printed it, with either separator.
+    return line.split(abs).join(rel).split(abs.replace(/\\/g, '/')).join(rel).slice(0, 300);
   }
   return null;
 };
