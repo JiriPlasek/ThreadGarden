@@ -428,6 +428,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         );
         return chats.length + external.length;
       },
+      loopCount: () => (host?.list() ?? []).filter((c) => c.scheduled === true).length,
       emit: (s) => broadcastRef.fn({ event: 'update.progress', data: s }),
       log,
     });

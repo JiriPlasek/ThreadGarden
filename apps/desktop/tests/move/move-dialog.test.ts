@@ -60,7 +60,7 @@ afterEach(() => {
 const start = async (
   o: {
     git?: GitState;
-    busy?: 'turn' | 'prompt' | 'subagents' | 'terminal' | 'command' | null;
+    busy?: 'turn' | 'prompt' | 'subagents' | 'terminal' | 'command' | 'loop' | null;
     m1Move?: boolean;
     /** This PC's service can move chats (default true). */
     localMove?: boolean;
@@ -359,6 +359,38 @@ describe('the Move dialog', () => {
     await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
     expect(server.calls('chat.end')[0]!.params).toEqual({ sessionId: 's1' });
     expect(server.calls('chat.interrupt')).toHaveLength(0);
+  });
+
+  it('a running /loop says so; End session stops it with the chat and checks again', async () => {
+    let busy: 'loop' | null = 'loop';
+    const { dialog, server } = await openDialog({
+      source: {
+        'move.check': () => ({ cwd: 'C:\\work\\threadgarden', busy, git: CLEAN }),
+        'chat.end': () => {
+          busy = null;
+          return {};
+        },
+      },
+    });
+    expect(
+      await within(dialog).findByText(
+        "A /loop is running in this chat; moving it stops the loop. End session stops it with the chat's process.",
+      ),
+    ).toBeTruthy();
+    expect(
+      (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    // An interrupt leaves the wake-up in place: it ends the session.
+    expect(within(dialog).queryByRole('button', { name: 'Stop the chat' })).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End session' }));
+    await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
+    expect(server.calls('chat.end')[0]!.params).toEqual({ sessionId: 's1' });
+    expect(server.calls('chat.interrupt')).toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
   });
 
   it('a running ! command says so; Stop stops the command and checks again', async () => {
