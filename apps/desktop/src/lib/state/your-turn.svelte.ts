@@ -1,12 +1,13 @@
 /**
  * "Your turn" (v1.1 §3): the service marks a chat unread whenever one of its
  * turns ends; only the UI knows whether the user was looking. A chat counts as
- * seen while it is the active tab of a focused window, so:
+ * seen while it is on screen in a focused window (the active tab, or a chat
+ * side by side while the row holds every pane: `tabs.shown`), so:
  *
  * - `chatFinished` for the chat on screen is marked seen at once (keeps the
  *   unread flash in the lists as short as possible);
- * - a chat that becomes the active tab of a focused window (opened, tab
- *   switched, window focused) is marked seen when it is known to be unread,
+ * - a chat that comes on screen in a focused window (opened, tab switched,
+ *   put side by side, window focused) is marked seen when it is known to be unread,
  *   debounced so tabs only passed through (Ctrl+Tab) stay unread.
  *
  * v1.2 "Back from hold" works the same way: a chat whose hold ran out counts
@@ -30,8 +31,8 @@ import type { MachineTabs } from './tabs.svelte';
 export const SEEN_DEBOUNCE_MS = 400;
 
 export type YourTurnDeps = {
-  /** The machine's view of the tabs: `active` is a session id on this machine. */
-  tabs: Pick<MachineTabs, 'active'>;
+  /** The machine's view of the tabs: `shown` are session ids on this machine. */
+  tabs: Pick<MachineTabs, 'shown'>;
   chats: Pick<ChatsState, 'get' | 'summaryOf'>;
   sessions: Pick<SessionsState, 'items'>;
   agents: Pick<AgentsState, 'items'>;
@@ -57,9 +58,8 @@ export class YourTurnState {
    * (another tab first, or the window losing focus), not in a loop.
    */
   private readonly failed = new Set<string>();
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  /** The chat the pending timer marks. */
-  private scheduled: string | null = null;
+  /** The pending marks, by chat: each fires once its chat stayed on screen long enough. */
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private offs: (() => void)[] = [];
 
   init = (api: Api, deps: YourTurnDeps, opts: { debounceMs?: number; win?: Window } = {}): void => {
@@ -86,20 +86,25 @@ export class YourTurnState {
 
     const stopEffects = $effect.root(() => {
       $effect(() => {
-        const id = deps.tabs.active;
+        const shown = deps.tabs.shown;
         const focused = this.focused;
-        const due = id !== null && focused && this.unread(id);
+        const due = focused ? shown.filter((id) => this.unread(id)) : [];
         untrack(() => {
           // A chat no longer on screen gets a fresh chance at its next view.
-          for (const f of [...this.failed]) if (f !== id || !focused) this.failed.delete(f);
-          if (due && this.scheduled === id) return; // a list refresh, not a new chance
-          this.cancel();
-          if (!due || this.failed.has(id)) return;
-          this.scheduled = id;
-          this.timer = setTimeout(() => {
-            this.scheduled = null;
-            if (this.visible(id) && this.unread(id)) this.markSeen(id);
-          }, debounceMs);
+          for (const f of [...this.failed])
+            if (!focused || !shown.includes(f)) this.failed.delete(f);
+          for (const id of [...this.timers.keys()]) if (!due.includes(id)) this.cancel(id);
+          for (const id of due) {
+            // Already pending: a list refresh, not a new chance.
+            if (this.timers.has(id) || this.failed.has(id)) continue;
+            this.timers.set(
+              id,
+              setTimeout(() => {
+                this.timers.delete(id);
+                if (this.visible(id) && this.unread(id)) this.markSeen(id);
+              }, debounceMs),
+            );
+          }
         });
       });
     });
@@ -122,12 +127,13 @@ export class YourTurnState {
   };
 
   stop = (): void => {
-    this.cancel();
+    for (const id of [...this.timers.keys()]) this.cancel(id);
     for (const off of this.offs.splice(0)) off();
   };
 
-  /** The chat is the active tab of a focused window. */
-  visible = (sessionId: string): boolean => this.focused && this.deps?.tabs.active === sessionId;
+  /** The chat is on screen in a focused window. */
+  visible = (sessionId: string): boolean =>
+    this.focused && (this.deps?.tabs.shown.includes(sessionId) ?? false);
 
   /**
    * Whether anything this window knows says the chat has something unseen: a
@@ -157,9 +163,9 @@ export class YourTurnState {
     else this.finished.add(sessionId);
   };
 
-  private cancel = (): void => {
-    clearTimeout(this.timer);
-    this.scheduled = null;
+  private cancel = (sessionId: string): void => {
+    clearTimeout(this.timers.get(sessionId));
+    this.timers.delete(sessionId);
   };
 
   /**

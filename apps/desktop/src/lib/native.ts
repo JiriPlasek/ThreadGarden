@@ -331,6 +331,17 @@ export const keepAlive = {
   },
 };
 
+/**
+ * The window's title: the page's (what a browser tab shows) and, in the
+ * desktop app, the native window's (Tauri doesn't follow `document.title`).
+ */
+export const setWindowTitle = async (title: string): Promise<void> => {
+  if (typeof document !== 'undefined') document.title = title;
+  if (!desktopTauri) return;
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  await getCurrentWindow().setTitle(title);
+};
+
 /** Number of chats waiting on the user, shown on the tray icon (the phone has none). */
 export const setTrayNeedsYou = async (n: number): Promise<void> => {
   if (desktopTauri) await invoke('set_tray_needs_you', { count: Math.max(0, Math.floor(n)) });

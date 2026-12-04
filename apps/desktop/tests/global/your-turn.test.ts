@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setup, summary } from '../layout/harness';
+import { here, setup, summary } from '../layout/harness';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
 
 const flush = () => new Promise((r) => setTimeout(r, 20));
@@ -104,6 +104,31 @@ describe('"Your turn": marking chats seen (v1.1 §3)', () => {
     env.app.tabs.activate('u2');
     await vi.waitFor(() => expect(env.seen().length).toBe(before + 1));
     expect(env.seen().at(-1)).toBe('u2');
+  });
+
+  it('chats side by side are all on screen: each is marked seen', async () => {
+    const env = await start({ unread: ['u1', 'u2'] });
+    blur();
+    env.app.tabs.openTab('u1');
+    env.app.tabs.openTab('u2');
+    env.app.tabs.sideBySide(['u1', 'u2'].map(here));
+    focus();
+    await vi.waitFor(() => expect([...env.seen()].sort()).toEqual(['u1', 'u2']));
+  });
+
+  it('too narrow for the split: only the focused chat counts, the other once there is room', async () => {
+    const env = await start({ unread: ['u1', 'u2'] });
+    blur();
+    env.app.tabs.openTab('u1');
+    env.app.tabs.openTab('u2');
+    env.app.tabs.setSplitFits(false);
+    env.app.tabs.sideBySide(['u1', 'u2'].map(here));
+    focus();
+    await vi.waitFor(() => expect(env.seen()).toEqual(['u2']));
+    await flush();
+    expect(env.seen()).toEqual(['u2']);
+    env.app.tabs.setSplitFits(true);
+    await vi.waitFor(() => expect(env.seen()).toEqual(['u2', 'u1']));
   });
 
   it('switching through tabs quickly does not mark the ones only passed through', async () => {
