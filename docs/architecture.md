@@ -1248,6 +1248,85 @@ included, so only messages of turns that ended without an error (a stopped
 turn too) offer it;
 a fork of the whole chat while a turn runs stops at the newest finished turn.
 
+## Files in a chat
+
+A chat's project files, in the chat (protocol 17, `files` capability). Design:
+`docs/superpowers/specs/2026-12-04-files-in-chat-design.md`.
+
+- **Service** (`packages/service/src/files/`, handlers in
+  `server/handlers/files.ts`): `files.list`, `.read`, `.write`, `.changes`,
+  `.baseline`, `.watch` and the `files.changed` event, answered by the
+  machine the chat runs on (the phone's core refuses them; it asks that
+  machine through the relay). Every path is relative to the chat's working
+  folder, `/`-separated; `project-path.ts` resolves it with realpath and
+  refuses anything outside (`OUTSIDE_PROJECT`), symlinks and junctions
+  included. Paired devices already run agents there, so this guards against
+  mistakes, not a new trust boundary.
+- **Reading and saving** (`content.ts`): text (with its line ending, and
+  `lossy` when it isn't UTF-8: read-only), an image, or a binary note; text
+  up to 5 MB, images up to 10 MB. A version is `<mtime>:<size>:<sha1>`. A save
+  sends the version it read; a file that changed since is refused with
+  `CHANGED_ON_DISK` (checked again just before the rename), and the save goes
+  through a temp file and `replaceFile` (#89), keeping CRLF.
+- **Listing** (`listing.ts`): folders first, cut at 5000 entries;
+  gitignore through `git check-ignore --stdin`, given at most 0.5 s (a busy
+  git leaves entries unmarked; `.git` and `node_modules` are always hidden).
+  git runs by its full path from PATH (`which.ts`), never from the project.
+- **Changes** (`changes.ts`, `store.ts`): "Edited in this chat" comes from the
+  transcript's edit tool calls, sub-agents and Codex patches included,
+  worktree paths left out. "Changed since this chat started" is `git diff`
+  plus untracked files against the commit checked out when the service first
+  saw the chat (kept in `file_starts`). A diff's baseline: the original the
+  agent reported, else the service's snapshot taken when it saw the first
+  live edit start (`file_baselines`, at most 200 MB per chat), else the
+  start commit. Edits made while the service wasn't watching only have git.
+- **Watching** (`watch.ts`): each connection names the files it has open per
+  chat. Linux watches each file's folder; Windows and macOS watch the chat's
+  folder once, recursively (a watched folder can't be renamed on Windows, so
+  only that one is held). Watches are dropped on disconnect, and when the
+  chat ends, moves or is archived; the UI sends its set again.
+- **UI**: a Files button next to Activity (Ctrl+Shift+E, Cmd+Shift+E on macOS) opens the Files
+  panel (`components/files/FilesPanel.svelte`): the tree, a filter, Show
+  hidden, and the two Changed sections. Each chat has its own tab row
+  (`ChatTabRow.svelte`): the Chat tab first, then file and diff tabs, kept per
+  chat in `uiState` `workspaces` (`state/workspaces.svelte.ts`). A file tab is
+  CodeMirror 6, loaded on first use (`lib/editor/load.ts`; the chat view's
+  bundle never holds it), coloured from the look's tokens. A clean tab reloads
+  quietly on `files.changed`; one with unsaved edits shows "Changed on disk"
+  with Reload and Keep mine. Closing a tab or chat, moving the chat and
+  quitting ask first when edits are unsaved. A diff tab is
+  `@codemirror/merge`, unified or side by side. "Open in editor" (This PC
+  only, `src-tauri/src/project_files.rs`) opens known document types and
+  shows anything else in its folder.
+- **The phone**: the same panel as a sheet, one tab at a time.
+
+## Side by side
+
+- **Chats** (#116): Ctrl/Cmd+click picks 2–3 chat tabs, then Side by side
+  (button or right-click). Each pane is a full chat with its own composer;
+  the focused one has an accent line, and shortcuts, the window title and
+  "your turn" follow it. The split is kept with the `tabs` uiState. The
+  dividers (`components/layout/SplitPanes.svelte`) drag, take arrow keys, stop
+  at 280 px and equalise on double-click; when the panes can't fit, only the
+  focused one shows (the others stay mounted, hidden) with a note. Analytics
+  can't join; not on the phone.
+- **Inside a chat** (#119): Ctrl/Cmd+click picks 2–3 of a chat's own tabs
+  (the Chat tab too), then Side by side; the same `SplitPanes`, kept per chat
+  in `workspaces` with the focused pane. The focused pane is the row's
+  selected tab; clicking or typing in a pane focuses it. A tab outside the
+  split, or a file opened from the Files panel, replaces the focused pane; a
+  tab can't be in two panes. Files or Activity stays at the right of the
+  whole split, or opens as the overlay drawer when the panes need its room.
+  With a file or diff pane focused, Ctrl+W closes that tab (asking if
+  unsaved), Ctrl+Tab goes through the chat's own tabs and Ctrl+S saves it;
+  with the chat pane focused they act on the chat tabs. Esc in a file pane,
+  or with tabs picked, never stops the turn (with a pick it only drops it).
+  The chat itself is made once and its element moved between the panes, so
+  its composer keeps focus, draft and undo across split changes.
+- **One level at a time:** while chats are shown side by side (not when the
+  window is too narrow and shows one), each chat's own split waits (its row shows one tab at a time), and comes back as it was
+  when the top row goes back to one chat.
+
 ## Machines
 
 v1.4 lets the desktop run chats on another computer: a **machine** is one
