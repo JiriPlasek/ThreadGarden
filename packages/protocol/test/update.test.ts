@@ -50,6 +50,12 @@ describe('protocol 10 (update)', () => {
     const started = methods['update.start'].result;
     expect(started.safeParse({ started: false, busy: 2 }).success).toBe(true);
     expect(started.safeParse({ started: true }).success).toBe(true);
+    // Protocol 17 adds how many /loops stop; an older service leaves it out.
+    expect(started.safeParse({ started: false, busy: 2, loops: 1 }).data).toEqual({
+      started: false,
+      busy: 2,
+      loops: 1,
+    });
 
     const samples = [
       { state: 'idle' },

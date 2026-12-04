@@ -89,7 +89,7 @@ const rig = async (
 ) => {
   const service: {
     status: UpdateStatus;
-    start: { started: true } | { started: false; busy: number } | Error;
+    start: { started: true } | { started: false; busy: number; loops?: number } | Error;
   } = { status: o.service ?? { state: 'idle' }, start: { started: true } };
   const starts: { version: string; force: boolean }[] = [];
   const methods: Record<string, Method> = {
@@ -267,11 +267,17 @@ describe('MachineUpdatesState: starting an update', () => {
     const { state, service, starts } = await rig();
     service.start = { started: false, busy: 2 };
 
-    await expect(state.prepare(ID)).resolves.toEqual({ busy: 2 });
+    await expect(state.prepare(ID)).resolves.toEqual({ busy: 2, loops: 0 });
 
     expect(starts).toEqual([{ version: LATEST, force: false }]);
     expect(state.stage(ID)).toBeNull();
     expect(state.outcome(ID)).toBeNull();
+  });
+
+  it('prepare passes on how many /loops stop (none from an older service)', async () => {
+    const { state, service } = await rig();
+    service.start = { started: false, busy: 2, loops: 1 };
+    await expect(state.prepare(ID)).resolves.toEqual({ busy: 2, loops: 1 });
   });
 
   it('prepare with nothing busy has already started: null, and the first stage shows', async () => {
@@ -333,7 +339,7 @@ describe('MachineUpdatesState: starting an update', () => {
     await flush();
     expect(state.stage(ID)).toBe('starting');
     release();
-    await expect(pressed).resolves.toEqual({ busy: 2 });
+    await expect(pressed).resolves.toEqual({ busy: 2, loops: 0 });
     expect(state.stage(ID)).toBeNull();
 
     r.service.start = new RequestError(UPDATE_ERRORS.NOT_SUPPORTED, 'No');
@@ -451,7 +457,7 @@ describe('MachineUpdatesState: an Off machine', () => {
     comesUp(r);
     await vi.advanceTimersByTimeAsync(1_000);
 
-    await expect(running).resolves.toEqual({ busy: 3 });
+    await expect(running).resolves.toEqual({ busy: 3, loops: 0 });
     expect(state.stage(ID)).toBeNull();
   });
 
@@ -937,7 +943,7 @@ describe('MachineUpdatesState: following an update', () => {
       const r = await outOfRange();
       r.service.start = { started: false, busy: 1 };
 
-      await expect(state.prepare(ID)).resolves.toEqual({ busy: 1 });
+      await expect(state.prepare(ID)).resolves.toEqual({ busy: 1, loops: 0 });
       expect(r.sides[0]!.close).toHaveBeenCalled();
 
       r.service.start = { started: true };
