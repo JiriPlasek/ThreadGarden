@@ -2278,6 +2278,12 @@ Decisions made during the build that change behaviour described in the design:
   Pasted and dropped images in the composer work as designed.
 - **Links** open in the system browser through the opener plugin
   (http/https only), never inside the app.
+- **Copying from a chat.** A selection that includes a reply's Markdown is
+  copied as Markdown (`markdown-copy.ts`, Turndown with GFM): headings, lists,
+  links, tables and fenced code with its language, never a code block's label
+  or Copy button. Part of one code block copies as just that code; a user's
+  message in the selection keeps its lines as written. A selection without
+  Markdown copies as the browser copies it.
 - **Dropped files** (§6.4). Dropped PNG, JPEG, GIF and WebP files up to 5 MB
   are attached as images; any other dropped file becomes an `@` mention
   (relative to the chat's folder when inside it, else the quoted absolute

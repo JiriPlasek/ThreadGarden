@@ -4,6 +4,7 @@
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
+  import { copyMarkdownSelection } from '#lib/markdown-copy.js';
   import type { ListMemory } from '#lib/state/chats.svelte.js';
   import type { ShellOutput } from '#lib/state/shell-output.js';
   import { setChatActions, type RequestActions } from './context';
@@ -485,6 +486,7 @@
     data-viewport
     role="region"
     aria-label="Messages"
+    oncopy={copyMarkdownSelection}
     tabindex="-1"
     class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none [overflow-anchor:none]"
   >
