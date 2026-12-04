@@ -24,7 +24,7 @@ describe('a chat workspace', () => {
     const w = ws.of(CHAT);
     expect(w.tabs).toEqual([{ id: 'chat', kind: 'chat' }]);
     expect(w.active).toBe('chat');
-    expect(w.split).toBeNull();
+    expect(w.layout.groups).toHaveLength(1);
     expect(w.machineId).toBe('pc');
     expect(w.sessionId).toBe('s1');
   });
@@ -44,19 +44,18 @@ describe('a chat workspace', () => {
     expect(w.tabs).toHaveLength(4);
   });
 
-  it('keeps the chat tab first: nothing moves before it, and it never closes', async () => {
+  it('the chat tab moves like any tab, but never closes', async () => {
     const { ws } = make();
     const w = ws.of(CHAT);
     const a = w.open({ kind: 'file', path: 'a.ts' });
     const b = w.open({ kind: 'file', path: 'b.ts' });
-    w.move(b, 'chat');
-    expect(w.tabs.map((t) => t.id)).toEqual(['chat', b, a]);
-    w.move('chat', null);
-    expect(w.tabs[0]!.id).toBe('chat');
-    w.move(a, b);
-    expect(w.tabs.map((t) => t.id)).toEqual(['chat', a, b]);
+    w.reorder(b, 0);
+    expect(w.tabs.map((t) => t.id)).toEqual([b, 'chat', a]);
+    w.reorder('chat', 2);
+    expect(w.tabs.map((t) => t.id)).toEqual([b, a, 'chat']);
     expect(await w.close('chat')).toBe(false);
-    expect(w.tabs[0]!.id).toBe('chat');
+    await w.closeOthers('chat');
+    expect(w.tabs.map((t) => t.id)).toEqual(['chat']);
   });
 
   it('closing the active tab shows its neighbour; Close others and Close to the right keep the chat', async () => {
@@ -122,7 +121,7 @@ describe('a chat workspace', () => {
 });
 
 describe('remembered per chat', () => {
-  it('saves the tabs, their order, the active tab and the split in uiState', async () => {
+  it('saves the tabs, their order, the active tab and the groups in uiState', async () => {
     const { ws, calls } = make();
     const w = ws.of(CHAT);
     const a = w.open({ kind: 'file', path: 'src/a.ts' });
@@ -140,6 +139,13 @@ describe('remembered per chat', () => {
           ],
           active: a,
           split: null,
+          layout: {
+            kind: 'group',
+            id: 'g1',
+            tabs: ['chat', a, 'diff:sinceStart:src/b.ts'],
+            active: a,
+          },
+          focused: 'g1',
         },
       },
     });
@@ -191,11 +197,11 @@ describe('remembered per chat', () => {
       { id: 'diff:edited:src/a.ts', kind: 'diff', path: 'src/a.ts', source: 'edited' },
     ]);
     expect(w.active).toBe('file:src/a.ts');
-    expect(w.split).toEqual({
-      tabs: ['chat', 'file:src/a.ts'],
-      sizes: [0.5, 0.5],
-      focused: 'file:src/a.ts',
-    });
+    // #119's split: a row of groups, the focused tab's group taking the rest.
+    expect(w.layout.groups.map((g) => g.tabs.map((t) => t.id))).toEqual([
+      ['chat'],
+      ['file:src/a.ts', 'diff:edited:src/a.ts'],
+    ]);
     expect(ws.restored).toBe(true);
   });
 
@@ -326,6 +332,7 @@ describe('watching the open files', () => {
     ws.retarget('pc/s1', 'mac/s1');
     const moved = ws.find('mac/s1')!;
     expect(moved.tabs.map((t) => t.id)).toEqual(['chat', kept, a]);
+    expect(moved.layout.groups).toHaveLength(1);
     expect(moved.active).toBe(a);
     expect(moved.doc(kept)?.dirty).toBe(true);
     expect(ws.find('pc/s1')).toBeUndefined();

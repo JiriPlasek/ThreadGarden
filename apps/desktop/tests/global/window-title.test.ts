@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { followWindowTitle, windowTitle } from '../../src/lib/window-title.svelte';
-import { here, setup, summary } from '../layout/harness';
+import { setup, summary } from '../layout/harness';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const stops: (() => void)[] = [];
@@ -38,7 +38,7 @@ describe('the window title', () => {
     expect(windowTitle(null)).toBe('Threadgarden');
   });
 
-  it('follows the active chat, the focused pane side by side; plain without one', async () => {
+  it('follows the active chat, the focused group’s with groups; plain without one', async () => {
     const env = await start();
     await flush();
     expect(env.last()).toBe('Threadgarden');
@@ -46,7 +46,7 @@ describe('the window title', () => {
     await vi.waitFor(() => expect(env.last()).toBe('Title s1 — Threadgarden'));
     env.app.tabs.openTab('s2');
     await vi.waitFor(() => expect(env.last()).toBe('Title s2 — Threadgarden'));
-    env.app.tabs.sideBySide([here('s1'), here('s2')]);
+    env.app.tabs.splitTab('s2', 'right');
     env.app.tabs.activate('s1');
     await vi.waitFor(() => expect(env.last()).toBe('Title s1 — Threadgarden'));
     // The Analytics view is not a chat.
@@ -54,7 +54,8 @@ describe('the window title', () => {
     await vi.waitFor(() => expect(env.last()).toBe('Threadgarden'));
     env.app.tabs.closeAnalytics();
     await vi.waitFor(() => expect(env.last()).toBe('Title s1 — Threadgarden'));
-    env.app.tabs.closeAll();
+    env.app.tabs.close('s2');
+    env.app.tabs.closeAll('s1');
     await vi.waitFor(() => expect(env.last()).toBe('Threadgarden'));
   });
 

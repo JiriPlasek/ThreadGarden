@@ -13,6 +13,9 @@
  * a side of the strip it scrolls the strip. The moving item has `data-moving`.
  * Escape, or a cancelled pointer, ends the move where it is. A drag on the
  * space between items still scrolls.
+ *
+ * With `{ skip }` instead, a press on an element matching `skip` is left
+ * alone (the tab rows: their tabs drag between editor groups, see `TabDrag`).
  */
 
 /** Movement (px) past which a press is a drag rather than a click. */
@@ -31,6 +34,9 @@ export type Reorder = {
   onDrop?: () => void;
 };
 
+/** Presses on what matches `skip` are someone else's. */
+export type Skip = { skip: string };
+
 type Press = {
   id: number;
   x: number;
@@ -41,8 +47,10 @@ type Press = {
 
 export const dragScroll = (
   node: HTMLElement,
-  reorder?: Reorder,
-): { update: (next?: Reorder) => void; destroy: () => void } => {
+  options?: Reorder | Skip,
+): { update: (next?: Reorder | Skip) => void; destroy: () => void } => {
+  let reorder = options && 'onMove' in options ? options : undefined;
+  let skip = options && 'skip' in options ? options.skip : null;
   let press: Press | null = null;
   let dragging = false;
   /** The click that ends a drag lands here and is dropped. */
@@ -140,6 +148,10 @@ export const dragScroll = (
     swallow = false;
     delete node.dataset.dragging;
     if (e.button !== 0 || (e.pointerType !== 'mouse' && e.pointerType !== '')) return;
+    if (skip && e.target instanceof Element && e.target.closest(skip)) {
+      press = null;
+      return;
+    }
     const item =
       reorder && e.target instanceof Element
         ? e.target.closest<HTMLElement>('[data-reorder-key]')
@@ -253,7 +265,8 @@ export const dragScroll = (
 
   return {
     update: (next) => {
-      reorder = next;
+      reorder = next && 'onMove' in next ? next : undefined;
+      skip = next && 'skip' in next ? next.skip : null;
     },
     destroy: () => {
       stopScrolling();

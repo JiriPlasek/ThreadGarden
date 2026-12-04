@@ -141,10 +141,10 @@ describe('notifications', () => {
     expect(listed).not.toContain('needsYou');
   });
 
-  it('chats side by side are all on screen: no notification for the unfocused one', async () => {
+  it('chats in groups are all on screen: no notification for the unfocused one', async () => {
     const env = await start();
-    ['s1', 's2', 's3'].forEach(env.app.tabs.openTab);
-    env.app.tabs.sideBySide([here('s1'), here('s2')]);
+    ['s1', 's3', 's2'].forEach(env.app.tabs.openTab);
+    env.app.tabs.splitTab('s2', 'right');
     env.app.tabs.activate('s1');
     window.dispatchEvent(new Event('focus'));
 
@@ -153,7 +153,7 @@ describe('notifications', () => {
     await flush();
     expect(env.notify).not.toHaveBeenCalled();
 
-    // A tab that is not side by side still notifies.
+    // A tab behind another in its group still notifies.
     env.server.push('chatFinished', finished('s3'));
     await flush();
     expect(env.notify).toHaveBeenCalledTimes(1);

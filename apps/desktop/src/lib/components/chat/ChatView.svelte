@@ -52,7 +52,10 @@
   import DiffTab from '#lib/components/files/DiffTab.svelte';
   import FilesPanel from '#lib/components/files/FilesPanel.svelte';
   import FileTab from '#lib/components/files/FileTab.svelte';
-  import SplitPanes, { PANE_MIN_PX } from '#lib/components/layout/SplitPanes.svelte';
+  import GroupView from '#lib/components/layout/GroupView.svelte';
+  import LayoutView from '#lib/components/layout/LayoutView.svelte';
+  import { TabDrag } from '#lib/layout/tab-drag.svelte.js';
+  import { minSize, type Group } from '#lib/state/layout.svelte.js';
   import { CHAT_TAB, type NewTab, type WorkspaceTab } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
@@ -695,13 +698,12 @@
 
   /**
    * Esc here is not "stop": in a file or diff tab (its keys are the file's),
-   * in the chat's tab row, or while tabs are picked (Esc drops the pick).
+   * or in the chat's tab rows. (During a tab drag Esc cancels the drag and
+   * goes no further: see `TabDrag`.)
    */
   const escIsNotStop = (target: EventTarget | null): boolean =>
-    workspace.selection.length > 0 ||
-    tabs.selection.length > 0 ||
-    (target instanceof Element &&
-      target.closest('[data-file-tab], [data-diff-tab], [data-chat-tab-row]') !== null);
+    target instanceof Element &&
+    target.closest('[data-file-tab], [data-diff-tab], [data-chat-tab-row]') !== null;
 
   const onkeydown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape' && !e.defaultPrevented && stoppable && !escIsNotStop(e.target)) {
@@ -810,8 +812,18 @@
   // ── Activity and Files panels ──────────────────────────────────────────
 
   const workspace = $derived(workspaces.of(chatKey(ref)));
-  /** The chat's tabs side by side (none on the phone, nor while chats are side by side). */
-  const split = $derived(isPhone ? null : workspace.shownSplit);
+  /** The chat's own tabs in more than one group (never on the phone). */
+  const grouped = $derived(!isPhone && workspace.layout.isSplit);
+  /**
+   * The chat's own tabs are laid out in groups (editor groups spec §1): on the
+   * desktop once anything but the chat is open. The phone shows one tab at a time.
+   */
+  const laidOut = $derived(!isPhone && (grouped || workspace.tabs.length > 1));
+  /** Dragging this chat's own tabs between its groups (they never leave the chat). */
+  const drag = new TabDrag({
+    canSplit: (id, group, edge) => workspace.layout.canSplit(id, group, edge),
+    drop: (id, target) => workspace.drop(id, target),
+  });
 
   /** Narrower chat panes (≈ 720 px at 100 %) get the panel as an overlay drawer. */
   const SIDE_PANEL_MIN_REM = 42.5;
@@ -820,14 +832,13 @@
   /** The chat body's width (0 until measured: then the side column applies). */
   let bodyWidth = $state(0);
   /**
-   * Side by side, each pane needs its minimum width beside the docked panel;
-   * where they wouldn't all have it, the panel is the drawer, as in a narrow chat.
+   * With groups, each needs its minimum width beside the docked panel; where
+   * they wouldn't all have it, the panel is the drawer, as in a narrow chat.
    */
   const splitCrowded = $derived.by(() => {
-    if (!split || bodyWidth <= 0) return false;
+    if (!grouped || bodyWidth <= 0) return false;
     const docked = Math.min(rowPx(SIDE_PANEL_REM, settings.scale), bodyWidth * 0.4);
-    const n = split.tabs.length;
-    return bodyWidth - docked < n * PANE_MIN_PX + (n - 1);
+    return bodyWidth - docked < minSize(workspace.layout.root, 'width');
   });
   const overlay = $derived(
     isPhone ||
@@ -921,28 +932,22 @@
       : undefined,
   );
   const tabPanelId = $derived(`chat-tab-panel-${sessionId}`);
-  const paneId = (i: number): string => `${tabPanelId}-${i}`;
-  /** What a tab shows: its pane side by side (one outside the split: the focused pane). */
-  const panelOf = (id: string): string => {
-    if (!split) return tabPanelId;
-    const at = split.tabs.indexOf(id);
-    return paneId(at >= 0 ? at : Math.max(0, split.tabs.indexOf(workspace.active)));
-  };
-  /** Clicking or moving the focus into a pane makes it the focused one. */
-  const focusPane = (id: string): void => {
-    if (workspace.active !== id) workspace.activate(id);
-  };
+  /** The panel a group shows (the one group's: `tabPanelId`). */
+  const panelOf = (g: Group<WorkspaceTab> | null): string =>
+    g && grouped ? `${tabPanelId}-${g.id}` : tabPanelId;
 
-  // The chat is made once (`chatHost`, in `chatHome`); side by side its element
-  // moves into the chat's pane (`chatSlot`) and back, so nothing in it is made
-  // again: scroll, draft, undo, a half-answered request. Moving an element
-  // drops the keyboard focus, so a focus inside it is put back.
+  // The chat is made once (`chatHost`, in `chatHome`); in groups its element
+  // moves into the group showing the Chat tab (`chatSlot`) and back, so
+  // nothing in it is made again: scroll, draft, undo, a half-answered request.
+  // Moving an element drops the keyboard focus, so a focus inside it is put back.
   let chatHome = $state<HTMLElement | null>(null);
   let chatHost = $state<HTMLElement | null>(null);
   let chatSlot = $state<HTMLElement | null>(null);
-  /** Where the focus was in the chat when the split changed (put back after the move). */
+  /** Where the focus was in the chat when the groups changed (put back after the move). */
   let refocus: HTMLElement | null = null;
-  const chatHidden = $derived(split ? !split.tabs.includes(CHAT_TAB) : !chatTabShown);
+  const chatHidden = $derived(
+    laidOut ? !workspace.layout.isActiveInGroup(CHAT_TAB) : !chatTabShown,
+  );
 
   /** The chat's pane: the chat moves in while it is there. */
   const chatPane = (node: HTMLElement) => {
@@ -955,7 +960,8 @@
   };
 
   $effect.pre(() => {
-    void split;
+    void workspace.layout.root;
+    void laidOut;
     untrack(() => {
       const a = document.activeElement;
       if (chatHost && a instanceof HTMLElement && chatHost.contains(a)) refocus = a;
@@ -963,7 +969,8 @@
   });
 
   $effect(() => {
-    void split;
+    void workspace.layout.root;
+    void laidOut;
     const host = chatHost;
     const to = chatSlot?.isConnected ? chatSlot : chatHome;
     if (!host || !to) return;
@@ -978,8 +985,9 @@
     });
   });
 
+  /** A file or diff opened from the chat or its Files panel: in the last editor group. */
   const openTab = (tab: NewTab): void => {
-    workspace.open(tab);
+    workspace.openFromChat(tab);
     // A drawer (or the phone's sheet) would cover the file.
     if (overlay && drawerPanel === 'files') void closeDrawer();
   };
@@ -1182,12 +1190,9 @@
       {forkError}
     </div>
   {/if}
-  {#if workspace.tabs.length > 1}
-    <ChatTabRow
-      {workspace}
-      panelId={panelOf}
-      onOpenLocal={openLocal ? (path) => void openLocal(path).catch(() => {}) : undefined}
-    />
+  {#if isPhone && workspace.tabs.length > 1}
+    <!-- The phone: one row of every tab, one tab at a time (no groups). -->
+    <ChatTabRow {workspace} panelId={tabPanelId} />
   {/if}
   <!-- A file or diff tab's view (one pane side by side). -->
   {#snippet tabContent(t: WorkspaceTab)}
@@ -1605,48 +1610,54 @@
     {/if}
   {/snippet}
   <div class="relative flex min-h-0 flex-1" data-chat-body bind:clientWidth={bodyWidth}>
-    {#if split}
-      <!-- Side by side: each pane one of the chat's tabs; the side panel stays right of them all. -->
-      <SplitPanes
-        count={split.tabs.length === 3 ? 3 : 2}
-        sizes={split.sizes}
-        onSizes={workspace.setSplitSizes}
-        keys={split.tabs}
-        focused={split.tabs.indexOf(workspace.active)}
-        label="Resize tabs"
-      >
-        {#snippet pane(i)}
-          {@const t = workspace.tabs.find((x) => x.id === split.tabs[i])}
-          {#if t}
-            {@const focused = t.id === workspace.active}
-            <div
-              role="tabpanel"
-              id={paneId(i)}
-              aria-label={t.kind === 'chat'
-                ? 'Chat'
-                : t.kind === 'diff'
-                  ? `Changes to ${t.path}`
-                  : t.path}
-              tabindex="-1"
-              data-focused={focused || undefined}
-              class={cn(
-                'relative flex min-h-0 min-w-0 flex-1 flex-col outline-none',
-                focused &&
-                  'after:bg-primary after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:z-20 after:h-0.5',
-              )}
-              onpointerdowncapture={() => focusPane(t.id)}
-              onfocusin={() => focusPane(t.id)}
-            >
-              {#if t.kind === 'chat'}
-                <!-- The chat itself moves in here (see `chatHost`). -->
-                <div class="contents" use:chatPane></div>
-              {:else}
-                {@render tabContent(t)}
-              {/if}
-            </div>
-          {/if}
+    {#if laidOut}
+      <!-- The chat's own tabs in groups; the side panel stays right of them all. -->
+      <LayoutView layout={workspace.layout} {drag} label="Resize groups">
+        {#snippet group(g)}
+          {@const focused = g.id === workspace.layout.focused}
+          {@const t = g.tabs.find((x) => x.id === g.active)}
+          <GroupView
+            id={g.id}
+            {drag}
+            {focused}
+            focusTick={workspace.layout.focusTick}
+            onFocus={() => workspace.layout.focus(g.id)}
+          >
+            {#snippet tabRow()}
+              <ChatTabRow
+                {workspace}
+                groupId={g.id}
+                {drag}
+                panelId={panelOf(g)}
+                onOpenLocal={openLocal ? (path) => void openLocal(path).catch(() => {}) : undefined}
+              />
+            {/snippet}
+            {#if t}
+              <div
+                role="tabpanel"
+                id={panelOf(g)}
+                aria-label={t.kind === 'chat'
+                  ? 'Chat'
+                  : t.kind === 'diff'
+                    ? `Changes to ${t.path}`
+                    : t.path}
+                tabindex="-1"
+                data-focused={(grouped && focused) || undefined}
+                class="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+              >
+                {#if t.kind === 'chat'}
+                  <!-- The chat itself moves in here (see `chatHost`). -->
+                  <div class="contents" use:chatPane></div>
+                {:else}
+                  {#key t.id}
+                    {@render tabContent(t)}
+                  {/key}
+                {/if}
+              </div>
+            {/if}
+          </GroupView>
         {/snippet}
-      </SplitPanes>
+      </LayoutView>
     {:else if !chatTabShown}
       <div
         class="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -1662,15 +1673,15 @@
     <!--
       The chat itself, made once and never again while this view lives: behind
       a file tab it is hidden here; side by side its element moves into its
-      pane and back. Its scroll, draft, focus and undo keep throughout.
+      group and back. Its scroll, draft, focus and undo keep throughout.
     -->
     <div class="contents" bind:this={chatHome}>
       <div
         bind:this={chatHost}
         class={cn('flex min-h-0 min-w-0 flex-1 flex-col', chatHidden && 'hidden')}
-        id={!split && chatTabShown ? tabPanelId : undefined}
-        role={!split && workspace.tabs.length > 1 ? 'tabpanel' : undefined}
-        aria-label={!split && workspace.tabs.length > 1 ? 'Chat' : undefined}
+        id={!laidOut && chatTabShown ? tabPanelId : undefined}
+        role={!laidOut && workspace.tabs.length > 1 ? 'tabpanel' : undefined}
+        aria-label={!laidOut && workspace.tabs.length > 1 ? 'Chat' : undefined}
       >
         {@render chatContent()}
       </div>

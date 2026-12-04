@@ -86,6 +86,16 @@ export class FileDoc {
   editorState: unknown = null;
   /** Where the tab was scrolled to. */
   scrollTop = 0;
+  /**
+   * Lines to bring into view and select once the editor shows them (a file
+   * opened from the chat at a line); `seq` tells one request from the next.
+   */
+  reveal = $state.raw<{ line: number; endLine?: number; seq: number } | null>(null);
+
+  /** Asks the editor to show and select these lines (see `reveal`). */
+  revealLines = (at: { line: number; endLine?: number }): void => {
+    this.reveal = { ...at, seq: (this.reveal?.seq ?? 0) + 1 };
+  };
 
   /** The text as read (plain line breaks). */
   private base = '';

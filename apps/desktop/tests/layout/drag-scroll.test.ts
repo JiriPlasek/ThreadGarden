@@ -395,3 +395,17 @@ describe('dragScroll moving items', () => {
     expect(list.scrollLeft).toBe(0);
   });
 });
+
+describe('dragScroll with skip', () => {
+  it('leaves a press on a skipped item alone: no scroll, its click goes through', () => {
+    const { list, buttons, clicks, action } = setup();
+    action.update({ skip: 'button' });
+    list.scrollLeft = 100;
+    drag(buttons[0]!, 100, 160);
+    expect(list.scrollLeft).toBe(100);
+    expect(clicks).toEqual(['a']);
+    // The space between items still scrolls.
+    drag(list, 100, 160);
+    expect(list.scrollLeft).toBe(40);
+  });
+});

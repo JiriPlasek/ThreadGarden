@@ -7,6 +7,7 @@
  * The tree is immutable: every change makes a new root (`$state.raw`), so a
  * view re-renders from the root and nothing mutates under it.
  */
+import type { DropTarget } from '../layout/tab-drag.svelte';
 
 export type Dir = 'row' | 'column';
 export type Edge = 'left' | 'right' | 'top' | 'bottom';
@@ -130,21 +131,21 @@ export type StoredLayout =
 export const storedLayout = <T extends { id: string }>(
   l: Layout<T>,
   keep: (tab: T) => boolean = () => true,
-): StoredLayout =>
-  l.kind === 'group'
-    ? {
-        kind: 'group',
-        id: l.id,
-        tabs: l.tabs.filter(keep).map((x) => x.id),
-        active: l.active,
-      }
-    : {
-        kind: 'split',
-        id: l.id,
-        dir: l.dir,
-        children: l.children.map((c) => storedLayout(c, keep)),
-        sizes: [...l.sizes],
-      };
+  /** A group's active tab as stored when that one is left out ('': its first). */
+  instead: (g: Group<T>) => string = () => '',
+): StoredLayout => {
+  if (l.kind === 'split') {
+    return {
+      kind: 'split',
+      id: l.id,
+      dir: l.dir,
+      children: l.children.map((c) => storedLayout(c, keep, instead)),
+      sizes: [...l.sizes],
+    };
+  }
+  const tabs = l.tabs.filter(keep).map((x) => x.id);
+  return { kind: 'group', id: l.id, tabs, active: tabs.includes(l.active) ? l.active : instead(l) };
+};
 
 /**
  * A stored layout made valid (Review Focus 2), or null when it holds no tab:
@@ -187,10 +188,9 @@ export const checkedLayout = <T extends { id: string }>(
         tabs.push(tab);
       }
       if (tabs.length === 0) return null;
-      const active =
-        typeof r.active === 'string' && tabs.some((x) => x.id === r.active)
-          ? r.active
-          : tabs[0]!.id;
+      // The stored id may name the tab differently (`tabOf` maps it).
+      const wanted = typeof r.active === 'string' ? (tabOf(r.active)?.id ?? null) : null;
+      const active = wanted !== null && tabs.some((x) => x.id === wanted) ? wanted : tabs[0]!.id;
       return { kind: 'group', id: idOf(r.id, 'g'), tabs, active };
     }
     if (r.kind !== 'split' || !Array.isArray(r.children)) return null;
@@ -257,6 +257,11 @@ export class LayoutState<T extends { id: string }> {
    * not, only the focused group is on screen (the others stay mounted, hidden).
    */
   fits = $state(true);
+  /**
+   * Bumped to ask the focused group's view to take the keyboard focus (after
+   * a key moved a tab or the focus between groups, or a drop).
+   */
+  focusTick = $state(0);
 
   /** Group ids, most recently focused first. */
   private recent: string[] = ['g1'];
@@ -321,18 +326,20 @@ export class LayoutState<T extends { id: string }> {
 
   /**
    * Opens a tab in the focused group (or `group`, at `index`; default the
-   * end) and shows it. A tab already open comes forward where it is.
+   * end) and shows it (`background`: behind the group's active tab, the focus
+   * where it is). A tab already open comes forward where it is.
    */
-  open = (tab: T, o: { group?: string; index?: number } = {}): void => {
+  open = (tab: T, o: { group?: string; index?: number; background?: boolean } = {}): void => {
     if (this.has(tab.id)) {
-      this.activate(tab.id);
+      if (!o.background) this.activate(tab.id);
       return;
     }
     const target = (o.group && this.group(o.group)) || this.focusedGroup;
     const tabs = [...target.tabs];
     tabs.splice(o.index ?? tabs.length, 0, tab);
-    this.update(this.withGroup(target.id, { tabs, active: tab.id }));
-    this.setFocus(target.id);
+    const active = o.background && target.active ? target.active : tab.id;
+    this.update(this.withGroup(target.id, { tabs, active }));
+    if (!o.background) this.setFocus(target.id);
     this.onChange(true);
   };
 
@@ -456,6 +463,15 @@ export class LayoutState<T extends { id: string }> {
     return by === 1 && this.split(g.active, g.id, 'right');
   };
 
+  /** A dragged tab dropped (see `TabDrag`): into a group, between its tabs, or on its edge. */
+  drop = (id: string, target: DropTarget): void => {
+    if (target.kind === 'tabs') this.move(id, { group: target.group, index: target.index });
+    else if (target.zone === 'middle') this.move(id, { group: target.group });
+    else this.split(id, target.group, target.zone);
+    // The dropped tab's group takes the keyboard focus, as a click in it would.
+    this.requestFocus();
+  };
+
   /** Focuses a group. */
   focus = (group: string): void => {
     if (!this.group(group) || this.focused === group) return;
@@ -520,6 +536,11 @@ export class LayoutState<T extends { id: string }> {
     const ids = this.groups.map((g) => g.id);
     this.focused = focused && ids.includes(focused) ? focused : ids[0]!;
     this.recent = [this.focused, ...ids.filter((x) => x !== this.focused)];
+  };
+
+  /** See `focusTick`. */
+  requestFocus = (): void => {
+    this.focusTick++;
   };
 
   /** See `fits`. */

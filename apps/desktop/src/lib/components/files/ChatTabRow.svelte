@@ -4,74 +4,64 @@
   import FileIcon from '@lucide/svelte/icons/file';
   import GitCompareIcon from '@lucide/svelte/icons/git-compare';
   import MessageSquareIcon from '@lucide/svelte/icons/message-square';
-  import SquareIcon from '@lucide/svelte/icons/square';
   import XIcon from '@lucide/svelte/icons/x';
-  import { Button } from '#lib/components/ui/button/index.js';
   import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import ShortcutHint from '#lib/components/ShortcutHint.svelte';
   import { dragScroll } from '#lib/actions/drag-scroll.js';
+  import type { TabDrag } from '#lib/layout/tab-drag.svelte.js';
   import { isPhone } from '#lib/native.js';
   import { tabLabels } from '#lib/files/paths.js';
   import { shortcut } from '#lib/shortcuts.js';
-  import { SPLIT_MAX } from '#lib/state/tabs.svelte.js';
+  import type { Edge } from '#lib/state/layout.svelte.js';
   import { CHAT_TAB, type Workspace, type WorkspaceTab } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
 
   /**
-   * A chat's own tabs (files in a chat, spec "The chat's tab row"), under its
-   * header: the chat first and fixed, then its file and diff tabs. A tab
+   * One group of a chat's own tabs (files in a chat, spec "The chat's tab
+   * row"; editor groups spec §1): the Chat tab when it is in this group (it
+   * can't close, and is in one group only), and file and diff tabs. A tab
    * closes with ×, a middle click or Ctrl/Cmd+W (asking first when it has
-   * unsaved edits: ● marks those); a drag or Ctrl+Shift+Left/Right moves it.
-   * A right-click offers Close, Close others, Close to the right and, for a
-   * file on This PC, Open in editor.
+   * unsaved edits: ● marks those); Ctrl+Shift+Left/Right moves it in the row.
+   * A drag moves it (`TabDrag`): between tabs, into another group, or onto a
+   * group's edge for a new group. A right-click offers Close, Close others,
+   * Close to the right, Split right, Split down, Move to group and, for a file
+   * on This PC, Open in editor; the row's button splits its active tab right.
    *
-   * Side by side (as the chat tabs above, not on the phone): Ctrl/Cmd+click
-   * picks tabs (the chat's too; Esc drops them); with two or three picked,
-   * "Side by side" shows them next to each other. A tab's right-click menu
-   * offers it too, with the tabs on screen. Tabs side by side read as shown,
-   * the focused pane's as the selected tab; "Unsplit" goes back to one. While
-   * chats are side by side above, the split waits and the row shows one tab
-   * at a time.
+   * On the phone (no groups) one row holds every tab (`groupId` null).
    */
   let {
     workspace,
+    groupId = null,
+    drag,
     panelId,
     onOpenLocal,
   }: {
     workspace: Workspace;
-    /** The element a tab shows (`aria-controls`). */
-    panelId: (tabId: string) => string;
+    /** The group shown; null: every tab, as one row (the phone). */
+    groupId?: string | null;
+    drag?: TabDrag;
+    /** The element this row's active tab shows (`aria-controls`). */
+    panelId: string;
     /** "Open in editor" for a file (This PC only). */
     onOpenLocal?: (path: string) => void;
   } = $props();
 
-  const split = $derived(workspace.shownSplit);
-
-  /** A click shows the tab; with Ctrl/Cmd it picks the tab for side by side instead. */
-  const onTabClick = (e: MouseEvent, id: string): void => {
-    if ((e.ctrlKey || e.metaKey) && !isPhone) workspace.toggleSelect(id);
-    else workspace.activate(id);
-  };
-
-  const sideBySideTitle = $derived(
-    workspace.canSideBySide
-      ? `Show the ${workspace.selection.length} picked tabs side by side`
-      : `Up to ${SPLIT_MAX} tabs side by side`,
-  );
-
-  const onWindowKey = (e: KeyboardEvent): void => {
-    if (e.key !== 'Escape' || workspace.selection.length === 0 || e.defaultPrevented) return;
-    // A dialog or menu closes first.
-    if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
-    workspace.clearSelection();
-  };
+  const layout = $derived(workspace.layout);
+  const group = $derived(groupId === null ? undefined : layout.group(groupId));
+  const rowTabs = $derived(group ? group.tabs : workspace.tabs);
+  const active = $derived(group ? group.active : workspace.active);
+  const focused = $derived(groupId === null || layout.focused === groupId);
+  const groups = $derived(layout.groups);
+  const grouped = $derived(groupId !== null && !isPhone);
 
   const labels = $derived(
     tabLabels(workspace.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [t.path]))),
   );
   const labelOf = (t: WorkspaceTab): string =>
     t.kind === 'chat' ? 'Chat' : (labels.get(t.path) ?? t.path);
+  const nameOf = (t: WorkspaceTab): string =>
+    t.kind === 'diff' ? `Changes to ${labelOf(t)}` : labelOf(t);
 
   let tablist = $state<HTMLDivElement | null>(null);
 
@@ -81,10 +71,8 @@
     );
 
   $effect(() => {
-    const active = workspace.active;
-    void tick().then(() =>
-      tabEl(active)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }),
-    );
+    const a = active;
+    void tick().then(() => tabEl(a)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
   });
 
   const focusTab = (id: string): void => {
@@ -98,14 +86,14 @@
 
   const onKey = (e: KeyboardEvent): void => {
     const id = e.target instanceof HTMLElement ? e.target.dataset.workspaceTab : undefined;
-    const ids = workspace.tabs.map((t) => t.id);
-    const i = ids.indexOf(id ?? workspace.active);
-    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && id && id !== CHAT_TAB) {
+    const ids = rowTabs.map((t) => t.id);
+    const i = ids.indexOf(id ?? active);
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && id) {
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         const by = e.key === 'ArrowLeft' ? -1 : 1;
-        if (i + by < 1 || i + by >= ids.length) return;
-        workspace.move(id, by < 0 ? ids[i - 1]! : (ids[i + 2] ?? null));
+        if (i + by < 0 || i + by >= ids.length) return;
+        workspace.reorder(id, i + by);
         void tick().then(() => tabEl(id)?.focus());
         return;
       }
@@ -131,64 +119,117 @@
     e.preventDefault();
     close(id);
   };
+
+  const split = (id: string, edge: Edge): void => {
+    workspace.splitTab(id, edge);
+    layout.requestFocus();
+  };
+  const canSplit = (id: string): boolean =>
+    groupId !== null && layout.canSplit(id, groupId, 'right');
 </script>
 
-<svelte:window onkeydown={onWindowKey} />
+<!-- A tab's icon (one place, for every kind of tab). -->
+{#snippet tabIcon(t: WorkspaceTab)}
+  {#if t.kind === 'chat'}
+    <MessageSquareIcon class="size-3.5 shrink-0" aria-hidden="true" />
+  {:else if t.kind === 'diff'}
+    <GitCompareIcon class="size-3.5 shrink-0" aria-hidden="true" />
+  {:else}
+    <FileIcon class="size-3.5 shrink-0" aria-hidden="true" />
+  {/if}
+{/snippet}
 
-<div class={cn('bg-muted/30 flex shrink-0 border-b', isPhone ? 'h-11' : 'h-8')} data-chat-tab-row>
+{#snippet groupItems(id: string)}
+  {@const others = groups.filter((g) => g.id !== groupId)}
+  <ContextMenu.Item
+    class="py-1 text-xs"
+    disabled={!canSplit(id)}
+    onSelect={() => split(id, 'right')}
+  >
+    Split right
+    {#if id === active && focused}<ShortcutHint combos={shortcut('group-split').combos} />{/if}
+  </ContextMenu.Item>
+  <ContextMenu.Item
+    class="py-1 text-xs"
+    disabled={!canSplit(id)}
+    onSelect={() => split(id, 'bottom')}
+  >
+    Split down
+  </ContextMenu.Item>
+  {#if others.length > 0}
+    <ContextMenu.Sub>
+      <ContextMenu.SubTrigger class="py-1 text-xs">Move to group</ContextMenu.SubTrigger>
+      <ContextMenu.SubContent class="min-w-32">
+        {#each others as g (g.id)}
+          <ContextMenu.Item
+            class="py-1 text-xs"
+            onSelect={() => {
+              workspace.moveToGroup(id, g.id);
+              layout.requestFocus();
+            }}
+          >
+            Group {groups.indexOf(g) + 1}
+          </ContextMenu.Item>
+        {/each}
+      </ContextMenu.SubContent>
+    </ContextMenu.Sub>
+  {/if}
+{/snippet}
+
+<div
+  class={cn('bg-muted/30 flex shrink-0 border-b', isPhone ? 'h-11' : 'h-8')}
+  data-chat-tab-row
+  data-group-tabs={groupId ?? undefined}
+>
   <div
     bind:this={tablist}
     role="tablist"
-    aria-label="Chat and files"
+    aria-label={grouped && groups.length > 1
+      ? `Chat and files, group ${groups.findIndex((g) => g.id === groupId) + 1}`
+      : 'Chat and files'}
     tabindex="-1"
     class="scroll-fade flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]"
-    use:dragScroll={{ onMove: workspace.move }}
+    use:dragScroll={{ skip: '[data-drag-tab]' }}
     onkeydown={onKey}
   >
-    {#each workspace.tabs as t, i (t.id)}
-      {@const active = t.id === workspace.active}
+    {#each rowTabs as t, i (t.id)}
+      {@const isActive = t.id === active}
+      {@const selected = isActive && focused}
+      {@const shown = isActive && !focused && layout.fits}
       {@const dirty = workspace.dirty(t.id)}
       {@const label = labelOf(t)}
-      {@const name = t.kind === 'diff' ? `Changes to ${label}` : label}
-      <!-- Side by side but not focused: on screen, its top line quieter than the focused one's. -->
-      {@const inSplit = split?.tabs.includes(t.id) === true}
-      {@const shown = inSplit && !active}
-      {@const picked = workspace.selection.includes(t.id)}
-      {@const together = workspace.sideBySideWith(t.id)}
-      {@const sideBySide =
-        !isPhone &&
-        !workspace.paused &&
-        (picked || !inSplit) &&
-        together.length >= 2 &&
-        together.length <= SPLIT_MAX}
+      {@const name = nameOf(t)}
+      {@const dragged = drag?.source?.id === t.id}
       <ContextMenu.Root>
-        <ContextMenu.Trigger disabled={t.kind === 'chat' && !sideBySide && !inSplit}>
+        <ContextMenu.Trigger disabled={t.kind === 'chat' && !grouped}>
           {#snippet child({ props })}
             <div
               {...props}
               role="presentation"
-              data-reorder-key={t.kind === 'chat' ? undefined : t.id}
+              data-drag-tab={grouped ? t.id : undefined}
               class={cn(
                 'group relative flex max-w-52 shrink-0 items-center overflow-hidden border-r',
                 t.kind === 'chat' ? 'min-w-20' : 'min-w-24',
-                active
+                selected
                   ? 'bg-background text-foreground after:bg-primary after:absolute after:inset-x-0 after:top-0 after:h-0.5'
                   : shown
                     ? 'bg-background text-foreground after:bg-primary/35 after:absolute after:inset-x-0 after:top-0 after:h-0.5'
                     : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
-                picked && 'bg-primary/10 ring-primary/40 ring-1 ring-inset',
+                dragged && 'opacity-50',
               )}
+              onpointerdown={grouped && groupId !== null
+                ? (e) => drag?.press(e, { id: t.id, group: groupId, label: name })
+                : undefined}
             >
               <button
                 type="button"
                 role="tab"
                 data-workspace-tab={t.id}
-                data-shown={inSplit || undefined}
-                data-picked={picked || undefined}
-                aria-selected={active}
-                aria-controls={panelId(t.id)}
+                data-shown={shown || undefined}
+                aria-selected={isActive}
+                aria-controls={panelId}
                 aria-label={dirty ? `${name}, unsaved` : name}
-                tabindex={active ? 0 : -1}
+                tabindex={isActive ? 0 : -1}
                 title={t.kind === 'chat'
                   ? 'The chat'
                   : t.kind === 'diff'
@@ -198,17 +239,11 @@
                   'focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset',
                   t.kind === 'chat' ? 'pr-3' : 'pr-1',
                 )}
-                onclick={(e) => onTabClick(e, t.id)}
+                onclick={() => workspace.activate(t.id)}
                 onmousedown={(e) => e.button === 1 && e.preventDefault()}
                 onauxclick={(e) => onAux(e, t.id)}
               >
-                {#if t.kind === 'chat'}
-                  <MessageSquareIcon class="size-3.5 shrink-0" aria-hidden="true" />
-                {:else if t.kind === 'diff'}
-                  <GitCompareIcon class="size-3.5 shrink-0" aria-hidden="true" />
-                {:else}
-                  <FileIcon class="size-3.5 shrink-0" aria-hidden="true" />
-                {/if}
+                {@render tabIcon(t)}
                 <span class="min-w-0 truncate">{label}</span>
                 {#if dirty && isPhone}
                   <span class="bg-foreground/70 size-2 shrink-0 rounded-full" aria-hidden="true"
@@ -230,11 +265,11 @@
                   {/if}
                   <IconButton
                     label="Close {label}"
-                    shortcut={active ? shortcut('tab-close').combos[0] : undefined}
+                    shortcut={selected ? shortcut('tab-close').combos[0] : undefined}
                     tabindex={-1}
                     class={cn(
                       'absolute inset-0 size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
-                      active && !dirty && 'opacity-60',
+                      isActive && !dirty && 'opacity-60',
                     )}
                     onclick={() => close(t.id)}
                     onauxclick={(e) => onAux(e, t.id)}
@@ -247,54 +282,34 @@
           {/snippet}
         </ContextMenu.Trigger>
         {#if t.kind === 'chat'}
-          <!-- The chat tab can't close: its menu only puts it side by side. -->
-          <ContextMenu.Content class="min-w-40">
-            {#if sideBySide}
-              <ContextMenu.Item
-                class="py-1 text-xs"
-                onSelect={() => workspace.sideBySide(together)}
-              >
-                Side by side
-              </ContextMenu.Item>
-            {:else if inSplit}
-              <ContextMenu.Item class="py-1 text-xs" onSelect={workspace.unsplit}>
-                Unsplit
-              </ContextMenu.Item>
-            {/if}
+          <!-- The Chat tab can't close: its menu only moves it between groups. -->
+          <ContextMenu.Content class="min-w-44">
+            {@render groupItems(t.id)}
           </ContextMenu.Content>
         {:else}
-          <ContextMenu.Content class="min-w-40">
+          {@const closable = rowTabs.filter((x) => x.kind !== 'chat' && x.id !== t.id)}
+          <ContextMenu.Content class="min-w-44">
             <ContextMenu.Item class="py-1 text-xs" onSelect={() => close(t.id)}>
               Close
-              {#if active}<ShortcutHint combos={shortcut('tab-close').combos} />{/if}
+              {#if selected}<ShortcutHint combos={shortcut('tab-close').combos} />{/if}
             </ContextMenu.Item>
             <ContextMenu.Item
               class="py-1 text-xs"
-              disabled={workspace.tabs.length <= 2}
+              disabled={closable.length === 0}
               onSelect={() => void workspace.closeOthers(t.id)}
             >
               Close others
             </ContextMenu.Item>
             <ContextMenu.Item
               class="py-1 text-xs"
-              disabled={i >= workspace.tabs.length - 1}
+              disabled={i >= rowTabs.length - 1}
               onSelect={() => void workspace.closeToRight(t.id)}
             >
               Close to the right
             </ContextMenu.Item>
-            {#if sideBySide}
+            {#if grouped}
               <ContextMenu.Separator />
-              <ContextMenu.Item
-                class="py-1 text-xs"
-                onSelect={() => workspace.sideBySide(together)}
-              >
-                Side by side
-              </ContextMenu.Item>
-            {:else if inSplit}
-              <ContextMenu.Separator />
-              <ContextMenu.Item class="py-1 text-xs" onSelect={workspace.unsplit}>
-                Unsplit
-              </ContextMenu.Item>
+              {@render groupItems(t.id)}
             {/if}
             {#if onOpenLocal}
               {@const path = t.path}
@@ -308,30 +323,17 @@
       </ContextMenu.Root>
     {/each}
   </div>
-  {#if !isPhone && !workspace.paused}
+  {#if grouped}
     <div class="flex shrink-0 items-center justify-center px-1">
-      {#if workspace.selection.length >= 2}
-        <Button
-          variant="ghost"
-          size="xs"
-          class="text-muted-foreground hover:text-foreground"
-          title={sideBySideTitle}
-          disabled={!workspace.canSideBySide}
-          onclick={() => workspace.sideBySide()}
-        >
-          <Columns2Icon aria-hidden="true" />Side by side
-        </Button>
-      {:else if split}
-        <Button
-          variant="ghost"
-          size="xs"
-          class="text-muted-foreground hover:text-foreground"
-          title="Show only the focused tab"
-          onclick={workspace.unsplit}
-        >
-          <SquareIcon aria-hidden="true" />Unsplit
-        </Button>
-      {/if}
+      <IconButton
+        label="Split right"
+        shortcut={focused ? shortcut('group-split').combos[0] : undefined}
+        disabled={!canSplit(active)}
+        class="size-6"
+        onclick={() => split(active, 'right')}
+      >
+        <Columns2Icon class="size-3.5" aria-hidden="true" />
+      </IconButton>
     </div>
   {/if}
 </div>
