@@ -208,6 +208,20 @@ export const openExternal = async (url: string): Promise<boolean> => {
   return true;
 };
 
+/**
+ * "Open in editor": a file of a chat on This PC (`path` relative to the
+ * chat's folder `cwd`) in the system's default app; one that could run as a
+ * program is shown in its folder instead (src-tauri/src/project_files.rs).
+ * Only in the desktop app.
+ */
+export const openProjectFile = async (
+  cwd: string,
+  path: string,
+): Promise<'opened' | 'revealed'> => {
+  if (!desktopTauri) throw new Error('Opening files needs the Threadgarden desktop app.');
+  return invoke<'opened' | 'revealed'>('open_project_file', { cwd, path });
+};
+
 /** Asks the user for a folder; null when cancelled (always null in a browser). */
 export const pickFolder = async (): Promise<string | null> => {
   if (!isTauri) return null;

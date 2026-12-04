@@ -15,6 +15,8 @@ pub mod discovery;
 pub mod dropped;
 pub mod navigation;
 #[cfg(desktop)]
+pub mod project_files;
+#[cfg(desktop)]
 pub mod secrets;
 #[cfg(desktop)]
 pub mod service;
@@ -194,6 +196,23 @@ async fn read_dropped_image(path: String) -> Result<dropped::DroppedImage, Strin
     blocking(move || dropped::read_latest(std::path::Path::new(&path))).await
 }
 
+/// "Open in editor": a file of a chat on This PC in the system's default app
+/// (or, for one that could run as a program, in its folder). Answers which.
+#[cfg(desktop)]
+#[tauri::command]
+async fn open_project_file(cwd: String, path: String) -> Result<&'static str, String> {
+    use tauri_plugin_opener::{open_path, reveal_item_in_dir};
+    blocking(move || match project_files::project_file(&cwd, &path)? {
+        project_files::Opening::Open(p) => open_path(&p, None::<&str>)
+            .map(|()| "opened")
+            .map_err(|e| e.to_string()),
+        project_files::Opening::Reveal(p) => reveal_item_in_dir(&p)
+            .map(|()| "revealed")
+            .map_err(|e| e.to_string()),
+    })
+    .await
+}
+
 #[cfg(desktop)]
 #[tauri::command]
 fn set_tray_needs_you(app: AppHandle, count: u32) -> Result<(), String> {
@@ -252,6 +271,7 @@ pub fn run() {
             set_tray_needs_you,
             read_dropped_image,
             install_kind,
+            open_project_file,
         ])
         .setup(|app| {
             tray::create(app.handle())?;
