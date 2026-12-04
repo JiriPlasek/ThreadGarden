@@ -384,6 +384,34 @@
 }
 
 /*
+ * The file editor's syntax colours: src/lib/editor/palette.ts sets both
+ * themes' on the editor (`--code-light-*`, `--code-dark-*`); the theme shown
+ * picks one, so a change of look or theme carries through at once.
+ */
+@layer components {
+  .code-colors {
+    --code-foreground: var(--code-light-foreground);
+    --code-comment: var(--code-light-comment);
+    --code-keyword: var(--code-light-keyword);
+    --code-string: var(--code-light-string);
+    --code-number: var(--code-light-number);
+    --code-function: var(--code-light-function);
+    --code-type: var(--code-light-type);
+    --code-property: var(--code-light-property);
+  }
+  [data-theme='dark'] .code-colors {
+    --code-foreground: var(--code-dark-foreground);
+    --code-comment: var(--code-dark-comment);
+    --code-keyword: var(--code-dark-keyword);
+    --code-string: var(--code-dark-string);
+    --code-number: var(--code-dark-number);
+    --code-function: var(--code-dark-function);
+    --code-type: var(--code-dark-type);
+    --code-property: var(--code-dark-property);
+  }
+}
+
+/*
  * The phone (`data-phone`, set by PhoneShell): every control is a touch target
  * of at least 44 px. Unlayered, so it wins over the utilities' fixed sizes.
  */
@@ -406,4 +434,9 @@
 :root[data-phone] label:has(> input:is([type='checkbox'], [type='radio'])) {
   min-height: 44px;
   align-items: center;
+}
+
+/* The Files panel's tree rows are touch targets on the phone too. */
+:root[data-phone] [data-files-panel] [role='treeitem']:not([aria-disabled='true']) {
+  min-height: 44px;
 }

@@ -19,6 +19,7 @@ import {
   type Rgba,
 } from '../../src/lib/color';
 import { CODE_PALETTES } from '../../src/lib/code-themes';
+import { EDITOR_DARK, EDITOR_LIGHT } from '../../src/lib/editor/palette';
 
 // In the order the build has them: layout.css imports themes.css at its top.
 const css = ['themes.css', 'layout.css']
@@ -356,6 +357,29 @@ describe('named themes', () => {
       .filter(([, r]) => r < AA);
     expect(failing).toEqual([]);
   });
+});
+
+describe("the file editor's colours", () => {
+  afterEach(reset);
+
+  it.each(combos.filter((c) => c.accent === 'graphite'))(
+    '$theme / $style: every syntax colour keeps AA on the editor (the background)',
+    (c) => {
+      const color = colorsWith(tokensFor(attrsOf(c)));
+      const background = color('--background');
+      const palette =
+        c.theme === 'light'
+          ? EDITOR_LIGHT[c.style as keyof typeof EDITOR_LIGHT]
+          : EDITOR_DARK[c.style as keyof typeof EDITOR_DARK];
+      const failing = Object.entries(palette)
+        .map(
+          ([k, v]) =>
+            [k, Math.round(contrastRatio(parseColor(v), background) * 100) / 100] as const,
+        )
+        .filter(([, r]) => r < AA);
+      expect(failing).toEqual([]);
+    },
+  );
 });
 
 /** Tailwind's own colours (what the components' amber, emerald, blue and red classes were). */
