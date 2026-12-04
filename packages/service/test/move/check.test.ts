@@ -15,6 +15,7 @@ import { ChatStore } from '../../src/move/store.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { MOVE_LOCK_MS, MoveLocks, busyOf } from '../../src/server/handlers/move.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { result } from '../chat/live-helpers.js';
 import { eventually } from '../e2e/ws-client.js';
 
 const TO = { machineId: 'm-ubuntu', name: 'wobbletron' };
@@ -64,7 +65,11 @@ const list = async () =>
     .items;
 
 /** A service with two indexed chats (`gone`, `kept`); the ids in `away` are marked away first. */
-const start = async (away: string[], seed?: (db: ReturnType<typeof openDb>) => void) => {
+const start = async (
+  away: string[],
+  seed?: (db: ReturnType<typeof openDb>) => void,
+  extra: Partial<Parameters<typeof startService>[0]> = {},
+) => {
   const folder = join(dir, 'proj');
   await mkdir(folder, { recursive: true });
   await mkdir(dataDir(), { recursive: true });
@@ -85,6 +90,7 @@ const start = async (away: string[], seed?: (db: ReturnType<typeof openDb>) => v
     externalRun: async () => '[]',
     sessionEnv: { PATH: '/usr/bin' },
     installSignalHandlers: false,
+    ...extra,
   });
   // Every chat indexed, the away ones too (they are not listed): a test that looks
   // for an away chat in a list must not pass only because it was not indexed yet.
@@ -208,6 +214,61 @@ describe('move.check', () => {
   });
 });
 
+/** Claude sets a `/loop` wake-up in `sessionId`'s live process and its turn ends. */
+const holdLoop = async (adapter: FakeAdapter, sessionId: string) => {
+  await ok('chat.send', { sessionId, text: '/loop 20m check the build' });
+  const fake = adapter.lastSession();
+  fake.emit({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'w1', name: 'ScheduleWakeup', input: { delaySeconds: 1200 } },
+      ],
+    },
+  } as never);
+  fake.emit({
+    type: 'user',
+    parent_tool_use_id: null,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w1', content: 'ok' }] },
+    tool_use_result: { scheduledFor: Date.now() + 20 * 60_000 },
+  } as never);
+  fake.emit(result('r-loop'));
+  await eventually(() => svc!.host?.get(sessionId)?.status === 'idle');
+};
+
+describe('a running /loop', () => {
+  it("move.check reports a chat holding a /loop wake-up as busy with 'loop'", async () => {
+    const { adapter } = await start([]);
+    await holdLoop(adapter, 'kept');
+    const r = await ok<{ busy: unknown }>('move.check', { sessionId: 'kept' });
+    expect(r.busy).toBe('loop');
+  });
+
+  it('an update counts a chat holding a /loop, and says how many loops stop', async () => {
+    const install = join(dir, 'install');
+    await mkdir(join(install, 'current'), { recursive: true });
+    const { adapter } = await start([], undefined, {
+      headless: true,
+      remote: { addresses: ['127.0.0.1'], port: 0 },
+      // Never a download: a busy machine answers before one.
+      update: {
+        installBase: install,
+        platform: 'linux',
+        arch: 'x64',
+        fetch: () => Promise.reject(new Error('no downloads in this test')),
+      },
+    });
+    await holdLoop(adapter, 'kept');
+    expect(await ok('update.start', { version: '99.0.0', force: false })).toEqual({
+      started: false,
+      busy: 1,
+      loops: 1,
+    });
+  });
+});
+
 describe('busyOf', () => {
   const s = (o: {
     live?: boolean;
@@ -215,8 +276,10 @@ describe('busyOf', () => {
     tasks?: number;
     pending?: number;
     command?: boolean;
+    scheduled?: boolean;
   }) => ({
     live: o.live ?? true,
+    scheduled: o.scheduled ?? false,
     status: o.status as never,
     runningTasks: (o.tasks ?? 0) + (o.command ? 1 : 0),
     runningCommand: o.command ?? false,
@@ -236,6 +299,13 @@ describe('busyOf', () => {
     expect(busyOf(s({ status: 'idle', command: true, tasks: 2 }))).toBe('command');
     expect(busyOf(s({ status: 'working', command: true }))).toBe('turn');
     expect(busyOf(s({ status: 'needsYou', command: true }))).toBe('prompt');
+  });
+  it("a /loop wake-up or scheduled prompt makes a chat busy with 'loop', after the rest", () => {
+    expect(busyOf(s({ status: 'idle', scheduled: true }))).toBe('loop');
+    expect(busyOf(s({ status: 'working', scheduled: true }))).toBe('turn');
+    expect(busyOf(s({ status: 'needsYou', scheduled: true }))).toBe('prompt');
+    expect(busyOf(s({ status: 'idle', command: true, scheduled: true }))).toBe('command');
+    expect(busyOf(s({ status: 'idle', tasks: 1, scheduled: true }))).toBe('subagents');
   });
 });
 

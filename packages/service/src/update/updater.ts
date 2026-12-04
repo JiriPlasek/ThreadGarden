@@ -133,6 +133,8 @@ export type UpdaterDeps = {
   detach?: typeof startDetached;
   /** How many chats an update would stop. */
   busyCount: () => Promise<number>;
+  /** How many of them hold a `/loop` wake-up or a scheduled prompt (default none). */
+  loopCount?: () => number;
   emit: (s: UpdateStatus) => void;
   log: Pick<Logger, 'info' | 'warn' | 'error'>;
   /** Whose lingering a skipped step was about (default the user running this service). */
@@ -209,7 +211,10 @@ export class MachineUpdater {
       await this.reconciling;
       if (!force) {
         const busy = await this.deps.busyCount();
-        if (busy > 0) return { started: false, busy };
+        if (busy > 0) {
+          const loops = this.deps.loopCount?.() ?? 0;
+          return loops > 0 ? { started: false, busy, loops } : { started: false, busy };
+        }
       }
       this.stage(version, 'downloading');
       void this.perform(version);
