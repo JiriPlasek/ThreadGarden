@@ -168,13 +168,17 @@ describe('threadgarden tools: open_tabs', () => {
 
 describe('threadgarden tools: server and prompt', () => {
   it('names its tools under the threadgarden server', () => {
-    expect(TG_SERVER).toBe('threadgarden');
+    expect(TG_SERVER).toBe('threadgarden_app');
     expect(TG_TOOL_NAMES).toEqual([
-      'mcp__threadgarden__suggest_open',
-      'mcp__threadgarden__suggest_diff',
-      'mcp__threadgarden__open_tabs',
+      'mcp__threadgarden_app__suggest_open',
+      'mcp__threadgarden_app__suggest_diff',
+      'mcp__threadgarden_app__open_tabs',
     ]);
-    expect(isThreadgardenTool('mcp__threadgarden__suggest_open')).toBe(true);
+    expect(isThreadgardenTool('mcp__threadgarden_app__suggest_open')).toBe(true);
+    // Only these three: not a project server named threadgarden_app__x or threadgarden.
+    expect(isThreadgardenTool('mcp__threadgarden_app__x__suggest_open')).toBe(false);
+    expect(isThreadgardenTool('mcp__threadgarden_app__other')).toBe(false);
+    expect(isThreadgardenTool('mcp__threadgarden__suggest_open')).toBe(false);
     expect(isThreadgardenTool('mcp__other__suggest_open')).toBe(false);
     expect(isThreadgardenTool('Bash')).toBe(false);
   });
@@ -182,7 +186,7 @@ describe('threadgarden tools: server and prompt', () => {
   it('makes an SDK server with the three tools', () => {
     const server = createTgServer({ cwd: project(), openTabs: () => [] });
     expect(server.type).toBe('sdk');
-    expect(server.name).toBe('threadgarden');
+    expect(server.name).toBe('threadgarden_app');
     expect(server.instance).toBeDefined();
   });
 

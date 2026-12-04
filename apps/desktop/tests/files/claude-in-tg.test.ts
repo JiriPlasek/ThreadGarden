@@ -1,4 +1,4 @@
-import type { ChatItem } from '@threadgarden/protocol';
+import { wrapSnippet, type ChatItem } from '@threadgarden/protocol';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +22,7 @@ const call = (
   kind: 'toolCall',
   id,
   toolUseId: `tu-${id}`,
-  name: `mcp__threadgarden__${name}`,
+  name: `mcp__threadgarden_app__${name}`,
   input,
   status: 'ok',
   resultText: 'Shown to the user as a button.',
@@ -58,6 +58,13 @@ describe('suggestion cards', () => {
     expect(screen.queryByRole('tablist', { name: 'Chat and files' })).toBeNull();
     await user.click(card);
     await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'a.ts' })).toBeTruthy());
+    await waitFor(() => expect(editors.at(-1)?.revealed).toEqual([{ from: 1, to: 1 }]));
+  });
+
+  it('opens at endLine when only endLine is given, as the service tells Claude', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({ items: [call('c1', 'suggest_open', { path: 'src/a.ts', endLine: 1 })] });
+    await user.click(await screen.findByRole('button', { name: /Open src\/a\.ts:1/ }));
     await waitFor(() => expect(editors.at(-1)?.revealed).toEqual([{ from: 1, to: 1 }]));
   });
 
@@ -144,7 +151,7 @@ describe('path links', () => {
 describe('Add to chat', () => {
   const composerBox = () => screen.getByRole('textbox', { name: 'Message' });
 
-  it('Ctrl+Alt+K puts the selection in the composer as a badge, sent as a quoted block', async () => {
+  it('Alt+K puts the selection in the composer as a badge, sent as a quoted block', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const { server } = await renderChat();
     server.handlers['chat.send'] = () => ({});
@@ -155,7 +162,6 @@ describe('Add to chat', () => {
     await fireEvent.keyDown(editor.textarea, {
       key: 'k',
       code: 'KeyK',
-      ctrlKey: true,
       altKey: true,
     });
     const chip = await waitFor(() => {
@@ -171,6 +177,25 @@ describe('Add to chat', () => {
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
     const sent = (server.calls('chat.send')[0]!.params as { text: string }).text;
     expect(sent).toContain('src/a.ts:1-2\n```ts\nexport const a = 2;\nmore\n```');
+  });
+
+  it('shows a sent snippet in the chat as its badge, not the code', async () => {
+    const snippet = { path: 'src/routes/[slug]/+page.svelte', from: 2, to: 3, text: 'SECRET_CODE' };
+    await renderChat({
+      items: [
+        {
+          kind: 'user',
+          id: 'u1',
+          text: `Why?\n\n${wrapSnippet('ab12', snippet)}\n\n`,
+        } as ChatItem,
+      ],
+    });
+    const badge = await screen.findByRole('button', {
+      name: '[src/routes/[slug]/+page.svelte:2-3]',
+    });
+    expect(badge).toBeTruthy();
+    expect(screen.queryByText(/SECRET_CODE/)).toBeNull();
+    expect(screen.queryByText(/file_lines/)).toBeNull();
   });
 
   it("takes the cursor's line from the right-click menu", async () => {
@@ -196,7 +221,7 @@ describe('Add to chat', () => {
     await waitFor(() => expect(diffs.at(-1)).toBeTruthy());
     diffs.at(-1)!.selection = { side: 'before', from: 1, to: 1, text: 'export const a = 0;' };
     const box = document.querySelector<HTMLElement>('[data-fake-diff]')!;
-    await fireEvent.keyDown(box, { key: 'k', code: 'KeyK', ctrlKey: true, altKey: true });
+    await fireEvent.keyDown(box, { key: 'k', code: 'KeyK', altKey: true });
     await waitFor(() =>
       expect(composerBox().querySelector('[data-kind="snippet"]')?.textContent).toBe(
         '[src/a.ts:1 (before)]',

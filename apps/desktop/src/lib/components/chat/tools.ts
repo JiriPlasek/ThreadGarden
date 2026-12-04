@@ -175,7 +175,7 @@ export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): T
           ? `${input.todos.length} todos`
           : compactJson(item.input),
       };
-    case 'mcp__threadgarden__open_tabs':
+    case 'mcp__threadgarden_app__open_tabs':
       return { verb: 'Open tabs', target: '', detail: 'which files you have open' };
     default:
       return { verb: item.name, target: compactJson(item.input) };
@@ -184,7 +184,7 @@ export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): T
 
 // ── Claude in Threadgarden ────────────────────────────────────────────────
 
-const TG = 'mcp__threadgarden__';
+const TG = 'mcp__threadgarden_app__';
 export const SUGGEST_OPEN = `${TG}suggest_open`;
 export const SUGGEST_DIFF = `${TG}suggest_diff`;
 export const OPEN_TABS = `${TG}open_tabs`;
@@ -225,9 +225,10 @@ export const suggestionOf = (
   if (item.name === SUGGEST_OPEN && suffix && line === undefined && suffix[1]!.length > 1) {
     given = suffix[1]!;
     line = Number(suffix[2]);
-    endLine = suffix[3] === undefined ? undefined : Number(suffix[3]);
+    if (suffix[3] !== undefined) endLine = Number(suffix[3]);
   }
-  if (line === undefined) endLine = undefined;
+  // As the service reads it: only an end line opens at that line.
+  if (line === undefined) [line, endLine] = [endLine, undefined];
   else if (endLine !== undefined && endLine <= line) endLine = undefined;
   return {
     kind: item.name === SUGGEST_OPEN ? 'file' : 'diff',

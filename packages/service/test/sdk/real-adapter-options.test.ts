@@ -72,12 +72,12 @@ describe('buildQueryOptions', () => {
 
     it('adds the threadgarden SDK server, its tools always loaded and allowed', () => {
       const o = buildQueryOptions(start({ threadgarden: tg }));
-      const server = o.mcpServers?.threadgarden as { type: string; name: string } | undefined;
-      expect(server).toMatchObject({ type: 'sdk', name: 'threadgarden' });
+      const server = o.mcpServers?.threadgarden_app as { type: string; name: string } | undefined;
+      expect(server).toMatchObject({ type: 'sdk', name: 'threadgarden_app' });
       expect(o.allowedTools).toEqual(TG_TOOL_NAMES);
       // Each start gets its own server: one MCP server instance serves one process.
       const again = buildQueryOptions(start({ threadgarden: tg }));
-      expect(again.mcpServers?.threadgarden).not.toBe(o.mcpServers?.threadgarden);
+      expect(again.mcpServers?.threadgarden_app).not.toBe(o.mcpServers?.threadgarden_app);
     });
 
     it('allows its tools without asking, and asks for every other tool as before', async () => {
@@ -90,13 +90,27 @@ describe('buildQueryOptions', () => {
       const opts = { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' };
       const input = { path: 'src/a.ts' };
       await expect(
-        o.canUseTool!('mcp__threadgarden__suggest_open', input, opts as never),
+        o.canUseTool!('mcp__threadgarden_app__suggest_open', input, opts as never),
       ).resolves.toEqual({ behavior: 'allow', updatedInput: input });
       expect(asked).toEqual([]);
       await expect(o.canUseTool!('Bash', {}, opts as never)).resolves.toMatchObject({
         behavior: 'deny',
       });
       expect(asked).toEqual(['Bash']);
+      // A project server whose name starts like ours is asked about like any other.
+      for (const name of [
+        'mcp__threadgarden_app__x__suggest_open',
+        'mcp__threadgarden_app__suggest_open_all',
+        'mcp__threadgarden__suggest_open',
+      ]) {
+        await o.canUseTool!(name, input, opts as never);
+      }
+      expect(asked).toEqual([
+        'Bash',
+        'mcp__threadgarden_app__x__suggest_open',
+        'mcp__threadgarden_app__suggest_open_all',
+        'mcp__threadgarden__suggest_open',
+      ]);
     });
 
     it('leaves a start outside Threadgarden (the sign-in helper) as it was', () => {

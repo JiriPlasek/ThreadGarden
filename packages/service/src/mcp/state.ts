@@ -62,9 +62,11 @@ export const buildMcpState = (
   project: { names: string[] },
 ): McpState => {
   // Threadgarden's own in-process server (`chat/tg-tools.ts`) isn't the user's to manage.
+  const own = statuses.some(isOwnServer);
   statuses = statuses.filter((s) => !isOwnServer(s));
   const listed = new Set(statuses.map((s) => s.name));
-  const waiting = project.names.filter((n) => !listed.has(n));
+  // A `.mcp.json` server of the same name is hidden by it: never approvable, so not waiting.
+  const waiting = project.names.filter((n) => !listed.has(n) && !(own && n === TG_SERVER));
   const unapproved: McpServer[] = waiting.map((name) => ({
     name,
     source: 'project',

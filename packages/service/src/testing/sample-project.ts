@@ -239,7 +239,7 @@ export const sampleEdits = (
     // Claude in Threadgarden: a suggestion card to click.
     calls.push({
       id: `${sessionId}-suggest-greet`,
-      name: 'mcp__threadgarden__suggest_open',
+      name: 'mcp__threadgarden_app__suggest_open',
       input: { path: 'src/greet.ts', line: 4, endLine: 7, reason: 'Where the greeting is built' },
     });
   }

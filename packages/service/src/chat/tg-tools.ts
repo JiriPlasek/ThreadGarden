@@ -22,7 +22,11 @@ import { z } from 'zod';
 import { ServiceError } from '../errors.js';
 import { resolveInProject, transcriptRel } from '../files/project-path.js';
 
-export const TG_SERVER = 'threadgarden';
+/**
+ * Threadgarden's own server. Not `threadgarden`: a project's `.mcp.json` may
+ * well use that name, and an SDK server of the same name would hide it.
+ */
+export const TG_SERVER = 'threadgarden_app';
 const PREFIX = `mcp__${TG_SERVER}__`;
 /** The tools' names as Claude Code calls them (and as `allowedTools` lists them). */
 export const TG_TOOL_NAMES = [
@@ -31,8 +35,13 @@ export const TG_TOOL_NAMES = [
   `${PREFIX}open_tabs`,
 ] as const;
 
-/** A tool of Threadgarden's own server. */
-export const isThreadgardenTool = (name: string): boolean => name.startsWith(PREFIX);
+const TOOL_SET: ReadonlySet<string> = new Set(TG_TOOL_NAMES);
+
+/**
+ * One of Threadgarden's own three tools, by its exact name: a project server
+ * named `threadgarden_app__x` makes names that start the same.
+ */
+export const isThreadgardenTool = (name: string): boolean => TOOL_SET.has(name);
 
 const LINKS =
   'When you mention a file, write its path relative to the working folder, with a line or ' +
