@@ -14,6 +14,8 @@ import {
   PROTOCOL_VERSION,
   acceptsRemoteProtocol,
   ACCENTS,
+  DARK_STYLES,
+  LIGHT_STYLES,
   sanitizeFontFamily,
   PairedMachineSchema,
   MachineAddressesSchema,
@@ -576,6 +578,55 @@ describe('protocol schemas', () => {
 
     it("offers seven accents, graphite (today's look) first", () => {
       expect(ACCENTS).toEqual(['graphite', 'blue', 'teal', 'green', 'violet', 'rose', 'amber']);
+    });
+
+    it('offers the built-in styles first, then the named themes', () => {
+      expect(DARK_STYLES).toEqual([
+        'default',
+        'dim',
+        'midnight',
+        'github-dark',
+        'one-dark',
+        'dracula',
+        'nord',
+        'tokyo-night',
+        'catppuccin-mocha',
+        'gruvbox-dark',
+      ]);
+      expect(LIGHT_STYLES).toEqual([
+        'default',
+        'warm',
+        'github-light',
+        'solarized-light',
+        'catppuccin-latte',
+      ]);
+    });
+
+    it('patches and reads a named theme, each in its own list', () => {
+      expect(
+        SettingsPatchSchema.parse({ darkStyle: 'dracula', lightStyle: 'solarized-light' }),
+      ).toEqual({
+        darkStyle: 'dracula',
+        lightStyle: 'solarized-light',
+      });
+      expect(
+        SettingsSchema.parse({ darkStyle: 'nord', lightStyle: 'catppuccin-latte' }),
+      ).toMatchObject({
+        darkStyle: 'nord',
+        lightStyle: 'catppuccin-latte',
+      });
+      // A light theme is not a dark style, nor the other way round.
+      expect(SettingsPatchSchema.safeParse({ darkStyle: 'github-light' }).success).toBe(false);
+      expect(SettingsPatchSchema.safeParse({ lightStyle: 'one-dark' }).success).toBe(false);
+    });
+
+    it('reads a theme from a newer Threadgarden as the default style', () => {
+      expect(
+        SettingsSchema.parse({ darkStyle: 'synthwave', lightStyle: 'rose-pine-dawn' }),
+      ).toMatchObject({
+        darkStyle: 'default',
+        lightStyle: 'default',
+      });
     });
 
     it('reads an unknown stored value as its default instead of failing the whole object', () => {

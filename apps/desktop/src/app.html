@@ -27,7 +27,7 @@
           uiFont: 'ui-font',
         };
         for (var k in attrs) {
-          if (typeof a[k] === 'string' && /^[a-z]{1,16}$/.test(a[k]))
+          if (typeof a[k] === 'string' && /^[a-z][a-z-]{0,31}$/.test(a[k]))
             r.setAttribute('data-' + attrs[k], a[k]);
         }
       })();
