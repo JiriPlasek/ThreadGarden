@@ -118,6 +118,18 @@ export const SHORTCUTS: readonly Shortcut[] = [
     combos: [['Delete']],
     description: 'Close the focused tab',
   },
+  {
+    id: 'tab-pick',
+    group: 'Tabs',
+    combos: [['Mod', 'Click']],
+    description: 'Pick chat tabs to show side by side (two or three)',
+  },
+  {
+    id: 'tab-pick-clear',
+    group: 'Tabs',
+    combos: [['Esc']],
+    description: 'Drop the picked tabs',
+  },
 
   // Chat list — ChatList.
   {
@@ -419,6 +431,12 @@ export const SHORTCUTS: readonly Shortcut[] = [
     group: 'Interface',
     combos: [['DoubleClick']],
     description: "Reset a column's width (on its divider)",
+  },
+  {
+    id: 'split-equal',
+    group: 'Interface',
+    combos: [['DoubleClick']],
+    description: 'Make the panes side by side equal (on a divider between them)',
   },
 ];
 

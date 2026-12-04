@@ -130,9 +130,13 @@
     await sessions.rename(id, title);
     void agents.refresh().catch(() => {});
   };
-  /** F2 renames the open chat, unless the chat list's cursor took it first (or a popup is open). */
+  /**
+   * F2 renames the open chat, unless the chat list's cursor took it first (or a popup is open).
+   * Side by side, the focused pane's chat (the active one).
+   */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!summary || !isChatRenameKey(e)) return;
+    if (tabs.inUnfocusedPane({ machineId, sessionId })) return;
     e.preventDefault();
     renaming = true;
   };

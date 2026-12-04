@@ -854,6 +854,8 @@
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return;
     if (e.defaultPrevented) return;
+    // Side by side, the shortcut belongs to the focused pane.
+    if (tabs.inUnfocusedPane(ref)) return;
     const which =
       !e.shiftKey && (e.key === '.' || e.code === 'Period')
         ? 'activity'
@@ -1114,6 +1116,7 @@
                 {machineName}
                 openLocal={openLocal ? () => openLocal(path) : undefined}
                 onClose={() => void workspace.close(id)}
+                focused={() => !tabs.inUnfocusedPane(ref)}
               />
             {/if}
           {:else if activeTab.kind === 'diff'}

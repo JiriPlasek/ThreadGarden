@@ -71,8 +71,8 @@ export type AttentionDeps = {
   settings: Pick<SettingsState, 'value'>;
   /** Power control: a machine whose idle shutdown is paused by unpushed work notifies once (Task 15). */
   power?: Pick<PowerState, 'onBlocked' | 'watchBlocked' | 'needsYouCount'>;
-  /** The tabs (chat keys): the active one is the chat in front of the user (the phone follows it). */
-  tabs: Pick<TabsState, 'active'> & Partial<Pick<TabsState, 'subscribe'>>;
+  /** The tabs (chat keys): the chats shown are in front of the user (the phone follows the active one). */
+  tabs: Pick<TabsState, 'active' | 'shown'> & Partial<Pick<TabsState, 'subscribe'>>;
   /** This PC's places: the tray count (Needs you summed across machines). */
   places: Pick<PlacesState, 'subscribeCounts'>;
   notify?: typeof nativeNotify;
@@ -190,9 +190,9 @@ const watch = (scope: MachineScope, deps: AttentionDeps, shared: AttentionShared
   shared.reporters.add(report);
 
   const keyOf = (sessionId: string): string => chatKey({ machineId: scope.machineId, sessionId });
-  /** The chat is the active tab of a focused window: already in front of the user. */
+  /** The chat is on screen (the active tab, or side by side) in a focused window: in front of the user. */
   const visible = (sessionId: string): boolean =>
-    shared.focused && tabs.active === keyOf(sessionId);
+    shared.focused && tabs.shown.includes(keyOf(sessionId));
   /** With more than one machine, another machine's notification names it first. */
   const body = (text: string): string => {
     const m = local || !machines.several ? undefined : machines.get(scope.machineId);

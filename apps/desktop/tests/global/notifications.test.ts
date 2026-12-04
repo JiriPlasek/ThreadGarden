@@ -141,6 +141,24 @@ describe('notifications', () => {
     expect(listed).not.toContain('needsYou');
   });
 
+  it('chats side by side are all on screen: no notification for the unfocused one', async () => {
+    const env = await start();
+    ['s1', 's2', 's3'].forEach(env.app.tabs.openTab);
+    env.app.tabs.sideBySide([here('s1'), here('s2')]);
+    env.app.tabs.activate('s1');
+    window.dispatchEvent(new Event('focus'));
+
+    env.server.push('chatFinished', finished('s2'));
+    env.server.push('needsYou', needsYou('s2'));
+    await flush();
+    expect(env.notify).not.toHaveBeenCalled();
+
+    // A tab that is not side by side still notifies.
+    env.server.push('chatFinished', finished('s3'));
+    await flush();
+    expect(env.notify).toHaveBeenCalledTimes(1);
+  });
+
   it('chatFinished notifies only when the chat is not visible and the setting is on', async () => {
     const env = await start();
     env.app.tabs.openTab('s1');

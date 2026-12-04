@@ -2,8 +2,16 @@
  * Wires the service client to every state module. The UI calls `startApp` once;
  * tests build their own instances and call `init` with a fake client instead.
  */
-import { appVersion, isPhone, serviceConnection, updater, type ServiceConnection } from '../native';
+import {
+  appVersion,
+  isPhone,
+  serviceConnection,
+  setWindowTitle,
+  updater,
+  type ServiceConnection,
+} from '../native';
 import { startAttention } from '../notifications';
+import { followWindowTitle } from '../window-title.svelte';
 import { agents } from './agents.svelte';
 import { analytics } from './analytics.svelte';
 import { away } from './away.svelte';
@@ -61,6 +69,8 @@ const wire = (): void => {
   if (!isPhone) analytics.init(client);
   // Notifications: a watcher per machine (the scopes below), one tray badge (the sum).
   startAttention({ scopes, machines, settings, tabs, places, power });
+  // The window's title names the chat in front (the phone has no window title).
+  if (!isPhone) followWindowTitle({ tabs, scopes, set: setWindowTitle });
   // Paired machines: a scope each, on its relay client through the local service.
   // Needs you, Running, the bucket counts and the agents strip add up every machine's.
   places.follow(scopes);

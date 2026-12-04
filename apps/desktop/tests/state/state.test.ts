@@ -215,14 +215,29 @@ describe('chats', () => {
   it('sync opens missing chats as they are activated and drops closed ones', async () => {
     const { chats } = setup();
     server.handlers['sessions.summaries'] = () => ({ items: [] });
-    chats.sync(['s1', 's2'], 's1');
-    chats.sync(['s1', 's2'], 's2');
+    chats.sync(['s1', 's2'], ['s1']);
+    chats.sync(['s1', 's2'], ['s2']);
     await flushAsync();
     expect([...chats.byId.keys()].sort()).toEqual(['s1', 's2']);
-    chats.sync(['s2'], 's2');
+    chats.sync(['s2'], ['s2']);
     expect([...chats.byId.keys()]).toEqual(['s2']);
     server.push('chat.items', { sessionId: 's1', seq: 99, items: [text('x', 'x')] });
     expect(chats.get('s1')).toBeUndefined();
+  });
+
+  it('chats side by side are all opened; the other tabs only summarised', async () => {
+    const { chats } = setup();
+    server.handlers['sessions.summaries'] = (p) => ({
+      items: (p as { sessionIds: string[] }).sessionIds.map(summary),
+    });
+    chats.sync(['s1', 's2', 's3'], ['s1', 's3']);
+    await flushAsync();
+    expect(
+      server.calls('chat.open').map((c) => (c.params as { sessionId: string }).sessionId),
+    ).toEqual(['s1', 's3']);
+    expect(server.calls('sessions.summaries').map((c) => c.params)).toEqual([
+      { sessionIds: ['s2'] },
+    ]);
   });
 
   it('restored tabs: only the active chat is opened; the others load when activated', async () => {
@@ -234,7 +249,7 @@ describe('chats', () => {
         status: 'working',
       })),
     });
-    chats.sync(['s1', 's2', 's3'], 's2');
+    chats.sync(['s1', 's2', 's3'], ['s2']);
     await flushAsync();
     expect(
       server.calls('chat.open').map((c) => (c.params as { sessionId: string }).sessionId),
@@ -249,7 +264,7 @@ describe('chats', () => {
     expect(chats.summaryOf('s3')).toMatchObject({ status: 'needsYou', waitingFor: 'Bash' });
     expect(chats.get('s3')).toBeUndefined();
 
-    chats.sync(['s1', 's2', 's3'], 's3');
+    chats.sync(['s1', 's2', 's3'], ['s3']);
     await flushAsync();
     expect(
       server.calls('chat.open').map((c) => (c.params as { sessionId: string }).sessionId),

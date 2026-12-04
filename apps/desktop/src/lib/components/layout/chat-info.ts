@@ -37,5 +37,9 @@ export const volumeTitle = (tokens: number): string =>
 /** DOM id of a chat's tab, from its chat key (the chat panel is labelled by it). */
 export const tabId = (key: string): string => `tab-${key}`;
 
+/** DOM id of the panel a chat tab shows: the one chat pane, or its own pane side by side. */
+export const panelId = (key: string, split: { keys: readonly string[]; focused: string } | null) =>
+  split ? `chat-panel-${split.keys.includes(key) ? key : split.focused}` : 'chat-panel';
+
 /** DOM id of the Analytics tab (v1.3); no chat key has this form (keys contain a `/`). */
 export const ANALYTICS_TAB_ID = 'tab-threadgarden-analytics';
