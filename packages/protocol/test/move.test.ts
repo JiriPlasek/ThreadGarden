@@ -39,6 +39,13 @@ describe('protocol 9', () => {
     expect(r.safeParse({ cwd: '/x', busy: 'terminal', git }).success).toBe(true);
   });
 
+  it("a chat holding a /loop is busy with 'loop' (protocol 17)", () => {
+    const r = methods['move.check'].result;
+    const git = { kind: 'notRepo' };
+    expect(r.safeParse({ cwd: '/x', busy: 'loop', git }).success).toBe(true);
+    expect(r.safeParse({ cwd: '/x', busy: 'cron', git }).success).toBe(false);
+  });
+
   it('move.markMoved names the chat and when its move began', () => {
     const p = methods['move.markMoved'].params;
     expect(p.safeParse({ exportId: 'e', to: peer }).success).toBe(false);

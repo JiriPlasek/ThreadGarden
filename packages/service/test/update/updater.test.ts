@@ -143,6 +143,7 @@ const make = (
     fetch?: Fetch;
     run?: Run;
     busy?: number | (() => Promise<number>);
+    loops?: number;
     current?: string;
     platform?: NodeJS.Platform;
     arch?: NodeJS.Architecture;
@@ -162,6 +163,7 @@ const make = (
     fetch: o.fetch ?? releaseFetch(NEXT).fetch,
     run: o.run ?? fakeRun().run,
     busyCount: typeof busy === 'function' ? busy : async () => busy,
+    ...(o.loops === undefined ? {} : { loopCount: () => o.loops! }),
     emit: (s) => emitted.push(s),
     log,
     user: 'wobble',
@@ -227,6 +229,21 @@ describe('MachineUpdater.start', () => {
     expect(r.calls).toEqual([]);
     expect(await readdir(updateDir)).toEqual(['last.json']);
     expect(updater.status()).toEqual(earlier);
+  });
+
+  it('says how many of the busy chats hold a /loop (none: no loops field)', async () => {
+    const f = releaseFetch(NEXT);
+    const { updater } = make({ fetch: f.fetch, busy: 2, loops: 1 });
+    await expect(updater.start(NEXT, false)).resolves.toEqual({
+      started: false,
+      busy: 2,
+      loops: 1,
+    });
+    expect(f.urls).toEqual([]);
+    await expect(make({ busy: 1, loops: 0 }).updater.start(NEXT, false)).resolves.toEqual({
+      started: false,
+      busy: 1,
+    });
   });
 
   it('with force goes on although chats run', async () => {

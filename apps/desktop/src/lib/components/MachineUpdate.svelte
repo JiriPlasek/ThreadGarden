@@ -105,12 +105,23 @@
   );
 
   let askOpen = $state(false);
-  let chats = $state(0);
+  /** The chats the update would stop, and how many of them hold a /loop. */
+  let stopping = $state({ busy: 0, loops: 0 });
+
+  /** Chats holding a /loop are named as loops, the rest as chats Claude is working in. */
+  const askText = $derived.by(() => {
+    const { busy, loops } = stopping;
+    const working = busy - loops;
+    const loopText = `${loops} ${loops === 1 ? '/loop' : '/loops'} will stop`;
+    if (working <= 0) return `Updating restarts Threadgarden on ${machine.name}. ${loopText}.`;
+    const chats = `Claude is working in ${working} ${working === 1 ? 'chat' : 'chats'} on ${machine.name}. Updating restarts Threadgarden there and stops them.`;
+    return loops > 0 ? `${chats} ${loopText} too.` : chats;
+  });
 
   const press = async (): Promise<void> => {
     const answer = await machineUpdates.prepare(machine.id);
     if (!answer) return;
-    chats = answer.busy;
+    stopping = answer;
     askOpen = true;
   };
 </script>
@@ -172,7 +183,7 @@
 <ConfirmDialog
   bind:open={askOpen}
   title={`Update ${machine.name} now?`}
-  description={`Claude is working in ${chats} ${chats === 1 ? 'chat' : 'chats'} on ${machine.name}. Updating restarts Threadgarden there and stops them.`}
+  description={askText}
   confirmLabel="Update anyway"
   onConfirm={() => machineUpdates.update(machine.id)}
 >

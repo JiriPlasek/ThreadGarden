@@ -25,9 +25,9 @@
    * open; Cancel gives it up until the commit is sent.
    *
    * Stop the chat stops the turn (`chat.interrupt`) for a turn or a prompt;
-   * background agents outlive an interrupt, so for them the button is End
-   * session and ends the chat's process (`chat.end`); a running `!` command
-   * is stopped on its own (`shell.stop`).
+   * background agents and a `/loop` outlive an interrupt, so for them the
+   * button is End session and ends the chat's process (`chat.end`); a running
+   * `!` command is stopped on its own (`shell.stop`).
    */
   const app = useApp();
   const { interaction, machines, scopes, power } = app;
@@ -151,7 +151,9 @@
             ? 'This chat is running in Claude Code outside Threadgarden, in a terminal or as a background session. End it there, then check again.'
             : busy === 'command'
               ? 'A ! command is running in this chat; moving it stops the command.'
-              : null,
+              : busy === 'loop'
+                ? "A /loop is running in this chat; moving it stops the loop. End session stops it with the chat's process."
+                : null,
   );
   /** The chat's running `!` command (known while the chat is open). */
   const commandRun = $derived(
@@ -220,14 +222,17 @@
     if (asking.state === 'idle') close();
   };
 
-  /** Stop the chat, then the checks again: the turn's stop, or End session for background agents. */
+  /** Background agents and a `/loop` wake-up outlive an interrupt: only ending the process stops them. */
+  const ends = $derived(busy === 'subagents' || busy === 'loop');
+
+  /** Stop the chat, then the checks again: the turn's stop, or End session for background agents or a /loop. */
   const stopChat = async (): Promise<void> => {
     const r = ref;
     const chats = r ? scopes.get(r.machineId)?.chats : undefined;
     if (!r || !chats) return;
     stopError = null;
     try {
-      if (busy === 'subagents') await chats.end(r.sessionId);
+      if (ends) await chats.end(r.sessionId);
       else if (busy === 'command') {
         if (commandRun) await chats.commandStop(commandRun);
       } else await chats.interrupt(r.sessionId);
@@ -319,9 +324,9 @@
             {/if}
             <div class="mt-1 flex gap-2">
               {#if canStop}
-                <!-- Background agents outlive a stop: for them it ends the session. -->
+                <!-- Background agents and a /loop outlive a stop: for them it ends the session. -->
                 <Button size="sm" variant="outline" onclick={() => void stopChat()}
-                  >{busy === 'subagents' ? 'End session' : 'Stop the chat'}</Button
+                  >{ends ? 'End session' : 'Stop the chat'}</Button
                 >
               {/if}
               <Button size="sm" variant="ghost" onclick={recheck}>Check again</Button>
