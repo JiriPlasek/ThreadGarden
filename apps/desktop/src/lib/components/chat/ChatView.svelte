@@ -52,7 +52,8 @@
   import DiffTab from '#lib/components/files/DiffTab.svelte';
   import FilesPanel from '#lib/components/files/FilesPanel.svelte';
   import FileTab from '#lib/components/files/FileTab.svelte';
-  import type { NewTab } from '#lib/state/workspaces.svelte.js';
+  import SplitPanes from '#lib/components/layout/SplitPanes.svelte';
+  import { CHAT_TAB, type NewTab, type WorkspaceTab } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
@@ -684,8 +685,12 @@
     });
   };
 
+  /** In a file or diff tab (one pane side by side): its keys are the file's, not the chat's. */
+  const inFileTab = (target: EventTarget | null): boolean =>
+    target instanceof Element && target.closest('[data-file-tab], [data-diff-tab]') !== null;
+
   const onkeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && !e.defaultPrevented && stoppable) {
+    if (e.key === 'Escape' && !e.defaultPrevented && stoppable && !inFileTab(e.target)) {
       e.preventDefault();
       interrupt();
     }
@@ -885,6 +890,19 @@
       : undefined,
   );
   const tabPanelId = $derived(`chat-tab-panel-${sessionId}`);
+  /** The chat's tabs side by side (none on the phone, nor while chats are side by side). */
+  const split = $derived(isPhone ? null : workspace.shownSplit);
+  const paneId = (i: number): string => `${tabPanelId}-${i}`;
+  /** What a tab shows: its pane side by side (one outside the split: the focused pane). */
+  const panelOf = (id: string): string => {
+    if (!split) return tabPanelId;
+    const at = split.tabs.indexOf(id);
+    return paneId(at >= 0 ? at : Math.max(0, split.tabs.indexOf(workspace.active)));
+  };
+  /** Clicking or moving the focus into a pane makes it the focused one. */
+  const focusPane = (id: string): void => {
+    if (workspace.active !== id) workspace.activate(id);
+  };
 
   const openTab = (tab: NewTab): void => {
     workspace.open(tab);
@@ -1093,445 +1111,494 @@
   {#if workspace.tabs.length > 1}
     <ChatTabRow
       {workspace}
-      panelId={tabPanelId}
+      panelId={panelOf}
       onOpenLocal={openLocal ? (path) => void openLocal(path).catch(() => {}) : undefined}
     />
   {/if}
-  <div class="relative flex min-h-0 flex-1" data-chat-body bind:clientWidth={bodyWidth}>
-    {#if !chatTabShown}
-      <div
-        class="flex min-h-0 min-w-0 flex-1 flex-col"
-        id={tabPanelId}
-        role="tabpanel"
-        aria-label={activeTab.kind === 'chat' ? 'Chat' : activeTab.path}
-      >
-        {#key activeTab.id}
-          {#if activeTab.kind === 'file'}
-            {@const doc = workspace.doc(activeTab.id)}
-            {#if doc}
-              {@const path = activeTab.path}
-              {@const id = activeTab.id}
-              <FileTab
-                {doc}
-                {machineName}
-                openLocal={openLocal ? () => openLocal(path) : undefined}
-                onClose={() => void workspace.close(id)}
-                focused={() => !tabs.inUnfocusedPane(ref)}
-              />
-            {/if}
-          {:else if activeTab.kind === 'diff'}
-            {@const diff = workspace.diff(activeTab.id)}
-            {#if diff}
-              {@const path = activeTab.path}
-              <DiffTab
-                doc={diff}
-                {machineName}
-                onOpenFile={() => openTab({ kind: 'file', path })}
-              />
-            {/if}
-          {/if}
-        {/key}
-      </div>
+  <!-- A file or diff tab's view (one pane side by side). -->
+  {#snippet tabContent(t: WorkspaceTab)}
+    {#if t.kind === 'file'}
+      {@const doc = workspace.doc(t.id)}
+      {#if doc}
+        {@const path = t.path}
+        {@const id = t.id}
+        <FileTab
+          {doc}
+          {machineName}
+          openLocal={openLocal ? () => openLocal(path) : undefined}
+          onClose={() => void workspace.close(id)}
+          focused={() => !tabs.inUnfocusedPane(ref) && workspace.active === id}
+        />
+      {/if}
+    {:else if t.kind === 'diff'}
+      {@const diff = workspace.diff(t.id)}
+      {#if diff}
+        {@const path = t.path}
+        <DiffTab doc={diff} {machineName} onOpenFile={() => openTab({ kind: 'file', path })} />
+      {/if}
     {/if}
-    <!-- The chat stays mounted behind a file tab: its scroll, draft and focus keep. -->
-    <div
-      class={cn('flex min-h-0 min-w-0 flex-1 flex-col', !chatTabShown && 'hidden')}
-      id={chatTabShown ? tabPanelId : undefined}
-      role={workspace.tabs.length > 1 ? 'tabpanel' : undefined}
-      aria-label={workspace.tabs.length > 1 ? 'Chat' : undefined}
-    >
-      {#if chat?.error && !chat.loaded}
-        <div class="flex min-h-0 flex-1 items-center justify-center p-6">
-          <p class="text-destructive text-sm" role="alert">
-            Could not open this chat: {chat.error}
-          </p>
+  {/snippet}
+  <!-- The chat itself: its messages and composer (the chat tab's view). -->
+  {#snippet chatContent()}
+    {#if chat?.error && !chat.loaded}
+      <div class="flex min-h-0 flex-1 items-center justify-center p-6">
+        <p class="text-destructive text-sm" role="alert">
+          Could not open this chat: {chat.error}
+        </p>
+      </div>
+    {:else if !chat?.loaded}
+      <div class="flex min-h-0 flex-1 items-center justify-center p-6">
+        <p class="text-muted-foreground text-sm" role="status">Loading…</p>
+      </div>
+    {:else}
+      {#if chat.error}
+        <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
+          {chat.error}
         </div>
-      {:else if !chat?.loaded}
-        <div class="flex min-h-0 flex-1 items-center justify-center p-6">
-          <p class="text-muted-foreground text-sm" role="status">Loading…</p>
-        </div>
-      {:else}
-        {#if chat.error}
-          <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
-            {chat.error}
-          </div>
-        {/if}
-        {#if fromQueue}
-          <!-- A first message that failed says why in its row below, with Retry. -->
-          {#if firstWaiting?.state !== 'failed'}
-            <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-2 text-xs">
-              <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
-                Starting {machineName}…
-              </p>
-            </div>
-          {/if}
-        {:else if copiedAt !== null}
-          <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1 px-4 pt-2 text-xs">
-            <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
-              {awayAs}: showing its last few messages, from {agoText(copiedAt, copyNow)}.
-            </p>
-            <p class="text-muted-foreground px-1">… earlier messages are on {machineName}</p>
-          </div>
-        {:else if machineAway}
+      {/if}
+      {#if fromQueue}
+        <!-- A first message that failed says why in its row below, with Retry. -->
+        {#if firstWaiting?.state !== 'failed'}
           <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-2 text-xs">
             <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
-              {awayAs}: showing the chat as it was
+              Starting {machineName}…
             </p>
           </div>
         {/if}
-        {#if fromQueue}
-          <!-- Its first message waits below, with what happens next. -->
-          <div class="min-h-0 flex-1"></div>
-        {:else if timelineShown}
-          <TimelineView
-            {sessionId}
-            revision={chat.seq}
-            load={() => chats.timeline(sessionId)}
-            detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
-            onLeave={(id) => chats.timelineClose(id)}
-          />
-        {:else if chat.items.length === 0 && !shellBlock && !working}
-          <div
-            class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm"
-          >
-            No messages yet.
-          </div>
-        {:else}
-          <MessageList
-            bind:this={list}
-            items={chat.items}
-            {agentName}
-            queued={chat.queuedMessages}
-            onWithdraw={readOnly ? undefined : removeQueued}
-            hasMore={chat.hasMore}
-            loadingOlder={chat.loadingOlder}
-            onLoadOlder={() => void chats.loadOlder(sessionId)}
-            onFork={forkOn ? fork : undefined}
-            {canFork}
-            onSignIn={signInOn ? () => (signInOpen = true) : undefined}
-            requests={readOnly ? undefined : requests}
-            requestsDocked={!readOnly}
-            tasks={machineAway ? [] : chat.tasks}
-            {working}
-            memory={chat.view}
-            stickRequests={chat.stickRequests}
-            shell={shellBlock}
-          />
-        {/if}
+      {:else if copiedAt !== null}
+        <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1 px-4 pt-2 text-xs">
+          <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
+            {awayAs}: showing its last few messages, from {agoText(copiedAt, copyNow)}.
+          </p>
+          <p class="text-muted-foreground px-1">… earlier messages are on {machineName}</p>
+        </div>
+      {:else if machineAway}
+        <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-2 text-xs">
+          <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
+            {awayAs}: showing the chat as it was
+          </p>
+        </div>
+      {/if}
+      {#if fromQueue}
+        <!-- Its first message waits below, with what happens next. -->
+        <div class="min-h-0 flex-1"></div>
+      {:else if timelineShown}
+        <TimelineView
+          {sessionId}
+          revision={chat.seq}
+          load={() => chats.timeline(sessionId)}
+          detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
+          onLeave={(id) => chats.timelineClose(id)}
+        />
+      {:else if chat.items.length === 0 && !shellBlock && !working}
+        <div class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm">
+          No messages yet.
+        </div>
+      {:else}
+        <MessageList
+          bind:this={list}
+          items={chat.items}
+          {agentName}
+          queued={chat.queuedMessages}
+          onWithdraw={readOnly ? undefined : removeQueued}
+          hasMore={chat.hasMore}
+          loadingOlder={chat.loadingOlder}
+          onLoadOlder={() => void chats.loadOlder(sessionId)}
+          onFork={forkOn ? fork : undefined}
+          {canFork}
+          onSignIn={signInOn ? () => (signInOpen = true) : undefined}
+          requests={readOnly ? undefined : requests}
+          requestsDocked={!readOnly}
+          tasks={machineAway ? [] : chat.tasks}
+          {working}
+          memory={chat.view}
+          stickRequests={chat.stickRequests}
+          shell={shellBlock}
+        />
+      {/if}
 
-        {#if movedTo}
-          <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-1 pb-3">
-            <div
-              class="bg-muted/60 flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
-              role="status"
-              aria-label="Moved to {movedTo.name}"
+      {#if movedTo}
+        <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-1 pb-3">
+          <div
+            class="bg-muted/60 flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
+            role="status"
+            aria-label="Moved to {movedTo.name}"
+          >
+            <ArrowRightLeftIcon class="size-4 shrink-0" aria-hidden="true" />
+            <span class="flex-1"
+              ><span class="font-medium">Moved to {movedTo.name}</span> — this copy is read-only.</span
             >
-              <ArrowRightLeftIcon class="size-4 shrink-0" aria-hidden="true" />
+            <button
+              type="button"
+              class="font-medium underline-offset-2 hover:underline"
+              onclick={() => tabs.openTab({ machineId: movedTo.machineId, sessionId })}
+              >Open it on {movedTo.name}</button
+            >
+          </div>
+        </div>
+      {:else}
+        <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1.5 px-4 pt-1 pb-3">
+          {#if pendingNote}
+            <div
+              class="border-destructive/40 bg-destructive/5 flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+              role="alert"
+              aria-label="{agentName}'s first note didn't send"
+            >
+              <p class="text-destructive min-w-0 flex-1">
+                {agentName}'s first note on {machineName} didn't send: {pendingNote.problem}
+              </p>
+              <button
+                type="button"
+                class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
+                disabled={noteSending}
+                onclick={() => void sendNoteAgain()}>Send again</button
+              >
+            </div>
+          {/if}
+          {#if pendingMark}
+            <div
+              class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+              role="alert"
+              aria-label="The old copy is still shown"
+            >
+              <p class="min-w-0 flex-1" title={pendingMark.problem ?? undefined}>
+                The old copy on {machineNameOf(machines, pendingMark.source)} is still shown
+              </p>
+              <button
+                type="button"
+                class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
+                disabled={marking}
+                onclick={() => void retryMark()}>Retry</button
+              >
+            </div>
+          {/if}
+          {#if moveNoticeText}
+            <div
+              class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+              role="status"
+              aria-label="About the move"
+            >
+              <p class="min-w-0 flex-1">{moveNoticeText}</p>
+              <button
+                type="button"
+                class="hover:bg-muted inline-flex size-6 shrink-0 items-center justify-center rounded"
+                aria-label="Dismiss"
+                onclick={() => appInteraction.dismissMoveNotice(ref)}
+                ><XIcon class="size-3.5" aria-hidden="true" /></button
+              >
+            </div>
+          {/if}
+          {#if setupItem && setupItem.kind === 'system' && setupItem.id !== dismissedSetup}
+            <SetupScreen
+              kind="update"
+              problem={setupItem.text}
+              compact
+              onDismiss={() => (dismissedSetup = setupItem.id)}
+            />
+          {/if}
+          {#if agentName === 'Codex' && chat.ownedLive && chat.status === 'idle' && chat.header.permissionMode === 'plan'}
+            <div
+              class="bg-muted flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs"
+              role="note"
+            >
+              <span>Plan mode. Review the plan before allowing edits.</span>
+              <button
+                type="button"
+                class="font-medium underline"
+                disabled={implementingPlan}
+                onclick={() => void implementPlan()}>Implement plan</button
+              >
+            </div>
+          {/if}
+          {#if pending.length > 0 && readOnly}
+            <!-- Its process ended with the machine: the answer goes out as a message. -->
+            <div
+              class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
+              role="status"
+            >
+              <HandIcon class="size-4 shrink-0" aria-hidden="true" />
               <span class="flex-1"
-                ><span class="font-medium">Moved to {movedTo.name}</span> — this copy is read-only.</span
+                >{agentName} asked this before {machineName} went off. Type your answer below; it's sent
+                as your next message.</span
+              >
+            </div>
+          {/if}
+          {#if blocked}
+            <div
+              class="border-destructive/40 bg-destructive/5 rounded-md border px-3 py-2 text-xs"
+              role="alert"
+            >
+              <div class="flex items-start gap-2">
+                <p class="text-destructive min-w-0 flex-1">
+                  <span class="font-medium">This chat can't be continued here.</span>
+                  {blocked.reason}
+                </p>
+                <button
+                  type="button"
+                  class="text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="Dismiss"
+                  onclick={() => (blocked = null)}
+                  ><XIcon class="size-4" aria-hidden="true" /></button
+                >
+              </div>
+              <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
+                  onclick={() => void copyResume()}
+                >
+                  {#if blocked.copied}<CheckIcon class="size-3.5" aria-hidden="true" />{/if}
+                  Copy resume command
+                </button>
+                {#if blocked.canStop}
+                  <button
+                    type="button"
+                    class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
+                    onclick={endHolder}
+                  >
+                    End the process
+                  </button>
+                {/if}
+                {#if blocked.command}
+                  <code class="bg-muted rounded px-1.5 py-0.5 font-mono">{blocked.command}</code>
+                {/if}
+              </div>
+            </div>
+          {/if}
+          {#if mcpBanner}
+            <div
+              class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
+              role="status"
+              aria-label="MCP server not approved"
+            >
+              <ServerIcon class="size-4 shrink-0" aria-hidden="true" />
+              <span class="min-w-0 flex-1">{mcpBannerText}</span>
+              <button
+                type="button"
+                class="font-medium underline-offset-2 hover:underline"
+                onclick={() => void approveWaiting()}>Approve</button
               >
               <button
                 type="button"
                 class="font-medium underline-offset-2 hover:underline"
-                onclick={() => tabs.openTab({ machineId: movedTo.machineId, sessionId })}
-                >Open it on {movedTo.name}</button
+                onclick={() => (mcpOpen = true)}>MCP servers…</button
+              >
+              <button
+                type="button"
+                class="hover:bg-muted inline-flex size-5 shrink-0 items-center justify-center rounded"
+                aria-label="Dismiss"
+                onclick={() => (mcpDismissed[sessionId] = mcpWaiting.join('\n'))}
+                ><XIcon class="size-3.5" aria-hidden="true" /></button
               >
             </div>
-          </div>
-        {:else}
-          <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1.5 px-4 pt-1 pb-3">
-            {#if pendingNote}
-              <div
-                class="border-destructive/40 bg-destructive/5 flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
-                role="alert"
-                aria-label="{agentName}'s first note didn't send"
+          {/if}
+          {#if refusal}
+            <div
+              class="flex items-center gap-2 rounded-md bg-red-500/10 px-3 py-1 text-xs text-red-900 dark:text-red-200"
+              role="status"
+            >
+              <GaugeIcon class="size-4 shrink-0" aria-hidden="true" />
+              <span class="flex-1"
+                >Usage limit reached{refusal.resetsAt !== undefined
+                  ? ` — resets at ${clockTime(refusal.resetsAt)}`
+                  : ''}</span
               >
-                <p class="text-destructive min-w-0 flex-1">
-                  {agentName}'s first note on {machineName} didn't send: {pendingNote.problem}
+              <button
+                type="button"
+                class="font-medium underline-offset-2 hover:underline"
+                onclick={() => usageAccounts.open()}>Usage</button
+              >
+            </div>
+          {/if}
+          <ScheduledSends
+            {sessionId}
+            editingId={editingSend?.id}
+            onEdit={(s) => void startEdit(s)}
+          />
+          {#each waiting as w (w.id)}
+            <div
+              class="space-y-1 rounded-md border px-3 py-1.5 text-xs"
+              role="group"
+              aria-label="Waiting for {machineName}"
+              data-away-item
+            >
+              {#if w.text}
+                <p class="text-sm break-words whitespace-pre-wrap">{messagePreview(w.text)}</p>
+              {/if}
+              {#if w.imageCount > 0}
+                <p class="text-muted-foreground">{imageCountText(w.imageCount)}</p>
+              {/if}
+              <div class="flex items-center gap-2">
+                <p
+                  class={w.state === 'failed'
+                    ? 'text-destructive min-w-0 flex-1'
+                    : 'text-muted-foreground min-w-0 flex-1'}
+                >
+                  {waitingLine(w)}
                 </p>
-                <button
-                  type="button"
-                  class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
-                  disabled={noteSending}
-                  onclick={() => void sendNoteAgain()}>Send again</button
-                >
-              </div>
-            {/if}
-            {#if pendingMark}
-              <div
-                class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
-                role="alert"
-                aria-label="The old copy is still shown"
-              >
-                <p class="min-w-0 flex-1" title={pendingMark.problem ?? undefined}>
-                  The old copy on {machineNameOf(machines, pendingMark.source)} is still shown
-                </p>
-                <button
-                  type="button"
-                  class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
-                  disabled={marking}
-                  onclick={() => void retryMark()}>Retry</button
-                >
-              </div>
-            {/if}
-            {#if moveNoticeText}
-              <div
-                class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
-                role="status"
-                aria-label="About the move"
-              >
-                <p class="min-w-0 flex-1">{moveNoticeText}</p>
-                <button
-                  type="button"
-                  class="hover:bg-muted inline-flex size-6 shrink-0 items-center justify-center rounded"
-                  aria-label="Dismiss"
-                  onclick={() => appInteraction.dismissMoveNotice(ref)}
-                  ><XIcon class="size-3.5" aria-hidden="true" /></button
-                >
-              </div>
-            {/if}
-            {#if setupItem && setupItem.kind === 'system' && setupItem.id !== dismissedSetup}
-              <SetupScreen
-                kind="update"
-                problem={setupItem.text}
-                compact
-                onDismiss={() => (dismissedSetup = setupItem.id)}
-              />
-            {/if}
-            {#if agentName === 'Codex' && chat.ownedLive && chat.status === 'idle' && chat.header.permissionMode === 'plan'}
-              <div
-                class="bg-muted flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs"
-                role="note"
-              >
-                <span>Plan mode. Review the plan before allowing edits.</span>
-                <button
-                  type="button"
-                  class="font-medium underline"
-                  disabled={implementingPlan}
-                  onclick={() => void implementPlan()}>Implement plan</button
-                >
-              </div>
-            {/if}
-            {#if pending.length > 0 && readOnly}
-              <!-- Its process ended with the machine: the answer goes out as a message. -->
-              <div
-                class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
-                role="status"
-              >
-                <HandIcon class="size-4 shrink-0" aria-hidden="true" />
-                <span class="flex-1"
-                  >{agentName} asked this before {machineName} went off. Type your answer below; it's
-                  sent as your next message.</span
-                >
-              </div>
-            {/if}
-            {#if blocked}
-              <div
-                class="border-destructive/40 bg-destructive/5 rounded-md border px-3 py-2 text-xs"
-                role="alert"
-              >
-                <div class="flex items-start gap-2">
-                  <p class="text-destructive min-w-0 flex-1">
-                    <span class="font-medium">This chat can't be continued here.</span>
-                    {blocked.reason}
-                  </p>
+                {#if w.state === 'failed'}
                   <button
                     type="button"
-                    class="text-muted-foreground hover:text-foreground shrink-0"
-                    aria-label="Dismiss"
-                    onclick={() => (blocked = null)}
-                    ><XIcon class="size-4" aria-hidden="true" /></button
+                    class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
+                    onclick={retryWaiting}>Retry</button
                   >
-                </div>
-                <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                {/if}
+                {#if w.state !== 'sending'}
                   <button
                     type="button"
-                    class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
-                    onclick={() => void copyResume()}
+                    class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
+                    onclick={() => void cancelWaiting(w)}>Cancel</button
                   >
-                    {#if blocked.copied}<CheckIcon class="size-3.5" aria-hidden="true" />{/if}
-                    Copy resume command
+                {/if}
+              </div>
+            </div>
+          {/each}
+          {#if sendError}
+            <p class="text-destructive text-xs" role="alert">{sendError}</p>
+          {/if}
+          {#if checkingResume || sendingMessage}
+            <p class="text-muted-foreground text-xs" role="status">
+              {checkingResume ? `Connecting to ${agentName}…` : `Sending to ${agentName}…`}
+            </p>
+          {/if}
+          {#if machineAway && queueRefusal}
+            <p class="text-xs text-amber-900 dark:text-amber-200" role="status">
+              {queueRefusal}
+            </p>
+          {/if}
+          {#if docked}
+            <!-- The waiting request takes the composer's place, as in the terminal. -->
+            <div class="max-h-[60vh] overflow-y-auto" data-docked-request>
+              {#if pending.length > 1}
+                <p class="text-muted-foreground mb-1 px-1 text-xs">
+                  1 of {pending.length} requests
+                </p>
+              {/if}
+              <!-- A fresh card per request: nothing of the previous one's state carries over. -->
+              {#key docked.requestId}
+                <RequestCard item={docked} docked />
+              {/key}
+              {#if stoppable}
+                <!-- The turn runs on while a request waits: Stop stays in reach (Esc too). -->
+                <div class="mt-1.5 flex justify-end">
+                  <button
+                    type="button"
+                    class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs"
+                    title="Stop {agentName} · {formatCombos(shortcut('composer-stop').combos).join(
+                      ' or ',
+                    )}"
+                    aria-keyshortcuts={ariaKeyShortcuts(shortcut('composer-stop').combos)}
+                    onclick={interrupt}
+                  >
+                    <SquareIcon class="size-3.5 fill-current" aria-hidden="true" /> Stop
                   </button>
-                  {#if blocked.canStop}
-                    <button
-                      type="button"
-                      class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
-                      onclick={endHolder}
-                    >
-                      End the process
-                    </button>
-                  {/if}
-                  {#if blocked.command}
-                    <code class="bg-muted rounded px-1.5 py-0.5 font-mono">{blocked.command}</code>
-                  {/if}
                 </div>
-              </div>
-            {/if}
-            {#if mcpBanner}
-              <div
-                class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
-                role="status"
-                aria-label="MCP server not approved"
-              >
-                <ServerIcon class="size-4 shrink-0" aria-hidden="true" />
-                <span class="min-w-0 flex-1">{mcpBannerText}</span>
-                <button
-                  type="button"
-                  class="font-medium underline-offset-2 hover:underline"
-                  onclick={() => void approveWaiting()}>Approve</button
-                >
-                <button
-                  type="button"
-                  class="font-medium underline-offset-2 hover:underline"
-                  onclick={() => (mcpOpen = true)}>MCP servers…</button
-                >
-                <button
-                  type="button"
-                  class="hover:bg-muted inline-flex size-5 shrink-0 items-center justify-center rounded"
-                  aria-label="Dismiss"
-                  onclick={() => (mcpDismissed[sessionId] = mcpWaiting.join('\n'))}
-                  ><XIcon class="size-3.5" aria-hidden="true" /></button
-                >
-              </div>
-            {/if}
-            {#if refusal}
-              <div
-                class="flex items-center gap-2 rounded-md bg-red-500/10 px-3 py-1 text-xs text-red-900 dark:text-red-200"
-                role="status"
-              >
-                <GaugeIcon class="size-4 shrink-0" aria-hidden="true" />
-                <span class="flex-1"
-                  >Usage limit reached{refusal.resetsAt !== undefined
-                    ? ` — resets at ${clockTime(refusal.resetsAt)}`
-                    : ''}</span
-                >
-                <button
-                  type="button"
-                  class="font-medium underline-offset-2 hover:underline"
-                  onclick={() => usageAccounts.open()}>Usage</button
-                >
-              </div>
-            {/if}
-            <ScheduledSends
-              {sessionId}
-              editingId={editingSend?.id}
-              onEdit={(s) => void startEdit(s)}
-            />
-            {#each waiting as w (w.id)}
-              <div
-                class="space-y-1 rounded-md border px-3 py-1.5 text-xs"
-                role="group"
-                aria-label="Waiting for {machineName}"
-                data-away-item
-              >
-                {#if w.text}
-                  <p class="text-sm break-words whitespace-pre-wrap">{messagePreview(w.text)}</p>
-                {/if}
-                {#if w.imageCount > 0}
-                  <p class="text-muted-foreground">{imageCountText(w.imageCount)}</p>
-                {/if}
-                <div class="flex items-center gap-2">
-                  <p
-                    class={w.state === 'failed'
-                      ? 'text-destructive min-w-0 flex-1'
-                      : 'text-muted-foreground min-w-0 flex-1'}
-                  >
-                    {waitingLine(w)}
-                  </p>
-                  {#if w.state === 'failed'}
-                    <button
-                      type="button"
-                      class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
-                      onclick={retryWaiting}>Retry</button
-                    >
-                  {/if}
-                  {#if w.state !== 'sending'}
-                    <button
-                      type="button"
-                      class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
-                      onclick={() => void cancelWaiting(w)}>Cancel</button
-                    >
-                  {/if}
-                </div>
-              </div>
-            {/each}
-            {#if sendError}
-              <p class="text-destructive text-xs" role="alert">{sendError}</p>
-            {/if}
-            {#if checkingResume || sendingMessage}
-              <p class="text-muted-foreground text-xs" role="status">
-                {checkingResume ? `Connecting to ${agentName}…` : `Sending to ${agentName}…`}
-              </p>
-            {/if}
-            {#if machineAway && queueRefusal}
-              <p class="text-xs text-amber-900 dark:text-amber-200" role="status">
-                {queueRefusal}
-              </p>
-            {/if}
-            {#if docked}
-              <!-- The waiting request takes the composer's place, as in the terminal. -->
-              <div class="max-h-[60vh] overflow-y-auto" data-docked-request>
-                {#if pending.length > 1}
-                  <p class="text-muted-foreground mb-1 px-1 text-xs">
-                    1 of {pending.length} requests
-                  </p>
-                {/if}
-                <!-- A fresh card per request: nothing of the previous one's state carries over. -->
-                {#key docked.requestId}
-                  <RequestCard item={docked} docked />
-                {/key}
-                {#if stoppable}
-                  <!-- The turn runs on while a request waits: Stop stays in reach (Esc too). -->
-                  <div class="mt-1.5 flex justify-end">
-                    <button
-                      type="button"
-                      class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs"
-                      title="Stop {agentName} · {formatCombos(
-                        shortcut('composer-stop').combos,
-                      ).join(' or ')}"
-                      aria-keyshortcuts={ariaKeyShortcuts(shortcut('composer-stop').combos)}
-                      onclick={interrupt}
-                    >
-                      <SquareIcon class="size-3.5 fill-current" aria-hidden="true" /> Stop
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            {/if}
-            <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
-            <div class="contents" hidden={docked !== undefined || timelineShown}>
-              <Composer
-                bind:this={composer}
-                bind:editorElement={composerBox}
-                draftKey={sessionId}
-                cwd={chat.summary?.cwd ?? ''}
-                commandScope={{ sessionId }}
-                {agentName}
-                placeholder={`Message ${agentName}...`}
-                {working}
-                queued={chat.queuedMessages.length}
-                suggestion={chat.status === 'idle' ? chat.promptSuggestion : null}
-                onDismissSuggestion={chat.dismissSuggestion}
-                onSubmit={submit}
-                onInterrupt={interrupt}
-                onRecall={recallQueued}
-                onRecallPrevious={recallPrevious}
-                {onControl}
-                onCommand={commandsOn ? runCommand : undefined}
-                {commandLabel}
-                onSchedule={machineAway || heldBack ? undefined : schedule}
-                {resetAt}
-                limited={refusal !== undefined}
-                {editing}
-                autofocus={focusComposer}
-                disabled={machineAway && queueRefusal !== null}
-                {cacheNotice}
-              />
+              {/if}
             </div>
+          {/if}
+          <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
+          <div class="contents" hidden={docked !== undefined || timelineShown}>
+            <Composer
+              bind:this={composer}
+              bind:editorElement={composerBox}
+              draftKey={sessionId}
+              cwd={chat.summary?.cwd ?? ''}
+              commandScope={{ sessionId }}
+              {agentName}
+              placeholder={`Message ${agentName}...`}
+              {working}
+              queued={chat.queuedMessages.length}
+              suggestion={chat.status === 'idle' ? chat.promptSuggestion : null}
+              onDismissSuggestion={chat.dismissSuggestion}
+              onSubmit={submit}
+              onInterrupt={interrupt}
+              onRecall={recallQueued}
+              onRecallPrevious={recallPrevious}
+              {onControl}
+              onCommand={commandsOn ? runCommand : undefined}
+              {commandLabel}
+              onSchedule={machineAway || heldBack ? undefined : schedule}
+              {resetAt}
+              limited={refusal !== undefined}
+              {editing}
+              autofocus={focusComposer}
+              disabled={machineAway && queueRefusal !== null}
+              {cacheNotice}
+            />
           </div>
-        {/if}
+        </div>
       {/if}
-    </div>
+    {/if}
+  {/snippet}
+  <div class="relative flex min-h-0 flex-1" data-chat-body bind:clientWidth={bodyWidth}>
+    {#if split}
+      <!-- Side by side: each pane one of the chat's tabs; the side panel stays right of them all. -->
+      <SplitPanes
+        count={split.tabs.length === 3 ? 3 : 2}
+        sizes={split.sizes}
+        onSizes={workspace.setSplitSizes}
+        keys={split.tabs}
+        focused={split.tabs.indexOf(workspace.active)}
+        label="Resize tabs"
+      >
+        {#snippet pane(i)}
+          {@const t = workspace.tabs.find((x) => x.id === split.tabs[i])}
+          {#if t}
+            {@const focused = t.id === workspace.active}
+            <div
+              role="tabpanel"
+              id={paneId(i)}
+              aria-label={t.kind === 'chat'
+                ? 'Chat'
+                : t.kind === 'diff'
+                  ? `Changes to ${t.path}`
+                  : t.path}
+              tabindex="-1"
+              data-focused={focused || undefined}
+              class={cn(
+                'relative flex min-h-0 min-w-0 flex-1 flex-col outline-none',
+                focused &&
+                  'after:bg-primary after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:z-20 after:h-0.5',
+              )}
+              onpointerdowncapture={() => focusPane(t.id)}
+              onfocusin={() => focusPane(t.id)}
+            >
+              {#if t.kind === 'chat'}
+                {@render chatContent()}
+              {:else}
+                {@render tabContent(t)}
+              {/if}
+            </div>
+          {/if}
+        {/snippet}
+      </SplitPanes>
+      {#if !split.tabs.includes(CHAT_TAB)}
+        <!-- The chat stays mounted beside the panes: its scroll, draft and focus keep. -->
+        <div class="hidden" hidden>{@render chatContent()}</div>
+      {/if}
+    {:else}
+      {#if !chatTabShown}
+        <div
+          class="flex min-h-0 min-w-0 flex-1 flex-col"
+          id={tabPanelId}
+          role="tabpanel"
+          aria-label={activeTab.kind === 'chat' ? 'Chat' : activeTab.path}
+        >
+          {#key activeTab.id}
+            {@render tabContent(activeTab)}
+          {/key}
+        </div>
+      {/if}
+      <!-- The chat stays mounted behind a file tab: its scroll, draft and focus keep. -->
+      <div
+        class={cn('flex min-h-0 min-w-0 flex-1 flex-col', !chatTabShown && 'hidden')}
+        id={chatTabShown ? tabPanelId : undefined}
+        role={workspace.tabs.length > 1 ? 'tabpanel' : undefined}
+        aria-label={workspace.tabs.length > 1 ? 'Chat' : undefined}
+      >
+        {@render chatContent()}
+      </div>
+    {/if}
     {#if chat && sidePanel}
       {#if overlay && !(isPhone && filesShown)}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->
