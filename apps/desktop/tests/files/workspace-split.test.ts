@@ -318,6 +318,56 @@ describe('paused while chats are side by side', () => {
     expect(w.shownSplit?.tabs).toEqual(['chat', b]);
     expect(w.active).toBe(b);
   });
+
+  it('not paused while the chats side by side are too narrow and only one is shown', async () => {
+    const local = fakeApi();
+    const ws = new WorkspacesState();
+    const tabs = new TabsState();
+    tabs.init(local.api, { localMachineId: () => 'pc' });
+    await tabs.restore();
+    wireWorkspaces(ws, {
+      local: local.api,
+      tabs,
+      scopes: { get: () => undefined },
+      machines: { get: () => undefined, onAdded: () => () => {} },
+    });
+    tabs.openTab('s1');
+    tabs.openTab('s2');
+    const { w, a } = withFiles(ws);
+    w.sideBySide(['chat', a]);
+    tabs.sideBySide(['pc/s1', 'pc/s2']);
+    expect(w.paused).toBe(true);
+    // Back and forth at the threshold: the split is kept as it is, no flapping.
+    for (let i = 0; i < 3; i++) {
+      tabs.setSplitFits(false);
+      expect(w.paused).toBe(false);
+      expect(w.shownSplit).toEqual({ tabs: ['chat', a], sizes: [0.5, 0.5], focused: 'chat' });
+      tabs.setSplitFits(true);
+      expect(w.paused).toBe(true);
+      expect(w.split).toEqual({ tabs: ['chat', a], sizes: [0.5, 0.5], focused: 'chat' });
+    }
+  });
+
+  it('a pick is dropped when the split pauses (no rings left without a button)', async () => {
+    const local = fakeApi();
+    const ws = new WorkspacesState();
+    const tabs = new TabsState();
+    tabs.init(local.api, { localMachineId: () => 'pc' });
+    await tabs.restore();
+    wireWorkspaces(ws, {
+      local: local.api,
+      tabs,
+      scopes: { get: () => undefined },
+      machines: { get: () => undefined, onAdded: () => () => {} },
+    });
+    tabs.openTab('s1');
+    tabs.openTab('s2');
+    const { w, c } = withFiles(ws);
+    w.toggleSelect('chat');
+    expect(w.selection).toEqual([c, 'chat']);
+    tabs.sideBySide(['pc/s1', 'pc/s2']);
+    expect(w.selection).toEqual([]);
+  });
 });
 
 describe('remembered per chat', () => {

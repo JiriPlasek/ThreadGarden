@@ -526,10 +526,17 @@ export class WorkspacesState {
   /** Chats' own splits wait (see `Workspace.paused`). */
   paused = (): boolean => this.opts.paused?.() ?? false;
 
-  /** The chats' own splits are on screen again: each takes the tab shown meanwhile. */
+  /**
+   * Follows the pause: while paused, the chats' picks are dropped (no button
+   * to use them); else their splits are on screen again, each taking the tab
+   * shown meanwhile. Idempotent: called on every change of the top row.
+   */
   resume = (): void => {
-    if (this.paused()) return;
-    for (const w of this.all.values()) w.resume();
+    const paused = this.paused();
+    for (const w of this.all.values()) {
+      if (paused) w.clearSelection();
+      else w.resume();
+    }
   };
 
   /** Asks the user (the dialog, or the injected `ask`). */
@@ -845,15 +852,16 @@ export const wireWorkspaces = (
     apiFor: (id) => (machineAway(d.machines, id) ? null : (d.scopes.get(id)?.api ?? null)),
     clientFor: (id) => d.scopes.get(id)?.api ?? null,
     supports: (id) => supportsFiles(d.machines.get(id)),
-    // One level of split at a time, and none on the phone.
-    paused: () => isPhone || d.tabs.split !== null,
+    // One level of split at a time, and none on the phone. Chats side by side
+    // but too narrow show one chat alone: its own split is back then.
+    paused: () => isPhone || (d.tabs.split !== null && d.tabs.splitFits),
   });
   // A machine paired (or listed) after its chats' tabs came back: heard from once its client is there.
   d.machines.onAdded((m) => queueMicrotask(() => w.listenFor(m.id)));
   d.tabs.setGuard(w.guardChats, w.retarget);
   d.tabs.subscribe(() => {
     if (d.tabs.restored && w.restored) w.keep(d.tabs.open);
-    // The chats went back to one: their own splits come back.
+    // Chats side by side: their own picks go; back to one chat: their splits come back.
     w.resume();
   });
 };
