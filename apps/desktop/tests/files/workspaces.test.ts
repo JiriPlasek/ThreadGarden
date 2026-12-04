@@ -191,7 +191,11 @@ describe('remembered per chat', () => {
       { id: 'diff:edited:src/a.ts', kind: 'diff', path: 'src/a.ts', source: 'edited' },
     ]);
     expect(w.active).toBe('file:src/a.ts');
-    expect(w.split).toEqual({ tabs: ['chat', 'file:src/a.ts'], sizes: [0.5, 0.5] });
+    expect(w.split).toEqual({
+      tabs: ['chat', 'file:src/a.ts'],
+      sizes: [0.5, 0.5],
+      focused: 'file:src/a.ts',
+    });
     expect(ws.restored).toBe(true);
   });
 

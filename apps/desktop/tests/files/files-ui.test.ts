@@ -1,191 +1,30 @@
-import {
-  FILES_CAPABILITY,
-  FILES_ERRORS,
-  PROTOCOL_VERSION,
-  type ChangedFile,
-  type FileBaseline,
-  type FileContent,
-  type FileEntry,
-} from '@threadgarden/protocol';
+import { FILES_ERRORS } from '@threadgarden/protocol';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import ServiceDialogs from '../../src/lib/components/ServiceDialogs.svelte';
-import WorkspaceAsk from '../../src/lib/components/files/WorkspaceAsk.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import { ACTIVITY_KEY, FILES_KEY } from '../../src/lib/state/settings.svelte';
-import { LOCAL, here, machineInfo, setup, summary } from '../layout/harness';
-import { RpcFail, type FakeServer } from '../service/fake-ws';
+import { here } from '../layout/harness';
+import { RpcFail } from '../service/fake-ws';
+import {
+  KEY,
+  PROJECT,
+  SID,
+  entry,
+  openFile,
+  openPanel,
+  panel,
+  renderChat,
+  row,
+  tree,
+  typeInto,
+} from './chat-harness';
 import { diffs, editorGate, editors, resetFakes } from './fake-editor';
 
 vi.mock('../../src/lib/editor/load', () => import('./fake-editor'));
 vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
 vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
-
-const SID = 's1';
-const KEY = here(SID);
-
-const entry = (name: string, kind: FileEntry['kind'] = 'file', ignored = false): FileEntry => ({
-  name,
-  kind,
-  size: kind === 'file' ? 10 : undefined,
-  mtimeMs: 1,
-  ignored,
-});
-
-/** A project on the fake service: folders' entries, files' contents, what the chat changed. */
-type Project = {
-  folders: Record<string, FileEntry[]>;
-  files: Record<string, string>;
-  reads?: Record<string, FileContent>;
-  edited?: ChangedFile[];
-  sinceStart?: { commit: string; since: number; files: ChangedFile[] } | null;
-  baselines?: Record<string, FileBaseline>;
-};
-
-const PROJECT: Project = {
-  folders: {
-    '': [entry('src', 'folder'), entry('node_modules', 'folder', true), entry('README.md')],
-    src: [entry('a.ts'), entry('b.ts')],
-  },
-  files: { 'README.md': '# Hello\n', 'src/a.ts': 'export const a = 1;\n', 'src/b.ts': 'b\n' },
-  edited: [{ path: 'src/a.ts', change: 'modified', at: 2 }],
-  sinceStart: {
-    commit: 'abc1234def',
-    since: Date.UTC(2026, 10, 3),
-    files: [
-      { path: 'src/a.ts', change: 'modified', at: 2 },
-      { path: 'src/new.ts', change: 'added', at: 3 },
-    ],
-  },
-  baselines: { 'src/a.ts': { kind: 'text', content: 'export const a = 0;\n', lossy: false } },
-};
-
-/** The fake `files.*` methods over `p` (writes change it; versions count writes). */
-const serveFiles = (server: FakeServer, p: Project): void => {
-  const versions = new Map<string, number>();
-  const versionOf = (path: string): string => `v${versions.get(path) ?? 0}`;
-  Object.assign(server.handlers, {
-    'files.list': (params: unknown) => {
-      const { path } = params as { path: string };
-      const entries = p.folders[path];
-      if (!entries) throw new RpcFail(FILES_ERRORS.notFound);
-      return { path, entries, truncated: false };
-    },
-    'files.read': (params: unknown) => {
-      const { path } = params as { path: string };
-      if (p.reads?.[path]) return p.reads[path];
-      const content = p.files[path];
-      if (content === undefined) throw new RpcFail(FILES_ERRORS.notFound);
-      return {
-        kind: 'text',
-        content,
-        version: versionOf(path),
-        size: content.length,
-        eol: content.includes('\r\n') ? 'crlf' : 'lf',
-        lossy: false,
-      } satisfies FileContent;
-    },
-    'files.write': (params: unknown) => {
-      const { path, content, version } = params as {
-        path: string;
-        content: string;
-        version: string | null;
-      };
-      if (version !== versionOf(path)) throw new RpcFail(FILES_ERRORS.changedOnDisk);
-      p.files[path] = content;
-      versions.set(path, (versions.get(path) ?? 0) + 1);
-      return { version: versionOf(path) };
-    },
-    'files.changes': () => ({ edited: p.edited ?? [], sinceStart: p.sinceStart ?? null }),
-    'files.baseline': (params: unknown) => {
-      const { path } = params as { path: string };
-      return p.baselines?.[path] ?? { kind: 'unknown' };
-    },
-    'files.watch': () => ({}),
-    'files.suggest': (params: unknown) => {
-      const { query } = params as { query: string };
-      return Object.keys(p.files)
-        .filter((f) => f.includes(query))
-        .map((path) => ({ path, kind: 'file' as const }));
-    },
-  });
-  // Someone else saves a file: its version moves on.
-  (server as FakeServer & { touch: (path: string, content: string) => void }).touch = (
-    path,
-    content,
-  ) => {
-    p.files[path] = content;
-    versions.set(path, (versions.get(path) ?? 0) + 1);
-    server.push('files.changed', { sessionId: SID, path, version: versionOf(path) });
-  };
-};
-
-type Options = { project?: Project; capabilities?: string[]; stored?: Record<string, unknown> };
-
-const renderChat = async (o: Options = {}) => {
-  const project: Project = structuredClone(o.project ?? PROJECT);
-  const env = await setup((server) => {
-    server.handlers.hello = () => ({
-      serviceVersion: '0.1.0',
-      protocolVersion: PROTOCOL_VERSION,
-      machine: machineInfo(LOCAL, 'my-host', o.capabilities ?? ['remote', FILES_CAPABILITY]),
-    });
-    server.handlers['uiState.get'] = (params: unknown) => ({
-      value: o.stored?.[(params as { key: string }).key] ?? null,
-    });
-    server.handlers['chat.open'] = () => ({
-      summary: summary(SID, { status: 'idle', live: true }),
-      header: {},
-      items: [],
-      hasMore: false,
-      seq: 1,
-      tasks: [],
-    });
-    server.handlers['chat.commands'] = () => [];
-    serveFiles(server, project);
-  });
-  await env.app.settings.restoreActivity();
-  env.app.tabs.openTab(SID);
-  const view = render(ChatView, {
-    props: { ref: { machineId: LOCAL, sessionId: SID } },
-    context: env.context,
-  });
-  render(WorkspaceAsk, { context: env.context });
-  await waitFor(() => expect(env.app.chats.get(SID)?.loaded).toBe(true));
-  const touch = (path: string, content: string): void =>
-    (env.server as FakeServer & { touch: (p: string, c: string) => void }).touch(path, content);
-  return { ...env, view, project, touch, workspace: env.app.workspaces.of(KEY) };
-};
-
-const panel = () => screen.queryByRole('region', { name: 'Files' });
-const tree = () => screen.getByRole('tree');
-const row = (name: string) => within(tree()).getByRole('treeitem', { name });
-
-/** Opens the Files panel with its button. */
-const openPanel = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(screen.getByRole('button', { name: 'Files panel' }));
-  await waitFor(() => expect(row('README.md')).toBeTruthy());
-};
-
-/** Opens `path` (a file of the project's root or src) from the panel. */
-const openFile = async (user: ReturnType<typeof userEvent.setup>, path: string) => {
-  if (path.startsWith('src/')) {
-    await user.click(row('src'));
-    await waitFor(() => expect(row(path.slice(4))).toBeTruthy());
-    await user.click(row(path.slice(4)));
-  } else {
-    await user.click(row(path));
-  }
-  await waitFor(() => expect(editors.at(-1)?.options.path).toBe(path));
-  return editors.at(-1)!;
-};
-
-const typeInto = (textarea: HTMLTextAreaElement, text: string): void => {
-  textarea.value = text;
-  textarea.dispatchEvent(new Event('input', { bubbles: true }));
-};
 
 beforeEach(() => resetFakes());
 afterEach(() => vi.useRealTimers());
