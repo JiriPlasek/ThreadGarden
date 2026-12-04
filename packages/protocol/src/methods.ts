@@ -43,6 +43,7 @@ import {
   FileListingSchema,
   FilePathSchema,
   FileVersionSchema,
+  FileFormatResultSchema,
 } from './files.js';
 import { ContinuationLinksSchema } from './continuation.js';
 import {
@@ -960,6 +961,19 @@ export const methods = {
   'files.watch': def(
     z.object({ sessionId: z.string(), paths: z.array(FilePathSchema).max(FILE_WATCH_MAX) }),
     empty,
+  ),
+  /**
+   * Formats `content` (not yet saved) with the project's own formatter and
+   * ESLint, without writing it; behind `files-format`. Errors: `FORMAT_FAILED`.
+   */
+  'files.format': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      content: z.string().max(FILE_TEXT_MAX),
+      eol: z.enum(['lf', 'crlf']),
+    }),
+    FileFormatResultSchema,
   ),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.

@@ -3,6 +3,8 @@ import {
   FILE_TEXT_MAX,
   FILE_WATCH_MAX,
   FILES_CAPABILITY,
+  FILES_ERRORS,
+  FILES_FORMAT_CAPABILITY,
   FileBaselineSchema,
   FileChangesSchema,
   FileContentSchema,
@@ -98,5 +100,25 @@ describe('protocol 17: files in a chat', () => {
     expect(
       events['files.changed'].safeParse({ sessionId: 's', path: 'a', version: null }).success,
     ).toBe(true);
+  });
+});
+
+describe('protocol 17: format a file', () => {
+  it('formats content with the file line ending; null when no formatter applies', () => {
+    const m = methods['files.format'];
+    expect(
+      m.params.safeParse({ sessionId: 's', path: 'a.ts', content: 'x', eol: 'crlf' }).success,
+    ).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', content: 'x' }).success).toBe(false);
+    expect(m.result.parse({ content: null, tools: [] })).toEqual({ content: null, tools: [] });
+    expect(m.result.parse({ content: 'y', tools: ['prettier', 'eslint'] }).tools).toEqual([
+      'prettier',
+      'eslint',
+    ]);
+  });
+
+  it('has its capability and error code', () => {
+    expect(FILES_FORMAT_CAPABILITY).toBe('files-format');
+    expect(FILES_ERRORS.formatFailed).toBe('FORMAT_FAILED');
   });
 });

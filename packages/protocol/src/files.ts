@@ -12,6 +12,8 @@ import { z } from 'zod';
 
 /** Advertised in `hello` by a service that serves `files.*` (protocol 17). */
 export const FILES_CAPABILITY = 'files';
+/** Advertised besides `files` by a service that serves `files.format` (protocol 17). */
+export const FILES_FORMAT_CAPABILITY = 'files-format';
 
 export const FILES_ERRORS = {
   notFound: 'NOT_FOUND',
@@ -26,6 +28,8 @@ export const FILES_ERRORS = {
   changedOnDisk: 'CHANGED_ON_DISK',
   /** The chat is unknown here, or has no working folder. */
   noProject: 'NO_PROJECT',
+  /** `files.format`: the project's formatter or ESLint failed (the message is its first error line). */
+  formatFailed: 'FORMAT_FAILED',
 } as const;
 
 /** Largest text file `files.read` returns and `files.write` accepts, in bytes (UTF-8). */
@@ -132,6 +136,17 @@ export const FileBaselineSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('binary') }),
 ]);
 export type FileBaseline = z.infer<typeof FileBaselineSchema>;
+
+/**
+ * `files.format`: the content formatted by the project's own tools (its
+ * formatter, then `eslint --fix` when it has ESLint). `content` null: no tool
+ * applies to the file. `tools`: what ran, in order.
+ */
+export const FileFormatResultSchema = z.object({
+  content: z.string().max(FILE_TEXT_MAX).nullable(),
+  tools: z.array(z.string()),
+});
+export type FileFormatResult = z.infer<typeof FileFormatResultSchema>;
 
 /** `files.changed`: a watched file changed on disk (`version` null: it was deleted). */
 export const FileChangedEventSchema = z.object({
