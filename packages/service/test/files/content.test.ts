@@ -120,6 +120,21 @@ describe('writeContent', () => {
     expect(readFileSync(path.join(root, 'a.ts'), 'utf8')).toBe('claude was here\n');
   });
 
+  it('lets only one of two saves of the same version through', async () => {
+    const root = tmpProject();
+    put(root, 'a.ts', 'base\n');
+    const read = text(await readContent(root, 'a.ts'));
+    const results = await Promise.allSettled([
+      writeContent(root, 'a.ts', 'from the desktop\n', read.version),
+      writeContent(root, 'a.ts', 'from the phone\n', read.version),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect((results[1] as PromiseRejectedResult).reason).toMatchObject({
+      code: FILES_ERRORS.changedOnDisk,
+    });
+    expect(readFileSync(path.join(root, 'a.ts'), 'utf8')).toBe('from the desktop\n');
+  });
+
   it('refuses a change of the same size made within the same millisecond', async () => {
     const root = tmpProject();
     const file = put(root, 'a.ts', 'aaaa\n');

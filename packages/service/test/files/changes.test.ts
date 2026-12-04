@@ -196,6 +196,13 @@ describe('ChatFiles.changes: edited in this chat', () => {
     });
   });
 
+  it("answers NOT_FOUND when the chat's folder is gone", async () => {
+    const root = tmpProject();
+    await expect(
+      chatFiles(fakeTranscripts([])).changes('s', path.join(root, 'gone')),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('reads the transcript once while it has not changed', async () => {
     const root = tmpProject();
     const t = fakeTranscripts([]);

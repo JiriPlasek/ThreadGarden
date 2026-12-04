@@ -128,13 +128,17 @@ export const readContent = async (cwd: string, rel: string): Promise<FileContent
 
 /**
  * The current version of a file, null when it is not there (or not a
- * regular file); for change notices. Large files are hashed too, by streaming
- * through a handle, but only up to `FILE_IMAGE_MAX`: past it the size and
- * time alone make the version.
+ * regular file); for change notices. When its time and size are those of
+ * `previous`, that is kept without reading the file again. Past
+ * `FILE_IMAGE_MAX` the time and size alone make the version.
  */
-export const currentVersion = async (abs: string): Promise<string | null> => {
+export const currentVersion = async (
+  abs: string,
+  previous?: string | null,
+): Promise<string | null> => {
   const s = await stat(abs).catch(() => null);
   if (!s?.isFile()) return null;
+  if (previous?.startsWith(`${s.mtimeMs}:${s.size}:`)) return previous;
   if (s.size > FILE_IMAGE_MAX) return `${s.mtimeMs}:${s.size}:large`;
   const handle = await open(abs, 'r').catch(() => null);
   if (!handle) return null;
@@ -151,6 +155,20 @@ export const currentVersion = async (abs: string): Promise<string | null> => {
 const changedOnDisk = (rel: string, why: string): ServiceError =>
   new ServiceError(FILES_ERRORS.changedOnDisk, `${rel} ${why}`);
 
+/** Saves under way, by file: one at a time, so two saves of one version can't both pass. */
+const saving = new Map<string, Promise<unknown>>();
+const oneAtATime = async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+  const before = saving.get(key) ?? Promise.resolve();
+  const run = before.then(fn, fn);
+  const tail = run.catch(() => {});
+  saving.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (saving.get(key) === tail) saving.delete(key);
+  }
+};
+
 /**
  * Saves `content` to `rel` when the file is still at `version` (null: when
  * it doesn't exist). Written to a temporary file in the same folder and
@@ -166,54 +184,66 @@ export const writeContent = async (
 ): Promise<{ version: string }> => {
   if (Buffer.byteLength(content, 'utf8') > FILE_TEXT_MAX) throw tooLarge(rel);
   const at = await resolveInProject(cwd, rel, { allowMissing: true });
+  const key = process.platform === 'win32' ? at.abs.toLowerCase() : at.abs;
+  return oneAtATime(key, () => save(at.abs, at.rel, content, version));
+};
+
+const save = async (
+  abs: string,
+  rel: string,
+  content: string,
+  version: string | null,
+): Promise<{ version: string }> => {
   let text = content;
   let mode: number | undefined;
-  if (at.exists) {
-    const kind = await stat(at.abs).catch((err: unknown) => {
-      throw fsFailure(err, at.rel);
-    });
-    if (!kind.isFile()) throw notAFile(at.rel);
-    if (version === null) throw changedOnDisk(at.rel, 'was created meanwhile');
-    const current = await readSmall(at.abs, at.rel, FILE_TEXT_MAX).catch((err: unknown) => {
+  // Looked at again here: it may have come or gone since the path was resolved.
+  const kind = await stat(abs).catch((err: unknown) => {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw fsFailure(err, rel);
+  });
+  if (kind) {
+    if (!kind.isFile()) throw notAFile(rel);
+    if (version === null) throw changedOnDisk(rel, 'was created meanwhile');
+    const current = await readSmall(abs, rel, FILE_TEXT_MAX).catch((err: unknown) => {
       // A file grown past the limit can't be the version that was read.
       if (err instanceof ServiceError && err.code === FILES_ERRORS.tooLarge) {
-        throw changedOnDisk(at.rel, 'changed on disk');
+        throw changedOnDisk(rel, 'changed on disk');
       }
       throw err;
     });
     if (contentPart(current.version) !== contentPart(version)) {
-      throw changedOnDisk(at.rel, 'changed on disk');
+      throw changedOnDisk(rel, 'changed on disk');
     }
     const decoded = decode(current.data);
     if (decoded.kind === 'binary' || decoded.lossy) {
       throw new ServiceError(
         FILES_ERRORS.permission,
-        `${at.rel} is not UTF-8 text, so it can't be saved here`,
+        `${rel} is not UTF-8 text, so it can't be saved here`,
       );
     }
     if (decoded.eol === 'crlf' && !text.includes('\r\n')) text = text.replace(/\n/g, '\r\n');
     mode = kind.mode;
   } else if (version !== null) {
-    throw changedOnDisk(at.rel, 'was deleted');
+    throw changedOnDisk(rel, 'was deleted');
   }
   const data = Buffer.from(text, 'utf8');
-  if (data.length > FILE_TEXT_MAX) throw tooLarge(at.rel);
+  if (data.length > FILE_TEXT_MAX) throw tooLarge(rel);
 
   const tmp = path.join(
-    path.dirname(at.abs),
-    `.${path.basename(at.abs)}.tg-${randomBytes(4).toString('hex')}.tmp`,
+    path.dirname(abs),
+    `.${path.basename(abs)}.tg-${randomBytes(4).toString('hex')}.tmp`,
   );
   try {
     await writeFile(tmp, data, { flag: 'wx' });
     // Windows only knows read-only, and a read-only file can't be replaced anyway.
     if (mode !== undefined && process.platform !== 'win32') await chmod(tmp, mode & 0o7777);
-    await replaceFile(tmp, at.abs);
+    await replaceFile(tmp, abs);
   } catch (err) {
     await unlink(tmp).catch(() => {});
-    throw fsFailure(err, at.rel);
+    throw fsFailure(err, rel);
   }
-  const written = await stat(at.abs).catch((err: unknown) => {
-    throw fsFailure(err, at.rel);
+  const written = await stat(abs).catch((err: unknown) => {
+    throw fsFailure(err, rel);
   });
   return { version: versionOf(data, written.mtimeMs) };
 };

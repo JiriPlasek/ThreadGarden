@@ -30,7 +30,7 @@ type Folder = { watcher: FSWatcher | null; subs: Set<Sub>; timer?: NodeJS.Timeou
 export type FileWatchesDeps = {
   /** The file `rel` of the chat folder `cwd` (missing allowed); throws for a path not allowed. */
   resolve(cwd: string, rel: string): Promise<{ abs: string; rel: string }>;
-  version?: (abs: string) => Promise<string | null>;
+  version?: (abs: string, previous?: string | null) => Promise<string | null>;
   watch?: (dir: string, onChange: () => void) => FSWatcher;
   debounceMs?: number;
   maxDirs?: number;
@@ -41,7 +41,7 @@ export class FileWatches {
   /** By connection, then chat, then path. */
   private readonly clients = new Map<string, Map<string, Map<string, Sub>>>();
   private readonly folders = new Map<string, Folder>();
-  private readonly version: (abs: string) => Promise<string | null>;
+  private readonly version: (abs: string, previous?: string | null) => Promise<string | null>;
 
   constructor(private readonly deps: FileWatchesDeps) {
     this.version = deps.version ?? currentVersion;
@@ -159,7 +159,7 @@ export class FileWatches {
     for (const sub of [...folder.subs]) {
       let v = versions.get(sub.abs);
       if (!v) {
-        v = this.version(sub.abs);
+        v = this.version(sub.abs, sub.version);
         versions.set(sub.abs, v);
       }
       const now = await v;

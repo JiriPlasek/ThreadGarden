@@ -31,7 +31,7 @@ import { ServiceError } from '../errors.js';
 import { decode } from './content.js';
 import { runGit, zFields, type GitRunner } from './git.js';
 import { mapLimited } from './listing.js';
-import { resolveInProject, transcriptRel } from './project-path.js';
+import { fsFailure, resolveInProject, transcriptRel } from './project-path.js';
 import type { BaselineRow, FilesStore } from './store.js';
 
 /** Sub-agent transcripts read for one chat at most. */
@@ -42,6 +42,8 @@ const AGENTS_AT_ONCE = 2;
 const MAX_BASELINES = 5000;
 /** Files stat-ed at once for "since start". */
 const STAT_AT_ONCE = 64;
+/** How long "is this folder a git repo" is taken as known. */
+const REPO_TTL_MS = 5_000;
 
 /** Where a chat's transcripts come from (the agent adapter in the service). */
 export type Transcripts = {
@@ -198,6 +200,7 @@ export class ChatFiles {
   /** Live edit calls seen, by tool use id: their file's key (for the record that follows). */
   private readonly seen = new Map<string, string>();
   private readonly pending = new Set<Promise<void>>();
+  private readonly repos = new Map<string, { answer: Promise<boolean>; until: number }>();
   /** Chat folders' real paths, for edits recorded through them (macOS's /private/var). */
   private readonly reals = new Map<string, string>();
 
@@ -217,10 +220,10 @@ export class ChatFiles {
   // ── edited in this chat ──────────────────────────────────────────────────
 
   /** The chat folder by its names: as given, its real path, the folder its transcript recorded. */
-  private async roots(sessionId: string, cwd: string): Promise<string[]> {
+  private async roots(sessionId: string, cwd: string): Promise<{ all: string[]; real: string }> {
     const real = await realpath(cwd).catch(() => cwd);
     const recorded = await this.deps.transcripts.recordedCwd?.(sessionId).catch(() => undefined);
-    return [...new Set([cwd, real, ...(recorded ? [recorded] : [])])];
+    return { all: [...new Set([cwd, real, ...(recorded ? [recorded] : [])])], real };
   }
 
   /** Every edit call of the chat and its sub-agents, read again when the transcript changed. */
@@ -294,9 +297,11 @@ export class ChatFiles {
         this.roots(sessionId, cwd),
       ]);
       const byKey = new Map<string, FileOps>();
+      // Oldest first, sub-agents' edits among the chat's own: a file's first edit is its first.
+      edits.sort((a, b) => a.at - b.at);
       for (const e of edits) {
         if (e.failed) continue;
-        const rel = transcriptRel(e.path, roots, this.platform);
+        const rel = transcriptRel(e.path, roots.all, this.platform);
         if (rel === null || this.isWorktreePath(rel)) continue;
         const key = this.keyOf(rel);
         const known = byKey.get(key);
@@ -307,10 +312,9 @@ export class ChatFiles {
         }
       }
       const cache = new Map<string, Promise<boolean>>();
-      const root = roots[1] ?? cwd;
       const files = [...byKey.values()].slice(0, FILE_LIST_MAX);
       const nested = await mapLimited(files, STAT_AT_ONCE, (f) =>
-        this.inNestedWorktree(root, f.rel, cache),
+        this.inNestedWorktree(roots.real, f.rel, cache),
       );
       return files.filter((_, i) => !nested[i]);
     })();
@@ -365,8 +369,17 @@ export class ChatFiles {
     }
   }
 
-  private async isRepo(cwd: string): Promise<boolean> {
-    return (await this.gitText(['rev-parse', '--is-inside-work-tree'], cwd))?.trim() === 'true';
+  /** Whether `cwd` is in a git work tree; one answer serves the calls of a few seconds. */
+  private isRepo(cwd: string): Promise<boolean> {
+    const now = Date.now();
+    const known = this.repos.get(cwd);
+    if (known && known.until > now) return known.answer;
+    const answer = this.gitText(['rev-parse', '--is-inside-work-tree'], cwd).then(
+      (out) => out?.trim() === 'true',
+    );
+    if (this.repos.size > 200) this.repos.clear();
+    this.repos.set(cwd, { answer, until: now + REPO_TTL_MS });
+    return answer;
   }
 
   /** The commit checked out now; the empty tree in a repo without commits. */
@@ -489,6 +502,9 @@ export class ChatFiles {
   }
 
   async changes(sessionId: string, cwd: string): Promise<FileChanges> {
+    await stat(cwd).catch((err: unknown) => {
+      throw fsFailure(err, "This chat's folder");
+    });
     // The start first: "edited" may fall back to it.
     const sinceStart = await this.sinceStart(sessionId, cwd);
     const edited = await this.editedFiles(sessionId, cwd);

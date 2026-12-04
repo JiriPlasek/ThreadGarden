@@ -18,7 +18,7 @@ import { runGit, zFields, type GitRunner } from './git.js';
 import { fsFailure, resolveInProject } from './project-path.js';
 
 /** Names read from one folder at most; past it the listing is cut without sorting them all. */
-const SCAN_MAX = 200_000;
+const SCAN_MAX = 100_000;
 /** Entries looked at (lstat) at once. */
 const STAT_AT_ONCE = 64;
 /** Always hidden unless "Show hidden", repository or not. */
