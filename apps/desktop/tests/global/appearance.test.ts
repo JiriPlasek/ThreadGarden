@@ -9,6 +9,7 @@ import {
   applyAppearance,
   cacheAppearance,
   codeFontStack,
+  isNamedStyle,
   readCachedAppearance,
 } from '../../src/lib/appearance';
 import { SettingsState } from '../../src/lib/state/settings.svelte';
@@ -80,6 +81,28 @@ describe('appearance', () => {
     expect(readCachedAppearance()).toEqual({});
   });
 
+  it('remembers a named theme, and reads one this build does not know as the default style', () => {
+    cacheAppearance({
+      ...settingsDefaults,
+      darkStyle: 'catppuccin-mocha',
+      lightStyle: 'solarized-light',
+    });
+    expect(readCachedAppearance()).toMatchObject({
+      darkStyle: 'catppuccin-mocha',
+      lightStyle: 'solarized-light',
+    });
+    localStorage.setItem(APPEARANCE_CACHE_KEY, JSON.stringify({ darkStyle: 'synthwave' }));
+    expect(readCachedAppearance()).toEqual({ darkStyle: 'default' });
+  });
+
+  it('tells the named themes from the built-in styles', () => {
+    expect(isNamedStyle('default')).toBe(false);
+    expect(isNamedStyle('midnight')).toBe(false);
+    expect(isNamedStyle('warm')).toBe(false);
+    expect(isNamedStyle('nord')).toBe(true);
+    expect(isNamedStyle('github-light')).toBe(true);
+  });
+
   it('settings start from the remembered appearance and refresh it from the service', async () => {
     cacheAppearance({ ...settingsDefaults, theme: 'dark', accent: 'amber' });
     const state = new SettingsState();
@@ -137,6 +160,49 @@ describe('settings dialog: appearance', () => {
       codeFont: 'JetBrains Mono',
     });
     expect(app.settings.value).toMatchObject({ accent: 'violet', codeFont: 'JetBrains Mono' });
+  });
+
+  it('lists the named themes in the style pickers, previews and saves one', async () => {
+    const { dialog, server } = await withSettings();
+    const texts = (label: string) =>
+      [...(within(dialog).getByLabelText(label) as HTMLSelectElement).options].map((o) => o.text);
+    expect(texts('Dark style')).toEqual([
+      'Default',
+      'Dim (softer grey)',
+      'Midnight (true black, OLED)',
+      'GitHub Dark',
+      'One Dark',
+      'Dracula',
+      'Nord',
+      'Tokyo Night',
+      'Catppuccin Mocha',
+      'Gruvbox Dark',
+    ]);
+    expect(texts('Light style')).toEqual([
+      'Default',
+      'Warm (paper)',
+      'GitHub Light',
+      'Solarized Light',
+      'Catppuccin Latte',
+    ]);
+    // How the accent combines with a theme is said only once a theme is picked.
+    expect(within(dialog).queryByText(/own colour/)).toBeNull();
+
+    await userEvent.selectOptions(within(dialog).getByLabelText('Dark style'), 'Dracula');
+    await userEvent.selectOptions(within(dialog).getByLabelText('Light style'), 'Solarized Light');
+    const dark = within(dialog).getByTestId('appearance-preview-dark');
+    await waitFor(() => expect(dark.getAttribute('data-dark-style')).toBe('dracula'));
+    expect(
+      within(dialog).getByTestId('appearance-preview-light').getAttribute('data-light-style'),
+    ).toBe('solarized-light');
+    expect(within(dialog).getByText(/Graphite keeps a theme's own colour/)).toBeTruthy();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(server.calls('settings.set')).toHaveLength(1));
+    expect(server.calls('settings.set')[0]!.params).toEqual({
+      darkStyle: 'dracula',
+      lightStyle: 'solarized-light',
+    });
   });
 
   it('clearing the code font goes back to the default', async () => {

@@ -6,10 +6,11 @@
  * default styles, Inter, the default monospace stack) has no rule here, so
  * it is exactly the look before v1.3.
  *
- * Cascade: style blocks have two attribute selectors and come first; accent
- * blocks have two as well and come later, so an accent's selection tint wins
- * over a style's neutral one. tests/global/theme-contrast.test.ts checks WCAG
- * AA contrast for every accent × style × theme from this file.
+ * Cascade: style blocks (named themes included) have two attribute
+ * selectors and come first; accent blocks have two as well and come later,
+ * so an accent's primary and selection tint win over a style's own.
+ * tests/global/theme-contrast.test.ts checks WCAG AA contrast for every
+ * accent × style × theme from this file.
  */
 
 /* ── Light styles ─────────────────────────────────────────────────────────── */
@@ -87,6 +88,286 @@
   --sidebar-border: oklch(1 0 0 / 12%);
 }
 
+/* ── Named themes ─────────────────────────────────────────────────────────── */
+
+/*
+ * Light and dark styles after popular editor colour schemes, from their
+ * published palettes (credits at the end of this file). Each sets every
+ * colour token: its own surfaces, text and signature primary. Muted text,
+ * borders and an error red that a palette lacks (or has below WCAG AA) are
+ * mixed from its own colours. The rule below derives the ring and the
+ * selection tint from the primary, as the colour accents do; a colour accent
+ * (later in this file) replaces the primary, the theme's surfaces stay.
+ */
+[data-theme='light']:is(
+  [data-light-style='github-light'],
+  [data-light-style='solarized-light'],
+  [data-light-style='catppuccin-latte']
+),
+[data-theme='dark']:is(
+  [data-dark-style='github-dark'],
+  [data-dark-style='one-dark'],
+  [data-dark-style='dracula'],
+  [data-dark-style='nord'],
+  [data-dark-style='tokyo-night'],
+  [data-dark-style='catppuccin-mocha'],
+  [data-dark-style='gruvbox-dark']
+) {
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent: color-mix(in oklab, var(--primary) 14%, var(--background));
+  --accent-foreground: var(--foreground);
+  --ring: var(--primary);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-ring: var(--ring);
+}
+[data-theme='dark']:is(
+  [data-dark-style='github-dark'],
+  [data-dark-style='one-dark'],
+  [data-dark-style='dracula'],
+  [data-dark-style='nord'],
+  [data-dark-style='tokyo-night'],
+  [data-dark-style='catppuccin-mocha'],
+  [data-dark-style='gruvbox-dark']
+) {
+  --accent: color-mix(in oklab, var(--primary) 22%, var(--background));
+}
+
+/* GitHub Light: Primer's light palette. */
+[data-theme='light'][data-light-style='github-light'] {
+  --background: #ffffff;
+  --foreground: #1f2328;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #0969da;
+  --primary-foreground: #ffffff;
+  --secondary: #f6f8fa;
+  --muted: #f6f8fa;
+  --muted-foreground: #59636e;
+  --destructive: #d1242f;
+  --border: #d1d9e0;
+  --input: #d1d9e0;
+  --chart-1: #0969da;
+  --chart-2: #1a7f37;
+  --chart-3: #9a6700;
+  --chart-4: #8250df;
+  --chart-5: #cf222e;
+  --sidebar: #f6f8fa;
+  --sidebar-border: #d1d9e0;
+}
+
+/* Solarized Light: base3 paper with base02 text; yellow, as in editors' Solarized Light. */
+[data-theme='light'][data-light-style='solarized-light'] {
+  --background: #fdf6e3;
+  --foreground: #073642;
+  --card: #fdf6e3;
+  --popover: #fdf6e3;
+  --primary: #b58900;
+  --primary-foreground: #002b36;
+  --secondary: #eee8d5;
+  --muted: #eee8d5;
+  --muted-foreground: color-mix(in oklab, #586e75 70%, #073642);
+  --destructive: color-mix(in oklab, #dc322f 85%, #073642);
+  --border: color-mix(in oklab, #93a1a1 45%, #eee8d5);
+  --input: color-mix(in oklab, #93a1a1 45%, #eee8d5);
+  --chart-1: #268bd2;
+  --chart-2: #859900;
+  --chart-3: #b58900;
+  --chart-4: #d33682;
+  --chart-5: #cb4b16;
+  --sidebar: #eee8d5;
+  --sidebar-border: color-mix(in oklab, #93a1a1 45%, #eee8d5);
+}
+
+/* Catppuccin Latte: base, mantle and surface0, text and subtext1, mauve. */
+[data-theme='light'][data-light-style='catppuccin-latte'] {
+  --background: #eff1f5;
+  --foreground: #4c4f69;
+  --card: #eff1f5;
+  --popover: #eff1f5;
+  --primary: #8839ef;
+  --primary-foreground: #eff1f5;
+  --secondary: #e6e9ef;
+  --muted: #e6e9ef;
+  --muted-foreground: #5c5f77;
+  --destructive: #d20f39;
+  --border: #ccd0da;
+  --input: #bcc0cc;
+  --chart-1: #8839ef;
+  --chart-2: #40a02b;
+  --chart-3: #df8e1d;
+  --chart-4: #1e66f5;
+  --chart-5: #fe640b;
+  --sidebar: #e6e9ef;
+  --sidebar-border: #ccd0da;
+}
+
+/* GitHub Dark: Primer's dark palette. */
+[data-theme='dark'][data-dark-style='github-dark'] {
+  --background: #0d1117;
+  --foreground: #e6edf3;
+  --card: #151b23;
+  --popover: #151b23;
+  --primary: #4493f8;
+  --primary-foreground: #0d1117;
+  --secondary: #212830;
+  --muted: #212830;
+  --muted-foreground: color-mix(in oklab, #9198a1 80%, #e6edf3);
+  --destructive: #f85149;
+  --border: #3d444d;
+  --input: #3d444d;
+  --chart-1: #4493f8;
+  --chart-2: #3fb950;
+  --chart-3: #d29922;
+  --chart-4: #ab7df8;
+  --chart-5: #f85149;
+  --sidebar: #010409;
+  --sidebar-border: #3d444d;
+}
+
+/* One Dark: Atom's One Dark UI and syntax colours. */
+[data-theme='dark'][data-dark-style='one-dark'] {
+  --background: #282c34;
+  --foreground: #d7dae0;
+  --card: #21252b;
+  --popover: #21252b;
+  --primary: #61afef;
+  --primary-foreground: #282c34;
+  --secondary: #3a3f4b;
+  --muted: #2c313a;
+  --muted-foreground: color-mix(in oklab, #abb2bf 65%, #d7dae0);
+  --destructive: color-mix(in oklab, #e06c75 85%, #d7dae0);
+  --border: #3e4451;
+  --input: #3e4451;
+  --chart-1: #61afef;
+  --chart-2: #98c379;
+  --chart-3: #e5c07b;
+  --chart-4: #c678dd;
+  --chart-5: #e06c75;
+  --sidebar: #21252b;
+  --sidebar-border: #181a1f;
+}
+
+/* Dracula: the official palette, with its darker background shades. */
+[data-theme='dark'][data-dark-style='dracula'] {
+  --background: #282a36;
+  --foreground: #f8f8f2;
+  --card: #21222c;
+  --popover: #21222c;
+  --primary: #bd93f9;
+  --primary-foreground: #282a36;
+  --secondary: #44475a;
+  --muted: #343746;
+  --muted-foreground: color-mix(in oklab, #6272a4 45%, #f8f8f2);
+  --destructive: #ff5555;
+  --border: #44475a;
+  --input: #44475a;
+  --chart-1: #bd93f9;
+  --chart-2: #50fa7b;
+  --chart-3: #ffb86c;
+  --chart-4: #ff79c6;
+  --chart-5: #8be9fd;
+  --sidebar: #21222c;
+  --sidebar-border: #191a21;
+}
+
+/* Nord: Polar Night surfaces, Snow Storm text, Frost primary, Aurora for the rest. */
+[data-theme='dark'][data-dark-style='nord'] {
+  --background: #2e3440;
+  --foreground: #e5e9f0;
+  --card: #3b4252;
+  --popover: #3b4252;
+  --primary: #88c0d0;
+  --primary-foreground: #2e3440;
+  --secondary: #434c5e;
+  --muted: #3b4252;
+  --muted-foreground: color-mix(in oklab, #d8dee9 88%, #4c566a);
+  --destructive: color-mix(in oklab, #bf616a 70%, #eceff4);
+  --border: #434c5e;
+  --input: #4c566a;
+  --chart-1: #88c0d0;
+  --chart-2: #a3be8c;
+  --chart-3: #ebcb8b;
+  --chart-4: #b48ead;
+  --chart-5: #d08770;
+  --sidebar: #3b4252;
+  --sidebar-border: #434c5e;
+}
+
+/* Tokyo Night: the Night variant. */
+[data-theme='dark'][data-dark-style='tokyo-night'] {
+  --background: #1a1b26;
+  --foreground: #c0caf5;
+  --card: #1f2335;
+  --popover: #1f2335;
+  --primary: #7aa2f7;
+  --primary-foreground: #1a1b26;
+  --secondary: #292e42;
+  --muted: #292e42;
+  --muted-foreground: #a9b1d6;
+  --destructive: #f7768e;
+  --border: #292e42;
+  --input: #3b4261;
+  --chart-1: #7aa2f7;
+  --chart-2: #9ece6a;
+  --chart-3: #e0af68;
+  --chart-4: #bb9af7;
+  --chart-5: #f7768e;
+  --sidebar: #16161e;
+  --sidebar-border: #101014;
+}
+
+/* Catppuccin Mocha: base, mantle and surface0, text and subtext0, mauve. */
+[data-theme='dark'][data-dark-style='catppuccin-mocha'] {
+  --background: #1e1e2e;
+  --foreground: #cdd6f4;
+  --card: #181825;
+  --popover: #181825;
+  --primary: #cba6f7;
+  --primary-foreground: #1e1e2e;
+  --secondary: #313244;
+  --muted: #313244;
+  --muted-foreground: #a6adc8;
+  --destructive: #f38ba8;
+  --border: #313244;
+  --input: #45475a;
+  --chart-1: #cba6f7;
+  --chart-2: #a6e3a1;
+  --chart-3: #f9e2af;
+  --chart-4: #89b4fa;
+  --chart-5: #fab387;
+  --sidebar: #181825;
+  --sidebar-border: #11111b;
+}
+
+/* Gruvbox Dark: the medium contrast background, fg1 text, bright yellow. */
+[data-theme='dark'][data-dark-style='gruvbox-dark'] {
+  --background: #282828;
+  --foreground: #ebdbb2;
+  --card: #32302f;
+  --popover: #32302f;
+  --primary: #fabd2f;
+  --primary-foreground: #282828;
+  --secondary: #3c3836;
+  --muted: #3c3836;
+  --muted-foreground: #d5c4a1;
+  --destructive: color-mix(in oklab, #fb4934 85%, #ebdbb2);
+  --border: #3c3836;
+  --input: #504945;
+  --chart-1: #fabd2f;
+  --chart-2: #b8bb26;
+  --chart-3: #83a598;
+  --chart-4: #d3869b;
+  --chart-5: #fe8019;
+  --sidebar: #1d2021;
+  --sidebar-border: #3c3836;
+}
+
 /* ── Accents ──────────────────────────────────────────────────────────────── */
 
 /*
@@ -132,9 +413,9 @@
 /*
  * On white, the default muted text (0.54, layout.css) is 4.64:1 on the muted
  * grey but less on a tinted selected row; with a colour accent it is a little
- * darker, for AA.
+ * darker, for AA. Only the default light style: the others bring their own.
  */
-[data-theme='light']:not([data-light-style='warm']):is(
+[data-theme='light']:where(:not([data-light-style]), [data-light-style='default']):is(
     [data-accent='blue'],
     [data-accent='teal'],
     [data-accent='green'],
@@ -214,3 +495,34 @@
     ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
     'Noto Color Emoji';
 }
+
+/*
+ * Credits. The named themes adapt colour palettes published under the MIT
+ * licence:
+ *   GitHub Light and GitHub Dark: Primer Primitives, Copyright (c) 2018 GitHub Inc.
+ *   One Dark: Atom One Dark, Copyright (c) 2016 GitHub Inc.
+ *   Dracula: Copyright (c) 2023 Dracula Theme.
+ *   Nord: Copyright (c) 2016-present Sven Greb.
+ *   Tokyo Night: Copyright (c) 2018-present Enkia.
+ *   Catppuccin Mocha and Latte: Copyright (c) 2021 Catppuccin.
+ *   Gruvbox: Copyright (c) 2018 Pavel Pertsev.
+ *   Solarized: Copyright (c) 2011 Ethan Schoonover.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ */

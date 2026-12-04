@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ACCENTS, DARK_STYLES, LIGHT_STYLES } from '@threadgarden/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isNamedStyle } from '../../src/lib/appearance';
 import { contrastRatio, gamutExcess, parseColor } from '../../src/lib/color';
 
 // In the order the build has them: layout.css imports themes.css at its top.
@@ -99,6 +100,11 @@ const TEXT_PAIRS: [string, string][] = [
   ['--muted-foreground', '--accent'],
   // The primary button.
   ['--primary-foreground', '--primary'],
+  // The places column (and the phone's lists) sit on the sidebar surface.
+  ['--sidebar-foreground', '--sidebar'],
+  ['--muted-foreground', '--sidebar'],
+  ['--sidebar-accent-foreground', '--sidebar-accent'],
+  ['--muted-foreground', '--sidebar-accent'],
 ];
 const AA = 4.5;
 
@@ -115,6 +121,65 @@ const measure = (c: (typeof combos)[number]) => {
     ratio: Math.round(contrastRatio(color(fg), color(bg)) * 100) / 100,
   }));
 };
+
+/** Every colour token layout.css sets for the light theme: a named theme sets them all. */
+const COLOUR_TOKENS = [...tokensFor({ 'data-theme': 'light' }).keys()].filter(
+  (k) => k !== '--radius',
+);
+root.removeAttribute('data-theme');
+
+const named = combos.filter((c) => isNamedStyle(c.style) && c.accent === 'graphite');
+
+/** The token names the rules naming this style declare (its own block and the shared named-theme rule). */
+const declaredFor = (style: string): Set<string> =>
+  new Set(
+    blocks
+      .filter((b) => b.selectors.some((s) => s.includes(`='${style}']`)))
+      .flatMap((b) => b.decls.map(([k]) => k)),
+  );
+
+describe('named themes', () => {
+  afterEach(() => {
+    for (const a of ['data-theme', 'data-light-style', 'data-dark-style', 'data-accent'])
+      root.removeAttribute(a);
+  });
+
+  it('there are ten: seven dark, three light', () => {
+    expect(named.filter((c) => c.theme === 'dark')).toHaveLength(7);
+    expect(named.filter((c) => c.theme === 'light')).toHaveLength(3);
+  });
+
+  it.each(named)('$style sets every colour token itself', (c) => {
+    const own = declaredFor(c.style);
+    expect(COLOUR_TOKENS.filter((t) => !own.has(t))).toEqual([]);
+  });
+
+  it.each(named)('$style keeps AA for error text on its background', (c) => {
+    const tokens = tokensFor({ 'data-theme': c.theme, [c.attr]: c.style });
+    const color = (name: string) => parseColor(`var(${name})`, (n) => tokens.get(n));
+    expect(contrastRatio(color('--destructive'), color('--background'))).toBeGreaterThanOrEqual(AA);
+  });
+
+  it.each(named)(
+    '$style shows its own primary with the default accent; a colour accent replaces it',
+    (c) => {
+      const base = tokensFor({ 'data-theme': c.theme, 'data-accent': 'graphite' });
+      const own = tokensFor({
+        'data-theme': c.theme,
+        [c.attr]: c.style,
+        'data-accent': 'graphite',
+      });
+      expect(own.get('--primary')).not.toBe(base.get('--primary'));
+      expect(own.get('--ring')).toBe('var(--primary)');
+      const blue = tokensFor({ 'data-theme': c.theme, [c.attr]: c.style, 'data-accent': 'blue' });
+      const plainBlue = tokensFor({ 'data-theme': c.theme, 'data-accent': 'blue' });
+      expect(blue.get('--primary')).toBe(plainBlue.get('--primary'));
+      // The theme's own surfaces and text stay.
+      for (const t of ['--background', '--foreground', '--muted-foreground', '--sidebar'])
+        expect(blue.get(t)).toBe(own.get(t));
+    },
+  );
+});
 
 describe('theme contrast', () => {
   afterEach(() => {

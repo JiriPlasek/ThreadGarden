@@ -2,6 +2,8 @@
   import {
     ACCENTS,
     CODE_FONT_MAX,
+    DARK_STYLES,
+    LIGHT_STYLES,
     PERMISSION_MODE_OPTIONS,
     sanitizeFontFamily,
     type Settings,
@@ -18,6 +20,7 @@
   import { formatShortcut, shortcut } from '#lib/shortcuts.js';
   import ShortcutHint from './ShortcutHint.svelte';
   import { IDLE_MINUTES_MAX } from '#lib/state/settings.svelte.js';
+  import { DARK_STYLE_NAMES, LIGHT_STYLE_NAMES, isNamedStyle } from '#lib/appearance.js';
   import AppearancePreview from './AppearancePreview.svelte';
   import BypassPermissionsDialog from './BypassPermissionsDialog.svelte';
   import MachinesSettings from './MachinesSettings.svelte';
@@ -409,17 +412,18 @@
           <label for="settings-light-style" class="text-muted-foreground text-xs">Light style</label
           >
           <select id="settings-light-style" class={fieldClass} bind:value={form.lightStyle}>
-            <option value="default">Default</option>
-            <option value="warm">Warm (paper)</option>
+            {#each LIGHT_STYLES as style (style)}
+              <option value={style}>{LIGHT_STYLE_NAMES[style]}</option>
+            {/each}
           </select>
         </div>
 
         <div class="grid gap-1">
           <label for="settings-dark-style" class="text-muted-foreground text-xs">Dark style</label>
           <select id="settings-dark-style" class={fieldClass} bind:value={form.darkStyle}>
-            <option value="default">Default</option>
-            <option value="dim">Dim (softer grey)</option>
-            <option value="midnight">Midnight (true black, OLED)</option>
+            {#each DARK_STYLES as style (style)}
+              <option value={style}>{DARK_STYLE_NAMES[style]}</option>
+            {/each}
           </select>
         </div>
 
@@ -471,6 +475,11 @@
             </label>
           {/each}
         </div>
+        {#if isNamedStyle(form.darkStyle) || isNamedStyle(form.lightStyle)}
+          <p class="text-muted-foreground text-xs">
+            Graphite keeps a theme's own colour. Another accent replaces it.
+          </p>
+        {/if}
       </fieldset>
 
       <AppearancePreview

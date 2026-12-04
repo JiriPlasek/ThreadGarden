@@ -12,6 +12,35 @@ export type Appearance = Pick<
 >;
 const KEYS = ['theme', 'accent', 'darkStyle', 'lightStyle', 'uiFont', 'codeFont'] as const;
 
+type Style = Settings['darkStyle'] | Settings['lightStyle'];
+
+/** The styles Threadgarden had first; the others are named themes after editor colour schemes. */
+const BUILT_IN_STYLES: ReadonlySet<Style> = new Set<Style>(['default', 'dim', 'midnight', 'warm']);
+
+/** A named theme (Dracula, Nord, …) rather than a built-in style. */
+export const isNamedStyle = (style: Style): boolean => !BUILT_IN_STYLES.has(style);
+
+/** The pickers' labels, in the protocol's order. */
+export const DARK_STYLE_NAMES: Record<Settings['darkStyle'], string> = {
+  default: 'Default',
+  dim: 'Dim (softer grey)',
+  midnight: 'Midnight (true black, OLED)',
+  'github-dark': 'GitHub Dark',
+  'one-dark': 'One Dark',
+  dracula: 'Dracula',
+  nord: 'Nord',
+  'tokyo-night': 'Tokyo Night',
+  'catppuccin-mocha': 'Catppuccin Mocha',
+  'gruvbox-dark': 'Gruvbox Dark',
+};
+export const LIGHT_STYLE_NAMES: Record<Settings['lightStyle'], string> = {
+  default: 'Default',
+  warm: 'Warm (paper)',
+  'github-light': 'GitHub Light',
+  'solarized-light': 'Solarized Light',
+  'catppuccin-latte': 'Catppuccin Latte',
+};
+
 /** Tailwind's default `--font-mono`, the fallback behind a custom code font. */
 export const DEFAULT_MONO_STACK =
   'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';

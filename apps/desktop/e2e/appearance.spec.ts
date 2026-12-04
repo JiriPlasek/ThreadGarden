@@ -90,6 +90,44 @@ test('a saved accent and dark style apply at once and on the next start', async 
   expect(early).toEqual({ theme: 'dark', accent: 'teal' });
 });
 
+test('a named theme applies at once, follows System, and paints on the next start', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await openApp(page);
+  const dialog = await openSettings(page);
+  await dialog.getByLabel('Theme').selectOption('system');
+  await dialog.getByLabel('Dark style').selectOption({ label: 'Tokyo Night' });
+  await dialog.getByLabel('Light style').selectOption({ label: 'Solarized Light' });
+  await expect(
+    dialog.getByText("Graphite keeps a theme's own colour.", { exact: false }),
+  ).toBeVisible();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  const root = page.locator('html');
+  await expect(root).toHaveAttribute('data-dark-style', 'tokyo-night');
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  // Tokyo Night's background and blue.
+  expect(await color(page, '--background')).toBe('rgb(26, 27, 38)');
+  expect(await color(page, '--primary')).toBe('rgb(122, 162, 247)');
+
+  // System switches to the chosen light theme: Solarized's paper and yellow.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  expect(await color(page, '--background')).toBe('rgb(253, 246, 227)');
+  expect(await color(page, '--primary')).toBe('rgb(181, 137, 0)');
+
+  // Next start: app.html's own script puts the named styles on <html>, with no app code loaded.
+  await page.route('**/*.js', (route) => route.abort());
+  await page.goto('/');
+  const early = await page.evaluate(() => ({
+    dark: document.documentElement.dataset.darkStyle,
+    light: document.documentElement.dataset.lightStyle,
+  }));
+  expect(early).toEqual({ dark: 'tokyo-night', light: 'solarized-light' });
+});
+
 const SHOTS = process.env.THREADGARDEN_E2E_SHOTS;
 const COMBOS = [
   { theme: 'light', accent: 'graphite', lightStyle: 'default', darkStyle: 'default' },
@@ -98,7 +136,29 @@ const COMBOS = [
   { theme: 'dark', accent: 'violet', lightStyle: 'default', darkStyle: 'dim' },
   { theme: 'dark', accent: 'amber', lightStyle: 'default', darkStyle: 'midnight' },
   { theme: 'light', accent: 'rose', lightStyle: 'default', darkStyle: 'default' },
-] as const;
+  ...(['github-light', 'solarized-light', 'catppuccin-latte'] as const).map((lightStyle) => ({
+    theme: 'light' as const,
+    accent: 'graphite' as const,
+    lightStyle,
+    darkStyle: 'default' as const,
+  })),
+  ...(
+    [
+      'github-dark',
+      'one-dark',
+      'dracula',
+      'nord',
+      'tokyo-night',
+      'catppuccin-mocha',
+      'gruvbox-dark',
+    ] as const
+  ).map((darkStyle) => ({
+    theme: 'dark' as const,
+    accent: 'graphite' as const,
+    lightStyle: 'default' as const,
+    darkStyle,
+  })),
+];
 
 test('screenshots of a few combinations', async ({ page }) => {
   test.skip(!SHOTS, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
