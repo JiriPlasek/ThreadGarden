@@ -1,0 +1,129 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
+
+/**
+ * Files in a chat against the mock's sample project (`mock.sampleProject`):
+ * a real folder on disk that `proj-47`'s chats run in. `session-47` edited
+ * `src/greet.ts` and `src/util/math.ts`. Every test puts back what it changed
+ * on disk: the mock is shared by the specs.
+ */
+
+let project: { path: string; sessionIds: string[] };
+const onDisk = (rel: string): string => path.join(project.path, ...rel.split('/'));
+
+test.beforeAll(async () => {
+  project = await serviceCall('mock.sampleProject', {});
+});
+
+test.beforeEach(async () => {
+  await resetTabs();
+  await serviceCall('uiState.set', { key: 'workspaces', value: {} });
+  await serviceCall('uiState.set', { key: 'files.open', value: false });
+});
+
+test.afterEach(async () => {
+  // The Activity panel is the default the other specs expect.
+  await serviceCall('uiState.set', { key: 'activity.open', value: true });
+});
+
+/** Opens chat 47 and its Files panel. */
+const openFiles = async (page: Page) => {
+  await openApp(page);
+  await (await chatRow(page, 'session-47')).click();
+  await page.getByRole('button', { name: 'Files panel' }).click();
+  const panel = page.getByRole('region', { name: 'Files' });
+  await expect(panel.getByRole('treeitem', { name: 'src' })).toBeVisible();
+  return panel;
+};
+
+const editor = (page: Page) => page.locator('[data-editor] .cm-content');
+
+test('a file opens from the Files panel, is edited and saved, and its tab is remembered', async ({
+  page,
+}) => {
+  const file = onDisk('src/index.ts');
+  const before = await readFile(file, 'utf8');
+  try {
+    const panel = await openFiles(page);
+    // Ignored entries show only with Show hidden.
+    await expect(panel.getByRole('treeitem', { name: 'debug.log' })).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Show hidden files' }).click();
+    await expect(panel.getByRole('treeitem', { name: 'debug.log' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Hide ignored files' }).click();
+
+    await panel.getByRole('treeitem', { name: 'src' }).click();
+    await panel.getByRole('treeitem', { name: 'index.ts' }).click();
+    await expect(editor(page)).toContainText("console.log(greet('world'));");
+    const tabs = page.getByRole('tablist', { name: 'Chat and files' });
+    await expect(tabs.getByRole('tab')).toHaveText(['Chat', 'index.ts']);
+
+    await editor(page).click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type("console.log('saved');\n");
+    await expect(tabs.getByRole('tab', { name: 'index.ts, unsaved' })).toBeVisible();
+    await page.keyboard.press('Control+s');
+    await expect(tabs.getByRole('tab', { name: 'index.ts', exact: true })).toBeVisible();
+    await expect.poll(() => readFile(file, 'utf8')).toContain("console.log('saved');");
+
+    // The tabs come back after a reload.
+    await page.waitForTimeout(500);
+    await page.reload();
+    await expect(tabs.getByRole('tab')).toHaveText(['Chat', 'index.ts']);
+    await expect(editor(page)).toContainText("console.log('saved');");
+  } finally {
+    await writeFile(file, before);
+  }
+});
+
+test('a change on disk reloads a tab without edits, and shows the bar over edits', async ({
+  page,
+}) => {
+  const file = onDisk('README.md');
+  const before = await readFile(file, 'utf8');
+  try {
+    const panel = await openFiles(page);
+    await panel.getByRole('treeitem', { name: 'README.md' }).click();
+    await expect(editor(page)).toContainText('A tiny project');
+
+    await writeFile(file, '# Sample greeter\n\nChanged on disk.\n');
+    await expect(editor(page)).toContainText('Changed on disk.');
+
+    await editor(page).click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('Mine.\n');
+    await writeFile(file, '# Sample greeter\n\nChanged again.\n');
+    const bar = page.getByRole('alert', { name: 'Changed on disk' });
+    await expect(bar).toBeVisible();
+    await expect(editor(page)).toContainText('Mine.');
+    await bar.getByRole('button', { name: 'Reload' }).click();
+    await expect(editor(page)).toContainText('Changed again.');
+    await expect(bar).toHaveCount(0);
+  } finally {
+    await writeFile(file, before);
+  }
+});
+
+test('a diff tab shows what the chat changed, in one column or side by side', async ({ page }) => {
+  const panel = await openFiles(page);
+  await expect(panel.getByRole('button', { name: /Edited in this chat/ })).toBeVisible();
+  await panel.getByRole('button', { name: 'Changes to src/greet.ts, edited' }).first().click();
+  const tabs = page.getByRole('tablist', { name: 'Chat and files' });
+  await expect(tabs.getByRole('tab', { name: 'Changes to greet.ts' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page.locator('[data-diff] .cm-editor')).toBeVisible();
+  await expect(page.locator('[data-diff] .cm-changedLine').first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Side by side' }).click();
+  await expect(page.locator('[data-diff] .cm-mergeView')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Open file' }).click();
+  await expect(tabs.getByRole('tab', { name: 'greet.ts', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(editor(page)).toContainText('export const greet');
+});
