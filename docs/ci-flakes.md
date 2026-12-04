@@ -264,3 +264,12 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
   runner is neither a pass nor a code failure. If another run of the same
   commit passed the same jobs, that is enough evidence to merge; otherwise wait
   and rerun.
+
+## Windows: `chat-open.perf.test.ts` service start
+
+- **Test and job:** the `beforeAll` of `test/perf/chat-open.perf.test.ts`
+  (`startService`) timed out at 60 s, in `check (windows-latest)`, during
+  `test:perf`.
+- **Seen on:** #114 (2026-12-04), a change with no service code.
+- **Status:** open; the rerun passed.
+- **Do:** rerun the failed job.

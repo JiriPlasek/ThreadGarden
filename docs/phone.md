@@ -112,7 +112,7 @@ itself.
 
 A paired phone has the same control as the desktop over each machine's chats:
 read every chat, send messages, answer permission requests, start, stop and
-move chats. On a machine with power control it can also shut it down or keep
+move chats, and read and edit the files in a chat's folder (protocol 17). On a machine with power control it can also shut it down or keep
 it awake, and with plug details it can turn it on.
 
 On the **main PC** it can do what any paired device can: everything with its
