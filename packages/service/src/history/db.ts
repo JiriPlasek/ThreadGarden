@@ -849,8 +849,8 @@ export class Db implements LiveRegistry {
   }
 
   /**
-   * Removes a session's row, index text, "Your turn" state, permission mode
-   * and naming schedule. `meta`, `drafts` and `sent_images` are kept on purpose (cheap, and a
+   * Removes a session's row, index text, "Your turn" state, permission mode,
+   * naming schedule and files-in-a-chat records. `meta`, `drafts` and `sent_images` are kept on purpose (cheap, and a
    * Threadgarden title or image tag survives a transcript that reappears).
    */
   deleteSession(sessionId: string): void {
@@ -866,6 +866,9 @@ export class Db implements LiveRegistry {
       this.deleteFtsRowids(this.ftsRows(sessionId).map((r) => r.rowid));
       this.deleteStatsRows(sessionId);
       this.raw.prepare('DELETE FROM stats_sessions WHERE session_id = ?').run(sessionId);
+      // Files in a chat: its start commit and its files' baselines.
+      this.raw.prepare('DELETE FROM file_starts WHERE session_id = ?').run(sessionId);
+      this.raw.prepare('DELETE FROM file_baselines WHERE session_id = ?').run(sessionId);
       this.raw.exec('COMMIT');
     } catch (e) {
       this.raw.exec('ROLLBACK');

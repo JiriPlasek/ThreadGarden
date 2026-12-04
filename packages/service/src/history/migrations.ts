@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { FILE_TABLES } from '../files/store.js';
 
 /** How far ahead of the clock a `sortAt` source may be; later times are ignored (`Db.raiseSortAt`). */
 export const SORT_AT_AHEAD_MS = 60_000;
@@ -534,6 +535,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   MOVE_COMMITS,
   // A paired machine's addresses after the first (`ensureMachineAddresses`; also run at every open).
   ensureMachineAddresses,
+  // Files in a chat: each chat's start commit and its files' baselines (see `ensured`).
+  FILE_TABLES,
 ];
 
 /**
@@ -549,6 +552,7 @@ const ensured: string[] = [
   TITLE_FAILURES,
   CHAT_CONTINUATIONS,
   MOVE_COMMITS,
+  FILE_TABLES,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
