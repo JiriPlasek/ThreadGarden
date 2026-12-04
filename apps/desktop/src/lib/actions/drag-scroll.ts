@@ -6,18 +6,50 @@
  * takes the keyboard focus is scrolled into view. `data-scroll-start` and
  * `data-scroll-end` mark the sides with more to scroll (the `scroll-fade`
  * class fades them).
+ *
+ * With a `Reorder`, a drag that starts on an item (an element with a
+ * `data-reorder-key`) moves that item instead, like a browser tab: it passes
+ * a neighbour once the pointer crosses that neighbour's middle, and held near
+ * a side of the strip it scrolls the strip. The moving item has `data-moving`.
+ * Escape, or a cancelled pointer, ends the move where it is. A drag on the
+ * space between items still scrolls.
  */
 
 /** Movement (px) past which a press is a drag rather than a click. */
 const THRESHOLD = 5;
 /** One wheel "line" in pixels, for wheels that count lines. */
 const LINE = 16;
+/** How near a side of the strip (px) a moving item scrolls it. */
+const EDGE = 32;
+/** The fastest that scrolling goes (px per frame), at the very side or past it. */
+const EDGE_SPEED = 12;
 
-export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
-  let press: { id: number; x: number; left: number } | null = null;
+export type Reorder = {
+  /** The item `key` moved to just before the item `before` (null: to the end). */
+  onMove: (key: string, before: string | null) => void;
+  /** The move ended (released, Escape, cancelled): the order to keep is the one shown. */
+  onDrop?: () => void;
+};
+
+type Press = {
+  id: number;
+  x: number;
+  left: number;
+  /** The movable item the press started on, when the strip moves items. */
+  item: HTMLElement | null;
+};
+
+export const dragScroll = (
+  node: HTMLElement,
+  reorder?: Reorder,
+): { update: (next?: Reorder) => void; destroy: () => void } => {
+  let press: Press | null = null;
   let dragging = false;
   /** The click that ends a drag lands here and is dropped. */
   let swallow = false;
+  /** The pointer's last x while an item moves. */
+  let pointerX = 0;
+  let frame = 0;
 
   const edges = (): void => {
     const start = node.scrollLeft > 1;
@@ -28,18 +60,96 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
     else delete node.dataset.scrollEnd;
   };
 
+  const items = (): HTMLElement[] => [...node.querySelectorAll<HTMLElement>('[data-reorder-key]')];
+
+  /** The item moving now, if any. */
+  const moving = (): HTMLElement | null => (dragging && press?.item) || null;
+
+  /** Puts the moving item before the first other item whose middle is right of the pointer. */
+  const place = (): void => {
+    const item = moving();
+    const key = item?.dataset.reorderKey;
+    if (!item || key === undefined || !reorder) return;
+    const all = items();
+    const next = all[all.indexOf(item) + 1] ?? null;
+    const before =
+      all.find((el) => {
+        if (el === item) return false;
+        const r = el.getBoundingClientRect();
+        return pointerX < r.left + r.width / 2;
+      }) ?? null;
+    if (before === next) return;
+    reorder.onMove(key, before?.dataset.reorderKey ?? null);
+  };
+
+  /** Scrolling (px) for the pointer's place this frame: near a side, faster nearer it. */
+  const edgeStep = (): number => {
+    const r = node.getBoundingClientRect();
+    const depth =
+      pointerX < r.left + EDGE
+        ? -(r.left + EDGE - pointerX)
+        : pointerX > r.right - EDGE
+          ? pointerX - (r.right - EDGE)
+          : 0;
+    if (depth === 0) return 0;
+    return Math.sign(depth) * Math.ceil(Math.min(1, Math.abs(depth) / EDGE) * EDGE_SPEED);
+  };
+
+  /** One frame of scrolling while the moving item is held near a side; again next frame while it stays. */
+  const tick = (): void => {
+    frame = 0;
+    if (!moving()) return;
+    const by = edgeStep();
+    if (by === 0) return;
+    const max = Math.max(0, node.scrollWidth - node.clientWidth);
+    node.scrollLeft = Math.min(max, Math.max(0, node.scrollLeft + by));
+    place();
+    frame = requestAnimationFrame(tick);
+  };
+
+  const stopScrolling = (): void => {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+  };
+
+  /** Escape while an item moves ends the move where it is (and is not anyone else's). */
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape' || !moving() || !press) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = press.id;
+    swallow = true;
+    reset();
+    if (node.hasPointerCapture?.(id)) node.releasePointerCapture(id);
+  };
+
   /** Ends a press: released, cancelled, its capture lost, or released where the strip can't hear it. */
   const reset = (): void => {
+    const item = moving();
     delete node.dataset.dragging;
     press = null;
     dragging = false;
+    if (!item) return;
+    stopScrolling();
+    delete item.dataset.moving;
+    window.removeEventListener('keydown', onKey, true);
+    reorder?.onDrop?.();
   };
 
   const onDown = (e: PointerEvent): void => {
     swallow = false;
     delete node.dataset.dragging;
     if (e.button !== 0 || (e.pointerType !== 'mouse' && e.pointerType !== '')) return;
-    press = { id: e.pointerId, x: e.clientX, left: node.scrollLeft };
+    const item =
+      reorder && e.target instanceof Element
+        ? e.target.closest<HTMLElement>('[data-reorder-key]')
+        : null;
+    press = {
+      id: e.pointerId,
+      x: e.clientX,
+      left: node.scrollLeft,
+      item: item && node.contains(item) ? item : null,
+    };
     dragging = false;
   };
 
@@ -53,9 +163,19 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
       dragging = true;
       node.dataset.dragging = '';
       node.setPointerCapture?.(press.id);
+      if (press.item) {
+        press.item.dataset.moving = '';
+        window.addEventListener('keydown', onKey, true);
+      }
     }
     e.preventDefault();
-    node.scrollLeft = press.left - dx;
+    if (!press.item) {
+      node.scrollLeft = press.left - dx;
+      return;
+    }
+    pointerX = e.clientX;
+    place();
+    if (!frame && edgeStep() !== 0) frame = requestAnimationFrame(tick);
   };
 
   const onUp = (e: PointerEvent): void => {
@@ -132,7 +252,14 @@ export const dragScroll = (node: HTMLElement): { destroy: () => void } => {
   edges();
 
   return {
+    update: (next) => {
+      reorder = next;
+    },
     destroy: () => {
+      stopScrolling();
+      const item = moving();
+      if (item) delete item.dataset.moving;
+      window.removeEventListener('keydown', onKey, true);
       node.removeEventListener('pointerdown', onDown);
       node.removeEventListener('pointermove', onMove);
       node.removeEventListener('pointerup', onUp);
