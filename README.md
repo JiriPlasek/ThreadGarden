@@ -37,7 +37,7 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 - **Sign in to Claude:** sign a chat's machine in with `/login` (or the button under a turn whose sign-in expired), and out with `/logout`; switching account is both. Open the link anywhere (the phone too) and paste back the code claude.ai shows.
 - **Activity panel:** see and stop subagents and background processes.
 - **Files in a chat:** browse the chat's project, open files in tabs next to the chat, make small edits, and see what the chat changed as diffs (edited by it, or changed since it started). A file Claude changes while you look at it reloads, and your unsaved edits are never overwritten.
-- **Side by side:** Ctrl+click tabs to show 2 or 3 chats at once, or a chat next to its files, with dividers you drag.
+- **Editor groups:** drag a tab to a side to show up to 4 chats at once, or a chat next to its files, in rows and columns with dividers you drag.
 - **Usage meter** per Claude account, and "send when the limit resets".
 - **Remote machines:** run chats on another computer from the same window. Start a project, clone a repo, or move a chat there with its whole conversation, and update it from Settings.
 - **Power:** turn a remote machine on and off through a Tasmota smart plug.
