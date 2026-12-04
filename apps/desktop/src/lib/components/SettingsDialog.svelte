@@ -242,7 +242,7 @@
     dialogs, so the app behind shows the look being tried.
   -->
   <Dialog.Content
-    class="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 shadow-xl sm:max-w-4xl"
+    class="flex max-h-[90vh] flex-col gap-0 overflow-clip p-0 shadow-xl sm:max-w-4xl"
     overlayClass="bg-black/10"
   >
     <Dialog.Header class="border-b px-5 pt-5 pr-12 pb-3">
@@ -252,9 +252,14 @@
       >
     </Dialog.Header>
 
-    <!-- One column that never grows past the dialog: no row can make it scroll sideways. -->
+    <!--
+      One column that never grows past the dialog: no row can make it scroll sideways.
+      The dialog clips rather than hides its overflow (a hidden overflow can still be
+      scrolled, by focusing something below it), and the cards' and chips' hidden radios
+      sit inside their own `relative` labels, inside this scroller.
+    -->
     <div
-      class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-4 overflow-y-auto overscroll-contain px-5 py-4"
+      class="relative grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-4 overflow-y-auto overscroll-contain px-5 py-4"
       data-testid="settings-body"
     >
       <section class="grid gap-3" aria-label="General">
@@ -512,7 +517,7 @@
           <div class="flex flex-wrap gap-1.5">
             {#each ACCENTS as accent (accent)}
               <label
-                class="has-[:focus-visible]:ring-ring/50 has-[:checked]:border-foreground/60 flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs has-[:focus-visible]:ring-2"
+                class="has-[:focus-visible]:ring-ring/50 has-[:checked]:border-foreground/60 relative flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs has-[:focus-visible]:ring-2"
               >
                 <input
                   type="radio"

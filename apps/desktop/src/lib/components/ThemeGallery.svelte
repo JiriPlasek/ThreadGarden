@@ -37,7 +37,7 @@
   >
     {#each styles as style (style)}
       <label
-        class="hover:bg-accent/60 has-[:checked]:bg-accent has-[:checked]:ring-primary grid min-w-0 gap-1 rounded-md p-1 has-[:checked]:ring-2 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2"
+        class="hover:bg-accent/60 has-[:checked]:bg-accent relative has-[:checked]:ring-primary grid min-w-0 gap-1 rounded-md p-1 has-[:checked]:ring-2 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2"
         title={STYLE_HINTS[style as keyof typeof STYLE_HINTS]}
       >
         <input

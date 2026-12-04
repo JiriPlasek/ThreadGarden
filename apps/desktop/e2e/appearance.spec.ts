@@ -226,6 +226,33 @@ test('the Settings header and buttons stay put while the middle scrolls', async 
   await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
 });
 
+test('picking a look or an accent leaves the Settings header and buttons where they are', async ({
+  page,
+}) => {
+  // A tall window: the hidden radio of a card once sat far below the dialog's middle,
+  // and focusing it scrolled the whole dialog, footer and all, up by hundreds of pixels.
+  await page.setViewportSize({ width: 1240, height: 1400 });
+  await openApp(page);
+  const dialog = await openSettings(page);
+  await opened(dialog);
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  const title = dialog.getByRole('heading', { name: 'Settings' });
+  const before = { title: (await title.boundingBox())!.y, save: (await save.boundingBox())!.y };
+  for (const name of ['Dracula', 'Sakura', 'Teal']) {
+    await dialog.getByText(name, { exact: true }).first().click();
+    expect(await dialog.evaluate((d) => d.scrollTop)).toBe(0);
+    expect((await title.boundingBox())!.y).toBe(before.title);
+    expect((await save.boundingBox())!.y).toBe(before.save);
+  }
+  // Once more with the middle scrolled, and by keyboard.
+  const body = dialog.getByTestId('settings-body');
+  await body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
+  await dialog.getByText('Nord', { exact: true }).first().click();
+  await page.keyboard.press('ArrowRight');
+  expect(await dialog.evaluate((d) => d.scrollTop)).toBe(0);
+  expect((await save.boundingBox())!.y).toBe(before.save);
+});
+
 test('pictures of the Settings dialog scrolled to its middle', async ({ page }) => {
   test.skip(!SHOTS, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
   await openApp(page);
