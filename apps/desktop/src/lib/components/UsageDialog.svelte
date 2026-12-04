@@ -145,8 +145,8 @@
                       class={cn(
                         'text-xs font-medium',
                         status === 'rejected'
-                          ? 'text-red-700 dark:text-red-400'
-                          : 'text-amber-700 dark:text-amber-400',
+                          ? 'text-danger-700 dark:text-danger-400'
+                          : 'text-needs-you-700 dark:text-needs-you-400',
                       )}>{STATUS_TEXT[status]}</span
                     >
                   {/if}
@@ -168,9 +168,9 @@
                     class={cn(
                       'h-full rounded-full',
                       status === 'rejected'
-                        ? 'bg-red-500'
+                        ? 'bg-danger-500'
                         : status === 'allowed_warning' || pct >= 80
-                          ? 'bg-amber-500'
+                          ? 'bg-needs-you-500'
                           : 'bg-primary',
                     )}
                     style:width="{pct}%"

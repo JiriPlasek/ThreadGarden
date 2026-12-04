@@ -53,7 +53,7 @@
   const multi = $derived(machines.several);
 </script>
 
-<footer class="bg-muted/40 flex h-8 shrink-0 items-center gap-2 border-t pr-1 pl-2 text-xs">
+<footer class="bar flex h-8 shrink-0 items-center gap-2 border-t pr-1 pl-2 text-xs">
   {#if agents.items.length === 0}
     <span class="text-muted-foreground flex-1 truncate">No agents running</span>
   {:else}

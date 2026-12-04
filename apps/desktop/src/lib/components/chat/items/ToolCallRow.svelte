@@ -51,8 +51,8 @@
       {/if}
       {#if summary.stats}
         <span class="shrink-0 font-mono">
-          <span class="text-emerald-700 dark:text-emerald-400">+{summary.stats.added}</span>
-          <span class="text-red-700 dark:text-red-400">−{summary.stats.removed}</span>
+          <span class="text-success-700 dark:text-success-400">+{summary.stats.added}</span>
+          <span class="text-danger-700 dark:text-danger-400">−{summary.stats.removed}</span>
         </span>
       {/if}
       {#if summary.detail}

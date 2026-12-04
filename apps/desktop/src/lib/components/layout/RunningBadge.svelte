@@ -15,7 +15,7 @@
 
 <span
   class={cn(
-    'shrink-0 rounded-full bg-emerald-500/15 px-1.5 text-[0.625rem] leading-4 font-medium whitespace-nowrap text-emerald-800 tabular-nums dark:text-emerald-300',
+    'shrink-0 rounded-full bg-working-500/15 px-1.5 text-[0.625rem] leading-4 font-medium whitespace-nowrap text-working-800 tabular-nums dark:text-working-300',
     compact && 'relative min-w-4 px-1 text-center',
     className,
   )}

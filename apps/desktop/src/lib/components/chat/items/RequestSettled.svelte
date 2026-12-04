@@ -26,7 +26,7 @@
 >
   <div class="flex items-center gap-2">
     {#if item.state === 'allowed'}
-      <CircleCheckIcon class="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+      <CircleCheckIcon class="size-4 shrink-0 text-success-600" aria-hidden="true" />
     {:else}
       <CircleSlashIcon class="size-4 shrink-0" aria-hidden="true" />
     {/if}

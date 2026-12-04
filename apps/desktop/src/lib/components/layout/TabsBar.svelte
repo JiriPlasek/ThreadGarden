@@ -185,7 +185,7 @@
   </ContextMenu.Content>
 {/snippet}
 
-<div class="bg-muted/40 flex h-9 shrink-0 border-b">
+<div class="bar flex h-9 shrink-0 border-b">
   <div
     bind:this={tablist}
     role="tablist"

@@ -136,7 +136,7 @@
             {#if needsYouCount > 0}
               <button
                 type="button"
-                class="rounded-full bg-amber-500/20 px-1.5 text-[0.6875rem] leading-4 font-medium text-amber-800 tabular-nums dark:text-amber-300"
+                class="bg-needs-you-500/20 text-needs-you-800 dark:text-needs-you-300 rounded-full px-1.5 text-[0.6875rem] leading-4 font-medium tabular-nums"
                 title="Needs you"
                 aria-label="Needs you: {needsYouCount}"
                 onclick={() => places.select({ kind: 'needsYou' })}>{needsYouCount}</button
@@ -159,7 +159,7 @@
         {/if}
 
         {#if collapsed('list')}
-          <div class="flex w-9 shrink-0 flex-col items-center border-r py-1.5">
+          <div class="bg-list flex w-9 shrink-0 flex-col items-center border-r py-1.5">
             <IconButton
               label="Show chat list"
               side="right"

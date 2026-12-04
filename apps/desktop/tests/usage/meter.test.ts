@@ -127,7 +127,7 @@ describe('usage chips', () => {
       ]),
     ]);
     const chip = screen.getByRole('button', { name: /^usage/i });
-    expect(chip.querySelector('.text-red-700')).toBeNull();
+    expect(chip.querySelector('.text-danger-700')).toBeNull();
     expect(text(chip)).not.toContain('Limit reached');
     expect(text(chip)).not.toContain('100%');
   });
@@ -164,7 +164,7 @@ describe('usage chips', () => {
       // Only the remote store's timer fires; This PC's store has nothing ahead.
       await vi.advanceTimersByTimeAsync(62_000);
       expect(here.now).toBe(NOW);
-      expect(chip.querySelector('.text-red-700')).toBeNull();
+      expect(chip.querySelector('.text-danger-700')).toBeNull();
       expect(text(chip)).not.toContain('Limit reached');
     } finally {
       vi.useRealTimers();
@@ -174,7 +174,7 @@ describe('usage chips', () => {
   it('a rejected window is red', () => {
     renderMeter([machine('pc', login('me@x.cz'), [win('five_hour', 100, { status: 'rejected' })])]);
     const chip = screen.getByRole('button', { name: /^usage/i });
-    expect(chip.querySelector('.text-red-700')).not.toBeNull();
+    expect(chip.querySelector('.text-danger-700')).not.toBeNull();
     expect(text(chip)).toContain('Limit reached');
   });
 

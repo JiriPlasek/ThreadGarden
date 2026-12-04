@@ -1,6 +1,6 @@
 /**
  * Just enough CSS colour maths to check the theme tokens for WCAG contrast:
- * parses `oklch()`, hex and `color-mix(in oklab, …)` values (with `var()`
+ * parses `oklch()`, hex, `transparent` and `color-mix(in oklab, …)` values (with `var()`
  * references resolved by the caller) into sRGB and computes contrast ratios.
  * Pure; the app does not use it at run time.
  */
@@ -110,6 +110,12 @@ const parseOklab = (raw: string, resolve: Resolve, depth: number): Oklab => {
     const A = part(first);
     const B = part(second);
     const pA = A.p ?? (B.p === null ? 0.5 : 1 - B.p);
+    // CSS mixes premultiplied by alpha: with transparent, the colour stays and its alpha scales.
+    if (B.color.trim() === 'transparent' || A.color.trim() === 'transparent') {
+      const [solid, p] = B.color.trim() === 'transparent' ? [A.color, pA] : [B.color, 1 - pA];
+      const c = parseOklab(solid, resolve, depth + 1);
+      return { ...c, alpha: c.alpha * p };
+    }
     const x = parseOklab(A.color, resolve, depth + 1);
     const y = parseOklab(B.color, resolve, depth + 1);
     const t = 1 - pA;
@@ -120,6 +126,8 @@ const parseOklab = (raw: string, resolve: Resolve, depth: number): Oklab => {
       alpha: x.alpha + (y.alpha - x.alpha) * t,
     };
   }
+
+  if (value === 'transparent') return { L: 0, a: 0, b: 0, alpha: 0 };
 
   const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value);
   if (hex) {
@@ -153,6 +161,10 @@ export const over = (top: Rgba, backdrop: Rgba): Rgba => ({
   b: top.b * top.alpha + backdrop.b * (1 - top.alpha),
   alpha: 1,
 });
+
+/** OKLab `[L, a, b]` of an sRGB colour (alpha aside): to tell how far apart two colours look. */
+export const oklab = ({ r, g, b }: Rgba): [number, number, number] =>
+  linearSrgbToOklab(toLinear(r), toLinear(g), toLinear(b));
 
 /** WCAG 2 relative luminance. */
 export const luminance = ({ r, g, b }: Rgba): number =>
