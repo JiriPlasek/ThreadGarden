@@ -21,8 +21,11 @@ const pointer = (target: Element, type: string, clientX: number): void => {
   flushSync();
 };
 
+/** The panes on show (a pane can be there but hidden). */
 const panes = (): string[] =>
-  [...document.querySelectorAll('[data-pane]')].map((p) => p.textContent!);
+  [...document.querySelectorAll<HTMLElement>('[data-pane]')]
+    .filter((p) => !p.hidden)
+    .map((p) => p.textContent!);
 const grow = (): number[] =>
   [...document.querySelectorAll<HTMLElement>('[data-pane]')].map((p) =>
     Number.parseFloat(p.style.flexGrow),
@@ -34,21 +37,41 @@ afterEach(() => {
   window.ResizeObserver = realResizeObserver;
 });
 
-/** The next ResizeObserver reports a box `width` px wide as soon as it observes. */
-const observedWidth = (width: number): void => {
-  class Reporting {
-    constructor(private readonly cb: ResizeObserverCallback) {}
-    observe(el: Element): void {
-      this.cb(
-        [{ target: el, contentRect: new DOMRect(0, 0, width, 500) } as ResizeObserverEntry],
-        this as unknown as ResizeObserver,
+/**
+ * ResizeObservers report a box `width` px wide as soon as they observe, and
+ * again on each `resize`.
+ */
+const observedWidth = (width: number) => {
+  const live = new Set<{ cb: ResizeObserverCallback; el: Element }>();
+  const report = (w: number): void => {
+    for (const o of live) {
+      o.cb(
+        [{ target: o.el, contentRect: new DOMRect(0, 0, w, 500) } as ResizeObserverEntry],
+        {} as ResizeObserver,
       );
     }
+  };
+  class Reporting {
+    private seen: { cb: ResizeObserverCallback; el: Element } | null = null;
+    constructor(private readonly cb: ResizeObserverCallback) {}
+    observe(el: Element): void {
+      this.seen = { cb: this.cb, el };
+      live.add(this.seen);
+      report(width);
+    }
     unobserve(): void {}
-    disconnect(): void {}
+    disconnect(): void {
+      if (this.seen) live.delete(this.seen);
+    }
   }
   globalThis.ResizeObserver = Reporting as unknown as typeof ResizeObserver;
   window.ResizeObserver = globalThis.ResizeObserver;
+  return {
+    resize: (w: number): void => {
+      report(w);
+      flushSync();
+    },
+  };
 };
 
 describe('SplitPanes', () => {
@@ -147,20 +170,95 @@ describe('SplitPanes', () => {
 
   it('too narrow for every pane at its minimum: the focused pane alone, and why', () => {
     observedWidth(700);
+    const onFits = vi.fn();
     render(SplitPanes, {
-      props: { count: 3, sizes: [0.4, 0.3, 0.3], onSizes: vi.fn(), pane, focused: 1 },
+      props: { count: 3, sizes: [0.4, 0.3, 0.3], onSizes: vi.fn(), pane, focused: 1, onFits },
     });
     expect(panes()).toEqual(['Pane 1']);
     expect(screen.queryByRole('separator')).toBeNull();
     expect(screen.getByRole('status').textContent).toMatch(/too narrow/i);
+    expect(onFits).toHaveBeenLastCalledWith(false);
   });
 
   it('wide enough: every pane', () => {
     observedWidth(900);
+    const onFits = vi.fn();
     render(SplitPanes, {
-      props: { count: 3, sizes: [0.4, 0.3, 0.3], onSizes: vi.fn(), pane, focused: 1 },
+      props: { count: 3, sizes: [0.4, 0.3, 0.3], onSizes: vi.fn(), pane, focused: 1, onFits },
     });
     expect(panes()).toEqual(['Pane 0', 'Pane 1', 'Pane 2']);
     expect(screen.queryByRole('status')).toBeNull();
+    expect(onFits).toHaveBeenLastCalledWith(true);
+  });
+
+  it('crossing the threshold keeps every pane mounted (nothing is drawn again)', () => {
+    const ro = observedWidth(900);
+    const onFits = vi.fn();
+    render(SplitPanes, {
+      props: { count: 2, sizes: [0.5, 0.5], onSizes: vi.fn(), pane, focused: 0, onFits },
+    });
+    const before = [...document.querySelectorAll('[data-pane]')];
+    ro.resize(500);
+    expect(panes()).toEqual(['Pane 0']);
+    expect(onFits).toHaveBeenLastCalledWith(false);
+    ro.resize(900);
+    expect(panes()).toEqual(['Pane 0', 'Pane 1']);
+    expect([...document.querySelectorAll('[data-pane]')]).toEqual(before);
+    expect(onFits).toHaveBeenLastCalledWith(true);
+  });
+
+  it('a pane never shows below its minimum, whatever its stored share', () => {
+    // 1001 px: 1000 for the panes. A share of 0.1 would be 100 px.
+    observedWidth(1001);
+    render(SplitPanes, { props: { count: 2, sizes: [0.9, 0.1], onSizes: vi.fn(), pane } });
+    expect(grow()).toEqual([expect.closeTo(0.72), expect.closeTo(0.28)]);
+    for (const p of document.querySelectorAll<HTMLElement>('[data-pane]')) {
+      expect(p.style.minWidth).toBe('280px');
+    }
+    expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('72');
+  });
+
+  it('separators: limits from the measured width, aria-controls the pane before', () => {
+    observedWidth(1002);
+    render(SplitPanes, { props: { count: 2, sizes: [0.5, 0.5], onSizes: vi.fn(), pane } });
+    const divider = screen.getByRole('separator');
+    expect(divider.getAttribute('aria-valuemin')).toBe('28');
+    expect(divider.getAttribute('aria-valuemax')).toBe('72');
+    const first = document.querySelector<HTMLElement>('[data-pane="0"]')!;
+    expect(first.id).not.toBe('');
+    expect(divider.getAttribute('aria-controls')).toBe(first.id);
+  });
+
+  it('a pane that goes mid-drag ends the drag; nothing stale is reported', async () => {
+    const onSizes = vi.fn();
+    const { rerender } = render(SplitPanes, {
+      props: { count: 3, sizes: [0.4, 0.3, 0.3], onSizes, pane, keys: ['a', 'b', 'c'] },
+    });
+    sized(1002);
+    const divider = screen.getAllByRole('separator')[1]!;
+    pointer(divider, 'pointerdown', 700);
+    pointer(divider, 'pointermove', 740);
+    await rerender({ count: 2, sizes: [0.6, 0.4], keys: ['a', 'c'] });
+    expect(grow()).toEqual([0.6, 0.4]);
+    pointer(screen.getByRole('separator'), 'pointermove', 800);
+    pointer(screen.getByRole('separator'), 'pointerup', 800);
+    expect(onSizes).not.toHaveBeenCalled();
+    expect(grow()).toEqual([0.6, 0.4]);
+  });
+
+  it('a drag whose pointer capture is lost ends there, keeping where it got to', () => {
+    const onSizes = vi.fn();
+    render(SplitPanes, { props: { count: 2, sizes: [0.5, 0.5], onSizes, pane } });
+    sized(1001);
+    const divider = screen.getByRole('separator');
+    pointer(divider, 'pointerdown', 500);
+    pointer(divider, 'pointermove', 600);
+    divider.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1 }));
+    flushSync();
+    expect(onSizes).toHaveBeenCalledTimes(1);
+    expect(onSizes.mock.calls[0]![0]).toEqual([expect.closeTo(0.6), expect.closeTo(0.4)]);
+    pointer(divider, 'pointermove', 700);
+    pointer(divider, 'pointerup', 700);
+    expect(onSizes).toHaveBeenCalledTimes(1);
   });
 });
