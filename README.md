@@ -41,7 +41,7 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 - **Power:** turn a remote machine on and off through a Tasmota smart plug.
 - **Away machines:** read an off machine's chats from a local copy; a reply waits and goes out once it's on.
 - **Android app:** every machine's chats on the phone, with an alert as soon as a chat needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md).
-- Analytics, a quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and ten named looks such as Dracula, Nord and Solarized Light (Settings → Appearance).
+- Analytics, a quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura, with matching code colours (Settings → Appearance).
 
 ## Install
 
@@ -166,4 +166,4 @@ There's no Threadgarden account; it uses whatever Claude Code uses, except that 
 
 Not yet chosen: all rights reserved until a license is added.
 
-The named themes adapt the colour palettes of GitHub Primer, Atom One Dark, Dracula, Nord, Tokyo Night, Catppuccin, Gruvbox and Solarized, all under the MIT license. Their notices are in [themes.css](apps/desktop/src/routes/themes.css).
+The named themes after editor schemes adapt the colour palettes of GitHub Primer, Atom One Dark, Dracula, Nord, Tokyo Night, Catppuccin, Gruvbox and Solarized, all under the MIT license. Their notices are in [themes.css](apps/desktop/src/routes/themes.css).
