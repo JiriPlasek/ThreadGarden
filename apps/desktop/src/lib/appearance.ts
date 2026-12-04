@@ -1,5 +1,12 @@
-import { SettingsSchema, sanitizeFontFamily, type Settings } from '@threadgarden/protocol';
+import {
+  SettingsPatchSchema,
+  SettingsSchema,
+  sanitizeFontFamily,
+  type Settings,
+  type SettingsPatch,
+} from '@threadgarden/protocol';
 import { setCodeStyles } from './code-style.svelte';
+import { RequestError } from './service/client';
 
 /**
  * The appearance settings (spec v1.3 §6) as attributes and one custom
@@ -132,15 +139,33 @@ export const readCachedAppearance = (): Partial<Appearance> => {
   return out;
 };
 
+/** Just the appearance fields of `s` (all the settings, say). */
+export const appearanceOf = (s: Appearance): Appearance => ({
+  theme: s.theme,
+  accent: s.accent,
+  darkStyle: s.darkStyle,
+  lightStyle: s.lightStyle,
+  uiFont: s.uiFont,
+  codeFont: s.codeFont,
+});
+
+/** The settings an appearance value is one of a fixed list of (`codeFont` is free text). */
+const CHOICE_KEYS = ['theme', 'accent', 'darkStyle', 'lightStyle', 'uiFont'] as const;
+
+/**
+ * Whether `err` is the local service refusing `patch` because it is older than
+ * the app: it answers INVALID_PARAMS to a patch the app's own schema accepts and
+ * that sets an appearance choice (a look added since, say). Its message is only
+ * the schema's words, with no field name, so the patch says which field it is.
+ */
+export const isOlderServiceRefusal = (err: unknown, patch: SettingsPatch): boolean =>
+  err instanceof RequestError &&
+  err.code === 'INVALID_PARAMS' &&
+  CHOICE_KEYS.some((k) => patch[k] !== undefined) &&
+  SettingsPatchSchema.safeParse(patch).success;
+
 export const cacheAppearance = (s: Appearance): void => {
-  const value: Appearance = {
-    theme: s.theme,
-    accent: s.accent,
-    darkStyle: s.darkStyle,
-    lightStyle: s.lightStyle,
-    uiFont: s.uiFont,
-    codeFont: s.codeFont,
-  };
+  const value = appearanceOf(s);
   try {
     storage()?.setItem(APPEARANCE_CACHE_KEY, JSON.stringify(value));
   } catch {

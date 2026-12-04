@@ -353,6 +353,31 @@ test('Settings shows nothing that needs a keyboard, and no tooltip stays after a
   await expect(page.getByRole('tooltip')).toHaveCount(0);
 });
 
+test('Settings keeps its title and buttons on screen, and Back undoes a look being tried', async ({
+  page,
+}) => {
+  await openPhone(page);
+  await page.getByRole('button', { name: 'Settings' }).tap();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings).toBeVisible();
+  const body = settings.getByTestId('settings-body');
+  await body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
+  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect(settings.getByRole('heading', { name: 'Settings' })).toBeInViewport();
+  await expect(settings.getByRole('button', { name: 'Close' })).toBeInViewport();
+  await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+
+  const root = page.locator('html');
+  const before = await root.getAttribute('data-light-style');
+  const look = before === 'sakura' ? 'Matcha' : 'Sakura';
+  const gallery = settings.getByRole('radiogroup', { name: 'Light looks' });
+  await gallery.locator('label').filter({ hasText: look }).tap();
+  await expect(root).toHaveAttribute('data-light-style', look.toLowerCase());
+  await page.goBack();
+  await expect(settings).toHaveCount(0);
+  await expect(root).toHaveAttribute('data-light-style', before!);
+});
+
 test("the keyboard doesn't cover the composer", async ({ page }) => {
   await openPhone(page);
   await openChat(page, 'session-11');

@@ -1,4 +1,4 @@
-import { settingsDefaults, type Settings } from '@threadgarden/protocol';
+import { settingsDefaults, type Settings, type SettingsPatch } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,11 +10,14 @@ import {
   cacheAppearance,
   codeFontStack,
   isNamedStyle,
+  isOlderServiceRefusal,
   readCachedAppearance,
 } from '../../src/lib/appearance';
+import { RequestError } from '../../src/lib/service/client';
 import { codeStyles } from '../../src/lib/code-style.svelte';
 import { SettingsState } from '../../src/lib/state/settings.svelte';
 import { setup } from '../layout/harness';
+import { RpcFail } from '../service/fake-ws';
 
 const root = document.documentElement;
 const ATTRS = ['data-accent', 'data-dark-style', 'data-light-style', 'data-ui-font'];
@@ -103,6 +106,27 @@ describe('appearance', () => {
     expect(readCachedAppearance()).toEqual({ darkStyle: 'default' });
   });
 
+  it('tells an older service refusing a look from other refusals', () => {
+    const refused = new RequestError('INVALID_PARAMS', 'Invalid option: expected one of "default"');
+    expect(isOlderServiceRefusal(refused, { darkStyle: 'dracula' })).toBe(true);
+    expect(isOlderServiceRefusal(refused, { lightStyle: 'sakura', notifications: true })).toBe(
+      true,
+    );
+    // Nothing about the look in the patch, or a value the app itself doesn't know.
+    expect(isOlderServiceRefusal(refused, { notifications: true })).toBe(false);
+    expect(isOlderServiceRefusal(refused, { codeFont: 'Iosevka' })).toBe(false);
+    expect(
+      isOlderServiceRefusal(refused, { darkStyle: 'vaporwave' } as unknown as SettingsPatch),
+    ).toBe(false);
+    // Another kind of failure.
+    expect(
+      isOlderServiceRefusal(new RequestError('DISCONNECTED', 'gone'), { darkStyle: 'dracula' }),
+    ).toBe(false);
+    expect(isOlderServiceRefusal(new Error('INVALID_PARAMS'), { darkStyle: 'dracula' })).toBe(
+      false,
+    );
+  });
+
   it('tells the named themes from the built-in styles', () => {
     expect(isNamedStyle('default')).toBe(false);
     expect(isNamedStyle('midnight')).toBe(false);
@@ -171,7 +195,7 @@ describe('settings dialog: appearance', () => {
   });
 
   it('offers every look as a card in two galleries, previews and saves one', async () => {
-    const { dialog, server } = await withSettings();
+    const { dialog, server, app } = await withSettings();
     const gallery = (name: string) => within(dialog).getByRole('radiogroup', { name });
     const names = (name: string) =>
       within(gallery(name))
@@ -235,11 +259,9 @@ describe('settings dialog: appearance', () => {
       (within(gallery('Light looks')).getByRole('radio', { name: 'Sakura' }) as HTMLInputElement)
         .checked,
     ).toBe(true);
-    const dark = within(dialog).getByTestId('appearance-preview-dark');
-    await waitFor(() => expect(dark.getAttribute('data-dark-style')).toBe('dracula'));
-    expect(
-      within(dialog).getByTestId('appearance-preview-light').getAttribute('data-light-style'),
-    ).toBe('sakura');
+    // The whole app shows the choice at once.
+    await waitFor(() => expect(app.settings.appearance.darkStyle).toBe('dracula'));
+    expect(app.settings.appearance.lightStyle).toBe('sakura');
     expect(within(dialog).getByText(/Graphite keeps a theme's own colour/)).toBeTruthy();
 
     await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
@@ -260,24 +282,182 @@ describe('settings dialog: appearance', () => {
     expect(server.calls('settings.set')[0]!.params).toEqual({ codeFont: null });
   });
 
-  it('the preview shows the unsaved choice in both themes', async () => {
-    const { dialog, server } = await withSettings();
-    const light = within(dialog).getByTestId('appearance-preview-light');
-    const dark = within(dialog).getByTestId('appearance-preview-dark');
-    expect(light.getAttribute('data-theme')).toBe('light');
-    expect(dark.getAttribute('data-theme')).toBe('dark');
-    expect(light.getAttribute('data-accent')).toBe('graphite');
+  it('previews the choice on the whole app, never caching or sending it before Save', async () => {
+    const { dialog, server, app } = await withSettings({ theme: 'light' });
+    const cached = localStorage.getItem(APPEARANCE_CACHE_KEY);
+    // The separate preview box is gone: the app itself is the preview.
+    expect(within(dialog).queryByTestId('appearance-preview-light')).toBeNull();
+    expect(within(dialog).queryByRole('group', { name: 'Appearance preview' })).toBeNull();
 
+    await userEvent.selectOptions(within(dialog).getByLabelText('Theme'), 'dark');
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Teal' }));
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Midnight' }));
-    await userEvent.type(within(dialog).getByLabelText('Code font'), 'Iosevka');
-    await waitFor(() => expect(dark.getAttribute('data-accent')).toBe('teal'));
-    expect(dark.getAttribute('data-dark-style')).toBe('midnight');
-    expect(light.style.getPropertyValue('--font-mono')).toBe(`"Iosevka", ${DEFAULT_MONO_STACK}`);
-    expect(within(light).getByText('Send')).toBeTruthy();
-    expect(within(light).getByText('Selected chat')).toBeTruthy();
-    // Nothing is saved or applied to the app until Save.
+    await userEvent.selectOptions(within(dialog).getByLabelText('Interface font'), 'system');
+    await userEvent.type(within(dialog).getByLabelText('Code font'), 'Iosevka;');
+    await waitFor(() =>
+      expect(app.settings.appearance).toEqual({
+        theme: 'dark',
+        accent: 'teal',
+        darkStyle: 'midnight',
+        lightStyle: 'default',
+        uiFont: 'system',
+        codeFont: 'Iosevka',
+      }),
+    );
+    // Code blocks follow the look being tried too.
+    applyAppearance(app.settings.appearance);
+    expect(codeStyles.dark).toBe('midnight');
+    // Not saved: the settings, the service and the local copy keep the saved look.
+    expect(app.settings.value).toMatchObject({ theme: 'light', accent: 'graphite' });
     expect(server.calls('settings.set')).toHaveLength(0);
-    expect(root.getAttribute('data-accent')).not.toBe('teal');
+    expect(localStorage.getItem(APPEARANCE_CACHE_KEY)).toBe(cached);
+  });
+
+  it('Cancel puts the saved look back', async () => {
+    const { dialog, server, app } = await withSettings({ darkStyle: 'nord' });
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Dracula' }));
+    await waitFor(() => expect(app.settings.appearance.darkStyle).toBe('dracula'));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(app.interaction.settingsOpen).toBe(false));
+    expect(app.settings.preview).toBeNull();
+    expect(app.settings.appearance.darkStyle).toBe('nord');
+    expect(server.calls('settings.set')).toHaveLength(0);
+  });
+
+  it('Escape and the close button put the saved look back', async () => {
+    const { server, app } = await withSettings();
+    const pick = async (name: string) => {
+      app.interaction.settingsOpen = true;
+      const dialog = await screen.findByRole('dialog', { name: /settings/i });
+      await userEvent.click(within(dialog).getByRole('radio', { name }));
+      await waitFor(() => expect(app.settings.appearance.darkStyle).not.toBe('default'));
+      return dialog;
+    };
+    await pick('Nord');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(app.interaction.settingsOpen).toBe(false));
+    expect(app.settings.appearance.darkStyle).toBe('default');
+
+    const dialog = await pick('Ocean');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(app.interaction.settingsOpen).toBe(false));
+    expect(app.settings.appearance.darkStyle).toBe('default');
+    expect(server.calls('settings.set')).toHaveLength(0);
+  });
+
+  it('Save keeps the previewed look and remembers it', async () => {
+    const { dialog, server, app } = await withSettings();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Tokyo Night' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(app.interaction.settingsOpen).toBe(false));
+    expect(server.calls('settings.set')[0]!.params).toEqual({ darkStyle: 'tokyo-night' });
+    expect(app.settings.preview).toBeNull();
+    expect(app.settings.appearance.darkStyle).toBe('tokyo-night');
+    expect(readCachedAppearance().darkStyle).toBe('tokyo-night');
+  });
+});
+
+describe('settings: the appearance preview', () => {
+  afterEach(reset);
+
+  it('shows on top of the saved settings until cleared, and is never cached', () => {
+    const state = new SettingsState();
+    expect(state.preview).toBeNull();
+    expect(state.appearance).toEqual(appearanceOf(state.value));
+    state.preview = { ...state.appearance, darkStyle: 'dracula', accent: 'rose' };
+    expect(state.appearance).toMatchObject({ darkStyle: 'dracula', accent: 'rose' });
+    expect(state.value).toMatchObject({ darkStyle: 'default', accent: 'graphite' });
+    expect(localStorage.getItem(APPEARANCE_CACHE_KEY)).toBeNull();
+    state.preview = null;
+    expect(state.appearance).toMatchObject({ darkStyle: 'default', accent: 'graphite' });
+  });
+});
+
+/** The appearance fields of `s`. */
+const appearanceOf = (s: Settings) => ({
+  theme: s.theme,
+  accent: s.accent,
+  darkStyle: s.darkStyle,
+  lightStyle: s.lightStyle,
+  uiFont: s.uiFont,
+  codeFont: s.codeFont,
+});
+
+describe('settings dialog: an older local service', () => {
+  afterEach(reset);
+
+  /** The dark styles a service from before the named looks knows. */
+  const OLD_DARK_STYLES = ['default', 'dim', 'midnight'];
+
+  /**
+   * A local service from before the named looks: it refuses a patch with a dark style it
+   * doesn't know as its router does (INVALID_PARAMS, in the schema's own words).
+   */
+  const withOldService = async () => {
+    let current: Settings = { ...settingsDefaults };
+    const env = await setup((server) => {
+      server.handlers['settings.get'] = () => current;
+      server.handlers['settings.set'] = (p) => {
+        const patch = p as Partial<Settings>;
+        if (patch.darkStyle !== undefined && !OLD_DARK_STYLES.includes(patch.darkStyle))
+          throw new RpcFail(
+            'INVALID_PARAMS',
+            'Invalid option: expected one of "default"|"dim"|"midnight"',
+          );
+        return (current = { ...current, ...patch });
+      };
+    });
+    await env.app.settings.load();
+    render(SettingsDialog, { context: env.context });
+    env.app.interaction.settingsOpen = true;
+    const dialog = await screen.findByRole('dialog', { name: /settings/i });
+    return { ...env, dialog };
+  };
+
+  it('says to restart the service when it refuses a look it does not know', async () => {
+    const { dialog, app } = await withOldService();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Dracula' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert.textContent).toMatch(
+      /^The running service is older than the app and doesn't know this look yet\./,
+    );
+    expect(alert.textContent).toMatch(/save again\.$/);
+    // The dialog stays, still previewing the look.
+    expect(app.interaction.settingsOpen).toBe(true);
+    expect(app.settings.appearance.darkStyle).toBe('dracula');
+    expect(app.settings.value.darkStyle).toBe('default');
+  });
+
+  it('points at the "older version" bar while it shows, and says so up front', async () => {
+    const { dialog, app } = await withOldService();
+    expect(within(dialog).queryByText(/may not save the newest looks/)).toBeNull();
+    app.connection.setVersions({ serviceVersion: '0.9.0', appVersion: '1.0.0' });
+    expect(await within(dialog).findByText(/may not save the newest looks/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Nord' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    expect((await within(dialog).findByRole('alert')).textContent).toMatch(
+      /Restart service, in the bar at the top of the window/,
+    );
+  });
+
+  it('saves the looks it knows, and shows its other refusals as they are', async () => {
+    const { dialog, server, app } = await withOldService();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Midnight' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(app.interaction.settingsOpen).toBe(false));
+    expect(app.settings.value.darkStyle).toBe('midnight');
+
+    // A refusal of something else keeps the service's own words.
+    server.handlers['settings.set'] = () => {
+      throw new RpcFail('INVALID_PARAMS', 'Too small: expected number to be >=0');
+    };
+    app.interaction.settingsOpen = true;
+    const again = await screen.findByRole('dialog', { name: /settings/i });
+    await userEvent.click(within(again).getByLabelText(/notifications when/i));
+    await userEvent.click(within(again).getByRole('button', { name: /^save$/i }));
+    expect((await within(again).findByRole('alert')).textContent).toBe(
+      'Too small: expected number to be >=0',
+    );
   });
 });

@@ -19,6 +19,8 @@ const DEFAULTS = {
   codeFont: null,
 };
 
+const SHOTS = process.env.THREADGARDEN_E2E_SHOTS;
+
 test.beforeEach(resetTabs);
 // The mock service keeps settings between tests: leave the default look behind.
 test.afterEach(async () => {
@@ -136,7 +138,109 @@ test('a named theme applies at once, follows System, and paints on the next star
   }));
   expect(early).toEqual({ dark: 'tokyo-night', light: 'solarized-light' });
 });
-const SHOTS = process.env.THREADGARDEN_E2E_SHOTS;
+test('a look shows on the whole app at once, until Cancel; Save keeps it', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await openApp(page);
+  const root = page.locator('html');
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const pickDracula = async () => {
+    await openSettings(page);
+    await opened(settings);
+    await settings.getByLabel('Theme').selectOption('dark');
+    await pickLook(settings, 'Dark looks', 'Dracula');
+    // Before Save: the app behind the dialog has it.
+    await expect(root).toHaveAttribute('data-theme', 'dark');
+    await expect(root).toHaveAttribute('data-dark-style', 'dracula');
+    expect(await color(page, '--background')).toBe('rgb(40, 42, 54)');
+  };
+  const savedLook = async () => {
+    await expect(root).toHaveAttribute('data-theme', 'light');
+    await expect(root).toHaveAttribute('data-dark-style', 'default');
+    expect(await color(page, '--background')).toBe('oklch(1 0 0)');
+  };
+
+  await pickDracula();
+  await settings.getByRole('button', { name: 'Cancel' }).click();
+  await expect(settings).toBeHidden();
+  await savedLook();
+
+  await pickDracula();
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  await savedLook();
+
+  // A click outside, on the overlay beside the dialog.
+  await pickDracula();
+  await page.mouse.click(10, 450);
+  await expect(settings).toBeHidden();
+  await savedLook();
+
+  // Nothing was saved, so a reload has the saved look too.
+  await page.reload();
+  await savedLook();
+
+  await pickDracula();
+  await settings.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(settings).toBeHidden();
+  await expect(root).toHaveAttribute('data-dark-style', 'dracula');
+  await page.reload();
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await expect(root).toHaveAttribute('data-dark-style', 'dracula');
+  expect(await color(page, '--background')).toBe('rgb(40, 42, 54)');
+});
+
+/** The dialog's top and bottom rows stay where they are while its middle scrolls. */
+const expectStickyEnds = async (page: Page, dialog: Locator): Promise<void> => {
+  const title = dialog.getByRole('heading', { name: 'Settings' });
+  const close = dialog.getByRole('button', { name: 'Close' });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  const body = dialog.getByTestId('settings-body');
+  const before = { title: await title.boundingBox(), save: await save.boundingBox() };
+  // The middle scrolls (more than fits), the dialog itself doesn't.
+  expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
+  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  expect(await dialog.evaluate((d) => d.scrollTop)).toBe(0);
+  for (const control of [title, close, save]) await expect(control).toBeInViewport();
+  expect((await title.boundingBox())!.y).toBe(before.title!.y);
+  expect((await save.boundingBox())!.y).toBe(before.save!.y);
+  // Below the header and above the footer, never under them.
+  const box = (await dialog.boundingBox())!;
+  expect(before.save!.y + before.save!.height).toBeLessThanOrEqual(box.y + box.height);
+  expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+};
+
+test('the Settings header and buttons stay put while the middle scrolls', async ({ page }) => {
+  await openApp(page);
+  const dialog = await openSettings(page);
+  await opened(dialog);
+  await expectStickyEnds(page, dialog);
+  // A narrow window too.
+  await page.setViewportSize({ width: 412, height: 800 });
+  // Measured once it has settled at the new width (a margin each side).
+  await expect.poll(async () => (await dialog.boundingBox())!.width).toBeLessThanOrEqual(412 - 32);
+  await expectStickyEnds(page, dialog);
+  // The buttons keep their order for Tab.
+  await dialog.getByRole('button', { name: 'Cancel' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
+});
+
+test('pictures of the Settings dialog scrolled to its middle', async ({ page }) => {
+  test.skip(!SHOTS, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
+  await openApp(page);
+  const dialog = await openSettings(page);
+  await opened(dialog);
+  const body = dialog.getByTestId('settings-body');
+  const middle = () =>
+    body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
+  await middle();
+  await page.screenshot({ path: `${SHOTS}/settings-sticky.png`, animations: 'disabled' });
+  await page.setViewportSize({ width: 412, height: 800 });
+  await middle();
+  await page.screenshot({ path: `${SHOTS}/settings-sticky-narrow.png`, animations: 'disabled' });
+});
+
 /** Every look, built-in styles included: one picture each, named by its value. */
 const LOOKS = [
   ...LIGHT_STYLES.map((style) => ({ theme: 'light' as const, style })),
@@ -216,7 +320,12 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
   await opened(dialog);
   const box = await dialog.boundingBox();
   expect(box!.width).toBeGreaterThanOrEqual(900);
-  const sideways = () => dialog.evaluate((d) => d.scrollWidth - d.clientWidth);
+  const body = dialog.getByTestId('settings-body');
+  const sideways = async () =>
+    Math.max(
+      await dialog.evaluate((d) => d.scrollWidth - d.clientWidth),
+      await body.evaluate((d) => d.scrollWidth - d.clientWidth),
+    );
   expect(await sideways()).toBe(0);
   // A small window: the dialog keeps within it, still without scrolling sideways.
   await page.setViewportSize({ width: 560, height: 700 });

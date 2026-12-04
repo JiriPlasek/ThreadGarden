@@ -1,5 +1,10 @@
 import { settingsDefaults, type Settings, type SettingsPatch } from '@threadgarden/protocol';
-import { cacheAppearance, readCachedAppearance } from '../appearance';
+import {
+  appearanceOf,
+  cacheAppearance,
+  readCachedAppearance,
+  type Appearance,
+} from '../appearance';
 import {
   SCALE_KEY,
   SCALE_STEP,
@@ -33,6 +38,14 @@ export class SettingsState {
    */
   value = $state<Settings>({ ...settingsDefaults, ...readCachedAppearance() });
   loaded = $state(false);
+  /**
+   * The appearance being tried in the Settings dialog: the whole app shows it
+   * until Save (which saves it as usual) or the dialog closes (which clears
+   * it). Never sent to the service and never cached.
+   */
+  preview = $state<Appearance | null>(null);
+  /** The appearance the app shows: the preview while there is one, else the saved settings. */
+  appearance: Appearance = $derived(this.preview ?? appearanceOf(this.value));
   /** Persisted column widths in px by column name. */
   columnWidths = $state<ColumnWidths>({});
   /** Persisted collapsed flags by column name. */
