@@ -175,8 +175,30 @@ export type ChatHeaderInfo = z.infer<typeof ChatHeaderInfoSchema>;
 // ── v1.3 E: appearance ──
 /** Accent colours; `graphite` is the neutral look Threadgarden had before v1.3 and stays the default. */
 export const ACCENTS = ['graphite', 'blue', 'teal', 'green', 'violet', 'rose', 'amber'] as const;
-export const DARK_STYLES = ['default', 'dim', 'midnight'] as const;
-export const LIGHT_STYLES = ['default', 'warm'] as const;
+/**
+ * Dark and light styles: the built-in ones, then named themes after popular
+ * editor colour schemes. A value this build does not know reads as `default`
+ * (`SettingsSchema`), so new names need no protocol bump.
+ */
+export const DARK_STYLES = [
+  'default',
+  'dim',
+  'midnight',
+  'github-dark',
+  'one-dark',
+  'dracula',
+  'nord',
+  'tokyo-night',
+  'catppuccin-mocha',
+  'gruvbox-dark',
+] as const;
+export const LIGHT_STYLES = [
+  'default',
+  'warm',
+  'github-light',
+  'solarized-light',
+  'catppuccin-latte',
+] as const;
 /** `inter` is the bundled Inter Variable; `system` the platform's UI font. */
 export const UI_FONTS = ['inter', 'system'] as const;
 /** Longest code font value a patch may carry (before sanitising). */
@@ -240,9 +262,9 @@ const settingsFields = {
   // ── v1.3 E: appearance ──
   /** Drives the primary, ring and selection colours in both themes. */
   accent: z.enum(ACCENTS),
-  /** Surfaces of the dark theme: today's, a softer grey, or true black (OLED). */
+  /** The dark theme's look: today's, a softer grey, true black (OLED), or a named theme. */
   darkStyle: z.enum(DARK_STYLES),
-  /** Surfaces of the light theme: today's white, or a warm paper tint. */
+  /** The light theme's look: today's white, a warm paper tint, or a named theme. */
   lightStyle: z.enum(LIGHT_STYLES),
   uiFont: z.enum(UI_FONTS),
   /** A custom code font family list (sanitised, see `sanitizeFontFamily`); null is the default monospace stack. */

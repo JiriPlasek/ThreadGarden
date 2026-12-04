@@ -152,6 +152,17 @@ describe('Db settings', () => {
     db.close();
   });
 
+  it('stores a named theme, and reads one it does not know as the default style', () => {
+    const db = openDb(':memory:');
+    expect(
+      db.patchSettings({ darkStyle: 'tokyo-night', lightStyle: 'github-light' }),
+    ).toMatchObject({ darkStyle: 'tokyo-night', lightStyle: 'github-light' });
+    // Stored by a newer Threadgarden.
+    store(db, 'lightStyle', '"rose-pine-dawn"');
+    expect(db.getSettings()).toMatchObject({ darkStyle: 'tokyo-night', lightStyle: 'default' });
+    db.close();
+  });
+
   it('sanitises a code font stored by hand', () => {
     const db = openDb(':memory:');
     store(db, 'codeFont', JSON.stringify('Fira"; } * { color: red'));
