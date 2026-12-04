@@ -124,15 +124,18 @@ describe('writeContent', () => {
     const root = tmpProject();
     put(root, 'a.ts', 'base\n');
     const read = text(await readContent(root, 'a.ts'));
-    const results = await Promise.allSettled([
-      writeContent(root, 'a.ts', 'from the desktop\n', read.version),
-      writeContent(root, 'a.ts', 'from the phone\n', read.version),
-    ]);
-    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
-    expect((results[1] as PromiseRejectedResult).reason).toMatchObject({
+    const texts = ['from the desktop\n', 'from the phone\n'];
+    const results = await Promise.allSettled(
+      texts.map((t) => writeContent(root, 'a.ts', t, read.version)),
+    );
+    // Either may go first; the other is refused and the file holds the first one's text.
+    const won = results.findIndex((r) => r.status === 'fulfilled');
+    const lost = results.findIndex((r) => r.status === 'rejected');
+    expect([won, lost].sort()).toEqual([0, 1]);
+    expect((results[lost] as PromiseRejectedResult).reason).toMatchObject({
       code: FILES_ERRORS.changedOnDisk,
     });
-    expect(readFileSync(path.join(root, 'a.ts'), 'utf8')).toBe('from the desktop\n');
+    expect(readFileSync(path.join(root, 'a.ts'), 'utf8')).toBe(texts[won]);
   });
 
   it('refuses a change of the same size made within the same millisecond', async () => {

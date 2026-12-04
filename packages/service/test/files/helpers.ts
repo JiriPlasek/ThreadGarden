@@ -62,4 +62,6 @@ export const commitAll = (root: string, message = 'init'): string => {
 
 export const initRepo = (root: string): void => {
   git(root, 'init', '-q', '--initial-branch=main');
+  // The repo's own: a runner with autocrlf on (Windows) checks files out with CRLF otherwise.
+  git(root, 'config', 'core.autocrlf', 'false');
 };

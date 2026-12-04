@@ -204,9 +204,28 @@ export class ChatFiles {
   /** Chat folders' real paths, for edits recorded through them (macOS's /private/var). */
   private readonly reals = new Map<string, string>();
 
+  /** Everything under way (git runs, snapshots, start records), for `close`. */
+  private readonly running = new Set<Promise<unknown>>();
+  private closed = false;
+
   constructor(private readonly deps: ChatFilesDeps) {
-    this.git = deps.git ?? runGit;
+    const git = deps.git ?? runGit;
+    // Every git run is tracked: one left running would hold the chat's folder (Windows).
+    this.git = (args, cwd, opts) => this.tracked(git(args, cwd, opts));
     this.platform = deps.platform ?? process.platform;
+  }
+
+  private tracked<T>(p: Promise<T>): Promise<T> {
+    this.running.add(p);
+    const done = (): void => void this.running.delete(p);
+    p.then(done, done);
+    return p;
+  }
+
+  /** Starts nothing more and waits for what is under way (the service is closing). */
+  async close(): Promise<void> {
+    this.closed = true;
+    while (this.running.size > 0) await Promise.allSettled([...this.running]);
   }
 
   private keyOf(rel: string): string {
@@ -398,15 +417,17 @@ export class ChatFiles {
    * its first turn here (`onUserMessage`), or the first `files.changes`.
    */
   noteStart(sessionId: string, cwd: string): Promise<void> {
-    if (this.deps.store.start(sessionId)) return Promise.resolve();
+    if (this.closed || this.deps.store.start(sessionId)) return Promise.resolve();
     let p = this.starting.get(sessionId);
     if (!p) {
       p = (async () => {
         if (this.deps.store.start(sessionId)) return;
         const at = this.deps.now();
         const commit = (await this.isRepo(cwd)) ? await this.head(cwd) : null;
+        if (this.closed) return; // the database may be closing
         if (!this.deps.store.start(sessionId)) this.deps.store.setStart(sessionId, commit, at);
       })().finally(() => this.starting.delete(sessionId));
+      this.tracked(p);
       this.starting.set(sessionId, p);
     }
     return p;
@@ -582,6 +603,7 @@ export class ChatFiles {
 
   private track(p: Promise<void>): void {
     this.pending.add(p);
+    this.tracked(p);
     void p.finally(() => this.pending.delete(p));
   }
 
@@ -592,6 +614,7 @@ export class ChatFiles {
    * replaces that snapshot. Must not throw; failures are reported.
    */
   noteLive(sessionId: string, cwd: string, m: unknown): void {
+    if (this.closed) return;
     try {
       if (!this.reals.has(cwd)) {
         this.reals.set(cwd, cwd);

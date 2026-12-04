@@ -295,6 +295,42 @@ describe.skipIf(!hasGit)('ChatFiles.changes: since this chat started', () => {
   });
 });
 
+describe('ChatFiles.close', () => {
+  it('waits for a git run under way and starts nothing after', async () => {
+    let finish: () => void = () => {};
+    const calls: string[][] = [];
+    const store = newStore();
+    const files = new ChatFiles({
+      store,
+      transcripts: fakeTranscripts([]),
+      now: () => T0,
+      git: (args) => {
+        calls.push(args);
+        return new Promise<Buffer>((resolve) => {
+          finish = () => resolve(Buffer.from('true\n'));
+        });
+      },
+    });
+    void files.noteStart('s', '/wobble');
+    let closed = false;
+    const closing = files.close().then(() => (closed = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(closed).toBe(false);
+    finish();
+    // rev-parse HEAD follows the repo check; it too is waited for.
+    while (calls.length < 2) await new Promise((r) => setTimeout(r, 5));
+    expect(closed).toBe(false);
+    finish();
+    await closing;
+    expect(closed).toBe(true);
+    // Closing: nothing recorded, nothing more started.
+    expect(store.start('s')).toBeUndefined();
+    const before = calls.length;
+    await files.noteStart('s2', '/wobble');
+    expect(calls.length).toBe(before);
+  });
+});
+
 describe('ChatFiles.baseline', () => {
   it("prefers what the agent recorded as the original over the service's snapshot", async () => {
     const root = tmpProject();

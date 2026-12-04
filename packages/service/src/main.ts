@@ -524,6 +524,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         : { keepInheritedKey: headless },
     );
   let db: Db | undefined;
+  /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
+  let closeFiles: (() => Promise<void>) | undefined;
   let power: PowerHub | undefined;
   /** Messages waiting for paired machines that are away (protocol 11; with a database). */
   let away: AwayDeliverer | undefined;
@@ -1092,6 +1094,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         },
         onError,
       });
+      closeFiles = () => chatFiles.close();
       const fileWatches = new FileWatches({
         resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
         onError,
@@ -1686,6 +1689,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       power?.close();
     });
     await step('server', () => server?.close());
+    await step('files', () => closeFiles?.());
     await step('database', () => db?.close());
     await step('lock', () => lock.release());
     throw err;
@@ -1792,6 +1796,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           power?.close();
         });
         await step('server', () => wsServer.close());
+        // Before the database: a git run left going would hold a chat's folder (Windows).
+        await step('files', () => closeFiles?.());
         // No request can start one now; a clone left running would outlive the service.
         await step('clone jobs', () => maker?.close());
         await step('discovery', () => removeDiscovery(dataDir));
