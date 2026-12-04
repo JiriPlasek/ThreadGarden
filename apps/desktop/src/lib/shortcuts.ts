@@ -12,8 +12,8 @@ export type Platform = 'mac' | 'other';
  * `Ctrl` is the Control key on every platform. Other names: `Shift`, `Alt`,
  * `Enter`, `Esc`, `Tab`, `Space`, `Delete`, `Home`, `End`, `PageUp`,
  * `PageDown`, `Up`, `Down`, `Left`, `Right`, the mouse gestures `Click`,
- * `MiddleClick` and `DoubleClick`, or a printable character (`K`, `/`, `?`,
- * `@`, `=`, …).
+ * `MiddleClick`, `DoubleClick` and `Drag`, or a printable character (`K`,
+ * `/`, `?`, `@`, `=`, …).
  */
 export type Key = string;
 export type Combo = readonly Key[];
@@ -25,6 +25,7 @@ export const SHORTCUT_GROUPS = [
   'Composer',
   'Pickers',
   'Files',
+  'Editor',
   'Interface',
 ] as const;
 export type ShortcutGroup = (typeof SHORTCUT_GROUPS)[number];
@@ -32,8 +33,13 @@ export type ShortcutGroup = (typeof SHORTCUT_GROUPS)[number];
 export type Shortcut = {
   id: string;
   group: ShortcutGroup;
-  /** Alternative combinations: any of them does it. */
+  /**
+   * Alternative combinations: any of them does it (or, for an editor key, each
+   * its own half of the description: "up or down").
+   */
   combos: readonly Combo[];
+  /** macOS's own combinations where they differ, one for each of `combos`. */
+  mac?: readonly Combo[];
   description: string;
   /** Listed only while the composer's "Enter sends the message" setting has this value. */
   enterToSend?: boolean;
@@ -342,7 +348,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Quick switcher: open the chat or run the command',
   },
 
-  // Files — FileTab (the editor), FilesPanel (the tree).
+  // Files — FileTab (the editor), FilesPanel (the tree), QuickOpen.
   {
     id: 'file-save',
     group: 'Files',
@@ -350,16 +356,10 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Save the file',
   },
   {
-    id: 'file-search',
+    id: 'quick-open',
     group: 'Files',
-    combos: [['Mod', 'F']],
-    description: 'Search in the file (and replace)',
-  },
-  {
-    id: 'file-goto-line',
-    group: 'Files',
-    combos: [['Mod', 'Alt', 'G']],
-    description: 'Go to a line',
+    combos: [['Mod', 'P']],
+    description: "Open a file of the chat's folder by name (quick open)",
   },
   {
     id: 'file-tree-move',
@@ -378,6 +378,132 @@ export const SHORTCUTS: readonly Shortcut[] = [
     group: 'Files',
     combos: [['Enter']],
     description: 'Open the file in a tab',
+  },
+
+  // Editor — VS Code's keys in a file or diff tab (lib/editor/vscode-keys.ts), on
+  // the physical keys; inside the editor they never do anything else.
+  {
+    id: 'editor-comment',
+    group: 'Editor',
+    combos: [['Mod', '/']],
+    description: 'Comment or uncomment the line (or the selected lines)',
+  },
+  {
+    id: 'editor-block-comment',
+    group: 'Editor',
+    combos: [['Shift', 'Alt', 'A']],
+    description: 'Comment or uncomment the selection as a block',
+  },
+  {
+    id: 'editor-move-line',
+    group: 'Editor',
+    combos: [
+      ['Alt', 'Up'],
+      ['Alt', 'Down'],
+    ],
+    description: 'Move the line up or down',
+  },
+  {
+    id: 'editor-copy-line',
+    group: 'Editor',
+    combos: [
+      ['Shift', 'Alt', 'Up'],
+      ['Shift', 'Alt', 'Down'],
+    ],
+    description: 'Copy the line up or down',
+  },
+  {
+    id: 'editor-delete-line',
+    group: 'Editor',
+    combos: [['Mod', 'Shift', 'K']],
+    description: 'Delete the line',
+  },
+  {
+    id: 'editor-insert-line',
+    group: 'Editor',
+    combos: [
+      ['Mod', 'Enter'],
+      ['Mod', 'Shift', 'Enter'],
+    ],
+    description: 'Start a new line below or above',
+  },
+  {
+    id: 'editor-next-match',
+    group: 'Editor',
+    combos: [['Mod', 'D']],
+    description: 'Select the next match of the selection too',
+  },
+  {
+    id: 'editor-all-matches',
+    group: 'Editor',
+    combos: [['Mod', 'Shift', 'L']],
+    description: 'Select every match of the selection (or of the word)',
+  },
+  {
+    id: 'editor-add-cursor',
+    group: 'Editor',
+    combos: [
+      ['Ctrl', 'Alt', 'Up'],
+      ['Ctrl', 'Alt', 'Down'],
+    ],
+    mac: [
+      ['Mod', 'Alt', 'Up'],
+      ['Mod', 'Alt', 'Down'],
+    ],
+    description: 'Add a cursor on the line above or below',
+  },
+  {
+    id: 'editor-add-cursor-click',
+    group: 'Editor',
+    combos: [['Alt', 'Click']],
+    description: 'Add a cursor where you click',
+  },
+  {
+    id: 'editor-box-select',
+    group: 'Editor',
+    combos: [['Shift', 'Alt', 'Drag']],
+    description: 'Select a box of text (a cursor on each line)',
+  },
+  {
+    id: 'editor-indent',
+    group: 'Editor',
+    combos: [
+      ['Mod', ']'],
+      ['Mod', '['],
+    ],
+    description: 'Indent or outdent the lines',
+  },
+  {
+    id: 'file-search',
+    group: 'Editor',
+    combos: [['Mod', 'F']],
+    description: 'Find in the file',
+  },
+  {
+    id: 'editor-replace',
+    group: 'Editor',
+    combos: [['Ctrl', 'H']],
+    mac: [['Mod', 'Alt', 'F']],
+    description: 'Replace in the file',
+  },
+  {
+    id: 'file-goto-line',
+    group: 'Editor',
+    combos: [['Ctrl', 'G']],
+    description: 'Go to a line',
+  },
+  {
+    id: 'editor-fold',
+    group: 'Editor',
+    combos: [
+      ['Ctrl', 'Shift', '['],
+      ['Ctrl', 'Shift', ']'],
+    ],
+    mac: [
+      ['Mod', 'Alt', '['],
+      ['Mod', 'Alt', ']'],
+    ],
+    description: 'Fold or unfold the block at the cursor',
   },
 
   // Interface — ChatView (Activity and Files panels), AppShell (interface size), Resizable (column dividers).
@@ -444,6 +570,10 @@ export const SHORTCUTS: readonly Shortcut[] = [
 export const shortcutsFor = (opts: { enterToSend: boolean }): Shortcut[] =>
   SHORTCUTS.filter((s) => s.enterToSend === undefined || s.enterToSend === opts.enterToSend);
 
+/** A shortcut's combinations on a platform (macOS has its own for a few editor keys). */
+export const combosFor = (s: Shortcut, platform: Platform = currentPlatform()): readonly Combo[] =>
+  platform === 'mac' && s.mac ? s.mac : s.combos;
+
 /** Looks up a shortcut by id (throws on a typo, so a renamed entry fails loudly in tests). */
 export const shortcut = (id: string): Shortcut => {
   const s = SHORTCUTS.find((x) => x.id === id);
@@ -482,6 +612,9 @@ const LABELS: Record<Platform, Record<string, string>> = {
   mac: { Mod: '⌘', Ctrl: '⌃', Shift: '⇧', Alt: '⌥' },
 };
 
+/** On macOS, modifiers come in VS Code's order, whatever the combination's: ⌃⇧⌥⌘. */
+const MAC_ORDER = ['Ctrl', 'Shift', 'Alt', 'Mod'];
+
 const KEY_LABELS: Record<string, string> = {
   Up: '↑',
   Down: '↓',
@@ -492,11 +625,19 @@ const KEY_LABELS: Record<string, string> = {
   Click: 'Click',
   MiddleClick: 'Middle-click',
   DoubleClick: 'Double-click',
+  Drag: 'Drag',
 };
 
 /** A combination as people read it: "Ctrl+Shift+Tab" on Windows/Linux, "⌃⇧Tab" on macOS. */
 export const formatShortcut = (keys: Combo, platform: Platform = currentPlatform()): string => {
-  const parts = keys.map((k) => LABELS[platform][k] ?? KEY_LABELS[k] ?? k);
+  const ordered =
+    platform === 'mac'
+      ? [
+          ...MAC_ORDER.filter((m) => keys.includes(m)),
+          ...keys.filter((k) => !MAC_ORDER.includes(k)),
+        ]
+      : keys;
+  const parts = ordered.map((k) => LABELS[platform][k] ?? KEY_LABELS[k] ?? k);
   // macOS writes modifier glyphs together with the key: ⌘K, ⇧Enter.
   return parts.join(platform === 'mac' ? '' : '+');
 };
@@ -516,7 +657,7 @@ const ARIA_KEYS: Record<string, string> = {
   Right: 'ArrowRight',
 };
 
-const MOUSE = new Set(['Click', 'MiddleClick', 'DoubleClick']);
+const MOUSE = new Set(['Click', 'MiddleClick', 'DoubleClick', 'Drag']);
 
 /** The `aria-keyshortcuts` value: "Control+N" (or "Meta+N" on macOS); alternatives space-separated. */
 export const ariaKeyShortcuts = (
@@ -531,3 +672,56 @@ export const ariaKeyShortcuts = (
         .join('+'),
     )
     .join(' ');
+
+/** The physical keys (`KeyboardEvent.code`) of a key name, as on a US layout. */
+const CODES: Record<string, readonly string[]> = {
+  '/': ['Slash'],
+  '\\': ['Backslash'],
+  '[': ['BracketLeft'],
+  ']': ['BracketRight'],
+  '.': ['Period'],
+  ',': ['Comma'],
+  ';': ['Semicolon'],
+  "'": ['Quote'],
+  '`': ['Backquote'],
+  '=': ['Equal'],
+  '-': ['Minus'],
+  Up: ['ArrowUp'],
+  Down: ['ArrowDown'],
+  Left: ['ArrowLeft'],
+  Right: ['ArrowRight'],
+  Enter: ['Enter', 'NumpadEnter'],
+  Esc: ['Escape'],
+  Space: ['Space'],
+};
+
+const codesOf = (key: Key): readonly string[] =>
+  CODES[key] ??
+  (/^[A-Z]$/.test(key) ? [`Key${key}`] : /^[0-9]$/.test(key) ? [`Digit${key}`] : [key]);
+
+const MODIFIERS = new Set(['Mod', 'Ctrl', 'Shift', 'Alt']);
+
+/**
+ * Whether a key press is the combination, by physical key (`event.code`, as
+ * VS Code matches): Ctrl+/ is the key right of the full stop on any layout.
+ * The modifiers must be exactly the combination's (`Mod` is Ctrl, or ⌘ on
+ * macOS; `Ctrl` is the Control key). A mouse gesture never matches.
+ */
+export const matchesCombo = (
+  e: KeyboardEvent,
+  combo: Combo,
+  platform: Platform = currentPlatform(),
+): boolean => {
+  if (combo.some((k) => MOUSE.has(k))) return false;
+  const key = combo.find((k) => !MODIFIERS.has(k));
+  if (key === undefined || !codesOf(key).includes(e.code)) return false;
+  const mac = platform === 'mac';
+  const ctrl = combo.includes('Ctrl') || (!mac && combo.includes('Mod'));
+  const meta = mac && combo.includes('Mod');
+  return (
+    e.ctrlKey === ctrl &&
+    e.metaKey === meta &&
+    e.shiftKey === combo.includes('Shift') &&
+    e.altKey === combo.includes('Alt')
+  );
+};

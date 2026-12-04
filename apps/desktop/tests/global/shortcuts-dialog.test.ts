@@ -1,7 +1,7 @@
 import { settingsDefaults, type Settings } from '@threadgarden/protocol';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import KeyboardShortcutsDialog from '../../src/lib/components/KeyboardShortcutsDialog.svelte';
 import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
@@ -48,6 +48,30 @@ describe('keyboard shortcuts dialog', () => {
     const send = within(dialog).getByText('Send the message (queued while Claude works)');
     const row = send.closest('tr')!;
     expect(row.textContent).toContain('Ctrl+Enter');
+  });
+
+  it("lists the editor's VS Code keys, with macOS's own on a Mac", async () => {
+    const env = await withSettings();
+    render(KeyboardShortcutsDialog, { context: env.context });
+    env.app.interaction.shortcutsOpen = true;
+    const dialog = await findDialog();
+    expect(within(dialog).getByRole('heading', { name: 'Editor' })).toBeTruthy();
+    const keysOf = (text: string) => within(dialog).getByText(text).closest('tr')!.textContent;
+    expect(keysOf('Comment or uncomment the line (or the selected lines)')).toContain('Ctrl+/');
+    expect(keysOf('Replace in the file')).toContain('Ctrl+H');
+    expect(keysOf("Open a file of the chat's folder by name (quick open)")).toContain('Ctrl+P');
+    cleanup();
+
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    try {
+      render(KeyboardShortcutsDialog, { context: env.context });
+      const mac = await findDialog();
+      expect(within(mac).getByText('Replace in the file').closest('tr')!.textContent).toContain(
+        '⌥⌘F',
+      );
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it('? opens it when focus is not in a text field', async () => {

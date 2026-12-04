@@ -3,8 +3,11 @@ import {
   SHORTCUT_GROUPS,
   SHORTCUTS,
   ariaKeyShortcuts,
+  combosFor,
   detectPlatform,
   formatShortcut,
+  matchesCombo,
+  shortcut,
   shortcutsFor,
 } from '../../src/lib/shortcuts';
 
@@ -24,6 +27,9 @@ describe('shortcut formatting', () => {
     expect(formatShortcut(['Mod', 'Enter'], 'mac')).toBe('⌘Enter');
     expect(formatShortcut(['Shift', 'Enter'], 'mac')).toBe('⇧Enter');
     expect(formatShortcut(['Esc'], 'mac')).toBe('Esc');
+    // In VS Code's order: ⌃⇧⌥⌘.
+    expect(formatShortcut(['Mod', 'Shift', 'E'], 'mac')).toBe('⇧⌘E');
+    expect(formatShortcut(['Mod', 'Alt', 'F'], 'mac')).toBe('⌥⌘F');
   });
 
   it('names keys for aria-keyshortcuts per platform', () => {
@@ -53,6 +59,7 @@ describe('shortcut list', () => {
       'Composer',
       'Pickers',
       'Files',
+      'Editor',
       'Interface',
     ]);
     const ids = SHORTCUTS.map((s) => s.id);
@@ -71,7 +78,8 @@ describe('shortcut list', () => {
     expect(keys('files-toggle')).toEqual(['Ctrl+Shift+E']);
     expect(keys('file-save')).toEqual(['Ctrl+S']);
     expect(keys('file-search')).toEqual(['Ctrl+F']);
-    expect(keys('file-goto-line')).toEqual(['Ctrl+Alt+G']);
+    expect(keys('file-goto-line')).toEqual(['Ctrl+G']);
+    expect(keys('quick-open')).toEqual(['Ctrl+P']);
     expect(SHORTCUTS.find((s) => s.id === 'files-toggle')?.group).toBe('Interface');
   });
 
@@ -118,5 +126,97 @@ describe('shortcut list', () => {
     expect(formatShortcut(['Mod', 'Click'], 'mac')).toBe('⌘Click');
     // Clicks are not keys.
     expect(ariaKeyShortcuts([['Mod', 'Click']], 'other')).toBe('');
+  });
+});
+
+describe('editor keys (VS Code)', () => {
+  const keys = (id: string, platform: 'mac' | 'other') =>
+    combosFor(shortcut(id), platform).map((c) => formatShortcut(c, platform));
+
+  it("lists VS Code's keys, with macOS's own where VS Code has them", () => {
+    const table: [string, string[], string[]][] = [
+      ['editor-comment', ['Ctrl+/'], ['⌘/']],
+      ['editor-block-comment', ['Shift+Alt+A'], ['⇧⌥A']],
+      ['editor-move-line', ['Alt+↑', 'Alt+↓'], ['⌥↑', '⌥↓']],
+      ['editor-copy-line', ['Shift+Alt+↑', 'Shift+Alt+↓'], ['⇧⌥↑', '⇧⌥↓']],
+      ['editor-delete-line', ['Ctrl+Shift+K'], ['⇧⌘K']],
+      ['editor-insert-line', ['Ctrl+Enter', 'Ctrl+Shift+Enter'], ['⌘Enter', '⇧⌘Enter']],
+      ['editor-next-match', ['Ctrl+D'], ['⌘D']],
+      ['editor-all-matches', ['Ctrl+Shift+L'], ['⇧⌘L']],
+      ['editor-add-cursor', ['Ctrl+Alt+↑', 'Ctrl+Alt+↓'], ['⌥⌘↑', '⌥⌘↓']],
+      ['editor-add-cursor-click', ['Alt+Click'], ['⌥Click']],
+      ['editor-indent', ['Ctrl+]', 'Ctrl+['], ['⌘]', '⌘[']],
+      ['file-search', ['Ctrl+F'], ['⌘F']],
+      ['editor-replace', ['Ctrl+H'], ['⌥⌘F']],
+      ['file-goto-line', ['Ctrl+G'], ['⌃G']],
+      ['editor-fold', ['Ctrl+Shift+[', 'Ctrl+Shift+]'], ['⌥⌘[', '⌥⌘]']],
+    ];
+    for (const [id, other, mac] of table) {
+      expect(shortcut(id).group, id).toBe('Editor');
+      expect(keys(id, 'other'), id).toEqual(other);
+      expect(keys(id, 'mac'), id).toEqual(mac);
+    }
+  });
+
+  it('a macOS list matches the other one combo for combo', () => {
+    for (const s of SHORTCUTS) {
+      if (s.mac) expect(s.mac.length, s.id).toBe(s.combos.length);
+    }
+  });
+
+  const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
+
+  it('matches physical keys, whatever the layout types there', () => {
+    // Ctrl+/ on a German layout: the key right of the full stop types "-".
+    expect(
+      matchesCombo(key({ code: 'Slash', key: '-', ctrlKey: true }), ['Mod', '/'], 'other'),
+    ).toBe(true);
+    // Ctrl+Shift+7 types "/" there, but is another key.
+    expect(
+      matchesCombo(
+        key({ code: 'Digit7', key: '/', ctrlKey: true, shiftKey: true }),
+        ['Mod', '/'],
+        'other',
+      ),
+    ).toBe(false);
+    expect(matchesCombo(key({ code: 'KeyP', key: 'p', metaKey: true }), ['Mod', 'P'], 'mac')).toBe(
+      true,
+    );
+    expect(matchesCombo(key({ code: 'KeyP', key: 'p', ctrlKey: true }), ['Mod', 'P'], 'mac')).toBe(
+      false,
+    );
+    expect(matchesCombo(key({ code: 'KeyG', key: 'g', ctrlKey: true }), ['Ctrl', 'G'], 'mac')).toBe(
+      true,
+    );
+    expect(
+      matchesCombo(
+        key({ code: 'ArrowUp', key: 'ArrowUp', altKey: true, shiftKey: true }),
+        ['Shift', 'Alt', 'Up'],
+        'other',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCombo(
+        key({ code: 'NumpadEnter', key: 'Enter', ctrlKey: true }),
+        ['Mod', 'Enter'],
+        'other',
+      ),
+    ).toBe(true);
+  });
+
+  it('needs exactly the combination: no extra modifier', () => {
+    const e = key({ code: 'KeyD', key: 'D', ctrlKey: true, shiftKey: true });
+    expect(matchesCombo(e, ['Mod', 'D'], 'other')).toBe(false);
+    expect(
+      matchesCombo(
+        key({ code: 'KeyD', key: 'd', ctrlKey: true, metaKey: true }),
+        ['Mod', 'D'],
+        'other',
+      ),
+    ).toBe(false);
+    // Clicks are never keys.
+    expect(matchesCombo(key({ code: 'AltLeft', altKey: true }), ['Alt', 'Click'], 'other')).toBe(
+      false,
+    );
   });
 });

@@ -25,8 +25,10 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view';
+import { currentPlatform } from '../shortcuts';
 import { languageFor } from './languages';
 import { editorHighlight, editorTheme } from './theme';
+import { vscodeKeys, withoutVsCodeKeys } from './vscode-keys';
 
 export { Text };
 
@@ -107,10 +109,12 @@ const basics = (): Extension => [
   EditorState.allowMultipleSelections.of(true),
   indentOnInput(),
   bracketMatching(),
-  rectangularSelection(),
+  // VS Code's box selection (Alt+click adds a cursor, `vscodeKeys`).
+  rectangularSelection({ eventFilter: (e) => e.altKey && e.shiftKey && e.button === 0 }),
   highlightActiveLine(),
   highlightSelectionMatches(),
   search({ top: true }),
+  vscodeKeys(currentPlatform()),
   editorTheme,
   editorHighlight,
 ];
@@ -167,10 +171,12 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         basics(),
         history(),
         keymap.of([
-          ...defaultKeymap,
-          ...searchKeymap,
-          ...historyKeymap,
-          ...foldKeymap,
+          ...withoutVsCodeKeys([
+            ...defaultKeymap,
+            ...searchKeymap,
+            ...historyKeymap,
+            ...foldKeymap,
+          ]),
           indentWithTab,
         ]),
         languageSlot.of(language ?? []),

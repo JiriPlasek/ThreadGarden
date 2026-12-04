@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as Dialog from '#lib/components/ui/dialog/index.js';
-  import { SHORTCUT_GROUPS, formatCombos, shortcutsFor } from '#lib/shortcuts.js';
+  import { SHORTCUT_GROUPS, combosFor, formatCombos, shortcutsFor } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
 
   /**
@@ -76,7 +76,7 @@
                 <tr class="border-b last:border-b-0">
                   <td class="py-1.5 pr-3 align-top">{s.description}</td>
                   <td class="py-1 text-right align-top whitespace-nowrap">
-                    {#each formatCombos(s.combos) as keys, i (keys)}
+                    {#each formatCombos(combosFor(s)) as keys, i (keys)}
                       {#if i > 0}<span class="text-muted-foreground mx-1 text-xs">or</span>{/if}
                       <kbd
                         class="bg-muted text-foreground inline-block min-w-6 rounded border border-b-2 px-1.5 text-center font-sans text-xs leading-5"
