@@ -86,7 +86,13 @@ afterEach(() => {
 });
 
 const start = async (
-  opts: { kind?: InstallKind; stored?: Record<string, unknown>; failStop?: boolean } = {},
+  opts: {
+    kind?: InstallKind;
+    stored?: Record<string, unknown>;
+    failStop?: boolean;
+    /** Unsaved files: the answer to "Update with unsaved files?". */
+    confirmQuit?: () => true | Promise<boolean>;
+  } = {},
 ) => {
   const calls: Calls = [];
   const { updater, state } = fakeUpdater(calls, opts.kind);
@@ -103,6 +109,7 @@ const start = async (
     restoreLocalService: async () => {
       calls.push('restoreLocalService');
     },
+    confirmQuit: opts.confirmQuit,
   });
   await flush();
   return { calls, state, api };
@@ -279,6 +286,17 @@ describe('UpdatesState', () => {
     await updates.install();
     expect(calls).toEqual(['download', 'stopLocalService', 'restoreLocalService']);
     expect(updates.lastError).toBe("The update couldn't be installed. Threadgarden is unchanged.");
+    expect(updates.phase).toBe('available');
+  });
+
+  it('asks first when files are unsaved: No leaves everything as it was', async () => {
+    const confirmQuit = vi.fn(async () => false);
+    const { calls, state } = await start({ confirmQuit });
+    state.next = '0.4.0';
+    await updates.check();
+    await updates.install();
+    expect(confirmQuit).toHaveBeenCalledOnce();
+    expect(calls.some((c) => c.startsWith('download') || c === 'stopLocalService')).toBe(false);
     expect(updates.phase).toBe('available');
   });
 

@@ -24,6 +24,7 @@ export const SHORTCUT_GROUPS = [
   'Chat list',
   'Composer',
   'Pickers',
+  'Files',
   'Interface',
 ] as const;
 export type ShortcutGroup = (typeof SHORTCUT_GROUPS)[number];
@@ -65,20 +66,30 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Close a dialog or menu',
   },
 
-  // Tabs — TabsBar.
-  { id: 'tab-close', group: 'Tabs', combos: [['Mod', 'W']], description: 'Close the active tab' },
+  // Tabs — TabsBar (and, while a file or diff tab is shown, ChatTabRow's row).
+  {
+    id: 'tab-close',
+    group: 'Tabs',
+    combos: [['Mod', 'W']],
+    description: 'Close the active tab (the file or diff tab when one is shown)',
+  },
   {
     id: 'tab-close-click',
     group: 'Tabs',
     combos: [['MiddleClick']],
     description: 'Close the tab under the pointer',
   },
-  { id: 'tab-next', group: 'Tabs', combos: [['Ctrl', 'Tab']], description: 'Next tab' },
+  {
+    id: 'tab-next',
+    group: 'Tabs',
+    combos: [['Ctrl', 'Tab']],
+    description: "Next tab (of the chat's own tabs while a file or diff tab is shown)",
+  },
   {
     id: 'tab-previous',
     group: 'Tabs',
     combos: [['Ctrl', 'Shift', 'Tab']],
-    description: 'Previous tab',
+    description: "Previous tab (of the chat's own tabs while a file or diff tab is shown)",
   },
   {
     id: 'tab-arrows',
@@ -331,12 +342,56 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Quick switcher: open the chat or run the command',
   },
 
-  // Interface — ChatView (Activity panel), AppShell (interface size), Resizable (column dividers).
+  // Files — FileTab (the editor), FilesPanel (the tree).
+  {
+    id: 'file-save',
+    group: 'Files',
+    combos: [['Mod', 'S']],
+    description: 'Save the file',
+  },
+  {
+    id: 'file-search',
+    group: 'Files',
+    combos: [['Mod', 'F']],
+    description: 'Search in the file (and replace)',
+  },
+  {
+    id: 'file-goto-line',
+    group: 'Files',
+    combos: [['Mod', 'Alt', 'G']],
+    description: 'Go to a line',
+  },
+  {
+    id: 'file-tree-move',
+    group: 'Files',
+    combos: [['Up'], ['Down']],
+    description: 'Move through the files (focus in the Files panel)',
+  },
+  {
+    id: 'file-tree-folder',
+    group: 'Files',
+    combos: [['Right'], ['Left']],
+    description: 'Open or close a folder',
+  },
+  {
+    id: 'file-tree-open',
+    group: 'Files',
+    combos: [['Enter']],
+    description: 'Open the file in a tab',
+  },
+
+  // Interface — ChatView (Activity and Files panels), AppShell (interface size), Resizable (column dividers).
   {
     id: 'activity-toggle',
     group: 'Interface',
     combos: [['Mod', '.']],
     description: 'Show or hide the Activity panel (agents and background processes)',
+  },
+  {
+    id: 'files-toggle',
+    group: 'Interface',
+    combos: [['Mod', 'Shift', 'E']],
+    description: "Show or hide the Files panel (the chat's folder and what it changed)",
   },
   {
     id: 'scale-up',

@@ -15,6 +15,8 @@ pub mod discovery;
 pub mod dropped;
 pub mod navigation;
 #[cfg(desktop)]
+pub mod project_files;
+#[cfg(desktop)]
 pub mod secrets;
 #[cfg(desktop)]
 pub mod service;
@@ -181,10 +183,18 @@ async fn power_password_clear(machine_id: String) -> Result<(), String> {
     blocking(move || secrets::power_password_clear(&machine_id)).await
 }
 
-/// Exits the app only; the service and its agents keep running.
+/// Exits the app only; the service and its agents keep running. The UI asks
+/// about unsaved files before it calls this (the tray's Quit goes through it).
 #[tauri::command]
 fn app_quit(app: AppHandle) {
     app.exit(0);
+}
+
+/// The UI heard the tray's Quit (`tray://quit`); `ask`: it asks about unsaved files first.
+#[cfg(desktop)]
+#[tauri::command]
+fn app_quit_heard(app: AppHandle, id: u64, ask: bool) {
+    tray::quit_heard(&app, id, ask);
 }
 
 /// An image from the latest file drop on the window, for the composer (ruling R24).
@@ -192,6 +202,23 @@ fn app_quit(app: AppHandle) {
 #[tauri::command]
 async fn read_dropped_image(path: String) -> Result<dropped::DroppedImage, String> {
     blocking(move || dropped::read_latest(std::path::Path::new(&path))).await
+}
+
+/// "Open in editor": a file of a chat on This PC in the system's default app
+/// (or, for one that could run as a program, in its folder). Answers which.
+#[cfg(desktop)]
+#[tauri::command]
+async fn open_project_file(cwd: String, path: String) -> Result<&'static str, String> {
+    use tauri_plugin_opener::{open_path, reveal_item_in_dir};
+    blocking(move || match project_files::project_file(&cwd, &path)? {
+        project_files::Opening::Open(p) => open_path(&p, None::<&str>)
+            .map(|()| "opened")
+            .map_err(|e| e.to_string()),
+        project_files::Opening::Reveal(p) => reveal_item_in_dir(&p)
+            .map(|()| "revealed")
+            .map_err(|e| e.to_string()),
+    })
+    .await
 }
 
 #[cfg(desktop)]
@@ -249,9 +276,11 @@ pub fn run() {
             power_password_set,
             power_password_clear,
             app_quit,
+            app_quit_heard,
             set_tray_needs_you,
             read_dropped_image,
             install_kind,
+            open_project_file,
         ])
         .setup(|app| {
             tray::create(app.handle())?;

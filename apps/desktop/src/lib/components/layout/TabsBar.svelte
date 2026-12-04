@@ -14,6 +14,7 @@
   import { machineAway } from '#lib/state/machines.svelte.js';
   import { parseChatKey } from '#lib/state/refs.js';
   import { SPLIT_MAX } from '#lib/state/tabs.svelte.js';
+  import { CHAT_TAB } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
   import { formatCombos, shortcut } from '#lib/shortcuts.js';
   import { ANALYTICS_TAB_ID, panelId, rawStatus, shownStatus, tabId } from './chat-info';
@@ -38,7 +39,7 @@
    * right-click menu offers it too, with the chats on screen. Tabs side by side read
    * as shown, the focused one as the selected tab; "Unsplit" goes back to one.
    */
-  const { tabs, places, interaction, usage, scopes, machines } = useApp();
+  const { tabs, places, interaction, usage, scopes, machines, workspaces } = useApp();
 
   /** In the selected project, on its machine (This PC's when it names none). */
   const newChat = (): void => {
@@ -137,6 +138,12 @@
     focusTab(tabs.open[next]!);
   };
 
+  /** The active chat shows one of its file or diff tabs. */
+  const filesTabShown = (): boolean => {
+    const w = tabs.active && !tabs.analyticsShown ? workspaces.find(tabs.active) : undefined;
+    return !!w && w.active !== CHAT_TAB;
+  };
+
   const onWindowKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape' && tabs.selection.length > 0 && !e.defaultPrevented) {
       // A dialog or menu closes first.
@@ -156,7 +163,16 @@
       tabs.closeAnalytics();
     } else if (e.key.toLowerCase() === 'w' && !e.shiftKey && tabs.active) {
       e.preventDefault();
-      tabs.close(tabs.active);
+      // A file or diff tab of the chat is shown: that tab closes (files in a chat).
+      const w = workspaces.find(tabs.active);
+      if (w && w.active !== CHAT_TAB) void w.close(w.active);
+      else tabs.close(tabs.active);
+    } else if (e.key === 'Tab' && e.ctrlKey && filesTabShown()) {
+      e.preventDefault();
+      const w = workspaces.find(tabs.active!)!;
+      const ids = w.tabs.map((t) => t.id);
+      const n = ids.length;
+      w.activate(ids[(ids.indexOf(w.active) + (e.shiftKey ? -1 : 1) + n) % n]!);
     } else if (e.key === 'Tab' && e.ctrlKey && tabs.open.length > 1) {
       e.preventDefault();
       const n = tabs.open.length;

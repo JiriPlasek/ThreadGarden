@@ -6,6 +6,7 @@ import {
   CLAUDE_LOGIN_CAPABILITY,
   CONTINUATION_CAPABILITY,
   CODEX_FORK_CAPABILITY,
+  FILES_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
@@ -72,6 +73,10 @@ export const supportsShell = (m: MachineEntry | undefined): boolean =>
 /** The machine's service suggests chat names on request (the Rename wand, Regenerate name). */
 export const supportsTitleSuggest = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(TITLE_SUGGEST_CAPABILITY);
+
+/** The machine's service serves a chat's files (`files.*`, protocol 17). */
+export const supportsFiles = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(FILES_CAPABILITY);
 
 export const projectsApi = (api: Api) => ({
   list: (path: string): Promise<FolderListing> => api.request('folders.list', { path }),

@@ -208,6 +208,20 @@ export const openExternal = async (url: string): Promise<boolean> => {
   return true;
 };
 
+/**
+ * "Open in editor": a file of a chat on This PC (`path` relative to the
+ * chat's folder `cwd`) in the system's default app; one that could run as a
+ * program is shown in its folder instead (src-tauri/src/project_files.rs).
+ * Only in the desktop app.
+ */
+export const openProjectFile = async (
+  cwd: string,
+  path: string,
+): Promise<'opened' | 'revealed'> => {
+  if (!desktopTauri) throw new Error('Opening files needs the Threadgarden desktop app.');
+  return invoke<'opened' | 'revealed'>('open_project_file', { cwd, path });
+};
+
 /** Asks the user for a folder; null when cancelled (always null in a browser). */
 export const pickFolder = async (): Promise<string | null> => {
   if (!isTauri) return null;
@@ -358,6 +372,32 @@ export const onTray = async (event: TrayEvent, cb: () => void): Promise<() => vo
 export const quitApp = async (): Promise<void> => {
   if (isTauri) await invoke('app_quit');
 };
+
+/**
+ * The tray's Quit, answered: says it was heard at once (`ask`: the window is
+ * shown for a question), then quits once `confirm` says so. The shell quits
+ * by itself when no answer comes.
+ */
+export const answerQuit = async (
+  confirm: () => true | Promise<boolean>,
+  heard: (ask: boolean) => Promise<void>,
+  quit: () => Promise<void>,
+): Promise<void> => {
+  const answer = confirm();
+  await heard(answer !== true).catch(() => {});
+  if (await answer) await quit();
+};
+
+/**
+ * The tray's "Quit Threadgarden (keep agents running)": `confirm` decides (it
+ * asks about unsaved files). Resolves to an unsubscribe function.
+ */
+export const onTrayQuit = async (confirm: () => true | Promise<boolean>): Promise<() => void> =>
+  desktopTauri
+    ? listen<number>('tray://quit', (e) =>
+        answerQuit(confirm, (ask) => invoke('app_quit_heard', { id: e.payload, ask }), quitApp),
+      )
+    : () => {};
 
 export const setAutostart = async (on: boolean): Promise<void> => {
   if (!desktopTauri) return;

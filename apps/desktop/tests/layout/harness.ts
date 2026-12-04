@@ -33,6 +33,7 @@ import { UpdatesState } from '../../src/lib/state/updates.svelte';
 import { UsageAccounts } from '../../src/lib/state/usage-accounts.svelte';
 import { UsageStore } from '../../src/lib/state/usage.svelte';
 import { YourTurnState } from '../../src/lib/state/your-turn.svelte';
+import { WorkspacesState, wireWorkspaces } from '../../src/lib/state/workspaces.svelte';
 import { FakeServer, routedImpl } from '../service/fake-ws';
 
 /** This PC's machine id, as the harness's local fake service says in `hello`. */
@@ -196,6 +197,7 @@ const wire = (
     claudeAccounts: new ClaudeAccounts(machines),
     power: new PowerState(),
     away: new AwayState(),
+    workspaces: new WorkspacesState(),
     scopes,
   };
   const chatOptions = { schedule: (cb: () => void) => cb() };
@@ -204,6 +206,7 @@ const wire = (
   wireScope(local, { tabs, agents: app.agents, chats: chatOptions, scopes });
   app.tabs.init(client, { localMachineId: () => local.machineId });
   app.settings.init(client);
+  wireWorkspaces(app.workspaces, { local: client, tabs, scopes, machines });
   app.agents.init(client, { machineId: () => local.machineId });
   // "Restart service" reconnects to whatever the (fake) service connection reports.
   app.lifecycle.init(client, app.agents, app.connection, async (conn) => {

@@ -6,16 +6,18 @@
   import { onMachineNames } from '#lib/state/machines.svelte.js';
   import type { MachineChat } from '#lib/state/merged-list.svelte.js';
   import { chatKey, THIS_PC } from '#lib/state/refs.js';
+  import { namesText } from '#lib/state/workspaces.svelte.js';
 
   /**
    * The lifecycle confirmations (spec §4.2): "Stop all work…" and "Quit Threadgarden
    * completely…" from the tray menu (and the quick switcher), and "Restart
    * service" from the version banner. Each lists the Threadgarden agents it stops.
-   * "Quit Threadgarden (keep agents running)" needs no confirmation: the shell exits.
+   * "Quit Threadgarden (keep agents running)" asks only about unsaved files
+   * (`WorkspaceAsk`); quitting completely names them here.
    * With paired machines, "Stop all work" stops every connected machine's work
    * and names them; quitting and restarting stop This PC's only, and say so.
    */
-  const { lifecycle, connection, machines } = useApp();
+  const { lifecycle, connection, machines, workspaces } = useApp();
 
   const onMachines = $derived(onMachineNames(machines));
   const hereOnly = $derived(onMachines.length > 1 ? ` on ${THIS_PC}` : '');
@@ -98,6 +100,10 @@
   destructive
   onConfirm={lifecycle.quitCompletely}
 >
+  {@const unsaved = workspaces.unsavedNames()}
+  {#if unsaved.length > 0}
+    <p class="text-destructive text-sm">Unsaved changes to {namesText(unsaved)} will be lost.</p>
+  {/if}
   {@render agentsToStop(lifecycle.running)}
 </ConfirmDialog>
 

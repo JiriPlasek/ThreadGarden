@@ -333,6 +333,81 @@ describe('MoveChat', () => {
     expect(app.tabs.open).toEqual([`${LOCAL}/s1`]);
   });
 
+  describe('a chat with unsaved files', () => {
+    const KEY = `${LOCAL}/s1`;
+    const FILES = {
+      'files.read': () => ({
+        kind: 'text',
+        content: 'one\n',
+        version: 'v1',
+        size: 4,
+        eol: 'lf',
+        lossy: false,
+      }),
+      'files.write': () => ({ version: 'v2' }),
+      'files.watch': () => ({}),
+    };
+    /** s1 has src/a.ts open with an edit; the move is checked and ready. */
+    const withEdits = async () => {
+      const env = await start({ source: FILES });
+      const w = env.app.workspaces.of(KEY);
+      const doc = w.doc(w.open({ kind: 'file', path: 'src/a.ts' }))!;
+      await doc.load();
+      doc.edit('one, mine\n');
+      await env.move.prepare(REF, M1);
+      return { ...env, doc };
+    };
+    const asked = async (app: AppState) => {
+      await vi.waitFor(() => expect(app.workspaces.question).not.toBeNull());
+      return app.workspaces.question!;
+    };
+    afterEach(() => workspacesOf(apps).forEach((w) => w.keep([])));
+    const workspacesOf = (list: AppState[]) => list.map((a) => a.workspaces);
+
+    it('asks first; Cancel moves nothing and keeps the edits', async () => {
+      const { move, log, app, doc } = await withEdits();
+      const running = move.run({ moveAnyway: false });
+      const q = await asked(app);
+      expect(q).toMatchObject({
+        title: 'Save a.ts before moving?',
+        confirmLabel: 'Save and move',
+        alternative: 'Move without saving',
+      });
+      app.workspaces.answer(false);
+      await running;
+      expect(log).not.toContain('source move.exportBegin');
+      expect(move.state).toBe('ready');
+      expect(doc.dirty).toBe(true);
+      expect(app.tabs.open).toEqual([KEY]);
+    });
+
+    it('Save and move writes the files on the source first', async () => {
+      const { move, log, app } = await withEdits();
+      const running = move.run({ moveAnyway: false });
+      await asked(app);
+      app.workspaces.answer(true);
+      await running;
+      expect(move.state).toBe('done');
+      expect(log.indexOf('source files.write')).toBeGreaterThan(-1);
+      expect(log.indexOf('source files.write')).toBeLessThan(
+        log.indexOf('source move.exportBegin'),
+      );
+      // The tabs follow the chat.
+      expect(app.workspaces.find(`${M1}/s1`)?.paths()).toEqual(['src/a.ts']);
+    });
+
+    it('Move without saving drops the edits and moves', async () => {
+      const { move, log, app } = await withEdits();
+      const running = move.run({ moveAnyway: false });
+      await asked(app);
+      app.workspaces.answer('alternative');
+      await running;
+      expect(move.state).toBe('done');
+      expect(log).not.toContain('source files.write');
+      expect(app.workspaces.find(`${M1}/s1`)?.unsaved()).toEqual([]);
+    });
+  });
+
   it('a failed commit aborts too', async () => {
     const { move, server, app } = await start({
       target: {
