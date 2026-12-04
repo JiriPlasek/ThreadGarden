@@ -8,6 +8,16 @@ const build = (statuses: McpServerStatus[], names: string[] = []) =>
   buildMcpState('s1', statuses, { names });
 
 describe('buildMcpState', () => {
+  it("leaves out Threadgarden's own in-process server: it isn't the user's to manage", () => {
+    const s = build([
+      st({ name: 'threadgarden', source: 'dynamic', scope: 'dynamic', config: { type: 'sdk' } }),
+      st({ name: 'etoro' }),
+    ]);
+    expect(s.servers.map((x) => x.name)).toEqual(['etoro']);
+    // A server of the user's that happens to share the name is still listed.
+    const mine = build([st({ name: 'threadgarden', config: { type: 'stdio', command: 'x' } })]);
+    expect(mine.servers.map((x) => x.name)).toEqual(['threadgarden']);
+  });
   it('a .mcp.json server missing from the status list is unapproved and waiting', () => {
     const s = build([], ['etoro']);
     expect(s.live).toBe(true);

@@ -188,7 +188,8 @@ const iso = (at: number): string => new Date(at).toISOString();
 /**
  * Edit calls (and their results) for a mock chat's transcript in the sample
  * project at `root`, timed just before `at`. `which` 0: `src/greet.ts`,
- * `src/util/math.ts` and a worktree file; 1: `README.md`.
+ * `src/util/math.ts` and a worktree file, then a `suggest_open` card and a
+ * reply with paths in it; 1: `README.md`.
  */
 export const sampleEdits = (
   sessionId: string,
@@ -234,6 +235,14 @@ export const sampleEdits = (
             input: { file_path: file('README.md'), old_string: 'tiny', new_string: 'small' },
           },
         ];
+  if (which === 0) {
+    // Claude in Threadgarden: a suggestion card to click.
+    calls.push({
+      id: `${sessionId}-suggest-greet`,
+      name: 'mcp__threadgarden__suggest_open',
+      input: { path: 'src/greet.ts', line: 4, endLine: 7, reason: 'Where the greeting is built' },
+    });
+  }
   const out: SessionMessage[] = [];
   calls.forEach((c, i) => {
     const t = at - (calls.length - i) * 1_000;
@@ -262,5 +271,27 @@ export const sampleEdits = (
       timestamp: iso(t + 500),
     } as SessionMessage);
   });
+  if (which === 0) {
+    // Paths in Claude's text become links (one of a file that isn't there).
+    out.push({
+      type: 'assistant',
+      uuid: `${sessionId}-paths`,
+      session_id: sessionId,
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'text',
+            text:
+              'The greeting is built in `src/greet.ts:4-7`, and src/index.ts calls it. ' +
+              'There is no src/missing.ts.',
+          },
+        ],
+      },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+      timestamp: iso(at - 200),
+    } as SessionMessage);
+  }
   return out;
 };

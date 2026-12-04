@@ -6,6 +6,7 @@ import {
   buildSessionEnv,
   WINDOWS_API_KEY_VARIABLE,
 } from '../../src/sdk/real-adapter.js';
+import { CLAUDE_APPEND, TG_TOOL_NAMES } from '../../src/chat/tg-tools.js';
 
 const canUseTool: CanUseTool = async () => ({ behavior: 'allow' });
 
@@ -55,6 +56,55 @@ describe('buildQueryOptions', () => {
         'systemPrompt',
       ].sort(),
     );
+  });
+
+  describe('in Threadgarden (a chat it runs)', () => {
+    const tg = { openTabs: () => ['src/a.ts'] };
+
+    it('appends the Threadgarden text to the claude_code preset', () => {
+      const o = buildQueryOptions(start({ threadgarden: tg }));
+      expect(o.systemPrompt).toEqual({
+        type: 'preset',
+        preset: 'claude_code',
+        append: CLAUDE_APPEND,
+      });
+    });
+
+    it('adds the threadgarden SDK server, its tools always loaded and allowed', () => {
+      const o = buildQueryOptions(start({ threadgarden: tg }));
+      const server = o.mcpServers?.threadgarden as { type: string; name: string } | undefined;
+      expect(server).toMatchObject({ type: 'sdk', name: 'threadgarden' });
+      expect(o.allowedTools).toEqual(TG_TOOL_NAMES);
+      // Each start gets its own server: one MCP server instance serves one process.
+      const again = buildQueryOptions(start({ threadgarden: tg }));
+      expect(again.mcpServers?.threadgarden).not.toBe(o.mcpServers?.threadgarden);
+    });
+
+    it('allows its tools without asking, and asks for every other tool as before', async () => {
+      const asked: string[] = [];
+      const inner: CanUseTool = async (name) => {
+        asked.push(name);
+        return { behavior: 'deny', message: 'no' };
+      };
+      const o = buildQueryOptions(start({ threadgarden: tg, canUseTool: inner }));
+      const opts = { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' };
+      const input = { path: 'src/a.ts' };
+      await expect(
+        o.canUseTool!('mcp__threadgarden__suggest_open', input, opts as never),
+      ).resolves.toEqual({ behavior: 'allow', updatedInput: input });
+      expect(asked).toEqual([]);
+      await expect(o.canUseTool!('Bash', {}, opts as never)).resolves.toMatchObject({
+        behavior: 'deny',
+      });
+      expect(asked).toEqual(['Bash']);
+    });
+
+    it('leaves a start outside Threadgarden (the sign-in helper) as it was', () => {
+      const o = buildQueryOptions(start());
+      expect(o.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' });
+      expect(o).not.toHaveProperty('mcpServers');
+      expect(o).not.toHaveProperty('allowedTools');
+    });
   });
 
   it('asks for prompt suggestions only when the setting is on', () => {
