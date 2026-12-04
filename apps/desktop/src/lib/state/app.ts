@@ -116,6 +116,7 @@ const connectTo = async (conn: ServiceConnection): Promise<void> => {
     machines.restoreCollapsed(),
     machines.restoreMissingOpen(),
     tabs.restore(),
+    agents.restoreOrder(),
   ]);
   loaded = true;
 };

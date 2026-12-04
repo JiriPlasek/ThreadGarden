@@ -25,7 +25,9 @@
    * usage meter sits before it (hidden while nothing is known). With paired
    * machines, every connected machine's agents are listed (each opens on its
    * machine), and "Stop all work" stops the work of every connected machine.
-   * The list scrolls sideways by dragging or the mouse wheel (`dragScroll`).
+   * The list scrolls sideways by dragging its empty space or the mouse wheel
+   * (`dragScroll`). A drag on a chip moves it; from then on the user's order
+   * wins and new chips join at the end (`AgentsState.moveBefore`).
    * Each chip clips its own content: its title gives way, the machine and
    * project names keep capped widths, the badges and icons always fit.
    */
@@ -58,7 +60,7 @@
     <ul
       class="scroll-fade flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
       aria-label="Running agents"
-      use:dragScroll
+      use:dragScroll={{ onMove: agents.moveBefore, onDrop: agents.saveOrder }}
     >
       {#each agents.items as agent (chatKey(agent))}
         {@const project = namesOn.get(agent.machineId)?.get(agent.projectId) ?? baseName(agent.cwd)}
@@ -68,7 +70,7 @@
           : (scopeOf(agent.machineId).chats.get(agent.sessionId)?.running ??
             agent.runningTasks ??
             0)}
-        <li class="shrink-0">
+        <li class="shrink-0" data-reorder-key={chatKey(agent)}>
           <button
             type="button"
             class={cn(
