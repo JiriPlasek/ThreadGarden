@@ -29,6 +29,8 @@
   import { pasteLabel } from '@threadgarden/protocol';
   import {
     activeImages,
+    addSnippet as addSnippetTo,
+    type ChatSnippet,
     activePastes,
     labelForPaste,
     commandText,
@@ -466,6 +468,20 @@
     }
     saveDraft();
     updatePicker();
+  };
+
+  /**
+   * Add to chat: lines of a file become a badge at the caret (or the end), and
+   * the box takes the focus. False when the box takes nothing now.
+   */
+  export const addSnippet = async (snippet: ChatSnippet): Promise<boolean> => {
+    if (disabled || !editor) return false;
+    const added = addSnippetTo(attachments, snippet);
+    attachments = added.state;
+    await tick();
+    await insertText(`${added.label} `);
+    editorElement?.focus();
+    return true;
   };
 
   /** Shows `text` as the command notice (a control that finished later, e.g. `/logout`). */

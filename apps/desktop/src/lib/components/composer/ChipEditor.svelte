@@ -382,7 +382,7 @@
   }}
   onwheel={(e) => {
     const chip = chipOf(e);
-    if (chip?.dataset.kind !== 'paste') return;
+    if (chip?.dataset.kind !== 'paste' && chip?.dataset.kind !== 'snippet') return;
     if (!hovered) preview(chip);
     if (previewScroll) {
       e.preventDefault();
@@ -394,7 +394,11 @@
   <AttachmentPreview
     label={hovered.label}
     image={hovered.kind === 'image' ? attachments.images[hovered.number] : undefined}
-    text={hovered.kind === 'paste' ? attachments.pastes[hovered.number]?.text : undefined}
+    text={hovered.kind === 'paste'
+      ? attachments.pastes[hovered.number]?.text
+      : hovered.kind === 'snippet'
+        ? attachments.snippets?.[hovered.label]?.text
+        : undefined}
     missing={hovered.kind === 'image' && !attachments.images[hovered.number]}
     left={hovered.left}
     top={hovered.top}

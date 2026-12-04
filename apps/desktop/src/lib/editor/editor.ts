@@ -26,6 +26,7 @@ import {
   rectangularSelection,
 } from '@codemirror/view';
 import { languageFor } from './languages';
+import { linesOf, type LineSelection } from './selection';
 import { editorHighlight, editorTheme } from './theme';
 
 export { Text };
@@ -58,9 +59,15 @@ export type EditorOptions = {
   onChange: (text: Text, dirty: boolean) => void;
   onSave: () => void;
   onCursor: (line: number, column: number) => void;
+  /** Add to chat (Mod+Alt+K): the tab takes `selectedLines`. */
+  onAddToChat?: () => void;
 };
 
 export type EditorHandle = {
+  /** Scrolls lines `from`…`to` (1-based, kept to the file) into the middle and selects them. */
+  revealLines: (from: number, to: number) => void;
+  /** What Add to chat sends: the selection, or the cursor's line. */
+  selectedLines: () => LineSelection;
   /** Shows new text (a reload, Revert), keeping the scroll position; undo history starts over. */
   setText: (text: string) => void;
   setWrap: (on: boolean) => void;
@@ -75,6 +82,25 @@ export type EditorHandle = {
 };
 
 const readOnlyOf = (on: boolean): Extension => (on ? [EditorState.readOnly.of(true)] : []);
+
+/**
+ * Add to chat (`file-add-to-chat`). Matched on the key's name, so AltGr+K on a
+ * layout where it types a letter (Czech `ł`, as Ctrl+Alt on Windows) still types it.
+ */
+const addToChatKey = (handler: () => (() => void) | undefined) => ({
+  key: 'Mod-Alt-k',
+  preventDefault: true,
+  run: () => {
+    const h = handler();
+    h?.();
+    return h !== undefined;
+  },
+});
+
+const selectedIn = (view: EditorView): LineSelection => {
+  const { anchor, head } = view.state.selection.main;
+  return linesOf(view.state.doc, anchor, head);
+};
 
 const labelOf = (name: string, readOnly: boolean): Extension =>
   EditorView.contentAttributes.of({
@@ -156,6 +182,7 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
             return true;
           },
         },
+        addToChatKey(() => callbacks.onAddToChat),
       ]),
     ),
   ];
@@ -199,6 +226,16 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
   o.onCursor(line.number, head - line.from + 1);
 
   return {
+    revealLines: (from, to) => {
+      const doc = view.state.doc;
+      const first = doc.line(Math.min(Math.max(1, from), doc.lines));
+      const last = doc.line(Math.min(Math.max(first.number, to), doc.lines));
+      view.dispatch({
+        selection: { anchor: first.from, head: last.to },
+        effects: EditorView.scrollIntoView(first.from, { y: 'center' }),
+      });
+    },
+    selectedLines: () => selectedIn(view),
     setText: (text) => {
       const top = view.scrollDOM.scrollTop;
       const at = view.state.selection.main.head;
@@ -237,7 +274,13 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       view.requestMeasure({ read: () => null, write: () => (view.scrollDOM.scrollTop = v) });
     },
     destroy: () => {
-      callbacks = { ...callbacks, onChange: () => {}, onSave: () => {}, onCursor: () => {} };
+      callbacks = {
+        ...callbacks,
+        onChange: () => {},
+        onSave: () => {},
+        onCursor: () => {},
+        onAddToChat: undefined,
+      };
       view.destroy();
     },
   };
@@ -251,9 +294,16 @@ export type DiffOptions = {
   before: string | null;
   after: string;
   layout: 'unified' | 'split';
+  /** Add to chat (Mod+Alt+K): the tab takes `selectedLines`. */
+  onAddToChat?: () => void;
 };
 
 export type DiffHandle = {
+  /**
+   * What Add to chat sends: the selection (or the cursor's line) of the side
+   * last used. One column shows the file as it is now (`after`).
+   */
+  selectedLines: () => LineSelection & { side: 'before' | 'after' };
   scrollTop: number;
   destroy: () => void;
 };
@@ -261,11 +311,18 @@ export type DiffHandle = {
 /** A read-only diff: unified (one column, the old lines above the new) or side by side. */
 export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
   const language = await languageFor(o.path);
-  const sideOf = (label: string): Extension => [
+  let onAddToChat = o.onAddToChat;
+  /** The side the user last selected in or focused (side by side). */
+  let lastSide: 'before' | 'after' = 'after';
+  const sideOf = (label: string, side: 'before' | 'after' = 'after'): Extension => [
     basics(),
     language ?? [],
     EditorState.readOnly.of(true),
     EditorView.contentAttributes.of({ 'aria-label': label }),
+    EditorView.updateListener.of((u) => {
+      if (u.selectionSet || (u.focusChanged && u.view.hasFocus)) lastSide = side;
+    }),
+    Prec.highest(keymap.of([addToChatKey(() => onAddToChat)])),
   ];
   if (o.layout === 'unified' || o.before === null) {
     const view = new EditorView({
@@ -289,19 +346,23 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
       }),
     });
     return {
+      selectedLines: () => ({ ...selectedIn(view), side: 'after' }),
       get scrollTop() {
         return view.scrollDOM.scrollTop;
       },
       set scrollTop(v: number) {
         view.requestMeasure({ read: () => null, write: () => (view.scrollDOM.scrollTop = v) });
       },
-      destroy: () => view.destroy(),
+      destroy: () => {
+        onAddToChat = undefined;
+        view.destroy();
+      },
     };
   }
   const merge = new MergeView({
     parent: o.parent,
-    a: { doc: o.before, extensions: sideOf(`${o.name} before`) },
-    b: { doc: o.after, extensions: sideOf(`${o.name} now`) },
+    a: { doc: o.before, extensions: sideOf(`${o.name} before`, 'before') },
+    b: { doc: o.after, extensions: sideOf(`${o.name} now`, 'after') },
     gutter: true,
     highlightChanges: false,
     collapseUnchanged: COLLAPSE,
@@ -311,12 +372,19 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
   merge.dom.style.height = '100%';
   merge.dom.style.overflow = 'auto';
   return {
+    selectedLines: () => ({
+      ...selectedIn(lastSide === 'before' ? merge.a : merge.b),
+      side: lastSide,
+    }),
     get scrollTop() {
       return merge.dom.scrollTop;
     },
     set scrollTop(v: number) {
       requestAnimationFrame(() => (merge.dom.scrollTop = v));
     },
-    destroy: () => merge.destroy(),
+    destroy: () => {
+      onAddToChat = undefined;
+      merge.destroy();
+    },
   };
 };

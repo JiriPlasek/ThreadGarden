@@ -1,0 +1,206 @@
+import type { ChatItem } from '@threadgarden/protocol';
+import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { openFile, openPanel, renderChat } from './chat-harness';
+import { diffs, editors, resetFakes } from './fake-editor';
+
+vi.mock('../../src/lib/editor/load', () => import('./fake-editor'));
+vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
+vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
+
+beforeEach(() => resetFakes());
+
+const CWD = '/work/alpha';
+
+const call = (
+  id: string,
+  name: string,
+  input: Record<string, unknown>,
+  over: Partial<Extract<ChatItem, { kind: 'toolCall' }>> = {},
+): ChatItem => ({
+  kind: 'toolCall',
+  id,
+  toolUseId: `tu-${id}`,
+  name: `mcp__threadgarden__${name}`,
+  input,
+  status: 'ok',
+  resultText: 'Shown to the user as a button.',
+  parentToolUseId: null,
+  ...over,
+});
+
+const text = (id: string, markdown: string): ChatItem => ({
+  kind: 'assistantText',
+  id,
+  markdown,
+  streaming: false,
+});
+
+const tabs = () => screen.getByRole('tablist', { name: 'Chat and files' });
+
+describe('suggestion cards', () => {
+  it('shows "Open path:lines" with the reason, and a click opens the file at those lines', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({
+      items: [
+        call('c1', 'suggest_open', {
+          path: 'src/a.ts',
+          line: 1,
+          endLine: 1,
+          reason: 'The constant',
+        }),
+      ],
+    });
+    const card = await screen.findByRole('button', { name: /Open src\/a\.ts:1/ });
+    expect(card.textContent).toContain('The constant');
+    // Nothing opened by itself.
+    expect(screen.queryByRole('tablist', { name: 'Chat and files' })).toBeNull();
+    await user.click(card);
+    await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'a.ts' })).toBeTruthy());
+    await waitFor(() => expect(editors.at(-1)?.revealed).toEqual([{ from: 1, to: 1 }]));
+  });
+
+  it('takes an absolute path inside the folder', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({
+      items: [call('c1', 'suggest_open', { path: `${CWD}/src/b.ts`, line: 1 })],
+    });
+    await user.click(await screen.findByRole('button', { name: /Open src\/b\.ts:1/ }));
+    await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'b.ts' })).toBeTruthy());
+  });
+
+  it("says so when the file isn't there, and opens nothing", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({ items: [call('c1', 'suggest_open', { path: 'src/gone.ts' })] });
+    await user.click(await screen.findByRole('button', { name: /Open src\/gone\.ts/ }));
+    expect(await screen.findByText(/src\/gone\.ts isn't in this chat's folder/)).toBeTruthy();
+    expect(screen.queryByRole('tablist', { name: 'Chat and files' })).toBeNull();
+  });
+
+  it('a refused suggestion shows why, with nothing to click', async () => {
+    await renderChat({
+      items: [
+        call(
+          'c1',
+          'suggest_open',
+          { path: '../secret.ts' },
+          { status: 'error', resultText: "../secret.ts is outside this chat's folder." },
+        ),
+      ],
+    });
+    expect(await screen.findByText(/outside this chat's folder/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Open \.\.\/secret/ })).toBeNull();
+  });
+
+  it('a diff suggestion opens the diff tab', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({
+      items: [call('c1', 'suggest_diff', { path: 'src/a.ts', reason: 'What changed' })],
+    });
+    await user.click(await screen.findByRole('button', { name: /Open changes to src\/a\.ts/ }));
+    await waitFor(() => expect(diffs.at(-1)?.options.path).toBe('src/a.ts'));
+  });
+});
+
+describe('path links', () => {
+  it("a path in Claude's text opens the file; a missing one says so", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({
+      items: [text('t1', 'See `src/b.ts:1` and src/nope.ts, or https://example.com/src/a.ts.')],
+    });
+    const link = await screen.findByRole('link', { name: 'src/b.ts:1' });
+    expect(screen.queryByRole('link', { name: 'src/a.ts' })).toBeNull();
+    await user.click(link);
+    await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'b.ts' })).toBeTruthy());
+    await waitFor(() => expect(editors.at(-1)?.revealed).toEqual([{ from: 1, to: 1 }]));
+
+    await user.click(screen.getByRole('link', { name: 'src/nope.ts' }));
+    expect(await screen.findByText(/src\/nope\.ts isn't in this chat's folder/)).toBeTruthy();
+  });
+
+  it("links paths in a tool's output", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({
+      items: [
+        {
+          kind: 'toolCall',
+          id: 'g1',
+          toolUseId: 'tu-g1',
+          name: 'Bash',
+          input: { command: 'grep -n a src' },
+          status: 'ok',
+          resultText: 'src/a.ts:1:export const a = 1;',
+          parentToolUseId: null,
+        },
+      ],
+    });
+    await user.click(await screen.findByRole('button', { name: /grep -n a src/ }));
+    await user.click(await screen.findByRole('link', { name: 'src/a.ts:1' }));
+    await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'a.ts' })).toBeTruthy());
+  });
+});
+
+describe('Add to chat', () => {
+  const composerBox = () => screen.getByRole('textbox', { name: 'Message' });
+
+  it('Ctrl+Alt+K puts the selection in the composer as a badge, sent as a quoted block', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await renderChat();
+    server.handlers['chat.send'] = () => ({});
+    await openPanel(user);
+    const editor = await openFile(user, 'src/a.ts');
+    // An unsaved edit: what is sent is what the user sees.
+    editor.selection = { from: 1, to: 2, text: 'export const a = 2;\nmore' };
+    await fireEvent.keyDown(editor.textarea, {
+      key: 'k',
+      code: 'KeyK',
+      ctrlKey: true,
+      altKey: true,
+    });
+    const chip = await waitFor(() => {
+      const c = composerBox().querySelector('[data-kind="snippet"]');
+      expect(c).toBeTruthy();
+      return c!;
+    });
+    expect(chip.textContent).toBe('[src/a.ts:1-2]');
+    // The chat is in front, its composer focused.
+    expect(document.activeElement).toBe(composerBox());
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    const sent = (server.calls('chat.send')[0]!.params as { text: string }).text;
+    expect(sent).toContain('src/a.ts:1-2\n```ts\nexport const a = 2;\nmore\n```');
+  });
+
+  it("takes the cursor's line from the right-click menu", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat();
+    await openPanel(user);
+    const editor = await openFile(user, 'src/a.ts');
+    await fireEvent.contextMenu(editor.textarea);
+    await user.click(await screen.findByRole('menuitem', { name: /Add to chat/ }));
+    await waitFor(() =>
+      expect(composerBox().querySelector('[data-kind="snippet"]')?.textContent).toBe(
+        '[src/a.ts:1]',
+      ),
+    );
+  });
+
+  it('takes either side of a diff', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({
+      items: [call('c1', 'suggest_diff', { path: 'src/a.ts' })],
+    });
+    await user.click(await screen.findByRole('button', { name: /Open changes to src\/a\.ts/ }));
+    await waitFor(() => expect(diffs.at(-1)).toBeTruthy());
+    diffs.at(-1)!.selection = { side: 'before', from: 1, to: 1, text: 'export const a = 0;' };
+    const box = document.querySelector<HTMLElement>('[data-fake-diff]')!;
+    await fireEvent.keyDown(box, { key: 'k', code: 'KeyK', ctrlKey: true, altKey: true });
+    await waitFor(() =>
+      expect(composerBox().querySelector('[data-kind="snippet"]')?.textContent).toBe(
+        '[src/a.ts:1 (before)]',
+      ),
+    );
+  });
+});

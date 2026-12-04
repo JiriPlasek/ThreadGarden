@@ -362,6 +362,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Go to a line',
   },
   {
+    // Claude in Threadgarden: FileTab and DiffTab (the editor's keymap, `editor.ts`).
+    id: 'file-add-to-chat',
+    group: 'Files',
+    combos: [['Mod', 'Alt', 'K']],
+    description: "Add the selected lines (or the cursor's line) to the chat",
+  },
+  {
     id: 'file-tree-move',
     group: 'Files',
     combos: [['Up'], ['Down']],

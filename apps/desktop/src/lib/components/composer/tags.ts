@@ -24,20 +24,94 @@ export const labelForPaste = (number: number, paste: Paste): string => {
   }
   return `[Pasted text #${number} +${lines} lines]`;
 };
+/**
+ * Lines of a file sent from the editor (Add to chat): 1-based and inclusive,
+ * the text as the user saw it (unsaved edits too). `side`: the old side of a diff.
+ */
+export type ChatSnippet = {
+  path: string;
+  from: number;
+  to: number;
+  text: string;
+  side?: 'before';
+};
 /** Registries retain removed attachments until send, so native undo can recover them. */
 export type AttachmentsState = {
   images: Record<number, ImageRef>;
   pastes: Record<number, Paste>;
   nextImage: number;
   nextPaste: number;
+  /** Add to chat's snippets, by their tag (`[src/a.ts:5-9]`). */
+  snippets?: Record<string, ChatSnippet>;
 };
 export type ComposerDraft = { text: string; attachments: AttachmentsState };
 export type Tag = {
   start: number;
   end: number;
   label: string;
+  /** 0 for a snippet (its tag is its key). */
   number: number;
-  kind: 'image' | 'paste';
+  kind: 'image' | 'paste' | 'snippet';
+};
+
+// ── Add to chat ───────────────────────────────────────────────────────────
+
+/** A snippet carries at most this many lines (spec: "up to 200 lines"). */
+export const SNIPPET_MAX_LINES = 200;
+
+const rangeText = (s: ChatSnippet): string => (s.from === s.to ? `${s.from}` : `${s.from}-${s.to}`);
+
+/** The badge: `[src/greet.ts:5-9]`, `[src/greet.ts:5-9 (before)]` for a diff's old side. */
+export const snippetLabel = (s: ChatSnippet): string =>
+  `[${s.path}:${rangeText(s)}${s.side ? ' (before)' : ''}]`;
+
+const SNIPPET_TAG = /\[[^[\]\n]+?:\d+(?:-\d+)? ?(?:\(before\))?\]/g;
+
+/** The snippet badges in `text` that stand for one of `state`'s snippets. */
+export const snippetTagsIn = (text: string, state: AttachmentsState): Tag[] =>
+  state.snippets
+    ? [...text.matchAll(SNIPPET_TAG)]
+        .filter((m) => state.snippets![m[0]])
+        .map((m) => ({
+          start: m.index,
+          end: m.index + m[0].length,
+          label: m[0],
+          number: 0,
+          kind: 'snippet' as const,
+        }))
+    : [];
+
+/** `s` kept to its first `SNIPPET_MAX_LINES` lines, its range saying so. */
+const capped = (s: ChatSnippet): ChatSnippet => {
+  const lines = s.text.split('\n');
+  const to = Math.min(s.to, s.from + SNIPPET_MAX_LINES - 1);
+  if (lines.length <= SNIPPET_MAX_LINES && to === s.to) return s;
+  return { ...s, to, text: lines.slice(0, SNIPPET_MAX_LINES).join('\n') };
+};
+
+/** `state` with the snippet added (cut to 200 lines), and the badge that stands for it. */
+export const addSnippet = (
+  state: AttachmentsState,
+  snippet: ChatSnippet,
+): { state: AttachmentsState; label: string } => {
+  const s = capped(snippet);
+  const label = snippetLabel(s);
+  return { state: { ...state, snippets: { ...state.snippets, [label]: s } }, label };
+};
+
+/**
+ * What a snippet becomes in the message (spec: "a quoted snippet headed by its
+ * path and lines"): the path and lines, then the text in a code fence longer
+ * than any run of backticks in it, named by the file's extension.
+ */
+export const snippetBlock = (s: ChatSnippet): string => {
+  const runs = s.text.match(/`+/g) ?? [];
+  const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
+  const name = s.path.slice(s.path.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  const lang = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  const head = `${s.path}:${rangeText(s)}${s.side ? ' (before the changes)' : ''}`;
+  return `${head}\n${fence}${lang}\n${s.text}\n${fence}`;
 };
 
 export const tagsIn = (text: string): Tag[] =>
@@ -89,6 +163,24 @@ export const expandPastes = (text: string, state: AttachmentsState): string => {
     start = tag.end;
   }
   return out + text.slice(start);
+};
+
+/**
+ * Pastes and snippets expanded, each from its own tag in `text` (so a pasted
+ * text that reads like a badge stays as pasted).
+ */
+const expandSnippets = (text: string, state: AttachmentsState): string => {
+  const snippets = snippetTagsIn(text, state);
+  if (snippets.length === 0) return expandPastes(text, state);
+  let out = '';
+  let start = 0;
+  for (const tag of snippets) {
+    out +=
+      expandPastes(text.slice(start, tag.start), state) +
+      `\n\n${snippetBlock(state.snippets![tag.label]!)}\n\n`;
+    start = tag.end;
+  }
+  return out + expandPastes(text.slice(start), state);
 };
 
 /** The box holds a `!` command: its text starts with `!` (after leading spaces). */
@@ -153,7 +245,7 @@ export const outgoing = (
   text: string,
   state: AttachmentsState,
 ): { text: string; images: ImageRef[] } => ({
-  text: expandPastes(text, state),
+  text: expandSnippets(text, state),
   images: activeImages(text, state).map(([number, image]) => ({ ...image, number })),
 });
 
