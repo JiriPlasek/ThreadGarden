@@ -33,6 +33,17 @@ import {
   McpStateSchema,
 } from './mcp.js';
 import { ClaudeAccountSchema } from './claude-login.js';
+import {
+  BaselineSourceSchema,
+  FILE_TEXT_MAX,
+  FILE_WATCH_MAX,
+  FileBaselineSchema,
+  FileChangesSchema,
+  FileContentSchema,
+  FileListingSchema,
+  FilePathSchema,
+  FileVersionSchema,
+} from './files.js';
 import { ContinuationLinksSchema } from './continuation.js';
 import {
   ShellRunSchema,
@@ -915,6 +926,41 @@ export const methods = {
   'shell.stop': def(z.object({ runId: z.string() }), empty),
   /** The chat's command (running or the last one that ended) with its scrollback; null when none. */
   'shell.get': def(sessionIdOnly, z.object({ view: ShellViewSchema.nullable() })),
+  // ── files in a chat (protocol 17) ──────────────────────────────────────────
+  // Behind the `files` capability; open to paired devices. Paths are relative to
+  // the chat's working folder (`/` separators, `''` the folder). Errors: `FILES_ERRORS`.
+  /** A folder's entries, folders first. */
+  'files.list': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileListingSchema),
+  /** A file's content: text (up to `FILE_TEXT_MAX`), an image, or a binary note. */
+  'files.read': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileContentSchema),
+  /**
+   * Saves text (in the read's line ending). Refused with `CHANGED_ON_DISK` unless the
+   * file is still at `version` (null: the file must not exist). Atomic.
+   */
+  'files.write': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      content: z.string().max(FILE_TEXT_MAX),
+      version: FileVersionSchema.nullable(),
+    }),
+    z.object({ version: FileVersionSchema }),
+  ),
+  /** The files the chat changed, and (in a git repo) everything changed since it started. */
+  'files.changes': def(sessionIdOnly, FileChangesSchema),
+  /** The earlier version a diff compares with. */
+  'files.baseline': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema, source: BaselineSourceSchema }),
+    FileBaselineSchema,
+  ),
+  /**
+   * The files this connection has open in the chat: replaces the set (empty clears it).
+   * Each change on disk to one of them sends `files.changed`.
+   */
+  'files.watch': def(
+    z.object({ sessionId: z.string(), paths: z.array(FilePathSchema).max(FILE_WATCH_MAX) }),
+    empty,
+  ),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),

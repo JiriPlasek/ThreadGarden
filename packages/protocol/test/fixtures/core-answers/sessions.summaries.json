@@ -2,9 +2,7 @@
   "cases": [
     {
       "params": {
-        "sessionIds": [
-          "s1"
-        ]
+        "sessionIds": ["s1"]
       },
       "result": {
         "items": []

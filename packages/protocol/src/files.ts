@@ -1,0 +1,141 @@
+import { z } from 'zod';
+
+/**
+ * Files in a chat (protocol 17): browse, read and save the files of a chat's
+ * project, the files it changed, and change notices for the files a client
+ * has open. Design: docs/superpowers/specs/2026-12-04-files-in-chat-design.md.
+ *
+ * Every path is relative to the chat's working folder, with `/` separators
+ * on every platform; `''` is the folder itself. The service resolves it
+ * (symlinks too) and refuses anything that ends up outside the folder.
+ */
+
+/** Advertised in `hello` by a service that serves `files.*` (protocol 17). */
+export const FILES_CAPABILITY = 'files';
+
+export const FILES_ERRORS = {
+  notFound: 'NOT_FOUND',
+  notAFolder: 'NOT_A_FOLDER',
+  notAFile: 'NOT_A_FILE',
+  /** The path resolves (symlinks included) to somewhere outside the chat's folder. */
+  outsideProject: 'OUTSIDE_PROJECT',
+  permission: 'PERMISSION',
+  /** Bigger than `FILE_TEXT_MAX` (text) or `FILE_IMAGE_MAX` (images). */
+  tooLarge: 'TOO_LARGE',
+  /** `files.write`: the file is not the version the client loaded (or exists when `version` is null). */
+  changedOnDisk: 'CHANGED_ON_DISK',
+  /** The chat is unknown here, or has no working folder. */
+  noProject: 'NO_PROJECT',
+} as const;
+
+/** Largest text file `files.read` returns and `files.write` accepts, in bytes (UTF-8). */
+export const FILE_TEXT_MAX = 5 * 1024 * 1024;
+/** Largest image `files.read` returns, in bytes. */
+export const FILE_IMAGE_MAX = 10 * 1024 * 1024;
+/** Most entries one `files.list` returns; the rest are cut (`truncated`). */
+export const FILE_LIST_MAX = 5000;
+/** Most paths one `files.watch` may hold for a chat. */
+export const FILE_WATCH_MAX = 100;
+/** Longest relative path. */
+export const FILE_PATH_MAX = 4096;
+
+export const FilePathSchema = z.string().max(FILE_PATH_MAX);
+
+/**
+ * A file's version: opaque, compared for equality only. Changes whenever the
+ * content may have changed (the service builds it from mtime, size and a hash).
+ */
+export const FileVersionSchema = z.string().min(1).max(200);
+
+export const FileEntrySchema = z.object({
+  name: z.string(),
+  kind: z.enum(['file', 'folder', 'symlink']),
+  /** Bytes, for files. */
+  size: z.number().int().nonnegative().optional(),
+  mtimeMs: z.number(),
+  /** Matched by the project's `.gitignore` (or is `.git` / `node_modules`): hidden unless "Show hidden". */
+  ignored: z.boolean(),
+});
+export type FileEntry = z.infer<typeof FileEntrySchema>;
+
+export const FileListingSchema = z.object({
+  path: FilePathSchema,
+  /** Folders first, then files, each by name. */
+  entries: z.array(FileEntrySchema),
+  truncated: z.boolean(),
+});
+export type FileListing = z.infer<typeof FileListingSchema>;
+
+/** What `files.read` returns: text to show and edit, an image, or a note that it is neither. */
+export const FileContentSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('text'),
+    content: z.string(),
+    version: FileVersionSchema,
+    size: z.number().int().nonnegative(),
+    /** The file's line ending; `files.write` content must use it again. */
+    eol: z.enum(['lf', 'crlf']),
+    /** Not valid UTF-8: shown with replacement characters, read-only. */
+    lossy: z.boolean(),
+  }),
+  z.object({
+    kind: z.literal('image'),
+    mime: z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml']),
+    base64: z.string(),
+    version: FileVersionSchema,
+    size: z.number().int().nonnegative(),
+  }),
+  z.object({
+    kind: z.literal('binary'),
+    version: FileVersionSchema,
+    size: z.number().int().nonnegative(),
+  }),
+]);
+export type FileContent = z.infer<typeof FileContentSchema>;
+
+export const ChangedFileSchema = z.object({
+  path: FilePathSchema,
+  change: z.enum(['modified', 'added', 'deleted']),
+  /** When it last changed (ms), for "most recent first". */
+  at: z.number(),
+});
+export type ChangedFile = z.infer<typeof ChangedFileSchema>;
+
+export const FileChangesSchema = z.object({
+  /** Files changed by the chat's edit tool calls, its sub-agents' included (worktree paths left out). */
+  edited: z.array(ChangedFileSchema),
+  /**
+   * Everything that differs from the commit checked out when the chat started
+   * (or when the service first saw it: `since`), committed or not. Null when
+   * the folder isn't a git repo.
+   */
+  sinceStart: z
+    .object({
+      commit: z.string(),
+      since: z.number(),
+      files: z.array(ChangedFileSchema),
+    })
+    .nullable(),
+});
+export type FileChanges = z.infer<typeof FileChangesSchema>;
+
+/** Which earlier version a diff compares with. */
+export const BaselineSourceSchema = z.enum(['edited', 'sinceStart']);
+export type BaselineSource = z.infer<typeof BaselineSourceSchema>;
+
+export const FileBaselineSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('text'), content: z.string(), lossy: z.boolean() }),
+  /** The file didn't exist before (an added file): compare with nothing. */
+  z.object({ kind: z.literal('absent') }),
+  /** No earlier version is known (an older chat's first edit not recorded). */
+  z.object({ kind: z.literal('unknown') }),
+  z.object({ kind: z.literal('binary') }),
+]);
+export type FileBaseline = z.infer<typeof FileBaselineSchema>;
+
+/** `files.changed`: a watched file changed on disk (`version` null: it was deleted). */
+export const FileChangedEventSchema = z.object({
+  sessionId: z.string(),
+  path: FilePathSchema,
+  version: FileVersionSchema.nullable(),
+});

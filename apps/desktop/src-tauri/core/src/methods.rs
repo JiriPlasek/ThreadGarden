@@ -439,6 +439,13 @@ pub const REFUSED: &[&str] = &[
     "shell.resize",
     "shell.stop",
     "shell.get",
+    // A chat's files: the phone's own core has no chats (the phone asks the chat's machine).
+    "files.list",
+    "files.read",
+    "files.write",
+    "files.changes",
+    "files.baseline",
+    "files.watch",
     // Signing in to Claude happens on a machine's own Claude Code: the phone's own core has none.
     "claude.account",
     "claude.signIn",
