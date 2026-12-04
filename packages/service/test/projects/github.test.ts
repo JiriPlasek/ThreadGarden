@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  toolsFrom,
   createRepo,
   githubStatus,
   listRepos,
@@ -369,5 +370,28 @@ describe('originOf', () => {
       bigOrigin,
     ]);
     expect(await originOf(plain, '/plain')).toBeNull();
+  });
+});
+
+describe('the gh and git the projects run', () => {
+  it('a program not found on PATH is NOT_FOUND, never a bare name run in the folder', async () => {
+    const tools = toolsFrom(() => undefined);
+    expect(await tools.run('git', ['--version'], { cwd: tmpdir(), timeoutMs: 5000 })).toEqual({
+      code: 127,
+      stdout: '',
+      stderr: 'command not found',
+    });
+    expect((await tools.spawn('gh', ['--version'], { cwd: tmpdir() }).done).code).toBe(127);
+  });
+
+  it('runs the full path it was given', async () => {
+    const seen: string[] = [];
+    const tools = toolsFrom((cmd) => {
+      seen.push(cmd);
+      return process.execPath;
+    });
+    const r = await tools.run('git', ['-p', '"ran"'], { cwd: tmpdir(), timeoutMs: 10000 });
+    expect(r).toMatchObject({ code: 0, stdout: 'ran\n' });
+    expect(seen).toEqual(['git']);
   });
 });
