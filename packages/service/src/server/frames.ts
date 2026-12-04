@@ -23,6 +23,14 @@ export const serveFrames = (
     report(err: unknown): void;
   },
 ): void => {
+  const ctx: HandlerCtx = {
+    ...opts.ctx,
+    send: (e) => sendFrame(ws, e),
+    onClose: (cb) => {
+      if (ws.readyState === ws.CLOSED) cb();
+      else ws.once('close', cb);
+    },
+  };
   ws.on('message', (data) => {
     if (ws.readyState !== ws.OPEN) return;
     let req: Request;
@@ -41,7 +49,7 @@ export const serveFrames = (
       return;
     }
     void opts.router
-      .dispatch(req, { ...opts.ctx })
+      .dispatch(req, { ...ctx })
       .catch((err: unknown): Response => {
         opts.report(err);
         return { id, error: { code: 'INTERNAL', message: 'Internal error' } };

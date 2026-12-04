@@ -242,6 +242,8 @@ export interface AgentAdapter {
     agentId: string,
     o?: PageOptions & HistoryOptions,
   ): Promise<SessionMessage[]>;
+  /** The ids of a chat's sub-agent transcripts (Claude's `subagents` folder); none for Codex. */
+  listSubagents?(id: string, o?: HistoryOptions): Promise<string[]>;
   forkSession(id: string, o: { upToMessageId?: string }): Promise<{ sessionId: string }>;
   /**
    * Protocol 9: copies a chat's local transcript (and its subagents') into

@@ -196,6 +196,12 @@ export type LiveSessionDeps = {
   onLimitError?: (sessionId: string) => void;
   /** Assistant output, including streaming response starts, for reconciling a previous API refusal. */
   onAssistantMessage?: (sessionId: string, message: unknown) => void;
+  /**
+   * Every SDK message of the process, with the chat's folder, before anything
+   * else looks at it (files in a chat snapshot a file an edit call is about
+   * to change). Must be cheap; a throw is reported.
+   */
+  onMessage?: (sessionId: string, cwd: string, m: SDKMessage) => void;
   /** A `result` arrived (every turn end, before `onTurnEnded`). A throw is reported. */
   onTurnResult?: (sessionId: string) => void;
   /**
@@ -1158,6 +1164,8 @@ export class LiveSession {
 
   private handle(m: SDKMessage): void {
     if (this.isAppendEcho(m)) return;
+    if (this.deps.onMessage)
+      this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
     // cannot handle still updates the task list.
     this.guard('task tracking', () => {

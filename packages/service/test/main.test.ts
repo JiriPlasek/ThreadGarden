@@ -113,6 +113,7 @@ describe('startService', () => {
         'claude-login',
         'shell',
         'title-suggest',
+        'files',
       ],
     });
     const renamed = (await rpc(svc.port, svc.token, 'machine.rename', { name: ' Den ' })) as {

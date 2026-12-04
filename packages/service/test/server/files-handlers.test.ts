@@ -1,0 +1,263 @@
+/** files.* against the real service wiring, a fake adapter and a real temp project. */
+import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path, { join } from 'node:path';
+import {
+  FILES_CAPABILITY,
+  FILES_ERRORS,
+  PROTOCOL_VERSION,
+  type FileChanges,
+  type FileContent,
+  type FileListing,
+} from '@threadgarden/protocol';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { FileIndex } from '../../src/files/file-index.js';
+import { ChatFiles } from '../../src/files/changes.js';
+import { resolveInProject } from '../../src/files/project-path.js';
+import { FILE_TABLES, FilesStore } from '../../src/files/store.js';
+import { FileWatches } from '../../src/files/watch.js';
+import { startService, type ServiceHandle } from '../../src/main.js';
+import { registerFileHandlers } from '../../src/server/handlers/files.js';
+import { Router, type HandlerCtx } from '../../src/server/router.js';
+import type { SessionMessage } from '../../src/sdk/adapter.js';
+import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { eventually, TestClient } from '../e2e/ws-client.js';
+import { put, tmpProject } from '../files/helpers.js';
+import { DatabaseSync } from 'node:sqlite';
+
+let dir: string;
+let svc: ServiceHandle | undefined;
+const clients: TestClient[] = [];
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'threadgarden-files-svc-'));
+});
+afterEach(async () => {
+  for (const c of clients.splice(0)) await c.close();
+  await svc?.close();
+  svc = undefined;
+  await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+const T0 = Date.parse('2026-12-01T10:00:00Z');
+
+const withChat = (adapter: FakeAdapter, sessionId: string, cwd: string, messages: unknown[] = []) =>
+  adapter.sessions.set(sessionId, {
+    info: { sessionId, summary: `Chat ${sessionId}`, lastModified: T0, fileSize: 100, cwd },
+    messages: messages as SessionMessage[],
+  });
+
+const start = async (adapter: FakeAdapter) => {
+  svc = await startService({
+    dataDir: join(dir, 'data'),
+    claudeConfigDir: join(dir, 'claude-missing'),
+    adapter,
+    claude: { path: '/bin/claude', version: '2.1.314' },
+    installSignalHandlers: false,
+  });
+  return svc;
+};
+
+const connect = async (s: ServiceHandle): Promise<TestClient> => {
+  const c = await TestClient.connect(s.port, s.token);
+  clients.push(c);
+  await c.call('hello', { protocolVersion: PROTOCOL_VERSION, client: 't' });
+  return c;
+};
+
+describe('files.* in the service', () => {
+  it('offers the files capability', async () => {
+    const adapter = new FakeAdapter();
+    const s = await start(adapter);
+    const c = await connect(s);
+    const hello = await c.call<{ machine: { capabilities: string[] } }>('hello', {
+      protocolVersion: PROTOCOL_VERSION,
+      client: 't',
+    });
+    expect(hello.machine.capabilities).toContain(FILES_CAPABILITY);
+  });
+
+  it("lists, reads and saves a chat's files, and refuses a stale save", async () => {
+    const root = tmpProject();
+    put(root, 'src/a.ts', 'one\r\n');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const top = await c.call<FileListing>('files.list', { sessionId: 'chat-1', path: '' });
+    expect(top.entries.map((e) => e.name)).toEqual(['src']);
+    const read = await c.call<FileContent>('files.read', { sessionId: 'chat-1', path: 'src/a.ts' });
+    expect(read).toMatchObject({ kind: 'text', content: 'one\r\n', eol: 'crlf' });
+    if (read.kind !== 'text') throw new Error('text');
+
+    // Claude edits the file meanwhile: the user's save is refused.
+    writeFileSync(path.join(root, 'src', 'a.ts'), 'claude\r\n');
+    const stale = await c.raw('files.write', {
+      sessionId: 'chat-1',
+      path: 'src/a.ts',
+      content: 'mine\r\n',
+      version: read.version,
+    });
+    expect(stale.error?.code).toBe(FILES_ERRORS.changedOnDisk);
+    expect(readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('claude\r\n');
+
+    const fresh = await c.call<FileContent>('files.read', {
+      sessionId: 'chat-1',
+      path: 'src/a.ts',
+    });
+    const saved = await c.call<{ version: string }>('files.write', {
+      sessionId: 'chat-1',
+      path: 'src/a.ts',
+      content: 'mine\r\n',
+      version: fresh.version,
+    });
+    expect(saved.version).not.toBe(fresh.version);
+    expect(readFileSync(path.join(root, 'src', 'a.ts'), 'utf8')).toBe('mine\r\n');
+  });
+
+  it('answers NO_PROJECT for a chat it does not know, OUTSIDE_PROJECT for a path out', async () => {
+    const root = tmpProject();
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    expect((await c.raw('files.list', { sessionId: 'nope', path: '' })).error?.code).toBe(
+      FILES_ERRORS.noProject,
+    );
+    expect((await c.raw('files.read', { sessionId: 'chat-1', path: '../x' })).error?.code).toBe(
+      FILES_ERRORS.outsideProject,
+    );
+  });
+
+  it('lists the files the chat edited from its transcript', async () => {
+    const root = tmpProject();
+    put(root, 'src/a.ts', 'x');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root, [
+      {
+        type: 'assistant',
+        uuid: 'a1',
+        session_id: 'chat-1',
+        timestamp: new Date(T0).toISOString(),
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 't1',
+              name: 'Edit',
+              input: { file_path: join(root, 'src', 'a.ts') },
+            },
+          ],
+        },
+        parent_tool_use_id: null,
+      },
+    ]);
+    const c = await connect(await start(adapter));
+    const changes = await c.call<FileChanges>('files.changes', { sessionId: 'chat-1' });
+    expect(changes.edited).toEqual([{ path: 'src/a.ts', change: 'modified', at: T0 }]);
+    expect(changes.sinceStart).toBeNull();
+  });
+
+  it('sends files.changed to the watching connection only', async () => {
+    const root = tmpProject();
+    const file = put(root, 'a.ts', '1');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const s = await start(adapter);
+    const watcher = await connect(s);
+    const other = await connect(s);
+    await watcher.call('files.watch', { sessionId: 'chat-1', paths: ['a.ts'] });
+    writeFileSync(file, '22');
+    const event = await eventually(
+      () => watcher.events.find((e) => e.event === 'files.changed'),
+      10_000,
+    );
+    expect(event?.data).toMatchObject({ sessionId: 'chat-1', path: 'a.ts' });
+    expect(other.events.filter((e) => e.event === 'files.changed')).toEqual([]);
+  });
+
+  it('snapshots a file when a live turn starts editing it (its baseline)', async () => {
+    const root = tmpProject();
+    const file = put(root, 'a.ts', 'before\n');
+    const adapter = new FakeAdapter();
+    const c = await connect(await start(adapter));
+    const { sessionId } = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: root,
+      text: 'edit it',
+    });
+    const live = adapter.lastSession();
+    live.emit({
+      type: 'assistant',
+      session_id: sessionId,
+      uuid: 'u1',
+      parent_tool_use_id: null,
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu1',
+            name: 'Edit',
+            input: { file_path: file, old_string: 'before', new_string: 'after' },
+          },
+        ],
+      },
+    } as never);
+    await eventually(async () => {
+      const b = await c.call<{ kind: string; content?: string }>('files.baseline', {
+        sessionId,
+        path: 'a.ts',
+        source: 'edited',
+      });
+      return b.kind === 'text' && b.content === 'before\n';
+    }, 10_000);
+  });
+});
+
+describe('files.watch and the connection', () => {
+  it("drops the connection's watches when it closes", async () => {
+    const root = tmpProject();
+    put(root, 'a.ts');
+    const db = new DatabaseSync(':memory:');
+    db.exec(FILE_TABLES);
+    const watches = new FileWatches({
+      resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
+    });
+    const router = new Router();
+    registerFileHandlers(router, {
+      index: new FileIndex(),
+      files: {
+        cwdOf: async () => root,
+        chatFiles: new ChatFiles({
+          store: new FilesStore(db),
+          transcripts: { main: async () => [] },
+          now: () => T0,
+        }),
+        watches,
+      },
+    });
+    const closers: (() => void)[] = [];
+    const ctx: HandlerCtx = {
+      clientId: 'c1',
+      origin: 'remote',
+      deviceId: 'd',
+      send: () => {},
+      onClose: (cb) => closers.push(cb),
+    };
+    const res = await router.dispatch(
+      { id: 1, method: 'files.watch', params: { sessionId: 's', paths: ['a.ts'] } },
+      ctx,
+    );
+    expect(res).toEqual({ id: 1, result: {} });
+    expect(watches.watchedFolders()).toEqual([root]);
+    // A second watch call does not add a second close hook.
+    await router.dispatch(
+      { id: 2, method: 'files.watch', params: { sessionId: 's', paths: ['a.ts'] } },
+      ctx,
+    );
+    expect(closers).toHaveLength(1);
+    closers[0]!();
+    expect(watches.watchedFolders()).toEqual([]);
+    watches.close();
+  });
+});
