@@ -86,6 +86,7 @@
     "external.stop",
     "files.baseline",
     "files.changes",
+    "files.format",
     "files.list",
     "files.read",
     "files.watch",
