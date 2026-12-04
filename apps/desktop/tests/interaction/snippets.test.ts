@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { Text } from '@codemirror/state';
+import { wrapSnippet } from '@threadgarden/protocol';
 import { attachedTags, renderEditor, wholeChips } from '../../src/lib/components/composer/editor';
 import {
   addSnippet,
   emptyAttachments,
+  importMessage,
+  keepNumbers,
   outgoing,
+  restoreMessage,
   SNIPPET_MAX_LINES,
   snippetBlock,
   snippetLabel,
+  snippetOf,
   type ChatSnippet,
 } from '../../src/lib/components/composer/tags';
 import { linesOf } from '../../src/lib/editor/selection';
@@ -31,7 +36,14 @@ describe('Add to chat: the snippet badge', () => {
     expect(label).toBe('[src/greet.ts:5-9]');
     const text = `Why ${label} here?`;
     expect(attachedTags(text, state)).toEqual([
-      { start: 4, end: 4 + label.length, label, number: 0, kind: 'snippet' },
+      {
+        start: 4,
+        end: 4 + label.length,
+        label,
+        number: 0,
+        kind: 'snippet',
+        id: expect.any(String),
+      },
     ]);
     // Without its registry entry the same text is just text.
     expect(attachedTags(text, emptyAttachments())).toEqual([]);
@@ -55,7 +67,7 @@ describe('Add to chat: the snippet badge', () => {
       text: long,
     });
     expect(label).toBe(`[a.ts:11-${10 + SNIPPET_MAX_LINES}]`);
-    const kept = state.snippets![label]!;
+    const kept = snippetOf(state, label)!;
     expect(kept.text.split('\n')).toHaveLength(SNIPPET_MAX_LINES);
     expect(kept.text.endsWith('line 200')).toBe(true);
   });
@@ -76,17 +88,104 @@ describe('Add to chat: what is sent', () => {
     );
   });
 
-  it('replaces each badge in the message, beside pastes', () => {
+  it('replaces each badge in the message with its marked block, beside pastes', () => {
     const { state, label } = addSnippet(emptyAttachments(), greet);
+    const id = Object.keys(state.snippets!)[0]!;
     state.pastes[1] = { text: 'log', id: 'abcd' };
     const sent = outgoing(`Look ${label} and [Pasted text #1 +1 lines]`, state);
     expect(sent.text).toBe(
-      `Look \n\n${snippetBlock(greet)}\n\n and \n\n<pasted_content id="abcd">\nlog\n</pasted_content id="abcd">\n\n`,
+      `Look \n\n${wrapSnippet(id, greet)}\n\n and \n\n<pasted_content id="abcd">\nlog\n</pasted_content id="abcd">\n\n`,
     );
+    expect(wrapSnippet(id, greet)).toContain(snippetBlock(greet));
   });
 
   it('leaves a badge-looking text without an entry as typed', () => {
     expect(outgoing('see [src/a.ts:3]', emptyAttachments()).text).toBe('see [src/a.ts:3]');
+  });
+
+  it('takes paths with brackets (route folders) as chips and sends their code', () => {
+    const route: ChatSnippet = {
+      path: 'src/routes/[slug]/+page.svelte',
+      from: 2,
+      to: 4,
+      text: '<h1>{data.title}</h1>',
+    };
+    const { state, label } = addSnippet(emptyAttachments(), route);
+    expect(label).toBe('[src/routes/[slug]/+page.svelte:2-4]');
+    const text = `See ${label}`;
+    expect(attachedTags(text, state)).toEqual([
+      expect.objectContaining({ start: 4, end: text.length, label, kind: 'snippet' }),
+    ]);
+    expect(outgoing(text, state).text).toContain('<h1>{data.title}</h1>');
+  });
+
+  it('keeps two snippets of the same lines apart', () => {
+    const first = addSnippet(emptyAttachments(), greet);
+    const edited = { ...greet, text: 'changed' };
+    const second = addSnippet(first.state, edited);
+    expect(second.label).toBe('[src/greet.ts:5-9 #2]');
+    const sent = outgoing(`${first.label} ${second.label}`, second.state).text;
+    expect(sent).toContain('Hello, ${who}!');
+    expect(sent).toContain('changed');
+    // The same lines with the same text again are the same badge.
+    expect(addSnippet(second.state, { ...greet }).label).toBe(first.label);
+  });
+});
+
+describe('Add to chat: a sent or saved snippet comes back as its badge', () => {
+  const route: ChatSnippet = {
+    path: 'src/routes/[slug]/+page.svelte',
+    from: 1,
+    to: 1,
+    text: 'x',
+    side: 'before',
+  };
+
+  it('restores the badges of a draft or a sent message', () => {
+    let state = emptyAttachments();
+    const a = addSnippet(state, greet);
+    const b = addSnippet(a.state, { ...greet, text: 'changed' });
+    const c = addSnippet(b.state, route);
+    state = c.state;
+    state.pastes[1] = { text: 'log', id: 'abcd' };
+    const text = `Why ${a.label} and ${b.label}, ${c.label} [Pasted text #1 +1 lines]?`;
+    const restored = restoreMessage(outgoing(text, state).text);
+    expect(restored.text).toBe(text);
+    expect(attachedTags(restored.text, restored.attachments).map((t) => t.kind)).toEqual([
+      'snippet',
+      'snippet',
+      'snippet',
+      'paste',
+    ]);
+    // And sent again, it is the same message.
+    expect(outgoing(restored.text, restored.attachments).text).toBe(outgoing(text, state).text);
+  });
+
+  it('keeps a snippet whose text holds a paste marker as a snippet', () => {
+    const odd = { ...greet, text: '<pasted_content id="abcd">\nx\n</pasted_content id="abcd">' };
+    const { state, label } = addSnippet(emptyAttachments(), odd);
+    const restored = restoreMessage(outgoing(label, state).text);
+    expect(restored.text).toBe(label);
+    expect(Object.keys(restored.attachments.pastes)).toEqual([]);
+  });
+
+  it('keeps meaning the same lines next to a registry that has other ones (phone, import)', () => {
+    const mine = addSnippet(emptyAttachments(), greet);
+    const theirs = restoreMessage(
+      outgoing(mine.label, addSnippet(emptyAttachments(), { ...greet, text: 'old' }).state).text,
+    );
+    const kept = keepNumbers(theirs, mine.state);
+    expect(kept.text).toBe('[src/greet.ts:5-9 #2]');
+    expect(outgoing(`${mine.label} ${kept.text}`, kept.attachments).text).toContain('old');
+    expect(outgoing(mine.label, kept.attachments).text).toContain('Hello, ${who}!');
+
+    const wire = outgoing(
+      mine.label,
+      addSnippet(emptyAttachments(), { ...greet, text: 'old' }).state,
+    ).text;
+    const imported = importMessage(wire, [], mine.label, mine.state);
+    expect(imported.text).toBe('[src/greet.ts:5-9 #2]');
+    expect(outgoing(imported.text, imported.attachments).text).toContain('old');
   });
 });
 

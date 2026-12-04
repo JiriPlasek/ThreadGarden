@@ -36,7 +36,7 @@
     commandText,
     dropMissingImages,
     emptyAttachments,
-    expandPastes,
+    expandAttachments,
     imageLabel,
     importMessage,
     isCommand,
@@ -969,7 +969,7 @@
   const oncopy = (e: ClipboardEvent, selected: string): void => {
     if (!e.clipboardData) return;
     e.preventDefault();
-    e.clipboardData.setData('text/plain', expandPastes(selected, attachments));
+    e.clipboardData.setData('text/plain', expandAttachments(selected, attachments));
     e.clipboardData.setData(
       'application/x-threadgarden-message',
       JSON.stringify({ version: 1, ...outgoing(selected, attachments) }),

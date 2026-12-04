@@ -2,7 +2,12 @@ import {
   imageTagNumbers,
   pasteLabel,
   pasteLines,
-  replacePastes,
+  replaceAttachments,
+  snippetBody,
+  snippetIdFits,
+  snippetRef,
+  wrapSnippet,
+  type FileSnippet,
   type ImageRef,
   type ReturnedMessage,
 } from '@threadgarden/protocol';
@@ -28,30 +33,28 @@ export const labelForPaste = (number: number, paste: Paste): string => {
  * Lines of a file sent from the editor (Add to chat): 1-based and inclusive,
  * the text as the user saw it (unsaved edits too). `side`: the old side of a diff.
  */
-export type ChatSnippet = {
-  path: string;
-  from: number;
-  to: number;
-  text: string;
-  side?: 'before';
-};
+export type ChatSnippet = FileSnippet;
+/** A snippet in the registry, with its badge (unique among the registry's). */
+export type SnippetEntry = ChatSnippet & { label: string };
 /** Registries retain removed attachments until send, so native undo can recover them. */
 export type AttachmentsState = {
   images: Record<number, ImageRef>;
   pastes: Record<number, Paste>;
   nextImage: number;
   nextPaste: number;
-  /** Add to chat's snippets, by their tag (`[src/a.ts:5-9]`). */
-  snippets?: Record<string, ChatSnippet>;
+  /** Add to chat's snippets, by the id that marks each in a sent message. */
+  snippets?: Record<string, SnippetEntry>;
 };
 export type ComposerDraft = { text: string; attachments: AttachmentsState };
 export type Tag = {
   start: number;
   end: number;
   label: string;
-  /** 0 for a snippet (its tag is its key). */
+  /** 0 for a snippet (`id` says which). */
   number: number;
   kind: 'image' | 'paste' | 'snippet';
+  /** A snippet's key in the registry. */
+  id?: string;
 };
 
 // ── Add to chat ───────────────────────────────────────────────────────────
@@ -59,27 +62,47 @@ export type Tag = {
 /** A snippet carries at most this many lines (spec: "up to 200 lines"). */
 export const SNIPPET_MAX_LINES = 200;
 
-const rangeText = (s: ChatSnippet): string => (s.from === s.to ? `${s.from}` : `${s.from}-${s.to}`);
-
 /** The badge: `[src/greet.ts:5-9]`, `[src/greet.ts:5-9 (before)]` for a diff's old side. */
 export const snippetLabel = (s: ChatSnippet): string =>
-  `[${s.path}:${rangeText(s)}${s.side ? ' (before)' : ''}]`;
+  `[${snippetRef(s)}${s.side ? ' (before)' : ''}]`;
 
-const SNIPPET_TAG = /\[[^[\]\n]+?:\d+(?:-\d+)? ?(?:\(before\))?\]/g;
+/**
+ * What a snippet says in the message (spec: "a quoted snippet headed by its
+ * path and lines"): the path and lines, then the text in a code fence. It is
+ * sent inside a marked block (`wrapSnippet`) so it comes back as its badge.
+ */
+export const snippetBlock = snippetBody;
 
-/** The snippet badges in `text` that stand for one of `state`'s snippets. */
-export const snippetTagsIn = (text: string, state: AttachmentsState): Tag[] =>
-  state.snippets
-    ? [...text.matchAll(SNIPPET_TAG)]
-        .filter((m) => state.snippets![m[0]])
-        .map((m) => ({
-          start: m.index,
-          end: m.index + m[0].length,
-          label: m[0],
-          number: 0,
-          kind: 'snippet' as const,
-        }))
-    : [];
+/** The registry's snippet whose badge is `label`. */
+export const snippetOf = (state: AttachmentsState, label: string): SnippetEntry | undefined =>
+  Object.values(state.snippets ?? {}).find((e) => e.label === label);
+
+/**
+ * The snippet badges in `text` that stand for one of `state`'s snippets,
+ * found by their labels (a path may hold brackets: `src/routes/[slug]/…`).
+ */
+export const snippetTagsIn = (text: string, state: AttachmentsState): Tag[] => {
+  const found: Tag[] = [];
+  for (const [id, { label }] of Object.entries(state.snippets ?? {})) {
+    for (let at = text.indexOf(label); at >= 0; at = text.indexOf(label, at + label.length)) {
+      found.push({ start: at, end: at + label.length, label, number: 0, kind: 'snippet', id });
+    }
+  }
+  found.sort((a, b) => a.start - b.start || b.end - a.end);
+  const out: Tag[] = [];
+  for (const t of found) if (t.start >= (out.at(-1)?.end ?? 0)) out.push(t);
+  return out;
+};
+
+/** Image and paste tags, and the snippet badges `state` has, in order (history, relabelling). */
+export const everyTag = (text: string, state: AttachmentsState): Tag[] => {
+  const snippets = snippetTagsIn(text, state);
+  if (snippets.length === 0) return tagsIn(text);
+  const all = [...tagsIn(text), ...snippets].sort((a, b) => a.start - b.start);
+  const out: Tag[] = [];
+  for (const t of all) if (t.start >= (out.at(-1)?.end ?? 0)) out.push(t);
+  return out;
+};
 
 /** `s` kept to its first `SNIPPET_MAX_LINES` lines, its range saying so. */
 const capped = (s: ChatSnippet): ChatSnippet => {
@@ -89,29 +112,70 @@ const capped = (s: ChatSnippet): ChatSnippet => {
   return { ...s, to, text: lines.slice(0, SNIPPET_MAX_LINES).join('\n') };
 };
 
+const sameSnippet = (a: ChatSnippet, b: ChatSnippet): boolean =>
+  a.path === b.path && a.from === b.from && a.to === b.to && a.side === b.side && a.text === b.text;
+
+const plain = ({ path, from, to, text, side }: ChatSnippet): ChatSnippet =>
+  side ? { path, from, to, text, side } : { path, from, to, text };
+
+/** A free id for `text`'s block: not in the registry, its closing marker not in the text. */
+const snippetId = (taken: Record<string, unknown>, text: string): string => {
+  const seed = crypto.getRandomValues(new Uint16Array(1))[0]!;
+  for (let i = 0; i < 65536; i++) {
+    const id = ((seed + i) % 65536).toString(16).padStart(4, '0');
+    if (!taken[id] && snippetIdFits(id, text)) return id;
+  }
+  throw new Error('These lines contain every snippet marker. Copy and paste them instead.');
+};
+
+/**
+ * `state` with `snippet` in it: the same lines with the same text are the
+ * badge already there; others get a badge of their own (`[a.ts:5-9 #2]`), and
+ * `id` when it is free.
+ */
+const placeSnippet = (
+  state: AttachmentsState,
+  snippet: ChatSnippet,
+  id?: string,
+): { state: AttachmentsState; label: string; id: string } => {
+  const s = plain(snippet);
+  const entries = state.snippets ?? {};
+  for (const [key, e] of Object.entries(entries)) {
+    if (sameSnippet(e, s)) return { state, label: e.label, id: key };
+  }
+  const base = snippetLabel(s);
+  const labels = new Set(Object.values(entries).map((e) => e.label));
+  let label = base;
+  for (let n = 2; labels.has(label); n++) label = `${base.slice(0, -1)} #${n}]`;
+  const key = id && !entries[id] && snippetIdFits(id, s.text) ? id : snippetId(entries, s.text);
+  return { state: { ...state, snippets: { ...entries, [key]: { ...s, label } } }, label, id: key };
+};
+
 /** `state` with the snippet added (cut to 200 lines), and the badge that stands for it. */
 export const addSnippet = (
   state: AttachmentsState,
   snippet: ChatSnippet,
 ): { state: AttachmentsState; label: string } => {
-  const s = capped(snippet);
-  const label = snippetLabel(s);
-  return { state: { ...state, snippets: { ...state.snippets, [label]: s } }, label };
+  const { state: next, label } = placeSnippet(state, capped(snippet));
+  return { state: next, label };
 };
 
 /**
- * What a snippet becomes in the message (spec: "a quoted snippet headed by its
- * path and lines"): the path and lines, then the text in a code fence longer
- * than any run of backticks in it, named by the file's extension.
+ * The snippets of `draft` put into `state`, their badges renamed where `state`
+ * has another snippet by that name: `[old label, new label]` pairs.
  */
-export const snippetBlock = (s: ChatSnippet): string => {
-  const runs = s.text.match(/`+/g) ?? [];
-  const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
-  const name = s.path.slice(s.path.lastIndexOf('/') + 1);
-  const dot = name.lastIndexOf('.');
-  const lang = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
-  const head = `${s.path}:${rangeText(s)}${s.side ? ' (before the changes)' : ''}`;
-  return `${head}\n${fence}${lang}\n${s.text}\n${fence}`;
+const mergeSnippets = (
+  draft: ComposerDraft,
+  state: AttachmentsState,
+): { state: AttachmentsState; labels: Map<string, string> } => {
+  const labels = new Map<string, string>();
+  for (const tag of snippetTagsIn(draft.text, draft.attachments)) {
+    if (labels.has(tag.label)) continue;
+    const placed = placeSnippet(state, draft.attachments.snippets![tag.id!]!, tag.id);
+    state = placed.state;
+    labels.set(tag.label, placed.label);
+  }
+  return { state, labels };
 };
 
 export const tagsIn = (text: string): Tag[] =>
@@ -167,9 +231,9 @@ export const expandPastes = (text: string, state: AttachmentsState): string => {
 
 /**
  * Pastes and snippets expanded, each from its own tag in `text` (so a pasted
- * text that reads like a badge stays as pasted).
+ * text that reads like a badge stays as pasted): what is sent, saved and copied.
  */
-const expandSnippets = (text: string, state: AttachmentsState): string => {
+export const expandAttachments = (text: string, state: AttachmentsState): string => {
   const snippets = snippetTagsIn(text, state);
   if (snippets.length === 0) return expandPastes(text, state);
   let out = '';
@@ -177,7 +241,7 @@ const expandSnippets = (text: string, state: AttachmentsState): string => {
   for (const tag of snippets) {
     out +=
       expandPastes(text.slice(start, tag.start), state) +
-      `\n\n${snippetBlock(state.snippets![tag.label]!)}\n\n`;
+      `\n\n${wrapSnippet(tag.id!, state.snippets![tag.id!]!)}\n\n`;
     start = tag.end;
   }
   return out + expandPastes(text.slice(start), state);
@@ -245,7 +309,7 @@ export const outgoing = (
   text: string,
   state: AttachmentsState,
 ): { text: string; images: ImageRef[] } => ({
-  text: expandSnippets(text, state),
+  text: expandAttachments(text, state),
   images: activeImages(text, state).map(([number, image]) => ({ ...image, number })),
 });
 
@@ -276,19 +340,26 @@ export const importMessage = (
       labels.set(tag.label, labelForPaste(number, paste));
     }
   }
+  const merged = mergeSnippets(imported, attachments);
+  for (const [from, to] of merged.labels) labels.set(from, to);
   let result = '';
   let start = 0;
-  for (const tag of tagsIn(imported.text)) {
+  for (const tag of everyTag(imported.text, imported.attachments)) {
     result += imported.text.slice(start, tag.start) + (labels.get(tag.label) ?? tag.label);
     start = tag.end;
   }
-  return { text: result + imported.text.slice(start), attachments };
+  return { text: result + imported.text.slice(start), attachments: merged.state };
 };
 
 /** Collapse saved/wire text, consuming only the padding added by serialization. */
 export const restoreMessage = (value: string, images: readonly ImageRef[] = []): ComposerDraft => {
-  const state = emptyAttachments();
-  let text = replacePastes(value, (block) => {
+  let state = emptyAttachments();
+  let text = replaceAttachments(value, (block) => {
+    if (block.kind === 'snippet') {
+      const placed = placeSnippet(state, block.snippet, block.id);
+      state = placed.state;
+      return placed.label;
+    }
     const number = nextNumber(value, state, 'paste');
     state.pastes[number] = { text: block.text, id: block.id };
     state.nextPaste = number + 1;
@@ -356,11 +427,13 @@ export const keepNumbers = <T extends ComposerDraft>(draft: T, current: Attachme
       labels.set(tag.label, labelForPaste(number, paste));
     }
   }
+  const merged = mergeSnippets(draft, state);
+  for (const [from, to] of merged.labels) labels.set(from, to);
   let text = '';
   let start = 0;
-  for (const tag of tagsIn(draft.text)) {
+  for (const tag of everyTag(draft.text, draft.attachments)) {
     text += draft.text.slice(start, tag.start) + (labels.get(tag.label) ?? tag.label);
     start = tag.end;
   }
-  return { ...draft, text: text + draft.text.slice(start), attachments: state };
+  return { ...draft, text: text + draft.text.slice(start), attachments: merged.state };
 };

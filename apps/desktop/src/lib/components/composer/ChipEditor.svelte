@@ -11,7 +11,7 @@
     wholeChips,
     type EditorSnapshot,
   } from './editor';
-  import type { AttachmentsState } from './tags';
+  import { snippetOf, type AttachmentsState } from './tags';
   let {
     text,
     attachments,
@@ -397,7 +397,7 @@
     text={hovered.kind === 'paste'
       ? attachments.pastes[hovered.number]?.text
       : hovered.kind === 'snippet'
-        ? attachments.snippets?.[hovered.label]?.text
+        ? snippetOf(attachments, hovered.label)?.text
         : undefined}
     missing={hovered.kind === 'image' && !attachments.images[hovered.number]}
     left={hovered.left}
