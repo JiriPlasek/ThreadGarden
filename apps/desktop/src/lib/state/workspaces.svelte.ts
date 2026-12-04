@@ -365,6 +365,7 @@ export class WorkspacesState {
       if (keys.has(k)) continue;
       if (w.watched.length > 0) this.sendWatch(w, []);
       this.all.delete(k);
+      this.statuses.delete(k);
       dropped = true;
     }
     if (dropped) this.scheduleSave();
@@ -376,7 +377,13 @@ export class WorkspacesState {
     if (!w || this.all.has(to)) return;
     const s = w.stored();
     this.all.delete(from);
-    if (s) this.of(to).restore(s);
+    this.statuses.delete(from);
+    if (s) {
+      // The new machine is told which files to watch (the old one let go with the move).
+      const moved = this.of(to);
+      moved.restore(s);
+      this.syncWatch(moved);
+    }
     this.scheduleSave();
   };
 
@@ -407,7 +414,12 @@ export class WorkspacesState {
     this.restored = true;
   };
 
-  /** Registers the machine's change notices, and sends the watch again after a reconnect. */
+  /**
+   * Registers the machine's change notices, and sends the watch again when
+   * the service may have let go of it: after a reconnect, and when a chat
+   * ended, was archived or came back, or is live again (the service drops a
+   * chat's watches then).
+   */
   listen = (machineId: string): void => {
     const api = this.opts.apiFor(machineId);
     if (!api || this.listening.has(api)) return;
@@ -420,6 +432,36 @@ export class WorkspacesState {
         if (w.machineId === machineId && w.watched.length > 0) this.sendWatch(w, w.watched);
       }
     });
+    api.on('sessions.changed', (e) => {
+      for (const id of e.sessionIds) this.rewatch(`${machineId}/${id}`);
+    });
+    api.on('chat.status', (e) => {
+      const key = `${machineId}/${e.sessionId}`;
+      if (!this.all.has(key)) return;
+      const was = this.statuses.get(key);
+      this.statuses.set(key, e.status);
+      if (e.status === 'working' && was !== 'working') this.rewatch(key);
+    });
+  };
+
+  /** By chat key: the last `chat.status` heard (a chat live again starts working). */
+  private readonly statuses = new Map<string, string>();
+  /** Chats whose watch goes again at the end of this task (one `files.watch` each). */
+  private readonly rewatching = new Set<string>();
+
+  private rewatch = (chatKey: string): void => {
+    if (!this.all.get(chatKey)?.watched.length) return;
+    if (this.rewatching.size === 0) {
+      queueMicrotask(() => {
+        const keys = [...this.rewatching];
+        this.rewatching.clear();
+        for (const k of keys) {
+          const w = this.all.get(k);
+          if (w && w.watched.length > 0) this.sendWatch(w, w.watched);
+        }
+      });
+    }
+    this.rewatching.add(chatKey);
   };
 
   /** A workspace's tabs changed: saved, and the files it watches follow. */

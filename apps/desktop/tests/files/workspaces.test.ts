@@ -232,6 +232,60 @@ describe('watching the open files', () => {
     expect(calls('files.watch').at(-1)).toEqual({ sessionId: 's1', paths: [] });
   });
 
+  it('watches again when the service let go of the chat (ended, archived, back from the archive)', async () => {
+    const { ws, calls, emit } = make();
+    const w = ws.of(CHAT);
+    w.open({ kind: 'file', path: 'a.ts' });
+    ws.of(OTHER);
+    await flush();
+    const sent = calls('files.watch').length;
+    emit('sessions.changed', { sessionIds: ['s1', 's2'] });
+    await flush();
+    // Once, for the chat with open files only.
+    expect(calls('files.watch').slice(sent)).toEqual([{ sessionId: 's1', paths: ['a.ts'] }]);
+    emit('sessions.changed', { sessionIds: ['s9'] });
+    await flush();
+    expect(calls('files.watch')).toHaveLength(sent + 1);
+  });
+
+  it('watches again when the chat is live again (a reply after it ended)', async () => {
+    const { ws, calls, emit } = make();
+    const w = ws.of(CHAT);
+    w.open({ kind: 'file', path: 'a.ts' });
+    await flush();
+    const sent = calls('files.watch').length;
+    const status = (s: string) => emit('chat.status', { sessionId: 's1', seq: 1, status: s });
+    status('working');
+    await flush();
+    expect(calls('files.watch')).toHaveLength(sent + 1);
+    // Still working: nothing new to say.
+    status('working');
+    await flush();
+    expect(calls('files.watch')).toHaveLength(sent + 1);
+    status('idle');
+    status('working');
+    await flush();
+    expect(calls('files.watch')).toHaveLength(sent + 2);
+    expect(calls('files.watch').at(-1)).toEqual({ sessionId: 's1', paths: ['a.ts'] });
+  });
+
+  it('a chat moved to another machine watches its open files there', async () => {
+    const pc = fakeApi();
+    const mac = fakeApi();
+    const ws = new WorkspacesState();
+    ws.init(pc.api, {
+      apiFor: (id) => (id === 'mac' ? mac.api : pc.api),
+      supports: () => true,
+      saveDelayMs: 0,
+    });
+    ws.of('pc/s1').open({ kind: 'file', path: 'src/a.ts' });
+    await flush();
+    ws.retarget('pc/s1', 'mac/s1');
+    await flush();
+    expect(mac.calls('files.watch')).toEqual([{ sessionId: 's1', paths: ['src/a.ts'] }]);
+    expect(ws.find('mac/s1')?.tabs.map((t) => t.kind)).toEqual(['chat', 'file']);
+  });
+
   it('a change on disk reaches the open file of that chat', async () => {
     const { ws, files, change, emit } = make();
     files.set('a.ts', 'one\n');
