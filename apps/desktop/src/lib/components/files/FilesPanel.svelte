@@ -3,17 +3,15 @@
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import EyeIcon from '@lucide/svelte/icons/eye';
   import EyeOffIcon from '@lucide/svelte/icons/eye-off';
-  import FileIcon from '@lucide/svelte/icons/file';
   import FileSymlinkIcon from '@lucide/svelte/icons/file-symlink';
   import FileTextIcon from '@lucide/svelte/icons/file-text';
-  import FolderIcon from '@lucide/svelte/icons/folder';
-  import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import SearchIcon from '@lucide/svelte/icons/search';
   import XIcon from '@lucide/svelte/icons/x';
   import { tick, untrack, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import IconButton from '#lib/components/layout/IconButton.svelte';
+  import FileTypeIcon from '#lib/components/files/FileTypeIcon.svelte';
   import { fullTime } from '#lib/format/time.js';
   import { matchRows, type TreeRow } from '#lib/files/browser.svelte.js';
   import { fileProblemText } from '#lib/files/messages.js';
@@ -276,6 +274,7 @@
             )}
             aria-hidden="true">{mark.letter}</span
           >
+          <FileTypeIcon path={f.path} class={cn(f.change === 'deleted' && 'opacity-70')} />
           <span class={cn('shrink-0', f.change === 'deleted' && 'line-through opacity-70')}
             >{baseName(f.path)}</span
           >
@@ -342,16 +341,10 @@
 {/snippet}
 
 {#snippet rowIcon(r: Extract<TreeRow, { type: 'entry' }>)}
-  {#if r.kind === 'folder'}
-    {#if r.expanded}
-      <FolderOpenIcon class="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
-    {:else}
-      <FolderIcon class="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
-    {/if}
-  {:else if r.kind === 'symlink'}
+  {#if r.kind === 'symlink'}
     <FileSymlinkIcon class="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
   {:else}
-    <FileIcon class="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
+    <FileTypeIcon path={r.path} folder={r.kind === 'folder'} open={r.expanded} />
   {/if}
 {/snippet}
 

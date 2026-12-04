@@ -169,3 +169,5 @@ There's no Threadgarden account; it uses whatever Claude Code uses, except that 
 Not yet chosen: all rights reserved until a license is added.
 
 The named themes after editor schemes adapt the colour palettes of GitHub Primer, Atom One Dark, Dracula, Nord, Tokyo Night, Catppuccin, Gruvbox and Solarized, all under the MIT license. Their notices are in [themes.css](apps/desktop/src/routes/themes.css).
+
+The file icons are a subset of [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.41.0 by Material Extensions, under the MIT license. Its notice is in [apps/desktop/static/file-icons/LICENSE](apps/desktop/static/file-icons/LICENSE).

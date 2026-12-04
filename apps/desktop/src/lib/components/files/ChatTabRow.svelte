@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Columns2Icon from '@lucide/svelte/icons/columns-2';
-  import FileIcon from '@lucide/svelte/icons/file';
   import GitCompareIcon from '@lucide/svelte/icons/git-compare';
   import MessageSquareIcon from '@lucide/svelte/icons/message-square';
   import SquareIcon from '@lucide/svelte/icons/square';
@@ -10,6 +9,7 @@
   import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import ShortcutHint from '#lib/components/ShortcutHint.svelte';
+  import FileTypeIcon from './FileTypeIcon.svelte';
   import { dragScroll } from '#lib/actions/drag-scroll.js';
   import { isPhone } from '#lib/native.js';
   import { tabLabels } from '#lib/files/paths.js';
@@ -207,7 +207,7 @@
                 {:else if t.kind === 'diff'}
                   <GitCompareIcon class="size-3.5 shrink-0" aria-hidden="true" />
                 {:else}
-                  <FileIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                  <FileTypeIcon path={t.path} />
                 {/if}
                 <span class="min-w-0 truncate">{label}</span>
                 {#if dirty && isPhone}
