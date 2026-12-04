@@ -35,9 +35,10 @@ import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
 import { ChatFiles } from './files/changes.js';
 import { FileIndex } from './files/file-index.js';
-import { resolveInProject } from './files/project-path.js';
+import { isInside, resolveInProject } from './files/project-path.js';
 import { FilesStore } from './files/store.js';
 import { FileWatches } from './files/watch.js';
+import { findOnPath } from './which.js';
 import { ExternalPoller, makeClaudeRunner, type ExternalSession } from './external/poller.js';
 import { externalSortTimes } from './external/sort-times.js';
 import { externalStatus } from './external/resume-safety.js';
@@ -144,6 +145,8 @@ const SEQ_EPOCH_KEY = 'service:seqEpoch';
  * may still list it while it exits) before its leftovers are cleaned up.
  */
 const LOGIN_HELPER_LINGER_MS = 5_000;
+/** A live chat's "edited" list is read again at most this often (an edit seen live: at once). */
+const LIVE_EDITED_MS = 10_000;
 
 type ClaudeStatus = ClaudeFound | ClaudeProblem;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -337,22 +340,6 @@ export type ServiceHandle = {
   broadcast: (e: { event: string; data: unknown }) => void;
   close(): Promise<void>;
   onClosed(cb: () => void): void;
-};
-
-/** The first `name` on PATH (with the PATHEXT suffixes on Windows), or undefined. */
-const whichOnPath = (name: string): string | undefined => {
-  const win = process.platform === 'win32';
-  const dirs = (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter((d) => d);
-  const exts = win
-    ? ['', ...(process.env.PATHEXT ?? '.EXE;.CMD').split(';').filter((e) => e)]
-    : [''];
-  for (const d of dirs) {
-    for (const e of exts) {
-      const candidate = path.join(d, name + e);
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  return undefined;
 };
 
 /**
@@ -1060,7 +1047,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           shellLine(command, {
             platform: process.platform,
             env: process.env,
-            which: whichOnPath,
+            which: (name) => findOnPath(name),
             exists: existsSync,
           }));
       // Protocol 16: the history files `chat.continue` hands over, gone after their first good turn.
@@ -1088,18 +1075,32 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           recordedCwd: async (id) => (await adapter.getSessionInfo(id, historyRef.of(id)))?.cwd,
         },
         now: clock,
-        // "Edited" is read again when the transcript may have changed: indexed again, or live.
+        // "Edited" is read again when the transcript may have changed: indexed again, or
+        // (a live chat) every few seconds at most. An edit seen live reads it at once.
         revision: (id) => {
           const live = sessionHost.get(id)?.live === true;
-          return `${opened.getSession(id)?.lastModified ?? ''}:${live ? sessionHost.seqOf(id) : ''}`;
+          const slot = live ? Math.floor(clock() / LIVE_EDITED_MS) : '';
+          return `${opened.getSession(id)?.lastModified ?? ''}:${slot}`;
         },
         onError,
       });
       closeFiles = () => chatFiles.close();
       const fileWatches = new FileWatches({
         resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
+        // A chat archived, moved away, deleted or now in another folder: its watches go.
+        keep: async (id, cwd) => {
+          if (opened.metaOf(id).bucket === 'archived') return false;
+          if (opened.getMovedChat(id)?.state === 'away') return false;
+          const now = await filesDeps?.cwdOf(id).catch(() => undefined);
+          return !!now && isInside(now, cwd) && isInside(cwd, now);
+        },
         onError,
       });
+      /** The chat is gone from here, or stopped (ended, moved, archived): its files' state goes. */
+      const releaseFiles = (id: string): void => {
+        fileWatches.dropChat(id);
+        chatFiles.forget(id);
+      };
       const sessionHost: SessionHost = new SessionHost({
         adapter,
         // A continuation target may read its history's folder, on every start, while it waits.
@@ -1410,6 +1411,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         catalog: cat,
         emit: (e) => broadcastRef.fn(e),
         now: clock,
+        onChanged: (ids, bucket) => {
+          if (bucket === 'archived') for (const id of ids) releaseFiles(id);
+        },
       });
       buckets = bucketList;
       const externalsNow = opts.externals ?? (() => poller?.snapshot() ?? []);
@@ -1450,6 +1454,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       handoffs.start();
       const chatHandlers: ChatHandlers = registerChatHandlers(router, {
         onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
+        // Ended or moved: no files of it stay watched.
+        onReleased: (id) => releaseFiles(id),
         handoffs,
         // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
         signInProblem: (runtime) =>

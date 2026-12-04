@@ -138,6 +138,30 @@ describe('writeContent', () => {
     expect(readFileSync(path.join(root, 'a.ts'), 'utf8')).toBe(texts[won]);
   });
 
+  // Review Focus 1: Claude's edit lands between the version check and the rename.
+  it('refuses CHANGED_ON_DISK when the file changes just before the new one is put in place', async () => {
+    const root = tmpProject();
+    const file = put(root, 'a.ts', 'mine\n');
+    const read = text(await readContent(root, 'a.ts'));
+    const save = writeContent(root, 'a.ts', 'user edit\n', read.version, {
+      beforePlace: async () => writeFileSync(file, 'claude, meanwhile\n'),
+    });
+    expect(await codeOf(save)).toBe(FILES_ERRORS.changedOnDisk);
+    expect(readFileSync(file, 'utf8')).toBe('claude, meanwhile\n');
+    expect(readdirSync(root)).toEqual(['a.ts']);
+  });
+
+  it('with version null, never replaces a file created meanwhile', async () => {
+    const root = tmpProject();
+    const file = path.join(root, 'new.ts');
+    const save = writeContent(root, 'new.ts', 'from the user\n', null, {
+      beforePlace: async () => writeFileSync(file, 'from claude\n'),
+    });
+    expect(await codeOf(save)).toBe(FILES_ERRORS.changedOnDisk);
+    expect(readFileSync(file, 'utf8')).toBe('from claude\n');
+    expect(readdirSync(root)).toEqual(['new.ts']);
+  });
+
   it('refuses a change of the same size made within the same millisecond', async () => {
     const root = tmpProject();
     const file = put(root, 'a.ts', 'aaaa\n');

@@ -52,7 +52,9 @@ export const mapLimited = async <T, R>(
 
 /**
  * Which of `names` (entries of the folder `dir`) git ignores; none outside a
- * repository, when git is missing, or when it fails or takes too long.
+ * repository, when git is missing, or when it fails or takes too long. A
+ * listing doesn't wait long for git: when the files methods' git is busy,
+ * the entries come without it (only `.git` and `node_modules` marked).
  */
 export const gitIgnored = async (
   dir: string,
@@ -64,6 +66,7 @@ export const gitIgnored = async (
     const out = await git(['check-ignore', '--stdin', '-z'], dir, {
       input: names.map((n) => `${n}\0`).join(''),
       timeoutMs: 5_000,
+      waitMs: 500,
     });
     return new Set(zFields(out));
   } catch {

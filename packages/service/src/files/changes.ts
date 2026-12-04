@@ -29,9 +29,9 @@ import {
 } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
 import { decode } from './content.js';
-import { runGit, zFields, type GitRunner } from './git.js';
+import { GitError, runGit, zFields, type GitRunner } from './git.js';
 import { mapLimited } from './listing.js';
-import { fsFailure, resolveInProject, transcriptRel } from './project-path.js';
+import { fsFailure, relSegments, resolveInProject, transcriptRel } from './project-path.js';
 import type { BaselineRow, FilesStore } from './store.js';
 
 /** Sub-agent transcripts read for one chat at most. */
@@ -40,8 +40,16 @@ const MAX_AGENTS = 200;
 const AGENTS_AT_ONCE = 2;
 /** Baselines one chat keeps at most. */
 const MAX_BASELINES = 5000;
+/** Bytes of baselines one chat keeps at most. */
+const MAX_BASELINE_BYTES = 200 * 1024 * 1024;
+/** Chats whose "edited" list is kept, the most recently asked. */
+const EDITED_KEPT = 32;
 /** Files stat-ed at once for "since start". */
 const STAT_AT_ONCE = 64;
+/** "Since start" files looked at (for their times) at most, before the newest are kept. */
+const SINCE_SCAN_MAX = 20_000;
+/** First live edits of files remembered (across chats). */
+const CLAIMS_KEPT = 5000;
 /** How long "is this folder a git repo" is taken as known. */
 const REPO_TTL_MS = 5_000;
 
@@ -190,11 +198,16 @@ export type ChatFilesDeps = {
   revision?(sessionId: string): string | undefined;
   onError?(err: unknown, context: string): void;
   platform?: NodeJS.Platform;
+  /** Bytes of baselines a chat keeps (default 200 MB). */
+  maxBaselineBytes?: number;
+  /** Files a list holds (default `FILE_LIST_MAX`): the newest. */
+  listMax?: number;
 };
 
 export class ChatFiles {
   private readonly git: GitRunner;
   private readonly platform: NodeJS.Platform;
+  private readonly listMax: number;
   private readonly edited = new Map<string, { revision: string; ops: Promise<FileOps[]> }>();
   private readonly starting = new Map<string, Promise<void>>();
   /** Live edit calls seen, by tool use id: their file's key (for the record that follows). */
@@ -203,6 +216,14 @@ export class ChatFiles {
   private readonly repos = new Map<string, { answer: Promise<boolean>; until: number }>();
   /** Chat folders' real paths, for edits recorded through them (macOS's /private/var). */
   private readonly reals = new Map<string, string>();
+  /** Edit calls (and their results) seen live, by chat: "edited" is read again on a new one. */
+  private readonly liveEdits = new Map<string, number>();
+  /**
+   * The first live edit call of each file (by chat and file key): only it
+   * takes a snapshot, and only its record is the baseline. A later call's
+   * snapshot could run after the first edit and keep its result.
+   */
+  private readonly firstLive = new Map<string, string>();
 
   /** Everything under way (git runs, snapshots, start records), for `close`. */
   private readonly running = new Set<Promise<unknown>>();
@@ -213,6 +234,7 @@ export class ChatFiles {
     // Every git run is tracked: one left running would hold the chat's folder (Windows).
     this.git = (args, cwd, opts) => this.tracked(git(args, cwd, opts));
     this.platform = deps.platform ?? process.platform;
+    this.listMax = deps.listMax ?? FILE_LIST_MAX;
   }
 
   private tracked<T>(p: Promise<T>): Promise<T> {
@@ -307,9 +329,16 @@ export class ChatFiles {
 
   /** Each file the chat edited (inside `cwd`, worktrees left out) with its first and last operation. */
   private fileOps(sessionId: string, cwd: string): Promise<FileOps[]> {
-    const revision = this.deps.revision?.(sessionId);
+    const outer = this.deps.revision?.(sessionId);
+    const revision =
+      outer === undefined ? undefined : `${outer}\n${this.liveEdits.get(sessionId) ?? 0}\n${cwd}`;
     const cached = this.edited.get(sessionId);
-    if (revision !== undefined && cached?.revision === `${revision}\n${cwd}`) return cached.ops;
+    if (revision !== undefined && cached?.revision === revision) {
+      // The most recently asked stay.
+      this.edited.delete(sessionId);
+      this.edited.set(sessionId, cached);
+      return cached.ops;
+    }
     const ops = (async () => {
       const [edits, roots] = await Promise.all([
         this.readEdits(sessionId),
@@ -331,14 +360,21 @@ export class ChatFiles {
         }
       }
       const cache = new Map<string, Promise<boolean>>();
-      const files = [...byKey.values()].slice(0, FILE_LIST_MAX);
+      // The newest when there are more than a list holds.
+      const files = [...byKey.values()].sort((a, b) => b.at - a.at).slice(0, this.listMax);
       const nested = await mapLimited(files, STAT_AT_ONCE, (f) =>
         this.inNestedWorktree(roots.real, f.rel, cache),
       );
       return files.filter((_, i) => !nested[i]);
     })();
     if (revision !== undefined) {
-      this.edited.set(sessionId, { revision: `${revision}\n${cwd}`, ops });
+      this.edited.delete(sessionId);
+      this.edited.set(sessionId, { revision, ops });
+      // The least recently asked go.
+      for (const id of this.edited.keys()) {
+        if (this.edited.size <= EDITED_KEPT) break;
+        this.edited.delete(id);
+      }
       // A failed read is not kept.
       ops.catch(() => {
         if (this.edited.get(sessionId)?.ops === ops) this.edited.delete(sessionId);
@@ -408,8 +444,14 @@ export class ChatFiles {
     return (await this.gitText(['hash-object', '-t', 'tree', '--stdin'], cwd, ''))?.trim() || null;
   }
 
-  private async exists(cwd: string, commit: string): Promise<boolean> {
-    return (await this.gitText(['cat-file', '-e', `${commit}^{tree}`], cwd)) !== null;
+  /** Whether `commit` is in the repo; null when git couldn't say (busy, timed out, missing). */
+  private async exists(cwd: string, commit: string): Promise<boolean | null> {
+    try {
+      await this.git(['cat-file', '-e', `${commit}^{tree}`], cwd);
+      return true;
+    } catch (err) {
+      return err instanceof GitError && err.reason === 'exit' ? false : null;
+    }
   }
 
   /**
@@ -441,7 +483,8 @@ export class ChatFiles {
     if (!(await this.isRepo(cwd))) return null;
     await this.noteStart(sessionId, cwd);
     const known = this.deps.store.start(sessionId);
-    if (known?.commit && (await this.exists(cwd, known.commit))) {
+    // Kept unless git says it is gone: a busy or slow git must not move the start.
+    if (known?.commit && (await this.exists(cwd, known.commit)) !== false) {
       return { commit: known.commit, at: known.at };
     }
     // Not a repo when the chat started, or the commit is gone (a rebase, a gc): from now.
@@ -456,7 +499,7 @@ export class ChatFiles {
   private async baseCommit(sessionId: string, cwd: string): Promise<string | null> {
     if (!(await this.isRepo(cwd))) return null;
     const known = this.deps.store.start(sessionId)?.commit;
-    if (known && (await this.exists(cwd, known))) return known;
+    if (known && (await this.exists(cwd, known)) !== false) return known;
     return this.head(cwd);
   }
 
@@ -506,7 +549,7 @@ export class ChatFiles {
         if (!p.endsWith('/')) found.set(p, 'added');
     }
     const root = await realpath(cwd).catch(() => cwd);
-    const list = [...found].filter(([p]) => !this.isWorktreePath(p)).slice(0, FILE_LIST_MAX);
+    const list = [...found].filter(([p]) => !this.isWorktreePath(p)).slice(0, SINCE_SCAN_MAX);
     const files = await mapLimited(
       list,
       STAT_AT_ONCE,
@@ -519,7 +562,8 @@ export class ChatFiles {
       },
     );
     files.sort((a, b) => b.at - a.at || (a.path < b.path ? -1 : 1));
-    return { commit: start.commit, since: start.at, files };
+    // The newest when there are more than a list holds.
+    return { commit: start.commit, since: start.at, files: files.slice(0, this.listMax) };
   }
 
   async changes(sessionId: string, cwd: string): Promise<FileChanges> {
@@ -560,10 +604,16 @@ export class ChatFiles {
       throw new ServiceError(FILES_ERRORS.tooLarge, `${rel} is too large to compare`);
     }
     try {
+      // A filter (Git LFS) can hand back far more than the blob's size.
       return ChatFiles.fromBytes(
-        await this.git(['cat-file', '--filters', `${commit}:./${rel}`], cwd),
+        await this.git(['cat-file', '--filters', `${commit}:./${rel}`], cwd, {
+          maxBytes: FILE_TEXT_MAX,
+        }),
       );
-    } catch {
+    } catch (err) {
+      if (err instanceof GitError && err.reason === 'tooLarge') {
+        throw new ServiceError(FILES_ERRORS.tooLarge, `${rel} is too large to compare`);
+      }
       return { kind: 'unknown' };
     }
   }
@@ -574,21 +624,26 @@ export class ChatFiles {
     rel: string,
     source: BaselineSource,
   ): Promise<FileBaseline> {
-    // Checks the path the same way every files method does.
-    const at = await resolveInProject(cwd, rel, { allowMissing: true });
+    // Read from git and the database only, never the disk: a file deleted with its
+    // folder has a baseline too. So the path is checked by its parts alone.
+    const segments = relSegments(rel, this.platform);
+    if (segments.length === 0) {
+      throw new ServiceError(FILES_ERRORS.notAFile, "This chat's folder is not a file");
+    }
+    const tidy = segments.join('/');
     if (source === 'sinceStart') {
       if (!(await this.isRepo(cwd))) return { kind: 'unknown' };
       const start = await this.startOf(sessionId, cwd);
-      return start ? this.gitBlob(cwd, start.commit, at.rel) : { kind: 'unknown' };
+      return start ? this.gitBlob(cwd, start.commit, tidy) : { kind: 'unknown' };
     }
-    const row = this.deps.store.baseline(sessionId, this.keyOf(at.rel));
+    const row = this.deps.store.baseline(sessionId, this.keyOf(tidy));
     if (row) return ChatFiles.fromRow(row);
     const ops = await this.fileOps(sessionId, cwd).catch(() => []);
-    const first = ops.find((f) => this.keyOf(f.rel) === this.keyOf(at.rel))?.first;
+    const first = ops.find((f) => this.keyOf(f.rel) === this.keyOf(tidy))?.first;
     if (first === 'add') return { kind: 'absent' };
     const commit = await this.baseCommit(sessionId, cwd);
     if (!commit) return { kind: 'unknown' };
-    const fromGit = await this.gitBlob(cwd, commit, at.rel);
+    const fromGit = await this.gitBlob(cwd, commit, tidy);
     // Not in git: new when the chat wrote it whole; else it was there, untracked, and unknown.
     if (fromGit.kind === 'absent' && first !== 'write') return { kind: 'unknown' };
     return fromGit;
@@ -628,15 +683,23 @@ export class ChatFiles {
         for (const b of m.message.content) {
           if (isRec(b) && b.type === 'tool_use') this.noteCall(sessionId, cwd, b);
         }
-      } else if (m.type === 'user' && isRec(m.tool_use_result)) {
-        const id = m.message.content
+      } else if (m.type === 'user') {
+        const ids = m.message.content
           .map((b) => (isRec(b) && b.type === 'tool_result' ? str(b.tool_use_id) : ''))
-          .find(Boolean);
-        if (id) this.noteRecord(sessionId, cwd, id, m.tool_use_result);
+          .filter(Boolean);
+        // An edit's result (it may have failed): "edited" is read again.
+        if (ids.some((id) => this.seen.has(id))) this.bumpLive(sessionId);
+        if (ids[0] && isRec(m.tool_use_result)) {
+          this.noteRecord(sessionId, cwd, ids[0], m.tool_use_result);
+        }
       }
     } catch (err) {
       this.deps.onError?.(err, `files: live edit of ${sessionId}`);
     }
+  }
+
+  private bumpLive(sessionId: string): void {
+    this.liveEdits.set(sessionId, (this.liveEdits.get(sessionId) ?? 0) + 1);
   }
 
   private liveRoots(cwd: string): string[] {
@@ -657,13 +720,17 @@ export class ChatFiles {
             op: c.kind === 'add' ? 'add' : c.kind === 'delete' ? 'delete' : 'edit',
           }))
         : [];
+    if (targets.length > 0) this.bumpLive(sessionId);
     for (const t of targets) {
       const rel = t.path ? transcriptRel(t.path, this.liveRoots(cwd), this.platform) : null;
       if (rel === null || this.isWorktreePath(rel)) continue;
       const key = this.keyOf(rel);
       if (this.seen.size > 1000) this.seen.clear();
       this.seen.set(id, key);
-      if (this.deps.store.baseline(sessionId, key)) continue;
+      const claim = `${sessionId}\0${key}`;
+      if (this.deps.store.baseline(sessionId, key) || this.firstLive.has(claim)) continue;
+      if (this.firstLive.size >= CLAIMS_KEPT) this.firstLive.clear();
+      this.firstLive.set(claim, id);
       this.track(this.snapshot(sessionId, cwd, rel, key, id, t.op, input));
     }
   }
@@ -683,7 +750,7 @@ export class ChatFiles {
     input: Rec,
   ): Promise<void> {
     try {
-      if (this.deps.store.count(sessionId) >= MAX_BASELINES) return;
+      if (!this.roomFor(sessionId, 0, true)) return;
       const base = { path: rel, source: 'snapshot' as const, toolUseId, at: this.deps.now() };
       const at = await resolveInProject(cwd, rel, { allowMissing: true }).catch((err: unknown) => {
         // Its folder isn't there either (a Write making one): the file is new.
@@ -698,6 +765,7 @@ export class ChatFiles {
       const s = await stat(at.abs);
       if (!s.isFile() || s.size > FILE_TEXT_MAX) return;
       const data = await readFile(at.abs);
+      if (!this.roomFor(sessionId, data.length, true)) return;
       const d = decode(data);
       if (d.kind === 'text') {
         const text = d.content.replace(/\r\n/g, '\n');
@@ -736,12 +804,34 @@ export class ChatFiles {
           : null;
     if (!row) return;
     const known = this.deps.store.baseline(sessionId, key);
-    if (!known) this.deps.store.addFirst(sessionId, key, row);
-    else if (known.toolUseId === toolUseId) this.deps.store.replaceFor(sessionId, key, row);
+    if (!known) {
+      // Only the file's first live edit: a later one's original is the first one's result.
+      if (this.firstLive.get(`${sessionId}\0${key}`) !== toolUseId) return;
+      if (this.roomFor(sessionId, row.content?.length ?? 0, true)) {
+        this.deps.store.addFirst(sessionId, key, row);
+      }
+    } else if (
+      known.toolUseId === toolUseId &&
+      this.roomFor(sessionId, (row.content?.length ?? 0) - (known.content?.length ?? 0), false)
+    ) {
+      this.deps.store.replaceFor(sessionId, key, row);
+    }
   }
 
-  /** The chat is gone: what is cached for it goes too. */
+  /** Whether `bytes` more (in a new baseline: `adding`) fit in the chat's; capped by count and size. */
+  private roomFor(sessionId: string, bytes: number, adding: boolean): boolean {
+    const store = this.deps.store;
+    if (adding && store.count(sessionId) >= MAX_BASELINES) return false;
+    return store.bytes(sessionId) + bytes <= (this.deps.maxBaselineBytes ?? MAX_BASELINE_BYTES);
+  }
+
+  /** The chat is gone from here (ended, archived, moved away): what is kept in memory goes. */
   forget(sessionId: string): void {
     this.edited.delete(sessionId);
+    this.liveEdits.delete(sessionId);
+    const prefix = `${sessionId}\0`;
+    for (const claim of [...this.firstLive.keys()]) {
+      if (claim.startsWith(prefix)) this.firstLive.delete(claim);
+    }
   }
 }

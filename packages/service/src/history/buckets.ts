@@ -17,6 +17,8 @@ export type BucketsOptions = {
   catalog: Catalog;
   emit: (e: EventMsg) => void;
   now?: () => number;
+  /** Chats moved to `bucket` (after the database and the catalog). */
+  onChanged?: (sessionIds: readonly string[], bucket: Bucket) => void;
 };
 
 export type SetBucketResult = {
@@ -36,12 +38,14 @@ export class Buckets {
   private readonly catalog: Catalog;
   private readonly emit: (e: EventMsg) => void;
   private readonly now: () => number;
+  private readonly onChanged: BucketsOptions['onChanged'];
 
   constructor(o: BucketsOptions) {
     this.db = o.db;
     this.catalog = o.catalog;
     this.emit = o.emit;
     this.now = o.now ?? Date.now;
+    this.onChanged = o.onChanged;
   }
 
   /**
@@ -196,6 +200,7 @@ export class Buckets {
 
   private changed(sessionIds: string[], bucket: Bucket): void {
     this.catalog.bucketChanged(sessionIds, bucket);
+    this.onChanged?.(sessionIds, bucket);
     this.emit({ event: 'sessions.changed', data: { sessionIds } });
   }
 }
