@@ -824,19 +824,21 @@
   const SIDE_PANEL_MIN_REM = 42.5;
   /** The chat body's width (0 until measured: then the side column applies). */
   let bodyWidth = $state(0);
-  let windowWidth = $state(0);
+  let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
   /** What the chat (or its panes side by side) keeps beside the docked panel. */
   const chatMin = $derived(
     split ? split.tabs.length * PANE_MIN_PX + (split.tabs.length - 1) : PANE_MIN_PX,
   );
   /**
    * Side by side, each pane needs its minimum width beside the docked panel
-   * (which narrows down to its own minimum first); where they wouldn't all
-   * have it, the panel is the drawer, as in a narrow chat.
+   * (at its chosen width); where they wouldn't all have it, the panel is the
+   * drawer, as in a narrow chat.
    */
-  const splitCrowded = $derived(
-    !!split && bodyWidth > 0 && bodyWidth - SIDE_PANEL_MIN_PX < chatMin,
-  );
+  const splitCrowded = $derived.by(() => {
+    if (!split || bodyWidth <= 0) return false;
+    const room = { windowWidth, bodyWidth: 0, chatMin, overlay: false };
+    return bodyWidth - sidePanelWidth(settings.sidePanelWidth, settings.scale, room) < chatMin;
+  });
   const overlay = $derived(
     isPhone ||
       (bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale)) ||

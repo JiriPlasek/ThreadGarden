@@ -92,6 +92,18 @@ describe("the side panel's edge", () => {
     expect(app.settings.sidePanelWidth).toBe(790);
   });
 
+  it('side by side, a panel too wide for the panes beside it is the drawer', async () => {
+    bodyWidth(1000);
+    const { app, workspace } = await renderChat();
+    const file = workspace.open({ kind: 'file', path: 'README.md' });
+    workspace.sideBySide(['chat', file]);
+    // Two panes need 561 px: beside them a 306 px panel fits.
+    await waitFor(() => expect(screen.getAllByRole('tabpanel')).toHaveLength(2));
+    expect(screen.getByRole('region', { name: 'Activity' }).dataset.overlay).toBeUndefined();
+    app.settings.setSidePanelWidth(500);
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Activity' })).toBeNull());
+  });
+
   it('a drawer over a narrow chat drags too, within the chat', async () => {
     bodyWidth(600);
     await renderChat();
