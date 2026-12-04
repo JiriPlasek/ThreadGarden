@@ -71,7 +71,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'tab-close',
     group: 'Tabs',
     combos: [['Mod', 'W']],
-    description: 'Close the active tab (the file or diff tab when one is shown)',
+    description: 'Close the active tab (the file or diff tab when one is in front)',
   },
   {
     id: 'tab-close-click',
@@ -83,13 +83,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'tab-next',
     group: 'Tabs',
     combos: [['Ctrl', 'Tab']],
-    description: "Next tab (of the chat's own tabs while a file or diff tab is shown)",
+    description: "Next tab (of the chat's own tabs while a file or diff tab is in front)",
   },
   {
     id: 'tab-previous',
     group: 'Tabs',
     combos: [['Ctrl', 'Shift', 'Tab']],
-    description: "Previous tab (of the chat's own tabs while a file or diff tab is shown)",
+    description: "Previous tab (of the chat's own tabs while a file or diff tab is in front)",
   },
   {
     id: 'tab-arrows',
@@ -122,7 +122,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'tab-pick',
     group: 'Tabs',
     combos: [['Mod', 'Click']],
-    description: 'Pick chat tabs to show side by side (two or three)',
+    description: "Pick tabs to show side by side (two or three chats, or a chat's own tabs)",
   },
   {
     id: 'tab-pick-clear',
