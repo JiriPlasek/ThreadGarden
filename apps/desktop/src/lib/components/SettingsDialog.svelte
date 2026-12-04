@@ -22,6 +22,7 @@
   import { IDLE_MINUTES_MAX } from '#lib/state/settings.svelte.js';
   import { DARK_STYLE_NAMES, LIGHT_STYLE_NAMES, isNamedStyle } from '#lib/appearance.js';
   import AppearancePreview from './AppearancePreview.svelte';
+  import ThemeGallery from './ThemeGallery.svelte';
   import BypassPermissionsDialog from './BypassPermissionsDialog.svelte';
   import MachinesSettings from './MachinesSettings.svelte';
   import PhoneSettings from './phone/PhoneSettings.svelte';
@@ -409,25 +410,6 @@
         </div>
 
         <div class="grid gap-1">
-          <label for="settings-light-style" class="text-muted-foreground text-xs">Light style</label
-          >
-          <select id="settings-light-style" class={fieldClass} bind:value={form.lightStyle}>
-            {#each LIGHT_STYLES as style (style)}
-              <option value={style}>{LIGHT_STYLE_NAMES[style]}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="grid gap-1">
-          <label for="settings-dark-style" class="text-muted-foreground text-xs">Dark style</label>
-          <select id="settings-dark-style" class={fieldClass} bind:value={form.darkStyle}>
-            {#each DARK_STYLES as style (style)}
-              <option value={style}>{DARK_STYLE_NAMES[style]}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="grid gap-1">
           <label for="settings-ui-font" class="text-muted-foreground text-xs">Interface font</label>
           <select id="settings-ui-font" class={fieldClass} bind:value={form.uiFont}>
             <option value="inter">Inter (default)</option>
@@ -449,6 +431,24 @@
           />
         </div>
       </div>
+
+      <!-- System switches between the chosen light look and the chosen dark look. -->
+      <ThemeGallery
+        theme="light"
+        label="Light looks"
+        styles={LIGHT_STYLES}
+        names={LIGHT_STYLE_NAMES}
+        accent={form.accent}
+        bind:value={form.lightStyle}
+      />
+      <ThemeGallery
+        theme="dark"
+        label="Dark looks"
+        styles={DARK_STYLES}
+        names={DARK_STYLE_NAMES}
+        accent={form.accent}
+        bind:value={form.darkStyle}
+      />
 
       <fieldset class="grid gap-1">
         <legend class="text-muted-foreground mb-1 text-xs">Accent colour</legend>

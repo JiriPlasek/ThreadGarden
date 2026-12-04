@@ -12,6 +12,7 @@ import {
   isNamedStyle,
   readCachedAppearance,
 } from '../../src/lib/appearance';
+import { codeStyles } from '../../src/lib/code-style.svelte';
 import { SettingsState } from '../../src/lib/state/settings.svelte';
 import { setup } from '../layout/harness';
 
@@ -43,6 +44,13 @@ describe('appearance', () => {
     // Back to the default: the stylesheet's own --font-mono applies again.
     applyAppearance(settingsDefaults);
     expect(root.style.getPropertyValue('--font-mono')).toBe('');
+  });
+
+  it('code blocks follow the applied styles', () => {
+    applyAppearance({ ...settingsDefaults, lightStyle: 'matcha', darkStyle: 'ocean' });
+    expect(codeStyles).toEqual({ light: 'matcha', dark: 'ocean' });
+    applyAppearance(settingsDefaults);
+    expect(codeStyles).toEqual({ light: 'default', dark: 'default' });
   });
 
   it('defaults set no override: the default look is the stylesheet as it was', () => {
@@ -91,7 +99,7 @@ describe('appearance', () => {
       darkStyle: 'catppuccin-mocha',
       lightStyle: 'solarized-light',
     });
-    localStorage.setItem(APPEARANCE_CACHE_KEY, JSON.stringify({ darkStyle: 'synthwave' }));
+    localStorage.setItem(APPEARANCE_CACHE_KEY, JSON.stringify({ darkStyle: 'vaporwave' }));
     expect(readCachedAppearance()).toEqual({ darkStyle: 'default' });
   });
 
@@ -145,8 +153,8 @@ describe('settings dialog: appearance', () => {
     const { dialog, server, app } = await withSettings();
     const section = within(dialog).getByRole('region', { name: 'Appearance' });
     await userEvent.click(within(section).getByRole('radio', { name: 'Violet' }));
-    await userEvent.selectOptions(within(section).getByLabelText('Dark style'), 'dim');
-    await userEvent.selectOptions(within(section).getByLabelText('Light style'), 'warm');
+    await userEvent.click(within(section).getByRole('radio', { name: 'Dim' }));
+    await userEvent.click(within(section).getByRole('radio', { name: 'Warm' }));
     await userEvent.selectOptions(within(section).getByLabelText('Interface font'), 'system');
     await userEvent.type(within(section).getByLabelText('Code font'), 'JetBrains Mono;');
     await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
@@ -162,14 +170,17 @@ describe('settings dialog: appearance', () => {
     expect(app.settings.value).toMatchObject({ accent: 'violet', codeFont: 'JetBrains Mono' });
   });
 
-  it('lists the named themes in the style pickers, previews and saves one', async () => {
+  it('offers every look as a card in two galleries, previews and saves one', async () => {
     const { dialog, server } = await withSettings();
-    const texts = (label: string) =>
-      [...(within(dialog).getByLabelText(label) as HTMLSelectElement).options].map((o) => o.text);
-    expect(texts('Dark style')).toEqual([
+    const gallery = (name: string) => within(dialog).getByRole('radiogroup', { name });
+    const names = (name: string) =>
+      within(gallery(name))
+        .getAllByRole('radio')
+        .map((r) => r.getAttribute('aria-label') ?? (r.closest('label')?.textContent ?? '').trim());
+    expect(names('Dark looks')).toEqual([
       'Default',
-      'Dim (softer grey)',
-      'Midnight (true black, OLED)',
+      'Dim',
+      'Midnight',
       'GitHub Dark',
       'One Dark',
       'Dracula',
@@ -177,31 +188,65 @@ describe('settings dialog: appearance', () => {
       'Tokyo Night',
       'Catppuccin Mocha',
       'Gruvbox Dark',
+      'Synthwave',
+      'Cyberpunk',
+      'Retro Terminal',
+      'Forest',
+      'Ocean',
+      'Autumn',
     ]);
-    expect(texts('Light style')).toEqual([
+    expect(names('Light looks')).toEqual([
       'Default',
-      'Warm (paper)',
+      'Warm',
       'GitHub Light',
       'Solarized Light',
       'Catppuccin Latte',
+      'Desert',
+      'Sakura',
+      'Matcha',
+      'Lavender',
+      'Peach',
     ]);
+    // The current looks are checked.
+    expect(
+      (within(gallery('Dark looks')).getByRole('radio', { name: 'Default' }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    expect(
+      (within(gallery('Light looks')).getByRole('radio', { name: 'Default' }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    // Each card is painted by the look itself: the stylesheet's tokens for its attributes.
+    const card = within(gallery('Dark looks'))
+      .getByRole('radio', { name: 'Synthwave' })
+      .closest('label')!
+      .querySelector('[data-theme]')!;
+    expect(card.getAttribute('data-theme')).toBe('dark');
+    expect(card.getAttribute('data-dark-style')).toBe('synthwave');
+    expect(card.getAttribute('data-accent')).toBe('graphite');
     // How the accent combines with a theme is said only once a theme is picked.
     expect(within(dialog).queryByText(/own colour/)).toBeNull();
 
-    await userEvent.selectOptions(within(dialog).getByLabelText('Dark style'), 'Dracula');
-    await userEvent.selectOptions(within(dialog).getByLabelText('Light style'), 'Solarized Light');
+    await userEvent.click(within(gallery('Dark looks')).getByRole('radio', { name: 'Dracula' }));
+    // Arrow keys move within a gallery, as in any group of radio buttons.
+    await userEvent.click(within(gallery('Light looks')).getByRole('radio', { name: 'Desert' }));
+    await userEvent.keyboard('{ArrowRight}');
+    expect(
+      (within(gallery('Light looks')).getByRole('radio', { name: 'Sakura' }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
     const dark = within(dialog).getByTestId('appearance-preview-dark');
     await waitFor(() => expect(dark.getAttribute('data-dark-style')).toBe('dracula'));
     expect(
       within(dialog).getByTestId('appearance-preview-light').getAttribute('data-light-style'),
-    ).toBe('solarized-light');
+    ).toBe('sakura');
     expect(within(dialog).getByText(/Graphite keeps a theme's own colour/)).toBeTruthy();
 
     await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
     await waitFor(() => expect(server.calls('settings.set')).toHaveLength(1));
     expect(server.calls('settings.set')[0]!.params).toEqual({
       darkStyle: 'dracula',
-      lightStyle: 'solarized-light',
+      lightStyle: 'sakura',
     });
   });
 
@@ -224,7 +269,7 @@ describe('settings dialog: appearance', () => {
     expect(light.getAttribute('data-accent')).toBe('graphite');
 
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Teal' }));
-    await userEvent.selectOptions(within(dialog).getByLabelText('Dark style'), 'midnight');
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Midnight' }));
     await userEvent.type(within(dialog).getByLabelText('Code font'), 'Iosevka');
     await waitFor(() => expect(dark.getAttribute('data-accent')).toBe('teal'));
     expect(dark.getAttribute('data-dark-style')).toBe('midnight');
