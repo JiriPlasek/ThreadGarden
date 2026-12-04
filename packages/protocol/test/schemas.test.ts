@@ -55,8 +55,8 @@ const sampleItems = [
 
 describe('protocol schemas', () => {
   it('exposes the protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(16);
-    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([
+    expect(PROTOCOL_VERSION).toBe(17);
+    expect([15, 16, 17, 18, 19].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,
@@ -239,6 +239,12 @@ describe('protocol schemas', () => {
       'shell.resize',
       'shell.stop',
       'shell.get',
+      'files.list',
+      'files.read',
+      'files.write',
+      'files.changes',
+      'files.baseline',
+      'files.watch',
       'claude.account',
       'claude.signIn',
       'claude.signInCode',
@@ -287,6 +293,7 @@ describe('protocol schemas', () => {
         'shell.output',
         'claude.account',
         'chat.continuation',
+        'files.changed',
         // Let my phone connect
         'phoneAccess.changed',
       ].sort(),

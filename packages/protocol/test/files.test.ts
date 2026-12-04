@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FILE_TEXT_MAX,
+  FILE_WATCH_MAX,
+  FILES_CAPABILITY,
+  FileBaselineSchema,
+  FileChangesSchema,
+  FileContentSchema,
+  PROTOCOL_VERSION,
+  events,
+  methods,
+} from '../src/index.js';
+
+describe('protocol 17: files in a chat', () => {
+  it('is protocol 17 with the files capability', () => {
+    expect(PROTOCOL_VERSION).toBe(17);
+    expect(FILES_CAPABILITY).toBe('files');
+  });
+
+  it('reads text with its line ending, an image, or a binary note', () => {
+    const text = {
+      kind: 'text',
+      content: 'a\r\nb',
+      version: 'v1',
+      size: 4,
+      eol: 'crlf',
+      lossy: false,
+    };
+    expect(FileContentSchema.parse(text)).toEqual(text);
+    expect(
+      FileContentSchema.safeParse({
+        kind: 'image',
+        mime: 'image/png',
+        base64: 'AA==',
+        version: 'v',
+        size: 1,
+      }).success,
+    ).toBe(true);
+    expect(FileContentSchema.safeParse({ kind: 'binary', version: 'v', size: 9 }).success).toBe(
+      true,
+    );
+    expect(FileContentSchema.safeParse({ ...text, eol: 'cr' }).success).toBe(false);
+  });
+
+  it('saves against a version, or null for a new file, up to the text limit', () => {
+    const p = methods['files.write'].params;
+    expect(p.safeParse({ sessionId: 's', path: 'a.ts', content: 'x', version: 'v' }).success).toBe(
+      true,
+    );
+    expect(p.safeParse({ sessionId: 's', path: 'a.ts', content: 'x', version: null }).success).toBe(
+      true,
+    );
+    expect(p.safeParse({ sessionId: 's', path: 'a.ts', content: 'x' }).success).toBe(false);
+    expect(
+      p.safeParse({
+        sessionId: 's',
+        path: 'a.ts',
+        content: 'x'.repeat(FILE_TEXT_MAX + 1),
+        version: 'v',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('watches at most FILE_WATCH_MAX paths, and an empty set clears', () => {
+    const p = methods['files.watch'].params;
+    expect(p.safeParse({ sessionId: 's', paths: [] }).success).toBe(true);
+    expect(
+      p.safeParse({ sessionId: 's', paths: Array.from({ length: FILE_WATCH_MAX + 1 }, () => 'a') })
+        .success,
+    ).toBe(false);
+  });
+
+  it('lists edited files and, in a repo, what changed since the start', () => {
+    const changes = {
+      edited: [{ path: 'src/a.ts', change: 'modified', at: 1 }],
+      sinceStart: { commit: 'abc', since: 1, files: [{ path: 'b.md', change: 'added', at: 2 }] },
+    };
+    expect(FileChangesSchema.parse(changes)).toEqual(changes);
+    expect(FileChangesSchema.safeParse({ edited: [], sinceStart: null }).success).toBe(true);
+  });
+
+  it('has a baseline as text, absent, unknown or binary', () => {
+    for (const b of [
+      { kind: 'text', content: '', lossy: false },
+      { kind: 'absent' },
+      { kind: 'unknown' },
+      { kind: 'binary' },
+    ]) {
+      expect(FileBaselineSchema.safeParse(b).success).toBe(true);
+    }
+    expect(
+      methods['files.baseline'].params.safeParse({ sessionId: 's', path: 'a', source: 'git' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('notices a change, with null for a deleted file', () => {
+    expect(
+      events['files.changed'].safeParse({ sessionId: 's', path: 'a', version: null }).success,
+    ).toBe(true);
+  });
+});

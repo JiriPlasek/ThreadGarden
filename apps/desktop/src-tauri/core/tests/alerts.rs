@@ -223,7 +223,7 @@ fn the_link_asks_only_for_the_events_it_alerts_on_and_a_screen_for_all() {
         // The machine sends this link nothing else: no streamed output on mobile data.
         assert_eq!(
             hellos(&desk)[0],
-            json!({ "protocolVersion": 16, "client": "threadgarden-phone-core",
+            json!({ "protocolVersion": 17, "client": "threadgarden-phone-core",
                     "events": ["needsYou", "chatFinished"] })
         );
         // A screen's hello goes to the machine as the screen wrote it: every event.
@@ -231,7 +231,7 @@ fn the_link_asks_only_for_the_events_it_alerts_on_and_a_screen_for_all() {
         let mut screen = support::open_with(core.port(), "/relay?machine=machine-desk", &protocols)
             .await
             .unwrap();
-        let params = json!({ "protocolVersion": 16, "client": "threadgarden-desktop" });
+        let params = json!({ "protocolVersion": 17, "client": "threadgarden-desktop" });
         call(&mut screen, 7, "hello", params.clone()).await;
         assert_eq!(hellos(&desk)[1..], [params]);
     });
@@ -674,7 +674,7 @@ fn a_machine_on_another_protocol_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let core = core(dir.path());
     let newer = FakeMachine::start(Behaviour {
-        protocol: 18,
+        protocol: 19,
         ..Behaviour::default()
     });
     let mut events = core.events();
@@ -682,7 +682,7 @@ fn a_machine_on_another_protocol_is_left_alone() {
         pair(&core, &newer).await;
         let failed = failures_within(&mut events, Duration::from_secs(1)).await;
         assert!(
-            failed.iter().any(|r| r.contains("protocol 18")),
+            failed.iter().any(|r| r.contains("protocol 19")),
             "{failed:?}"
         );
         until("its link closed", || newer.devices_open() == 0).await;
