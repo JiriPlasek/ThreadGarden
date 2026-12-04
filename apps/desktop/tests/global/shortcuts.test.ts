@@ -7,6 +7,7 @@ import {
   detectPlatform,
   formatShortcut,
   matchesCombo,
+  onLayout,
   shortcut,
   shortcutsFor,
 } from '../../src/lib/shortcuts';
@@ -218,5 +219,24 @@ describe('editor keys (VS Code)', () => {
     expect(matchesCombo(key({ code: 'AltLeft', altKey: true }), ['Alt', 'Click'], 'other')).toBe(
       false,
     );
+  });
+});
+
+describe('editor keys on the keyboard layout', () => {
+  // A Czech layout: the keys of US / [ ] type - ú ), and the letters stay.
+  const czech = new Map([
+    ['Slash', '-'],
+    ['BracketLeft', 'ú'],
+    ['BracketRight', ')'],
+    ['KeyA', 'a'],
+  ]);
+
+  it('names a physical key by what the layout types on it', () => {
+    expect(formatShortcut(onLayout(['Mod', '/'], czech), 'other')).toBe('Ctrl+-');
+    expect(formatShortcut(onLayout(['Mod', '['], czech), 'other')).toBe('Ctrl+Ú');
+    expect(formatShortcut(onLayout(['Shift', 'Alt', 'A'], czech), 'other')).toBe('Shift+Alt+A');
+    // Keys the layout doesn't change, and no layout known.
+    expect(onLayout(['Alt', 'Up'], czech)).toEqual(['Alt', 'Up']);
+    expect(onLayout(['Mod', '/'], null)).toEqual(['Mod', '/']);
   });
 });

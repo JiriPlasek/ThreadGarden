@@ -702,6 +702,21 @@ const codesOf = (key: Key): readonly string[] =>
 const MODIFIERS = new Set(['Mod', 'Ctrl', 'Shift', 'Alt']);
 
 /**
+ * A combination of physical keys as the keyboard layout names them: on a
+ * Czech layout, the editor's Ctrl+/ is Ctrl+- (the key that types "-" there).
+ * `layout`: `navigator.keyboard.getLayoutMap()`'s code → character (null:
+ * unknown, as in WebKit; the US names stay).
+ */
+export const onLayout = (combo: Combo, layout: ReadonlyMap<string, string> | null): Combo =>
+  layout
+    ? combo.map((k) => {
+        if (MODIFIERS.has(k) || MOUSE.has(k)) return k;
+        const typed = layout.get(codesOf(k)[0]!);
+        return typed && [...typed].length === 1 ? typed.toUpperCase() : k;
+      })
+    : combo;
+
+/**
  * Whether a key press is the combination, by physical key (`event.code`, as
  * VS Code matches): Ctrl+/ is the key right of the full stop on any layout.
  * The modifiers must be exactly the combination's (`Mod` is Ctrl, or ⌘ on

@@ -1,6 +1,13 @@
 <script lang="ts">
   import * as Dialog from '#lib/components/ui/dialog/index.js';
-  import { SHORTCUT_GROUPS, combosFor, formatCombos, shortcutsFor } from '#lib/shortcuts.js';
+  import {
+    SHORTCUT_GROUPS,
+    combosFor,
+    formatCombos,
+    onLayout,
+    shortcutsFor,
+    type Shortcut,
+  } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
 
   /**
@@ -8,8 +15,23 @@
    * Ctrl/Cmd+/ anywhere, `?` outside text fields, the quick switcher's
    * "Keyboard shortcuts" command and the settings dialog; never over another
    * dialog. The composer rows follow the "Enter sends the message" setting.
+   * The editor's keys are physical keys: named as the keyboard layout types
+   * them where the webview can tell (Ctrl+- for Ctrl+/ on a Czech layout).
    */
   const { interaction, settings } = useApp();
+
+  type LayoutNavigator = { keyboard?: { getLayoutMap?: () => Promise<Map<string, string>> } };
+  let layout = $state.raw<ReadonlyMap<string, string> | null>(null);
+  $effect(() => {
+    if (!interaction.shortcutsOpen) return;
+    (navigator as LayoutNavigator).keyboard
+      ?.getLayoutMap?.()
+      .then((m) => (layout = new Map(m)))
+      .catch(() => {});
+  });
+
+  const keysOf = (s: Shortcut): string[] =>
+    formatCombos(combosFor(s).map((c) => (s.group === 'Editor' ? onLayout(c, layout) : c)));
 
   const groups = $derived.by(() => {
     const list = shortcutsFor({ enterToSend: settings.value.enterToSend });
@@ -76,7 +98,7 @@
                 <tr class="border-b last:border-b-0">
                   <td class="py-1.5 pr-3 align-top">{s.description}</td>
                   <td class="py-1 text-right align-top whitespace-nowrap">
-                    {#each formatCombos(combosFor(s)) as keys, i (keys)}
+                    {#each keysOf(s) as keys, i (keys)}
                       {#if i > 0}<span class="text-muted-foreground mx-1 text-xs">or</span>{/if}
                       <kbd
                         class="bg-muted text-foreground inline-block min-w-6 rounded border border-b-2 px-1.5 text-center font-sans text-xs leading-5"

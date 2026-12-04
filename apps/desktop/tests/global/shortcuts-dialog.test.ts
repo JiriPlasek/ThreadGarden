@@ -74,6 +74,28 @@ describe('keyboard shortcuts dialog', () => {
     }
   });
 
+  it("names the editor's keys as the keyboard layout types them", async () => {
+    const layout = new Map([['Slash', '-']]);
+    Object.defineProperty(navigator, 'keyboard', {
+      configurable: true,
+      value: { getLayoutMap: () => Promise.resolve(layout) },
+    });
+    try {
+      const env = await withSettings();
+      render(KeyboardShortcutsDialog, { context: env.context });
+      env.app.interaction.shortcutsOpen = true;
+      const dialog = await findDialog();
+      const keysOf = (text: string) => within(dialog).getByText(text).closest('tr')!.textContent;
+      await waitFor(() =>
+        expect(keysOf('Comment or uncomment the line (or the selected lines)')).toContain('Ctrl+-'),
+      );
+      // The app's own keys go by the character, as their handlers do.
+      expect(keysOf('Show keyboard shortcuts')).toContain('Ctrl+/');
+    } finally {
+      Reflect.deleteProperty(navigator, 'keyboard');
+    }
+  });
+
   it('? opens it when focus is not in a text field', async () => {
     const { context } = await withSettings();
     render(KeyboardShortcutsDialog, { context });
