@@ -71,6 +71,11 @@ export class TabsState {
    * Analytics view covers it while shown. Never on the phone.
    */
   split = $state.raw<Split | null>(null);
+  /**
+   * The split's row is wide enough for every pane (the main pane says, see
+   * `SplitPanes`); when not, only the focused chat is on screen.
+   */
+  splitFits = $state(true);
   /** Chat tabs picked with Ctrl/Cmd+click, in the order picked (not remembered). */
   selection = $state.raw<string[]>([]);
 
@@ -131,10 +136,13 @@ export class TabsState {
     };
   };
 
-  /** The chats on screen: those side by side, else the active one (none behind the Analytics view). */
+  /**
+   * The chats on screen: those side by side (only the focused one while the
+   * row is too narrow for them), else the active one (none behind the Analytics view).
+   */
   get shown(): string[] {
     if (this.analyticsShown) return [];
-    if (this.split) return this.split.keys;
+    if (this.split && this.splitFits) return this.split.keys;
     return this.active === null ? [] : [this.active];
   }
 
@@ -356,6 +364,13 @@ export class TabsState {
     this.changed();
   };
 
+  /** Whether the split's row holds every pane (not remembered: it depends on the window). */
+  setSplitFits = (fits: boolean): void => {
+    if (this.splitFits === fits) return;
+    this.splitFits = fits;
+    this.changed(false);
+  };
+
   /** The panes' new widths (made fractions; ignored unless one positive number per pane). */
   setSplitSizes = (sizes: readonly number[]): void => {
     const s = this.split;
@@ -383,6 +398,7 @@ export class TabsState {
     const next = moveBefore(this.open, this.keyOf(chat), before);
     if (next === this.open) return;
     this.open = next;
+    if (this.split) this.split = this.inTabOrder(this.split);
     this.unsaved = true;
     this.changed(false);
   };
@@ -437,7 +453,10 @@ export class TabsState {
       // Without usable sizes every pane gets the same.
       panes.push({ key, size: sizes?.[i] ?? 1 });
     });
-    const kept = panes.slice(0, SPLIT_MAX);
+    // In tab order, as the panes always are.
+    const kept = panes
+      .slice(0, SPLIT_MAX)
+      .sort((a, b) => this.open.indexOf(a.key) - this.open.indexOf(b.key));
     if (kept.length < 2) return null;
     const keys = kept.map((p) => p.key);
     const focused = typeof v.focused === 'string' ? this.storedKey(v.focused) : null;
@@ -465,9 +484,17 @@ export class TabsState {
     const s = this.split;
     if (s) {
       const keys = s.keys.includes(key) ? s.keys : s.keys.map((k) => (k === s.focused ? key : k));
-      this.split = { ...s, keys, focused: key };
+      this.split = this.inTabOrder({ ...s, keys, focused: key });
     }
     this.active = key;
+  };
+
+  /** `s` with its panes in the order of their tabs, each keeping its width. */
+  private inTabOrder = (s: Split): Split => {
+    const at = (k: string): number => this.open.indexOf(k);
+    const order = s.keys.map((_, i) => i).sort((a, b) => at(s.keys[a]!) - at(s.keys[b]!));
+    if (order.every((x, i) => x === i)) return s;
+    return { ...s, keys: order.map((i) => s.keys[i]!), sizes: order.map((i) => s.sizes[i]!) };
   };
 
   /** Closes the Analytics tab without bringing back the chat behind it (the caller sets `active`). */

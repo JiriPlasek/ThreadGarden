@@ -122,13 +122,51 @@ describe('side by side', () => {
     expect(t.split).toEqual({ keys: [k('a'), k('b')], sizes: [0.3, 0.7], focused: k('a') });
     expect(t.active).toBe(k('a'));
     t.activate('c');
-    expect(t.split).toEqual({ keys: [k('c'), k('b')], sizes: [0.3, 0.7], focused: k('c') });
+    // c takes a's pane (and its width); the panes keep to the tab order.
+    expect(t.split).toEqual({ keys: [k('b'), k('c')], sizes: [0.7, 0.3], focused: k('c') });
     expect(t.active).toBe(k('c'));
     expect(t.open).toEqual([k('a'), k('b'), k('c')]);
     // Opening a chat (from the list) goes to the focused pane too.
     t.openTab('n');
-    expect(t.split?.keys).toEqual([k('n'), k('b')]);
+    expect(t.split?.keys).toEqual([k('b'), k('n')]);
     expect(t.active).toBe(k('n'));
+  });
+
+  it('reordering the tabs reorders the panes, each keeping its width', async () => {
+    const t = tabsWith('a', 'b', 'c', 'd');
+    t.sideBySide([k('a'), k('c')]);
+    t.setSplitSizes([0.3, 0.7]);
+    // A drag passing places: live, saved on the drop.
+    t.moveBefore(k('c'), k('a'));
+    expect(t.split?.keys).toEqual([k('c'), k('a')]);
+    expect(t.split?.sizes).toEqual([0.7, 0.3]);
+    t.saveOrder();
+    await flushAsync();
+    expect((store.get('tabs') as { split: unknown }).split).toMatchObject({
+      keys: [k('c'), k('a')],
+      sizes: [0.7, 0.3],
+    });
+    // Ctrl+Shift+Left/Right too.
+    t.move(k('a'), 0);
+    expect(t.split?.keys).toEqual([k('a'), k('c')]);
+    expect(t.split?.sizes).toEqual([0.3, 0.7]);
+  });
+
+  it('too narrow for the split: only the focused chat is on screen', () => {
+    const t = tabsWith('a', 'b', 'c');
+    t.sideBySide([k('a'), k('b')]);
+    t.activate('a');
+    const changes = vi.fn();
+    t.subscribe(changes);
+    t.setSplitFits(false);
+    expect(t.shown).toEqual([k('a')]);
+    expect(t.isShown(k('b'))).toBe(false);
+    expect(changes).toHaveBeenCalledTimes(1);
+    t.setSplitFits(false);
+    expect(changes).toHaveBeenCalledTimes(1);
+    t.setSplitFits(true);
+    expect(t.shown).toEqual([k('a'), k('b')]);
+    expect(changes).toHaveBeenCalledTimes(2);
   });
 
   it('closing a chat in the split removes its pane; its space goes to a neighbour', () => {

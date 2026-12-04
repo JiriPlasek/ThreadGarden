@@ -58,6 +58,7 @@
     count={split.keys.length === 3 ? 3 : 2}
     sizes={split.sizes}
     onSizes={tabs.setSplitSizes}
+    onFits={tabs.setSplitFits}
     keys={split.keys}
     focused={split.keys.indexOf(split.focused)}
     label="Resize chats"

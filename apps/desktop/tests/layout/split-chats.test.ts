@@ -123,9 +123,10 @@ describe('chats side by side in the main pane', () => {
     env.app.tabs.activate('s1');
     render(ChatPane, { context: env.context });
     const panels = await waitFor(() => {
-      const found = screen.getAllByRole('tabpanel');
+      // Hidden ones too: a pane can be kept but hidden (too narrow).
+      const found = screen.getAllByRole('tabpanel', { hidden: true });
       expect(found).toHaveLength(2);
-      for (const p of found) expect(within(p).getByRole('textbox')).toBeTruthy();
+      for (const p of found) expect(within(p).getByRole('textbox', { hidden: true })).toBeTruthy();
       return found;
     });
     return { ...env, panels };
@@ -166,6 +167,31 @@ describe('chats side by side in the main pane', () => {
     const dialogs = await screen.findAllByRole('dialog');
     expect(dialogs).toHaveLength(1);
     expect(within(dialogs[0]!).getByRole<HTMLInputElement>('textbox').value).toBe('Chat s1');
+  });
+
+  it('too narrow for both: the focused chat alone is on screen, the other kept', async () => {
+    const real = globalThis.ResizeObserver;
+    class Narrow {
+      constructor(private readonly cb: ResizeObserverCallback) {}
+      observe(el: Element): void {
+        this.cb(
+          [{ target: el, contentRect: new DOMRect(0, 0, 500, 500) } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = window.ResizeObserver = Narrow as unknown as typeof ResizeObserver;
+    try {
+      const { app } = await split();
+      await waitFor(() => expect(app.tabs.splitFits).toBe(false));
+      expect(app.tabs.shown).toEqual([here('s1')]);
+      expect(app.tabs.split?.keys).toEqual([here('s1'), here('s2')]);
+      expect(screen.getByText(/too narrow for side by side/i)).toBeTruthy();
+    } finally {
+      globalThis.ResizeObserver = window.ResizeObserver = real;
+    }
   });
 
   it('a pane whose chat closes goes; the other chat is shown alone', async () => {

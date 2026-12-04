@@ -61,6 +61,11 @@ test('two chats side by side: drag the divider, a reload keeps it, Unsplit', asy
   await right!.getByRole('textbox', { name: 'Message' }).click();
   await expect(tab(page, 'session-991')).toHaveAttribute('aria-selected', 'true');
   await expect(right!).toHaveAttribute('data-focused', 'true');
+  // The window title follows the focused pane.
+  await expect(page).toHaveTitle(/^Summary 991: .+ — Threadgarden$/);
+  await left!.getByRole('textbox', { name: 'Message' }).click();
+  await expect(page).toHaveTitle(/^Summary 990: .+ — Threadgarden$/);
+  await right!.getByRole('textbox', { name: 'Message' }).click();
 
   await page.reload();
   await expect(page.getByRole('tabpanel')).toHaveCount(2);
@@ -74,6 +79,33 @@ test('two chats side by side: drag the divider, a reload keeps it, Unsplit', asy
   await expect(page.getByRole('tabpanel')).toHaveCount(1);
   await expect(tab(page, 'session-991')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('separator', { name: 'Resize chats' })).toHaveCount(0);
+});
+
+test('too narrow: the focused chat alone; widening brings the other back as it was', async ({
+  page,
+}) => {
+  await openApp(page);
+  await twoSideBySide(page);
+  const [left, right] = await page.getByRole('tabpanel').all();
+  await left!.getByRole('textbox', { name: 'Message' }).fill('a draft in the left pane');
+  await right!.getByRole('textbox', { name: 'Message' }).click();
+  // 1400 px less the two columns leaves 838 px; 800 px leaves 238: too narrow for two.
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(page.getByText('Too narrow for side by side.')).toBeVisible();
+  await expect(page.getByRole('tabpanel')).toHaveCount(1);
+  await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', /session-991$/);
+  await expect(tab(page, 'session-990')).not.toHaveAttribute('data-shown', 'true');
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await expect(page.getByRole('tabpanel')).toHaveCount(2);
+  await expect(
+    page.getByRole('tabpanel').first().getByRole('textbox', { name: 'Message' }),
+  ).toHaveText('a draft in the left pane');
+  // Each pane keeps at least its minimum width.
+  for (const panel of await page.getByRole('tabpanel').all()) {
+    expect((await panel.boundingBox())!.width).toBeGreaterThanOrEqual(279);
+  }
+  // The mock keeps drafts: leave none behind.
+  await page.getByRole('tabpanel').first().getByRole('textbox', { name: 'Message' }).fill('');
 });
 
 test('closing a chat side by side leaves the other alone', async ({ page }) => {
