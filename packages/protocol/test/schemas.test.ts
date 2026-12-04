@@ -592,6 +592,12 @@ describe('protocol schemas', () => {
         'tokyo-night',
         'catppuccin-mocha',
         'gruvbox-dark',
+        'synthwave',
+        'cyberpunk',
+        'retro-terminal',
+        'forest',
+        'ocean',
+        'autumn',
       ]);
       expect(LIGHT_STYLES).toEqual([
         'default',
@@ -599,6 +605,11 @@ describe('protocol schemas', () => {
         'github-light',
         'solarized-light',
         'catppuccin-latte',
+        'desert',
+        'sakura',
+        'matcha',
+        'lavender',
+        'peach',
       ]);
     });
 
@@ -618,11 +629,16 @@ describe('protocol schemas', () => {
       // A light theme is not a dark style, nor the other way round.
       expect(SettingsPatchSchema.safeParse({ darkStyle: 'github-light' }).success).toBe(false);
       expect(SettingsPatchSchema.safeParse({ lightStyle: 'one-dark' }).success).toBe(false);
+      expect(
+        SettingsPatchSchema.parse({ darkStyle: 'retro-terminal', lightStyle: 'sakura' }),
+      ).toEqual({ darkStyle: 'retro-terminal', lightStyle: 'sakura' });
+      expect(SettingsPatchSchema.safeParse({ darkStyle: 'matcha' }).success).toBe(false);
+      expect(SettingsPatchSchema.safeParse({ lightStyle: 'synthwave' }).success).toBe(false);
     });
 
     it('reads a theme from a newer Threadgarden as the default style', () => {
       expect(
-        SettingsSchema.parse({ darkStyle: 'synthwave', lightStyle: 'rose-pine-dawn' }),
+        SettingsSchema.parse({ darkStyle: 'vaporwave', lightStyle: 'rose-pine-dawn' }),
       ).toMatchObject({
         darkStyle: 'default',
         lightStyle: 'default',
