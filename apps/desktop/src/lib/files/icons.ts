@@ -351,6 +351,7 @@ const FOLDERS: Record<string, string> = {
   routes: 'folder-routes',
   api: 'folder-api',
   utils: 'folder-utils',
+  util: 'folder-utils',
   types: 'folder-typescript',
   hooks: 'folder-hook',
   server: 'folder-server',

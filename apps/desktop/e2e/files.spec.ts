@@ -127,3 +127,58 @@ test('a diff tab shows what the chat changed, in one column or side by side', as
   );
   await expect(editor(page)).toContainText('export const greet');
 });
+
+test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", async ({ page }) => {
+  await openFiles(page);
+  await page.keyboard.press('Control+p');
+  const quick = page.getByRole('dialog', { name: 'Open a file' });
+  await expect(quick).toBeVisible();
+  // Closed and at once opened again (while it fades out).
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+p');
+  await expect(quick).toBeVisible();
+  await quick.getByRole('combobox', { name: 'Find a file by name' }).fill('math');
+  await expect(quick.getByRole('option').first()).toHaveAttribute('data-path', 'src/util/math.ts');
+  await page.keyboard.press('Enter');
+  await expect(quick).toHaveCount(0);
+  const tabs = page.getByRole('tablist', { name: 'Chat and files' });
+  await expect(tabs.getByRole('tab', { name: 'math.ts', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  // Typing goes straight into the file.
+  await expect(editor(page)).toBeFocused();
+
+  // Ctrl+/ comments the line instead of opening the shortcuts help; Alt+↓ moves it.
+  await page.keyboard.press('Control+/');
+  await expect(editor(page)).toContainText('// export const add');
+  await expect(page.getByRole('dialog', { name: /keyboard shortcuts/i })).toHaveCount(0);
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(page.locator('[data-editor] .cm-line').nth(1)).toHaveText(
+    '// export const add = (a: number, b: number): number => a + b;',
+  );
+  // Undone, the file has no edits to ask about.
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await expect(tabs.getByRole('tab', { name: 'math.ts', exact: true })).toBeVisible();
+});
+
+test("the side panel's edge drags, and a double-click puts it back", async ({ page }) => {
+  try {
+    const panel = await openFiles(page);
+    const width = async () => (await panel.boundingBox())!.width;
+    const before = await width();
+    const handle = page.getByRole('separator', { name: 'Resize the side panel' });
+    const box = (await handle.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 120, y, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(width).toBeCloseTo(before + 120, -1);
+    await handle.dblclick();
+    await expect.poll(width).toBeCloseTo(before, -1);
+  } finally {
+    await serviceCall('uiState.set', { key: 'sidePanel.width', value: null });
+  }
+});

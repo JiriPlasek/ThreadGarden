@@ -146,8 +146,11 @@
     e.preventDefault();
     if (open) return move(1);
     if (e.repeat) return;
-    // Another modal dialog owns the keyboard.
-    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+    // Another modal dialog owns the keyboard (one closing, this one too, doesn't).
+    const modal = document.querySelector(
+      '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])',
+    );
+    if (modal) return;
     const t = targetNow();
     if (t) show(t);
   };
