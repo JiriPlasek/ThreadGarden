@@ -1127,6 +1127,23 @@ accent replaces the primary (and so the ring and tint), and the theme's
 surfaces, bars and text stay. Settings shows the looks as two galleries of
 small cards (radio buttons), each card painted by its look's own tokens.
 
+**Trying a look.** While Settings is open, the whole app shows the theme,
+look, accent and fonts being edited. They are a preview on top of the saved
+settings (`SettingsState.preview`; the app applies `settings.appearance`).
+Code blocks and the terminal follow it too. Save saves it as before. Cancel,
+the close button, Escape or a click outside clears it, and the saved look
+comes back. A preview is never sent to the service and never cached. The
+overlay behind Settings is lighter than other dialogs', so the app can be
+judged. The dialog's title row and its buttons stay put; only the middle
+scrolls.
+
+An older local service refuses a look it doesn't know with INVALID_PARAMS and
+only the schema's words, no field name. So when a patch the app's own schema
+accepts and that sets an appearance choice is refused that way
+(`isOlderServiceRefusal`), Settings says the service is older and needs a
+restart, instead of the raw message. The dialog stays open with the preview.
+While the "older version" bar shows, the Appearance section says so up front.
+
 Named looks are two-tone: the sidebar, the chat list and the bars have their
 own colour around the chat. The tokens: `--sidebar` (places), `--list` (the
 chat list), and for the tab bar and the running agents bar `--bar`,
