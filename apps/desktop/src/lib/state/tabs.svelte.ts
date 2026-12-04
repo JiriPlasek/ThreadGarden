@@ -21,6 +21,12 @@ export type TabsOptions = {
   localMachineId?: () => string;
 };
 
+/**
+ * Asked before chat tabs close: true to go ahead at once, or a promise of the
+ * user's answer (their file tabs hold unsaved edits).
+ */
+export type CloseGuard = (keys: string[]) => boolean | Promise<boolean>;
+
 export class TabsState {
   /** Chat keys (`machineId/sessionId`, see `refs.ts`) in tab order. */
   open = $state<string[]>([]);
@@ -43,10 +49,21 @@ export class TabsState {
   private api: Api | null = null;
   private localId: () => string = () => LOCAL_FALLBACK_ID;
   private readonly subscribers = new Set<() => void>();
+  private guard: CloseGuard | null = null;
+  private retargeted: ((from: string, to: string) => void) | null = null;
 
   init = (api: Api, opts: TabsOptions = {}): void => {
     this.api = api;
     if (opts.localMachineId) this.localId = opts.localMachineId;
+  };
+
+  /**
+   * What closing chat tabs asks first (unsaved file edits), and who hears of a
+   * chat that moved to another machine (its file tabs follow it).
+   */
+  setGuard = (guard: CloseGuard, onRetarget?: (from: string, to: string) => void): void => {
+    this.guard = guard;
+    this.retargeted = onRetarget ?? null;
   };
 
   /** This PC's machine id (`'local'` until the local service said). */
@@ -129,18 +146,28 @@ export class TabsState {
     this.changed();
   };
 
+  /** Closes a chat tab (after asking, when its files have unsaved edits). */
   close = (chat: ChatRef | string): void => {
-    if (this.remove(this.keyOf(chat))) this.changed();
+    const key = this.keyOf(chat);
+    this.guarded([key], () => {
+      if (this.remove(key)) this.changed();
+    });
   };
 
   /** "Close others" (the tab menu): every tab but `chat`'s goes, the Analytics tab too, and `chat` is shown. */
   closeOthers = (chat: ChatRef | string): void => {
     const key = this.keyOf(chat);
     if (!this.open.includes(key)) return;
-    this.open = [key];
-    this.dropAnalytics();
-    this.active = key;
-    this.changed();
+    this.guarded(
+      this.open.filter((k) => k !== key),
+      () => {
+        if (!this.open.includes(key)) return;
+        this.open = [key];
+        this.dropAnalytics();
+        this.active = key;
+        this.changed();
+      },
+    );
   };
 
   /** "Close to the right": the tabs after `chat`'s go; if the active one went, `chat` is shown instead. */
@@ -148,32 +175,40 @@ export class TabsState {
     const key = this.keyOf(chat);
     const i = this.open.indexOf(key);
     if (i < 0 || i === this.open.length - 1) return;
-    const kept = this.open.slice(0, i + 1);
-    this.open = kept;
-    if (this.active !== null && !kept.includes(this.active)) this.active = key;
-    if (this.behindAnalytics !== null && !kept.includes(this.behindAnalytics)) {
-      this.behindAnalytics = key;
-    }
-    this.changed();
+    this.guarded(this.open.slice(i + 1), () => {
+      const at = this.open.indexOf(key);
+      if (at < 0) return;
+      const kept = this.open.slice(0, at + 1);
+      this.open = kept;
+      if (this.active !== null && !kept.includes(this.active)) this.active = key;
+      if (this.behindAnalytics !== null && !kept.includes(this.behindAnalytics)) {
+        this.behindAnalytics = key;
+      }
+      this.changed();
+    });
   };
 
   /** Every chat tab goes; the Analytics tab, if open, stays and is shown ("Close others" on it). */
   closeChats = (): void => {
     if (this.open.length === 0) return;
-    this.open = [];
-    this.active = null;
-    this.behindAnalytics = null;
-    this.analyticsShown = this.analyticsOpen;
-    this.changed();
+    this.guarded([...this.open], () => {
+      this.open = [];
+      this.active = null;
+      this.behindAnalytics = null;
+      this.analyticsShown = this.analyticsOpen;
+      this.changed();
+    });
   };
 
   /** "Close all": every tab goes, the Analytics tab too. */
   closeAll = (): void => {
     if (this.open.length === 0 && !this.analyticsOpen) return;
-    this.open = [];
-    this.active = null;
-    this.dropAnalytics();
-    this.changed();
+    this.guarded([...this.open], () => {
+      this.open = [];
+      this.active = null;
+      this.dropAnalytics();
+      this.changed();
+    });
   };
 
   /** Closes the tabs of every machine not in `machineIds` (they were removed meanwhile). */
@@ -257,7 +292,18 @@ export class TabsState {
     this.open = this.open.filter((k) => k !== b).map((k) => swap(k)!);
     this.active = swap(this.active);
     this.behindAnalytics = swap(this.behindAnalytics);
+    this.retargeted?.(a, b);
     this.changed();
+  };
+
+  /** Runs `close` now, or once the user agreed to lose unsaved file edits in `keys`' chats. */
+  private guarded = (keys: string[], close: () => void): void => {
+    const ok = keys.length === 0 || !this.guard ? true : this.guard(keys);
+    if (ok === true) return close();
+    if (ok === false) return;
+    void ok.then((yes) => {
+      if (yes) close();
+    });
   };
 
   /** A stored entry's key now: the `local` fallback becomes This PC's real id. */

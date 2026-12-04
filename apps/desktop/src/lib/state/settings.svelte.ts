@@ -13,13 +13,19 @@ import {
   clampScale,
   readCachedScale,
 } from '../interface-scale';
-import { apiKey } from '../native';
+import { apiKey, isPhone } from '../native';
 import { quietly, type Api } from './api';
 
 export const COLUMNS_KEY = 'columns';
 export const COLLAPSED_KEY = 'columns.collapsed';
 /** `uiState` key of the Activity panel's visibility (spec v1.1 §2). */
 export const ACTIVITY_KEY = 'activity.open';
+/** `uiState` key of the Files panel's visibility (it shares the right side with Activity). */
+export const FILES_KEY = 'files.open';
+/** `uiState` key of the Files panel's "Show hidden" (gitignored entries, `.git`, `node_modules`). */
+export const HIDDEN_FILES_KEY = 'files.showHidden';
+/** `uiState` key of the file editor's "Wrap lines". */
+export const WRAP_KEY = 'files.wrap';
 /** Column widths are written this long after the last change (dragging fires many). */
 export const COLUMNS_SAVE_DELAY_MS = 300;
 export type ColumnWidths = Record<string, number>;
@@ -61,6 +67,18 @@ export class SettingsState {
    * narrow panes open it as a drawer on request instead). Remembered in `uiState`.
    */
   activityOpen = $state(true);
+
+  /**
+   * Whether the chat view shows the Files panel, in Activity's place: the
+   * right side shows one of them at a time. Remembered in `uiState`.
+   */
+  filesOpen = $state(false);
+
+  /** The Files panel shows gitignored entries, `.git` and `node_modules` too. */
+  showHiddenFiles = $state(false);
+
+  /** The file editor wraps long lines (at first on the phone, whose screen is narrow). */
+  wrapLines = $state(isPhone);
 
   /** An API key is stored (spec §5.5); the key itself never leaves the credential store and the service. */
   hasApiKey = $state(false);
@@ -159,7 +177,10 @@ export class SettingsState {
     }
   };
 
-  /** Loads the remembered Activity panel visibility (open when there is none). */
+  /**
+   * Loads the remembered Activity panel visibility (open when there is none),
+   * then the Files panel's, which shares its place.
+   */
   restoreActivity = async (): Promise<void> => {
     if (!this.api) return;
     try {
@@ -168,13 +189,55 @@ export class SettingsState {
     } catch {
       // Open is fine.
     }
+    await this.restoreFiles();
   };
 
-  /** Shows or hides the Activity panel and remembers it. */
+  /** Loads the remembered Files panel visibility and its "Show hidden" (both off when none). */
+  private restoreFiles = async (): Promise<void> => {
+    if (!this.api) return;
+    try {
+      const [open, hidden, wrap] = await Promise.all([
+        this.api.request('uiState.get', { key: FILES_KEY }),
+        this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
+        this.api.request('uiState.get', { key: WRAP_KEY }),
+      ]);
+      // One panel at a time: Activity wins a tie (it was there first).
+      if (open.value === true && !this.activityOpen) this.filesOpen = true;
+      if (typeof hidden.value === 'boolean') this.showHiddenFiles = hidden.value;
+      if (typeof wrap.value === 'boolean') this.wrapLines = wrap.value;
+    } catch {
+      // Closed and hiding is fine.
+    }
+  };
+
+  /** Shows or hides the Activity panel and remembers it; showing it hides Files. */
   setActivityOpen = (open: boolean): void => {
+    if (open) this.setFilesOpen(false);
     if (open === this.activityOpen) return;
     this.activityOpen = open;
     if (this.api) quietly(this.api.request('uiState.set', { key: ACTIVITY_KEY, value: open }));
+  };
+
+  /** Shows or hides the Files panel and remembers it; showing it hides Activity. */
+  setFilesOpen = (open: boolean): void => {
+    if (open) this.setActivityOpen(false);
+    if (open === this.filesOpen) return;
+    this.filesOpen = open;
+    if (this.api) quietly(this.api.request('uiState.set', { key: FILES_KEY, value: open }));
+  };
+
+  /** Wraps long lines in the file editor, or not, and remembers it. */
+  setWrapLines = (wrap: boolean): void => {
+    if (wrap === this.wrapLines) return;
+    this.wrapLines = wrap;
+    if (this.api) quietly(this.api.request('uiState.set', { key: WRAP_KEY, value: wrap }));
+  };
+
+  /** Shows or hides the ignored entries in the Files panel and remembers it. */
+  setShowHiddenFiles = (show: boolean): void => {
+    if (show === this.showHiddenFiles) return;
+    this.showHiddenFiles = show;
+    if (this.api) quietly(this.api.request('uiState.set', { key: HIDDEN_FILES_KEY, value: show }));
   };
 
   /** Sets the interface size (clamped to 80 %–150 %), applies it and persists it. */

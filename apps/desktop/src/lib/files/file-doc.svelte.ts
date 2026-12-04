@@ -1,0 +1,322 @@
+import { FILES_ERRORS, type FileContent } from '@threadgarden/protocol';
+import { RequestError } from '../service/client';
+import type { Api } from '../state/api';
+import { baseName } from './paths';
+
+/** A yes/no question for the user (the app shows it as a confirmation dialog). */
+export type Question = {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  destructive?: boolean;
+};
+export type Ask = (q: Question) => Promise<boolean>;
+
+/**
+ * The editor's text: a string, or the editor's own document (CodeMirror's
+ * `Text`), which is kept as is while typing and turned into a string only to
+ * compare or save.
+ */
+export type TextLike = { readonly length: number; toString(): string };
+
+/** What went wrong reading or saving: the service's code (`FILES_ERRORS`, `METHOD_NOT_FOUND`, …). */
+export type FileProblem = { code: string; message: string };
+
+/** No client for the chat's machine: it isn't connected. */
+export const UNREACHABLE = 'UNREACHABLE';
+
+const problemOf = (err: unknown): FileProblem =>
+  err instanceof RequestError
+    ? { code: err.code, message: err.message }
+    : { code: 'ERROR', message: err instanceof Error ? err.message : String(err) };
+
+/** Plain line breaks: what the editor shows (CodeMirror splits on any). */
+const toLf = (s: string): string => s.replace(/\r\n?/g, '\n');
+
+export type FileDocOptions = {
+  /** The client of the chat's machine; null while it isn't connected. */
+  api: () => Api | null;
+  sessionId: string;
+  path: string;
+  ask: Ask;
+};
+
+/**
+ * One open file of a chat (a file tab): what was read, what is typed, and
+ * the version on disk the edits apply to. It outlives the tab's view, so a
+ * tab switched away from keeps its edits (and the editor's undo history, in
+ * `editorState`).
+ *
+ * Saving never overwrites a newer file without the user seeing it (spec
+ * "Save is checked"): the write carries the version read, and a refusal
+ * (`CHANGED_ON_DISK`) shows the "Changed on disk" bar. A change on disk
+ * reloads a tab without edits silently; one with edits shows the bar. Keep
+ * mine makes the next Save overwrite the version on disk then, after a
+ * question; a deleted file is put back the same way.
+ */
+export class FileDoc {
+  readonly sessionId: string;
+  readonly path: string;
+
+  status = $state<'loading' | 'ready' | 'error'>('loading');
+  kind = $state<FileContent['kind'] | null>(null);
+  error = $state<FileProblem | null>(null);
+  /** The text being edited (plain line breaks). */
+  text = $state.raw<TextLike>('');
+  /** It differs from the text on disk. */
+  dirty = $state(false);
+  /** The version the edits apply to (null: the file isn't there). */
+  version = $state<string | null>(null);
+  eol = $state<'lf' | 'crlf'>('lf');
+  /** Not valid UTF-8: shown with replacement characters, never saved. */
+  lossy = $state(false);
+  size = $state(0);
+  image = $state.raw<{ mime: string; base64: string } | null>(null);
+  /** The file on disk is not the version the edits apply to (or is gone): the bar. */
+  disk = $state<'same' | 'changed' | 'deleted'>('same');
+  saving = $state(false);
+  saveError = $state<string | null>(null);
+  /**
+   * Bumped whenever the text is replaced from outside the editor (a load, a
+   * reload, Revert): the editor shows the new text.
+   */
+  revision = $state(0);
+
+  /** The editor's state while the tab is not shown (opaque here). */
+  editorState: unknown = null;
+  /** Where the tab was scrolled to. */
+  scrollTop = 0;
+
+  /** The text as read (plain line breaks). */
+  private base = '';
+  /**
+   * Keep mine: the version on disk the next Save may overwrite (after a
+   * question); null: the file is gone and Save puts it back. Undefined: none.
+   */
+  private overwrite: string | null | undefined = undefined;
+  /** A change notice that came while saving: judged once the save answered. */
+  private lateNotice: { version: string | null } | null = null;
+  private loading: Promise<void> | null = null;
+  private readonly api: () => Api | null;
+  private readonly ask: Ask;
+
+  constructor(o: FileDocOptions) {
+    this.api = o.api;
+    this.sessionId = o.sessionId;
+    this.path = o.path;
+    this.ask = o.ask;
+  }
+
+  get name(): string {
+    return baseName(this.path);
+  }
+
+  /** The text as last read or saved: edits are measured against it. */
+  get baseText(): string {
+    return this.base;
+  }
+
+  /** Only text that is valid UTF-8 can be edited. */
+  get readOnly(): boolean {
+    return this.kind !== 'text' || this.lossy;
+  }
+
+  /** Reads the file (once at a time); edits are dropped. */
+  load = (): Promise<void> => (this.loading ??= this.read().finally(() => (this.loading = null)));
+
+  /** Loads the file unless it is loaded or loading. */
+  ensure = (): Promise<void> =>
+    this.status === 'ready' || this.loading ? (this.loading ?? Promise.resolve()) : this.load();
+
+  /** The editor's text changed; `dirty` when the editor already knows. */
+  edit = (text: TextLike, dirty?: boolean): void => {
+    this.text = text;
+    this.dirty = dirty ?? (text.length !== this.base.length || String(text) !== this.base);
+  };
+
+  /** Drops the edits. */
+  revert = (): void => {
+    this.text = this.base;
+    this.dirty = false;
+    this.editorState = null;
+    this.revision++;
+  };
+
+  /**
+   * Checks the file is still the version shown (the tab is shown again, and
+   * a change may have come while nobody watched); a newer one is handled as
+   * a change on disk.
+   */
+  revalidate = async (): Promise<void> => {
+    const api = this.api();
+    if (!api || this.status !== 'ready' || this.saving || this.loading) return;
+    try {
+      const now = await api.request('files.read', { sessionId: this.sessionId, path: this.path });
+      if (now.version !== this.version) this.diskChanged(now.version);
+    } catch (err) {
+      if (err instanceof RequestError && err.code === FILES_ERRORS.notFound) this.diskChanged(null);
+    }
+  };
+
+  /** "Changed on disk" → Reload: the file as it is now, the edits dropped. */
+  reload = async (): Promise<void> => {
+    this.overwrite = undefined;
+    await this.load();
+  };
+
+  /**
+   * "Changed on disk" → Keep mine: the bar goes; the next Save overwrites the
+   * file as it is now, after a question.
+   */
+  keepMine = async (): Promise<void> => {
+    const api = this.api();
+    if (!api) return;
+    try {
+      const now = await api.request('files.read', { sessionId: this.sessionId, path: this.path });
+      this.overwrite = now.version;
+      this.disk = 'same';
+    } catch (err) {
+      if (err instanceof RequestError && err.code === FILES_ERRORS.notFound) {
+        this.overwrite = null;
+        this.disk = 'deleted';
+        return;
+      }
+      this.saveError = problemOf(err).message;
+    }
+  };
+
+  /** Saves the edits; false when nothing was written (refused, cancelled, failed). */
+  save = async (): Promise<boolean> => {
+    if (this.readOnly || this.saving || this.status !== 'ready') return false;
+    const api = this.api();
+    if (!api) return false;
+    let expected = this.version;
+    if (this.disk === 'deleted' || this.overwrite === null) {
+      const yes = await this.ask({
+        title: `Save ${this.name} again?`,
+        description: `${this.name} was deleted on disk. Saving creates it again with your text.`,
+        confirmLabel: 'Save',
+      });
+      if (!yes) return false;
+      expected = null;
+    } else if (this.overwrite !== undefined) {
+      const yes = await this.ask({
+        title: 'Overwrite the file on disk?',
+        description: `${this.name} changed on disk after you opened it. Saving replaces that version with yours.`,
+        confirmLabel: 'Overwrite',
+        destructive: true,
+      });
+      if (!yes) return false;
+      expected = this.overwrite;
+    } else if (!this.dirty) {
+      return true;
+    }
+    const text = String(this.text);
+    const content = this.eol === 'crlf' ? text.replace(/\n/g, '\r\n') : text;
+    this.saving = true;
+    this.saveError = null;
+    this.lateNotice = null;
+    try {
+      const { version } = await api.request('files.write', {
+        sessionId: this.sessionId,
+        path: this.path,
+        content,
+        version: expected,
+      });
+      this.version = version;
+      this.base = text;
+      this.dirty = String(this.text) !== text;
+      this.disk = 'same';
+      this.overwrite = undefined;
+      return true;
+    } catch (err) {
+      const problem = problemOf(err);
+      if (problem.code === FILES_ERRORS.changedOnDisk) {
+        this.disk = 'changed';
+        this.overwrite = undefined;
+      } else {
+        this.saveError = problem.message;
+      }
+      return false;
+    } finally {
+      this.saving = false;
+      // Set by `diskChanged` while the write was out (TS can't see that).
+      const late = this.lateNotice as { version: string | null } | null;
+      this.lateNotice = null;
+      if (late) this.diskChanged(late.version);
+    }
+  };
+
+  /**
+   * The service says the file changed on disk (`files.changed`; null: it was
+   * deleted). No edits: reload quietly. Edits: the bar.
+   */
+  diskChanged = (version: string | null): void => {
+    if (this.saving) {
+      this.lateNotice = { version };
+      return;
+    }
+    if (version !== null && version === this.version) return;
+    if (this.overwrite !== undefined && version === this.overwrite) return;
+    if (this.status !== 'ready') {
+      if (!this.loading) void this.load();
+      return;
+    }
+    if (!this.dirty && this.overwrite === undefined) {
+      if (version === null) {
+        this.disk = 'deleted';
+        this.version = null;
+        return;
+      }
+      void this.load();
+      return;
+    }
+    this.overwrite = undefined;
+    this.disk = version === null ? 'deleted' : 'changed';
+  };
+
+  private read = async (): Promise<void> => {
+    const api = this.api();
+    if (!api) {
+      this.status = 'error';
+      this.error = { code: UNREACHABLE, message: "The chat's machine isn't connected." };
+      return;
+    }
+    if (this.status !== 'ready') this.status = 'loading';
+    try {
+      const c = await api.request('files.read', { sessionId: this.sessionId, path: this.path });
+      this.kind = c.kind;
+      this.version = c.version;
+      this.size = c.size;
+      this.error = null;
+      this.disk = 'same';
+      this.overwrite = undefined;
+      this.saveError = null;
+      if (c.kind === 'text') {
+        this.base = toLf(c.content);
+        this.eol = c.eol;
+        this.lossy = c.lossy;
+        this.image = null;
+      } else {
+        this.base = '';
+        this.lossy = false;
+        this.image = c.kind === 'image' ? { mime: c.mime, base64: c.base64 } : null;
+      }
+      this.text = this.base;
+      this.dirty = false;
+      this.editorState = null;
+      this.revision++;
+      this.status = 'ready';
+    } catch (err) {
+      const problem = problemOf(err);
+      if (this.status === 'ready' && problem.code === FILES_ERRORS.notFound) {
+        // Gone while open: what was shown stays, marked deleted.
+        this.disk = 'deleted';
+        this.version = null;
+        return;
+      }
+      this.error = problem;
+      this.status = 'error';
+    }
+  };
+}

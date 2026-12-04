@@ -24,6 +24,7 @@ import { tabs, type TabsState } from './tabs.svelte';
 import { updates, type UpdatesState } from './updates.svelte';
 import { usageAccounts, type UsageAccounts } from './usage-accounts.svelte';
 import { usage, type UsageStore } from './usage.svelte';
+import { workspaces, type WorkspacesState } from './workspaces.svelte';
 
 export type AppState = {
   connection: ConnectionState;
@@ -55,6 +56,8 @@ export type AppState = {
   power: PowerState;
   /** Messages written for machines that are away, waiting on this device. */
   away: AwayState;
+  /** Each open chat's own tabs (its files and diffs). */
+  workspaces: WorkspacesState;
   /**
    * One scope of per-machine stores per machine. The keys above (`places`,
    * `sessions`, `chats`, …) are This PC's scope.
@@ -85,6 +88,7 @@ const singletons: AppState = {
   claudeAccounts,
   power,
   away,
+  workspaces,
   scopes,
 };
 

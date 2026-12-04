@@ -19,6 +19,7 @@ import { settings } from './settings.svelte';
 import { tabs } from './tabs.svelte';
 import { updates } from './updates.svelte';
 import { usage } from './usage.svelte';
+import { wireWorkspaces, workspaces } from './workspaces.svelte';
 
 export { client, scopes };
 
@@ -51,6 +52,8 @@ const wire = (): void => {
   wireScope(localScope, { tabs, agents, scopes });
   tabs.init(client, { localMachineId: () => localScope.machineId });
   settings.init(client);
+  // Each chat's own tabs: its files, on the chat's machine.
+  wireWorkspaces(workspaces, { local: client, tabs, scopes, machines });
   agents.init(client, { machineId: () => localScope.machineId });
   lifecycle.init(client, agents, connection, connectTo);
   usage.init(client);
@@ -116,8 +119,10 @@ const connectTo = async (conn: ServiceConnection): Promise<void> => {
     machines.restoreCollapsed(),
     machines.restoreMissingOpen(),
     tabs.restore(),
+    workspaces.restore(),
     agents.restoreOrder(),
   ]);
+  workspaces.keep(tabs.open);
   loaded = true;
 };
 
