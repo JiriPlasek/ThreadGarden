@@ -2,13 +2,14 @@ import type { BaselineSource } from '@threadgarden/protocol';
 import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
+import { isPhone } from '../native';
 import { moveBefore } from './strip-order';
 import { supportsFiles } from '../projects';
 import { quietly, type Api } from './api';
 import { machineAway, type MachinesState } from './machines.svelte';
 import { parseChatKey } from './refs';
 import type { Scopes } from './scope';
-import type { TabsState } from './tabs.svelte';
+import { SPLIT_MAX, type TabsState } from './tabs.svelte';
 
 /** `uiState` key of every chat's own tabs (stored on the local service, like the chat tabs). */
 export const WORKSPACES_KEY = 'workspaces';
@@ -31,8 +32,12 @@ export type WorkspaceTab =
 export type NewTab =
   { kind: 'file'; path: string } | { kind: 'diff'; path: string; source: BaselineSource };
 
-/** Tabs shown side by side (Task E builds the view): which, and their widths as fractions. */
-export type WorkspaceSplit = { tabs: string[]; sizes: number[] };
+/**
+ * Tabs side by side (2–3): their ids left to right (in tab order), each
+ * pane's share of the width (fractions summing to 1), and the focused pane's
+ * tab (the active one while the split is on screen).
+ */
+export type WorkspaceSplit = { tabs: string[]; sizes: number[]; focused: string };
 
 type Stored = { tabs: NewTab[]; active: string; split: WorkspaceSplit | null };
 
@@ -55,13 +60,44 @@ const storedTab = (v: unknown): NewTab | null => {
   return null;
 };
 
+/** A split as stored (kept to the open tabs by `Workspace.restore`). */
 const storedSplit = (v: unknown): WorkspaceSplit | null => {
   if (!v || typeof v !== 'object') return null;
   const s = v as Record<string, unknown>;
   if (!Array.isArray(s.tabs) || !Array.isArray(s.sizes)) return null;
   const tabs = s.tabs.filter((x): x is string => typeof x === 'string');
   const sizes = s.sizes.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
-  return tabs.length === sizes.length && tabs.length >= 2 ? { tabs, sizes } : null;
+  const focused = typeof s.focused === 'string' ? s.focused : '';
+  return tabs.length === sizes.length && tabs.length >= 2 ? { tabs, sizes, focused } : null;
+};
+
+/** `sizes` as fractions summing to 1, or null unless they are `count` positive numbers. */
+const fractions = (sizes: readonly number[], count: number): number[] | null => {
+  if (sizes.length !== count || !sizes.every((x) => Number.isFinite(x) && x > 0)) return null;
+  const sum = sizes.reduce((total, x) => total + x, 0);
+  return sizes.map((x) => x / sum);
+};
+
+const equal = (count: number): number[] => Array.from({ length: count }, () => 1 / count);
+
+/**
+ * `s` without the panes of `gone`: each one's width goes to the pane on its
+ * left (the first pane's to the right one), which also takes the focus if it
+ * had it. Null when fewer than two panes are left.
+ */
+const withoutPanes = (s: WorkspaceSplit, gone: ReadonlySet<string>): WorkspaceSplit | null => {
+  let { tabs, sizes, focused } = s;
+  for (const id of s.tabs) {
+    const at = tabs.indexOf(id);
+    if (!gone.has(id) || at < 0) continue;
+    if (tabs.length < 2) return null;
+    const to = at > 0 ? at - 1 : 1;
+    if (focused === id) focused = tabs[to]!;
+    const from = sizes;
+    sizes = from.map((x, i) => (i === to ? x + from[at]! : x)).filter((_, i) => i !== at);
+    tabs = tabs.filter((_, i) => i !== at);
+  }
+  return tabs.length >= 2 ? { tabs, sizes, focused } : null;
 };
 
 /** "a.ts", "a.ts and b.ts", "a.ts, b.ts and 3 more". */
@@ -79,9 +115,15 @@ export const namesText = (names: string[]): string => {
 export class Workspace {
   readonly key: string;
   tabs = $state<WorkspaceTab[]>([CHAT]);
+  /** The tab in front: side by side, the focused pane's. */
   active = $state<string>(CHAT_TAB);
-  /** Tabs side by side (Task E); remembered, not shown yet. */
-  split = $state<WorkspaceSplit | null>(null);
+  /**
+   * Tabs side by side, remembered. Paused (not shown) while chats are side by
+   * side in the top row, and never shown on the phone: see `shownSplit`.
+   */
+  split = $state.raw<WorkspaceSplit | null>(null);
+  /** Tabs picked with Ctrl/Cmd+click, in the order picked (not remembered). */
+  selection = $state.raw<string[]>([]);
 
   private readonly docs = new Map<string, FileDoc>();
   private readonly diffs = new Map<string, DiffDoc>();
@@ -112,22 +154,177 @@ export class Workspace {
     }));
   }
 
-  /** Opens a tab (or focuses the one showing the same thing) and returns its id. */
+  /**
+   * The split waits: chats are side by side in the top row (one level of
+   * split at a time), or this is the phone. The tab row then shows one tab at
+   * a time, and the split comes back as it was (`resume`).
+   */
+  get paused(): boolean {
+    return this.owner.paused();
+  }
+
+  /** The split on screen: null while there is none or it is paused. */
+  get shownSplit(): WorkspaceSplit | null {
+    return this.paused ? null : this.split;
+  }
+
+  /**
+   * Opens a tab (or focuses the one showing the same thing) and returns its
+   * id. Side by side, a tab not in the split opens in the focused pane.
+   */
   open = (tab: NewTab): string => {
     const id = tabIdOf(tab);
     if (!this.tabs.some((t) => t.id === id)) {
       this.add(tab);
       this.tabs = [...this.tabs, { id, ...tab }];
     }
-    this.active = id;
+    this.show(id);
     this.owner.changed(this);
     return id;
   };
 
+  /**
+   * Shows a tab. Side by side, a tab in the split takes the focus and one
+   * outside it replaces the focused pane's tab. Clears the selection.
+   */
   activate = (id: string): void => {
-    if (this.active === id || !this.tabs.some((t) => t.id === id)) return;
-    this.active = id;
+    if (!this.tabs.some((t) => t.id === id)) return;
+    if (this.selection.length > 0) this.selection = [];
+    else if (this.active === id) return;
+    this.show(id);
     this.owner.changed(this, { watch: false });
+  };
+
+  // ── side by side ────────────────────────────────────────────────────────
+
+  /**
+   * Ctrl/Cmd+click on a tab: adds it to the selection or takes it out. A
+   * selection starts from what is on screen (the active tab, or the tabs side
+   * by side), so one Ctrl+click on another tab picks two. While the split is
+   * paused it is a plain click.
+   */
+  toggleSelect = (id: string): void => {
+    if (!this.tabs.some((t) => t.id === id)) return;
+    if (this.paused) return this.activate(id);
+    const start = this.selection.length === 0;
+    const base = start ? this.onScreen() : this.selection;
+    if (start && base.length === 1 && base[0] === id) this.selection = [id];
+    else if (base.includes(id)) this.selection = base.filter((x) => x !== id);
+    else this.selection = [...base, id];
+  };
+
+  clearSelection = (): void => {
+    if (this.selection.length > 0) this.selection = [];
+  };
+
+  /** Two or three tabs are selected: "Side by side" can show them. */
+  get canSideBySide(): boolean {
+    return !this.paused && this.selection.length >= 2 && this.selection.length <= SPLIT_MAX;
+  }
+
+  /**
+   * The tabs a tab's "Side by side" (its right-click menu) would show: the
+   * selection when the tab is in it, else the tabs on screen and this one.
+   */
+  sideBySideWith = (id: string): string[] => {
+    if (this.selection.length >= 2 && this.selection.includes(id)) return this.selection;
+    const base = this.onScreen();
+    return base.includes(id) ? base : [...base, id];
+  };
+
+  /**
+   * Shows 2–3 open tabs (the selection by default) side by side, in tab
+   * order, equally wide. The active tab keeps the focus when it is among them.
+   */
+  sideBySide = (ids: readonly string[] = this.selection): void => {
+    if (this.paused) return;
+    const wanted = new Set(ids);
+    const picked = this.tabs.map((t) => t.id).filter((id) => wanted.has(id));
+    if (picked.length !== wanted.size || picked.length < 2 || picked.length > SPLIT_MAX) return;
+    const focused = picked.includes(this.active) ? this.active : picked[0]!;
+    this.split = { tabs: picked, sizes: equal(picked.length), focused };
+    this.selection = [];
+    this.active = focused;
+    this.owner.changed(this, { watch: false });
+  };
+
+  /** Back to one tab: the focused pane's. */
+  unsplit = (): void => {
+    const s = this.split;
+    if (!s) return;
+    this.split = null;
+    if (!this.paused) this.active = s.focused;
+    this.owner.changed(this, { watch: false });
+  };
+
+  /** The panes' new widths (made fractions; ignored unless one positive number per pane). */
+  setSplitSizes = (sizes: readonly number[]): void => {
+    const s = this.split;
+    const next = s ? fractions(sizes, s.tabs.length) : null;
+    if (!s || !next || next.every((x, i) => x === s.sizes[i])) return;
+    this.split = { ...s, sizes: next };
+    this.owner.changed(this, { watch: false });
+  };
+
+  /**
+   * The split is on screen again (the chats in the top row went back to
+   * one): the tab shown meanwhile is the focused pane's, taking that pane's
+   * place when it is not in the split.
+   */
+  resume = (): void => {
+    const s = this.split;
+    if (!s || this.paused || s.focused === this.active) return;
+    if (!this.tabs.some((t) => t.id === this.active)) return;
+    this.show(this.active);
+    this.owner.changed(this, { watch: false });
+  };
+
+  /** The tabs on screen: those side by side, else the active one. */
+  private onScreen = (): string[] => this.shownSplit?.tabs ?? [this.active];
+
+  /** Shows `id`; side by side, in the focused pane (see `activate`). */
+  private show = (id: string): void => {
+    const s = this.shownSplit;
+    if (s) {
+      const tabs = s.tabs.includes(id) ? s.tabs : s.tabs.map((t) => (t === s.focused ? id : t));
+      this.split = this.inTabOrder({ ...s, tabs, focused: id });
+    }
+    this.active = id;
+  };
+
+  /** `s` with its panes in the order of their tabs, each keeping its width. */
+  private inTabOrder = (s: WorkspaceSplit): WorkspaceSplit => {
+    const ids = this.tabs.map((t) => t.id);
+    const at = (id: string): number => ids.indexOf(id);
+    const order = s.tabs.map((_, i) => i).sort((a, b) => at(s.tabs[a]!) - at(s.tabs[b]!));
+    if (order.every((x, i) => x === i)) return s;
+    return { ...s, tabs: order.map((i) => s.tabs[i]!), sizes: order.map((i) => s.sizes[i]!) };
+  };
+
+  /**
+   * A stored split kept to the open tabs, once each, at most three, in tab
+   * order; its focused pane the stored one, else the active tab's, else the first.
+   */
+  private checkedSplit = (s: WorkspaceSplit | null): WorkspaceSplit | null => {
+    if (!s) return null;
+    const open = new Set(this.tabs.map((t) => t.id));
+    const panes: { id: string; size: number }[] = [];
+    s.tabs.forEach((id, i) => {
+      if (open.has(id) && !panes.some((p) => p.id === id)) panes.push({ id, size: s.sizes[i]! });
+    });
+    const kept = panes.slice(0, SPLIT_MAX);
+    const sizes = fractions(
+      kept.map((p) => p.size),
+      kept.length,
+    );
+    if (kept.length < 2 || !sizes) return null;
+    const tabs = kept.map((p) => p.id);
+    const focused = tabs.includes(s.focused)
+      ? s.focused
+      : tabs.includes(this.active)
+        ? this.active
+        : tabs[0]!;
+    return this.inTabOrder({ tabs, sizes, focused });
   };
 
   /** Closes a tab, asking first when it has unsaved edits; false when it stays. */
@@ -151,6 +348,7 @@ export class Workspace {
     if (next === ids) return;
     const byId = new Map(this.tabs.map((t) => [t.id, t]));
     this.tabs = next.map((x) => byId.get(x)!);
+    if (this.split) this.split = this.inTabOrder(this.split);
     this.owner.changed(this, { watch: false });
   };
 
@@ -195,7 +393,8 @@ export class Workspace {
     }
     this.tabs = tabs;
     if (tabs.some((t) => t.id === s.active)) this.active = s.active;
-    this.split ??= s.split;
+    this.split ??= this.checkedSplit(s.split);
+    this.resume();
   };
 
   /** Restores stored tabs (no save). */
@@ -209,7 +408,7 @@ export class Workspace {
     }
     this.tabs = tabs;
     this.active = tabs.some((t) => t.id === s.active) ? s.active : CHAT_TAB;
-    this.split = s.split;
+    this.split = this.checkedSplit(s.split);
   };
 
   /** What is stored; null when only the chat tab is open. */
@@ -252,23 +451,30 @@ export class Workspace {
     const gone = new Set(closing);
     const at = this.tabs.findIndex((t) => t.id === this.active);
     const kept = this.tabs.filter((t) => !gone.has(t.id));
+    const shown = this.shownSplit;
+    // Their panes go; a pane's width goes to its neighbour.
+    const split = this.split ? withoutPanes(this.split, gone) : null;
+    const panesLeft = shown?.tabs.filter((t) => !gone.has(t)) ?? [];
     if (gone.has(this.active)) {
-      // The neighbour to the right, else to the left (the chat at worst).
-      const right = this.tabs.slice(at + 1).find((t) => !gone.has(t.id));
-      const left = this.tabs
-        .slice(0, at)
-        .reverse()
-        .find((t) => !gone.has(t.id));
-      this.active = (right ?? left ?? CHAT).id;
+      if (shown?.tabs.includes(this.active) && panesLeft.length > 0) {
+        // Side by side, the neighbouring pane comes forward (the last one: alone).
+        this.active = split?.focused ?? panesLeft[0]!;
+      } else {
+        // The neighbour to the right, else to the left (the chat at worst).
+        const right = this.tabs.slice(at + 1).find((t) => !gone.has(t.id));
+        const left = this.tabs
+          .slice(0, at)
+          .reverse()
+          .find((t) => !gone.has(t.id));
+        this.active = (right ?? left ?? CHAT).id;
+      }
     }
     this.tabs = kept;
+    this.split = split;
+    this.selection = this.selection.filter((id) => !gone.has(id));
     for (const id of closing) {
       this.docs.delete(id);
       this.diffs.delete(id);
-    }
-    if (this.split) {
-      const tabs = this.split.tabs.filter((t) => !gone.has(t));
-      this.split = tabs.length >= 2 ? { tabs, sizes: tabs.map(() => 1 / tabs.length) } : null;
     }
     this.owner.changed(this);
     return true;
@@ -288,6 +494,8 @@ export type WorkspacesOptions = {
   /** How a question is asked; default: the app's dialog (`question`). */
   ask?: Ask;
   saveDelayMs?: number;
+  /** Chats' own splits wait (chats side by side in the top row, or the phone). */
+  paused?: () => boolean;
 };
 
 /**
@@ -314,6 +522,15 @@ export class WorkspacesState {
   };
 
   apiFor = (machineId: string): Api | null => this.opts.apiFor(machineId);
+
+  /** Chats' own splits wait (see `Workspace.paused`). */
+  paused = (): boolean => this.opts.paused?.() ?? false;
+
+  /** The chats' own splits are on screen again: each takes the tab shown meanwhile. */
+  resume = (): void => {
+    if (this.paused()) return;
+    for (const w of this.all.values()) w.resume();
+  };
 
   /** Asks the user (the dialog, or the injected `ask`). */
   ask: Ask = (q) => (this.opts.ask ? this.opts.ask(q) : this.pose(q).then((a) => a === 'confirm'));
@@ -502,6 +719,7 @@ export class WorkspacesState {
       // No file tabs: they are a convenience.
     }
     this.restored = true;
+    this.resume();
   };
 
   /**
@@ -627,12 +845,16 @@ export const wireWorkspaces = (
     apiFor: (id) => (machineAway(d.machines, id) ? null : (d.scopes.get(id)?.api ?? null)),
     clientFor: (id) => d.scopes.get(id)?.api ?? null,
     supports: (id) => supportsFiles(d.machines.get(id)),
+    // One level of split at a time, and none on the phone.
+    paused: () => isPhone || d.tabs.split !== null,
   });
   // A machine paired (or listed) after its chats' tabs came back: heard from once its client is there.
   d.machines.onAdded((m) => queueMicrotask(() => w.listenFor(m.id)));
   d.tabs.setGuard(w.guardChats, w.retarget);
   d.tabs.subscribe(() => {
     if (d.tabs.restored && w.restored) w.keep(d.tabs.open);
+    // The chats went back to one: their own splits come back.
+    w.resume();
   });
 };
 
