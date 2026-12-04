@@ -1319,10 +1319,12 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   whole split, or opens as the overlay drawer when the panes need its room.
   With a file or diff pane focused, Ctrl+W closes that tab (asking if
   unsaved), Ctrl+Tab goes through the chat's own tabs and Ctrl+S saves it;
-  with the chat pane focused they act on the chat tabs, and Esc in a file
-  pane never stops the turn.
-- **One level at a time:** while chats are side by side, each chat's own
-  split waits (its row shows one tab at a time), and comes back as it was
+  with the chat pane focused they act on the chat tabs. Esc in a file pane,
+  or with tabs picked, never stops the turn (with a pick it only drops it).
+  The chat itself is made once and its element moved between the panes, so
+  its composer keeps focus, draft and undo across split changes.
+- **One level at a time:** while chats are shown side by side (not when the
+  window is too narrow and shows one), each chat's own split waits (its row shows one tab at a time), and comes back as it was
   when the top row goes back to one chat.
 
 ## Machines
