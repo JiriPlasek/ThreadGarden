@@ -52,7 +52,7 @@
   import DiffTab from '#lib/components/files/DiffTab.svelte';
   import FilesPanel from '#lib/components/files/FilesPanel.svelte';
   import FileTab from '#lib/components/files/FileTab.svelte';
-  import SplitPanes from '#lib/components/layout/SplitPanes.svelte';
+  import SplitPanes, { PANE_MIN_PX } from '#lib/components/layout/SplitPanes.svelte';
   import { CHAT_TAB, type NewTab, type WorkspaceTab } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
@@ -795,12 +795,30 @@
 
   // ── Activity and Files panels ──────────────────────────────────────────
 
+  const workspace = $derived(workspaces.of(chatKey(ref)));
+  /** The chat's tabs side by side (none on the phone, nor while chats are side by side). */
+  const split = $derived(isPhone ? null : workspace.shownSplit);
+
   /** Narrower chat panes (≈ 720 px at 100 %) get the panel as an overlay drawer. */
   const SIDE_PANEL_MIN_REM = 42.5;
+  /** The docked panel's width, as in ActivityPanel and FilesPanel: `min(18rem, 40%)`. */
+  const SIDE_PANEL_REM = 18;
   /** The chat body's width (0 until measured: then the side column applies). */
   let bodyWidth = $state(0);
+  /**
+   * Side by side, each pane needs its minimum width beside the docked panel;
+   * where they wouldn't all have it, the panel is the drawer, as in a narrow chat.
+   */
+  const splitCrowded = $derived.by(() => {
+    if (!split || bodyWidth <= 0) return false;
+    const docked = Math.min(rowPx(SIDE_PANEL_REM, settings.scale), bodyWidth * 0.4);
+    const n = split.tabs.length;
+    return bodyWidth - docked < n * PANE_MIN_PX + (n - 1);
+  });
   const overlay = $derived(
-    isPhone || (bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale)),
+    isPhone ||
+      (bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale)) ||
+      splitCrowded,
   );
   /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
   type Side = 'activity' | 'files' | null;
@@ -876,7 +894,6 @@
 
   // ── the chat's own tabs (files in a chat) ───────────────────────────────
 
-  const workspace = $derived(workspaces.of(chatKey(ref)));
   const filesSupported = $derived(supportsFiles(entry));
   const activeTab = $derived(
     workspace.tabs.find((t) => t.id === workspace.active) ?? workspace.tabs[0]!,
@@ -890,8 +907,6 @@
       : undefined,
   );
   const tabPanelId = $derived(`chat-tab-panel-${sessionId}`);
-  /** The chat's tabs side by side (none on the phone, nor while chats are side by side). */
-  const split = $derived(isPhone ? null : workspace.shownSplit);
   const paneId = (i: number): string => `${tabPanelId}-${i}`;
   /** What a tab shows: its pane side by side (one outside the split: the focused pane). */
   const panelOf = (id: string): string => {
