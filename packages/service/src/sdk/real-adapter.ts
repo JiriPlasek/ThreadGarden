@@ -16,6 +16,7 @@ import {
   getSubagentMessages,
   importSessionToStore,
   listSessions,
+  listSubagents,
   query,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
@@ -49,6 +50,7 @@ export type SdkApi = {
   getSessionInfo: typeof getSessionInfo;
   getSessionMessages: typeof getSessionMessages;
   getSubagentMessages?: typeof getSubagentMessages;
+  listSubagents?: typeof listSubagents;
   forkSession: typeof forkSession;
   importSessionToStore: typeof importSessionToStore;
 };
@@ -59,6 +61,7 @@ const realSdk: SdkApi = {
   getSessionInfo,
   getSessionMessages,
   getSubagentMessages,
+  listSubagents,
   forkSession,
   importSessionToStore,
 };
@@ -446,6 +449,10 @@ export class RealAdapter implements AgentAdapter {
     o?: PageOptions & HistoryOptions,
   ): Promise<SessionMessage[]> {
     return this.sdk.getSubagentMessages?.(id, agentId, paging(o)) ?? Promise.resolve([]);
+  }
+
+  listSubagents(id: string, o?: HistoryOptions): Promise<string[]> {
+    return this.sdk.listSubagents?.(id, from(o)) ?? Promise.resolve([]);
   }
 
   forkSession(id: string, o: { upToMessageId?: string }): Promise<{ sessionId: string }> {

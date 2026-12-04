@@ -117,6 +117,8 @@ export type SessionHostDeps = {
   /** Handed to every session (see `LiveSessionDeps.onLimitError`). */
   onLimitError?: LiveSessionDeps['onLimitError'];
   onAssistantMessage?: LiveSessionDeps['onAssistantMessage'];
+  /** Handed to every session (see `LiveSessionDeps.onMessage`). */
+  onMessage?: LiveSessionDeps['onMessage'];
   /** Handed to every session (see `LiveSessionDeps.onTurnResult`). */
   onTurnResult?: LiveSessionDeps['onTurnResult'];
   /** Handed to every session (see `LiveSessionDeps.onContextWindow`). */
@@ -606,6 +608,7 @@ export class SessionHost {
       onAccount,
       onLimitError,
       onAssistantMessage,
+      onMessage,
       onTurnResult,
       onContextWindow,
       onPermissionMode,
@@ -643,6 +646,7 @@ export class SessionHost {
       ...(onAccount ? { onAccount } : {}),
       ...(onLimitError ? { onLimitError } : {}),
       ...(onAssistantMessage ? { onAssistantMessage } : {}),
+      ...(onMessage ? { onMessage } : {}),
       ...(onTurnResult ? { onTurnResult } : {}),
       ...(onContextWindow ? { onContextWindow } : {}),
       ...(onPermissionMode ? { onPermissionMode } : {}),

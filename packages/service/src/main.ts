@@ -9,6 +9,7 @@ import {
   CAPABILITIES,
   CLAUDE_LOGIN_CAPABILITY,
   CONTINUATION_CAPABILITY,
+  FILES_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -32,7 +33,12 @@ import { RoutingSettingsCheck, routingSettingsPaths } from './chat/title-routing
 import { ChatTitles } from './chat/titles.js';
 import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
+import { ChatFiles } from './files/changes.js';
 import { FileIndex } from './files/file-index.js';
+import { isInside, resolveInProject } from './files/project-path.js';
+import { FilesStore } from './files/store.js';
+import { FileWatches } from './files/watch.js';
+import { findOnPath } from './which.js';
 import { ExternalPoller, makeClaudeRunner, type ExternalSession } from './external/poller.js';
 import { externalSortTimes } from './external/sort-times.js';
 import { externalStatus } from './external/resume-safety.js';
@@ -53,7 +59,7 @@ import { createLogger, type Logger } from './logger.js';
 import { serialRunner } from './serial.js';
 import { DB_FILE, migrateDataDir } from './migrate-data-dir.js';
 import { ChatStore } from './move/store.js';
-import type { AgentAdapter, AgentSession } from './sdk/adapter.js';
+import type { AgentAdapter, AgentSession, HistoryOptions } from './sdk/adapter.js';
 import type { ClaudeFound, ClaudeProblem } from './sdk/claude-path.js';
 import {
   buildSessionEnv,
@@ -76,7 +82,7 @@ import { diskProjectFiles, type McpProjectFiles } from './mcp/project-files.js';
 import { isCodexSession } from './sdk/providers.js';
 import { busyOf, MoveLocks, registerMoveHandlers, type MoveGit } from './server/handlers/move.js';
 import { makeResumeChecker, registerExternalHandlers } from './server/handlers/external.js';
-import { registerFileHandlers } from './server/handlers/files.js';
+import { registerFileHandlers, type FilesDeps } from './server/handlers/files.js';
 import { registerProjectHandlers } from './server/handlers/projects.js';
 import { systemTools, type Tools } from './projects/github.js';
 import { ProjectMaker } from './projects/maker.js';
@@ -139,6 +145,8 @@ const SEQ_EPOCH_KEY = 'service:seqEpoch';
  * may still list it while it exits) before its leftovers are cleaned up.
  */
 const LOGIN_HELPER_LINGER_MS = 5_000;
+/** A live chat's "edited" list is read again at most this often (an edit seen live: at once). */
+const LIVE_EDITED_MS = 10_000;
 
 type ClaudeStatus = ClaudeFound | ClaudeProblem;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -334,22 +342,6 @@ export type ServiceHandle = {
   onClosed(cb: () => void): void;
 };
 
-/** The first `name` on PATH (with the PATHEXT suffixes on Windows), or undefined. */
-const whichOnPath = (name: string): string | undefined => {
-  const win = process.platform === 'win32';
-  const dirs = (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter((d) => d);
-  const exts = win
-    ? ['', ...(process.env.PATHEXT ?? '.EXE;.CMD').split(';').filter((e) => e)]
-    : [''];
-  for (const d of dirs) {
-    for (const e of exts) {
-      const candidate = path.join(d, name + e);
-      if (existsSync(candidate)) return candidate;
-    }
-  }
-  return undefined;
-};
-
 /**
  * `startService`'s refusal when another service holds the data dir's lock: that
  * one runs on, so this is no failure of the service (two starts raced, say).
@@ -377,6 +369,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
+  // Files in a chat (protocol 17) need chats to find the folders of.
+  const filesCapability = opts.adapter ? [FILES_CAPABILITY] : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
   /** A worker in WSL: only a headless machine is ever one. */
@@ -459,6 +453,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...claudeLoginCapability,
             ...shellCapability,
             ...titleCapability,
+            ...filesCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
           ]
@@ -472,6 +467,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...claudeLoginCapability,
             ...shellCapability,
             ...titleCapability,
+            ...filesCapability,
           ],
       // The platform stays linux, as its paths are; the app shows it as Windows (WSL).
       ...(wsl ? { host: 'wsl' as const } : {}),
@@ -516,6 +512,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         : { keepInheritedKey: headless },
     );
   let db: Db | undefined;
+  /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
+  let closeFiles: (() => Promise<void>) | undefined;
   let power: PowerHub | undefined;
   /** Messages waiting for paired machines that are away (protocol 11; with a database). */
   let away: AwayDeliverer | undefined;
@@ -971,6 +969,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       now: clock,
     });
 
+    /** Files in a chat: set with the chats (they need a chat's folder). */
+    let filesDeps: FilesDeps | undefined;
     if (opts.adapter && db) {
       const adapter = opts.adapter;
       const opened = db;
@@ -1047,7 +1047,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           shellLine(command, {
             platform: process.platform,
             env: process.env,
-            which: whichOnPath,
+            which: (name) => findOnPath(name),
             exists: existsSync,
           }));
       // Protocol 16: the history files `chat.continue` hands over, gone after their first good turn.
@@ -1057,6 +1057,50 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onError,
         exists: (id) => sessionHost.get(id) !== undefined || opened.getSession(id) !== undefined,
       });
+      // Files in a chat (protocol 17). History reads go through the chat store once it exists.
+      const historyRef: { of: (id: string) => HistoryOptions } = { of: () => ({}) };
+      const chatFiles = new ChatFiles({
+        store: new FilesStore(opened.raw),
+        transcripts: {
+          main: (id) => adapter.getSessionMessages(id, historyRef.of(id)),
+          ...(adapter.getSubagentMessages
+            ? {
+                agent: (id: string, agentId: string) =>
+                  adapter.getSubagentMessages!(id, agentId, historyRef.of(id)),
+              }
+            : {}),
+          ...(adapter.listSubagents
+            ? { listAgents: (id: string) => adapter.listSubagents!(id, historyRef.of(id)) }
+            : {}),
+          recordedCwd: async (id) => (await adapter.getSessionInfo(id, historyRef.of(id)))?.cwd,
+        },
+        now: clock,
+        // "Edited" is read again when the transcript may have changed: indexed again, or
+        // (a live chat) every few seconds at most. An edit seen live reads it at once.
+        revision: (id) => {
+          const live = sessionHost.get(id)?.live === true;
+          const slot = live ? Math.floor(clock() / LIVE_EDITED_MS) : '';
+          return `${opened.getSession(id)?.lastModified ?? ''}:${slot}`;
+        },
+        onError,
+      });
+      closeFiles = () => chatFiles.close();
+      const fileWatches = new FileWatches({
+        resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
+        // A chat archived, moved away, deleted or now in another folder: its watches go.
+        keep: async (id, cwd) => {
+          if (opened.metaOf(id).bucket === 'archived') return false;
+          if (opened.getMovedChat(id)?.state === 'away') return false;
+          const now = await filesDeps?.cwdOf(id).catch(() => undefined);
+          return !!now && isInside(now, cwd) && isInside(cwd, now);
+        },
+        onError,
+      });
+      /** The chat is gone from here, or stopped (ended, moved, archived): its files' state goes. */
+      const releaseFiles = (id: string): void => {
+        fileWatches.dropChat(id);
+        chatFiles.forget(id);
+      };
       const sessionHost: SessionHost = new SessionHost({
         adapter,
         // A continuation target may read its history's folder, on every start, while it waits.
@@ -1099,7 +1143,18 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // turn's end above, a request or question here), never on streamed
         // output. The `chat.status` that follows carries the new `sortAt`, so
         // lists move the chat without asking for their pages again.
-        onUserMessage: (id, at) => opened.raiseSortAt(id, at),
+        onUserMessage: (id, at) => {
+          opened.raiseSortAt(id, at);
+          // Files in a chat: the commit this chat starts from, on its first turn here.
+          const cwd = sessionHost.get(id)?.cwd;
+          if (cwd) {
+            void chatFiles
+              .noteStart(id, cwd)
+              .catch((err: unknown) => onError(err, `files: start of ${id}`));
+          }
+        },
+        // Files in a chat: a file an edit call is about to change is snapshotted first.
+        onMessage: (id, cwd, m) => chatFiles.noteLive(id, cwd, m),
         onNeedsYou: (id, at) => opened.raiseSortAt(id, at),
         // Ruling R29: running background tasks put a chat under Running, idle or not.
         onRunningTasks: (id) => emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } }),
@@ -1218,6 +1273,24 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         void index.refresh([id]).catch((err: unknown) => log.error(`refresh: ${String(err)}`));
       });
       const historyOf = (id: string) => chatStore.historyOf(id);
+      historyRef.of = historyOf;
+      filesDeps = {
+        // The folder of a chat this machine knows by any route.
+        cwdOf: async (id) => {
+          const live = sessionHost.get(id)?.cwd;
+          if (live) return live;
+          const history = historyOf(id);
+          if (history.dir) return history.dir;
+          const row = opened.getSession(id);
+          if (row) return row.cwd;
+          const moved = opened.getMovedChat(id);
+          if (moved) return moved.cwd;
+          const info = await adapter.getSessionInfo(id, history).catch(() => undefined);
+          return info ? (info.cwd ?? null) : undefined;
+        },
+        chatFiles,
+        watches: fileWatches,
+      };
       const index = new Indexer(
         adapter,
         opened,
@@ -1338,6 +1411,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         catalog: cat,
         emit: (e) => broadcastRef.fn(e),
         now: clock,
+        onChanged: (ids, bucket) => {
+          if (bucket === 'archived') for (const id of ids) releaseFiles(id);
+        },
       });
       buckets = bucketList;
       const externalsNow = opts.externals ?? (() => poller?.snapshot() ?? []);
@@ -1378,6 +1454,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       handoffs.start();
       const chatHandlers: ChatHandlers = registerChatHandlers(router, {
         onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
+        // Ended or moved: no files of it stay watched.
+        onReleased: (id) => releaseFiles(id),
         handoffs,
         // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
         signInProblem: (runtime) =>
@@ -1525,6 +1603,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       codexTimer?.unref();
       watcher = {
         close: () => {
+          fileWatches.close();
           claudeWatcher?.close();
           claudeLogin.dispose();
           handoffs.dispose();
@@ -1547,7 +1626,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
     }
 
-    registerFileHandlers(router, { index: new FileIndex() });
+    registerFileHandlers(router, {
+      index: new FileIndex(),
+      ...(filesDeps ? { files: filesDeps } : {}),
+    });
     registerExternalHandlers(router, {
       canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
       onError: (err, context) => log.error(`${context}: ${errorText(err)}`),
@@ -1614,6 +1696,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       power?.close();
     });
     await step('server', () => server?.close());
+    await step('files', () => closeFiles?.());
     await step('database', () => db?.close());
     await step('lock', () => lock.release());
     throw err;
@@ -1720,6 +1803,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           power?.close();
         });
         await step('server', () => wsServer.close());
+        // Before the database: a git run left going would hold a chat's folder (Windows).
+        await step('files', () => closeFiles?.());
         // No request can start one now; a clone left running would outlive the service.
         await step('clone jobs', () => maker?.close());
         await step('discovery', () => removeDiscovery(dataDir));

@@ -213,6 +213,11 @@ export class MultiAdapter implements AgentAdapter {
     }
     return this.claude.getSubagentMessages?.(id, agentId, options) ?? [];
   }
+  async listSubagents(id: string, options?: HistoryOptions): Promise<string[]> {
+    // Codex names its agents in the chat's own transcript (the spawn results).
+    if (isCodexSession(id)) return [];
+    return this.claude.listSubagents?.(id, options) ?? [];
+  }
   async importSession(id: string, store: SessionStore, options: ImportOptions): Promise<void> {
     if (isCodexSession(id))
       throw new Error('Moving Codex conversations between machines is not available yet.');
