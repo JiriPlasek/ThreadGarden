@@ -1,5 +1,6 @@
 import { quietly, type Api } from './api';
 import { chatKey, LOCAL_FALLBACK_ID, parseChatKey, type ChatRef } from './refs';
+import { moveBefore } from './strip-order';
 
 export const TABS_KEY = 'tabs';
 /** Stored on the local service (the layout belongs to this desktop): chat keys since remote machines. */
@@ -35,6 +36,9 @@ export class TabsState {
   analyticsShown = $state(false);
   /** The chat that was active when the Analytics view was shown: it comes back after. */
   private behindAnalytics: string | null = null;
+
+  /** The order changed by a drag and is not saved yet. */
+  private unsaved = false;
 
   private api: Api | null = null;
   private localId: () => string = () => LOCAL_FALLBACK_ID;
@@ -211,12 +215,32 @@ export class TabsState {
     this.changed();
   };
 
+  /** Moves a tab to `toIndex` among the open tabs (Ctrl+Shift+Left/Right) and saves the order. */
   move = (chat: ChatRef | string, toIndex: number): void => {
     const key = this.keyOf(chat);
     if (!this.open.includes(key)) return;
-    const next = this.open.filter((x) => x !== key);
-    next.splice(Math.max(0, Math.min(toIndex, next.length)), 0, key);
+    const rest = this.open.filter((x) => x !== key);
+    const at = Math.max(0, Math.min(toIndex, rest.length));
+    this.moveBefore(key, rest[at] ?? null);
+    this.saveOrder();
+  };
+
+  /**
+   * Moves a tab to just before the tab `before` (null: to the end), as a drag
+   * goes on. Not saved until `saveOrder` (the drop): a drag passes many places.
+   */
+  moveBefore = (chat: ChatRef | string, before: string | null): void => {
+    const next = moveBefore(this.open, this.keyOf(chat), before);
+    if (next === this.open) return;
     this.open = next;
+    this.unsaved = true;
+    this.changed(false);
+  };
+
+  /** Saves the tabs' order after `moveBefore` (nothing when nothing moved). */
+  saveOrder = (): void => {
+    if (!this.unsaved) return;
+    this.unsaved = false;
     this.changed();
   };
 
@@ -266,6 +290,7 @@ export class TabsState {
   };
 
   private changed = (persist = true): void => {
+    if (persist) this.unsaved = false;
     if (persist && this.api) {
       // Behind the Analytics view, the chat it covers is still the one to restore.
       const active = this.analyticsShown ? this.behindAnalytics : this.active;

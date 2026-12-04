@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import ChartColumnIcon from '@lucide/svelte/icons/chart-column';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import SearchIcon from '@lucide/svelte/icons/search';
@@ -23,8 +24,10 @@
    * A right-click on a tab offers Close, Close others, Close to the right and Close all.
    * "+" (Ctrl/Cmd+N) starts a new chat, in the selected project if there is one.
    * Tabs are keyed by chat key (`machineId/sessionId`); each is described by its machine's scope.
-   * The strip scrolls sideways by dragging or the mouse wheel (`dragScroll`); a tab clips its
-   * own content, the title giving way first.
+   * The strip scrolls sideways by dragging its empty space or the mouse wheel (`dragScroll`).
+   * A drag on a chat tab moves it (the order is saved on drop); so does Ctrl+Shift+Left/Right
+   * on a focused tab. The Analytics tab stays first. A tab clips its own content, the title
+   * giving way first.
    */
   const { tabs, places, interaction, usage, scopes, machines } = useApp();
 
@@ -89,7 +92,25 @@
     tablist?.querySelector<HTMLElement>(`[data-chat-key="${CSS.escape(key)}"]`)?.focus();
   };
 
+  /** Ctrl+Shift+Left/Right: the focused tab moves one place and keeps the focus. */
+  const moveFocused = (e: KeyboardEvent, by: -1 | 1): void => {
+    const key = e.target instanceof HTMLElement ? e.target.dataset.chatKey : undefined;
+    e.preventDefault();
+    if (key === undefined) return;
+    const i = tabs.open.indexOf(key);
+    if (i < 0 || i + by < 0 || i + by >= tabs.open.length) return;
+    tabs.move(key, i + by);
+    // The keyed list moved the tab's element, which may have dropped the focus.
+    void tick().then(() =>
+      tablist?.querySelector<HTMLElement>(`[data-chat-key="${CSS.escape(key)}"]`)?.focus(),
+    );
+  };
+
   const onTabsKey = (e: KeyboardEvent): void => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
+      if (e.key === 'ArrowLeft') return moveFocused(e, -1);
+      if (e.key === 'ArrowRight') return moveFocused(e, 1);
+    }
     const i = tabs.active ? tabs.open.indexOf(tabs.active) : -1;
     const n = tabs.open.length;
     if (n === 0) return;
@@ -171,7 +192,7 @@
     aria-label="Open chats"
     tabindex="-1"
     class="scroll-fade flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]"
-    use:dragScroll
+    use:dragScroll={{ onMove: tabs.moveBefore, onDrop: tabs.saveOrder }}
     onkeydown={onTabsKey}
   >
     {#if tabs.analyticsOpen}
@@ -238,6 +259,7 @@
             <div
               {...props}
               role="presentation"
+              data-reorder-key={key}
               class={cn(
                 'group relative flex max-w-56 min-w-28 shrink-0 items-center overflow-hidden border-r',
                 active

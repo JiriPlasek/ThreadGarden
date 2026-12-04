@@ -93,6 +93,15 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'First or last tab (focus on a tab)',
   },
   {
+    id: 'tab-move',
+    group: 'Tabs',
+    combos: [
+      ['Ctrl', 'Shift', 'Left'],
+      ['Ctrl', 'Shift', 'Right'],
+    ],
+    description: 'Move the focused tab left or right',
+  },
+  {
     id: 'tab-delete',
     group: 'Tabs',
     combos: [['Delete']],
