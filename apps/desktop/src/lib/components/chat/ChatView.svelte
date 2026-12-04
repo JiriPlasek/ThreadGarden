@@ -53,6 +53,13 @@
   import FilesPanel from '#lib/components/files/FilesPanel.svelte';
   import FileTab from '#lib/components/files/FileTab.svelte';
   import SplitPanes, { PANE_MIN_PX } from '#lib/components/layout/SplitPanes.svelte';
+  import Resizable from '#lib/components/layout/Resizable.svelte';
+  import {
+    SIDE_PANEL_MIN_PX,
+    sidePanelDefault,
+    sidePanelMax,
+    sidePanelWidth,
+  } from '#lib/side-panel.js';
   import { CHAT_TAB, type NewTab, type WorkspaceTab } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
@@ -815,20 +822,21 @@
 
   /** Narrower chat panes (≈ 720 px at 100 %) get the panel as an overlay drawer. */
   const SIDE_PANEL_MIN_REM = 42.5;
-  /** The docked panel's width, as in ActivityPanel and FilesPanel: `min(18rem, 40%)`. */
-  const SIDE_PANEL_REM = 18;
   /** The chat body's width (0 until measured: then the side column applies). */
   let bodyWidth = $state(0);
+  let windowWidth = $state(0);
+  /** What the chat (or its panes side by side) keeps beside the docked panel. */
+  const chatMin = $derived(
+    split ? split.tabs.length * PANE_MIN_PX + (split.tabs.length - 1) : PANE_MIN_PX,
+  );
   /**
-   * Side by side, each pane needs its minimum width beside the docked panel;
-   * where they wouldn't all have it, the panel is the drawer, as in a narrow chat.
+   * Side by side, each pane needs its minimum width beside the docked panel
+   * (which narrows down to its own minimum first); where they wouldn't all
+   * have it, the panel is the drawer, as in a narrow chat.
    */
-  const splitCrowded = $derived.by(() => {
-    if (!split || bodyWidth <= 0) return false;
-    const docked = Math.min(rowPx(SIDE_PANEL_REM, settings.scale), bodyWidth * 0.4);
-    const n = split.tabs.length;
-    return bodyWidth - docked < n * PANE_MIN_PX + (n - 1);
-  });
+  const splitCrowded = $derived(
+    !!split && bodyWidth > 0 && bodyWidth - SIDE_PANEL_MIN_PX < chatMin,
+  );
   const overlay = $derived(
     isPhone ||
       (bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale)) ||
@@ -854,6 +862,9 @@
           ? timelinePanel
           : remembered,
   );
+  /** The panel's width (its left edge drags; `side-panel.ts`). */
+  const panelRoom = $derived({ windowWidth, bodyWidth, chatMin, overlay });
+  const panelWidth = $derived(sidePanelWidth(settings.sidePanelWidth, settings.scale, panelRoom));
   const activityShown = $derived(sidePanel === 'activity');
   const filesShown = $derived(sidePanel === 'files');
 
@@ -1159,7 +1170,7 @@
   };
 </script>
 
-<svelte:window onkeydown={onWindowKey} />
+<svelte:window onkeydown={onWindowKey} bind:innerWidth={windowWidth} />
 
 <!-- Esc anywhere in the chat stops a working turn; the controls inside handle their own keys. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1604,7 +1615,12 @@
       {/if}
     {/if}
   {/snippet}
-  <div class="relative flex min-h-0 flex-1" data-chat-body bind:clientWidth={bodyWidth}>
+  <div
+    class="relative flex min-h-0 flex-1"
+    data-chat-body
+    bind:clientWidth={bodyWidth}
+    style:--side-panel-w="{panelWidth}px"
+  >
     {#if split}
       <!-- Side by side: each pane one of the chat's tabs; the side panel stays right of them all. -->
       <SplitPanes
@@ -1685,6 +1701,19 @@
           aria-hidden="true"
           onclick={() => void closeDrawer()}
         ></div>
+      {/if}
+      {#if !isPhone}
+        <Resizable
+          label="Resize the side panel"
+          side="right"
+          width={panelWidth}
+          min={SIDE_PANEL_MIN_PX}
+          max={sidePanelMax(panelRoom)}
+          initial={sidePanelDefault(settings.scale)}
+          class="absolute inset-y-0 right-[calc(var(--side-panel-w)-4px)] z-40 mx-0"
+          onChange={settings.setSidePanelWidth}
+          onReset={() => settings.setSidePanelWidth(null)}
+        />
       {/if}
       {#if filesShown}
         <FilesPanel

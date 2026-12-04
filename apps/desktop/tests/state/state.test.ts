@@ -6,7 +6,11 @@ import { ConnectionState } from '../../src/lib/state/connection.svelte';
 import { InteractionState } from '../../src/lib/state/interaction.svelte';
 import { PlacesState } from '../../src/lib/state/places.svelte';
 import { SessionsState } from '../../src/lib/state/sessions.svelte';
-import { COLUMNS_SAVE_DELAY_MS, SettingsState } from '../../src/lib/state/settings.svelte';
+import {
+  COLUMNS_SAVE_DELAY_MS,
+  SIDE_PANEL_KEY,
+  SettingsState,
+} from '../../src/lib/state/settings.svelte';
 import { TabsState } from '../../src/lib/state/tabs.svelte';
 import { FakeServer } from '../service/fake-ws';
 
@@ -614,6 +618,35 @@ describe('tabs', () => {
     await s2.restoreColumns();
     expect(s2.columnWidths).toEqual({ places: 211 });
     expect(s2.collapsed).toEqual({ list: true });
+  });
+
+  it("the side panel's width persists through uiState, debounced; null is the default", async () => {
+    const s = new SettingsState();
+    s.init(client);
+    expect(s.sidePanelWidth).toBeNull();
+    s.setSidePanelWidth(400);
+    s.setSidePanelWidth(420.6);
+    await flushAsync();
+    expect(s.sidePanelWidth).toBe(421);
+    expect(store.has(SIDE_PANEL_KEY)).toBe(false);
+    await vi.advanceTimersByTimeAsync(COLUMNS_SAVE_DELAY_MS);
+    expect(store.get(SIDE_PANEL_KEY)).toBe(421);
+
+    const s2 = new SettingsState();
+    s2.init(client);
+    await s2.restoreActivity();
+    expect(s2.sidePanelWidth).toBe(421);
+
+    s2.setSidePanelWidth(null);
+    await vi.advanceTimersByTimeAsync(COLUMNS_SAVE_DELAY_MS);
+    expect(store.get(SIDE_PANEL_KEY)).toBeNull();
+
+    // Something else stored there: the default.
+    store.set(SIDE_PANEL_KEY, 'wide');
+    const s3 = new SettingsState();
+    s3.init(client);
+    await s3.restoreActivity();
+    expect(s3.sidePanelWidth).toBeNull();
   });
 });
 

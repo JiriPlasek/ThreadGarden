@@ -361,8 +361,8 @@
     sheet
       ? 'bg-background absolute inset-0 z-30'
       : overlay
-        ? 'bg-background absolute inset-y-0 right-0 z-30 w-[min(18rem,90%)] border-l shadow-lg'
-        : 'bg-muted/20 w-[min(18rem,40%)] shrink-0 border-l',
+        ? 'bg-background absolute inset-y-0 right-0 z-30 w-[var(--side-panel-w,min(18rem,90%))] border-l shadow-lg'
+        : 'bg-muted/20 w-[var(--side-panel-w,min(18rem,40%))] shrink-0 border-l',
   )}
   onkeydown={(e) => {
     if ((overlay || sheet) && e.key === 'Escape' && !e.defaultPrevented) {
