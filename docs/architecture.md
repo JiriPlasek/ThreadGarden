@@ -1593,7 +1593,9 @@ events and `update.status`. `update.latest` (local only) asks GitHub, on This
 PC, for the newest release; the desktop compares it with each machine's
 version from `hello`, shows the button and puts a dot on Settings while one
 is behind. With chats working, `update.start` answers `{started: false,
-busy}` unless `force` is set. While an update runs (until the new version's
+busy}` unless `force` is set. A chat holding a `/loop` counts as busy, and
+`loops` (protocol 17, absent when none) says how many of them do, so the
+confirm can say "1 /loop will stop". While an update runs (until the new version's
 start ends it), idle shutdown counts the machine as busy. The mock service pretends all of it
 (`mock.failNextUpdate`, `mock.setBusy`, `mock.resetUpdate`; local callers
 only), so the Playwright spec needs no systemd or GitHub.
@@ -1651,7 +1653,10 @@ target, both read-only):
   Threadgarden does not run that resume safety finds running in another
   Claude Code process, a terminal's or a background session (`terminal`),
   can't move either: "This chat is running in Claude Code outside
-  Threadgarden".
+  Threadgarden". A live chat whose process holds a `/loop` wake-up or a
+  scheduled prompt (`loop`, protocol 17; after the other reasons) can't move
+  either, since moving would drop it: the dialog says so and offers End
+  session, which stops the loop with the chat's process.
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;

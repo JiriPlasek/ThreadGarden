@@ -37,6 +37,7 @@ const start = async (
     canUpdate?: boolean;
     status?: UpdateStatus;
     busy?: number;
+    loops?: number;
   } = {},
 ) => {
   const version = o.version ?? '0.7.0';
@@ -61,7 +62,10 @@ const start = async (
       s.handlers['update.start'] = (p: unknown) => {
         calls.start.push(p);
         const force = (p as { force: boolean }).force;
-        return o.busy && !force ? { started: false, busy: o.busy } : { started: true };
+        if (!o.busy || force) return { started: true };
+        return o.loops === undefined
+          ? { started: false, busy: o.busy }
+          : { started: false, busy: o.busy, loops: o.loops };
       };
     },
   });
@@ -155,6 +159,30 @@ describe('Settings → Machines → updating', () => {
     await userEvent.click(card.getByRole('button', { name: updateButton }));
     const prompt = await screen.findByRole('alertdialog');
     expect(within(prompt).getByText(/working in 1 chat on Ubuntu PC\./)).toBeTruthy();
+  });
+
+  it('names the /loops that stop besides the chats Claude is working in', async () => {
+    const env = await start({ busy: 3, loops: 1 });
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    const prompt = await screen.findByRole('alertdialog', { name: 'Update Ubuntu PC now?' });
+    expect(
+      within(prompt).getByText(
+        'Claude is working in 2 chats on Ubuntu PC. Updating restarts Threadgarden there and stops them. 1 /loop will stop too.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('only /loops running: says how many stop', async () => {
+    const env = await start({ busy: 2, loops: 2 });
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    const prompt = await screen.findByRole('alertdialog', { name: 'Update Ubuntu PC now?' });
+    expect(
+      within(prompt).getByText('Updating restarts Threadgarden on Ubuntu PC. 2 /loops will stop.'),
+    ).toBeTruthy();
+    await userEvent.click(within(prompt).getByRole('button', { name: 'Update anyway' }));
+    await waitFor(() => expect(env.calls.start).toHaveLength(2));
   });
 
   it("This PC's own update adds its line to the prompt", async () => {

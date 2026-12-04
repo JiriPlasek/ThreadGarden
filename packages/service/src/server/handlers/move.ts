@@ -74,12 +74,15 @@ export const busyOf = (s: {
   status: ChatStatus;
   runningTasks: number;
   runningCommand: boolean;
+  /** Its process holds a `/loop` wake-up or a scheduled prompt (only while live). */
+  scheduled: boolean;
   pendingRequests(): unknown[];
 }): MoveBusy | null => {
   if (s.live && (s.status === 'working' || s.status === 'unknown')) return 'turn';
   if (s.pendingRequests().length > 0 || s.status === 'needsYou') return 'prompt';
   if (s.runningCommand) return 'command';
   if (s.runningTasks > 0) return 'subagents';
+  if (s.scheduled) return 'loop';
   return null;
 };
 
@@ -475,6 +478,7 @@ const BUSY_TEXT: Record<MoveBusy, string> = {
   subagents: 'This chat has background tasks running',
   terminal: 'This chat is running in Claude Code outside Threadgarden',
   command: 'This chat is running a ! command',
+  loop: 'This chat is running a /loop',
 };
 
 /**
