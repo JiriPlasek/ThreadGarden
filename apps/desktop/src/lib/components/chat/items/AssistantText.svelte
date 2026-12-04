@@ -3,6 +3,7 @@
   import { onDestroy } from 'svelte';
   import { codeStyles } from '#lib/code-style.svelte.js';
   import { highlightCached, needsHighlight, renderCached, renderMarkdown } from '#lib/markdown.js';
+  import { copyMarkdownSelection } from '#lib/markdown-copy.js';
   import { copyText, openExternal } from '#lib/native.js';
 
   /**
@@ -105,7 +106,13 @@
 
 <!-- Clicks are delegated from the rendered links and buttons, which handle the keyboard themselves. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="md text-sm" class:streaming={item.streaming} {onclick} {onauxclick}>
+<div
+  class="md text-sm"
+  class:streaming={item.streaming}
+  {onclick}
+  {onauxclick}
+  oncopy={copyMarkdownSelection}
+>
   <!-- Sanitized by DOMPurify (markdown.ts). -->
   {@html html}
 </div>
