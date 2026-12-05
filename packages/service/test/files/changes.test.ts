@@ -619,6 +619,40 @@ describe('ChatFiles: live turns', () => {
     expect(await files.baseline('s', root, 'a.ts', 'edited')).toMatchObject({ content: 'one\n' });
   });
 
+  it('tells when a live call that may make a file has its result', async () => {
+    const root = tmpProject();
+    const made: string[] = [];
+    const files = new ChatFiles({
+      store: newStore(),
+      transcripts: fakeTranscripts([]),
+      now: () => T0,
+      onFileWritten: (cwd) => made.push(cwd),
+    });
+    const file = path.join(root, 'libs/x/New.tsx');
+    files.noteLive('s', root, assistant(T0, use('t1', 'Write', { file_path: file, content: 'x' })));
+    files.noteLive(
+      's',
+      root,
+      assistant(T0, use('t2', 'Edit', { file_path: file, old_string: 'x', new_string: 'y' })),
+    );
+    expect(made).toEqual([]); // not before the tool has run
+    files.noteLive('s', root, result('t2', T0 + 1));
+    expect(made).toEqual([]); // an edit makes no file
+    files.noteLive('s', root, result('t1', T0 + 1));
+    files.noteLive('s', root, result('t1', T0 + 2)); // told once
+    expect(made).toEqual([root]);
+    const patch = (kind: unknown) => ({ changes: [{ path: file, kind }] });
+    files.noteLive('s', root, assistant(T0, use('t3', 'CodexPatch', patch('add'))));
+    files.noteLive('s', root, result('t3', T0 + 3));
+    expect(made).toEqual([root, root]);
+    // A Codex move makes a file too.
+    const move = patch({ type: 'update', move_path: path.join(root, 'Moved.tsx') });
+    files.noteLive('s', root, assistant(T0, use('t4', 'CodexPatch', move)));
+    files.noteLive('s', root, result('t4', T0 + 4));
+    expect(made).toEqual([root, root, root]);
+    await files.idle();
+  });
+
   it("stops keeping snapshots past a chat's byte cap", async () => {
     const root = tmpProject();
     const a = put(root, 'a.ts', '123456\n');

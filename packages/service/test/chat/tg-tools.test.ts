@@ -279,8 +279,14 @@ describe('threadgarden tools: server and prompt', () => {
     expect(CLAUDE_APPEND).toMatch(/suggest_open/);
     expect(CLAUDE_APPEND).toMatch(/open_tabs/);
     expect(CLAUDE_APPEND).toMatch(/:42/);
+    expect(CLAUDE_APPEND).toMatch(
+      /always write the full path from the working folder, even right after naming a folder/i,
+    );
     // Codex has no tools: the same text without them.
     expect(CODEX_INSTRUCTIONS).toMatch(/Threadgarden/);
     expect(CODEX_INSTRUCTIONS).not.toMatch(/suggest_open|open_tabs/);
+    expect(CODEX_INSTRUCTIONS).toMatch(
+      /always write the full path from the working folder, even right after naming a folder/i,
+    );
   });
 });

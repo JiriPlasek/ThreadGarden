@@ -14,6 +14,8 @@ import { z } from 'zod';
 export const FILES_CAPABILITY = 'files';
 /** Advertised besides `files` by a service that serves `files.format` (protocol 17). */
 export const FILES_FORMAT_CAPABILITY = 'files-format';
+/** Advertised besides `files` by a service that serves `files.resolve` (protocol 17). */
+export const FILES_RESOLVE_CAPABILITY = 'files-resolve';
 
 export const FILES_ERRORS = {
   notFound: 'NOT_FOUND',
@@ -40,6 +42,8 @@ export const FILE_IMAGE_MAX = 10 * 1024 * 1024;
 export const FILE_LIST_MAX = 5000;
 /** Most paths one `files.watch` may hold for a chat. */
 export const FILE_WATCH_MAX = 100;
+/** Most paths one `files.resolve` answers. */
+export const FILE_RESOLVE_MAX = 20;
 /** Longest relative path. */
 export const FILE_PATH_MAX = 4096;
 
@@ -151,6 +155,20 @@ export const FileFormatResultSchema = z.object({
   note: z.string().max(1000).optional(),
 });
 export type FileFormatResult = z.infer<typeof FileFormatResultSchema>;
+
+/**
+ * `files.resolve`: the project's files whose path ends with the one asked for,
+ * by whole parts (`components/X.tsx` matches `a/components/X.tsx`, never
+ * `a/bcomponents/X.tsx`). The same list quick open searches. The path itself
+ * comes first when it is there, then the shortest; at most `FILE_RESOLVE_MAX`.
+ * Case is ignored where the machine's file system ignores it (Windows, macOS).
+ * `more`: how many matches there are past `matches`, when there are any.
+ */
+export const FileResolveResultSchema = z.object({
+  matches: z.array(FilePathSchema).max(FILE_RESOLVE_MAX),
+  more: z.number().int().nonnegative().optional(),
+});
+export type FileResolveResult = z.infer<typeof FileResolveResultSchema>;
 
 /** `files.changed`: a watched file changed on disk (`version` null: it was deleted). */
 export const FileChangedEventSchema = z.object({

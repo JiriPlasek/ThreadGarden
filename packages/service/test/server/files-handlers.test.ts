@@ -7,6 +7,7 @@ import {
   FILES_CAPABILITY,
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
+  FILES_RESOLVE_CAPABILITY,
   PROTOCOL_VERSION,
   type FileChanges,
   type FileContent,
@@ -78,6 +79,50 @@ describe('files.* in the service', () => {
     });
     expect(hello.machine.capabilities).toContain(FILES_CAPABILITY);
     expect(hello.machine.capabilities).toContain(FILES_FORMAT_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(FILES_RESOLVE_CAPABILITY);
+  });
+
+  it('finds the files a path ends with, and refuses a path outside the folder', async () => {
+    const root = tmpProject();
+    put(root, 'libs/pay/components/PaymentDetailsDialog.tsx', 'x');
+    put(root, 'apps/web/components/Button.tsx', 'x');
+    put(root, 'libs/ui/components/Button.tsx', 'x');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const resolve = (p: string) =>
+      c.call<{ matches: string[] }>('files.resolve', { sessionId: 'chat-1', path: p });
+    expect(await resolve('components/PaymentDetailsDialog.tsx')).toEqual({
+      matches: ['libs/pay/components/PaymentDetailsDialog.tsx'],
+    });
+    expect((await resolve('components/Button.tsx')).matches.sort()).toEqual([
+      'apps/web/components/Button.tsx',
+      'libs/ui/components/Button.tsx',
+    ]);
+    expect(await resolve('components/Nope.tsx')).toEqual({ matches: [] });
+    expect(await resolve('./ponents/Button.tsx')).toEqual({ matches: [] });
+    for (const out of ['../x/Button.tsx', '/etc/passwd']) {
+      expect((await c.raw('files.resolve', { sessionId: 'chat-1', path: out })).error?.code).toBe(
+        FILES_ERRORS.outsideProject,
+      );
+    }
+    expect((await c.raw('files.resolve', { sessionId: 'nope', path: 'a.ts' })).error?.code).toBe(
+      FILES_ERRORS.noProject,
+    );
+  });
+
+  it('says how many more files a path ends with than it answers', async () => {
+    const root = tmpProject();
+    for (let i = 0; i < 25; i++) put(root, `p${String(i).padStart(2, '0')}/index.ts`, 'x');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const r = await c.call<{ matches: string[]; more?: number }>('files.resolve', {
+      sessionId: 'chat-1',
+      path: 'index.ts',
+    });
+    expect(r.matches).toHaveLength(20);
+    expect(r.more).toBe(5);
   });
 
   it("formats a chat's file with the project's formatter, without writing it", async () => {

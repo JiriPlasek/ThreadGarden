@@ -5,6 +5,8 @@ import {
   FILES_CAPABILITY,
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
+  FILES_RESOLVE_CAPABILITY,
+  FILE_RESOLVE_MAX,
   FileBaselineSchema,
   FileChangesSchema,
   FileContentSchema,
@@ -125,5 +127,30 @@ describe('protocol 17: format a file', () => {
   it('has its capability and error code', () => {
     expect(FILES_FORMAT_CAPABILITY).toBe('files-format');
     expect(FILES_ERRORS.formatFailed).toBe('FORMAT_FAILED');
+  });
+});
+
+describe('protocol 17: find a file by its path ending', () => {
+  it('takes a path and answers the files that end with it', () => {
+    const m = methods['files.resolve'];
+    expect(m.params.safeParse({ sessionId: 's', path: 'components/X.tsx' }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's' }).success).toBe(false);
+    expect(m.result.parse({ matches: ['a/components/X.tsx'] })).toEqual({
+      matches: ['a/components/X.tsx'],
+    });
+    const many = Array.from({ length: FILE_RESOLVE_MAX + 1 }, (_, i) => `${i}/X.tsx`);
+    expect(m.result.safeParse({ matches: many }).success).toBe(false);
+    // More files than it answers: how many more.
+    expect(m.result.parse({ matches: ['a/X.tsx'], more: 7 })).toEqual({
+      matches: ['a/X.tsx'],
+      more: 7,
+    });
+    expect(m.result.safeParse({ matches: [], more: -1 }).success).toBe(false);
+    expect(m.result.safeParse({ matches: [], more: 1.5 }).success).toBe(false);
+  });
+
+  it('has its capability', () => {
+    expect(FILES_RESOLVE_CAPABILITY).toBe('files-resolve');
+    expect(FILE_RESOLVE_MAX).toBe(20);
   });
 });
