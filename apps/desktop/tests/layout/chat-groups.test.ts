@@ -216,4 +216,42 @@ describe('dragging a chat tab', () => {
     expect(document.querySelector('[data-drop-preview]')).toBeNull();
     expect(document.documentElement.dataset.tabDragging).toBeUndefined();
   });
+
+  it('a tab closed while it is dragged ends the drag at once, ghost and all', async () => {
+    const { app } = await open();
+    const group = document.querySelector<HTMLElement>('[data-layout-group]')!;
+    group.getBoundingClientRect = () => rect(0, 0, 1000, 600);
+    const tab = tabIn(rows()[0]!, 's1');
+    await waitFor(() => expect(tab.textContent).toContain('Chat s1'));
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    pointer(tab, 'pointerdown', 40, 18);
+    pointer(tab, 'pointermove', 60, 40);
+    vi.advanceTimersByTime(20);
+    flushSync();
+    expect(document.querySelector('[data-drag-ghost]')).not.toBeNull();
+    // Ctrl+W meanwhile (or the chat removed): no pointer move follows.
+    app.tabs.close(here('s1'));
+    flushSync();
+    vi.useRealTimers();
+    await waitFor(() => expect(document.querySelector('[data-drag-ghost]')).toBeNull());
+    expect(document.documentElement.dataset.tabDragging).toBeUndefined();
+  });
+});
+
+describe('groups in reading order', () => {
+  it('after a split to the left, the numbers and the reading flow follow the screen', async () => {
+    const { app } = await open();
+    app.tabs.splitTab(here('s2'), 'left');
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    // The page keeps the first group first (nothing made again); it is group 2 on screen.
+    const [old, added] = rows() as [HTMLElement, HTMLElement];
+    expect(keysIn(added)).toEqual([here('s2')]);
+    expect(old.getAttribute('aria-label')).toBe('Open chats, group 2');
+    expect(added.getAttribute('aria-label')).toBe('Open chats, group 1');
+    const placed = (row: HTMLElement) => row.closest('[data-layout-group]')!.parentElement!;
+    expect(placed(added).getAttribute('aria-flowto')).toBe(placed(old).id);
+    expect(placed(old).hasAttribute('aria-flowto')).toBe(false);
+    // Ctrl+1 is the inner level's; the top level's first group is the one on the left.
+    expect(app.tabs.layout.groups[0]!.tabs.map((t) => t.id)).toEqual([here('s2')]);
+  });
 });

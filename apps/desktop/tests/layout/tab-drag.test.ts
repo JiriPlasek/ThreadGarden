@@ -296,6 +296,44 @@ describe('every way a drag is cancelled leaves everything as it was', () => {
     pointer(window, 'pointerup', 610, 160);
     expectCancelled(env);
   });
+
+  it('the dragged tab gone: the capture lost on the document, or the groups changing, end it at once', () => {
+    const env = dragging();
+    env.tabs.get('a')!.remove();
+    // The browser tells the document when the capturing element leaves the page.
+    document.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 7 }));
+    expectCancelled(env);
+
+    const again = dragging();
+    again.tabs.get('a')!.remove();
+    // No pointer move, no capture event (WebKitGTK): the groups' change checks.
+    again.drag.check();
+    expectCancelled(again);
+  });
+
+  it('over a drawer lying on a group (the Files panel as a drawer): nowhere', () => {
+    const env = dragging();
+    const drawer = document.createElement('aside');
+    document.body.append(drawer);
+    const real = document.elementFromPoint;
+    document.elementFromPoint = () => drawer;
+    try {
+      pointer(window, 'pointermove', 610, 160);
+      frame();
+      expect(env.drag.target).toBeNull();
+      pointer(window, 'pointerup', 610, 160);
+      expectCancelled(env);
+    } finally {
+      document.elementFromPoint = real;
+    }
+  });
+
+  it('a capture lost by another pointer leaves the drag alone', () => {
+    const { drag } = dragging();
+    document.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 99 }));
+    expect(drag.source).not.toBeNull();
+    drag.cancel();
+  });
 });
 
 describe('a long tab row', () => {

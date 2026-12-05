@@ -276,5 +276,28 @@ test('screenshots of groups at both levels', async ({ page }) => {
     await page.screenshot({ path: `${SHOTS}/groups-in-chat-drag-${theme}.png` });
     await page.keyboard.press('Escape');
     await page.mouse.up();
+    // Narrower: the Files panel is a drawer; a chat tab dragged over chat 47 shows under it.
+    await page.setViewportSize({ width: 1400, height: 950 });
+    await page
+      .getByRole('tabpanel', { name: /^Summary 47/ })
+      .getByRole('button', { name: 'Files panel' })
+      .click();
+    await expect(page.getByRole('region', { name: 'Files' })).toBeVisible();
+    const top47 = page
+      .locator('[data-layout-group]')
+      .filter({ has: page.locator('[data-tab="session-47"]') });
+    await drag(
+      page,
+      top.locator('[data-drag-tab$="/session-990"]'),
+      await inContent(top47, 0.9, 0.5),
+      {
+        release: false,
+      },
+    );
+    await expect(page.locator('[data-drop-preview="right"]')).toBeVisible();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: `${SHOTS}/groups-drawer-drag-${theme}.png` });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
   }
 });

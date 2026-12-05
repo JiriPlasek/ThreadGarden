@@ -138,6 +138,15 @@ export class TabDrag {
   /** Ends a drag (or a press) without dropping. */
   cancel = (): void => this.end(false);
 
+  /**
+   * Ends a drag whose tab left the page (closed, split off or its chat gone
+   * while dragged), at once rather than at the next pointer move. Called
+   * after the groups change.
+   */
+  check = (): void => {
+    if (this.press_ && !this.press_.el.isConnected) this.end(false);
+  };
+
   private onMove = (e: PointerEvent): void => {
     const p = this.press_;
     if (!p || e.pointerId !== p.pointerId) return;
@@ -186,7 +195,8 @@ export class TabDrag {
     } catch {
       // The pointer is already gone: its up or cancel ends the drag.
     }
-    p.el.addEventListener('lostpointercapture', this.onCancel);
+    // On the document: a capture lost because the tab left the page is told there.
+    document.addEventListener('lostpointercapture', this.onCancel, true);
     window.addEventListener('keydown', this.onKey, true);
     window.addEventListener('blur', this.onCancel);
     document.documentElement.dataset.tabDragging = '';
@@ -252,6 +262,9 @@ export class TabDrag {
       if (!el.isConnected || el.closest('[hidden]')) continue;
       const box = el.getBoundingClientRect();
       if (!inside(box, x, y)) continue;
+      // Something over the group there (the Files or Activity drawer) is not the group.
+      const over = document.elementFromPoint?.(x, y);
+      if (over && !el.contains(over)) continue;
       const row = el.querySelector<HTMLElement>(':scope > [data-group-tabrow]');
       const rowBox = row?.getBoundingClientRect();
       if (row && rowBox && inside(rowBox, x, y)) return this.inRow(p, group, row, rowBox, x);
@@ -300,7 +313,7 @@ export class TabDrag {
     if (was) {
       window.removeEventListener('keydown', this.onKey, true);
       window.removeEventListener('blur', this.onCancel);
-      p.el.removeEventListener('lostpointercapture', this.onCancel);
+      document.removeEventListener('lostpointercapture', this.onCancel, true);
       try {
         if (p.el.hasPointerCapture(p.pointerId)) p.el.releasePointerCapture(p.pointerId);
       } catch {

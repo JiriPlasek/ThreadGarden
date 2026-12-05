@@ -78,6 +78,13 @@
   /**
    * The groups in the order they were first seen: a group's element never
    * moves in the page (that would lose its scroll), whatever its place.
+   *
+   * The trade-off: after a split to the left or top, the page's order (Tab,
+   * a screen reader's reading) differs from the order on screen. Everything
+   * numbered follows the screen (`layout.groups`, reading order: "group N"
+   * labels, Ctrl+1–4), and each group's `aria-flowto` names the next one on
+   * screen. Moving the elements instead would drop the focus and the scroll
+   * of every chat and editor inside them.
    */
   let seen: string[] = [];
   const groups = $derived.by(() => {
@@ -88,6 +95,11 @@
       ...all.map((g) => g.id).filter((id) => !seen.includes(id)),
     ];
     return [...all].sort((a, b) => seen.indexOf(a.id) - seen.indexOf(b.id));
+  });
+  /** Each group's next one on screen (reading order), for `aria-flowto`. */
+  const next = $derived.by(() => {
+    const order = placementGroups(root).map((g) => g.id);
+    return new Map(order.slice(0, -1).map((id, i) => [id, order[i + 1]!]));
   });
   const placementGroups = (l: Layout<T>): Group<T>[] =>
     l.kind === 'group' ? [l] : l.children.flatMap(placementGroups);
@@ -109,12 +121,14 @@
     untrack(() => layout.setFits(f));
   });
 
-  // A change of the tree (a group gone, a tab moved) ends a divider drag, unkept.
+  // A change of the tree (a group gone, a tab moved) ends a divider drag, unkept,
+  // and a tab drag whose tab is no longer in the page (closed or split off meanwhile).
   $effect(() => {
     void layout.root;
     untrack(() => {
       dragging = null;
       live = null;
+      drag?.check();
     });
   });
 
@@ -216,12 +230,13 @@
       Not enough room for every group: showing the focused one. Widen the window or hide a column.
     </p>
   {/if}
-  <div bind:this={box} data-layout class="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+  <div bind:this={box} data-layout class="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
     {#each groups as g (g.id)}
       {@const hidden = !fits && g.id !== layout.focused}
       {@const r = fits ? placement.groups.get(g.id) : { x: 0, y: 0, w: 1, h: 1 }}
       <div
         id="layout-{uid}-{g.id}"
+        aria-flowto={fits && next.get(g.id) ? `layout-${uid}-${next.get(g.id)}` : undefined}
         class="absolute flex min-h-0 min-w-0 flex-col"
         style={r ? rectStyle(r) : undefined}
         {hidden}

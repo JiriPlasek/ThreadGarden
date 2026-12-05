@@ -41,13 +41,28 @@
     void tick().then(() => {
       const el = content;
       if (!el) return;
+      const first = (selector: string) =>
+        [...el.querySelectorAll<HTMLElement>(selector)].find((x) => reachable(el, x));
       const target =
-        el.querySelector<HTMLElement>('.cm-content') ??
-        el.querySelector<HTMLElement>('textarea, [contenteditable="true"]') ??
-        el.querySelector<HTMLElement>('[role="tabpanel"]');
+        first('.cm-content') ??
+        first('textarea, [contenteditable="true"]') ??
+        first('[role="tabpanel"]');
       target?.focus({ preventScroll: true });
     });
   });
+
+  /**
+   * Whether `x`, inside this group's content `root`, is what the group shows:
+   * not hidden, and (a chat's own groups inside a chat group) only in the
+   * focused group at each level below this one.
+   */
+  const reachable = (root: HTMLElement, x: HTMLElement): boolean => {
+    for (let n: HTMLElement | null = x; n && n !== root; n = n.parentElement) {
+      if (n.hidden || n.classList.contains('hidden')) return false;
+      if (n.hasAttribute('data-layout-group') && !n.hasAttribute('data-focused')) return false;
+    }
+    return true;
+  };
 
   const target = $derived(drag?.target?.group === id ? drag.target : null);
   const zone = $derived(target?.kind === 'zone' ? target.zone : null);
@@ -89,7 +104,7 @@
         <div
           data-drop-mark
           aria-hidden="true"
-          class="bg-primary pointer-events-none absolute top-1 bottom-1 z-20 w-0.5 rounded-full"
+          class="bg-link pointer-events-none absolute top-1 bottom-1 z-20 w-0.5 rounded-full"
           style:left="{Math.max(0, target.x - 1)}px"
         ></div>
       {/if}
@@ -98,11 +113,13 @@
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col" data-group-content bind:this={content}>
     {@render children()}
     {#if drag?.source}
+      <!-- The accent, faint, with its outline: the content stays readable in every look.
+           Over the chat's scrim (z-20), under a Files or Activity drawer (z-30). -->
       <div
         data-drop-preview={zone ?? undefined}
         aria-hidden="true"
         class={cn(
-          'bg-primary/15 ring-primary/60 pointer-events-none absolute z-40 rounded-sm ring-2 ring-inset transition-[left,top,width,height,opacity] duration-100 ease-out motion-reduce:transition-none',
+          'bg-link/10 ring-link/70 pointer-events-none absolute z-[25] rounded-sm ring-2 ring-inset transition-[left,top,width,height,opacity] duration-100 ease-out motion-reduce:transition-none',
           zone ? 'opacity-100' : 'opacity-0',
         )}
         style={AREAS[zone ?? lastZone]}

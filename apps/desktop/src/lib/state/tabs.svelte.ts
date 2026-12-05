@@ -213,9 +213,13 @@ export class TabsState {
           const key = this.storedKey(id);
           return parseChatKey(key) ? { id: key } : null;
         };
-        const root = checkedLayout(stored.layout, tabOf);
+        // A layout that can't be read keeps the listed tabs, in one group.
+        const checked = checkedLayout(stored.layout, tabOf);
+        const root =
+          checked ?? checkedLayout(migrateSplit(keys, active, null, this.storedKey).layout, tabOf);
         if (root) {
-          this.layout.set(root, typeof stored.focused === 'string' ? stored.focused : undefined);
+          const was = checked && typeof stored.focused === 'string' ? stored.focused : undefined;
+          this.layout.set(root, was);
           // A chat listed but in no group (an older build changed the list): the focused group's.
           this.quiet = true;
           const focused = this.layout.focused;

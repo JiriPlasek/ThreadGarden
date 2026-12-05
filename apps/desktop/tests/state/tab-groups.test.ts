@@ -223,6 +223,21 @@ describe('saving and restoring (Review Focus 2)', () => {
     }
   });
 
+  it('a malformed stored layout keeps the listed tabs, in one group', async () => {
+    for (const layout of [
+      7,
+      'x',
+      { kind: 'group', tabs: 'nope' },
+      { kind: 'split', children: [] },
+    ]) {
+      store.set('tabs', { open: [k('s1'), k('s2'), 3], active: k('s2'), layout, focused: 'g9' });
+      const t = new TabsState();
+      t.init(client);
+      await t.restore();
+      expect(shape(t.layout.root)).toBe('s1 *s2');
+    }
+  });
+
   it('a stored layout of six groups, an empty group, stale keys: still every tab, valid', async () => {
     const group = (id: string, tabs: string[]) => ({
       kind: 'group',

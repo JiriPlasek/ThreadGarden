@@ -81,6 +81,9 @@ describe('keys for the chat’s groups', () => {
     // No third group: nothing happens.
     await key({ key: '3', code: 'Digit3', ctrlKey: true });
     expect(workspace.active).toBe(README);
+    // Czech QWERTZ: the 1 key gives '+'; the key's place counts.
+    await key({ key: '+', code: 'Digit1', ctrlKey: true });
+    expect(workspace.active).toBe(CHAT_TAB);
   });
 
   it('the Split right button in a group’s row splits its tab in front', async () => {
