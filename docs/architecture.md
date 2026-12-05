@@ -1555,8 +1555,8 @@ call, and links and Add to chat are UI only.
   the call does. A refused call shows why, with nothing to click. A click
   opens the file through `openFromChat`, the lines selected and scrolled into
   view (with only `endLine`, at that line); a `suggest_diff` card opens the
-  diff. Nothing opens until the click. A file that is gone says "X isn't in
-  this chat's folder."
+  diff. Nothing opens until the click. A missing file is looked up by its
+  path ending, as a path link is (below).
 - **Path links** (`lib/files/links.ts`): in Claude's text and in tool output,
   a path to a file inside the chat's folder is a link that opens it the same
   way: `src/greet.ts`, `src/greet.ts:12`, `src/greet.ts:5-9`,
@@ -1566,6 +1566,18 @@ call, and links and Add to chat are UI only.
   markdown link's target may be a bare name (`package.json`). URLs, e-mail
   addresses, domains and version numbers never are, and nothing in a code
   block is. Whether the file is there is asked on click.
+- **A path that isn't there** (`components/X.tsx:54-63` written right after
+  naming `libs/pay/`) is looked up by its ending: `files.resolve {sessionId,
+  path}` answers up to 20 of the project's files that end with it by whole
+  parts (`a/components/X.tsx`, never `a/bcomponents/X.tsx`), from the list
+  quick open searches (`FileIndex.endingWith`: `git ls-files`, or the folder
+  walk outside git). One opens at the lines; several open a picker
+  (`components/files/FilePicker.svelte`, styled like quick open); none says
+  "Can't find X in this chat's folder." "X isn't in this chat's folder" is
+  kept for a path that really leads outside it (`OUTSIDE_PROJECT`), and for a
+  machine without `files-resolve`, which is never asked. The phone's core
+  refuses `files.resolve` like the other `files.*` methods. The system prompt
+  asks Claude for the full path from the working folder every time.
 - **Paths with brackets**, as SvelteKit's `src/routes/[slug]/+page.svelte`,
   are links as a whole inline code span or a link's target. In plain prose
   the brackets end the path, so they are not.

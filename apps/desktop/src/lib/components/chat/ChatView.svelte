@@ -34,6 +34,7 @@
     supportsMcpConfig,
     supportsCodexFork,
     supportsFiles,
+    supportsFilesResolve,
     supportsShell,
   } from '#lib/projects.js';
   import { copyText, isPhone, openProjectFile } from '#lib/native.js';
@@ -75,7 +76,9 @@
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
-  import { missingNote, setChatFiles, type OpenTarget } from './files-context';
+  import { locate, setChatFiles, type OpenTarget } from './files-context';
+  import FilePicker, { type FilePickItem } from '#lib/components/files/FilePicker.svelte';
+  import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { forkableMessages } from './forkable';
@@ -1034,13 +1037,29 @@
       openTab({ kind: 'diff', path: target.path, source: target.source });
       return null;
     }
-    const note = await missingNote(scope.api, sessionId, target.path);
-    if (note) return note;
+    const found = await locate(scope.api, sessionId, target.path, supportsFilesResolve(entry));
+    if ('note' in found) return found.note;
     const at =
       target.line !== undefined ? { line: target.line, endLine: target.endLine } : undefined;
-    openTab({ kind: 'file', path: target.path }, at);
+    if ('open' in found) {
+      openTab({ kind: 'file', path: found.open }, at);
+      return null;
+    }
+    // Several files end that way: the one picked opens at the same lines.
+    picking = {
+      items: found.pick.map((path) => ({ path })),
+      open: (item) => {
+        const id = openTab({ kind: 'file', path: item.path }, at);
+        if (!isPhone) editorFocus.doc = workspace.doc(id) ?? null;
+      },
+    };
     return null;
   };
+
+  /** Files to choose one of (a link several files end with), while the picker shows. */
+  let picking = $state.raw<{ items: FilePickItem[]; open: (item: FilePickItem) => void } | null>(
+    null,
+  );
 
   /**
    * Add to chat (a file or diff tab): the lines become a badge in this chat's
@@ -1807,6 +1826,18 @@
     {/if}
   </div>
 </div>
+
+{#if picking}
+  <FilePicker
+    items={picking.items}
+    onPick={(item) => {
+      const open = picking?.open;
+      picking = null;
+      open?.(item);
+    }}
+    onCancel={() => (picking = null)}
+  />
+{/if}
 
 {#if mcp}
   <McpServersDialog

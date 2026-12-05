@@ -31,26 +31,44 @@ export const setChatFiles = (files: ChatFiles | undefined): void => {
 
 export const chatFiles = (): ChatFiles | undefined => getContext<ChatFiles | undefined>(KEY);
 
+/** Where a path from the chat leads: the file itself, files it may mean, or why neither. */
+export type Located = { open: string } | { pick: string[] } | { note: string };
+
 /**
- * Why `path` can't be opened from the chat, or null when it is a file there
- * (asked of its folder's listing: a link may name a file long gone).
+ * Where `path` from the chat leads (asked of its folder's listing: a link
+ * may name a file long gone). A path that isn't there may be named from a
+ * subfolder (`components/X.tsx` after naming `libs/pay/`): with `resolve`
+ * (the machine has `files-resolve`) the files it ends with are looked up,
+ * one to open or several to pick from. Without it, the old note.
  */
-export const missingNote = async (
+export const locate = async (
   api: Api | null,
   sessionId: string,
   path: string,
-): Promise<string | null> => {
-  if (!api) return `Can't reach the machine to open ${path}.`;
-  const missing = `${path} isn't in this chat's folder.`;
+  resolve: boolean,
+): Promise<Located> => {
+  if (!api) return { note: `Can't reach the machine to open ${path}.` };
+  const outside = { note: `${path} isn't in this chat's folder.` };
+  const failed = (err: unknown): Located => ({
+    note: `Couldn't open ${path}: ${err instanceof Error ? err.message : String(err)}`,
+  });
   try {
     const listing = await api.request('files.list', { sessionId, path: parentOf(path) });
     const entry = listing.entries.find((e) => e.name === baseName(path));
-    if (!entry) return missing;
-    return entry.kind === 'folder' ? `${path} is a folder.` : null;
+    if (entry) return entry.kind === 'folder' ? { note: `${path} is a folder.` } : { open: path };
   } catch (err) {
     const code = (err as { code?: string }).code;
-    if (code === 'NOT_FOUND' || code === 'NOT_A_FOLDER' || code === 'OUTSIDE_PROJECT')
-      return missing;
-    return `Couldn't open ${path}: ${err instanceof Error ? err.message : String(err)}`;
+    if (code === 'OUTSIDE_PROJECT') return outside;
+    if (code !== 'NOT_FOUND' && code !== 'NOT_A_FOLDER') return failed(err);
+  }
+  if (!resolve) return outside;
+  try {
+    const { matches } = await api.request('files.resolve', { sessionId, path });
+    if (matches.length === 1) return { open: matches[0]! };
+    if (matches.length > 1) return { pick: matches };
+    return { note: `Can't find ${path} in this chat's folder.` };
+  } catch (err) {
+    if ((err as { code?: string }).code === 'OUTSIDE_PROJECT') return outside;
+    return failed(err);
   }
 };
