@@ -11,10 +11,25 @@ class GitFailure extends Error {
   constructor(
     readonly reason: string,
     readonly notRepo: boolean,
+    /** git's own first line of complaint (`fatal: ` left out), when it said one. */
+    readonly detail?: string,
   ) {
     super(reason);
   }
 }
+
+/** git's own words for a failure from `gitWith` (its first stderr line); undefined when none. */
+export const gitDetail = (e: unknown): string | undefined =>
+  e instanceof GitFailure ? e.detail : undefined;
+
+/** The first line of git's stderr that says something, without its `fatal:` / `error:`. */
+const firstComplaint = (stderr: string): string | undefined => {
+  const line = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  return line?.replace(/^(fatal|error):\s*/i, '').slice(0, 300) || undefined;
+};
 
 const reasonOf = (e: unknown): string => (e instanceof GitFailure ? e.reason : 'git failed');
 
@@ -62,7 +77,7 @@ export const gitWith =
             if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
               return rej(new GitFailure('git output too large', false));
             if (e.code === 'ENOENT') return rej(new GitFailure('git is not installed', false));
-            rej(new GitFailure('git failed', false));
+            rej(new GitFailure('git failed', false, firstComplaint(text)));
           },
         );
       });

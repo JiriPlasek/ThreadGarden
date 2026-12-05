@@ -3,11 +3,12 @@
  * files in a chat (protocol 17, the `files` capability): browse, read and
  * save the chat's project files, format them with the project's own tools
  * (`files-format`), find a linked file by its path ending (`files-resolve`),
- * what the chat changed and the earlier versions, and
- * change notices for the files a connection has open. Every
- * path is relative to the chat's working folder and stays inside it.
+ * blame them (`files-blame`), what the chat changed and the earlier versions,
+ * and change notices for the files a connection has open. Every path is
+ * relative to the chat's working folder and stays inside it.
  */
 import { FILE_RESOLVE_MAX, FILES_ERRORS } from '@threadgarden/protocol';
+import { Blamer } from '../../files/blame.js';
 import type { ChatFiles } from '../../files/changes.js';
 import { readContent, writeContent } from '../../files/content.js';
 import type { FileIndex } from '../../files/file-index.js';
@@ -53,6 +54,8 @@ export const registerFileHandlers = (
     const { matches, total } = await deps.index.endingWith(cwd, rel, FILE_RESOLVE_MAX);
     return total > matches.length ? { matches, more: total - matches.length } : { matches };
   });
+  const blamer = new Blamer();
+  router.register('files.blame', async (p) => blamer.blame(await project(p.sessionId), p.path));
   router.register('files.changes', async (p) =>
     files.chatFiles.changes(p.sessionId, await project(p.sessionId)),
   );

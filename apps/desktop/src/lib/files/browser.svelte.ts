@@ -76,12 +76,20 @@ export class FilesBrowser {
   private readonly api: () => Api | null;
   /** The files to watch changed (`listed`). */
   private readonly onListed: () => void;
+  /** What the chat changed was asked for again (open files' blame may be stale). */
+  private readonly onChanges: () => void;
   private settle: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(o: { api: () => Api | null; sessionId: string; onListed?: () => void }) {
+  constructor(o: {
+    api: () => Api | null;
+    sessionId: string;
+    onListed?: () => void;
+    onChanges?: () => void;
+  }) {
     this.api = o.api;
     this.sessionId = o.sessionId;
     this.onListed = o.onListed ?? (() => {});
+    this.onChanges = o.onChanges ?? (() => {});
   }
 
   /** The panel opened: the project's folder is listed unless it is already, the changes again. */
@@ -149,6 +157,7 @@ export class FilesBrowser {
       this.changes = await api.request('files.changes', { sessionId: this.sessionId });
       this.changesProblem = null;
       this.changesStatus = 'ready';
+      this.onChanges();
     } catch (err) {
       this.changesProblem = problemOf(err);
       this.changesStatus = 'error';
