@@ -958,10 +958,17 @@ export const methods = {
   ),
   /**
    * The files this connection has open in the chat: replaces the set (empty clears it).
-   * Each change on disk to one of them sends `files.changed`.
+   * Each change on disk to one of them sends `files.changed`. `changed`: the
+   * files the Files panel lists as changed, watched the same way so the list
+   * can catch up, but not open (not the agent's `open_tabs`); one that isn't
+   * allowed is skipped.
    */
   'files.watch': def(
-    z.object({ sessionId: z.string(), paths: z.array(FilePathSchema).max(FILE_WATCH_MAX) }),
+    z.object({
+      sessionId: z.string(),
+      paths: z.array(FilePathSchema).max(FILE_WATCH_MAX),
+      changed: z.array(FilePathSchema).max(FILE_WATCH_MAX).optional(),
+    }),
     empty,
   ),
   /**

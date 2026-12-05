@@ -70,8 +70,12 @@
   const files = $derived(workspace.files);
   const live = $derived(supported && !away);
 
+  // Open: the lists are asked for again, and their files watched until it closes.
   $effect(() => {
-    if (live) untrack(() => files.start());
+    if (!live) return;
+    const f = files;
+    untrack(() => f.start());
+    return () => f.stop();
   });
 
   // A turn ended: Claude may have changed files, so the lists catch up.
