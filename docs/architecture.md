@@ -392,8 +392,14 @@ messages (`parent_tool_use_id`), remembered per tool use id because they
 arrive around the task frames in either order. The prompt, spawn depth and
 workflow name come from `task_started`. The UI orders each section (not
 ended first, then by end time), nests tasks under their `parentTaskId` and
-shows the panel on every chat while the one global `activity.open` setting
-is on; a narrow chat pane opens it as a drawer on request instead. A
+shows the panel, or the Files panel in its place, as each chat chose
+(editor follow-ups §1). The choice is stored per chat with its tabs (the
+`workspaces` uiState entry, so it follows a moved chat and goes with its
+tab). A chat with none yet shows the last choice anywhere (`activity.open` /
+`files.open`). When a chat changes its panel, the other chats on screen with
+no choice keep what they showed (they take a copy of the old one); chats
+behind a tab keep following the last choice, so a user who never splits sees
+one setting, as before. A narrow chat pane opens it as a drawer on request instead. A
 subagent's row in the messages takes its status from the same list, by the
 task's `toolUseId`: a background agent's Agent call returns as soon as the
 agent starts, so the row reads Running (with the elapsed time) until the task
@@ -1439,8 +1445,11 @@ no groups: one tab at a time.
   scrolled into view once (`revealLines`). If the side panel is a drawer
   showing Files, it closes so it doesn't cover the file.
 - **The side panel:** Files or Activity stays at the right of all of a chat's
-  groups, and becomes the drawer when the groups need its room (their
-  `minSize`).
+  groups. It docks where the chat keeps its floor beside the panel at its
+  narrowest (240 px); the floor is the groups' `minSize`, at least 360 px to
+  read. Each chat view decides on its own (`sidePanelOverlay`), so only a
+  crowded one gets the drawer: two plain chats side by side dock from about
+  1760 px, and a chat with its tabs in two groups from an 800 px pane.
 
 ## Format on save
 
@@ -1766,8 +1775,8 @@ differ.
   below its minimum; as the drawer over a narrow chat, it covers at most 90 %
   of the chat. Arrow keys move it (Shift for bigger steps), Home and End go
   to the limits, and a double-click resets it to 18rem. The width is kept per
-  device in `uiState` `sidePanel.width`, and decides when the panel becomes
-  the drawer.
+  device in `uiState` `sidePanel.width`; docked, the panel shows narrower
+  when the chat needs the room.
 
 - **File icons** (`lib/files/icons.ts`, `components/files/FileTypeIcon.svelte`):
   195 SVGs from Material Icon Theme 5.41.0, unchanged, in

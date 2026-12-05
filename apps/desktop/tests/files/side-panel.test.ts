@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHAT_READING_PX,
   SIDE_PANEL_MIN_PX,
+  chatFloor,
+  sidePanelOverlay,
   sidePanelDefault,
   sidePanelMax,
   sidePanelWidth,
@@ -44,5 +47,38 @@ describe('side panel width', () => {
     const at = { windowWidth: 1000, bodyWidth: 0, chatMin: 280, overlay: false };
     expect(sidePanelMax(at)).toBe(500);
     expect(sidePanelWidth(900, 1, at)).toBe(500);
+  });
+});
+
+describe('docked or a drawer', () => {
+  const docks = (bodyWidth: number, groupsMin = 280) =>
+    !sidePanelOverlay({ phone: false, bodyWidth, floor: chatFloor(groupsMin) });
+
+  it('the chat keeps 360 px to read, or its groups their minimum', () => {
+    expect(CHAT_READING_PX).toBe(360);
+    expect(chatFloor(280)).toBe(360);
+    expect(chatFloor(560)).toBe(560);
+  });
+
+  it('docks where the chat keeps its floor beside the narrowest panel', () => {
+    // One chat: from 600 px.
+    expect(docks(600)).toBe(true);
+    expect(docks(599)).toBe(false);
+    // Two chats side by side in a 1920 px window: about 679 px each.
+    expect(docks(679)).toBe(true);
+    // A chat with its file tabs in two groups: from 800 px.
+    expect(docks(800, 560)).toBe(true);
+    expect(docks(799, 560)).toBe(false);
+    // Not measured yet: docked; the phone: always the drawer.
+    expect(docks(0)).toBe(true);
+    expect(sidePanelOverlay({ phone: true, bodyWidth: 2000, floor: 360 })).toBe(true);
+  });
+
+  it('docked, the panel shrinks to leave the chat its floor', () => {
+    const at = { windowWidth: 1920, bodyWidth: 679, chatMin: chatFloor(280), overlay: false };
+    // 306 px fits beside 373 px of chat.
+    expect(sidePanelWidth(null, 1, at)).toBe(306);
+    expect(sidePanelWidth(500, 1, at)).toBe(319);
+    expect(sidePanelWidth(null, 1, { ...at, bodyWidth: 620 })).toBe(260);
   });
 });
