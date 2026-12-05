@@ -165,9 +165,12 @@ export type FileFormatResult = z.infer<typeof FileFormatResultSchema>;
  * by whole parts (`components/X.tsx` matches `a/components/X.tsx`, never
  * `a/bcomponents/X.tsx`). The same list quick open searches. The path itself
  * comes first when it is there, then the shortest; at most `FILE_RESOLVE_MAX`.
+ * Case is ignored where the machine's file system ignores it (Windows, macOS).
+ * `more`: how many matches there are past `matches`, when there are any.
  */
 export const FileResolveResultSchema = z.object({
   matches: z.array(FilePathSchema).max(FILE_RESOLVE_MAX),
+  more: z.number().int().nonnegative().optional(),
 });
 export type FileResolveResult = z.infer<typeof FileResolveResultSchema>;
 

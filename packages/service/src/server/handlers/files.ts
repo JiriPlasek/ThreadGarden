@@ -54,7 +54,8 @@ export const registerFileHandlers = (
     const cwd = await project(p.sessionId);
     // A path that leaves the folder (`..`, absolute) is refused like any `files.*` path.
     const rel = relSegments(p.path).join('/');
-    return { matches: await deps.index.endingWith(cwd, rel, FILE_RESOLVE_MAX) };
+    const { matches, total } = await deps.index.endingWith(cwd, rel, FILE_RESOLVE_MAX);
+    return total > matches.length ? { matches, more: total - matches.length } : { matches };
   });
   router.register('files.definition', async (p) =>
     files.definitions.find(await project(p.sessionId), p.path, p.line, p.column, p.content),

@@ -158,6 +158,20 @@ describe('files.* in the service', () => {
     );
   });
 
+  it('says how many more files a path ends with than it answers', async () => {
+    const root = tmpProject();
+    for (let i = 0; i < 25; i++) put(root, `p${String(i).padStart(2, '0')}/index.ts`, 'x');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const r = await c.call<{ matches: string[]; more?: number }>('files.resolve', {
+      sessionId: 'chat-1',
+      path: 'index.ts',
+    });
+    expect(r.matches).toHaveLength(20);
+    expect(r.more).toBe(5);
+  });
+
   it("formats a chat's file with the project's formatter, without writing it", async () => {
     const root = tmpProject();
     put(root, '.prettierrc', '{}');

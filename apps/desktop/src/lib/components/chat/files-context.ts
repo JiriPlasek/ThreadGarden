@@ -32,14 +32,15 @@ export const setChatFiles = (files: ChatFiles | undefined): void => {
 export const chatFiles = (): ChatFiles | undefined => getContext<ChatFiles | undefined>(KEY);
 
 /** Where a path from the chat leads: the file itself, files it may mean, or why neither. */
-export type Located = { open: string } | { pick: string[] } | { note: string };
+export type Located = { open: string } | { pick: string[]; more?: number } | { note: string };
 
 /**
  * Where `path` from the chat leads (asked of its folder's listing: a link
  * may name a file long gone). A path that isn't there may be named from a
  * subfolder (`components/X.tsx` after naming `libs/pay/`): with `resolve`
  * (the machine has `files-resolve`) the files it ends with are looked up,
- * one to open or several to pick from. Without it, the old note.
+ * one to open or several to pick from (`more`: how many past those).
+ * Without it, the path is just not found.
  */
 export const locate = async (
   api: Api | null,
@@ -49,6 +50,7 @@ export const locate = async (
 ): Promise<Located> => {
   if (!api) return { note: `Can't reach the machine to open ${path}.` };
   const outside = { note: `${path} isn't in this chat's folder.` };
+  const missing = { note: `Can't find ${path} in this chat's folder.` };
   const failed = (err: unknown): Located => ({
     note: `Couldn't open ${path}: ${err instanceof Error ? err.message : String(err)}`,
   });
@@ -61,12 +63,12 @@ export const locate = async (
     if (code === 'OUTSIDE_PROJECT') return outside;
     if (code !== 'NOT_FOUND' && code !== 'NOT_A_FOLDER') return failed(err);
   }
-  if (!resolve) return outside;
+  if (!resolve) return missing;
   try {
-    const { matches } = await api.request('files.resolve', { sessionId, path });
-    if (matches.length === 1) return { open: matches[0]! };
-    if (matches.length > 1) return { pick: matches };
-    return { note: `Can't find ${path} in this chat's folder.` };
+    const { matches, more } = await api.request('files.resolve', { sessionId, path });
+    if (matches.length === 1 && !more) return { open: matches[0]! };
+    if (matches.length > 0) return more ? { pick: matches, more } : { pick: matches };
+    return missing;
   } catch (err) {
     if ((err as { code?: string }).code === 'OUTSIDE_PROJECT') return outside;
     return failed(err);

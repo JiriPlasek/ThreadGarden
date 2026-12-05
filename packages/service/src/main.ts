@@ -1097,6 +1097,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           const slot = live ? Math.floor(clock() / LIVE_EDITED_MS) : '';
           return `${opened.getSession(id)?.lastModified ?? ''}:${slot}`;
         },
+        // A file a live turn made is found by a link to it at once.
+        onFileWritten: (cwd) => fileIndex.invalidate(cwd),
         onError,
       });
       const definitions = new Definitions({ index: fileIndex });

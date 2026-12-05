@@ -129,4 +129,22 @@ describe('go to definition', () => {
     ).toBeTruthy();
     expect(server.calls('files.definition')).toEqual([]);
   });
+
+  it("a slow answer never lands over a later ask's", async () => {
+    let calls = 0;
+    let release = (): void => {};
+    const other = { path: 'README.md', line: 1, column: 3, preview: '# Hello' };
+    const { editor, workspace } = await withA(() =>
+      ++calls === 1
+        ? new Promise((done) => (release = () => done({ targets: [B, other], via: 'search' })))
+        : { targets: [B], via: 'typescript' },
+    );
+    await f12(editor.textarea);
+    await waitFor(() => expect(calls).toBe(1));
+    await f12(editor.textarea);
+    await waitFor(() => expect(workspace.active).toBe('file:src/b.ts'));
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole('dialog', { name: 'Definitions of a' })).toBeNull();
+  });
 });

@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_TAB } from '../../src/lib/state/workspaces.svelte';
 import { PROJECT, openFile, openPanel, renderChat, type Project } from './chat-harness';
 import { diffs, editors, resetFakes } from './fake-editor';
+import { LOCAL, summary } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
 
 vi.mock('../../src/lib/editor/load', () => import('./fake-editor'));
@@ -137,7 +138,7 @@ describe('suggestion cards', () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await renderChat({ items: [call('c1', 'suggest_open', { path: 'src/gone.ts' })] });
     await user.click(await screen.findByRole('button', { name: /Open src\/gone\.ts/ }));
-    expect(await screen.findByText(/src\/gone\.ts isn't in this chat's folder/)).toBeTruthy();
+    expect(await screen.findByText("Can't find src/gone.ts in this chat's folder.")).toBeTruthy();
     expect(screen.queryByRole('tablist', { name: 'Chat and files' })).toBeNull();
   });
 
@@ -186,7 +187,7 @@ describe('path links', () => {
     await waitFor(() => expect(editors.at(-1)?.revealed).toEqual([{ from: 1, to: 1 }]));
 
     await user.click(screen.getByRole('link', { name: 'src/nope.ts' }));
-    expect(await screen.findByText(/src\/nope\.ts isn't in this chat's folder/)).toBeTruthy();
+    expect(await screen.findByText("Can't find src/nope.ts in this chat's folder.")).toBeTruthy();
   });
 
   it("links paths in a tool's output", async () => {
@@ -397,7 +398,7 @@ describe('a linked file found by its path ending', () => {
     expect(server.calls('files.resolve')).toEqual([]);
   });
 
-  it('a machine without files-resolve keeps the old note, and is never asked', async () => {
+  it("a machine without files-resolve can't find it, and is never asked", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const { server } = await renderChat({
       project: MONOREPO,
@@ -405,8 +406,92 @@ describe('a linked file found by its path ending', () => {
     });
     await user.click(await screen.findByRole('link', { name: 'components/Button.tsx' }));
     expect(
-      await screen.findByText("components/Button.tsx isn't in this chat's folder."),
+      await screen.findByText("Can't find components/Button.tsx in this chat's folder."),
     ).toBeTruthy();
     expect(server.calls('files.resolve')).toEqual([]);
+  });
+
+  it('Esc in the picker puts the focus back on the link', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({
+      capabilities: RESOLVES,
+      project: MONOREPO,
+      items: [text('t1', 'See `components/Button.tsx`.')],
+    });
+    const link = await screen.findByRole('link', { name: 'components/Button.tsx' });
+    await user.click(link);
+    await waitFor(() => expect(picker()).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('listbox')));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(picker()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(link));
+  });
+
+  it('more files than it lists: says how many more, and to use quick open', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await renderChat({
+      capabilities: RESOLVES,
+      project: MONOREPO,
+      items: [text('t1', 'See `components/Button.tsx`.')],
+    });
+    server.handlers['files.resolve'] = () => ({
+      matches: ['apps/web/components/Button.tsx', 'libs/ui/components/Button.tsx'],
+      more: 7,
+    });
+    await user.click(await screen.findByRole('link', { name: 'components/Button.tsx' }));
+    await waitFor(() => expect(picker()).toBeTruthy());
+    expect(within(picker()!).getByText('7 more: use Ctrl+P')).toBeTruthy();
+  });
+
+  it("a slow link's answer never lands over a later click's", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await renderChat({
+      capabilities: RESOLVES,
+      project: MONOREPO,
+      items: [text('t1', 'See `components/Button.tsx` and `components/PaymentDetailsDialog.tsx`.')],
+    });
+    const quick = server.handlers['files.resolve']!;
+    let release = (): void => {};
+    server.handlers['files.resolve'] = (params: unknown) =>
+      (params as { path: string }).path === 'components/Button.tsx'
+        ? new Promise((done) => (release = () => done(quick(params))))
+        : quick(params);
+    await user.click(await screen.findByRole('link', { name: 'components/Button.tsx' }));
+    await waitFor(() => expect(server.calls('files.resolve')).toHaveLength(1));
+    await user.click(screen.getByRole('link', { name: 'components/PaymentDetailsDialog.tsx' }));
+    await waitFor(() =>
+      expect(editors.at(-1)?.options.path).toBe('libs/pay/components/PaymentDetailsDialog.tsx'),
+    );
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(picker()).toBeNull();
+    expect(editors.at(-1)?.options.path).toBe('libs/pay/components/PaymentDetailsDialog.tsx');
+  });
+
+  it('an answer that comes after the chat changed is dropped', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server, view } = await renderChat({
+      capabilities: RESOLVES,
+      project: MONOREPO,
+      items: [text('t1', 'See `components/Button.tsx`.')],
+    });
+    const quick = server.handlers['files.resolve']!;
+    let release = (): void => {};
+    server.handlers['files.resolve'] = (params: unknown) =>
+      new Promise((done) => (release = () => done(quick(params))));
+    await user.click(await screen.findByRole('link', { name: 'components/Button.tsx' }));
+    await waitFor(() => expect(server.calls('files.resolve')).toHaveLength(1));
+    server.handlers['chat.open'] = () => ({
+      summary: summary('s2', { status: 'idle', live: true }),
+      header: {},
+      items: [],
+      hasMore: false,
+      seq: 1,
+      tasks: [],
+    });
+    await view.rerender({ ref: { machineId: LOCAL, sessionId: 's2' } });
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(picker()).toBeNull();
   });
 });

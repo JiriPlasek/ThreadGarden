@@ -11,6 +11,8 @@
  * the project.
  *
  * Freshness (Ruling R2): 30 s TTL plus explicit `invalidate(cwd)`; no watching.
+ * `endingWith` lists again when nothing matches a listing over a second old:
+ * the file may be one an agent has just made.
  */
 import { execFile } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
@@ -32,9 +34,13 @@ export type FileIndexOptions = {
   maxCwds?: number;
   /** Global budget of entries across all cached cwds (LRU eviction). */
   maxTotalEntries?: number;
+  /** Case of paths: ignored on win32 and darwin, as their file systems do. */
+  platform?: string;
 };
 
 export const MAX_ENTRIES = 200_000;
+/** `endingWith` finding nothing lists again when its listing is older than this. */
+export const RELIST_AFTER_MS = 1000;
 const ALWAYS_SKIP = new Set(['.git', 'node_modules']);
 
 /** Slim per-entry record: `lower`/`nameAt`/`mask` make the ranking pass allocation-free. */
@@ -293,6 +299,7 @@ export class FileIndex {
   private readonly ttlMs: number;
   private readonly maxCwds: number;
   private readonly maxTotal: number;
+  private readonly platform: string;
   private readonly cache = new Map<string, Listing>();
   private readonly inflight = new Map<string, Promise<Listing | null>>();
 
@@ -302,10 +309,11 @@ export class FileIndex {
     this.ttlMs = opts.ttlMs ?? 30_000;
     this.maxCwds = opts.maxCwds ?? 20;
     this.maxTotal = opts.maxTotalEntries ?? 400_000;
+    this.platform = opts.platform ?? process.platform;
   }
 
   invalidate(cwd: string): void {
-    const key = cacheKey(cwd);
+    const key = cacheKey(cwd, this.platform);
     this.cache.delete(key);
     this.inflight.delete(key);
   }
@@ -322,22 +330,46 @@ export class FileIndex {
    * The files whose path is `rel` or ends with `/rel` (whole parts: never
    * `a/bcomponents/X.tsx` for `components/X.tsx`), from the same listing as
    * `suggest`: `rel` itself first, then the fewest parts, the shortest, by
-   * code unit. Folders never match.
+   * code unit. Folders never match. Case is ignored on Windows and macOS, an
+   * exact-case match first. `total` counts every match, past `limit` too.
    */
-  async endingWith(cwd: string, rel: string, limit: number): Promise<string[]> {
-    if (rel === '' || limit <= 0) return [];
+  async endingWith(
+    cwd: string,
+    rel: string,
+    limit: number,
+  ): Promise<{ matches: string[]; total: number }> {
+    if (rel === '' || limit <= 0) return { matches: [], total: 0 };
     const listing = await this.listing(cwd);
-    if (!listing) return [];
-    const tail = `/${rel}`;
-    const found: string[] = [];
-    for (const e of listing.entries) {
-      if (!e.dir && (e.path === rel || e.path.endsWith(tail))) found.push(e.path);
+    if (!listing) return { matches: [], total: 0 };
+    let found = this.matching(listing, rel);
+    if (found.length === 0 && this.now() - listing.at > RELIST_AFTER_MS) {
+      // Maybe a file made since the listing (an agent's new file): list again, once.
+      const fresh = await this.refresh(cwd, cacheKey(cwd, this.platform));
+      if (fresh) found = this.matching(fresh, rel);
     }
     const parts = (p: string): number => p.split('/').length;
+    const off = (p: string): number => (p === rel || p.endsWith(`/${rel}`) ? 0 : 1);
     found.sort(
-      (a, b) => parts(a) - parts(b) || a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
+      (a, b) =>
+        off(a) - off(b) ||
+        parts(a) - parts(b) ||
+        a.length - b.length ||
+        (a < b ? -1 : a > b ? 1 : 0),
     );
-    return found.slice(0, limit);
+    return { matches: found.slice(0, limit), total: found.length };
+  }
+
+  private matching(listing: Listing, rel: string): string[] {
+    const fold = this.platform === 'win32' || this.platform === 'darwin';
+    const want = fold ? rel.toLowerCase() : rel;
+    const tail = `/${want}`;
+    const found: string[] = [];
+    for (const e of listing.entries) {
+      if (e.dir) continue;
+      const p = fold ? e.lower : e.path;
+      if (p === want || p.endsWith(tail)) found.push(e.path);
+    }
+    return found;
   }
 
   /** Every file of the listing (the same one `suggest` ranks), folders left out. */
@@ -347,7 +379,7 @@ export class FileIndex {
   }
 
   private async listing(cwd: string): Promise<Listing | null> {
-    const key = cacheKey(cwd);
+    const key = cacheKey(cwd, this.platform);
     const hit = this.cache.get(key);
     if (hit) {
       this.cache.delete(key); // refresh LRU position
