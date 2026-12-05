@@ -112,6 +112,11 @@ export class FileDoc {
   /** Why the last save wasn't formatted, or what Format document found (shown quietly). */
   formatNote = $state<string | null>(null);
   /**
+   * The chat moved to another machine while this file had unsaved edits: they
+   * were made to the copy on the machine before, and are saved on this one.
+   */
+  moved = $state(false);
+  /**
    * Bumped whenever the text is replaced from outside the editor (a load, a
    * reload, Revert): the editor shows the new text.
    */
@@ -147,9 +152,9 @@ export class FileDoc {
   private noticeWhileLoading: { version: string | null } | null = null;
   /** Reload was asked for: the read out replaces the text even over edits. */
   private replaceWanted = false;
-  private readonly api: () => Api | null;
+  private api: () => Api | null;
   private readonly ask: Ask;
-  private readonly canFormat: () => boolean;
+  private canFormat: () => boolean;
   private readonly formatOnSave: () => boolean;
   private readonly formatWaitMs: number;
   /** The editor while the tab is shown. */
@@ -241,10 +246,47 @@ export class FileDoc {
     if (!api || this.status !== 'ready' || this.saving || this.loading) return;
     try {
       const now = await api.request('files.read', { sessionId: this.sessionId, path: this.path });
-      if (now.version !== this.version) this.diskChanged(now.version);
+      if (now.version === this.version) return;
+      if (this.sameAsBase(now)) {
+        // Another version of the very text the edits apply to (a copy on
+        // another machine, a touched file): the next Save writes over it.
+        this.version = now.version;
+        return;
+      }
+      this.diskChanged(now.version);
     } catch (err) {
       if (err instanceof RequestError && err.code === FILES_ERRORS.notFound) this.diskChanged(null);
     }
+  };
+
+  /** `c` is the text the edits apply to, as it was read (nothing to tell the user). */
+  private sameAsBase = (c: FileContent): boolean =>
+    this.disk === 'same' &&
+    this.overwrite === undefined &&
+    this.kind === 'text' &&
+    c.kind === 'text' &&
+    !c.lossy &&
+    !this.lossy &&
+    c.eol === this.eol &&
+    toLf(c.content) === this.base;
+
+  /**
+   * The chat moved to another machine (spec: files follow the chat's tab):
+   * the file is read and saved there from now on. Unsaved edits stay, and are
+   * checked against the copy there (`revalidate`): the same text saves over
+   * it, another one or none shows the bar.
+   */
+  moveTo = (o: { api: () => Api | null; canFormat: () => boolean }): void => {
+    this.api = o.api;
+    this.canFormat = o.canFormat;
+    // What was known of the file there (Keep mine, the bar, a save's problem)
+    // was the old machine's; the copy here is checked afresh.
+    this.overwrite = undefined;
+    this.disk = 'same';
+    this.saveError = null;
+    this.moved = this.dirty;
+    if (this.status === 'error') void this.load();
+    else void this.revalidate();
   };
 
   /** "Changed on disk" → Reload: the file as it is now, the edits dropped. */
@@ -435,6 +477,7 @@ export class FileDoc {
       this.dirty = String(this.text) !== text;
       this.disk = 'same';
       this.overwrite = undefined;
+      this.moved = false;
       return true;
     } catch (err) {
       const problem = problemOf(err);
@@ -509,6 +552,7 @@ export class FileDoc {
       this.disk = 'same';
       this.overwrite = undefined;
       this.saveError = null;
+      this.moved = false;
       if (c.kind === 'text') {
         this.base = toLf(c.content);
         this.eol = c.eol;

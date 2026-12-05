@@ -1294,7 +1294,11 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   bundle never holds it), coloured from the look's tokens. A clean tab reloads
   quietly on `files.changed`; one with unsaved edits shows "Changed on disk"
   with Reload and Keep mine. Closing a tab or chat, moving the chat and
-  quitting ask first when edits are unsaved. A diff tab is
+  quitting ask first when edits are unsaved. A moved chat's tabs follow it,
+  its files with their unsaved edits (Move without saving keeps them too):
+  they are read and saved on the new machine from then on, checked against
+  the copy there (the same text saves over it; another text, or none, shows
+  the bar, saying the chat moved). A diff tab is
   `@codemirror/merge`, unified or side by side. "Open in editor" (This PC
   only, `src-tauri/src/project_files.rs`) opens known document types and
   shows anything else in its folder.

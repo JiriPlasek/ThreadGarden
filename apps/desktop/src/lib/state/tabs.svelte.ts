@@ -368,8 +368,10 @@ export class TabsState {
     const b = chatKey(to);
     if (a === b || !this.layout.has(a)) return;
     if (this.behindAnalytics === a) this.behindAnalytics = b;
-    this.layout.replace(a, { id: b });
+    // Its file tabs first: the tab's change tells subscribers at once, and the
+    // workspaces then keep only the chats open (`b`, no longer `a`).
     this.retargeted?.(a, b);
+    this.layout.replace(a, { id: b });
   };
 
   /** The tab ids of `id`'s group and its active one; undefined when it isn't open. */

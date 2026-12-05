@@ -331,8 +331,10 @@
     >
       <TriangleAlertIcon class="size-4 shrink-0" aria-hidden="true" />
       <span class="min-w-0 flex-1"
-        ><span class="font-medium">Changed on disk.</span> Someone else saved this file after you opened
-        it.</span
+        >{#if doc.moved}<span class="font-medium">Changed on disk.</span> This chat moved to {machineName},
+          and the file there isn't the one you edited.{:else}<span class="font-medium"
+            >Changed on disk.</span
+          > Someone else saved this file after you opened it.{/if}</span
       >
       <button type="button" class="{barButton} text-foreground" onclick={() => void doc.reload()}
         >Reload</button
@@ -349,8 +351,11 @@
     >
       <FileXIcon class="size-4 shrink-0" aria-hidden="true" />
       <span class="min-w-0 flex-1"
-        ><span class="font-medium">Deleted on disk.</span>
-        {doc.readOnly ? '' : 'Save creates it again.'}</span
+        >{#if doc.moved}<span class="font-medium">Not on {machineName}.</span> This chat moved there.
+          Save creates the file with your text.{:else}<span class="font-medium"
+            >Deleted on disk.</span
+          >
+          {doc.readOnly ? '' : 'Save creates it again.'}{/if}</span
       >
       <button type="button" class="{barButton} text-foreground" onclick={onClose}>Close tab</button>
     </div>

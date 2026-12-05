@@ -40,6 +40,9 @@ export type WorkspaceTab =
 export type NewTab =
   { kind: 'file'; path: string } | { kind: 'diff'; path: string; source: BaselineSource };
 
+/** A moved chat's open files, by tab id (`Workspace.handOver`). */
+type Carried = ReadonlyMap<string, FileDoc>;
+
 /** A layout stored for a chat (kept to its tabs by `Workspace.restore`). */
 type Stored = {
   tabs: NewTab[];
@@ -283,16 +286,24 @@ export class Workspace {
     }
   };
 
+  /** The open files (with their unsaved edits), for the chat's workspace on another machine. */
+  handOver = (): Carried => new Map(this.docs);
+
   /**
    * Adds stored tabs to these (a chat moved where it already had tabs): the
-   * tabs here stay where they are, with their edits; the others join the
-   * focused group, and the stored active tab is shown.
+   * tabs here stay where they are, with their edits (`carried`'s, when only
+   * those have any); the others join the focused group, with `carried`'s
+   * files, and the stored active tab is shown.
    */
-  adopt = (s: Stored): void => {
+  adopt = (s: Stored, carried?: Carried): void => {
     for (const t of s.tabs) {
       const id = tabIdOf(t);
-      if (this.layout.has(id)) continue;
-      this.add(t);
+      if (this.layout.has(id)) {
+        const mine = carried?.get(id);
+        if (mine?.dirty && !this.docs.get(id)?.dirty) this.add(t, carried);
+        continue;
+      }
+      this.add(t, carried);
       this.layout.open({ id, ...t }, { background: true });
     }
     if (this.layout.has(s.active)) this.layout.activate(s.active);
@@ -302,14 +313,15 @@ export class Workspace {
    * Restores stored tabs (no save). A layout from before editor groups
    * (#119's split) becomes a row of groups; a damaged one keeps what it can,
    * every listed tab in some group and the Chat tab once (Review Focus 2).
+   * `carried`: the files of a chat that moved here, kept with their edits.
    */
-  restore = (s: Stored): void => {
+  restore = (s: Stored, carried?: Carried): void => {
     const byId = new Map<string, WorkspaceTab>([[CHAT_TAB, CHAT]]);
     for (const t of s.tabs) {
       const id = tabIdOf(t);
       if (byId.has(id)) continue;
       byId.set(id, { id, ...t });
-      this.add(t);
+      this.add(t, carried);
     }
     const ids = [...byId.keys()];
     const given = s.layout
@@ -358,10 +370,15 @@ export class Workspace {
     return g === null ? [] : this.layout.group(g)!.tabs.map((t) => t.id);
   };
 
-  private add = (t: NewTab): void => {
+  /** Makes a tab's file or diff; a file carried from the chat's other machine is read and saved here now. */
+  private add = (t: NewTab, carried?: Carried): void => {
     const id = tabIdOf(t);
     const api = () => this.owner.apiFor(this.machineId);
-    if (t.kind === 'file') {
+    const doc = t.kind === 'file' ? carried?.get(id) : undefined;
+    if (doc) {
+      doc.moveTo({ api, canFormat: () => this.owner.formats(this.machineId) });
+      this.docs.set(id, doc);
+    } else if (t.kind === 'file') {
       this.docs.set(
         id,
         new FileDoc({
@@ -470,22 +487,30 @@ export class WorkspacesState {
 
   /**
    * Before a chat moves to another machine: its unsaved files are saved
-   * (where they are), or dropped, as the user says; false: Cancel, or a save
-   * that didn't go through (its tab says why).
+   * (where they are), or go along unsaved, as the user says; false: Cancel,
+   * or a save that didn't go through (its tab says why).
    */
-  beforeMove = (chatKey: string, machineName: string): true | Promise<boolean> => {
+  beforeMove = (
+    chatKey: string,
+    machineName: string,
+    targetName: string,
+  ): true | Promise<boolean> => {
     const docs = this.all.get(chatKey)?.unsaved() ?? [];
-    return docs.length === 0 || this.saveBeforeMove(docs, machineName);
+    return docs.length === 0 || this.saveBeforeMove(docs, machineName, targetName);
   };
 
-  private saveBeforeMove = async (docs: FileDoc[], machineName: string): Promise<boolean> => {
+  private saveBeforeMove = async (
+    docs: FileDoc[],
+    machineName: string,
+    targetName: string,
+  ): Promise<boolean> => {
     const names = docs.map((d) => d.name);
     const answer = await this.choose({
       title:
         docs.length === 1
           ? `Save ${names[0]} before moving?`
           : `Save ${docs.length} files before moving?`,
-      description: `Your changes to ${namesText(names)} aren't saved. Saving writes them on ${machineName}; moving without saving drops them.`,
+      description: `Your changes to ${namesText(names)} aren't saved. Saving writes them on ${machineName}. Moving without saving keeps them in their tabs, unsaved, to save on ${targetName}.`,
       confirmLabel: 'Save and move',
       alternative: 'Move without saving',
     });
@@ -599,12 +624,15 @@ export class WorkspacesState {
     this.all.delete(from);
     this.statuses.delete(from);
     if (s) {
-      // Tabs it already has there stay (with their edits); the new machine is
-      // told which files to watch (the old one let go with the move).
+      // Its files come along with their unsaved edits, read and saved on the
+      // new machine now. Tabs it already has there stay (with their edits);
+      // the new machine is told which files to watch (the old one let go with
+      // the move).
+      const carried = w.handOver();
       const there = this.all.get(to);
       const moved = there ?? this.of(to);
-      if (there) there.adopt(s);
-      else moved.restore(s);
+      if (there) there.adopt(s, carried);
+      else moved.restore(s, carried);
       this.syncWatch(moved);
     }
     this.scheduleSave();

@@ -560,8 +560,8 @@ export class MoveChat {
       targetName,
     );
     if (refused) return this.fail(refused);
-    // Unsaved files of the chat: saved, dropped, or the move waits (Cancel).
-    const asked = this.app.workspaces?.beforeMove(chatKey(ref), sourceName) ?? true;
+    // Unsaved files of the chat: saved, carried unsaved, or the move waits (Cancel).
+    const asked = this.app.workspaces?.beforeMove(chatKey(ref), sourceName, targetName) ?? true;
     if (asked !== true) {
       // Busy while it asks: a second Move now is ignored.
       this.busy = true;
