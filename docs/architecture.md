@@ -978,11 +978,13 @@ numbers, words under three letters and a word every one of five or more
 titles shares are left out. `pending` counts the chats still waiting for
 the backfill; the UI refreshes while it is not zero.
 
-The UI shows Analytics in the main pane as a pseudo-tab next to the chat
-tabs (`TabsState.analyticsOpen`/`analyticsShown`): it is not in the list
-of open chats, so loading, "Your turn" and notifications never see it, and
-while it shows no chat is active (the covered chat returns when it closes,
-and is what the saved layout remembers).
+The UI shows Analytics as a tab among the chat tabs
+(`TabsState.analyticsOpen`/`analyticsShown`). It opens first in the focused
+group and can move to any group like a chat ([Editor groups](#editor-groups)),
+but it is not in the list of open chats, so loading, "Your turn" and
+notifications never see it. While it is in front of the focused group no chat
+is active; the chat it covered comes back when it closes, and is what the saved
+layout remembers.
 
 **Chat view.** `chat.open` returns the last N items of the SDK history merged
 with the live session's items (the live version wins for anything both have),
@@ -1255,8 +1257,9 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
 
 - **Service** (`packages/service/src/files/`, handlers in
   `server/handlers/files.ts`): `files.list`, `.read`, `.write`, `.changes`,
-  `.baseline`, `.watch` and the `files.changed` event, answered by the
-  machine the chat runs on (the phone's core refuses them; it asks that
+  `.baseline`, `.watch`, `.format` ([Format on save](#format-on-save)) and
+  the `files.changed` event, answered by the machine the chat runs on (the
+  phone's core refuses them; it asks that
   machine through the relay). Every path is relative to the chat's working
   folder, `/`-separated; `project-path.ts` resolves it with realpath and
   refuses anything outside (`OUTSIDE_PROJECT`), symlinks and junctions
@@ -1287,9 +1290,10 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   chat ends, moves or is archived; the UI sends its set again.
 - **UI**: a Files button next to Activity (Ctrl+Shift+E, Cmd+Shift+E on macOS) opens the Files
   panel (`components/files/FilesPanel.svelte`): the tree, a filter, Show
-  hidden, and the two Changed sections. Each chat has its own tab row
-  (`ChatTabRow.svelte`): the Chat tab first, then file and diff tabs, kept per
-  chat in `uiState` `workspaces` (`state/workspaces.svelte.ts`). A file tab is
+  hidden, and the two Changed sections. Each chat has its own tabs
+  (`ChatTabRow.svelte`): the Chat tab, then file and diff tabs, in editor
+  groups ([below](#editor-groups)), kept per chat in `uiState` `workspaces`
+  (`state/workspaces.svelte.ts`). A file tab is
   CodeMirror 6, loaded on first use (`lib/editor/load.ts`; the chat view's
   bundle never holds it), coloured from the look's tokens. A clean tab reloads
   quietly on `files.changed`; one with unsaved edits shows "Changed on disk"
@@ -1302,43 +1306,352 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
 
 ## Editor groups
 
-The top tab row and each chat's own tabs are split the same way
-([`2026-12-04-editor-groups-design.md`](superpowers/specs/2026-12-04-editor-groups-design.md)),
-as VS Code's editor groups. Neither level exists on the phone.
+The chat tabs and each chat's own tabs (Chat, files, diffs) are split the same
+way, as VS Code's editor groups
+([`2026-12-04-editor-groups-design.md`](superpowers/specs/2026-12-04-editor-groups-design.md)).
+They replace #116's and #119's side by side, where Ctrl/Cmd+click picked the
+tabs. Both levels can be split at once; tabs never cross levels. The phone has
+no groups: one tab at a time.
 
-- **The model** (`state/layout.svelte.ts`): `LayoutState<T>` holds a tree of
-  groups (each its tabs and its active one) and row or column splits with
-  their sizes, at most 4 groups, plus the focused group. A tab is in one
-  group only; a group left empty goes and a split of one is folded away.
-  `TabsState.layout` holds the chats (and Analytics); `Workspace.layout` a
-  chat's Chat, file and diff tabs. Both are saved with their sizes and focus
-  (`tabs` and `workspaces` uiState); the #116 and #119 splits saved before
-  are read as a row of groups.
-- **On screen** (`components/layout/LayoutView.svelte`, `GroupView.svelte`):
-  each group is placed absolutely from the tree (`layout/geometry.ts`), in a
-  fixed order, so a split or a move never makes a group's view again (a chat
-  keeps its scroll and draft, an editor its undo). Each group has its own tab
-  row (`TabsBar` or `ChatTabRow`) above its active tab. Dividers drag, take
-  arrow keys and equalise on double-click; groups stop at 280 × 160 px, and
-  when they can't all fit only the focused one shows (the others stay
-  mounted, hidden) with a note.
-- **Moving tabs** (`layout/tab-drag.svelte.ts`): pointer events, not HTML5
-  drag and drop. A tab dragged past 4 px shows a ghost; over a group its
-  outer quarter on each side previews a new group there, its middle moves the
-  tab into it, its tab row shows where it would go. Esc, a cancelled pointer,
-  a lost capture or the window losing focus cancel it. The right-click menu
-  has Split right, Split down and Move to group.
-- **Keys** (`components/layout/TabKeys.svelte`, heard once): Ctrl/Cmd+\
-  splits the focused chat's tab in front to the right, Ctrl/Cmd+Alt+Left and
-  Right move it to the group before or after (a new one past the last),
-  Ctrl/Cmd+1 to 4 focus a group. The focused group's chat is "the chat" for
-  shortcuts, the window title and "your turn".
-- **Inside a chat:** files opened from the chat or its Files panel go to the
-  last focused group that isn't the chat's (`Workspace.openFromChat`). Files
-  or Activity stays at the right of all the groups, or opens as the drawer
-  when they need its room. With a file group focused, Ctrl+W, Ctrl+Tab and
-  Ctrl+S act on its tab; Esc there never stops the turn. The chat is made
-  once and its element moved between groups.
+- **The model** (`state/layout.svelte.ts`): one `LayoutState<T>` for both
+  levels. Its tree has groups as leaves (their tabs and the active one) and
+  row or column splits inside, with each child's share. At most 4 groups per
+  level (`GROUPS_MAX`), one of them focused. A tab is in one group and moves,
+  never copied, so there is one editor per file. The tree is immutable: every
+  change makes a new root and tidies it (`normalized`). A group left with no
+  tabs closes and its room goes to its neighbour, a split left with one child
+  becomes that child, and a split inside one of the same direction joins its
+  parent. `TabsState.layout` holds the chats and the Analytics tab;
+  `Workspace.layout` holds a chat's tabs, its Chat tab among them (never
+  closed, in any group).
+- **Splitting** (`split`): a tab dropped on a group's edge makes a new group
+  on that side. Next to a neighbour in the same direction it joins the parent
+  split and takes half of that group's room. Otherwise the group and the new
+  one make a split in its place, so rows and columns nest. A group's only tab
+  can't split off onto its own group, and a fifth group is never made, unless
+  the move empties the tab's own group.
+- **Dragging** (`layout/tab-drag.svelte.ts`, one `TabDrag` per level):
+  pointer events, not HTML5 drag and drop, which WebView2 and WebKitGTK handle
+  unreliably and Tauri's file drop takes over. A press on a tab that moves
+  past 4 px starts a drag: the pointer is captured and a ghost follows it.
+  Over a group of the same level, the outer quarter of each side
+  (`EDGE_ZONE`) previews a new group there, shaded over the half it would
+  take. The middle shades the whole group (the tab moves into it). Over a tab
+  row, a mark shows the place between two tabs (a reorder, or a move into
+  that group), and a row held near its side scrolls. Releasing anywhere else,
+  Esc, a cancelled pointer, a lost capture, the window losing focus or the
+  tab leaving the page cancel it and change nothing. Esc goes no further, so
+  it never stops a turn, and the click after a drag is swallowed. A tab's
+  right-click menu also has Split right, Split down and Move to group.
+- **On screen** (`components/layout/LayoutView.svelte`, `GroupView.svelte`,
+  `layout/geometry.ts`): each group is placed absolutely in its level's box,
+  from the tree, rather than nested in elements per split. The groups'
+  elements stay in the page in the order they were first seen, whatever their
+  place on screen. A split, a move or a collapse only restyles a group's
+  element and never mounts it again: a chat keeps its scroll, draft and
+  focus, a streaming chat isn't torn down, an editor keeps its undo. The
+  catch: after a split to the left or top, Tab and a screen reader follow the
+  page, not the screen. Everything numbered ("group N", Ctrl+1–4) follows the
+  screen, and each group's `aria-flowto` names the next one on screen. Inside
+  a chat, the chat itself is still made once and its element moved into
+  whichever group shows the Chat tab. Each group has its own tab row
+  (`TabsBar`, or `ChatTabRow` inside a chat) above its active tab.
+- **Sizes:** dividers drag (the sizes are kept on release), take the arrow
+  keys (Shift for bigger steps), Home and End, and equalise their split on a
+  double-click. No group gets smaller than 280 × 160 px (`GROUP_MIN_PX`,
+  nested splits adding up, `minSize`). When the box can't hold them all, only
+  the focused group shows, filling it; the others stay mounted and hidden,
+  with a note, and come back once there is room. A chat's composer fits a
+  group at its minimum: its footer is a container query, so the cache notice
+  truncates, and below 20rem Stop and "Send when the limit resets" show as
+  icons only.
+- **Keys** (`components/layout/TabKeys.svelte`, one window listener for both
+  levels) act on the focused chat's own groups, with VS Code's bindings.
+  Ctrl/Cmd+\ moves the active tab into a new group on the right; on a group's
+  only tab it does nothing, since a tab is never copied. Ctrl/Cmd+Alt+Left and
+  Right move it to the previous or next group in reading order; past the
+  last, into a new group on the right. Ctrl/Cmd+1 to 4 focus a group. The
+  group then takes the keyboard focus (its editor, else its text box). Top-level
+  groups are split by dragging or from a tab's menu. Ctrl/Cmd+W, Ctrl+Tab and
+  Ctrl/Cmd+S act on the focused group's active tab, or on the focused chat's
+  file or diff tab when one is in front. Esc in a file group never stops the
+  turn. The focused group's chat is "the chat" for shortcuts, the window
+  title and "your turn".
+- **Saving** (`storedLayout`): the tree by tab ids, with its sizes and the
+  focused group. The chat tabs are saved in `uiState` `tabs` on This PC's
+  service as `{open, active, layout, focused}`. `open` and `active` (the
+  focused group's chat) are still written so that builds before editor groups
+  can read the tabs. The Analytics tab isn't saved; a group showing it saves
+  the chat it covers. A chat's tabs are saved per chat in `uiState`
+  `workspaces` as `{tabs, active, split: null, layout, focused}`, and not at
+  all while only the Chat tab is open.
+- **Restoring** (`checkedLayout`): a saved tree is made valid before use.
+  Unknown tabs (a key that doesn't parse, a file tab not in the list) and
+  repeated ones go, empty groups go, nesting is mended, sizes that aren't one
+  positive number per child become equal, and missing or repeated ids are
+  made. A tree deeper than 12 is refused. Groups past the fourth give their
+  tabs to the fourth, so no tab is lost. A listed tab in no group (an older
+  build changed the list) joins the focused group. A layout that can't be
+  read becomes one group of the listed tabs.
+- **Older layouts** (`migrateSplit`, in `tabs.svelte.ts` and
+  `workspaces.svelte.ts`): a layout saved before editor groups has no
+  `layout`. #116's `split` (`keys`, `sizes`, `focused`) and #119's (`tabs`,
+  `sizes`, `focused`) become a row of groups, one per tab of the split (at
+  most 4), with their sizes. The focused tab's group also takes every other
+  open tab, in tab order. Without a split, one group holds every tab.
+- **Where a file opened from the chat goes** (`Workspace.openFromChat`): a
+  suggestion card, a path link, the Files panel and quick open all open
+  through it. It picks `lastEditorGroup`: the most recently focused group that
+  isn't the one holding the Chat tab (the layout keeps its groups in order of
+  focus). With none, the file becomes a new tab in the chat's group, in front.
+  A tab already open comes forward where it is. Lines given are selected and
+  scrolled into view once (`revealLines`). If the side panel is a drawer
+  showing Files, it closes so it doesn't cover the file.
+- **The side panel:** Files or Activity stays at the right of all of a chat's
+  groups, and becomes the drawer when the groups need its room (their
+  `minSize`).
+
+## Format on save
+
+Save formats the file with the project's own tools first (protocol 17,
+`files-format` capability; the design's "Format on save"). The chat's machine
+formats; the editor decides when.
+
+- **Which tools** (`packages/service/src/files/format.ts`): they are looked
+  for from the file's folder up to the chat's folder, and the nearest config
+  wins.
+  - JS, TS, JSON, CSS, HTML, Markdown, YAML, Svelte, Vue and similar: Biome
+    (`biome.json(c)`, for the types Biome formats), else dprint
+    (`dprint.json` and its variants), else Prettier (a Prettier config file,
+    or a `prettier` key in `package.json`).
+  - Then `eslint --fix`, when an ESLint config is found (flat, legacy, or
+    `eslintConfig` in `package.json`) and ESLint lints the file type (JS, TS,
+    Vue, Svelte, Astro). It runs also when no formatter is set up. ESLint
+    reads stdin with `--fix-dry-run --format json`, so it writes nothing;
+    `ESLINT_USE_FLAT_CONFIG` is set where ESLint 8 or 9 wouldn't read the
+    config by itself.
+  - Python: Ruff (`ruff.toml`, or `[tool.ruff]` in `pyproject.toml`), else
+    Black (`[tool.black]`).
+  - Rust: rustfmt, with the nearest `Cargo.toml`'s edition. Go: gofmt.
+
+  Prettier's "No parser could be inferred" and dprint's "No plugin found"
+  mean "not for this file": skipped, not a failure. When no tool applies, the
+  answer's `content` is null.
+- **Installed copies only.** Node tools come from `node_modules` and run with
+  the service's own node and the package's own `bin` script (checked to be
+  inside the package). Never a `.bin` shim (a `.cmd` on Windows, which needs
+  a shell), never `npx`. Ruff and Black come from the project's `.venv`, else
+  PATH. rustfmt and gofmt come from PATH, with `RUSTUP_AUTO_INSTALL=0` so
+  rustup never installs a toolchain. Every program runs by its full path: on
+  Windows, a bare name with a project folder as the working folder would run
+  a program from that folder. The one download: dprint fetches the plugins
+  its config lists the first time (its cache can't be checked reliably from
+  outside); the time limit still holds.
+- **`node_modules` only inside the project.** It is looked for from the
+  config's folder up to the top of the git work tree the chat's folder is in
+  (a monorepo's hoisted packages), else in the chat's folder alone. Never in
+  a disk's root or a folder the home folder is inside (`/`, `/home`,
+  `C:\Users`). Anyone can create those (`C:\node_modules`,
+  `/tmp/node_modules`), and a package planted there would otherwise run as
+  "the project's Prettier" on every save. Running the project's own tools
+  runs project code on the chat's machine; the chat's agent can already do
+  that, so this adds no reach.
+- **Running** (`formatContent`): the text goes in on stdin and comes back on
+  stdout. Each tool gets 10 s (`FORMAT_TIMEOUT_MS`), then its whole process
+  tree is killed (its process group, or `taskkill /T` on Windows). Output may
+  be up to `FILE_TEXT_MAX`. The file's line endings and BOM are put back. An
+  empty answer for a non-empty file is a failure, never an emptied file.
+  ESLint's exit 1 (problems left) still applies its fixes.
+- **The protocol:** `files.format {sessionId, path, content, eol}` answers
+  `{content: string | null, tools, note?}`, behind `FILES_FORMAT_CAPABILITY`
+  (`files-format`), which a service lists with `files`. The phone's core
+  refuses it; the chat's machine answers. `tools` names what ran
+  (`["prettier", "eslint"]`). A failure is `FORMAT_FAILED` with the tool's
+  first error line (no colours, paths relative). A later tool failing keeps
+  the earlier ones' text: when ESLint fails after Prettier (a slow type-aware
+  config, or ESLint set up but not installed), the answer is Prettier's text
+  with `note` saying why. `note` is optional, an addition to protocol 17.
+- **Saving** (`lib/files/file-doc.svelte.ts`): Save sends `files.format`,
+  puts the answer in the editor as one undo step (as a diff, so the cursor
+  stays put), then sends `files.write` with the version it read, as any save
+  does. A failure, or no answer within 25 s (`FORMAT_WAIT_MS`), saves the
+  text unformatted with a quiet note ("Saved without formatting: …"). An
+  answer with a `note` saves the formatted text and says "Saved, partly
+  formatted: …". Typing while it formats wins: the text from when Save was
+  pressed is written, and the typing stays.
+- **Format document** (Shift+Alt+F) formats without saving. Save pressed
+  while it runs waits for it, so what is written is what the editor shows.
+- **Ctrl/Cmd+K then S** saves once without formatting
+  (`lib/editor/save-keys.ts`). Inside an editor Ctrl+K waits up to 1 s for S.
+  Any other key, or the wait running out, opens the quick switcher as before,
+  with a letter typed meanwhile in its search; Esc, or the editor losing
+  focus, just ends the wait.
+- **The setting:** "Format files on save" in Settings (`formatOnSave`, on by
+  default), kept per device in `uiState` `files.formatOnSave`. The phone saves
+  through the same `FileDoc`, so it formats too.
+- **An older machine** (no `files-format`) is never sent `files.format`:
+  Save writes the text as it is and says nothing. Format document says
+  "formatting needs a newer Threadgarden on this chat's machine".
+
+## Claude in Threadgarden
+
+Chats that Threadgarden runs know where they run: Claude can point the user at
+files, and the user can send it lines from an editor (the design's "Claude in
+Threadgarden"). Nothing opens, and nothing from the editor reaches Claude,
+unless the user does it. No protocol change: the cards are drawn from the tool
+call, and links and Add to chat are UI only.
+
+- **The tools** (`packages/service/src/chat/tg-tools.ts`): every Claude chat
+  the service runs gets an in-process SDK MCP server, `threadgarden_app`
+  (`mcpServers`, `sdk/real-adapter.ts`), with three tools:
+  - `suggest_open(path, line?, endLine?, reason?)` and
+    `suggest_diff(path, source?)` check the path as `files.*` do (inside the
+    chat's folder, symlinks resolved) and answer that a button is shown,
+    which opens only if the user clicks it. A path outside the folder, a
+    folder, a line past the end, an empty path or a NUL is refused with a
+    plain message Claude can act on, and so is a missing file, except for
+    `suggest_diff` (a deleted file still has changes to show).
+  - `open_tabs()` lists the chat's files open in Threadgarden: the paths in
+    the connections' `files.watch` sets, never their text, unsaved edits or
+    selection.
+- **No permission prompt:** the tools change nothing. `allowedTools` lists
+  exactly the three names (`mcp__threadgarden_app__suggest_open` and so on),
+  and `canUseTool` allows them too, in case Claude Code asks anyway (a managed
+  setting can drop allow rules). Only those exact names: a project server
+  named `threadgarden_app__x` makes names that start the same, and is asked
+  about as usual. The server isn't called `threadgarden`, so a project's own
+  `threadgarden` server in `.mcp.json` isn't hidden. Ours is left out of the
+  chat's MCP list (`mcp/state.ts`). A project server named `threadgarden_app`,
+  which ours hides, isn't shown as waiting for approval.
+- **The prompt:** `systemPrompt` is the `claude_code` preset with an `append`
+  (`CLAUDE_APPEND`). It says that Claude runs in Threadgarden with the chat's
+  files in tabs beside it, what the tools do and that nothing opens unless
+  clicked, to write paths as `src/app.ts:42` or `src/app.ts:42-50` (they
+  become links), and that the user may send lines as a quoted block headed by
+  their path and lines.
+- **Codex** chats get the same text without the tool sentences
+  (`CODEX_INSTRUCTIONS`) as the thread's `developerInstructions`, after the
+  user's own `developer_instructions` from `config/read` (a thread's would
+  replace them). An older Codex without `config/read` keeps the user's, and
+  Threadgarden adds nothing. Codex gets no tools: its app-server takes
+  per-thread MCP servers only as processes or URLs it starts itself, not as an
+  in-process server.
+- **Cards** (`components/chat/items/SuggestionCard.svelte`, from
+  `ToolCallRow`): a `suggest_open` call shows as a card, "Open
+  src/greet.ts:12", with Claude's reason under it. It is drawn from the tool
+  call's input, with no transcript item of its own, so it survives a reload as
+  the call does. A refused call shows why, with nothing to click. A click
+  opens the file through `openFromChat`, the lines selected and scrolled into
+  view (with only `endLine`, at that line); a `suggest_diff` card opens the
+  diff. Nothing opens until the click. A file that is gone says "X isn't in
+  this chat's folder."
+- **Path links** (`lib/files/links.ts`): in Claude's text and in tool output,
+  a path to a file inside the chat's folder is a link that opens it the same
+  way: `src/greet.ts`, `src/greet.ts:12`, `src/greet.ts:5-9`,
+  `src/greet.ts#L5-9`, and absolute paths inside the folder (a Windows folder
+  in any case, with either separator). In prose a path needs a folder or a
+  line, so "Node.js" and "e.g." stay text; a whole inline code span or a
+  markdown link's target may be a bare name (`package.json`). URLs, e-mail
+  addresses, domains and version numbers never are, and nothing in a code
+  block is. Whether the file is there is asked on click.
+- **Paths with brackets**, as SvelteKit's `src/routes/[slug]/+page.svelte`,
+  are links as a whole inline code span or a link's target. In plain prose
+  the brackets end the path, so they are not.
+- **Add to chat:** Alt+K (⌥⌘K on macOS, `editor/add-to-chat-key.ts`), or Add
+  to chat in the right-click menu of a file or diff tab. It takes the
+  selection, or the cursor's line when nothing is selected, as the editor
+  shows it: unsaved edits, either side of a diff. Up to 200 lines; the badge
+  shows which were kept. It goes into that chat's composer as a badge
+  (`[src/greet.ts:5-9]`), and the focus moves there. Not Ctrl+Alt+K: on
+  Windows that is AltGr, which types `ł` on a Czech layout.
+- **Snippets on the wire** (`packages/protocol/src/snippets.ts`): on send, a
+  badge becomes a fenced block headed by `path:lines` ("(before the changes)"
+  for a diff's old side), inside a `<file_lines id="…">` marker, like a
+  paste's. Drafts, Up recall, a returned message, the history and the phone
+  read it back as its badge; previews show `[path:lines]`. Snippets are kept
+  by id, so the same lines added twice with different text stay apart
+  (`[a.ts:5-9 #2]`), and paths with brackets work. Codex chats take them too.
+- **The phone:** cards and links open the file in the file sheet. The file
+  and diff sheets' header has an Add to chat button, as there are no keys or
+  right-click.
+- **What Claude sees:** editor content only when the user sends it, as a
+  snippet or an @ mention. `open_tabs` gives paths only. No selection, cursor
+  or unsaved text is shared on its own; the design chose this over Claude
+  Code's IDE protocol, which shares the selection automatically.
+
+## Editor keys, quick open, side panel, icons
+
+#125. Keys are given as on Windows and Linux; macOS's are listed where they
+differ.
+
+- **VS Code's keys** (`lib/editor/vscode-keys.ts`, in the lazily loaded
+  editor chunk; the Editor group of `shortcuts.ts`): line comment Ctrl+/,
+  block comment Shift+Alt+A, move line Alt+↑/↓, copy line Shift+Alt+↑/↓,
+  delete line Ctrl+Shift+K, a new line below or above Ctrl+Enter /
+  Ctrl+Shift+Enter, next match Ctrl+D, all matches Ctrl+Shift+L, add a cursor
+  with Alt+click or Ctrl+Alt+↑/↓, box select Shift+Alt+drag, indent and
+  outdent Ctrl+] / Ctrl+[, find Ctrl+F, replace Ctrl+H, go to line Ctrl+G,
+  fold and unfold Ctrl+Shift+[ / ]. macOS uses VS Code's own: ⌘ for Ctrl, and
+  ⌥⌘F (replace), ⌃G (go to line), ⌥⌘↑/↓ (add a cursor), ⌥⌘[ / ] (fold).
+  Diff tabs get the same keys.
+- **Physical keys:** the keys match `event.code`, the key's place, as VS Code
+  does, not the character it types. Comment is the key right of the full stop
+  on every layout: `/` on a US layout, `-` on a Czech one. Matching the
+  character would put a key in a different place per layout, or nowhere where
+  the character needs Shift. The shortcuts help names each editor key by what
+  the layout types, where the webview can read the layout (WebView2): Ctrl+-
+  on Czech. CodeMirror's own bindings for the same commands are removed, so
+  another key that types the same character doesn't run them too.
+- **No key does two things:** a listed key pressed in an editor is the
+  editor's, even when its command can't apply (a read-only file, no line
+  above), and never reaches the window's keys. Ctrl+/ in a file comments and
+  doesn't open the shortcuts help. The interface size keys (Ctrl+= / Ctrl+-)
+  ignore a key a handler already took, so on Czech or German, where the
+  comment key types `-`, Ctrl+/ doesn't also shrink the interface.
+- **No Ctrl+Alt+character off macOS:** Windows sends AltGr as Ctrl+Alt, and
+  Czech and many other layouts type characters with it (AltGr+Q `\`, AltGr+F
+  `[`, AltGr+K `ł`). A Ctrl+Alt+character binding would eat the character.
+  So none of Threadgarden's is one, and CodeMirror's own (`Mod-Alt-\` indent
+  selection, `Ctrl-Alt-[` / `]` fold all, `Mod-Alt-g` go to line) stay on
+  macOS only, where ⌥⌘ is no AltGr. That is why go to line is Ctrl+G and Add
+  to chat is Alt+K. Ctrl+Alt with an arrow is fine: arrows type nothing.
+- **Ctrl+K stays the quick switcher,** matched by its letter as before. Inside
+  an editor it is the Ctrl+K S chord from `save-keys.ts`, which waits up to
+  1 s for S ([above](#format-on-save)); Shift+Alt+F comes from there too. The
+  switcher never opens over another modal dialog, quick open included: that
+  one keeps the keys.
+
+- **Quick open** (Ctrl/Cmd+P, `components/files/QuickOpen.svelte`, desktop
+  only) finds a file of the chat in front by name through `files.suggest`
+  (the @ picker's ranking). Ctrl+P is read by its letter (`event.key`), as the
+  window's other keys are; only the editor's keys go by their place. With
+  nothing typed it lists the chat's open files first. Arrows, or Ctrl+P
+  again, move; Enter or a click opens the file through `openFromChat`, and
+  its editor takes the focus. Enter pressed while a search is still out opens
+  the first file of the latest answer. It says so when the machine has no
+  files support or isn't connected.
+
+- **The side panel's width** (`lib/side-panel.ts`): the left edge of the
+  Files and Activity panel drags from 240 px to half the window. Beside the
+  chat it never gets so wide that the chat, or its groups' `minSize`, drops
+  below its minimum; as the drawer over a narrow chat, it covers at most 90 %
+  of the chat. Arrow keys move it (Shift for bigger steps), Home and End go
+  to the limits, and a double-click resets it to 18rem. The width is kept per
+  device in `uiState` `sidePanel.width`, and decides when the panel becomes
+  the drawer.
+
+- **File icons** (`lib/files/icons.ts`, `components/files/FileTypeIcon.svelte`):
+  195 SVGs from Material Icon Theme 5.41.0, unchanged, in
+  `apps/desktop/static/file-icons/`. They are static assets shown with
+  `<img>`, never inlined into the app's code. An icon is picked by a
+  well-known name (`package.json`, `Dockerfile`, `.gitignore`, `CLAUDE.md`,
+  `tsconfig.*.json`, `.env.*`), then by the longest known extension
+  (`a.test.ts` before `a.ts`), else a generic file icon. Folders have open and
+  closed icons, and some well-known folders their own. Light looks use the
+  theme's `_light` variant where it has one. The icons show in the Files tree,
+  the Changed lists, each group's tab row and quick open. The theme's MIT
+  notice is in `static/file-icons/LICENSE` and the README's License section;
+  `icons.test.ts` checks that the folder holds exactly the icons in use.
 
 ## Machines
 
@@ -2019,6 +2332,12 @@ no Claude Code, and the app contains no Node.
   no GitHub token is stored. A move ([Moving a chat](#moving-a-chat)) only
   reads git, and makes at most the chat's new folder, empty, when it is
   missing.
+- **Formatting and Claude's tools.** Format on save runs only the project's
+  installed tools, by full path, and looks for `node_modules` only inside the
+  project, never in a disk's root or above the home folder
+  ([Format on save](#format-on-save)). The `threadgarden_app` tools only check
+  paths inside the chat's folder and show a card; Claude sees editor content
+  only when the user sends it ([Claude in Threadgarden](#claude-in-threadgarden)).
 - **`!` input is forwarded, never recorded.** `shell.input` data goes to the PTY
   and nowhere else: not into an event, the database, the event log, the service
   log, an error message, the scrollback or the transcript text, and never to
@@ -2429,12 +2748,14 @@ Decisions made during the build that change behaviour described in the design:
   order wins: the strip as shown is saved on drop (`uiState` key
   `agents.order` on This PC's service, chat keys), and a chip not in it, such
   as a chat that newly needs you, joins at the end in the usual order.
-- **Moving tabs and chips.** A drag on a chat tab or a running agent's chip
-  moves it, like browser tabs; held near a side, it scrolls the strip. A drag
-  on the empty space between them, or the mouse wheel, scrolls. Escape ends a
-  move where it is. Ctrl+Shift+Left/Right moves the focused tab. The tab
-  order is saved with the tab layout (`uiState` key `tabs`) on drop. The
-  Analytics tab stays first. Touch keeps its own scrolling and moves nothing.
+- **Moving tabs and chips.** A drag on a running agent's chip moves it, like
+  browser tabs; held near a side, it scrolls the strip, and Escape ends the
+  move where it is. A drag on a chat tab goes through the editor groups' drag
+  ([Editor groups](#editor-groups)): into its row or another group's, or onto
+  a group's edge, and Escape cancels it. A drag on the empty space between
+  them, or the mouse wheel, scrolls. Ctrl+Shift+Left/Right moves the focused
+  tab in its row. The tab order is saved with the tab layout (`uiState` key
+  `tabs`). Touch keeps its own scrolling and moves nothing.
 - **Messages that produce no item.** SDK messages that carry no content for
   the reader (progress, status, rate-limit and init events, the CLI's
   `command_lifecycle` frames, which only move queued messages into the
