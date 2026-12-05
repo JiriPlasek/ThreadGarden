@@ -115,6 +115,11 @@ describe('protocol 17: format a file', () => {
       'prettier',
       'eslint',
     ]);
+    // A later tool that failed: the earlier tools' text, and why the rest didn't run.
+    expect(
+      m.result.parse({ content: 'y', tools: ['prettier'], note: 'eslint took longer than 10 s' })
+        .note,
+    ).toBe('eslint took longer than 10 s');
   });
 
   it('has its capability and error code', () => {

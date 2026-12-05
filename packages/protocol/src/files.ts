@@ -140,11 +140,15 @@ export type FileBaseline = z.infer<typeof FileBaselineSchema>;
 /**
  * `files.format`: the content formatted by the project's own tools (its
  * formatter, then `eslint --fix` when it has ESLint). `content` null: no tool
- * applies to the file. `tools`: what ran, in order.
+ * applies to the file. `tools`: what ran, in order. `note`: a later tool
+ * failed (ESLint after Prettier, say), so `content` is the earlier tools'
+ * text and this says why the rest didn't run (the first failing tool is
+ * `FORMAT_FAILED` instead).
  */
 export const FileFormatResultSchema = z.object({
   content: z.string().max(FILE_TEXT_MAX).nullable(),
   tools: z.array(z.string()),
+  note: z.string().max(1000).optional(),
 });
 export type FileFormatResult = z.infer<typeof FileFormatResultSchema>;
 

@@ -16,7 +16,7 @@ import { put, tmpProject } from './helpers.js';
 const WIN = process.platform === 'win32';
 
 /** What a fake tool saw: its arguments, folder and the env that matters. */
-type Seen = { tool: string; argv: string[]; cwd: string; flat?: string };
+type Seen = { tool: string; argv: string[]; cwd: string; flat?: string; rustup?: string };
 
 const logOf = (root: string): Seen[] => {
   const file = path.join(root, 'tool-log.jsonl');
@@ -42,6 +42,7 @@ process.stdin.on('end', () => {
     argv: process.argv.slice(2),
     cwd: process.cwd(),
     flat: process.env.ESLINT_USE_FLAT_CONFIG,
+    rustup: process.env.RUSTUP_AUTO_INSTALL,
   }) + '\\n');
   ${body}
 });
@@ -127,6 +128,8 @@ describe('formatContent: which tool runs', () => {
 
   it('finds Prettier by a "prettier" key in package.json, and a hoisted node_modules', async () => {
     const top = tmpProject();
+    // A monorepo: the git work tree's top holds node_modules.
+    put(top, '.git/HEAD', 'ref: refs/heads/main\n');
     const root = path.join(top, 'app');
     put(root, 'package.json', JSON.stringify({ name: 'app', prettier: { semi: false } }));
     // Installed one level above the chat's folder (a workspace root): Node finds it there.
@@ -345,6 +348,52 @@ describe('formatContent: only installed copies', () => {
   });
 });
 
+describe('formatContent: node_modules only inside the project', () => {
+  it('not above the chat folder when it is not a git repo (a planted /tmp or C:\\ node_modules)', async () => {
+    const top = tmpProject();
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'fresh-clone');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+    expect(err.code).toBe(FILES_ERRORS.formatFailed);
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it('not above the git work tree the chat is in', async () => {
+    const top = tmpProject();
+    nodeTool(top, top, 'prettier', UPPER);
+    const repo = path.join(top, 'repo');
+    put(repo, '.git/HEAD', 'ref: refs/heads/main\n');
+    const root = path.join(repo, 'packages', 'app');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(logOf(top)).toEqual([]);
+
+    // Hoisted to the work tree's top: found.
+    nodeTool(repo, top, 'prettier', PREFIX('repo:'));
+    expect(await formatContent(root, 'a.ts', 'x', 'lf', opts())).toEqual({
+      content: 'repo:x',
+      tools: ['prettier'],
+    });
+  });
+
+  it('a worktree or submodule (.git is a file) bounds it the same way', async () => {
+    const top = tmpProject();
+    nodeTool(top, top, 'prettier', UPPER);
+    const repo = path.join(top, 'wt');
+    put(repo, '.git', 'gitdir: /elsewhere/.git/worktrees/wt\n');
+    put(repo, 'app/.prettierrc', '{}');
+    put(repo, 'app/a.ts', 'x');
+    const err = await failure(formatContent(path.join(repo, 'app'), 'a.ts', 'x', 'lf', opts()));
+    expect(err.message).toMatch(/isn't installed/);
+    expect(logOf(top)).toEqual([]);
+  });
+});
+
 describe('formatContent: Python, Rust, Go', () => {
   it('Ruff from the project .venv for ruff.toml or [tool.ruff]', async () => {
     const root = tmpProject();
@@ -403,6 +452,8 @@ describe('formatContent: Python, Rust, Go', () => {
     const r = await formatContent(root, 'core/src/lib.rs', 'fn a() {}\n', 'lf', opts({ bin }));
     expect(r).toEqual({ content: 'FN A() {}\n', tools: ['rustfmt'] });
     expect(logOf(root)[0]!.argv).toEqual(['--edition', '2024']);
+    // rustup's proxy never installs a toolchain (rust-toolchain.toml) on a save.
+    expect(logOf(root)[0]!.rustup).toBe('0');
     expect(logOf(root)[0]!.cwd).toBe(path.join(root, 'core', 'src'));
   });
 
@@ -494,6 +545,31 @@ describe('formatContent: never a hang, never a lost edit', () => {
     );
     const crash = await failure(formatContent(root, 'a.js', 'x', 'lf', opts()));
     expect(crash.message).toBe('eslint: TypeError: Key "rules": Key "x": Could not find "x".');
+  });
+
+  it("ESLint failing after Prettier keeps Prettier's text, with a note", async () => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    put(root, 'eslint.config.mjs', 'export default [];');
+    nodeTool(root, root, 'prettier', UPPER);
+    nodeTool(root, root, 'eslint', `setInterval(() => {}, 1000);`);
+    const r = await formatContent(root, 'a.ts', 'x', 'lf', opts({ timeoutMs: 1000 }));
+    expect(r.content).toBe('X');
+    expect(r.tools).toEqual(['prettier']);
+    expect(r.note).toMatch(/^eslint took longer than/);
+  }, 20_000);
+
+  it('ESLint set up but not installed after Prettier: Prettier runs, the note says so', async () => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    put(root, 'eslint.config.mjs', 'export default [];');
+    nodeTool(root, root, 'prettier', UPPER);
+    const r = await formatContent(root, 'a.ts', 'x', 'lf', opts());
+    expect(r).toEqual({
+      content: 'X',
+      tools: ['prettier'],
+      note: "ESLint is set up in this project but isn't installed (no node_modules/eslint).",
+    });
   });
 
   it('ESLint reporting remaining problems (exit 1) still applies its fixes', async () => {

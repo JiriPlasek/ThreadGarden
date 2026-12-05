@@ -14,21 +14,29 @@
  * - Rust: rustfmt, with the nearest `Cargo.toml`'s edition. Go: gofmt.
  *
  * Only copies already installed run, never a download (`npx`): node tools
- * from `node_modules` (up the tree, as Node finds them) with this process's
- * node and the package's own bin script (never a `.bin` shim, which is a
- * `.cmd` on Windows); Ruff and Black from the project's `.venv`, else PATH;
- * rustfmt and gofmt from PATH. Programs always run by full path: a bare name
- * with a project folder as cwd would run a program from that folder on
- * Windows.
+ * from `node_modules` with this process's node and the package's own bin
+ * script (never a `.bin` shim, which is a `.cmd` on Windows); Ruff and Black
+ * from the project's `.venv`, else PATH; rustfmt and gofmt from PATH (rustup
+ * told not to install a toolchain). `node_modules` is looked for up from the
+ * config's folder only as far as the project goes: the git work tree's top
+ * (a monorepo's hoisted packages), else the chat's folder; never a disk's
+ * root or above the home folder, where anyone could plant a package (a
+ * `C:\node_modules`, a `/tmp/node_modules`). Programs always run by full
+ * path: a bare name with a project folder as cwd would run a program from
+ * that folder on Windows. One exception to "never a download": dprint fetches
+ * the plugins its config lists by URL the first time (its cache can't be
+ * checked from outside reliably); the time limit still holds.
  *
  * The text goes in on stdin and comes back on stdout; each tool has a time
  * limit (its process tree is killed then) and an output limit, and its line
  * endings are put back to the file's. A failure is `FORMAT_FAILED` with the
- * tool's first error line. Running the project's tools runs project code on
+ * tool's first error line; a later tool failing (ESLint after Prettier)
+ * keeps the earlier tools' text and says why in `note`. Running the project's tools runs project code on
  * this machine; the chat's agent can already do that, so this adds no reach.
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX, type FileFormatResult } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
@@ -96,6 +104,8 @@ type Step = {
   /** `eslint`: the answer is ESLint's JSON report. */
   answer: 'stdout' | 'eslint';
   maxBytes: number;
+  /** Set up but not installed: running it fails with this. */
+  missing?: string;
 };
 
 /** A step's run said "not for this file" (Prettier without a parser): skipped, not a failure. */
@@ -107,8 +117,22 @@ const NOT_APPLICABLE: Record<string, RegExp> = {
 const failed = (message: string): ServiceError =>
   new ServiceError(FILES_ERRORS.formatFailed, message);
 
+const notInstalledText = (tool: string, where: string): string =>
+  `${tool} is set up in this project but isn't installed (${where}).`;
+
 const notInstalled = (tool: string, where: string): ServiceError =>
-  failed(`${tool} is set up in this project but isn't installed (${where}).`);
+  failed(notInstalledText(tool, where));
+
+/** A step for a tool that is set up but not installed: it fails when its turn comes. */
+const missingStep = (name: string, message: string): Step => ({
+  name,
+  file: '',
+  args: [],
+  cwd: '',
+  answer: 'stdout',
+  maxBytes: 0,
+  missing: message,
+});
 
 /** A folder's entry names (none when it can't be read). */
 const namesIn = async (dir: string): Promise<Set<string>> =>
@@ -148,24 +172,44 @@ const foldersUp = (from: string, root: string): string[] => {
   return out;
 };
 
-/** `from` and every parent to the top of the disk, as Node looks for `node_modules`. */
-const allFoldersUp = (from: string): string[] => {
-  const out: string[] = [];
-  for (let dir = from; ; dir = path.dirname(dir)) {
-    out.push(dir);
-    if (path.dirname(dir) === dir) return out;
+const exists = async (p: string): Promise<boolean> => (await stat(p).catch(() => null)) !== null;
+
+/** A disk's root, or a folder the home folder is inside (`/home`, `C:\Users`): anyone's. */
+const sharedFolder = (dir: string, home: string): boolean =>
+  path.dirname(dir) === dir || (isInside(dir, home) && !isInside(home, dir));
+
+/**
+ * The folders `node_modules` may come from for a config in `from` (inside
+ * the chat's folder `root`), nearest first: up to the top of the git work
+ * tree `root` is in (`.git`, a folder or a worktree's file), else `root`
+ * alone; never a disk's root or a folder above the home folder.
+ */
+const nodeFolders = async (from: string, root: string, home: string): Promise<string[]> => {
+  let top = root;
+  for (let dir = root; !sharedFolder(dir, home); dir = path.dirname(dir)) {
+    if (await exists(path.join(dir, '.git'))) {
+      top = dir;
+      break;
+    }
   }
+  return foldersUp(from, top).filter((d) => !sharedFolder(d, home));
+};
+
+/** The home folder's real path (where nothing above it is the user's own). */
+const homeFolder = async (): Promise<string> => {
+  const home = os.homedir();
+  return realpath(home).catch(() => home);
 };
 
 type NodePackage = { dir: string; bin: string; version: string };
 
-/** The installed package `name` (Node's lookup from `from`) and its bin script `binName`. */
+/** The installed package `name` (in `node_modules` of one of `folders`) and its bin script `binName`. */
 const findNodePackage = async (
-  from: string,
+  folders: string[],
   name: string,
   binName: string,
 ): Promise<NodePackage | null> => {
-  for (const dir of allFoldersUp(from)) {
+  for (const dir of folders) {
     const pkgDir = path.join(dir, 'node_modules', ...name.split('/'));
     const pkg = await readJson(path.join(pkgDir, 'package.json'));
     if (!pkg) continue;
@@ -193,7 +237,13 @@ type Found = { tool: 'biome' | 'dprint' | 'prettier'; dir: string };
 type EslintFound = { dir: string; flat: boolean };
 
 /** The steps for a JS-family file: its formatter, then ESLint. */
-const jsSteps = async (abs: string, dirs: string[], ext: string, node: string): Promise<Step[]> => {
+const jsSteps = async (
+  abs: string,
+  dirs: string[],
+  ext: string,
+  node: string,
+  root: string,
+): Promise<Step[]> => {
   let formatter: Found | null = null;
   let eslint: EslintFound | null = null;
   /** The nearest `.prettierignore`: Prettier reads it from its working folder. */
@@ -217,13 +267,18 @@ const jsSteps = async (abs: string, dirs: string[], ext: string, node: string): 
   }
 
   const steps: Step[] = [];
+  const home = await homeFolder();
   if (formatter) {
     const spec = {
       biome: { pkg: '@biomejs/biome', bin: 'biome', label: 'Biome' },
       dprint: { pkg: 'dprint', bin: 'dprint', label: 'dprint' },
       prettier: { pkg: 'prettier', bin: 'prettier', label: 'Prettier' },
     }[formatter.tool];
-    const found = await findNodePackage(formatter.dir, spec.pkg, spec.bin);
+    const found = await findNodePackage(
+      await nodeFolders(formatter.dir, root, home),
+      spec.pkg,
+      spec.bin,
+    );
     if (!found) throw notInstalled(spec.label, `no node_modules/${spec.pkg}`);
     const args = {
       biome: ['format', `--stdin-file-path=${abs}`],
@@ -244,8 +299,16 @@ const jsSteps = async (abs: string, dirs: string[], ext: string, node: string): 
     });
   }
   if (eslint) {
-    const found = await findNodePackage(eslint.dir, 'eslint', 'eslint');
-    if (!found) throw notInstalled('ESLint', 'no node_modules/eslint');
+    const found = await findNodePackage(
+      await nodeFolders(eslint.dir, root, home),
+      'eslint',
+      'eslint',
+    );
+    if (!found) {
+      // After a formatter that is there, the formatter still runs.
+      steps.push(missingStep('eslint', notInstalledText('ESLint', 'no node_modules/eslint')));
+      return steps;
+    }
     const v = major(found.version);
     // ESLint 8 reads a flat config only when told; 9 reads a legacy one only when told.
     const flatEnv =
@@ -345,7 +408,7 @@ const plan = async (
   const ext = path.extname(abs).toLowerCase();
   const folder = path.dirname(abs);
   const dirs = foldersUp(folder, root);
-  if (JS_FAMILY.has(ext)) return jsSteps(abs, dirs, ext, node);
+  if (JS_FAMILY.has(ext)) return jsSteps(abs, dirs, ext, node, root);
   if (PYTHON_EXTS.has(ext)) return pythonSteps(abs, dirs, env);
   if (ext === '.rs') {
     const rustfmt = onPath('rustfmt', env);
@@ -357,6 +420,8 @@ const plan = async (
         file: rustfmt,
         args: edition ? ['--edition', edition] : [],
         cwd: folder,
+        // rustup's proxy installs a project's rust-toolchain.toml toolchain otherwise.
+        env: { RUSTUP_AUTO_INSTALL: '0' },
         answer: 'stdout',
         maxBytes: FILE_TEXT_MAX,
       },
@@ -598,19 +663,29 @@ export const formatContent = async (
   const steps = await plan(where.abs, where.root, node, env);
   let text = content;
   const tools: string[] = [];
+  let note: string | undefined;
   for (const step of steps) {
-    const ran = await run(
-      step,
-      Buffer.from(text, 'utf8'),
-      env,
-      o.timeoutMs ?? FORMAT_TIMEOUT_MS,
-      o.launch,
-      node,
-    );
-    const answer = answerOf(step, ran, text, where.abs, where.rel);
-    if (answer === null) continue;
-    text = answer;
-    tools.push(step.name);
+    try {
+      if (step.missing !== undefined) throw failed(step.missing);
+      const ran = await run(
+        step,
+        Buffer.from(text, 'utf8'),
+        env,
+        o.timeoutMs ?? FORMAT_TIMEOUT_MS,
+        o.launch,
+        node,
+      );
+      const answer = answerOf(step, ran, text, where.abs, where.rel);
+      if (answer === null) continue;
+      text = answer;
+      tools.push(step.name);
+    } catch (err) {
+      // A later tool failing keeps what the earlier ones did (Prettier's text when ESLint fails).
+      const formatFailure = err instanceof ServiceError && err.code === FILES_ERRORS.formatFailed;
+      if (!formatFailure || tools.length === 0) throw err;
+      note = err.message;
+      break;
+    }
   }
   if (tools.length === 0) return { content: null, tools: [] };
   if (content.startsWith('\uFEFF') && !text.startsWith('\uFEFF')) text = `\uFEFF${text}`;
@@ -618,5 +693,5 @@ export const formatContent = async (
   if (Buffer.byteLength(text, 'utf8') > FILE_TEXT_MAX) {
     throw failed('The formatted file is too large to save here');
   }
-  return { content: text, tools };
+  return note === undefined ? { content: text, tools } : { content: text, tools, note };
 };
