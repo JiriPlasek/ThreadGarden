@@ -206,7 +206,7 @@ const wire = (
   wireScope(local, { tabs, agents: app.agents, chats: chatOptions, scopes });
   app.tabs.init(client, { localMachineId: () => local.machineId });
   app.settings.init(client);
-  wireWorkspaces(app.workspaces, { local: client, tabs, scopes, machines });
+  wireWorkspaces(app.workspaces, { local: client, tabs, scopes, machines, settings });
   app.agents.init(client, { machineId: () => local.machineId });
   // "Restart service" reconnects to whatever the (fake) service connection reports.
   app.lifecycle.init(client, app.agents, app.connection, async (conn) => {

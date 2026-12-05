@@ -5,7 +5,7 @@
  */
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
-import { MergeView, unifiedMergeView } from '@codemirror/merge';
+import { diff, MergeView, unifiedMergeView } from '@codemirror/merge';
 import {
   gotoLine,
   highlightSelectionMatches,
@@ -26,7 +26,9 @@ import {
   rectangularSelection,
 } from '@codemirror/view';
 import { addToChatKeymap } from './add-to-chat-key';
+import { currentPlatform } from '../shortcuts';
 import { languageFor } from './languages';
+import { createSaveKeys } from './save-keys';
 import { linesOf, type LineSelection } from './selection';
 import { editorHighlight, editorTheme } from './theme';
 
@@ -58,7 +60,17 @@ export type EditorOptions = {
   readOnly: boolean;
   wrap: boolean;
   onChange: (text: Text, dirty: boolean) => void;
+  /** Mod+S: save (formatting first while format on save is on). */
   onSave: () => void;
+  /** Mod+K then S: save once without formatting. */
+  onSaveUnformatted: () => void;
+  /** Shift+Alt+F: format without saving. */
+  onFormat: () => void;
+  /**
+   * Mod+K and no S (another key, or a second without one): the quick
+   * switcher; `typed`, a character typed after Mod+K, goes on to its search.
+   */
+  onSwitcher: (typed?: string) => void;
   onCursor: (line: number, column: number) => void;
   /** Add to chat (Alt+K, ⌘⌥K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
@@ -71,6 +83,11 @@ export type EditorHandle = {
   selectedLines: () => LineSelection;
   /** Shows new text (a reload, Revert), keeping the scroll position; undo history starts over. */
   setText: (text: string) => void;
+  /**
+   * Puts `text` in place of the editor's (a format), as one undo step: only
+   * the parts that differ change, so the cursor and scroll stay where they were.
+   */
+  replaceAll: (text: string) => void;
   setWrap: (on: boolean) => void;
   setReadOnly: (on: boolean) => void;
   openSearch: () => void;
@@ -146,6 +163,17 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
     return baseText;
   };
 
+  // Ahead of every other key: Mod+S, Mod+K S and Shift+Alt+F are the file's.
+  const saveKeys = createSaveKeys(
+    {
+      save: () => callbacks.onSave(),
+      saveUnformatted: () => callbacks.onSaveUnformatted(),
+      format: () => callbacks.onFormat(),
+      openSwitcher: (typed) => callbacks.onSwitcher(typed),
+    },
+    { mac: currentPlatform() === 'mac' },
+  );
+
   const handlers = (): Extension => [
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {
@@ -160,16 +188,20 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       }
     }),
     Prec.highest(
-      keymap.of([
-        {
-          key: 'Mod-s',
-          preventDefault: true,
-          run: () => {
-            callbacks.onSave();
-            return true;
-          },
+      EditorView.domEventHandlers({
+        // Mod+K waits for S only while the editor has the focus.
+        focusout: () => {
+          saveKeys.cancel();
+          return false;
         },
-      ]),
+        keydown: (e) => {
+          if (!saveKeys.keydown(e)) return false;
+          // Not the window's too: Mod+K there opens the quick switcher at once.
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        },
+      }),
     ),
     addToChatKeymap(() => callbacks.onAddToChat),
   ];
@@ -232,6 +264,23 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       view.scrollDOM.scrollTop = top;
       view.requestMeasure({ read: () => null, write: () => (view.scrollDOM.scrollTop = top) });
     },
+    replaceAll: (text) => {
+      const now = view.state.doc.toString();
+      if (now === text) return;
+      const changes = diff(now, text, DIFF_CONFIG).map((c) => ({
+        from: c.fromA,
+        to: c.toA,
+        insert: text.slice(c.fromB, c.toB),
+      }));
+      view.dispatch({ changes, userEvent: 'input.format', scrollIntoView: false });
+      // A diff that gave up early still covers every change; if not, the whole text.
+      if (view.state.doc.toString() !== text) {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: text },
+          userEvent: 'input.format',
+        });
+      }
+    },
     setWrap: (on) => {
       wrap = on;
       view.dispatch({ effects: wrapSlot.reconfigure(on ? EditorView.lineWrapping : []) });
@@ -261,10 +310,14 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       view.requestMeasure({ read: () => null, write: () => (view.scrollDOM.scrollTop = v) });
     },
     destroy: () => {
+      saveKeys.cancel();
       callbacks = {
         ...callbacks,
         onChange: () => {},
         onSave: () => {},
+        onSaveUnformatted: () => {},
+        onFormat: () => {},
+        onSwitcher: () => {},
         onCursor: () => {},
         onAddToChat: undefined,
       };

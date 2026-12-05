@@ -61,7 +61,7 @@ const wire = (): void => {
   tabs.init(client, { localMachineId: () => localScope.machineId });
   settings.init(client);
   // Each chat's own tabs: its files, on the chat's machine.
-  wireWorkspaces(workspaces, { local: client, tabs, scopes, machines });
+  wireWorkspaces(workspaces, { local: client, tabs, scopes, machines, settings });
   agents.init(client, { machineId: () => localScope.machineId });
   lifecycle.init(client, agents, connection, connectTo);
   usage.init(client);

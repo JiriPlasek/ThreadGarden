@@ -5,6 +5,7 @@
  * `editors` and `diffs` hold what was made, newest last.
  */
 import type { DiffOptions, EditorOptions } from '../../src/lib/editor/editor';
+import { createSaveKeys } from '../../src/lib/editor/save-keys';
 
 export type FakeEditor = {
   options: EditorOptions;
@@ -13,6 +14,8 @@ export type FakeEditor = {
   readOnly: boolean;
   searches: number;
   gotos: number;
+  /** Texts put in by `replaceAll` (a format: one undo step in the real editor). */
+  replaced: string[];
   destroyed: boolean;
   /** The lines asked to be shown (`revealLines`), in order. */
   revealed: { from: number; to: number }[];
@@ -56,21 +59,34 @@ const createEditor = async (o: EditorOptions) => {
     readOnly: o.readOnly,
     searches: 0,
     gotos: 0,
+    replaced: [],
     destroyed: false,
     revealed: [],
     selection: null,
   };
-  textarea.addEventListener('input', () => {
+  const changed = (): void =>
     // The real editor hands over its document; the file takes any text.
     o.onChange(
       textarea.value as unknown as Parameters<EditorOptions['onChange']>[0],
       textarea.value !== o.base(),
     );
-  });
+  textarea.addEventListener('input', changed);
+  // The save and format keys, as the real editor installs them (jsdom isn't a Mac).
+  const saveKeys = createSaveKeys(
+    {
+      save: () => o.onSave(),
+      saveUnformatted: () => o.onSaveUnformatted(),
+      format: () => o.onFormat(),
+      openSwitcher: (typed) => o.onSwitcher(typed),
+    },
+    { mac: false },
+  );
+  textarea.addEventListener('focusout', () => saveKeys.cancel());
   textarea.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    if (saveKeys.keydown(e)) {
       e.preventDefault();
-      o.onSave();
+      e.stopPropagation();
+      return;
     }
     if (addToChatKey(e) && o.onAddToChat) {
       e.preventDefault();
@@ -84,6 +100,11 @@ const createEditor = async (o: EditorOptions) => {
     selectedLines: () =>
       made.selection ?? { from: 1, to: 1, text: textarea.value.split('\n')[0] ?? '' },
     setText: (text: string) => void (textarea.value = text),
+    replaceAll: (text: string) => {
+      made.replaced.push(text);
+      textarea.value = text;
+      changed();
+    },
     setWrap: (on: boolean) => void (made.wrap = on),
     setReadOnly: (on: boolean) => {
       made.readOnly = on;
@@ -95,6 +116,7 @@ const createEditor = async (o: EditorOptions) => {
     saveState: () => ({ text: textarea.value }),
     scrollTop: 0,
     destroy: () => {
+      saveKeys.cancel();
       made.destroyed = true;
       textarea.remove();
     },

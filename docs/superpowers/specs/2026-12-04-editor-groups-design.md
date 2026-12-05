@@ -128,8 +128,12 @@ folder:
   ESLint config exists and the file type is one ESLint handles.
 - Python: Ruff (`ruff.toml`, `[tool.ruff]`) else Black (`[tool.black]`).
 - Rust: rustfmt (edition from the nearest `Cargo.toml`). Go: gofmt.
-Only the project's installed copy (`node_modules` up the tree; Python's
-`.venv`; rustfmt/gofmt from PATH by full path) — never a download (`npx`).
+Only the project's installed copy (`node_modules` up to the git work tree's
+top, else the chat's folder, never a disk root or above home; Python's
+`.venv`; rustfmt/gofmt from PATH by full path, rustup told not to install a
+toolchain) — never a download (`npx`), except that dprint fetches the
+plugins its config lists the first time. A later tool failing (ESLint after
+Prettier) keeps the earlier text and says why (`note`).
 Node tools run through node with the package's bin script, not a `.cmd` shim.
 Content through stdin; 10 s limit; output up to `FILE_TEXT_MAX`; line endings
 kept. A failure is `FORMAT_FAILED` with the tool's first error line. The

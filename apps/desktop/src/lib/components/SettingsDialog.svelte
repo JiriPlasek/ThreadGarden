@@ -78,6 +78,8 @@
   };
 
   let form = $state<Form>(fromSettings(settings.value));
+  /** "Format files on save": this device's (`uiState`), not the service's settings. */
+  let formatOnSave = $state(settings.formatOnSave);
   let saving = $state(false);
   let error = $state<string | null>(null);
   let keyInput = $state('');
@@ -109,6 +111,7 @@
     const open = interaction.settingsOpen;
     if (open && !wasOpen) {
       form = fromSettings(settings.value);
+      formatOnSave = settings.formatOnSave;
       error = null;
       keyInput = '';
       keyError = null;
@@ -188,6 +191,7 @@
     try {
       if (patch.startOnLogin !== undefined && !isPhone) await setAutostart(patch.startOnLogin);
       if (Object.keys(patch).length > 0) await settings.update(patch);
+      settings.setFormatOnSave(formatOnSave);
       // The service looks for Claude Code again at the new path.
       if ('claudePath' in patch || 'codexPath' in patch || 'codexHome' in patch)
         interaction.loadStatus().catch(() => {});
@@ -378,6 +382,21 @@
         <label class={checkClass}>
           <input type="checkbox" bind:checked={form.notifyOnFinish} /> Notify when a chat finishes
         </label>
+        <div class="grid gap-0.5">
+          <label class={checkClass}>
+            <input
+              type="checkbox"
+              bind:checked={formatOnSave}
+              aria-describedby="settings-format-on-save-hint"
+            /> Format files on save
+          </label>
+          <p id="settings-format-on-save-hint" class="text-muted-foreground pl-6 text-xs">
+            Runs the project's own formatter (Prettier, Biome, dprint, Ruff, Black, rustfmt or
+            gofmt), then ESLint's fixes if the project has ESLint.{isPhone
+              ? ''
+              : ` ${formatShortcut(['Mod', 'K'])} S saves once without formatting.`}
+          </p>
+        </div>
         {#if !isPhone}
           <div class="grid gap-0.5">
             <label class={checkClass}>

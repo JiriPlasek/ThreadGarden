@@ -7,6 +7,7 @@ import {
   CONTINUATION_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   FILES_CAPABILITY,
+  FILES_FORMAT_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
@@ -77,6 +78,10 @@ export const supportsTitleSuggest = (m: MachineEntry | undefined): boolean =>
 /** The machine's service serves a chat's files (`files.*`, protocol 17). */
 export const supportsFiles = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(FILES_CAPABILITY);
+
+/** The machine's service formats a chat's files with the project's tools (`files.format`). */
+export const supportsFilesFormat = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(FILES_FORMAT_CAPABILITY);
 
 export const projectsApi = (api: Api) => ({
   list: (path: string): Promise<FolderListing> => api.request('folders.list', { path }),

@@ -367,12 +367,24 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Quick switcher: open the chat or run the command',
   },
 
-  // Files — FileTab (the editor), FilesPanel (the tree).
+  // Files — FileTab and lib/editor/save-keys.ts (the editor), FilesPanel (the tree).
   {
     id: 'file-save',
     group: 'Files',
     combos: [['Mod', 'S']],
-    description: 'Save the file',
+    description: 'Save the file (formatted first while "Format files on save" is on)',
+  },
+  {
+    id: 'file-save-unformatted',
+    group: 'Files',
+    combos: [['Mod', 'K']],
+    description: 'Then S: save the file once without formatting (in the editor)',
+  },
+  {
+    id: 'file-format',
+    group: 'Files',
+    combos: [['Shift', 'Alt', 'F']],
+    description: "Format the file with the project's formatter, without saving",
   },
   {
     id: 'file-search',
