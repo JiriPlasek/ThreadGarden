@@ -87,13 +87,36 @@ export const OPENABLE_NAMES: ReadonlySet<string> = new Set(
 );
 
 /**
+ * Settings files named by a dot and a word (`.gitignore`), the word in lower
+ * case. Windows reads all of such a name as the extension, so a dot name opens
+ * only when its word is here or in `OPENABLE`. As `OPENABLE_DOTFILES` there.
+ */
+export const OPENABLE_DOTFILES: ReadonlySet<string> = new Set(
+  (
+    'gitignore gitattributes gitmodules gitkeep mailmap editorconfig dockerignore npmrc nvmrc ' +
+    'yarnrc prettierrc prettierignore eslintrc eslintignore stylelintrc babelrc browserslistrc ' +
+    'bashrc zshrc profile bash_profile vimrc inputrc node-version python-version ruby-version ' +
+    'tool-versions clang-format htaccess'
+  ).split(' '),
+);
+
+/**
  * "Open in editor" shows this file in its folder instead of opening it (it
  * isn't a kind known to be a document; the app also does so for an
- * executable file, which only it can tell).
+ * executable file, which only it can tell). The kind is read as Windows
+ * reads it, as `opens_safely` there.
  */
 export const showsInFolder = (path: string): boolean => {
-  const ext = extensionOf(path);
-  if (ext) return !OPENABLE.has(ext);
   const name = baseName(path).toLowerCase();
-  return !(name.startsWith('.') || OPENABLE_NAMES.has(name));
+  // Windows drops trailing dots and spaces (`a.cmd.` runs as `a.cmd`), and
+  // `a.txt:x.cmd` names a stream of `a.txt`.
+  if (name === '' || /[. ]$/.test(name) || name.includes(':')) return true;
+  const i = name.lastIndexOf('.');
+  // `.gitignore`: all of it is the extension on Windows.
+  if (i === 0) {
+    const word = name.slice(1);
+    return !(OPENABLE.has(word) || OPENABLE_DOTFILES.has(word));
+  }
+  if (i > 0) return !OPENABLE.has(name.slice(i + 1));
+  return !OPENABLE_NAMES.has(name);
 };

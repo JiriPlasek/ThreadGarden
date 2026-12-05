@@ -168,17 +168,62 @@ pub const OPENABLE_NAMES: &[&str] = &[
     "procfile",
 ];
 
+/// Settings files named by a dot and a word (`.gitignore`), the word in lower
+/// case. Windows reads all of such a name as the extension, so a dot name
+/// opens only when its word is here or in `OPENABLE` (`.env`, not `.cmd`).
+pub const OPENABLE_DOTFILES: &[&str] = &[
+    "gitignore",
+    "gitattributes",
+    "gitmodules",
+    "gitkeep",
+    "mailmap",
+    "editorconfig",
+    "dockerignore",
+    "npmrc",
+    "nvmrc",
+    "yarnrc",
+    "prettierrc",
+    "prettierignore",
+    "eslintrc",
+    "eslintignore",
+    "stylelintrc",
+    "babelrc",
+    "browserslistrc",
+    "bashrc",
+    "zshrc",
+    "profile",
+    "bash_profile",
+    "vimrc",
+    "inputrc",
+    "node-version",
+    "python-version",
+    "ruby-version",
+    "tool-versions",
+    "clang-format",
+    "htaccess",
+];
+
 /// Whether the default app only shows this file: a known kind, not executable.
+/// The kind is read as Windows reads it, which decides what runs there.
 pub fn opens_safely(path: &Path) -> bool {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let known = match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) => OPENABLE.contains(&ext.to_ascii_lowercase().as_str()),
-        // A dot file (`.gitignore`, `.env`) is settings, read by its tools.
-        None => name.starts_with('.') || OPENABLE_NAMES.contains(&name.as_str()),
+    // Windows drops trailing dots and spaces (`a.cmd.` runs as `a.cmd`), and
+    // `a.txt:x.cmd` names a stream of `a.txt`: neither is opened.
+    if name.is_empty() || name.ends_with(['.', ' ']) || name.contains(':') {
+        return false;
+    }
+    let known = match name.rfind('.') {
+        // `.gitignore`: all of it is the extension on Windows.
+        Some(0) => {
+            let word = &name[1..];
+            OPENABLE.contains(&word) || OPENABLE_DOTFILES.contains(&word)
+        }
+        Some(i) => OPENABLE.contains(&&name[i + 1..]),
+        None => OPENABLE_NAMES.contains(&name.as_str()),
     };
     known && !executable(path)
 }
@@ -320,6 +365,47 @@ mod tests {
                 matches!(project_file(&cwd(&dir), name).unwrap(), Opening::Reveal(_)),
                 "{name} should be shown in its folder"
             );
+        }
+    }
+
+    #[test]
+    fn a_dot_name_is_judged_by_what_follows_the_dot() {
+        // Windows takes all of `.cmd` as the extension and runs it.
+        for name in [
+            ".cmd", ".CMD", ".bat", ".js", ".vbs", ".ps1", ".exe", ".lnk", ".url", ".scf", ".xyz",
+        ] {
+            assert!(!opens_safely(Path::new(name)), "{name} should not open");
+        }
+        for name in [
+            ".gitignore",
+            ".editorconfig",
+            ".env",
+            ".prettierrc",
+            ".json",
+        ] {
+            assert!(opens_safely(Path::new(name)), "{name} should open");
+        }
+    }
+
+    #[test]
+    fn names_windows_reads_differently_do_not_open() {
+        for name in [
+            // Windows drops trailing dots and spaces: these run as `.cmd`.
+            "a.cmd.",
+            "a.cmd ",
+            "a.cmd. .",
+            "a.txt.",
+            // An alternate data stream.
+            "a.txt:evil.cmd",
+            "a.cmd:x.txt",
+            // Shortcuts and shell commands, in any case.
+            "x.lnk",
+            "x.URL",
+            "x.scf",
+            "RUN.CMD",
+            "..cmd",
+        ] {
+            assert!(!opens_safely(Path::new(name)), "{name:?} should not open");
         }
     }
 
