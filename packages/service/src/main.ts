@@ -519,6 +519,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let db: Db | undefined;
   /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
   let closeFiles: (() => Promise<void>) | undefined;
+  /** The project file lists behind `@` mentions, quick open, links and search. */
+  const fileIndex = new FileIndex();
   let power: PowerHub | undefined;
   /** Messages waiting for paired machines that are away (protocol 11; with a database). */
   let away: AwayDeliverer | undefined;
@@ -1088,6 +1090,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           const slot = live ? Math.floor(clock() / LIVE_EDITED_MS) : '';
           return `${opened.getSession(id)?.lastModified ?? ''}:${slot}`;
         },
+        // A file a live turn made is found by a link to it at once.
+        onFileWritten: (cwd) => fileIndex.invalidate(cwd),
         onError,
       });
       closeFiles = () => chatFiles.close();
@@ -1635,7 +1639,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     }
 
     registerFileHandlers(router, {
-      index: new FileIndex(),
+      index: fileIndex,
       ...(filesDeps ? { files: filesDeps } : {}),
     });
     registerExternalHandlers(router, {

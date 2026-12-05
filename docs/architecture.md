@@ -1569,15 +1569,21 @@ call, and links and Add to chat are UI only.
 - **A path that isn't there** (`components/X.tsx:54-63` written right after
   naming `libs/pay/`) is looked up by its ending: `files.resolve {sessionId,
   path}` answers up to 20 of the project's files that end with it by whole
-  parts (`a/components/X.tsx`, never `a/bcomponents/X.tsx`), from the list
-  quick open searches (`FileIndex.endingWith`: `git ls-files`, or the folder
-  walk outside git). One opens at the lines; several open a picker
-  (`components/files/FilePicker.svelte`, styled like quick open); none says
-  "Can't find X in this chat's folder." "X isn't in this chat's folder" is
-  kept for a path that really leads outside it (`OUTSIDE_PROJECT`), and for a
-  machine without `files-resolve`, which is never asked. The phone's core
-  refuses `files.resolve` like the other `files.*` methods. The system prompt
-  asks Claude for the full path from the working folder every time.
+  parts (`a/components/X.tsx`, never `a/bcomponents/X.tsx`), and `more`, how
+  many past those. It searches the list quick open searches
+  (`FileIndex.endingWith`: `git ls-files`, or the folder walk outside git),
+  ignoring case on Windows and macOS. A file Claude has just made is found:
+  a `Write` (or a Codex add or move) seen live drops the folder's list, and
+  finding nothing in a list over a second old lists again. One opens at the
+  lines; several open a picker (`components/files/FilePicker.svelte`, styled
+  like quick open, "N more: use Ctrl+P" under it); none says "Can't find X in
+  this chat's folder.", as a machine without `files-resolve` does without
+  being asked. "X isn't in this chat's folder" is kept for a path that really
+  leads outside it (`OUTSIDE_PROJECT`). Only the latest click's answer opens
+  anything: one from an earlier click, or from before the view showed another
+  chat, is dropped. The phone's core refuses `files.resolve` like the other
+  `files.*` methods. The system prompt asks Claude (and Codex) for the full
+  path from the working folder every time.
 - **Paths with brackets**, as SvelteKit's `src/routes/[slug]/+page.svelte`,
   are links as a whole inline code span or a link's target. In plain prose
   the brackets end the path, so they are not.

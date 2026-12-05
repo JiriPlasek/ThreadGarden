@@ -140,6 +140,13 @@ describe('protocol 17: find a file by its path ending', () => {
     });
     const many = Array.from({ length: FILE_RESOLVE_MAX + 1 }, (_, i) => `${i}/X.tsx`);
     expect(m.result.safeParse({ matches: many }).success).toBe(false);
+    // More files than it answers: how many more.
+    expect(m.result.parse({ matches: ['a/X.tsx'], more: 7 })).toEqual({
+      matches: ['a/X.tsx'],
+      more: 7,
+    });
+    expect(m.result.safeParse({ matches: [], more: -1 }).success).toBe(false);
+    expect(m.result.safeParse({ matches: [], more: 1.5 }).success).toBe(false);
   });
 
   it('has its capability', () => {

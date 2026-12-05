@@ -9,6 +9,7 @@
   import PickerKeyHints from '#lib/components/PickerKeyHints.svelte';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
   import { baseName, parentOf } from '#lib/files/paths.js';
+  import { formatShortcut, shortcut } from '#lib/shortcuts.js';
   import { cn } from '#lib/utils.js';
   import FileTypeIcon from './FileTypeIcon.svelte';
 
@@ -16,16 +17,19 @@
    * Chooses one of several files, styled like quick open: a path link that
    * several files end with, a name defined in several places. Shown while
    * mounted. Arrows move, Enter (or a click) picks, Esc cancels and the
-   * focus goes back where it was.
+   * focus goes back where it was. `more`: how many files there are past
+   * `items`, found with quick open.
    */
   let {
     items,
     title = 'Choose a file',
+    more,
     onPick,
     onCancel,
   }: {
     items: FilePickItem[];
     title?: string;
+    more?: number | undefined;
     onPick: (item: FilePickItem) => void;
     onCancel: () => void;
   } = $props();
@@ -127,6 +131,11 @@
         </li>
       {/each}
     </ul>
+    {#if more}
+      <p class="text-muted-foreground border-t px-3 py-1.5 text-xs">
+        {more} more: use {formatShortcut(shortcut('quick-open').combos[0]!)}
+      </p>
+    {/if}
     <PickerKeyHints switcher />
   </Dialog.Content>
 </Dialog.Root>
