@@ -219,8 +219,8 @@ describe('shortcuts and scrolling', () => {
     expect(app.tabs.active).toBe(here('s3'));
     // Tabs and their order are draggable: each carries its key.
     expect(
-      [...document.querySelectorAll('[role="tablist"] [data-reorder-key]')].map((el) =>
-        el.getAttribute('data-reorder-key'),
+      [...document.querySelectorAll('[role="tablist"] [data-drag-tab]')].map((el) =>
+        el.getAttribute('data-drag-tab'),
       ),
     ).toEqual([here('s1'), here('s3'), here('s2')]);
   });

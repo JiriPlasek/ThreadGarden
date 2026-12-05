@@ -558,8 +558,8 @@ describe('a machine that is away', () => {
       },
     });
     await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('on'));
+    // ChatPane (with the tab rows) is on screen.
     await openChat(env);
-    render(TabsBar, { context: env.context });
     // While away, the list's row for r1 comes from the copy (M1 lists nothing while on).
     render(ChatList, { context: env.context });
     // The tab's badge (the count on show, "running" for screen readers) and the Activity panel's count.
