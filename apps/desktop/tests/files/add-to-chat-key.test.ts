@@ -3,7 +3,7 @@ import type { EditorView as View } from '@codemirror/view';
 import { formatShortcut, shortcut } from '../../src/lib/shortcuts';
 
 /**
- * Add to chat in the real CodeMirror keymap: Alt+K on Windows and Linux, ⌘⌥K on
+ * Add to chat in the real CodeMirror keymap: Alt+K on Windows and Linux, ⌥⌘K on
  * macOS. AltGr+K arrives on Windows as Ctrl+Alt with the letter it types (`ł` on
  * a Czech layout): that must type, not add to the chat.
  */
@@ -81,7 +81,7 @@ describe('Add to chat key, Windows and Linux', () => {
 });
 
 describe('Add to chat key, macOS', () => {
-  it('⌘⌥K adds to the chat, whatever Option makes of the K', () => {
+  it('⌥⌘K adds to the chat, whatever Option makes of the K', () => {
     const { run, press } = setup(true);
     press({ key: '˚', code: 'KeyK', keyCode: 75, metaKey: true, altKey: true });
     expect(run).toHaveBeenCalledOnce();
@@ -96,9 +96,9 @@ describe('Add to chat key, macOS', () => {
 });
 
 describe('Add to chat key, as listed', () => {
-  it('reads Alt+K on Windows and Linux, ⌘⌥K on macOS', () => {
+  it('reads Alt+K on Windows and Linux, ⌥⌘K on macOS', () => {
     const { combos } = shortcut('file-add-to-chat');
     expect(combos.map((c) => formatShortcut(c, 'other'))).toEqual(['Alt+K']);
-    expect(combos.map((c) => formatShortcut(c, 'mac'))).toEqual(['⌘⌥K']);
+    expect(combos.map((c) => formatShortcut(c, 'mac'))).toEqual(['⌥⌘K']);
   });
 });

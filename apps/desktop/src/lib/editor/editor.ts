@@ -25,12 +25,13 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view';
-import { addToChatKeymap } from './add-to-chat-key';
 import { currentPlatform } from '../shortcuts';
+import { addToChatKeymap } from './add-to-chat-key';
 import { languageFor } from './languages';
 import { createSaveKeys } from './save-keys';
 import { linesOf, type LineSelection } from './selection';
 import { editorHighlight, editorTheme } from './theme';
+import { vscodeKeys, withoutVsCodeKeys } from './vscode-keys';
 
 export { Text };
 
@@ -72,7 +73,7 @@ export type EditorOptions = {
    */
   onSwitcher: (typed?: string) => void;
   onCursor: (line: number, column: number) => void;
-  /** Add to chat (Alt+K, ⌘⌥K on macOS): the tab takes `selectedLines`. */
+  /** Add to chat (Alt+K, ⌥⌘K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
 };
 
@@ -137,10 +138,12 @@ const basics = (): Extension => [
   EditorState.allowMultipleSelections.of(true),
   indentOnInput(),
   bracketMatching(),
-  rectangularSelection(),
+  // VS Code's box selection (Alt+click adds a cursor, `vscodeKeys`).
+  rectangularSelection({ eventFilter: (e) => e.altKey && e.shiftKey && e.button === 0 }),
   highlightActiveLine(),
   highlightSelectionMatches(),
   search({ top: true }),
+  vscodeKeys(currentPlatform()),
   editorTheme,
   editorHighlight,
 ];
@@ -213,10 +216,12 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         basics(),
         history(),
         keymap.of([
-          ...defaultKeymap,
-          ...searchKeymap,
-          ...historyKeymap,
-          ...foldKeymap,
+          ...withoutVsCodeKeys([
+            ...defaultKeymap,
+            ...searchKeymap,
+            ...historyKeymap,
+            ...foldKeymap,
+          ]),
           indentWithTab,
         ]),
         languageSlot.of(language ?? []),
@@ -334,7 +339,7 @@ export type DiffOptions = {
   before: string | null;
   after: string;
   layout: 'unified' | 'split';
-  /** Add to chat (Alt+K, ⌘⌥K on macOS): the tab takes `selectedLines`. */
+  /** Add to chat (Alt+K, ⌥⌘K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
 };
 

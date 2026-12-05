@@ -67,10 +67,11 @@ export const cacheScale = (scale: number): void => {
  * What an interface-size key does: Ctrl/Cmd with =, +, - or 0 (main row or
  * numpad). A digit key of the main row (1–9) is never one: on Czech QWERTZ
  * the 1 key gives '+', and Ctrl+1–4 focus an editor group (zoom in stays on
- * the numpad's + and in Settings).
+ * the numpad's + and in Settings). A key something took already is none
+ * either: on Czech and German, the editor's Ctrl+/ is the key that types "-".
  */
 export const scaleKeyAction = (e: KeyboardEvent): 'up' | 'down' | 'reset' | null => {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey) return null;
   const digit = /^Digit[1-9]$/.test(e.code);
   if ((!digit && (e.key === '=' || e.key === '+')) || e.code === 'NumpadAdd') return 'up';
   if ((!digit && (e.key === '-' || e.key === '_')) || e.code === 'NumpadSubtract') return 'down';

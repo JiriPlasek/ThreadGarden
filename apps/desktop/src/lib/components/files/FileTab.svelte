@@ -17,6 +17,7 @@
   import { loadEditor, type EditorHandle } from '#lib/editor/load.js';
   import { languageName } from '#lib/editor/names.js';
   import { editorColorStyle } from '#lib/editor/palette.js';
+  import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import type { EditorLink, FileDoc } from '#lib/files/file-doc.svelte.js';
   import { fileProblemText } from '#lib/files/messages.js';
   import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
@@ -171,6 +172,18 @@
   $effect(() => {
     const ro = doc.readOnly;
     editor?.setReadOnly(ro);
+  });
+
+  // Quick open asked for this file: its editor takes the focus once it is ready;
+  // an image, a binary file or one that fails to load has none, so the ask ends.
+  $effect(() => {
+    if (editorFocus.doc !== doc) return;
+    if (editor) {
+      editorFocus.doc = null;
+      editor.focus();
+    } else if (doc.status === 'error' || (doc.status === 'ready' && doc.kind !== 'text')) {
+      editorFocus.doc = null;
+    }
   });
 
   // Lines asked for from the chat (a suggestion card, a path link): shown and highlighted.
