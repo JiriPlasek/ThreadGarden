@@ -1755,7 +1755,10 @@ target, both read-only):
   Threadgarden". A live chat whose process holds a `/loop` wake-up or a
   scheduled prompt (`loop`, protocol 17; after the other reasons) can't move
   either, since moving would drop it: the dialog says so and offers End
-  session, which stops the loop with the chat's process.
+  session, which stops the loop with the chat's process. A reason the desktop
+  doesn't know (a newer machine's) shows as "The chat is busy on ‹machine›."
+  with End session; the desktop never parses `move.check` with the schema, so
+  a new reason needs no protocol bump to be shown.
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;

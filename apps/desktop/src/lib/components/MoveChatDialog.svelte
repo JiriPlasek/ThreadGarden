@@ -126,7 +126,8 @@
   const left = $derived(git ? leftBehind(git) : null);
   const dirty = $derived(git?.kind === 'dirty' && left !== null);
   const notRepo = $derived(git?.kind === 'notRepo');
-  const busy = $derived(check?.source.busy ?? null);
+  /** Why the chat can't move now; a newer machine may give a reason this app doesn't know. */
+  const busy = $derived<string | null>(check?.source.busy ?? null);
   const there = $derived(check?.target ?? null);
   const folder = $derived(picked ?? there?.folder ?? null);
   /** The target's folder is on another branch while chats run there (not for a folder picked instead). */
@@ -153,7 +154,9 @@
               ? 'A ! command is running in this chat; moving it stops the command.'
               : busy === 'loop'
                 ? "A /loop is running in this chat; moving it stops the loop. End session stops it with the chat's process."
-                : null,
+                : busy !== null
+                  ? `The chat is busy on ${sourceName}.`
+                  : null,
   );
   /** The chat's running `!` command (known while the chat is open). */
   const commandRun = $derived(
@@ -222,8 +225,11 @@
     if (asking.state === 'idle') close();
   };
 
-  /** Background agents and a `/loop` wake-up outlive an interrupt: only ending the process stops them. */
-  const ends = $derived(busy === 'subagents' || busy === 'loop');
+  /**
+   * Background agents and a `/loop` wake-up outlive an interrupt: only ending
+   * the process stops them. So may whatever a reason this app doesn't know is.
+   */
+  const ends = $derived(busy !== null && !['turn', 'prompt', 'terminal', 'command'].includes(busy));
 
   /** Stop the chat, then the checks again: the turn's stop, or End session for background agents or a /loop. */
   const stopChat = async (): Promise<void> => {
