@@ -90,7 +90,7 @@ test("paths in Claude's text open the file; a missing one says so", async ({ pag
   await expect(tabs(page).getByRole('tab')).toHaveText(['Chat', 'index.ts']);
 });
 
-test('Alt+K (⌘⌥K on macOS) adds the selected lines to the chat as a badge', async ({ page }) => {
+test('Alt+K (⌥⌘K on macOS) adds the selected lines to the chat as a badge', async ({ page }) => {
   const card = await openChat(page);
   await card.click();
   await expect(page.locator('[data-editor] .cm-editor.cm-focused')).toBeVisible();

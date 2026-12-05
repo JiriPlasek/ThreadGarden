@@ -26,6 +26,8 @@ export const FILES_KEY = 'files.open';
 export const HIDDEN_FILES_KEY = 'files.showHidden';
 /** `uiState` key of the file editor's "Wrap lines". */
 export const WRAP_KEY = 'files.wrap';
+/** `uiState` key of the side panel's width (Files and Activity share it). */
+export const SIDE_PANEL_KEY = 'sidePanel.width';
 /** `uiState` key of "Format files on save". */
 export const FORMAT_ON_SAVE_KEY = 'files.formatOnSave';
 /** Column widths are written this long after the last change (dragging fires many). */
@@ -82,6 +84,8 @@ export class SettingsState {
   /** The file editor wraps long lines (at first on the phone, whose screen is narrow). */
   wrapLines = $state(isPhone);
 
+  /** The side panel's width in px, as dragged (null: the default, 18rem). See `side-panel.ts`. */
+  sidePanelWidth = $state<number | null>(null);
   /**
    * Saving a file formats it first with the project's formatter and ESLint
    * (spec "Format on save"); on until turned off. Remembered in `uiState`.
@@ -94,6 +98,7 @@ export class SettingsState {
   private api: Api | null = null;
   private keys: KeyStore = apiKey;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private sidePanelTimer: ReturnType<typeof setTimeout> | undefined;
 
   init = (api: Api, keys: KeyStore = apiKey): void => {
     this.api = api;
@@ -197,7 +202,20 @@ export class SettingsState {
     } catch {
       // Open is fine.
     }
-    await this.restoreFiles();
+    await Promise.all([this.restoreFiles(), this.restoreSidePanel()]);
+  };
+
+  /** Loads the side panel's width (the default when none). */
+  private restoreSidePanel = async (): Promise<void> => {
+    if (!this.api) return;
+    try {
+      const { value } = await this.api.request('uiState.get', { key: SIDE_PANEL_KEY });
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        this.sidePanelWidth = Math.round(value);
+      }
+    } catch {
+      // The default is fine.
+    }
   };
 
   /** Loads the remembered Files panel visibility and its "Show hidden" (both off when none). */
@@ -279,6 +297,21 @@ export class SettingsState {
       quietly(
         this.api.request('uiState.set', { key: COLUMNS_KEY, value: { ...this.columnWidths } }),
       );
+    }, COLUMNS_SAVE_DELAY_MS);
+  };
+
+  /** Sets the side panel's width (null: back to the default); the write is debounced. */
+  setSidePanelWidth = (px: number | null): void => {
+    const next = px === null ? null : Math.round(px);
+    if (next === this.sidePanelWidth) return;
+    this.sidePanelWidth = next;
+    clearTimeout(this.sidePanelTimer);
+    this.sidePanelTimer = setTimeout(() => {
+      if (this.api) {
+        quietly(
+          this.api.request('uiState.set', { key: SIDE_PANEL_KEY, value: this.sidePanelWidth }),
+        );
+      }
     }, COLUMNS_SAVE_DELAY_MS);
   };
 

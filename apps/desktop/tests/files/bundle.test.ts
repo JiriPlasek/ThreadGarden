@@ -13,6 +13,7 @@ const LAZY = new Set([
   'lib/editor/editor.ts',
   'lib/editor/theme.ts',
   'lib/editor/languages.ts',
+  'lib/editor/vscode-keys.ts',
   'lib/editor/add-to-chat-key.ts',
 ]);
 

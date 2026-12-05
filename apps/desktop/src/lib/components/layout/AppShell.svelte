@@ -19,6 +19,7 @@
   import SettingsDialog from '#lib/components/SettingsDialog.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
   import UsageDialog from '#lib/components/UsageDialog.svelte';
+  import QuickOpen from '#lib/components/files/QuickOpen.svelte';
   import WorkspaceAsk from '#lib/components/files/WorkspaceAsk.svelte';
   import { scaleKeyAction } from '#lib/interface-scale.js';
   import { isPhone } from '#lib/native.js';
@@ -36,7 +37,8 @@
    * running-agents strip along the bottom. The first two columns resize and collapse.
    * Without a usable Claude Code the setup screen comes first (spec §6.4); the
    * user can still browse history without it. Ctrl/Cmd+K opens the quick
-   * switcher from anywhere, Ctrl/Cmd+/ the keyboard shortcuts, and Ctrl/Cmd
+   * switcher from anywhere, Ctrl/Cmd+P quick open (a file of the chat in
+   * front), Ctrl/Cmd+/ the keyboard shortcuts, and Ctrl/Cmd
    * with = + - 0 changes the interface size; an older service shows the
    * restart banner. The phone never runs Claude Code, so it never asks for it,
    * and shows one column at a time (`PhoneShell`) with the same dialogs.
@@ -193,6 +195,9 @@
 <NewChatDialog />
 <MoveChatDialog />
 <QuickSwitcher />
+{#if !isPhone}
+  <QuickOpen />
+{/if}
 <SettingsDialog />
 <KeyboardShortcutsDialog />
 <BucketDialogs />

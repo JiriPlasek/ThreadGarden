@@ -273,12 +273,22 @@
     e.preventDefault();
   };
 
-  /** Ctrl/Cmd+K toggles the switcher from anywhere in the window. */
+  /**
+   * Ctrl/Cmd+K toggles the switcher from anywhere in the window, but never
+   * opens it over another modal dialog (quick open, say): that one has the keys.
+   */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return;
     e.preventDefault();
+    if (!interaction.switcherOpen && otherModalOpen()) return;
     setOpen(!interaction.switcherOpen);
   };
+
+  /** A modal dialog other than the switcher is open (one closing doesn't count). */
+  const otherModalOpen = (): boolean =>
+    document.querySelector(
+      '[role="dialog"][aria-modal="true"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])',
+    ) !== null;
 </script>
 
 <svelte:window onkeydown={onWindowKey} />
