@@ -24,20 +24,21 @@ describe('Open in editor', () => {
   });
 
   it('documents open; anything else is shown in its folder', () => {
-    for (const p of [
-      'src/a.ts',
-      'README.md',
-      'img/Logo.PNG',
-      'docs/x.pdf',
-      '.gitignore',
-      'Makefile',
-    ])
-      expect(showsInFolder(p), p).toBe(false);
-    for (const p of ['setup.py', 'run.cmd', 'tool.js', 'x.xyz', 'budget.xlsm', 'notes'])
-      expect(showsInFolder(p), p).toBe(true);
+    for (const windows of [true, false]) {
+      for (const p of ['src/a.ts', 'README.md', 'img/Logo.PNG', 'docs/x.pdf', '.gitignore'])
+        expect(showsInFolder(p, windows), p).toBe(false);
+      for (const p of ['setup.py', 'run.cmd', 'tool.js', 'x.xyz', 'budget.xlsm', 'notes'])
+        expect(showsInFolder(p, windows), p).toBe(true);
+    }
   });
 
-  it('a dot name is judged by what follows the dot, as Windows reads it', () => {
+  it('kinds that may carry macros, or run on Windows, are shown in their folder', () => {
+    for (const windows of [true, false])
+      for (const p of ['a.doc', 'a.xls', 'a.ppt', 'a.xml', 'a.jsx', 'a.docm'])
+        expect(showsInFolder(p, windows), p).toBe(true);
+  });
+
+  it('on Windows a dot name is judged by what follows the dot', () => {
     for (const p of [
       '.cmd',
       'src/.CMD',
@@ -49,13 +50,14 @@ describe('Open in editor', () => {
       '.url',
       '.scf',
       '.xyz',
+      '.envrc',
     ])
-      expect(showsInFolder(p), p).toBe(true);
+      expect(showsInFolder(p, true), p).toBe(true);
     for (const p of ['.gitignore', '.editorconfig', '.env', 'a/.prettierrc'])
-      expect(showsInFolder(p), p).toBe(false);
+      expect(showsInFolder(p, true), p).toBe(false);
   });
 
-  it('names Windows reads differently are shown in their folder', () => {
+  it('on Windows names it reads differently, and names without an extension, are shown', () => {
     for (const p of [
       'a.cmd.',
       'a.cmd ',
@@ -67,7 +69,29 @@ describe('Open in editor', () => {
       'x.scf',
       'RUN.CMD',
       '..cmd',
+      'LICENSE',
+      'Makefile',
     ])
-      expect(showsInFolder(p), JSON.stringify(p)).toBe(true);
+      expect(showsInFolder(p, true), JSON.stringify(p)).toBe(true);
+  });
+
+  it('elsewhere dot files and known names open, as before', () => {
+    for (const p of [
+      '.gitignore',
+      '.envrc',
+      '.npmignore',
+      '.gitconfig',
+      '.zprofile',
+      '.bash_aliases',
+      '.flake8',
+      '.pylintrc',
+      '.clang-tidy',
+      'Makefile',
+      'LICENSE',
+      'a.txt:b.md',
+    ])
+      expect(showsInFolder(p, false), p).toBe(false);
+    for (const p of ['a.cmd.', 'a.cmd ', 'x.lnk', 'RUN.CMD', '..cmd'])
+      expect(showsInFolder(p, false), p).toBe(true);
   });
 });
