@@ -15,7 +15,25 @@
  * when it saw the edit start in a live turn; the start commit's version
  * (`HEAD` when no start is known); else unknown. "Since start" compares with
  * the start commit.
+ *
+ * A file back to its baseline isn't "edited", and a new file deleted again
+ * isn't either. "Back" is what git would call unchanged where it can:
+ *
+ * - against the start commit: the file, cleaned as `git add` would (line
+ *   endings, filters), is the commit's blob (`git hash-object`, one run for
+ *   every file), the same rule "since start" follows;
+ * - against a snapshot: the same bytes;
+ * - against the agent's record (`originalFile`, which may have lost the
+ *   file's CRs): the same bytes, or, both UTF-8 text, the same once every
+ *   CRLF (or lone CR) is read as LF. A file that isn't valid UTF-8 is
+ *   compared byte for byte (read as text, its bad bytes would all look alike).
+ *
+ * A file whose baseline is unknown, or that is too large to compare
+ * (`FILE_TEXT_MAX`), stays listed. Recorded baselines are compared by size
+ * first and read from the database only then; an answer is kept while the
+ * file's size and times stay the same.
  */
+import type { Stats } from 'node:fs';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -32,7 +50,7 @@ import { decode } from './content.js';
 import { GitError, runGit, zFields, type GitRunner } from './git.js';
 import { mapLimited } from './listing.js';
 import { fsFailure, relSegments, resolveInProject, transcriptRel } from './project-path.js';
-import type { BaselineRow, FilesStore } from './store.js';
+import type { BaselineInfo, BaselineRow, FilesStore } from './store.js';
 
 /** Sub-agent transcripts read for one chat at most. */
 const MAX_AGENTS = 200;
@@ -52,6 +70,44 @@ const SINCE_SCAN_MAX = 20_000;
 const CLAIMS_KEPT = 5000;
 /** How long "is this folder a git repo" is taken as known. */
 const REPO_TTL_MS = 5_000;
+/** Files compared with their baselines at once (each up to `FILE_TEXT_MAX`). */
+const COMPARE_AT_ONCE = 4;
+/** "Is it back to its baseline" answers kept (across chats). */
+const SAME_KEPT = 5000;
+/**
+ * A file changed this recently may change again within its time's
+ * resolution, with the same size: its answer isn't kept.
+ */
+const RACY_MS = 3_000;
+
+/** A file's version before the chat's first edit of it, as far as "edited" needs it. */
+type Before =
+  | { kind: 'unknown' }
+  | { kind: 'absent' }
+  /** Recorded in the database, `size` bytes (read only when needed). */
+  | { kind: 'row'; key: string; size: number; record: boolean; tag: string }
+  /** The blob `oid` in `commit`. */
+  | { kind: 'git'; commit: string; oid: string };
+
+const toLf = (s: string): string => s.replace(/\r\n?/g, '\n');
+
+/**
+ * `now` is `before` again: the same bytes, or (`looseEol`: the agent's
+ * record) both valid UTF-8 text, the same once line breaks are read as LF.
+ */
+const sameContent = (now: Buffer, before: Buffer, looseEol: boolean): boolean => {
+  if (now.equals(before)) return true;
+  if (!looseEol) return false;
+  const a = decode(now);
+  const b = decode(before);
+  return (
+    a.kind === 'text' &&
+    b.kind === 'text' &&
+    !a.lossy &&
+    !b.lossy &&
+    toLf(a.content) === toLf(b.content)
+  );
+};
 
 /** Where a chat's transcripts come from (the agent adapter in the service). */
 export type Transcripts = {
@@ -394,31 +450,112 @@ export class ChatFiles {
     const ops = await this.fileOps(sessionId, cwd);
     const root = await realpath(cwd).catch(() => cwd);
     const start = await this.baseCommit(sessionId, cwd);
-    // Whole files written first, with no baseline recorded: new unless the base commit has them.
-    const writes = ops.filter(
-      (f) => f.first === 'write' && !this.deps.store.baseline(sessionId, this.keyOf(f.rel)),
+    // What is recorded, without its content: that is read only for a file that may match it.
+    const infos = ops.map((f) => this.deps.store.baselineInfo(sessionId, this.keyOf(f.rel)));
+    // With no baseline recorded, the base commit has the file's (unless added).
+    const fromGit = ops.filter((f, i) => !infos[i] && f.first !== 'add').map((f) => f.rel);
+    const inGit = start ? await this.gitBlobs(cwd, start, fromGit) : null;
+    const seen = await mapLimited(ops, STAT_AT_ONCE, (f) =>
+      lstat(path.join(root, ...f.rel.split('/'))).catch(() => null),
     );
-    const inGit = start
-      ? await this.gitHas(
-          cwd,
-          start,
-          writes.map((f) => f.rel),
-        )
-      : null;
-    const out = await mapLimited(ops, STAT_AT_ONCE, async (f): Promise<ChangedFile> => {
-      const exists = await lstat(path.join(root, ...f.rel.split('/'))).then(
-        () => true,
-        () => false,
-      );
-      const recorded = this.deps.store.baseline(sessionId, this.keyOf(f.rel));
-      const added =
-        f.first === 'add' ||
-        recorded?.kind === 'absent' ||
-        (f.first === 'write' && !recorded && inGit !== null && !inGit.has(f.rel));
-      const change = !exists ? 'deleted' : added ? 'added' : 'modified';
-      return { path: f.rel, change, at: f.at };
+    const befores = ops.map((f, i) => this.beforeOf(f, infos[i], start, inGit));
+    const back = await this.backToBefore(sessionId, cwd, root, ops, seen, befores);
+    const out: ChangedFile[] = [];
+    ops.forEach((f, i) => {
+      const before = befores[i]!;
+      // Not there, and not there before either: created and deleted again.
+      if (!seen[i]) {
+        if (before.kind !== 'absent') out.push({ path: f.rel, change: 'deleted', at: f.at });
+      } else if (before.kind === 'absent') out.push({ path: f.rel, change: 'added', at: f.at });
+      else if (!back[i]) out.push({ path: f.rel, change: 'modified', at: f.at });
     });
     return out.sort((a, b) => b.at - a.at);
+  }
+
+  /** What `f` was before the chat's first edit of it. */
+  private beforeOf(
+    f: FileOps,
+    info: BaselineInfo | undefined,
+    start: string | null,
+    inGit: Map<string, string | null> | null,
+  ): Before {
+    if (info) {
+      if (info.kind === 'absent') return { kind: 'absent' };
+      if (info.size === null) return { kind: 'unknown' };
+      const tag = `${info.kind}\0${info.source}\0${info.toolUseId ?? ''}\0${info.at}\0${info.size}`;
+      return {
+        kind: 'row',
+        key: this.keyOf(f.rel),
+        size: info.size,
+        record: info.source === 'record',
+        tag,
+      };
+    }
+    if (f.first === 'add') return { kind: 'absent' };
+    const oid = inGit?.get(f.rel);
+    if (!start || oid === undefined) return { kind: 'unknown' };
+    // Not in git: new when the chat wrote it whole; else it was there, untracked.
+    if (oid === null) return f.first === 'write' ? { kind: 'absent' } : { kind: 'unknown' };
+    return { kind: 'git', commit: start, oid };
+  }
+
+  /** Answers of `backToBefore`, by chat and file: kept while the file's stamp stays. */
+  private readonly sameKept = new Map<string, { stamp: string; same: boolean }>();
+
+  /** For each file, whether it is its baseline again; false when it can't tell. */
+  private async backToBefore(
+    sessionId: string,
+    cwd: string,
+    root: string,
+    ops: FileOps[],
+    seen: (Stats | null)[],
+    befores: Before[],
+  ): Promise<boolean[]> {
+    const back = ops.map(() => false);
+    const asked: { i: number; key: string; stamp: string; s: Stats }[] = [];
+    ops.forEach((f, i) => {
+      const s = seen[i];
+      const before = befores[i]!;
+      if (!s || (before.kind !== 'row' && before.kind !== 'git')) return;
+      if (!s.isFile() || s.size > FILE_TEXT_MAX) return;
+      const key = `${sessionId}\0${this.keyOf(f.rel)}`;
+      const tag = before.kind === 'row' ? before.tag : `git\0${before.oid}`;
+      const stamp = `${s.size}\0${s.mtimeMs}\0${s.ctimeMs}\0${s.ino}\0${tag}`;
+      const kept = this.sameKept.get(key);
+      if (kept?.stamp === stamp) back[i] = kept.same;
+      else asked.push({ i, key, stamp, s });
+    });
+    if (asked.length === 0) return back;
+    // Recorded baselines: by size first, then the bytes (read from the database only now).
+    const rows = asked.filter((a) => befores[a.i]!.kind === 'row');
+    await mapLimited(rows, COMPARE_AT_ONCE, async ({ i, s }) => {
+      const before = befores[i] as Extract<Before, { kind: 'row' }>;
+      // The record may have lost its CRs: then the file is at most twice its size.
+      const fits = before.record
+        ? s.size >= before.size && s.size <= before.size * 2
+        : s.size === before.size;
+      if (!fits) return;
+      const data = this.deps.store.baseline(sessionId, before.key)?.content;
+      if (!data) return;
+      const now = await readFile(path.join(root, ...ops[i]!.rel.split('/'))).catch(() => null);
+      back[i] = now !== null && sameContent(now, data, before.record);
+    });
+    // The start commit's: every file cleaned and hashed by one git run.
+    const fromGit = asked.filter((a) => befores[a.i]!.kind === 'git');
+    const hashes = await this.gitHashes(
+      cwd,
+      fromGit.map((a) => ops[a.i]!.rel),
+    );
+    fromGit.forEach((a, j) => {
+      const before = befores[a.i] as Extract<Before, { kind: 'git' }>;
+      back[a.i] = hashes?.[j] === before.oid;
+    });
+    for (const { i, key, stamp, s } of asked) {
+      if (Date.now() - Math.max(s.mtimeMs, s.ctimeMs) <= RACY_MS) continue;
+      if (this.sameKept.size >= SAME_KEPT) this.sameKept.clear();
+      this.sameKept.set(key, { stamp, same: back[i]! });
+    }
+    return back;
   }
 
   // ── since this chat started ──────────────────────────────────────────────
@@ -510,10 +647,22 @@ export class ChatFiles {
     return this.head(cwd);
   }
 
-  /** Which of `rels` (relative to `cwd`) are in `commit`; null when git can't tell. */
-  private async gitHas(cwd: string, commit: string, rels: string[]): Promise<Set<string> | null> {
+  /** A path git takes from a line of stdin as it is (no line break, not C-quoted). */
+  private static plainLine(rel: string): boolean {
+    return !/[\n\r]/.test(rel) && !rel.startsWith('"');
+  }
+
+  /**
+   * The blob of each of `rels` (relative to `cwd`) in `commit`, null when it
+   * isn't a file there; null when git can't tell.
+   */
+  private async gitBlobs(
+    cwd: string,
+    commit: string,
+    rels: string[],
+  ): Promise<Map<string, string | null> | null> {
     const asked = rels.filter((r) => !/[\n\r]/.test(r));
-    if (asked.length === 0) return new Set();
+    if (asked.length === 0) return new Map();
     const out = await this.gitText(
       ['cat-file', '--batch-check'],
       cwd,
@@ -521,11 +670,35 @@ export class ChatFiles {
     );
     if (out === null) return null;
     const lines = out.split('\n');
-    const has = new Set<string>();
+    const blobs = new Map<string, string | null>();
     asked.forEach((r, i) => {
-      if (lines[i] !== undefined && !lines[i]!.endsWith(' missing')) has.add(r);
+      const [oid, type] = (lines[i] ?? '').split(' ');
+      if (lines[i] !== undefined) blobs.set(r, type === 'blob' && oid ? oid : null);
     });
-    return has;
+    return blobs;
+  }
+
+  /**
+   * The blob each of `rels` (relative to `cwd`) would be if added now (line
+   * endings and filters applied), by one `git hash-object`; undefined for one
+   * git can't be given, or when git fails.
+   */
+  private async gitHashes(cwd: string, rels: string[]): Promise<(string | undefined)[]> {
+    const plain = rels.filter((r) => ChatFiles.plainLine(r));
+    if (plain.length === 0) return rels.map(() => undefined);
+    // git reads the paths from the top of the work tree.
+    const prefix = (await this.gitText(['rev-parse', '--show-prefix'], cwd))?.replace(/\n$/, '');
+    const out =
+      prefix === undefined
+        ? null
+        : await this.gitText(
+            ['hash-object', '--stdin-paths'],
+            cwd,
+            plain.map((r) => `${prefix}${r}\n`).join(''),
+          );
+    const lines = out?.split('\n') ?? [];
+    const byRel = new Map(plain.map((r, i) => [r, lines[i]?.trim() || undefined]));
+    return rels.map((r) => byRel.get(r));
   }
 
   private async sinceStart(sessionId: string, cwd: string): Promise<FileChanges['sinceStart']> {

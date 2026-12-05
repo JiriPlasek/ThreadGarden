@@ -6,7 +6,8 @@ import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
 /**
  * Files in a chat against the mock's sample project (`mock.sampleProject`):
  * a real folder on disk that `proj-47`'s chats run in. `session-47` edited
- * `src/greet.ts` and `src/util/math.ts`. Every test puts back what it changed
+ * `src/greet.ts` and `src/util/math.ts`; only the greet.ts edit is on disk,
+ * so only it shows in "Edited in this chat". Every test puts back what it changed
  * on disk: the mock is shared by the specs.
  */
 
