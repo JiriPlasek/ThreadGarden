@@ -2,6 +2,7 @@ import { FILE_WATCH_MAX, type BaselineSource } from '@threadgarden/protocol';
 import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
+import { JumpHistory } from '../files/jump-history';
 import { supportsFiles, supportsFilesFormat } from '../projects';
 import { quietly, type Api } from './api';
 import { machineAway, type MachinesState } from './machines.svelte';
@@ -162,6 +163,11 @@ export class Workspace {
   watched: string[] = [];
   /** The Changed list's paths last sent in `files.watch` (`changed`). */
   watchedListed: string[] = [];
+  /**
+   * The chat's way back and forward through its jumps to definitions: here,
+   * so it outlives the chat view (made again on each chat-tab switch).
+   */
+  readonly jumps = new JumpHistory();
 
   constructor(
     key: string,

@@ -32,20 +32,47 @@ export type SearchOptions = {
   timeoutMs?: number;
 };
 
-const WORD = /[\p{L}\p{N}_$]/u;
+/** A character of a name: by code point, so astral-plane letters (𝒳) count. */
+const WORD = /^[\p{L}\p{N}\p{Mn}\p{Mc}_$]$/u;
+const isWord = (ch: string): boolean => ch !== '' && WORD.test(ch);
+
+/** The code point that starts at `i` of `s` ('' past the end). */
+const pointAt = (s: string, i: number): string => {
+  const c = s.codePointAt(i);
+  return c === undefined ? '' : String.fromCodePoint(c);
+};
+
+/** The code point that ends at `i` of `s` ('' at the start). */
+const pointBefore = (s: string, i: number): string => {
+  if (i <= 0) return '';
+  const low = s.charCodeAt(i - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && i >= 2) {
+    const high = s.charCodeAt(i - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return s.slice(i - 2, i);
+  }
+  return s[i - 1]!;
+};
 
 /** The identifier at `offset` (or just before it) in `text`; null when there is none. */
 export const identifierAt = (text: string, offset: number): string | null => {
   let at = offset;
-  if (!WORD.test(text[at] ?? '')) at--;
-  if (at < 0 || !WORD.test(text[at] ?? '')) return null;
+  // Inside a surrogate pair: from its start.
+  if (at > 0 && pointBefore(text, at + 1).length === 2) at--;
+  if (!isWord(pointAt(text, at))) {
+    const before = pointBefore(text, at);
+    if (!isWord(before)) return null;
+    at -= before.length;
+  }
   let from = at;
-  let to = at + 1;
-  while (from > 0 && WORD.test(text[from - 1]!)) from--;
-  while (to < text.length && WORD.test(text[to]!)) to++;
+  let to = at + pointAt(text, at).length;
+  for (let p = pointBefore(text, from); isWord(p); p = pointBefore(text, from)) from -= p.length;
+  for (let p = pointAt(text, to); isWord(p); p = pointAt(text, to)) to += p.length;
   const word = text.slice(from, to);
   return /^\p{N}/u.test(word) ? null : word;
 };
+
+/** Line breaks as TypeScript counts them: CRLF, CR, LF, U+2028 and U+2029. */
+export const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 
 /**
  * Patterns are written once for two dialects: `[~]` is a space or tab, and
@@ -150,9 +177,9 @@ type Hit = { path: string; line: number; text: string };
 /** The lines of `text` that match, as hits in `rel`. */
 const scan = (rel: string, text: string, res: RegExp[]): Hit[] => {
   const out: Hit[] = [];
-  const lines = text.split('\n');
+  const lines = text.split(LINE_BREAK);
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!.replace(/\r$/, '');
+    const line = lines[i]!;
     if (res.some((r) => r.test(line))) out.push({ path: rel, line: i + 1, text: line });
   }
   return out;
@@ -189,7 +216,24 @@ const gitGrep = (
     // By its full path: a bare `git` on Windows may run a `git.exe` from the folder.
     const git = gitPath();
     if (!git) return resolve(null);
-    const args = ['-c', 'safe.directory=', 'grep', '-n', '-z', '-I', '-E', '--no-color'];
+    // The user's grep settings would change the output (paths from the repo's
+    // top, a column) or search every file outside a repo: all off.
+    const args = [
+      '-c',
+      'safe.directory=',
+      '-c',
+      'grep.fullName=false',
+      '-c',
+      'grep.column=false',
+      '-c',
+      'grep.fallbackToNoIndex=false',
+      'grep',
+      '-n',
+      '-z',
+      '-I',
+      '-E',
+      '--no-color',
+    ];
     for (const p of patterns) args.push('-e', forGit(p));
     args.push('--', ...exts.map((e) => `*.${e}`));
     execFile(
@@ -301,9 +345,7 @@ const distance = (a: string, b: string): number => {
 const columnOf = (line: string, name: string): number => {
   let at = line.indexOf(name);
   while (at >= 0) {
-    const before = line[at - 1];
-    const after = line[at + name.length];
-    if (!(before && WORD.test(before)) && !(after && WORD.test(after))) return at + 1;
+    if (!isWord(pointBefore(line, at)) && !isWord(pointAt(line, at + name.length))) return at + 1;
     at = line.indexOf(name, at + 1);
   }
   return 1;

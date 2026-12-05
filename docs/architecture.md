@@ -1725,14 +1725,24 @@ found by search for every other language. Desktop only.
   service is built for the nearest `tsconfig.json` or `jsconfig.json` up to
   that top; a solution-style config (`files: []` with `references`) is
   followed to the referenced project that holds the file. tsconfig `plugins`
-  are dropped.
+  are dropped. As in tsserver, a referenced project (`references`) is read
+  from its source (`useSourceOfProjectReferenceRedirect`): F12 lands in
+  `lib/src`, built or not, never `lib/dist/*.d.ts`.
 - **The worker** (`ts-worker.ts`): the services run in a worker thread, so
   building one for a big project never blocks the service. Its code is a
   string run with `eval`, since the service ships as one bundled file. One
-  service per config, at most 2 (the least recently used goes), none kept past
-  10 minutes unused; the worker itself goes after 10 minutes idle, and is
-  stopped when a request goes 2 minutes unanswered. TypeScript gets 5 s,
-  finding it included, and search runs alongside: on a timeout, an error or no
+  service per config, at most 2: the least recently used goes before a new
+  one is built, so no more than two programs are ever held. None is kept past
+  10 minutes unused. A service is built again when its tsconfig, or one it
+  extends by a path, has a new modification time; the open file keeps its
+  version while its text is the same, so asking again rebuilds nothing. The
+  worker's heap is a quarter of the machine's memory, from 512 MB to 1536 MB
+  (two big programs fit; running out stops only the worker). The worker goes
+  after 10 minutes idle, and is stopped when a request goes 2 minutes
+  unanswered. When it hangs, runs out of memory or crashes, the next request
+  starts a new one, and the projects it was working on use search for 10
+  minutes (logged), rather than being built again on every F12. TypeScript
+  gets 5 s, finding it included, and search runs alongside: on a timeout, an error or no
   answer, search's answer comes within those 5 s. The worker keeps building,
   so the next F12 is exact. A `typescript` without
   `createLanguageService` (TypeScript 7, native) means search.
@@ -1745,12 +1755,15 @@ found by search for every other language. Desktop only.
   definition patterns for the file's language family: JS/TS/Svelte/Vue,
   Python, Rust, Go, Java/Kotlin/C#, C/C++, Ruby, PHP, else generic ones. It
   runs `git -c safe.directory= grep -n -z -I -E` over the tracked files of
-  the chat's folder with those extensions (patterns are written once, with
-  `[:blank:]` for git and ` \t` for JavaScript). Outside git (not a repo, or
+  the chat's folder with those extensions, with the user's `grep.fullName`,
+  `grep.column` and `grep.fallbackToNoIndex` turned off (patterns are
+  written once, with `[:blank:]` for git and ` \t` for JavaScript). Outside git (not a repo, or
   one git refuses) it reads the file index's list (its walk and caps). The
   open file is searched in its unsaved text. Ranking: the open file, then the
   files it imports (relative imports, Python modules, `#include`, `mod`), then
-  by folder distance. At most 20, within 3 s.
+  by folder distance. At most 20, within 3 s. Lines end as TypeScript's do
+  (CRLF, CR, LF, U+2028, U+2029), and a name is read by code point, so
+  astral-plane letters count.
 - **The app:** F12 (`lib/editor/definition.ts`, keys in `definition-keys.ts`
   from the `file-definition` and `file-back` shortcuts) asks for the name at
   the cursor. Ctrl+click (⌘-click on macOS) moves the cursor there and asks;
@@ -1763,8 +1776,13 @@ found by search for every other language. Desktop only.
   link click's) answer opens anything. The logic is in `ChatView` and
   `lib/files/definition-ask.ts`; the note shows in `FileTab`.
 - **Back and forward** (`lib/files/jump-history.ts`): each chat keeps where
-  its last 20 jumps started. Alt+←/→ go back and forward (on macOS Ctrl+- and
-  Ctrl+Shift+-, as VS Code); a new jump drops the way forward.
+  its last 20 jumps started, on its `Workspace`, so the way back outlives the
+  chat view (made again on each chat-tab switch). Alt+←/→ go back and forward
+  (AltGr+← is not back). On macOS it is Ctrl+- and Ctrl+Shift+-, as VS Code,
+  matched by the character typed ("-"), not the physical key: the label holds
+  on any layout (on a Czech one the US Minus key types "="), and macOS's
+  WebKit gives no layout map to name the key by instead. A new jump drops the
+  way forward.
 
 ## Machines
 

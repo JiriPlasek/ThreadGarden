@@ -1101,7 +1101,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onFileWritten: (cwd) => fileIndex.invalidate(cwd),
         onError,
       });
-      const definitions = new Definitions({ index: fileIndex });
+      const definitions = new Definitions({ index: fileIndex, log: (m) => log.warn(m) });
       closeFiles = async () => {
         await chatFiles.close();
         await definitions.close();

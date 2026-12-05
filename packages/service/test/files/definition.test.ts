@@ -3,7 +3,7 @@
  * linked from the repo's node_modules into small temp projects), and the
  * fallback to search.
  */
-import { existsSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -168,6 +168,91 @@ describe('go to definition with TypeScript', () => {
     expect(r.targets.map((t) => `${t.path}:${t.line}`)).toEqual(['src/b.ts:1']);
   });
 
+  /** An app that references a composite lib (`references`), importing it both ways. */
+  const referencing = (built: boolean): string => {
+    const root = tmpProject();
+    linkTypescript(root);
+    const options = JSON.parse(TSCONFIG).compilerOptions;
+    put(
+      root,
+      'lib/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: { ...options, composite: true, outDir: 'dist', rootDir: 'src' },
+        include: ['src'],
+      }),
+    );
+    put(
+      root,
+      'lib/package.json',
+      JSON.stringify({ name: '@wobble/lib', types: 'dist/index.d.ts' }),
+    );
+    put(root, 'lib/src/index.ts', '\nexport function shared(): number {\n  return 1;\n}\n');
+    if (built) put(root, 'lib/dist/index.d.ts', 'export declare function shared(): number;\n');
+    put(
+      root,
+      'app/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: options,
+        include: ['src'],
+        references: [{ path: '../lib' }],
+      }),
+    );
+    linkPackage(path.join(root, 'app'), '@wobble/lib', path.join(root, 'lib'));
+    return root;
+  };
+
+  for (const built of [false, true]) {
+    it(`a project reference leads to its source (${built ? 'built' : 'not built'})`, async () => {
+      const root = referencing(built);
+      const d = definitions();
+      const want = {
+        targets: [
+          {
+            path: 'lib/src/index.ts',
+            line: 2,
+            column: 17,
+            preview: 'export function shared(): number {',
+          },
+        ],
+        via: 'typescript',
+      };
+      for (const from of ["'@wobble/lib'", "'../../lib/src/index'"]) {
+        const text = `import { shared } from ${from};\nexport const x = ‸shared();\n`;
+        put(root, 'app/src/main.ts', text.replace('‸', ''));
+        expect(await find(d, root, 'app/src/main.ts', text)).toEqual(want);
+      }
+    });
+  }
+
+  it('reads the tsconfig again once it, or one it extends, has changed', async () => {
+    const root = tmpProject();
+    linkTypescript(root);
+    const options = JSON.parse(TSCONFIG).compilerOptions;
+    put(root, 'tsconfig.base.json', JSON.stringify({ compilerOptions: options }));
+    put(
+      root,
+      'tsconfig.json',
+      JSON.stringify({ extends: './tsconfig.base.json', include: ['src'] }),
+    );
+    put(root, 'src/b.ts', 'export const b = 1;\n');
+    const text = "import { b } from '@x/b';\nexport const a = ‸b;\n";
+    put(root, 'src/a.ts', text.replace('‸', ''));
+    const d = definitions();
+    // '@x/b' resolves nowhere yet: only the import itself.
+    expect((await find(d, root, 'src/a.ts', text)).targets.map((t) => t.path)).not.toContain(
+      'src/b.ts',
+    );
+    const base = put(
+      root,
+      'tsconfig.base.json',
+      JSON.stringify({ compilerOptions: { ...options, paths: { '@x/*': ['./src/*'] } } }),
+    );
+    utimesSync(base, new Date(), new Date(Date.now() + 60_000));
+    expect((await find(d, root, 'src/a.ts', text)).targets).toEqual([
+      { path: 'src/b.ts', line: 1, column: 14, preview: 'export const b = 1;' },
+    ]);
+  });
+
   it("drops targets outside the chat's folder, and names where they are", async () => {
     const top = tmpProject();
     put(top, 'shared/far.ts', 'export const far = 1;\n');
@@ -214,6 +299,14 @@ describe('go to definition falls back to search', () => {
     const r = await find(definitions(), root, 'src/a.ts', '‸helper();\n');
     expect(r.via).toBe('search');
     expect(r.targets.map((t) => t.path)).toEqual(['src/b.ts']);
+  });
+
+  it('finds the position by lines as TypeScript counts them', async () => {
+    const root = tmpProject();
+    const text = 'y = 1\rdef tidy(s):\u2028    pass\u2029tidy(2)\n';
+    // Line 4, column 1: `tidy` only when CR, U+2028 and U+2029 each end a line.
+    const r = await definitions().find(root, 'main.py', 4, 1, text);
+    expect(r.targets.map((t) => `${t.path}:${t.line}`)).toEqual(['main.py:2']);
   });
 
   it('other languages always search', async () => {

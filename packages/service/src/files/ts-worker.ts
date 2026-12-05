@@ -18,8 +18,14 @@
  * A solution-style config (`files: []` with `references`) is followed to the
  * referenced project that holds the file. tsconfig `plugins` are dropped (a
  * language service never loads them; tsserver would). One service per
- * config, at most `servicesMax`, the least recently used going first, and
- * none kept past `idleMs` unused.
+ * config, at most `servicesMax`, the least recently used going first (before
+ * a new one is built, so at most `servicesMax` programs are ever held), and
+ * none kept past `idleMs` unused. A service whose tsconfig (or a tsconfig it
+ * extends by a relative path) has changed on disk is built again. The open
+ * file keeps its version while its text is the same: no needless rebuild.
+ *
+ * Outside a worker (`parentPort` null: the tests) it exports `handle` and
+ * `services` instead of listening.
  */
 export const TS_WORKER_SOURCE = String.raw`
 'use strict';
@@ -101,6 +107,9 @@ const makeService = (ts, picked, dir) => {
     getCompilationSettings: () => options,
     getScriptFileNames: () => roots,
     getProjectReferences: () => (picked ? picked.parsed.projectReferences : undefined),
+    // As tsserver: a referenced project is read from its source, never its
+    // built .d.ts (or a missing one), so F12 lands in lib/src, not lib/dist.
+    useSourceOfProjectReferenceRedirect: () => true,
     getScriptVersion: (f) => {
       const o = overlay.get(keyOf(ts, f));
       if (o) return 'o' + o.version;
@@ -133,24 +142,67 @@ const makeService = (ts, picked, dir) => {
   return { ts, service, options, roots, rootKeys, overlay, last: Date.now() };
 };
 
-const evict = () => {
+const drop = (k) => {
+  const s = services.get(k);
+  services.delete(k);
+  try {
+    if (s) s.service.dispose();
+  } catch {}
+};
+
+/** Drops the least recently used services past 'keep', and every one idle past 'idleMs'. */
+const evict = (keep) => {
   const now = Date.now();
   for (const [k, s] of services) {
-    if (services.size > servicesMax || now - s.last > idleMs) {
-      services.delete(k);
-      try {
-        s.service.dispose();
-      } catch {}
-    }
+    if (services.size > keep || now - s.last > idleMs) drop(k);
   }
 };
-setInterval(evict, 60000).unref();
+setInterval(() => evict(servicesMax), 60000).unref();
+
+const mtimeOf = (f) => {
+  try {
+    return fs.statSync(f).mtimeMs;
+  } catch {
+    return -1;
+  }
+};
+
+/** A config and the configs it extends by a path (a package's are left: they rarely change). */
+const configChain = (ts, config) => {
+  const out = [];
+  const visit = (f, depth) => {
+    if (depth > 8 || out.includes(f)) return;
+    out.push(f);
+    const read = ts.readConfigFile(f, ts.sys.readFile);
+    const ext = read && read.config ? read.config.extends : undefined;
+    for (const e of [].concat(ext || [])) {
+      if (typeof e !== 'string' || !(e.startsWith('.') || path.isAbsolute(e))) continue;
+      const p = path.resolve(path.dirname(f), e);
+      visit(/\.json$/i.test(p) || fs.existsSync(p) ? p : p + '.json', depth + 1);
+    }
+  };
+  visit(config, 0);
+  return out;
+};
+
+/** What a service's configs were on disk when it was built: part of its key. */
+const stampsOf = (ts, picked, nearest) => {
+  if (!picked) return [];
+  const files = configChain(ts, picked.config);
+  if (nearest && !files.includes(nearest)) files.push(nearest);
+  return files.map((f) => [f, mtimeOf(f)]);
+};
+const fresh = (s) => s.stamps.every(([f, m]) => mtimeOf(f) === m);
 
 /** The service for a request: one that already holds the file, else its config's. */
 const serviceFor = (ts, m) => {
   const want = keyOf(ts, m.file);
   for (const [k, s] of services) {
     if (s.ts === ts && s.rootKeys.has(want)) {
+      if (!fresh(s)) {
+        drop(k);
+        break;
+      }
       services.delete(k);
       services.set(k, s);
       return s;
@@ -159,21 +211,28 @@ const serviceFor = (ts, m) => {
   const picked = m.config ? pickConfig(ts, m.config, m.file) : null;
   const key = m.ts + '\0' + (picked ? keyOf(ts, picked.config) : 'inferred:' + keyOf(ts, m.dir));
   let s = services.get(key);
+  if (s && !fresh(s)) {
+    drop(key);
+    s = undefined;
+  }
   if (s) services.delete(key);
-  else s = makeService(ts, picked, m.dir);
+  else {
+    // Room first: never more programs in memory than 'servicesMax', even while building.
+    evict(servicesMax - 1);
+    s = makeService(ts, picked, m.dir);
+    s.stamps = stampsOf(ts, picked, m.config);
+  }
   services.set(key, s);
   return s;
 };
 
-const lineAt = (text, line) => {
-  let from = 0;
-  for (let i = 0; i < line; i++) {
-    const nl = text.indexOf('\n', from);
-    if (nl < 0) return '';
-    from = nl + 1;
-  }
-  const end = text.indexOf('\n', from);
-  return text.slice(from, end < 0 ? text.length : end).replace(/\r$/, '');
+/** Line 'line' (0-based) of a source file, by TypeScript's own line starts. */
+const lineAt = (ts, sf, line) => {
+  const starts = ts.getLineStarts(sf);
+  const from = starts[line];
+  if (from === undefined) return '';
+  const to = line + 1 < starts.length ? starts[line + 1] : sf.text.length;
+  return sf.text.slice(from, to).replace(/[\r\n\u2028\u2029]+$/, '');
 };
 
 const handle = (m) => {
@@ -184,8 +243,10 @@ const handle = (m) => {
   const s = serviceFor(ts, m);
   s.last = Date.now();
   const want = keyOf(ts, m.file);
-  s.overlay.clear();
-  s.overlay.set(want, { text: m.text, version: ++overlayVersion });
+  const prev = s.overlay.get(want);
+  // The same text keeps its version: TypeScript reuses the program as it is.
+  for (const k of Array.from(s.overlay.keys())) if (k !== want) s.overlay.delete(k);
+  if (!prev || prev.text !== m.text) s.overlay.set(want, { text: m.text, version: ++overlayVersion });
   if (!s.rootKeys.has(want)) {
     s.roots.push(m.file);
     s.rootKeys.add(want);
@@ -193,32 +254,34 @@ const handle = (m) => {
   if (JS_FILE.test(m.file) && !s.options.allowJs) s.options.allowJs = true;
   const defs = s.service.getDefinitionAtPosition(m.file, m.pos) || [];
   const program = s.service.getProgram();
-  evict();
+  evict(servicesMax);
   return {
     defs: defs.slice(0, 50).map((d) => {
-      const sf = program && program.getSourceFile(d.fileName);
-      const text = sf ? sf.text : ts.sys.readFile(d.fileName) || '';
-      const lc = ts.getLineAndCharacterOfPosition(
-        sf || ts.createSourceFile(d.fileName, text, ts.ScriptTarget.Latest),
-        d.textSpan.start,
-      );
+      const sf =
+        (program && program.getSourceFile(d.fileName)) ||
+        ts.createSourceFile(d.fileName, ts.sys.readFile(d.fileName) || '', ts.ScriptTarget.Latest);
+      const lc = ts.getLineAndCharacterOfPosition(sf, d.textSpan.start);
       return {
         file: d.fileName,
         line: lc.line + 1,
         column: lc.character + 1,
-        preview: lineAt(text, lc.line).trim().slice(0, 200),
+        preview: lineAt(ts, sf, lc.line).trim().slice(0, 200),
       };
     }),
   };
 };
 
-parentPort.on('message', (m) => {
-  let answer;
-  try {
-    answer = handle(m);
-  } catch (err) {
-    answer = { error: String((err && err.message) || err) };
-  }
-  parentPort.postMessage(Object.assign({ id: m.id }, answer));
-});
+if (parentPort) {
+  parentPort.on('message', (m) => {
+    let answer;
+    try {
+      answer = handle(m);
+    } catch (err) {
+      answer = { error: String((err && err.message) || err) };
+    }
+    parentPort.postMessage(Object.assign({ id: m.id }, answer));
+  });
+} else {
+  module.exports = { handle, services };
+}
 `;

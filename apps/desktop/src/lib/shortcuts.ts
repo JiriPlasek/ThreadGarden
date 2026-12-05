@@ -425,6 +425,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
       ['Alt', 'Left'],
       ['Alt', 'Right'],
     ],
+    // On macOS matched by the character "-", on any layout (`definition-keys.ts`).
     mac: [
       ['Ctrl', '-'],
       ['Ctrl', 'Shift', '-'],

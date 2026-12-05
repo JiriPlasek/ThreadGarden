@@ -11,13 +11,16 @@
  * tsconfig.json / jsconfig.json up to that top. A request waits at most
  * `TS_TIMEOUT_MS`; on a timeout, an error or no answer it falls back to
  * search, and the worker keeps building so the next one is exact. The worker
- * goes after `TS_IDLE_MS` unused, and one that hangs is stopped.
+ * goes after `TS_IDLE_MS` unused, and one that hangs is stopped. A project
+ * whose TypeScript hung, ran out of memory or crashed uses search for
+ * `TS_BENCH_MS` (logged); the next request starts a new worker.
  *
  * `files.*` stays inside the chat's folder: targets outside it (a hoisted
  * package, a sibling folder, TypeScript's own `lib.*.d.ts`) are dropped, and
  * when only those remain the answer names where they are (`outside`).
  */
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { totalmem } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import {
@@ -31,7 +34,7 @@ import { ServiceError } from '../errors.js';
 import { foldersUp, projectCodeFolders, type ProjectLookup } from './format.js';
 import type { FileIndex } from './file-index.js';
 import { isInside, resolveInProject } from './project-path.js';
-import { SEARCH_TIMEOUT_MS, searchDefinition } from './search-definition.js';
+import { LINE_BREAK, SEARCH_TIMEOUT_MS, searchDefinition } from './search-definition.js';
 import { TS_WORKER_SOURCE } from './ts-worker.js';
 
 /** How long a TypeScript answer is waited for before search answers instead. */
@@ -41,7 +44,12 @@ export const TS_IDLE_MS = 10 * 60_000;
 /** Language services kept at once (each holds a whole project's program). */
 export const TS_SERVICES_MAX = 2;
 /** A request still unanswered after this means the worker hangs: it is stopped. */
-const TS_HANG_MS = 2 * 60_000;
+export const TS_HANG_MS = 2 * 60_000;
+/**
+ * A project whose TypeScript hung, ran out of memory or crashed uses search
+ * this long, rather than being built again on every F12.
+ */
+export const TS_BENCH_MS = 10 * 60_000;
 
 const TS_EXTS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 const CONFIGS = ['tsconfig.json', 'jsconfig.json'];
@@ -54,6 +62,12 @@ export type DefinitionOptions = ProjectLookup & {
   searchTimeoutMs?: number;
   idleMs?: number;
   servicesMax?: number;
+  hangMs?: number;
+  benchMs?: number;
+  /** Where a project's TypeScript is given up on for a while is told. */
+  log?: (message: string) => void;
+  /** Starts the TypeScript worker (tests: a fake). */
+  spawn?: () => WorkerLike;
 };
 
 type TsDef = { file: string; line: number; column: number; preview: string };
@@ -67,23 +81,65 @@ type TsRequest = {
   pos: number;
 };
 
-/** The worker running language services: started on first use, stopped when idle or hung. */
-class TsWorker {
-  private worker: Worker | null = null;
+/** What `TsWorker` needs of a worker thread (a fake one in tests). */
+export type WorkerLike = {
+  on(event: 'message', fn: (m: TsAnswer & { id: number }) => void): unknown;
+  on(event: 'error', fn: (err: Error & { code?: string }) => void): unknown;
+  on(event: 'exit', fn: (code: number) => void): unknown;
+  postMessage(m: unknown): void;
+  terminate(): Promise<number>;
+  unref(): void;
+};
+
+/** Why a worker went with requests in flight: their projects use search for a while. */
+export type TsLoss = 'hang' | 'memory' | 'crash';
+
+/**
+ * The heap a worker may use: a quarter of the machine's memory, between 512
+ * MB and 1536 MB. Two big programs (the most kept) fit in 1536 MB; VS Code
+ * gives its single tsserver 3 GB, but this runs beside the service on what
+ * may be a small machine, where running out kills only the worker.
+ */
+export const tsHeapMb = (totalBytes: number = totalmem()): number =>
+  Math.round(Math.min(1536, Math.max(512, totalBytes / 1024 / 1024 / 4)));
+
+const spawnWorker = (): WorkerLike =>
+  new Worker(TS_WORKER_SOURCE, {
+    eval: true,
+    resourceLimits: { maxOldGenerationSizeMb: tsHeapMb() },
+  }) as unknown as WorkerLike;
+
+export type TsWorkerOptions = {
+  idleMs: number;
+  servicesMax: number;
+  /** A request unanswered this long means the worker hangs (default `TS_HANG_MS`). */
+  hangMs?: number;
+  /** Starts a worker (tests: a fake). */
+  spawn?: () => WorkerLike;
+  /** The worker went with requests for `projects` in flight. */
+  onLost?: (projects: string[], why: TsLoss) => void;
+};
+
+/**
+ * The worker running language services: started on first use, stopped when
+ * idle, hung, out of memory or crashed. The next request starts a new one.
+ */
+export class TsWorker {
+  private worker: WorkerLike | null = null;
   private seq = 0;
   private readonly pending = new Map<number, (a: TsAnswer) => void>();
   private idle: NodeJS.Timeout | null = null;
   private hang: NodeJS.Timeout | null = null;
-  /** When each request still unanswered (timed out or not) was sent. */
-  private readonly sent = new Map<number, number>();
+  /** Requests still unanswered (timed out or not): when sent, and for which project. */
+  private readonly sent = new Map<number, { at: number; project: string }>();
 
-  constructor(private readonly o: { idleMs: number; servicesMax: number }) {}
+  constructor(private readonly o: TsWorkerOptions) {}
 
   /** The answer, or 'timeout' after `timeoutMs` (the worker carries on with it). */
-  ask(req: TsRequest, timeoutMs: number): Promise<TsAnswer | 'timeout'> {
+  ask(req: TsRequest, timeoutMs: number, project = ''): Promise<TsAnswer | 'timeout'> {
     const worker = this.start();
     const id = ++this.seq;
-    this.sent.set(id, Date.now());
+    this.sent.set(id, { at: Date.now(), project });
     this.watch();
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -99,44 +155,58 @@ class TsWorker {
     });
   }
 
+  /** A worker is running. */
+  get running(): boolean {
+    return this.worker !== null;
+  }
+
   async close(): Promise<void> {
     const w = this.worker;
     this.stop();
     if (w) await w.terminate().catch(() => {});
   }
 
-  private start(): Worker {
+  private start(): WorkerLike {
     if (this.worker) return this.worker;
-    const w = new Worker(TS_WORKER_SOURCE, { eval: true });
+    const w = (this.o.spawn ?? spawnWorker)();
     w.unref();
-    w.on('message', (m: TsAnswer & { id: number }) => {
+    w.on('message', (m) => {
       this.sent.delete(m.id);
       this.watch();
       this.pending.get(m.id)?.(m);
       this.pending.delete(m.id);
       this.rest();
     });
-    const gone = (why: string): void => {
+    const gone = (why: string, loss: TsLoss): void => {
       if (this.worker !== w) return;
-      this.stop(why);
+      this.stop(why, loss);
     };
-    w.on('error', (err) => gone(err.message));
-    w.on('exit', () => gone('TypeScript stopped'));
+    w.on('error', (err) =>
+      err.code === 'ERR_WORKER_OUT_OF_MEMORY'
+        ? gone('TypeScript ran out of memory', 'memory')
+        : gone(err.message, 'crash'),
+    );
+    w.on('exit', () => gone('TypeScript stopped', 'crash'));
     this.worker = w;
     return w;
   }
 
-  /** Forgets the worker (it is gone or going); what waits for it gets an error. */
-  private stop(why = 'TypeScript stopped'): void {
+  /**
+   * Forgets the worker (it is gone or going); what waits for it gets an
+   * error. Lost (`loss`): the projects it was working on are reported.
+   */
+  private stop(why = 'TypeScript stopped', loss?: TsLoss): void {
     const w = this.worker;
     this.worker = null;
     if (this.idle) clearTimeout(this.idle);
     if (this.hang) clearTimeout(this.hang);
     this.idle = this.hang = null;
+    const projects = [...new Set([...this.sent.values()].map((s) => s.project))];
     this.sent.clear();
     for (const answer of this.pending.values()) answer({ error: why });
     this.pending.clear();
     if (w) void w.terminate().catch(() => {});
+    if (loss && projects.length > 0) this.o.onLost?.(projects, loss);
   }
 
   /** Stops the worker once nothing has used it for `idleMs`. */
@@ -149,30 +219,35 @@ class TsWorker {
     this.idle.unref();
   }
 
-  /** Stops the worker when its oldest request has gone unanswered for `TS_HANG_MS`. */
+  /** Stops the worker when its oldest request has gone unanswered for `hangMs`. */
   private watch(): void {
     if (this.hang) clearTimeout(this.hang);
     this.hang = null;
     if (this.sent.size === 0) return;
-    const oldest = Math.min(...this.sent.values());
+    const oldest = Math.min(...[...this.sent.values()].map((s) => s.at));
     this.hang = setTimeout(
-      () => this.stop('TypeScript took too long'),
-      Math.max(oldest + TS_HANG_MS - Date.now(), 0),
+      () => this.stop('TypeScript took too long', 'hang'),
+      Math.max(oldest + (this.o.hangMs ?? TS_HANG_MS) - Date.now(), 0),
     );
     this.hang.unref();
   }
 }
 
-/** The offset (UTF-16) of a 1-based line and column in `text`, kept inside it. */
+/**
+ * The offset (UTF-16) of a 1-based line and column in `text`, kept inside
+ * it. Lines end as TypeScript's do (CRLF, CR, LF, U+2028, U+2029).
+ */
 const offsetOf = (text: string, line: number, column: number): number => {
+  const breaks = new RegExp(LINE_BREAK.source, 'g');
   let at = 0;
   for (let i = 1; i < line; i++) {
-    const nl = text.indexOf('\n', at);
-    if (nl < 0) return text.length;
-    at = nl + 1;
+    breaks.lastIndex = at;
+    const m = breaks.exec(text);
+    if (!m) return text.length;
+    at = m.index + m[0].length;
   }
-  const end = text.indexOf('\n', at);
-  const lineEnd = end < 0 ? text.length : end;
+  breaks.lastIndex = at;
+  const lineEnd = breaks.exec(text)?.index ?? text.length;
   return Math.min(at + column - 1, lineEnd);
 };
 
@@ -216,13 +291,33 @@ const outsideName = (file: string): string => {
   return base;
 };
 
+const LOSSES: Record<TsLoss, string> = {
+  hang: 'took too long',
+  memory: 'ran out of memory',
+  crash: 'stopped',
+};
+
 export class Definitions {
   private readonly worker: TsWorker;
+  /** Projects (`typescript` + config, or folder) that use search until a time. */
+  private readonly benched = new Map<string, number>();
 
   constructor(private readonly o: DefinitionOptions) {
     this.worker = new TsWorker({
       idleMs: o.idleMs ?? TS_IDLE_MS,
       servicesMax: o.servicesMax ?? TS_SERVICES_MAX,
+      ...(o.hangMs === undefined ? {} : { hangMs: o.hangMs }),
+      ...(o.spawn ? { spawn: o.spawn } : {}),
+      onLost: (projects, why) => {
+        const ms = o.benchMs ?? TS_BENCH_MS;
+        for (const p of projects) {
+          this.benched.set(p, Date.now() + ms);
+          o.log?.(
+            `go to definition: TypeScript ${LOSSES[why]} for ${p.split('\0')[1]}; ` +
+              `search answers there for ${Math.round(ms / 60_000)} min`,
+          );
+        }
+      },
     });
   }
 
@@ -286,9 +381,16 @@ export class Definitions {
     const ts = await findTypescript(folders);
     if (!ts) return null;
     const config = await findConfig(dir, top);
+    const project = `${ts}\0${config ?? dir}`;
+    const until = this.benched.get(project);
+    if (until !== undefined) {
+      if (Date.now() < until) return null;
+      this.benched.delete(project);
+    }
     const answer = await this.worker.ask(
       { ts, config, dir, file: abs, text, pos },
       Math.max(deadline - Date.now(), 0),
+      project,
     );
     if (answer === 'timeout' || !('defs' in answer)) return null;
     const targets: FileDefinitionTarget[] = [];

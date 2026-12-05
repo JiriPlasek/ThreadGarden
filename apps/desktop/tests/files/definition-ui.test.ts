@@ -4,10 +4,12 @@ import {
   FILES_DEFINITION_CAPABILITY,
   type FileDefinitionResult,
 } from '@threadgarden/protocol';
-import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { openFile, openPanel, renderChat, typeInto } from './chat-harness';
+import ChatView from '../../src/lib/components/chat/ChatView.svelte';
+import { LOCAL } from '../layout/harness';
+import { SID, openFile, openPanel, renderChat, typeInto } from './chat-harness';
 import { editors, resetFakes } from './fake-editor';
 
 vi.mock('../../src/lib/editor/load', () => import('./fake-editor'));
@@ -116,6 +118,38 @@ describe('go to definition', () => {
     await waitFor(() => expect(a.revealedAt.at(-1)).toEqual({ line: 1, column: 14 }));
     await fireEvent.keyDown(a.textarea, { key: 'ArrowRight', code: 'ArrowRight', altKey: true });
     await waitFor(() => expect(workspace.active).toBe('file:src/b.ts'));
+  });
+
+  it('the way back survives the chat view being shown again (a chat-tab switch)', async () => {
+    const { editor, view, context, workspace } = await withA(
+      result({ targets: [B], via: 'typescript' }),
+    );
+    await f12(editor.textarea);
+    await waitFor(() => expect(editors.at(-1)?.options.path).toBe('src/b.ts'));
+    // Away to another chat and back: the view is made again.
+    view.unmount();
+    render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: SID } }, context });
+    await waitFor(() =>
+      expect(editors.findLast((e) => e.options.path === 'src/b.ts' && !e.destroyed)).toBeTruthy(),
+    );
+    const b = editors.findLast((e) => e.options.path === 'src/b.ts' && !e.destroyed)!;
+    await fireEvent.keyDown(b.textarea, { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true });
+    await waitFor(() => expect(workspace.active).toBe('file:src/a.ts'));
+  });
+
+  it('AltGr+← (Ctrl and Alt) is not back', async () => {
+    const { editor, workspace } = await withA(result({ targets: [B], via: 'typescript' }));
+    await f12(editor.textarea);
+    await waitFor(() => expect(editors.at(-1)?.options.path).toBe('src/b.ts'));
+    const b = editors.at(-1)!;
+    await fireEvent.keyDown(b.textarea, {
+      key: 'ArrowLeft',
+      code: 'ArrowLeft',
+      altKey: true,
+      ctrlKey: true,
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(workspace.active).toBe('file:src/b.ts');
   });
 
   it('a machine without it says to update, and is never asked', async () => {

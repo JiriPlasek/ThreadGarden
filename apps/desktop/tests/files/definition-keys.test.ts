@@ -91,8 +91,13 @@ describe('go to definition in the editor', () => {
   it('Alt+click is not a definition (it adds a cursor)', async () => {
     const onDefinition = vi.fn();
     const e = await mount({ onDefinition });
-    e.mouse('mousedown', 25, { altKey: true });
+    e.view.dispatch({ selection: { anchor: 3 } });
+    // CodeMirror's own click handling asks for the side too.
+    vi.spyOn(e.view, 'posAndSideAtCoords').mockReturnValue({ pos: 25, assoc: 1 });
+    e.mouse('mousedown', 25, { altKey: true, detail: 1 });
     expect(onDefinition).not.toHaveBeenCalled();
+    expect(e.state().selection.ranges.map((r) => r.head)).toEqual([3, 25]);
+    document.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
   });
 
   it('Alt+←/→ go back and forward', async () => {

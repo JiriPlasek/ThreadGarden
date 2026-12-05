@@ -3,8 +3,6 @@ import { JUMPS_MAX, JumpHistory } from '../../src/lib/files/jump-history';
 import { definitionKeyOf, nameAt } from '../../src/lib/editor/definition-keys';
 
 const at = (path: string, line = 1, column = 1) => ({ path, line, column });
-const key = (code: string, mods: Partial<KeyboardEventInit> = {}) =>
-  new KeyboardEvent('keydown', { code, key: code, ...mods });
 
 describe('JumpHistory', () => {
   it('back returns to where the jump started, forward to where it went', () => {
@@ -36,19 +34,38 @@ describe('JumpHistory', () => {
 });
 
 describe('definitionKeyOf', () => {
-  it('F12, and back and forward on Alt+←/→ (Windows and Linux)', () => {
-    expect(definitionKeyOf(key('F12'), 'other')).toBe('definition');
-    expect(definitionKeyOf(key('F12', { ctrlKey: true }), 'other')).toBeNull();
-    expect(definitionKeyOf(key('ArrowLeft', { altKey: true }), 'other')).toBe('back');
-    expect(definitionKeyOf(key('ArrowRight', { altKey: true }), 'other')).toBe('forward');
-    expect(definitionKeyOf(key('Minus', { ctrlKey: true }), 'other')).toBeNull();
+  const press = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
+
+  it('Windows and Linux: F12, Alt+← and Alt+→; AltGr+← (Ctrl+Alt) is nothing', () => {
+    expect(definitionKeyOf(press({ key: 'F12', code: 'F12' }), 'other')).toBe('definition');
+    const left = { key: 'ArrowLeft', code: 'ArrowLeft' };
+    expect(definitionKeyOf(press({ ...left, altKey: true }), 'other')).toBe('back');
+    expect(
+      definitionKeyOf(press({ key: 'ArrowRight', code: 'ArrowRight', altKey: true }), 'other'),
+    ).toBe('forward');
+    expect(definitionKeyOf(press({ ...left, altKey: true, ctrlKey: true }), 'other')).toBeNull();
+    expect(definitionKeyOf(press({ key: '-', code: 'Minus', ctrlKey: true }), 'other')).toBeNull();
   });
 
-  it('macOS: Ctrl+- and Ctrl+Shift+-, as VS Code', () => {
-    expect(definitionKeyOf(key('F12'), 'mac')).toBe('definition');
-    expect(definitionKeyOf(key('Minus', { ctrlKey: true }), 'mac')).toBe('back');
-    expect(definitionKeyOf(key('Minus', { ctrlKey: true, shiftKey: true }), 'mac')).toBe('forward');
-    expect(definitionKeyOf(key('ArrowLeft', { altKey: true }), 'mac')).toBeNull();
+  it('macOS: Ctrl+- back and Ctrl+Shift+- forward, by the key that types "-"', () => {
+    // US layout.
+    expect(definitionKeyOf(press({ key: '-', code: 'Minus', ctrlKey: true }), 'mac')).toBe('back');
+    expect(
+      definitionKeyOf(press({ key: '_', code: 'Minus', ctrlKey: true, shiftKey: true }), 'mac'),
+    ).toBe('forward');
+    // Czech layout: "-" is right of the full stop (Slash); the Minus key types "=".
+    expect(definitionKeyOf(press({ key: '-', code: 'Slash', ctrlKey: true }), 'mac')).toBe('back');
+    expect(
+      definitionKeyOf(press({ key: '_', code: 'Slash', ctrlKey: true, shiftKey: true }), 'mac'),
+    ).toBe('forward');
+    expect(definitionKeyOf(press({ key: '=', code: 'Minus', ctrlKey: true }), 'mac')).toBeNull();
+    // ⌘- (zoom out), ⌥- and Alt+← (a word left) are not back.
+    expect(definitionKeyOf(press({ key: '-', code: 'Minus', metaKey: true }), 'mac')).toBeNull();
+    expect(definitionKeyOf(press({ key: '–', code: 'Minus', altKey: true }), 'mac')).toBeNull();
+    expect(
+      definitionKeyOf(press({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }), 'mac'),
+    ).toBeNull();
+    expect(definitionKeyOf(press({ key: 'F12', code: 'F12' }), 'mac')).toBe('definition');
   });
 });
 
@@ -59,5 +76,11 @@ describe('nameAt', () => {
     expect(nameAt(text, 2, 11)).toBe('barBaz');
     expect(nameAt(text, 1, 7)).toBe('a');
     expect(nameAt(text, 1, 10)).toBeNull();
+  });
+
+  it('takes astral-plane letters whole, and counts CR and CRLF lines as the editor does', () => {
+    expect(nameAt('let 𝒳y = 1', 1, 5)).toBe('𝒳y');
+    expect(nameAt('let 𝒳y = 1', 1, 6)).toBe('𝒳y');
+    expect(nameAt('a\r\nb\rlet 𝒳 = 1', 3, 5)).toBe('𝒳');
   });
 });

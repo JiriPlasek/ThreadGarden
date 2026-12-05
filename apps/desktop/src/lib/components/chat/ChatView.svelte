@@ -81,7 +81,7 @@
   import FilePicker, { type FilePickItem } from '#lib/components/files/FilePicker.svelte';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import { askDefinition, type DefinitionAsk } from '#lib/files/definition-ask.js';
-  import { JumpHistory, type Place } from '#lib/files/jump-history.js';
+  import type { Place } from '#lib/files/jump-history.js';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { forkableMessages } from './forkable';
@@ -1087,9 +1087,6 @@
 
   // ── go to definition (desktop) ──────────────────────────────────────────
 
-  /** The chat's way back and forward through its jumps to definitions. */
-  const jumps = new JumpHistory();
-
   /** Shows a place of the chat's files: its tab comes forward with the cursor there. */
   const showPlace = (to: Place): void => {
     openTab({ kind: 'file', path: to.path }, { line: to.line, column: to.column });
@@ -1108,7 +1105,7 @@
     if ('note' in outcome) return outcome.note;
     const from: Place = { path: ask.path, line: ask.line, column: ask.column };
     const jump = (to: Place): void => {
-      jumps.jumped(from);
+      workspace.jumps.jumped(from);
       showPlace(to);
     };
     if ('open' in outcome) jump(outcome.open);
@@ -1123,11 +1120,11 @@
   };
 
   const goBack = (here: Place): void => {
-    const to = jumps.back(here);
+    const to = workspace.jumps.back(here);
     if (to) showPlace(to);
   };
   const goForward = (here: Place): void => {
-    const to = jumps.forward(here);
+    const to = workspace.jumps.forward(here);
     if (to) showPlace(to);
   };
 
