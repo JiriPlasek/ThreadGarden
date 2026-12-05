@@ -317,3 +317,19 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Status:** open; seen once.
 - **Do:** rerun the failed job. If it repeats, start the watch, wait a moment
   for it to be live, and write again until an event comes.
+
+## Windows: `chat-groups-ui.test.ts` 5 s test timeout
+
+- **Test and job:** `apps/desktop/tests/files/chat-groups-ui.test.ts` >
+  "Ctrl+\ splits the tab in front to the right; Ctrl+Alt+Left takes it back",
+  in `check (windows-latest)`.
+- **Symptom:** "Test timed out in 5000ms", at 6009 ms. The test renders a
+  whole chat through `chat-harness`, opens the Files panel and opens two files
+  with userEvent, which is slow on the Windows runner.
+- **Seen on:** `main` on push, run 47474315422 (2026-12-05).
+- **Status:** fixed by #128: the `tests/files` files
+  that render a chat and open files (`chat-groups-ui`, `claude-in-tg`,
+  `files-ui`, `format-ui`) have a 15 s test timeout, like the phone harness
+  tests.
+- **Do:** if one of them times out again, read how long it took. Near 15 s,
+  look for a slower step rather than raising the limit again.

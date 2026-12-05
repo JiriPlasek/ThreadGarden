@@ -24,6 +24,9 @@ vi.mock('../../src/lib/editor/load', () => import('./fake-editor'));
 vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
 vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
 
+// A whole chat through the harness is slow on the Windows runner (docs/ci-flakes.md).
+vi.setConfig({ testTimeout: 15_000 });
+
 beforeEach(() => resetFakes());
 afterEach(() => vi.useRealTimers());
 
