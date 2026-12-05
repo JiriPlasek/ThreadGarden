@@ -301,3 +301,30 @@ test('screenshots of groups at both levels', async ({ page }) => {
     await page.mouse.up();
   }
 });
+
+test('at its 280 px minimum, the chat’s group keeps Send inside the composer', async ({ page }) => {
+  for (const theme of ['dark', 'light'] as const) {
+    await reset();
+    await serviceCall('settings.set', { theme });
+    await page.setViewportSize({ width: 1500, height: 850 });
+    await chatAndFile(page);
+    // The divider pushed as far left as it goes: the chat's group at its minimum.
+    const box = (await dividers(page).boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(0, y, { steps: 8 });
+    await page.mouse.up();
+    const chat = pane(page, 'Chat');
+    await expect.poll(async () => Math.round((await chat.boundingBox())!.width)).toBe(280);
+    // The sample chat's cache has expired: its notice sits next to Send.
+    await expect(chat.getByRole('status').filter({ hasText: 'Cache expired' })).toBeVisible();
+    const inner = (await chat.locator('[data-composer]').boundingBox())!;
+    const send = (await chat.getByRole('button', { name: 'Send', exact: true }).boundingBox())!;
+    expect(send.x).toBeGreaterThanOrEqual(inner.x);
+    expect(send.x + send.width).toBeLessThanOrEqual(inner.x + inner.width);
+    if (SHOTS) {
+      await page.screenshot({ path: `${SHOTS}/composer-280-${theme}.png`, animations: 'disabled' });
+    }
+  }
+});

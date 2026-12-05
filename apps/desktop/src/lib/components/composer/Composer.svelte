@@ -1091,6 +1091,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={root}
+  data-composer
   class="relative rounded-lg border shadow-xs {commandMode
     ? 'border-pink-500/60 bg-pink-500/5'
     : 'bg-background'} {dragging
@@ -1232,7 +1233,8 @@
     </p>
   {/if}
 
-  <div class="flex items-center gap-1 px-2 pb-1.5">
+  <!-- Narrow (a group at its 280 px minimum): labels give way to icons, Send stays in. -->
+  <div class="@container flex items-center gap-1 px-2 pb-1.5">
     <ActionTooltip
       label="Attach images (or paste / drop them)"
       combos={shortcut('composer-paste').combos}
@@ -1241,7 +1243,7 @@
         <button
           {...props}
           type="button"
-          class="text-muted-foreground hover:text-foreground hover:bg-muted flex size-7 items-center justify-center rounded-md"
+          class="text-muted-foreground hover:text-foreground hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
           aria-label="Attach images"
           onclick={() => fileInput?.click()}
         >
@@ -1288,11 +1290,12 @@
           <button
             {...props}
             type="button"
-            class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs"
+            class="hover:bg-muted flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs"
             aria-keyshortcuts={ariaKeyShortcuts(stopKeys)}
             onclick={onInterrupt}
           >
-            <SquareIcon class="size-3.5 fill-current" aria-hidden="true" /> Stop
+            <SquareIcon class="size-3.5 fill-current" aria-hidden="true" />
+            <span class="@max-[20rem]:sr-only">Stop</span>
           </button>
         {/snippet}
       </ActionTooltip>
@@ -1300,7 +1303,7 @@
     {#if limited && onSchedule && resetAt !== undefined && !editing && !commandMode}
       <button
         type="button"
-        class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs disabled:opacity-40"
+        class="hover:bg-muted flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs disabled:opacity-40"
         title="Send this message once the usage limit resets ({clockTime(resetAt)})"
         disabled={sending || empty}
         onclick={() =>
@@ -1308,18 +1311,19 @@
             async (v, imgs) => (await onSchedule?.(v, imgs, { whenLimitResets: true })) ?? false,
           )}
       >
-        <ClockIcon class="size-3.5" aria-hidden="true" /> Send when the limit resets
+        <ClockIcon class="size-3.5" aria-hidden="true" />
+        <span class="@max-[20rem]:sr-only">Send when the limit resets</span>
       </button>
     {/if}
     {#if cacheNotice && !editing}
       <span
-        class="shrink-0 text-[0.6875rem] font-medium text-amber-900 dark:text-amber-200"
+        class="min-w-0 truncate text-[0.6875rem] font-medium text-amber-900 dark:text-amber-200"
         role="status"
-        title="The prompt cache has expired: the next message sends the whole conversation again, uncached"
+        title="{cacheNotice}: the prompt cache has expired, so the next message sends the whole conversation again, uncached"
         >{cacheNotice}</span
       >
     {/if}
-    <div class="flex items-center">
+    <div class="flex shrink-0 items-center">
       <ActionTooltip label={sendLabel} combos={sendKeys}>
         {#snippet children({ props })}
           <button

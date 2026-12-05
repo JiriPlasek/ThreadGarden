@@ -274,6 +274,50 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Status:** open; the rerun passed.
 - **Do:** rerun the failed job.
 
+## Windows: `analytics.test.ts` "rejects an unknown range"
+
+- **Test and job:** `packages/service/test/server/analytics.test.ts` "rejects
+  an unknown range", in `check (windows-latest)`.
+- **Symptom:** not kept: the failed run isn't among the branches' runs in
+  `gh run list` any more. The test starts a whole service and waits up to 5 s
+  (`eventually`) for the indexer to list the 30 mock chats before its one
+  check (`analytics.get` with range `14d`); on a slow runner that wait is the
+  likely part to run out.
+- **Seen on:** the 0.15.0 work (2026-12-04/05), a change with no analytics
+  code.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, the test doesn't need the
+  indexed chats: check the range before waiting for them.
+
+## macOS: `machines-settings.test.ts` "forgets the code and the error on every way of closing"
+
+- **Test and job:** `apps/desktop/tests/layout/machines-settings.test.ts`
+  "forgets the code and the error on every way of closing", in
+  `check (macos-latest)`.
+- **Symptom:** `Test timed out in 5000ms`. The test opens Add machine, pairs,
+  waits for the error and closes the dialog, twice (Cancel, then Esc), with a
+  `userEvent` step each time.
+- **Seen on:** PR #126 (`feat/editor-groups`, 62d97f6d, 2026-12-05), a change
+  that doesn't touch Settings; the next commit passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give the test a longer timeout
+  (it does two rounds of dialog steps) rather than looking for a bug.
+
+## macOS: `watch.test.ts` "tells the connection when a watched file changes"
+
+- **Test and job:** `packages/service/test/files/watch.test.ts` "tells the
+  connection when a watched file changes, is deleted and comes back", in
+  `check (macos-latest)`.
+- **Symptom:** `Error: timed out waiting` (watch.test.ts:45) after 10 s: the
+  first change to the watched file never arrived as `files.changed`.
+- **Seen on:** PR #125 (`feat/editor-keys-icons`, b9027f79, 2026-12-05), a
+  change with no service code; the next commit passed.
+- **Cause (likely):** macOS's file events (FSEvents) can come late or be
+  merged on a busy runner, and the test writes right after the watch starts.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, start the watch, wait a moment
+  for it to be live, and write again until an event comes.
+
 ## Windows: `chat-groups-ui.test.ts` 5 s test timeout
 
 - **Test and job:** `apps/desktop/tests/files/chat-groups-ui.test.ts` >
