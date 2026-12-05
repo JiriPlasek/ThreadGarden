@@ -1514,11 +1514,17 @@ Desktop only: the phone shows no blame.
 - **The service** (`packages/service/src/files/blame.ts`): `files.blame
   {sessionId, path}` runs `git blame --porcelain` on the file as it is on
   disk, by git's full path (`gitWith`) with `cleanEnv`, `-c safe.directory=`
-  (as format on save), `--literal-pathspecs` and `-c blame.ignoreRevsFile=`,
-  in the file's own folder (a repo nested in the chat's folder counts). 5 s
-  per git call (`BLAME_TIMEOUT_MS`); a failure or timeout is `BLAME_FAILED`
-  with git's reason. One `git show` per 100 commits adds their full messages.
-- **The answer:** `lines` (one `{commit}` per line, `null` for a line not
+  (as format on save) and `--literal-pathspecs`, in the file's own folder (a
+  repo nested in the chat's folder counts). 5 s per git call
+  (`BLAME_TIMEOUT_MS`); a failure or timeout is `BLAME_FAILED` with git's own
+  words (`gitDetail`: the first line of its stderr). A `blame.ignoreRevsFile`
+  the repo lacks (a global `.git-blame-ignore-revs`) makes git stop with
+  "could not open object name list": blame runs again with
+  `--no-ignore-revs-file`, which drops the list. One `git show
+  --no-show-signature` per 100 commits adds their full messages.
+- **The answer:** `version` (the file's version as `files.read` gives it; a
+  file saved while it is blamed is blamed once more), `lines` (one `{commit}`
+  per line, `null` for a line not
   committed yet) and `commits` (each commit's author, email, time in ms,
   summary and message once). No blame is an answer, not an error: `noBlame`
   is `not-repo`, `untracked` (git doesn't track it, or the repo has no commit
@@ -1527,12 +1533,20 @@ Desktop only: the phone shows no blame.
 - **Cached** by file (its real path, size and mtime) and HEAD, 64 files: the
   same file at the same commit is answered without running blame. No-blame
   answers and failures aren't kept.
-- **The app** (`lib/files/file-doc.svelte.ts`): a file tab asks once per
-  version (a save asks again), keeping the saved text the answer describes.
-  The editor (`lib/editor/blame.ts`, in the lazy editor chunk) keeps the
-  changes from that text to its own (a diff when blame comes, then each edit
-  composed on), so a line moved by unsaved edits keeps its commit, and a line
-  that differs from its saved one reads "You · not committed yet".
+- **The app** (`lib/files/file-doc.svelte.ts`): a file tab asks when it
+  shows and for each new version (a save), keeping the saved text the answer
+  describes; an answer about another version than the one read is dropped.
+  A commit changes blame, not the file, so it asks again when the window gets
+  the focus back, when a turn ends (`ChatView`), and when the Files panel
+  asks for the chat's changes again (`FilesBrowser`'s `onChanges`: a turn's
+  end, Refresh); the service's cache keeps that cheap.
+- **Unsaved edits** (`lib/editor/blame.ts`, in the lazy editor chunk): the
+  editor keeps the changes from the saved text to its own (a diff when blame
+  comes, then each edit composed on). The stretch of lines they touch is
+  matched to the saved lines by a line diff, so a line moved by edits keeps
+  its commit, a deleted line takes nothing from its neighbours, and a line
+  that matches none (typed, changed, a duplicated line's second copy) reads
+  "You · not committed yet".
 - **Inline:** faint text at the end of the cursor's line, "‹author›, ‹age›
   ago · ‹title›", once the cursor rests there 150 ms. Setting "Show blame on
   the current line" (`files.blameInline` in `uiState`, on by default).
@@ -1542,7 +1556,12 @@ Desktop only: the phone shows no blame.
   (rank in the file, newest strongest). A `gutter` with `lineMarker`, so only
   the lines on screen are drawn, and each line's blame is memoised.
 - **The card:** hovering the inline text or a gutter entry shows the short
-  hash with Copy, the author and email, the date and the full message.
+  hash with Copy, the author and email, the date and the full message. From
+  the keyboard, Alt+B (⌥⌘B on macOS; `file-blame-card`) opens it for the
+  cursor's line with Copy focused, and Esc goes back to the editor. B for
+  blame, the same shape as Add to chat's Alt+K: never Ctrl+Alt+B, which is
+  AltGr+B on Windows and types `{` on Czech, and Option+B alone types on
+  macOS.
 - **No blame:** a machine without `files-blame` is never asked, and the
   toggle says "Update Threadgarden on ‹machine› for blame"; a file with
   `noBlame` (or a failure) says why there. The phone's core refuses

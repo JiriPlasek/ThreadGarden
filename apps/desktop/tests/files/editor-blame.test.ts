@@ -5,6 +5,7 @@
  * on hover, and the gutter (the first line of each run of a commit).
  */
 import type { FileBlame } from '@threadgarden/protocol';
+import { undo } from '@codemirror/commands';
 import { EditorView } from '@codemirror/view';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEditor, type EditorOptions } from '../../src/lib/editor/editor';
@@ -30,6 +31,7 @@ const BO_AT = Date.now() - 3 * DAY;
 /** Ana wrote the first two lines, Bo the last two. */
 const TEXT = 'one\ntwo\nthree\nfour\n';
 const BLAME: FileBlame = {
+  version: 'v0',
   lines: [{ commit: ANA }, { commit: ANA }, { commit: BO }, { commit: BO }],
   commits: {
     [ANA]: {
@@ -174,6 +176,73 @@ describe('blame on the cursor line', () => {
     e.cursorTo(3);
     await new Promise((r) => setTimeout(r, 300));
     expect(e.inline()).toHaveLength(0);
+  });
+});
+
+describe('blame through line edits', () => {
+  const BO_TEXT = 'Bo Wobbletron, 3d ago · Shout three';
+  const ANA_TEXT = 'Ana Wobble, 1mo ago · Add greet';
+  const at = async (e: Awaited<ReturnType<typeof editor>>, line: number) => {
+    e.cursorTo(line);
+    return (await e.shown()).text;
+  };
+
+  it('deleting a whole line leaves the next line its commit', async () => {
+    const e = await editor();
+    const doc = e.view.state.doc;
+    e.view.dispatch({ changes: { from: doc.line(2).from, to: doc.line(3).from } });
+    expect(await at(e, 2)).toBe(BO_TEXT);
+    expect(await at(e, 1)).toBe(ANA_TEXT);
+    expect(await at(e, 3)).toBe(BO_TEXT);
+  });
+
+  it('undo puts every line back with its commit', async () => {
+    const e = await editor();
+    const doc = e.view.state.doc;
+    e.view.dispatch({ changes: { from: doc.line(2).from, to: doc.line(3).from } });
+    e.view.dispatch({ changes: { from: 0, insert: 'new\n' } });
+    undo(e.view);
+    undo(e.view);
+    expect(e.view.state.doc.toString()).toBe(TEXT);
+    expect(await at(e, 2)).toBe(ANA_TEXT);
+    expect(await at(e, 3)).toBe(BO_TEXT);
+  });
+
+  it('a duplicated line: one copy keeps the commit, the other is not committed yet', async () => {
+    const e = await editor();
+    e.view.dispatch({ changes: { from: e.view.state.doc.line(3).from, insert: 'three\n' } });
+    const copies = [await at(e, 3), await at(e, 4)].sort();
+    expect(copies).toEqual([BO_TEXT, 'You · not committed yet']);
+    expect(await at(e, 5)).toBe(BO_TEXT);
+  });
+});
+
+describe('the card from the keyboard', () => {
+  const press = (target: Element, key: string, init: KeyboardEventInit = {}) =>
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }),
+    );
+
+  it("Alt+B opens the cursor line's card with Copy focused; Esc goes back to the editor", async () => {
+    const e = await editor();
+    e.cursorTo(3);
+    e.handle.focus();
+    const content = e.parent.querySelector('.cm-content')!;
+    press(content, 'b', { code: 'KeyB', altKey: true });
+    const copy = await vi.waitFor(() => {
+      const b = e.parent.querySelector<HTMLButtonElement>(
+        '.cm-blame-card button[aria-label="Copy commit hash"]',
+      );
+      expect(b).not.toBeNull();
+      return b!;
+    });
+    expect(e.parent.querySelector('.cm-blame-card')?.textContent).toContain('Bo Wobbletron');
+    await vi.waitFor(() => expect(document.activeElement).toBe(copy));
+    press(copy, 'Escape');
+    await vi.waitFor(() => expect(e.parent.querySelector('.cm-blame-card')).toBeNull());
+    expect(e.view.hasFocus).toBe(true);
+    // Never types into the file.
+    expect(e.view.state.doc.toString()).toBe(TEXT);
   });
 });
 

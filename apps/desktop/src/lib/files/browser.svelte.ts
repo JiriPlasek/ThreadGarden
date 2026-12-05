@@ -63,10 +63,12 @@ export class FilesBrowser {
   filter = $state('');
 
   private readonly api: () => Api | null;
+  private readonly onChanges: () => void;
 
-  constructor(o: { api: () => Api | null; sessionId: string }) {
+  constructor(o: { api: () => Api | null; sessionId: string; onChanges?: () => void }) {
     this.api = o.api;
     this.sessionId = o.sessionId;
+    this.onChanges = o.onChanges ?? (() => {});
   }
 
   /** Lists the project's folder unless it is listed already. */
@@ -108,6 +110,7 @@ export class FilesBrowser {
       this.changes = await api.request('files.changes', { sessionId: this.sessionId });
       this.changesProblem = null;
       this.changesStatus = 'ready';
+      this.onChanges();
     } catch (err) {
       this.changesProblem = problemOf(err);
       this.changesStatus = 'error';

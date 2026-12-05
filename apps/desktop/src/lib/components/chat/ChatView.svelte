@@ -836,6 +836,14 @@
   // ── Activity and Files panels ──────────────────────────────────────────
 
   const workspace = $derived(workspaces.of(chatKey(ref)));
+  // A turn ended: Claude may have committed, so open files' blame is asked again.
+  let lastTurnStatus: string | undefined;
+  $effect(() => {
+    const status = chat?.status;
+    const was = lastTurnStatus;
+    lastTurnStatus = status;
+    if (was === 'working' && status !== 'working') untrack(() => workspace.refreshBlame());
+  });
   /** The chat's own tabs in more than one group (never on the phone). */
   const grouped = $derived(!isPhone && workspace.layout.isSplit);
   /**

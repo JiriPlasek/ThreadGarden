@@ -32,6 +32,7 @@ beforeEach(() => resetFakes());
 const BLAMES = ['remote', FILES_CAPABILITY, FILES_BLAME_CAPABILITY];
 const ANA = 'a'.repeat(40);
 const BLAME: FileBlame = {
+  version: 'v0',
   lines: [{ commit: ANA }],
   commits: {
     [ANA]: {
@@ -46,7 +47,9 @@ const BLAME: FileBlame = {
 
 const chat = async (o: { capabilities?: string[]; blame?: () => FileBlame } = {}) => {
   const env = await renderChat({ capabilities: o.capabilities ?? BLAMES });
-  env.server.handlers['files.blame'] = o.blame ?? (() => BLAME);
+  // The fake service's versions count saves: blame says the version on disk now.
+  env.server.handlers['files.blame'] =
+    o.blame ?? (() => ({ ...BLAME, version: `v${env.server.calls('files.write').length}` }));
   return env;
 };
 
@@ -120,13 +123,67 @@ describe('blame in a file tab', () => {
 
   it('a file without blame: the toggle says why', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-    await chat({ blame: () => ({ lines: [], commits: {}, noBlame: 'untracked' }) });
+    await chat({ blame: () => ({ version: 'v0', lines: [], commits: {}, noBlame: 'untracked' }) });
     await openPanel(user);
     await openFile(user, 'src/a.ts');
     const toggle = await screen.findByRole('button', {
       name: "No blame: git doesn't track this file",
     });
     expect(toggle.getAttribute('aria-disabled')).toBe('true');
+  });
+});
+
+describe('blame kept up to date', () => {
+  it('a turn that ends asks again: a file Claude just committed gets its blame', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    let committed = false;
+    const { server } = await chat({
+      blame: () =>
+        committed ? BLAME : { version: 'v0', lines: [], commits: {}, noBlame: 'untracked' },
+    });
+    await openPanel(user);
+    const ed = await openFile(user, 'src/a.ts');
+    await screen.findByRole('button', { name: "No blame: git doesn't track this file" });
+    const asked = server.calls('files.blame').length;
+    committed = true;
+    server.push('chat.status', { sessionId: 's1', seq: 2, status: 'working' });
+    await new Promise((r) => setTimeout(r, 20));
+    server.push('chat.status', { sessionId: 's1', seq: 3, status: 'idle' });
+    await waitFor(() => expect(server.calls('files.blame').length).toBeGreaterThan(asked));
+    await waitFor(() => expect(ed.blame?.data).toEqual(BLAME));
+    expect(screen.getByRole('button', { name: 'Blame' })).toBeTruthy();
+  });
+
+  it("the chat's changes asked again (Refresh) ask for blame again", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await chat();
+    await openPanel(user);
+    await openFile(user, 'src/a.ts');
+    await waitFor(() => expect(server.calls('files.blame').length).toBeGreaterThan(0));
+    const asked = server.calls('files.blame').length;
+    await user.click(screen.getByRole('button', { name: 'Refresh files' }));
+    await waitFor(() => expect(server.calls('files.blame').length).toBe(asked + 1));
+  });
+
+  it('the window getting the focus back asks again', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await chat();
+    await openPanel(user);
+    await openFile(user, 'src/a.ts');
+    await waitFor(() => expect(server.calls('files.blame').length).toBeGreaterThan(0));
+    const asked = server.calls('files.blame').length;
+    window.dispatchEvent(new FocusEvent('focus'));
+    await waitFor(() => expect(server.calls('files.blame').length).toBe(asked + 1));
+  });
+
+  it('an answer about another version of the file than the one read is dropped', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await chat({ blame: () => ({ ...BLAME, version: 'v7' }) });
+    await openPanel(user);
+    const ed = await openFile(user, 'src/a.ts');
+    await waitFor(() => expect(server.calls('files.blame').length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ed.blame).toBeNull();
   });
 });
 

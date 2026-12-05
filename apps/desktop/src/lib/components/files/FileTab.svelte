@@ -225,14 +225,21 @@
     editor?.setWrap(wrap);
   });
 
-  // Blame for the file as saved: asked once per version (a save asks again).
+  // Blame for the file as saved: asked when the tab shows and for each new
+  // version (a save). Shown again, it is asked again: a commit meanwhile
+  // changes blame, not the file (the machine keeps its answers, so it's cheap).
   $effect(() => {
     const e = editor;
     const version = doc.version;
     const disk = doc.disk;
     if (!e || isPhone || !doc.blameSupported || version === null || disk !== 'same') return;
-    untrack(() => void doc.loadBlame());
+    untrack(() => void doc.loadBlame({ again: true }));
   });
+
+  /** The window has the focus again: something outside may have committed. */
+  const onWindowFocus = (): void => {
+    if (editor && !isPhone) doc.refreshBlame();
+  };
 
   $effect(() => {
     const e = editor;
@@ -291,7 +298,7 @@
     'bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 text-xs';
 </script>
 
-<svelte:window onkeydown={onWindowKey} />
+<svelte:window onkeydown={onWindowKey} onfocus={onWindowFocus} />
 
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-file-tab={doc.path}>
   <div

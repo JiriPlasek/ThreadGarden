@@ -211,16 +211,19 @@ export class FileDoc {
   }
 
   /**
-   * Asks the chat's machine who last changed each line of the file as saved,
-   * once per version; quietly does nothing on a machine without blame, or
-   * while the file on disk isn't the one the edits apply to.
+   * Asks the chat's machine who last changed each line of the file as saved:
+   * once per version, or again with `again` (a commit changes blame, not the
+   * file). Quietly does nothing on a machine without blame, or while the
+   * file on disk isn't the one the edits apply to. An answer about another
+   * version of the file than the one the edits apply to is dropped.
    */
-  loadBlame = async (): Promise<void> => {
+  loadBlame = async (o: { again?: boolean } = {}): Promise<void> => {
     const api = this.api();
     const version = this.version;
     if (!api || !this.canBlame() || this.status !== 'ready' || this.kind !== 'text') return;
     if (version === null || this.disk !== 'same' || this.overwrite !== undefined) return;
-    if (this.blame?.version === version || this.blaming === version) return;
+    if (this.blaming === version) return;
+    if (!o.again && this.blame?.version === version) return;
     this.blaming = version;
     const base = this.base;
     const gen = this.machineGen;
@@ -228,6 +231,8 @@ export class FileDoc {
       const data = await api.request('files.blame', { sessionId: this.sessionId, path: this.path });
       // Saved, reloaded or moved meanwhile: the answer may be about another text.
       if (gen !== this.machineGen || this.version !== version || this.base !== base) return;
+      // Blamed another version than the one read (saved since by someone else).
+      if (data.version !== version) return;
       this.blame = { data, base, version };
       this.blameProblem = null;
     } catch (err) {
@@ -238,6 +243,15 @@ export class FileDoc {
     } finally {
       if (this.blaming === version) this.blaming = null;
     }
+  };
+
+  /**
+   * Blame may be stale without the file changing (a commit, a file newly
+   * added to git): asks again, if it was asked before. The machine keeps
+   * its answers, so this is cheap.
+   */
+  refreshBlame = (): void => {
+    if (this.blame || this.blameProblem !== null) void this.loadBlame({ again: true });
   };
 
   dismissFormatNote = (): void => {

@@ -246,7 +246,7 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         // Before the line numbers: its gutter goes left of them.
         blameGutterSlot.of(gutterOf(blameGutterOn)),
         basics(),
-        blameCore,
+        blameCore(),
         blameTheme,
         blameInlineSlot.of(inlineOf(inline)),
         history(),

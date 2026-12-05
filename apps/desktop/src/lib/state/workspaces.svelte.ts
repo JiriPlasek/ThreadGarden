@@ -185,8 +185,15 @@ export class Workspace {
     return (this.browser ??= new FilesBrowser({
       api: () => this.owner.apiFor(this.machineId),
       sessionId: this.sessionId,
+      // What the chat changed was asked again (a turn ended, Refresh): it may have committed.
+      onChanges: () => this.refreshBlame(),
     }));
   }
+
+  /** Asks again for the blame of every open file that has it (a commit may have changed it). */
+  refreshBlame = (): void => {
+    for (const doc of this.docs.values()) doc.refreshBlame();
+  };
 
   /**
    * Where a file opened from the chat goes: the most recently focused group
