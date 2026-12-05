@@ -165,13 +165,13 @@ describe('the chat in a group', () => {
     workspace.openFromChat({ kind: 'file', path: 'src/a.ts' }, { line: 3, endLine: 5 });
     await waitFor(() => expect(labels()).toEqual(['Chat', 'src/a.ts']));
     const ed = await editorOf('src/a.ts');
-    await waitFor(() => expect(ed.reveals).toEqual([[3, 5]]));
+    await waitFor(() => expect(ed.revealed).toEqual([{ from: 3, to: 5 }]));
     // Moved to another group (its editor made again): not asked again.
     workspace.moveToGroup(A, workspace.layout.groupOf(CHAT_TAB)!);
     await waitFor(() => expect(labels()).toEqual(['src/a.ts', 'README.md']));
     const again = await editorOf('src/a.ts');
     expect(again).not.toBe(ed);
-    expect(again.reveals).toEqual([]);
+    expect(again.revealed).toEqual([]);
   });
 
   it("Esc in a file group does not stop the chat's turn; in the chat it does", async () => {

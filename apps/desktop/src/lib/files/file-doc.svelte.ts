@@ -87,14 +87,15 @@ export class FileDoc {
   /** Where the tab was scrolled to. */
   scrollTop = 0;
   /**
-   * Lines to bring into view and select once the editor shows them (a file
-   * opened from the chat at a line); `seq` tells one request from the next.
+   * Lines to show once the editor is there (a suggestion card or a path link
+   * from the chat); the tab clears it when shown. A new object each time, so
+   * the same lines asked again show again.
    */
-  reveal = $state.raw<{ line: number; endLine?: number; seq: number } | null>(null);
+  reveal = $state.raw<{ from: number; to: number } | null>(null);
 
-  /** Asks the editor to show and select these lines (see `reveal`). */
-  revealLines = (at: { line: number; endLine?: number }): void => {
-    this.reveal = { ...at, seq: (this.reveal?.seq ?? 0) + 1 };
+  /** Asks the tab to scroll to lines `from`…`to` and highlight them. */
+  revealLines = (from: number, to = from): void => {
+    this.reveal = { from, to: Math.max(from, to) };
   };
 
   /** The text as read (plain line breaks). */

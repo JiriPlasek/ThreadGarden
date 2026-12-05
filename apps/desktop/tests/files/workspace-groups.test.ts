@@ -67,7 +67,7 @@ describe('files opened from the chat', () => {
     w.activate(CHAT_TAB);
     w.openFromChat({ kind: 'file', path: 'a.ts' }, { line: 12, endLine: 14 });
     expect(shape(w.layout.root)).toEqual({ row: ['chat *a.ts', '*b.ts'] });
-    expect(w.doc(a)!.reveal).toMatchObject({ line: 12, endLine: 14 });
+    expect(w.doc(a)!.reveal).toEqual({ from: 12, to: 14 });
   });
 
   it('a file opened in the focused group goes there (Ctrl+P in a file group)', () => {

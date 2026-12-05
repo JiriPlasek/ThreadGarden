@@ -56,6 +56,21 @@ describe('FileWatches', () => {
     expect((got.at(-1)?.data as { version: string }).version).toMatch(/:7:/);
   });
 
+  it("lists a chat's open paths across its connections, once each", async () => {
+    const root = tmpProject();
+    put(root, 'a/x.ts');
+    put(root, 'b/y.ts');
+    const w = newWatches();
+    await w.set('c1', () => {}, 's1', root, ['a/x.ts', 'b/y.ts']);
+    await w.set('c2', () => {}, 's1', root, ['a/x.ts', 'missing/z.ts']);
+    await w.set('c2', () => {}, 's2', root, ['b/y.ts']);
+    expect(w.openPaths('s1')).toEqual(['a/x.ts', 'b/y.ts']);
+    expect(w.openPaths('s2')).toEqual(['b/y.ts']);
+    expect(w.openPaths('s3')).toEqual([]);
+    w.drop('c1');
+    expect(w.openPaths('s1')).toEqual(['a/x.ts']);
+  });
+
   it('watches a file that does not exist yet, but refuses a path outside the folder', async () => {
     const root = tmpProject();
     put(root, 'src/.keep');

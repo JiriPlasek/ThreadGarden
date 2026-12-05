@@ -196,6 +196,21 @@ describe('LiveSession', () => {
     });
   });
 
+  it("starts every process in Threadgarden: its tools see the chat's open tabs", () => {
+    const asked: string[] = [];
+    const { adapter, opts } = setup({
+      openTabs: (id) => {
+        asked.push(id);
+        return ['src/a.ts'];
+      },
+    });
+    const s = LiveSession.create('/work/proj', { text: 'hi', images: [] }, opts);
+    const tg = adapter.lastSession().options.threadgarden;
+    expect(tg).toBeDefined();
+    expect(tg!.openTabs()).toEqual(['src/a.ts']);
+    expect(asked).toEqual([s.sessionId]);
+  });
+
   it('sends text-only input without an empty image list and images-only without an empty text block', () => {
     const { adapter, opts } = setup();
     LiveSession.create('/p', { text: 'just text' }, opts);

@@ -188,6 +188,18 @@ export class FileWatches {
     return { dir: root, key: fold(below.split(path.sep).join('/')) };
   }
 
+  /**
+   * The paths of a chat's files some connection has open (its file and diff
+   * tabs), once each and sorted: the `threadgarden` tools' `open_tabs`.
+   */
+  openPaths(sessionId: string): string[] {
+    const paths = new Set<string>();
+    for (const chats of this.clients.values()) {
+      for (const rel of chats.get(sessionId)?.keys() ?? []) paths.add(rel);
+    }
+    return [...paths].sort();
+  }
+
   /** A connection closed: everything it watched stops. */
   drop(clientId: string): void {
     const chats = this.clients.get(clientId);

@@ -233,6 +233,11 @@ export type LiveSessionDeps = {
    * target keeps its history's folder until the history is gone.
    */
   readableDirs?: (sessionId: string) => string[] | undefined;
+  /**
+   * The paths of the chat's files open in Threadgarden (its connections'
+   * `files.watch` sets), for the `threadgarden` tools' `open_tabs`.
+   */
+  openTabs?: (sessionId: string) => readonly string[];
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -1089,6 +1094,7 @@ export class LiveSession {
       env,
       claudePath,
       canUseTool: this.canUseTool,
+      threadgarden: { openTabs: () => this.deps.openTabs?.(this.id) ?? [] },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
       ...this.chosen,

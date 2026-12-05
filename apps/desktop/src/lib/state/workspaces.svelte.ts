@@ -217,7 +217,7 @@ export class Workspace {
    */
   openFromChat = (tab: NewTab, at?: LineRange): string => {
     const id = this.open(tab, { group: this.lastEditorGroup ?? this.layout.groupOf(CHAT_TAB)! });
-    if (at && tab.kind === 'file') this.docs.get(id)?.revealLines(at);
+    if (at && tab.kind === 'file') this.docs.get(id)?.revealLines(at.line, at.endLine);
     return id;
   };
 
