@@ -142,19 +142,25 @@ describe('protocol 17: blame a file', () => {
       message: 'Add greet\n\nWith a test.',
     };
     const r = m.result.parse({
+      version: 'v1',
       lines: [{ commit: 'c1' }, { commit: null }],
       commits: { c1: commit },
     });
     expect(r.lines[1]!.commit).toBeNull();
+    expect(m.result.safeParse({ lines: [], commits: {} }).success).toBe(false);
     expect(r.commits.c1).toEqual(commit);
   });
 
   it('says why a file has no blame', () => {
     const m = methods['files.blame'];
     for (const noBlame of ['not-repo', 'untracked', 'binary', 'too-large'] as const) {
-      expect(m.result.parse({ lines: [], commits: {}, noBlame }).noBlame).toBe(noBlame);
+      expect(m.result.parse({ version: 'v1', lines: [], commits: {}, noBlame }).noBlame).toBe(
+        noBlame,
+      );
     }
-    expect(m.result.safeParse({ lines: [], commits: {}, noBlame: 'nope' }).success).toBe(false);
+    expect(
+      m.result.safeParse({ version: 'v1', lines: [], commits: {}, noBlame: 'nope' }).success,
+    ).toBe(false);
   });
 
   it('has its capability and error code', () => {

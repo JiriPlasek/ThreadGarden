@@ -8,19 +8,24 @@
  * a repo nested in the chat's folder counts too. Every call empties
  * `safe.directory` (as format on save does: git refuses a repo someone else
  * owns, even with `safe.directory=*` set) and reads paths literally (a file
- * named `*.ts` is that file, not a pattern).
+ * named `*.ts` is that file, not a pattern). A `blame.ignoreRevsFile` the
+ * repo lacks (a global `.git-blame-ignore-revs`, say) makes git blame stop:
+ * it is run again with `--no-ignore-revs-file`, which drops the list.
  *
  * No blame (`noBlame`, never an error): outside a repo, a file git doesn't
  * track (or a repo with no commit yet), a binary file (a NUL in its first
  * 8 KB) or one past `FILE_BLAME_MAX`. git that fails or takes longer than
- * `BLAME_TIMEOUT_MS` is `BLAME_FAILED` with git's reason.
+ * `BLAME_TIMEOUT_MS` is `BLAME_FAILED` with git's own words when it said
+ * some. Every answer says which version of the file it describes (as
+ * `files.read` versions it); a file that changes while it is blamed is
+ * blamed once more.
  *
  * Answers are kept by file (its size and mtime) and HEAD: the same file at
  * the same commit is answered again without running blame. Each line's
  * commit is a key of `commits`, which holds each commit's details once, its
  * full message included (one `git show` for up to `SHOW_BATCH` commits).
  */
-import { open, stat } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import {
   FILES_ERRORS,
@@ -29,7 +34,8 @@ import {
   type FileBlame,
 } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
-import { gitWith, type Git } from '../power/push-check.js';
+import { gitDetail, gitWith, type Git } from '../power/push-check.js';
+import { currentVersion, versionOf } from './content.js';
 import { fsFailure, resolveInProject } from './project-path.js';
 
 /** The longest one git call may take. */
@@ -53,24 +59,49 @@ export type BlameOptions = {
   maxBytes?: number;
 };
 
-const none = (noBlame: NonNullable<FileBlame['noBlame']>): FileBlame => ({
+const none = (version: string, noBlame: NonNullable<FileBlame['noBlame']>): FileBlame => ({
+  version,
   lines: [],
   commits: {},
   noBlame,
 });
 
+/** `BLAME_FAILED`, in git's own words when it said some ("git failed" alone says nothing). */
 const failed = (err: unknown): ServiceError =>
-  new ServiceError(FILES_ERRORS.blameFailed, err instanceof Error ? err.message : String(err));
+  new ServiceError(
+    FILES_ERRORS.blameFailed,
+    gitDetail(err) ?? (err instanceof Error ? err.message : String(err)),
+  );
 
-/** Whether the file's first bytes hold a NUL. */
-const looksBinary = async (abs: string): Promise<boolean> => {
-  const fh = await open(abs, 'r');
+/** git blame stopped at a `blame.ignoreRevsFile` that isn't there. */
+const NO_IGNORE_LIST = /could not open object name list/i;
+
+/**
+ * The file as it is now: its size, mtime and version, and whether it looks
+ * binary (a NUL early on). Read only up to `max`; a bigger one is versioned
+ * as `files.read`'s change notices do.
+ */
+const look = async (
+  abs: string,
+  rel: string,
+  max: number,
+): Promise<{ size: number; mtimeMs: number; version: string; binary: boolean } | 'too-large'> => {
+  const fh = await open(abs, 'r').catch((err: unknown) => {
+    throw fsFailure(err, rel);
+  });
   try {
-    const buf = Buffer.alloc(SNIFF_BYTES);
-    const { bytesRead } = await fh.read(buf, 0, SNIFF_BYTES, 0);
-    return buf.subarray(0, bytesRead).includes(0);
+    const s = await fh.stat();
+    if (!s.isFile()) throw new ServiceError(FILES_ERRORS.notAFile, `${rel} isn't a file`);
+    if (s.size > max) return 'too-large';
+    const data = await fh.readFile();
+    return {
+      size: s.size,
+      mtimeMs: s.mtimeMs,
+      version: versionOf(data, s.mtimeMs),
+      binary: data.subarray(0, SNIFF_BYTES).includes(0),
+    };
   } finally {
-    await fh.close();
+    await fh.close().catch(() => {});
   }
 };
 
@@ -137,12 +168,21 @@ export class Blamer {
   /** Who last changed each line of `rel` in the chat folder `cwd`. */
   blame = async (cwd: string, rel: string): Promise<FileBlame> => {
     const p = await resolveInProject(cwd, rel);
-    const s = await stat(p.abs).catch((err: unknown) => {
-      throw fsFailure(err, p.rel);
-    });
-    if (!s.isFile()) throw new ServiceError(FILES_ERRORS.notAFile, `${p.rel} isn't a file`);
-    if (s.size > this.maxBytes) return none('too-large');
-    if (await looksBinary(p.abs).catch(() => false)) return none('binary');
+    const first = await this.once(p.abs, p.rel);
+    if (first.noBlame || (await currentVersion(p.abs, first.version)) === first.version) {
+      return first;
+    }
+    // Changed while it was blamed: once more, and that answer stands.
+    return this.once(p.abs, p.rel);
+  };
+
+  private once = async (abs: string, rel: string): Promise<FileBlame> => {
+    const p = { abs, rel };
+    const s = await look(p.abs, p.rel, this.maxBytes);
+    if (s === 'too-large') {
+      return none((await currentVersion(p.abs)) ?? 'unknown', 'too-large');
+    }
+    if (s.binary) return none(s.version, 'binary');
 
     const dir = path.dirname(p.abs);
     const name = path.basename(p.abs);
@@ -153,9 +193,9 @@ export class Blamer {
       head = (await run(['rev-parse', '-q', '--verify', 'HEAD'])).trim();
     } catch (err) {
       const reason = err instanceof Error ? err.message : '';
-      if (reason === 'not a git repository') return none('not-repo');
+      if (reason === 'not a git repository') return none(s.version, 'not-repo');
       // No HEAD yet (a repo without a commit): nothing is committed.
-      if (reason === 'git failed') return none('untracked');
+      if (reason === 'git failed') return none(s.version, 'untracked');
       throw failed(err);
     }
 
@@ -171,9 +211,9 @@ export class Blamer {
     const tracked = await run(['ls-files', '-z', '--', name]).catch((err: unknown) => {
       throw failed(err);
     });
-    if (!tracked) return none('untracked');
+    if (!tracked) return none(s.version, 'untracked');
 
-    const answer = this.run(run, name);
+    const answer = this.run(run, name, s.version);
     this.cache.delete(p.abs);
     this.cache.set(p.abs, { key, answer });
     while (this.cache.size > CACHE_MAX) this.cache.delete(this.cache.keys().next().value!);
@@ -184,10 +224,18 @@ export class Blamer {
     return answer;
   };
 
-  private run = async (run: (args: string[]) => Promise<string>, name: string) => {
+  private run = async (
+    run: (args: string[]) => Promise<string>,
+    name: string,
+    version: string,
+  ): Promise<FileBlame> => {
+    const blame = (extra: string[]) => run(['blame', '--porcelain', ...extra, '--', name]);
     let out: string;
     try {
-      out = await run(['-c', 'blame.ignoreRevsFile=', 'blame', '--porcelain', '--', name]);
+      out = await blame([]).catch((err: unknown) => {
+        if (!NO_IGNORE_LIST.test(gitDetail(err) ?? '')) throw err;
+        return blame(['--no-ignore-revs-file']);
+      });
     } catch (err) {
       throw failed(err);
     }
@@ -197,7 +245,14 @@ export class Blamer {
     for (let i = 0; i < ids.length; i += SHOW_BATCH) {
       const batch = ids.slice(i, i + SHOW_BATCH);
       try {
-        const shown = await run(['show', '-s', '--no-color', '--format=%H%x00%B%x00', ...batch]);
+        const shown = await run([
+          'show',
+          '-s',
+          '--no-color',
+          '--no-show-signature',
+          '--format=%H%x00%B%x00',
+          ...batch,
+        ]);
         for (const [id, m] of parseMessages(shown)) messages.set(id, m);
       } catch (err) {
         throw failed(err);
@@ -208,6 +263,6 @@ export class Blamer {
       const c = found[id]!;
       commits[id] = { ...c, message: messages.get(id) ?? c.summary };
     }
-    return { lines, commits } satisfies FileBlame;
+    return { version, lines, commits };
   };
 }

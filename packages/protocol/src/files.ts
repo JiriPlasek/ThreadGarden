@@ -172,13 +172,16 @@ export const BlameCommitSchema = z.object({
 export type BlameCommit = z.infer<typeof BlameCommitSchema>;
 
 /**
- * `files.blame`: who last changed each line of the file as it is on disk.
+ * `files.blame`: who last changed each line of the file as it is on disk
+ * (`version`: which version that was, so an answer about another is dropped).
  * `lines` has one entry per line; `commit` is a key of `commits`, or null for
  * a line that isn't committed yet. `noBlame`: why there is none (`lines`
  * empty): not in a git repo, a file git doesn't track (or a repo with no
  * commit yet), a binary file, or one past `FILE_BLAME_MAX`.
  */
 export const FileBlameSchema = z.object({
+  /** The version of the file this describes (as `files.read` gives it). */
+  version: FileVersionSchema,
   lines: z.array(z.object({ commit: z.string().nullable() })),
   commits: z.record(z.string(), BlameCommitSchema),
   noBlame: z.enum(['not-repo', 'untracked', 'binary', 'too-large']).optional(),

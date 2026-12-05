@@ -4,9 +4,10 @@
  * for a file git doesn't track, a binary or too large file; answers cached
  * until the file or HEAD changes; git that hangs is stopped.
  */
-import { utimesSync } from 'node:fs';
+import { readFileSync, statSync, utimesSync } from 'node:fs';
 import { FILES_ERRORS } from '@threadgarden/protocol';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { versionOf } from '../../src/files/content.js';
 import { ServiceError } from '../../src/errors.js';
 import { BLAME_TIMEOUT_MS, Blamer } from '../../src/files/blame.js';
 import { gitWith, type Git } from '../../src/power/push-check.js';
@@ -62,7 +63,65 @@ const failure = async (p: Promise<unknown>): Promise<ServiceError> => {
   throw new Error('expected a failure');
 };
 
+const globalBefore = process.env.GIT_CONFIG_GLOBAL;
+afterEach(() => {
+  if (globalBefore === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+  else process.env.GIT_CONFIG_GLOBAL = globalBefore;
+});
+
 describe.skipIf(!hasGit)('files.blame', () => {
+  it('says which version of the file it blamed', async () => {
+    const { root } = twoAuthors();
+    const file = `${root}/src/greet.ts`;
+    const r = await new Blamer().blame(root, 'src/greet.ts');
+    expect(r.version).toBe(versionOf(readFileSync(file), statSync(file).mtimeMs));
+    put(root, 'notes.txt', 'mine\n');
+    const none = await new Blamer().blame(root, 'notes.txt');
+    expect(none.version).toBe(
+      versionOf(readFileSync(`${root}/notes.txt`), statSync(`${root}/notes.txt`).mtimeMs),
+    );
+  });
+
+  it('a file saved while it is blamed is blamed again: the answer is the new version', async () => {
+    const { root } = twoAuthors();
+    const file = `${root}/src/greet.ts`;
+    const real = gitWith();
+    let saved = false;
+    const run: Git = async (args, cwd) => {
+      if (args.includes('blame') && !saved) {
+        saved = true;
+        put(root, 'src/greet.ts', 'one\nTWO\nthree\nfour\n');
+      }
+      return real(args, cwd);
+    };
+    const r = await new Blamer({ git: run }).blame(root, 'src/greet.ts');
+    expect(r.version).toBe(versionOf(readFileSync(file), statSync(file).mtimeMs));
+    expect(r.lines).toHaveLength(4);
+  });
+
+  it('a global blame.ignoreRevsFile the repo lacks: blamed without it', async () => {
+    const { root, ana, bo } = twoAuthors();
+    const config = put(
+      tmpProject('tg-blame-home-'),
+      'gitconfig',
+      '[blame]\n\tignoreRevsFile = .git-blame-ignore-revs\n',
+    );
+    process.env.GIT_CONFIG_GLOBAL = config;
+    const r = await new Blamer().blame(root, 'src/greet.ts');
+    expect(r.lines).toEqual([{ commit: ana }, { commit: bo }, { commit: ana }]);
+  });
+
+  it("a failure says git's own reason", async () => {
+    const { root } = twoAuthors();
+    const real = gitWith();
+    // git blame refuses a revision it doesn't know: its words reach the user.
+    const run: Git = (args, cwd) =>
+      real(args.includes('blame') ? ['blame', 'nope-not-a-rev', '--', 'greet.ts'] : args, cwd);
+    const err = await failure(new Blamer({ git: run }).blame(root, 'src/greet.ts'));
+    expect(err.code).toBe(FILES_ERRORS.blameFailed);
+    expect(err.message).toMatch(/nope-not-a-rev/);
+  });
+
   it("answers each line's commit, with each commit's author, time and message once", async () => {
     const { root, ana, bo } = twoAuthors();
     const r = await new Blamer().blame(root, 'src/greet.ts');
@@ -98,6 +157,7 @@ describe.skipIf(!hasGit)('files.blame', () => {
     const { root } = twoAuthors();
     put(root, 'notes.txt', 'mine\n');
     expect(await new Blamer().blame(root, 'notes.txt')).toEqual({
+      version: expect.any(String),
       lines: [],
       commits: {},
       noBlame: 'untracked',
@@ -112,6 +172,7 @@ describe.skipIf(!hasGit)('files.blame', () => {
     const root = tmpProject('tg-blame-');
     put(root, 'a.txt', 'x\n');
     expect(await new Blamer().blame(root, 'a.txt')).toEqual({
+      version: expect.any(String),
       lines: [],
       commits: {},
       noBlame: 'not-repo',
