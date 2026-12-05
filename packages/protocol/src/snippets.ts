@@ -32,14 +32,21 @@ const BEFORE = ' (before the changes)';
 
 /**
  * The path and lines, then the text in a code fence longer than any run of
- * backticks in it, named by the file's extension.
+ * backticks in it, named by the file's extension (only the characters a
+ * language name has: a space or backtick would break the fence).
  */
 export const snippetBody = (s: FileSnippet): string => {
   const runs = s.text.match(/`+/g) ?? [];
   const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
   const name = s.path.slice(s.path.lastIndexOf('/') + 1);
   const dot = name.lastIndexOf('.');
-  const lang = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  const lang =
+    dot > 0
+      ? name
+          .slice(dot + 1)
+          .toLowerCase()
+          .replace(/[^\w+#.-]/g, '')
+      : '';
   return `${snippetRef(s)}${s.side ? BEFORE : ''}\n${fence}${lang}\n${s.text}\n${fence}`;
 };
 
