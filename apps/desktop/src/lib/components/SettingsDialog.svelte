@@ -80,6 +80,8 @@
   let form = $state<Form>(fromSettings(settings.value));
   /** "Format files on save": this device's (`uiState`), not the service's settings. */
   let formatOnSave = $state(settings.formatOnSave);
+  /** "Show blame on the current line": this device's (`uiState`) too. */
+  let blameInline = $state(settings.blameInline);
   let saving = $state(false);
   let error = $state<string | null>(null);
   let keyInput = $state('');
@@ -112,6 +114,7 @@
     if (open && !wasOpen) {
       form = fromSettings(settings.value);
       formatOnSave = settings.formatOnSave;
+      blameInline = settings.blameInline;
       error = null;
       keyInput = '';
       keyError = null;
@@ -192,6 +195,7 @@
       if (patch.startOnLogin !== undefined && !isPhone) await setAutostart(patch.startOnLogin);
       if (Object.keys(patch).length > 0) await settings.update(patch);
       settings.setFormatOnSave(formatOnSave);
+      settings.setBlameInline(blameInline);
       // The service looks for Claude Code again at the new path.
       if ('claudePath' in patch || 'codexPath' in patch || 'codexHome' in patch)
         interaction.loadStatus().catch(() => {});
@@ -397,6 +401,21 @@
               : ` ${formatShortcut(['Mod', 'K'])} S saves once without formatting.`}
           </p>
         </div>
+        {#if !isPhone}
+          <div class="grid gap-0.5">
+            <label class={checkClass}>
+              <input
+                type="checkbox"
+                bind:checked={blameInline}
+                aria-describedby="settings-blame-inline-hint"
+              /> Show blame on the current line
+            </label>
+            <p id="settings-blame-inline-hint" class="text-muted-foreground pl-6 text-xs">
+              Who last changed the line in the file editor, and when. The Blame button in a file tab
+              shows it for every line.
+            </p>
+          </div>
+        {/if}
         {#if !isPhone}
           <div class="grid gap-0.5">
             <label class={checkClass}>

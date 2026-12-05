@@ -2,7 +2,7 @@ import type { BaselineSource } from '@threadgarden/protocol';
 import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
-import { supportsFiles, supportsFilesFormat } from '../projects';
+import { supportsFiles, supportsFilesBlame, supportsFilesFormat } from '../projects';
 import { quietly, type Api } from './api';
 import { machineAway, type MachinesState } from './machines.svelte';
 import { parseChatKey } from './refs';
@@ -382,7 +382,11 @@ export class Workspace {
     const api = () => this.owner.apiFor(this.machineId);
     const doc = t.kind === 'file' ? carried?.get(id) : undefined;
     if (doc) {
-      doc.moveTo({ api, canFormat: () => this.owner.formats(this.machineId) });
+      doc.moveTo({
+        api,
+        canFormat: () => this.owner.formats(this.machineId),
+        canBlame: () => this.owner.blames(this.machineId),
+      });
       this.docs.set(id, doc);
     } else if (t.kind === 'file') {
       this.docs.set(
@@ -393,6 +397,7 @@ export class Workspace {
           path: t.path,
           ask: this.owner.ask,
           canFormat: () => this.owner.formats(this.machineId),
+          canBlame: () => this.owner.blames(this.machineId),
           formatOnSave: this.owner.formatOnSave,
         }),
       );
@@ -433,6 +438,8 @@ export type WorkspacesOptions = {
   supports?: (machineId: string) => boolean;
   /** The machine formats files (`files-format`); default: no. */
   formats?: (machineId: string) => boolean;
+  /** The machine blames files (`files-blame`); default: no. */
+  blames?: (machineId: string) => boolean;
   /** Saving formats first (the setting); default: yes. */
   formatOnSave?: () => boolean;
   /** How a question is asked; default: the app's dialog (`question`). */
@@ -467,6 +474,9 @@ export class WorkspacesState {
 
   /** The machine formats files (format on save, Shift+Alt+F). */
   formats = (machineId: string): boolean => this.opts.formats?.(machineId) ?? false;
+
+  /** The machine blames files (the editor's blame). */
+  blames = (machineId: string): boolean => this.opts.blames?.(machineId) ?? false;
 
   /** Saving a file formats it first. */
   formatOnSave = (): boolean => this.opts.formatOnSave?.() ?? true;
@@ -801,6 +811,7 @@ export const wireWorkspaces = (
     clientFor: (id) => d.scopes.get(id)?.api ?? null,
     supports: (id) => supportsFiles(d.machines.get(id)),
     formats: (id) => supportsFilesFormat(d.machines.get(id)),
+    blames: (id) => supportsFilesBlame(d.machines.get(id)),
     formatOnSave: () => d.settings?.formatOnSave ?? true,
   });
   // A machine paired (or listed) after its chats' tabs came back: heard from once its client is there.

@@ -4,6 +4,7 @@
   import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
   import FileXIcon from '@lucide/svelte/icons/file-x';
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
+  import CommitIcon from '@lucide/svelte/icons/git-commit-horizontal';
   import SearchIcon from '@lucide/svelte/icons/search';
   import TextWrapIcon from '@lucide/svelte/icons/text-wrap';
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
@@ -19,7 +20,7 @@
   import { editorColorStyle } from '#lib/editor/palette.js';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import type { EditorLink, FileDoc } from '#lib/files/file-doc.svelte.js';
-  import { fileProblemText, saveProblemText } from '#lib/files/messages.js';
+  import { fileProblemText, noBlameText, saveProblemText } from '#lib/files/messages.js';
   import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
@@ -35,7 +36,9 @@
    * with Reload and Keep mine; a deleted file says so, and Save puts it back.
    * Save formats first while format on save is on (a note says when it
    * couldn't); Shift+Alt+F formats, Ctrl/Cmd+K S saves without formatting.
-   * The editor (CodeMirror) loads on first use.
+   * Blame (not on the phone): on the cursor's line while the setting is on,
+   * and the gutter with the Blame toggle, from the chat's machine
+   * (`files.blame`). The editor (CodeMirror) loads on first use.
    */
   let {
     doc,
@@ -93,6 +96,21 @@
 
   const editable = $derived(doc.status === 'ready' && doc.kind === 'text');
 
+  /** Why there's no blame for this file (the toggle's tooltip); null: there is (or may be). */
+  const noBlame = $derived(
+    noBlameText(
+      {
+        supported: doc.blameSupported,
+        noBlame: doc.blame?.data.noBlame,
+        problem: doc.blameProblem,
+      },
+      machineName,
+    ),
+  );
+  /** The phone has no blame (design: "No phone version"). */
+  const blameInline = $derived(!isPhone && settings.blameInline);
+  const blameGutter = $derived(!isPhone && settings.blameGutter && noBlame === null);
+
   // The editor, while the tab shows text; what it holds is kept on the file when it goes.
   $effect(() => {
     const el = host;
@@ -131,6 +149,9 @@
               column = c;
             },
             onAddToChat: () => addToChat(),
+            blameInline,
+            blameGutter,
+            copyText,
           });
         })
         .then((e) => {
@@ -202,6 +223,32 @@
   $effect(() => {
     const wrap = settings.wrapLines;
     editor?.setWrap(wrap);
+  });
+
+  // Blame for the file as saved: asked once per version (a save asks again).
+  $effect(() => {
+    const e = editor;
+    const version = doc.version;
+    const disk = doc.disk;
+    if (!e || isPhone || !doc.blameSupported || version === null || disk !== 'same') return;
+    untrack(() => void doc.loadBlame());
+  });
+
+  $effect(() => {
+    const e = editor;
+    const b = doc.blame;
+    if (!e) return;
+    untrack(() => e.setBlame(b?.data ?? null, b?.base ?? ''));
+  });
+
+  $effect(() => {
+    const on = blameInline;
+    editor?.setBlameInline(on);
+  });
+
+  $effect(() => {
+    const on = blameGutter;
+    editor?.setBlameGutter(on);
   });
 
   const canSave = $derived(!doc.readOnly && !doc.saving && (doc.dirty || doc.disk === 'deleted'));
@@ -296,6 +343,16 @@
         >
           <TextWrapIcon />
         </IconButton>
+        {#if !isPhone}
+          <IconButton
+            label={noBlame ?? 'Blame'}
+            pressed={noBlame === null ? settings.blameGutter : undefined}
+            unavailable={noBlame !== null}
+            onclick={() => settings.setBlameGutter(!settings.blameGutter)}
+          >
+            <CommitIcon />
+          </IconButton>
+        {/if}
       {/if}
       {#if openLocal}
         <IconButton label={program ? 'Show in folder' : 'Open in editor'} onclick={openOutside}>

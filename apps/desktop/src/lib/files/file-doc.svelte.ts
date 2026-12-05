@@ -1,4 +1,4 @@
-import { FILES_ERRORS, type FileContent } from '@threadgarden/protocol';
+import { FILES_ERRORS, type FileBlame, type FileContent } from '@threadgarden/protocol';
 import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
 import { coalesced } from './coalesce';
@@ -63,6 +63,8 @@ export type FileDocOptions = {
   ask: Ask;
   /** The chat's machine formats files (`files-format`); default: no. */
   canFormat?: () => boolean;
+  /** The chat's machine blames files (`files-blame`); default: no. */
+  canBlame?: () => boolean;
   /** Save formats first (the `formatOnSave` setting); default: yes. */
   formatOnSave?: () => boolean;
   /** Tests: the wait for `files.format` (default `FORMAT_WAIT_MS`). */
@@ -121,6 +123,14 @@ export class FileDoc {
    */
   moved = $state(false);
   /**
+   * Who last changed each line (`files.blame`) of the file as saved: `base`,
+   * the text it describes; `version`, the file's version then. Null: not
+   * asked yet, or the machine has none.
+   */
+  blame = $state.raw<{ data: FileBlame; base: string; version: string } | null>(null);
+  /** Why `files.blame` failed (git's reason); null when it didn't. */
+  blameProblem = $state<string | null>(null);
+  /**
    * Bumped whenever the text is replaced from outside the editor (a load, a
    * reload, Revert): the editor shows the new text.
    */
@@ -164,6 +174,9 @@ export class FileDoc {
   private api: () => Api | null;
   private readonly ask: Ask;
   private canFormat: () => boolean;
+  private canBlame: () => boolean;
+  /** The version a `files.blame` is out for. */
+  private blaming: string | null = null;
   private readonly formatOnSave: () => boolean;
   private readonly formatWaitMs: number;
   /** The editor while the tab is shown. */
@@ -177,6 +190,7 @@ export class FileDoc {
     this.path = o.path;
     this.ask = o.ask;
     this.canFormat = o.canFormat ?? (() => false);
+    this.canBlame = o.canBlame ?? (() => false);
     this.formatOnSave = o.formatOnSave ?? (() => true);
     this.formatWaitMs = o.formatWaitMs ?? FORMAT_WAIT_MS;
   }
@@ -189,6 +203,41 @@ export class FileDoc {
   /** Detaches `link` if it is still the one attached (an older editor going late). */
   detach = (link: EditorLink): void => {
     if (this.link === link) this.link = null;
+  };
+
+  /** The chat's machine blames files (`files-blame`). */
+  get blameSupported(): boolean {
+    return this.canBlame();
+  }
+
+  /**
+   * Asks the chat's machine who last changed each line of the file as saved,
+   * once per version; quietly does nothing on a machine without blame, or
+   * while the file on disk isn't the one the edits apply to.
+   */
+  loadBlame = async (): Promise<void> => {
+    const api = this.api();
+    const version = this.version;
+    if (!api || !this.canBlame() || this.status !== 'ready' || this.kind !== 'text') return;
+    if (version === null || this.disk !== 'same' || this.overwrite !== undefined) return;
+    if (this.blame?.version === version || this.blaming === version) return;
+    this.blaming = version;
+    const base = this.base;
+    const gen = this.machineGen;
+    try {
+      const data = await api.request('files.blame', { sessionId: this.sessionId, path: this.path });
+      // Saved, reloaded or moved meanwhile: the answer may be about another text.
+      if (gen !== this.machineGen || this.version !== version || this.base !== base) return;
+      this.blame = { data, base, version };
+      this.blameProblem = null;
+    } catch (err) {
+      if (gen !== this.machineGen || this.version !== version) return;
+      const problem = problemOf(err);
+      // Advertised, yet not known there (an older service behind it): as if not advertised.
+      this.blameProblem = problem.code === 'METHOD_NOT_FOUND' ? null : problem.message;
+    } finally {
+      if (this.blaming === version) this.blaming = null;
+    }
   };
 
   dismissFormatNote = (): void => {
@@ -317,9 +366,18 @@ export class FileDoc {
    * checked against the copy there (`revalidate`): the same text saves over
    * it, another one or none shows the bar.
    */
-  moveTo = (o: { api: () => Api | null; canFormat: () => boolean }): void => {
+  moveTo = (o: {
+    api: () => Api | null;
+    canFormat: () => boolean;
+    canBlame?: () => boolean;
+  }): void => {
     this.api = o.api;
     this.canFormat = o.canFormat;
+    this.canBlame = o.canBlame ?? (() => false);
+    // The other machine's repo: asked again there.
+    this.blame = null;
+    this.blameProblem = null;
+    this.blaming = null;
     // What was known of the file there (Keep mine, the bar, a save's problem)
     // was the old machine's; the copy here is checked afresh.
     this.overwrite = undefined;

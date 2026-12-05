@@ -1505,6 +1505,49 @@ formats; the editor decides when.
   Save writes the text as it is and says nothing. Format document says
   "formatting needs a newer Threadgarden on this chat's machine".
 
+## Blame in the editor
+
+Who last changed each line, when, and why, as GitLens shows it (protocol 17,
+`files-blame` capability; design `docs/superpowers/specs/2026-12-05-git-blame-design.md`).
+Desktop only: the phone shows no blame.
+
+- **The service** (`packages/service/src/files/blame.ts`): `files.blame
+  {sessionId, path}` runs `git blame --porcelain` on the file as it is on
+  disk, by git's full path (`gitWith`) with `cleanEnv`, `-c safe.directory=`
+  (as format on save), `--literal-pathspecs` and `-c blame.ignoreRevsFile=`,
+  in the file's own folder (a repo nested in the chat's folder counts). 5 s
+  per git call (`BLAME_TIMEOUT_MS`); a failure or timeout is `BLAME_FAILED`
+  with git's reason. One `git show` per 100 commits adds their full messages.
+- **The answer:** `lines` (one `{commit}` per line, `null` for a line not
+  committed yet) and `commits` (each commit's author, email, time in ms,
+  summary and message once). No blame is an answer, not an error: `noBlame`
+  is `not-repo`, `untracked` (git doesn't track it, or the repo has no commit
+  yet), `binary` (a NUL in the first 8 KB) or `too-large` (over
+  `FILE_BLAME_MAX`, 2 MB).
+- **Cached** by file (its real path, size and mtime) and HEAD, 64 files: the
+  same file at the same commit is answered without running blame. No-blame
+  answers and failures aren't kept.
+- **The app** (`lib/files/file-doc.svelte.ts`): a file tab asks once per
+  version (a save asks again), keeping the saved text the answer describes.
+  The editor (`lib/editor/blame.ts`, in the lazy editor chunk) keeps the
+  changes from that text to its own (a diff when blame comes, then each edit
+  composed on), so a line moved by unsaved edits keeps its commit, and a line
+  that differs from its saved one reads "You · not committed yet".
+- **Inline:** faint text at the end of the cursor's line, "‹author›, ‹age›
+  ago · ‹title›", once the cursor rests there 150 ms. Setting "Show blame on
+  the current line" (`files.blameInline` in `uiState`, on by default).
+- **The gutter:** the file tab's Blame toggle (`files.blameGutter` in
+  `uiState`, for every tab), left of the line numbers: author and age on the
+  first line of each run of a commit, every line shaded by its commit's age
+  (rank in the file, newest strongest). A `gutter` with `lineMarker`, so only
+  the lines on screen are drawn, and each line's blame is memoised.
+- **The card:** hovering the inline text or a gutter entry shows the short
+  hash with Copy, the author and email, the date and the full message.
+- **No blame:** a machine without `files-blame` is never asked, and the
+  toggle says "Update Threadgarden on ‹machine› for blame"; a file with
+  `noBlame` (or a failure) says why there. The phone's core refuses
+  `files.blame`.
+
 ## Claude in Threadgarden
 
 Chats that Threadgarden runs know where they run: Claude can point the user at

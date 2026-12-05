@@ -1,4 +1,4 @@
-import { FILE_TEXT_MAX, FILES_ERRORS } from '@threadgarden/protocol';
+import { FILE_TEXT_MAX, FILES_ERRORS, type FileBlame } from '@threadgarden/protocol';
 import { notSupportedText } from '../service/client';
 import { UNREACHABLE, type FileProblem } from './file-doc.svelte';
 import { sizeText } from './paths';
@@ -39,4 +39,23 @@ export const saveProblemText = (p: FileProblem, machineName: string): string => 
     default:
       return p.message;
   }
+};
+
+/** Why a file tab's Blame toggle is off (its tooltip), in the app's words; null: it isn't. */
+export const noBlameText = (
+  o: { supported: boolean; noBlame?: FileBlame['noBlame']; problem: string | null },
+  machineName: string,
+): string | null => {
+  if (!o.supported) return `Update Threadgarden on ${machineName} for blame`;
+  switch (o.noBlame) {
+    case 'not-repo':
+      return "No blame: this file isn't in a git repo";
+    case 'untracked':
+      return "No blame: git doesn't track this file";
+    case 'binary':
+      return "No blame: this file isn't text";
+    case 'too-large':
+      return 'No blame: this file is too large';
+  }
+  return o.problem === null ? null : `No blame: ${o.problem}`;
 };
