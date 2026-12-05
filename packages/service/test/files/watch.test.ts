@@ -168,6 +168,38 @@ describe('FileWatches: overlapping calls and limits', () => {
     w.drop('c2');
     expect(w.watchedFolders()).toHaveLength(2);
   });
+
+  it("watches the Changed list's files too, without calling them open tabs", async () => {
+    const root = tmpProject();
+    const listed = put(root, 'b/listed.ts', '1');
+    put(root, 'a/tab.ts');
+    const got: EventMsg[] = [];
+    const w = newWatches();
+    // One outside the folder is skipped, not refused; one in both lists is a tab.
+    await w.set('c1', (e) => got.push(e), 's1', root, ['a/tab.ts'], {
+      listed: ['b/listed.ts', 'a/tab.ts', '../outside.ts', 'gone/x.ts'],
+    });
+    expect(w.openPaths('s1')).toEqual(['a/tab.ts']);
+    expect(w.watchedFolders().sort()).toEqual([path.join(root, 'a'), path.join(root, 'b')]);
+    rmSync(listed);
+    await until(() => got.length === 1);
+    expect(got[0]?.data).toEqual({ sessionId: 's1', path: 'b/listed.ts', version: null });
+    // A listed file opened in a tab later is an open tab.
+    await w.set('c1', () => {}, 's1', root, ['a/tab.ts', 'b/listed.ts'], { listed: [] });
+    expect(w.openPaths('s1')).toEqual(['a/tab.ts', 'b/listed.ts']);
+  });
+
+  it("keeps half a connection's folders for its tabs", async () => {
+    const root = tmpProject();
+    for (const d of ['a', 'b', 'c', 'd']) put(root, `${d}/f.ts`);
+    const w = newWatches({ maxDirsPerClient: 4, maxDirs: 10 });
+    await w.set('c1', () => {}, 's1', root, [], { listed: ['a/f.ts', 'b/f.ts', 'c/f.ts'] });
+    expect(w.watchedFolders()).toHaveLength(2);
+    await w.set('c1', () => {}, 's1', root, ['d/f.ts'], {
+      listed: ['a/f.ts', 'b/f.ts', 'c/f.ts'],
+    });
+    expect(w.watchedFolders()).toContain(path.join(root, 'd'));
+  });
 });
 
 describe('FileWatches: one recursive watch per chat folder (Windows, macOS)', () => {

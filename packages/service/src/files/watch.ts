@@ -10,6 +10,10 @@
  *   deleted (an agent's `rm -rf`, a checkout); only the chat's folder is
  *   held this way.
  *
+ * A connection also names the files its Files panel lists as changed: they
+ * are watched alike, but aren't open (`openPaths`), and get at most half of
+ * the connection's folders, so its tabs keep the rest.
+ *
  * A watch is shared by every connection watching a file under it, and closed
  * when the last one stops or disconnects, and when the chat ends, moves,
  * goes to the archive or is deleted (`dropChat`, and `sweep` for the rest).
@@ -44,6 +48,8 @@ type Sub = {
   send: Send;
   /** Under a watch now (not past a cap). */
   hooked: boolean;
+  /** Open in a tab; else only on the Changed list. */
+  open: boolean;
 };
 type Folder = {
   watcher: FSWatcher | null;
@@ -101,8 +107,9 @@ export class FileWatches {
   /**
    * The files `clientId` has open in the chat: replaces its earlier set for
    * that chat (empty clears it). A path that isn't allowed rejects the whole
-   * call and changes nothing; one whose folder is gone is skipped. Calls of
-   * one connection apply in the order made.
+   * call and changes nothing; one whose folder is gone is skipped. `listed`:
+   * files of the Changed list, any not allowed skipped. Calls of one
+   * connection apply in the order made.
    */
   set(
     clientId: string,
@@ -110,9 +117,10 @@ export class FileWatches {
     sessionId: string,
     cwd: string,
     rels: readonly string[],
+    o: { listed?: readonly string[] } = {},
   ): Promise<void> {
     const before = this.queues.get(clientId) ?? Promise.resolve();
-    const run = before.then(() => this.apply(clientId, send, sessionId, cwd, rels));
+    const run = before.then(() => this.apply(clientId, send, sessionId, cwd, rels, o.listed ?? []));
     const tail = run.catch(() => {});
     this.queues.set(clientId, tail);
     void tail.then(() => {
@@ -127,14 +135,22 @@ export class FileWatches {
     sessionId: string,
     cwd: string,
     rels: readonly string[],
+    listed: readonly string[],
   ): Promise<void> {
-    const resolved: { abs: string; rel: string; root?: string }[] = [];
+    const resolved: { abs: string; rel: string; root?: string; open: boolean }[] = [];
     for (const rel of rels) {
       try {
-        resolved.push(await this.deps.resolve(cwd, rel));
+        resolved.push({ ...(await this.deps.resolve(cwd, rel)), open: true });
       } catch (err) {
         if ((err as { code?: string }).code === 'NOT_FOUND') continue;
         throw err;
+      }
+    }
+    for (const rel of listed) {
+      try {
+        resolved.push({ ...(await this.deps.resolve(cwd, rel)), open: false });
+      } catch {
+        // Gone, outside the folder: not watched.
       }
     }
     const placed = resolved.map((r) => ({ ...r, ...this.placeOf(r.abs, r.root ?? cwd) }));
@@ -142,8 +158,11 @@ export class FileWatches {
     const after = new Map<string, Sub>();
     const fresh: Sub[] = [];
     for (const r of placed) {
+      // Tabs come first: a path in both lists is open.
+      if (after.has(r.rel)) continue;
       const kept = known.get(r.rel);
       if (kept && kept.abs === r.abs && kept.dir === r.dir) {
+        kept.open = r.open;
         after.set(r.rel, kept);
         continue;
       }
@@ -158,6 +177,7 @@ export class FileWatches {
         version: null,
         send,
         hooked: false,
+        open: r.open,
       };
       after.set(r.rel, sub);
       fresh.push(sub);
@@ -195,7 +215,7 @@ export class FileWatches {
   openPaths(sessionId: string): string[] {
     const paths = new Set<string>();
     for (const chats of this.clients.values()) {
-      for (const rel of chats.get(sessionId)?.keys() ?? []) paths.add(rel);
+      for (const sub of chats.get(sessionId)?.values() ?? []) if (sub.open) paths.add(sub.rel);
     }
     return [...paths].sort();
   }
@@ -245,9 +265,8 @@ export class FileWatches {
   private hook(sub: Sub): void {
     if (sub.hooked) return;
     const mine = this.clientDirs.get(sub.clientId) ?? new Map<string, number>();
-    if (!mine.has(sub.dir) && mine.size >= (this.deps.maxDirsPerClient ?? MAX_DIRS_PER_CLIENT)) {
-      return;
-    }
+    const cap = this.deps.maxDirsPerClient ?? MAX_DIRS_PER_CLIENT;
+    if (!mine.has(sub.dir) && mine.size >= (sub.open ? cap : Math.floor(cap / 2))) return;
     let folder = this.folders.get(sub.dir);
     if (!folder) {
       if (this.folders.size >= (this.deps.maxDirs ?? MAX_DIRS)) return;

@@ -216,6 +216,18 @@ describe('files.* in the service', () => {
     expect(other.events.filter((e) => e.event === 'files.changed')).toEqual([]);
   });
 
+  it("tells about the Changed list's files too (files.watch's changed)", async () => {
+    const root = tmpProject();
+    const file = put(root, 'a.ts', '1');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    await c.call('files.watch', { sessionId: 'chat-1', paths: [], changed: ['a.ts'] });
+    writeFileSync(file, '22');
+    const event = await eventually(() => c.events.find((e) => e.event === 'files.changed'), 10_000);
+    expect(event?.data).toMatchObject({ sessionId: 'chat-1', path: 'a.ts' });
+  });
+
   it('stops telling about an archived chat’s files', async () => {
     const root = tmpProject();
     const file = put(root, 'a.ts', '1');
