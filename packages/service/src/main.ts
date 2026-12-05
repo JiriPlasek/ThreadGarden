@@ -1048,7 +1048,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           shellLine(command, {
             platform: process.platform,
             env: process.env,
-            which: (name) => findOnPath(name),
+            // Programs only (`.exe` on Windows): a `.cmd` needs a shell around it.
+            which: (name) => findOnPath(name, { exts: ['.exe'] }),
             exists: existsSync,
           }));
       // Protocol 16: the history files `chat.continue` hands over, gone after their first good turn.
