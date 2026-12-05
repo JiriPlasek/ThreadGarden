@@ -8,6 +8,41 @@ const build = (statuses: McpServerStatus[], names: string[] = []) =>
   buildMcpState('s1', statuses, { names });
 
 describe('buildMcpState', () => {
+  it("leaves out Threadgarden's own in-process server: it isn't the user's to manage", () => {
+    const s = build([
+      st({
+        name: 'threadgarden_app',
+        source: 'dynamic',
+        scope: 'dynamic',
+        config: { type: 'sdk' },
+      }),
+      st({ name: 'etoro' }),
+    ]);
+    expect(s.servers.map((x) => x.name)).toEqual(['etoro']);
+    // A server of the user's that happens to share the name is still listed.
+    const mine = build([st({ name: 'threadgarden_app', config: { type: 'stdio', command: 'x' } })]);
+    expect(mine.servers.map((x) => x.name)).toEqual(['threadgarden_app']);
+  });
+  it("a project server named like Threadgarden's own is hidden by it, not waiting forever", () => {
+    const s = build(
+      [
+        st({
+          name: 'threadgarden_app',
+          source: 'dynamic',
+          scope: 'dynamic',
+          config: { type: 'sdk' },
+        }),
+      ],
+      ['threadgarden_app', 'etoro'],
+    );
+    expect(s.waiting).toEqual(['etoro']);
+    expect(s.servers.map((x) => x.name)).toEqual(['etoro']);
+  });
+  it("a project server named threadgarden is the user's like any other", () => {
+    const s = build([], ['threadgarden']);
+    expect(s.waiting).toEqual(['threadgarden']);
+    expect(s.servers.map((x) => [x.name, x.status])).toEqual([['threadgarden', 'unapproved']]);
+  });
   it('a .mcp.json server missing from the status list is unapproved and waiting', () => {
     const s = build([], ['etoro']);
     expect(s.live).toBe(true);

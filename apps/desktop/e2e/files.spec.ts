@@ -128,6 +128,22 @@ test('a diff tab shows what the chat changed, in one column or side by side', as
   await expect(editor(page)).toContainText('export const greet');
 });
 
+/**
+ * The modifiers a page expects: the app's Mod follows `detectPlatform` (the test device's
+ * Windows user agent makes it Ctrl even on a macOS runner), CodeMirror's own keys (undo,
+ * End) follow `navigator.platform`, which stays the runner's.
+ */
+const mods = async (page: Page): Promise<{ app: string; editorKeys: string }> => {
+  const [appMac, editorMac] = await page.evaluate(() => {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    return [
+      /mac|iphone|ipad/i.test(nav.userAgentData?.platform || nav.platform),
+      /Mac/.test(nav.platform),
+    ];
+  });
+  return { app: appMac ? 'Meta' : 'Control', editorKeys: editorMac ? 'Meta' : 'Control' };
+};
+
 test("Save formats with the project's formatter (one undo step); Ctrl+K S saves without; Ctrl+K alone opens the switcher", async ({
   page,
 }) => {
@@ -153,26 +169,26 @@ test("Save formats with the project's formatter (one undo step); Ctrl+K S saves 
     const tabs = page.getByRole('tablist', { name: 'Chat and files' });
 
     await editor(page).click();
-    // Cmd on macOS, as the editor's own keys there.
-    await page.keyboard.press('ControlOrMeta+End');
+    const { app, editorKeys } = await mods(page);
+    await page.keyboard.press(`${editorKeys}+End`);
     await page.keyboard.type('const q = "formatted";\n');
-    await page.keyboard.press('ControlOrMeta+s');
+    await page.keyboard.press(`${app}+s`);
     await expect(tabs.getByRole('tab', { name: 'index.ts', exact: true })).toBeVisible();
     await expect.poll(() => readFile(file, 'utf8')).toContain("const q = 'formatted';");
     await expect(editor(page)).toContainText("const q = 'formatted';");
 
     // The format is one undo step: the typed text comes back.
-    await page.keyboard.press('ControlOrMeta+z');
+    await page.keyboard.press(`${editorKeys}+z`);
     await expect(editor(page)).toContainText('const q = "formatted";');
     // Ctrl+K, then S: saved as it is, and no quick switcher.
-    await page.keyboard.press('ControlOrMeta+k');
+    await page.keyboard.press(`${app}+k`);
     await page.keyboard.press('s');
     await expect.poll(() => readFile(file, 'utf8')).toContain('const q = "formatted";');
     await expect(editor(page)).toContainText('const q = "formatted";');
     await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toHaveCount(0);
 
     // Ctrl+K alone, inside the editor: the quick switcher, after a moment.
-    await page.keyboard.press('ControlOrMeta+k');
+    await page.keyboard.press(`${app}+k`);
     await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toBeVisible();
     await page.keyboard.press('Escape');
   } finally {

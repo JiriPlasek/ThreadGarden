@@ -32,6 +32,7 @@ import { CodexHistory } from './codex-history.js';
 import { codexTokens, codexUsage } from './codex-usage.js';
 import { itemMessages, rec, str, type Rec } from './codex-events.js';
 import { CodexTasks } from './codex-tasks.js';
+import { CODEX_INSTRUCTIONS } from '../chat/tg-tools.js';
 
 /** Explicit equivalents of the supported UI modes. Do not silently reinterpret Claude-only modes. */
 export const codexPermissions = (
@@ -258,10 +259,14 @@ export class CodexSession implements AgentSession {
   private async initialize(): Promise<void> {
     await initializeCodex(this.client);
     const policy = codexPermissions(this.record.permissionMode);
+    const developer = this.options.threadgarden
+      ? await codexDeveloperInstructions(this.client, this.record.cwd)
+      : undefined;
     const result = await this.client.request(
       this.record.threadId ? 'thread/resume' : 'thread/start',
       {
         ...(this.record.threadId ? { threadId: this.record.threadId } : {}),
+        ...(developer === undefined ? {} : { developerInstructions: developer }),
         ...(this.record.modelProvider ? { modelProvider: this.record.modelProvider } : {}),
         cwd: this.record.cwd,
         ...(codexModel(this.record.model) ? { model: codexModel(this.record.model) } : {}),
@@ -1545,6 +1550,26 @@ export class CodexSession implements AgentSession {
     }
   }
 }
+
+/**
+ * A Threadgarden chat's developer instructions: the user's own from Codex's
+ * config (`developer_instructions`, which the thread's would replace) first,
+ * then Threadgarden's. Undefined when Codex can't tell what the user's are (an
+ * older CLI without `config/read`): theirs stay, and Threadgarden adds nothing.
+ */
+const codexDeveloperInstructions = async (
+  client: CodexConnection,
+  cwd: string,
+): Promise<string | undefined> => {
+  let own: string;
+  try {
+    const result = await client.request('config/read', { includeLayers: false, cwd });
+    own = str(rec(result.config).developer_instructions).trim();
+  } catch {
+    return undefined;
+  }
+  return own ? `${own}\n\n${CODEX_INSTRUCTIONS}` : CODEX_INSTRUCTIONS;
+};
 
 /**
  * The model Codex's config names for a new thread (`model` in config.toml), if any.

@@ -17,10 +17,25 @@ export type FakeEditor = {
   /** Texts put in by `replaceAll` (a format: one undo step in the real editor). */
   replaced: string[];
   destroyed: boolean;
+  /** The lines asked to be shown (`revealLines`), in order. */
+  revealed: { from: number; to: number }[];
+  /** What `selectedLines` answers (null: the first line). */
+  selection: { from: number; to: number; text: string } | null;
+};
+
+export type FakeDiff = {
+  options: DiffOptions;
+  destroyed: boolean;
+  /** What `selectedLines` answers (null: the first line after). */
+  selection: { side: 'before' | 'after'; from: number; to: number; text: string } | null;
 };
 
 export const editors: FakeEditor[] = [];
-export const diffs: { options: DiffOptions; destroyed: boolean }[] = [];
+export const diffs: FakeDiff[] = [];
+
+/** Alt+K (Windows and Linux), as the real editor and diff bind it (`add-to-chat-key.ts`). */
+const addToChatKey = (e: KeyboardEvent): boolean =>
+  e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyK';
 
 /** While set, `createEditor` waits for it (as the real one waits for its language). */
 export const editorGate: { hold: Promise<void> | null } = { hold: null };
@@ -46,6 +61,8 @@ const createEditor = async (o: EditorOptions) => {
     gotos: 0,
     replaced: [],
     destroyed: false,
+    revealed: [],
+    selection: null,
   };
   const changed = (): void =>
     // The real editor hands over its document; the file takes any text.
@@ -65,13 +82,22 @@ const createEditor = async (o: EditorOptions) => {
     { mac: false },
   );
   textarea.addEventListener('keydown', (e) => {
-    if (!saveKeys.keydown(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
+    if (saveKeys.keydown(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (addToChatKey(e) && o.onAddToChat) {
+      e.preventDefault();
+      o.onAddToChat();
+    }
   });
   o.parent.append(textarea);
   editors.push(made);
   return {
+    revealLines: (from: number, to: number) => void made.revealed.push({ from, to }),
+    selectedLines: () =>
+      made.selection ?? { from: 1, to: 1, text: textarea.value.split('\n')[0] ?? '' },
     setText: (text: string) => void (textarea.value = text),
     replaceAll: (text: string) => {
       made.replaced.push(text);
@@ -106,10 +132,24 @@ const createDiff = async (o: DiffOptions) => {
   after.dataset.side = 'after';
   after.textContent = o.after;
   box.append(before, after);
+  box.tabIndex = 0;
+  box.addEventListener('keydown', (e) => {
+    if (addToChatKey(e) && o.onAddToChat) {
+      e.preventDefault();
+      o.onAddToChat();
+    }
+  });
   o.parent.append(box);
-  const made = { options: o, destroyed: false };
+  const made: FakeDiff = { options: o, destroyed: false, selection: null };
   diffs.push(made);
   return {
+    selectedLines: () =>
+      made.selection ?? {
+        side: 'after' as const,
+        from: 1,
+        to: 1,
+        text: o.after.split('\n')[0] ?? '',
+      },
     scrollTop: 0,
     destroy: () => {
       made.destroyed = true;

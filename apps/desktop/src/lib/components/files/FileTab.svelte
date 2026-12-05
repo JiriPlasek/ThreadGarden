@@ -7,9 +7,12 @@
   import SearchIcon from '@lucide/svelte/icons/search';
   import TextWrapIcon from '@lucide/svelte/icons/text-wrap';
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
+  import MessageSquarePlusIcon from '@lucide/svelte/icons/message-square-plus';
   import XIcon from '@lucide/svelte/icons/x';
   import { untrack } from 'svelte';
+  import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
+  import EditorMenu from './EditorMenu.svelte';
   import { codeStyles } from '#lib/code-style.svelte.js';
   import { loadEditor, type EditorHandle } from '#lib/editor/load.js';
   import { languageName } from '#lib/editor/names.js';
@@ -19,7 +22,7 @@
   import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
-  import { isPhone } from '#lib/native.js';
+  import { copyText, isPhone } from '#lib/native.js';
   import { cn } from '#lib/utils.js';
 
   /**
@@ -39,6 +42,7 @@
     openLocal,
     onClose,
     focused = () => true,
+    onAddToChat,
   }: {
     doc: FileDoc;
     /** The chat's machine, as the app names it. */
@@ -49,7 +53,22 @@
     onClose: () => void;
     /** Its chat is the one in front (side by side, the focused pane): Ctrl/Cmd+S is its. */
     focused?: () => boolean;
+    /** Add to chat: lines of this file go to the chat's composer (absent: the chat takes none). */
+    onAddToChat?: (snippet: ChatSnippet) => void;
   } = $props();
+
+  /** The selection (or the cursor's line) as the editor shows it, unsaved edits included. */
+  const addToChat = (): void => {
+    const e = editor;
+    if (!e || !onAddToChat) return;
+    onAddToChat({ path: doc.path, ...e.selectedLines() });
+  };
+
+  /** Copy from the menu: the selection, or the cursor's line (as VS Code copies). */
+  const copySelection = (): void => {
+    const e = editor;
+    if (e) void copyText(e.selectedLines().text).catch(() => {});
+  };
 
   const { settings, interaction } = useApp();
 
@@ -107,6 +126,7 @@
               line = l;
               column = c;
             },
+            onAddToChat: () => addToChat(),
           });
         })
         .then((e) => {
@@ -148,6 +168,19 @@
   $effect(() => {
     const ro = doc.readOnly;
     editor?.setReadOnly(ro);
+  });
+
+  // Lines asked for from the chat (a suggestion card, a path link): shown and highlighted.
+  $effect(() => {
+    const r = doc.reveal;
+    const e = editor;
+    if (!r || !e) return;
+    untrack(() => {
+      doc.reveal = null;
+      e.revealLines(r.from, r.to);
+      // The phone's keyboard would cover the lines.
+      if (!isPhone) e.focus();
+    });
   });
 
   $effect(() => {
@@ -217,6 +250,12 @@
       >
     {/if}
     <div class="ml-auto flex shrink-0 items-center gap-0.5">
+      {#if editable && isPhone && onAddToChat}
+        <!-- The phone has no right-click or keys: Add to chat is a button. -->
+        <IconButton label="Add to chat" disabled={!editor} onclick={addToChat}>
+          <MessageSquarePlusIcon />
+        </IconButton>
+      {/if}
       {#if editable}
         <IconButton
           label="Search in the file"
@@ -376,12 +415,14 @@
       {:else if !editor}
         <p class="text-muted-foreground absolute inset-0 p-6 text-sm" role="status">Loading…</p>
       {/if}
-      <div
-        bind:this={host}
-        class={cn('code-colors absolute inset-0', !editor && 'invisible')}
-        style={colorStyle}
-        data-editor
-      ></div>
+      <EditorMenu onAddToChat={onAddToChat && addToChat} onCopy={copySelection}>
+        <div
+          bind:this={host}
+          class={cn('code-colors absolute inset-0', !editor && 'invisible')}
+          style={colorStyle}
+          data-editor
+        ></div>
+      </EditorMenu>
     {/if}
   </div>
 

@@ -1106,6 +1106,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         adapter,
         // A continuation target may read its history's folder, on every start, while it waits.
         readableDirs: (id) => handoffs.readableDirs(id),
+        // The `threadgarden` tools' `open_tabs`: what the chat's connections have open.
+        openTabs: (id) => fileWatches.openPaths(id),
         registry: opened,
         claudePath: () => {
           const c = claude.current;

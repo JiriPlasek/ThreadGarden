@@ -9,7 +9,8 @@ export type Platform = 'mac' | 'other';
 
 /**
  * One key of a combination. `Mod` is Ctrl on Windows/Linux and ⌘ on macOS;
- * `Ctrl` is the Control key on every platform. Other names: `Shift`, `Alt`,
+ * `Ctrl` is the Control key on every platform; `Cmd` is ⌘ on macOS and left
+ * out elsewhere (`Cmd+Alt+K`: ⌘⌥K, Alt+K). Other names: `Shift`, `Alt`,
  * `Enter`, `Esc`, `Tab`, `Space`, `Delete`, `Home`, `End`, `PageUp`,
  * `PageDown`, `Up`, `Down`, `Left`, `Right`, the mouse gestures `Click`,
  * `MiddleClick` and `DoubleClick`, or a printable character (`K`, `/`, `?`,
@@ -374,6 +375,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Go to a line',
   },
   {
+    // Claude in Threadgarden: FileTab and DiffTab (the editor's keymap, `editor.ts`).
+    id: 'file-add-to-chat',
+    group: 'Files',
+    combos: [['Cmd', 'Alt', 'K']],
+    description: "Add the selected lines (or the cursor's line) to the chat",
+  },
+  {
     id: 'file-tree-move',
     group: 'Files',
     combos: [['Up'], ['Down']],
@@ -491,8 +499,12 @@ export const isChatRenameKey = (e: KeyboardEvent): boolean =>
 
 const LABELS: Record<Platform, Record<string, string>> = {
   other: { Mod: 'Ctrl', Ctrl: 'Ctrl', Shift: 'Shift', Alt: 'Alt' },
-  mac: { Mod: '⌘', Ctrl: '⌃', Shift: '⇧', Alt: '⌥' },
+  mac: { Mod: '⌘', Cmd: '⌘', Ctrl: '⌃', Shift: '⇧', Alt: '⌥' },
 };
+
+/** The keys pressed on `platform`: `Cmd` only on macOS. */
+const keysOn = (keys: Combo, platform: Platform): Combo =>
+  platform === 'mac' ? keys : keys.filter((k) => k !== 'Cmd');
 
 const KEY_LABELS: Record<string, string> = {
   Up: '↑',
@@ -508,7 +520,7 @@ const KEY_LABELS: Record<string, string> = {
 
 /** A combination as people read it: "Ctrl+Shift+Tab" on Windows/Linux, "⌃⇧Tab" on macOS. */
 export const formatShortcut = (keys: Combo, platform: Platform = currentPlatform()): string => {
-  const parts = keys.map((k) => LABELS[platform][k] ?? KEY_LABELS[k] ?? k);
+  const parts = keysOn(keys, platform).map((k) => LABELS[platform][k] ?? KEY_LABELS[k] ?? k);
   // macOS writes modifier glyphs together with the key: ⌘K, ⇧Enter.
   return parts.join(platform === 'mac' ? '' : '+');
 };
@@ -538,8 +550,16 @@ export const ariaKeyShortcuts = (
   combos
     .filter((c) => !c.some((k) => MOUSE.has(k)))
     .map((c) =>
-      c
-        .map((k) => (k === 'Mod' ? (platform === 'mac' ? 'Meta' : 'Control') : (ARIA_KEYS[k] ?? k)))
+      keysOn(c, platform)
+        .map((k) =>
+          k === 'Mod'
+            ? platform === 'mac'
+              ? 'Meta'
+              : 'Control'
+            : k === 'Cmd'
+              ? 'Meta'
+              : (ARIA_KEYS[k] ?? k),
+        )
         .join('+'),
     )
     .join(' ');
