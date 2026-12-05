@@ -47,6 +47,8 @@ import { isInside, resolveInProject } from './project-path.js';
 
 /** How long one tool may take. */
 export const FORMAT_TIMEOUT_MS = 10_000;
+/** How many formats run at once on this machine; the rest wait their turn. */
+export const FORMAT_RUNNING_MAX = 2;
 /** ESLint answers in JSON: the fixed text, escaped, plus its messages. */
 const ESLINT_MAX_BYTES = 3 * FILE_TEXT_MAX + 1024 * 1024;
 /** After a tool exits, how long its output may take to close (a child of it may hold it). */
@@ -684,16 +686,43 @@ const withEol = (text: string, eol: 'lf' | 'crlf'): string => {
   return eol === 'crlf' ? lf.replace(/\n/g, '\r\n') : lf;
 };
 
+/** Formats running now; the ones waiting for a turn, in order. */
+let running = 0;
+const waiting: (() => void)[] = [];
+
+/** Runs `fn` when fewer than `FORMAT_RUNNING_MAX` formats are running. */
+const inTurn = async <T>(fn: () => Promise<T>): Promise<T> => {
+  if (running < FORMAT_RUNNING_MAX) running++;
+  // The turn is handed over by the one that ends: `running` stays as it is.
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    return await fn();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
+  }
+};
+
 /**
  * `content` (the file `rel` of the chat folder `cwd`, unsaved) formatted by
  * the project's tools. `content` null: no tool applies; `tools`: what ran.
+ * At most `FORMAT_RUNNING_MAX` run at once; the rest wait their turn.
  */
-export const formatContent = async (
+export const formatContent = (
   cwd: string,
   rel: string,
   content: string,
   eol: 'lf' | 'crlf',
   o: FormatOptions = {},
+): Promise<FileFormatResult> => inTurn(() => formatNow(cwd, rel, content, eol, o));
+
+const formatNow = async (
+  cwd: string,
+  rel: string,
+  content: string,
+  eol: 'lf' | 'crlf',
+  o: FormatOptions,
 ): Promise<FileFormatResult> => {
   const where = await resolveInProject(cwd, rel, { allowMissing: true });
   if (where.exists && !(await stat(where.abs)).isFile()) {

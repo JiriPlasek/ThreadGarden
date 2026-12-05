@@ -10,7 +10,13 @@ import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { ServiceError } from '../../src/errors.js';
-import { formatContent, killTree, ownedByMe, type FormatOptions } from '../../src/files/format.js';
+import {
+  FORMAT_RUNNING_MAX,
+  formatContent,
+  killTree,
+  ownedByMe,
+  type FormatOptions,
+} from '../../src/files/format.js';
 import { git, put, tmpProject } from './helpers.js';
 
 const WIN = process.platform === 'win32';
@@ -574,6 +580,36 @@ describe('formatContent: never a hang, never a lost edit', () => {
     // The limit, not the child: well under the test's own timeout.
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 20_000);
+
+  it('runs at most FORMAT_RUNNING_MAX formats at once; the rest wait their turn', async () => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    const log = JSON.stringify(path.join(root, 'tool-log.jsonl'));
+    // Each run takes a while, then logs its end.
+    nodeTool(
+      root,
+      root,
+      'prettier',
+      `setTimeout(() => {
+        fs.appendFileSync(${log}, JSON.stringify({ tool: 'end' }) + '\\n');
+        process.stdout.write(input.toUpperCase());
+      }, 1000);`,
+    );
+    const runs = FORMAT_RUNNING_MAX + 2;
+    const results = await Promise.all(
+      Array.from({ length: runs }, (_, i) =>
+        formatContent(root, `f${i}.ts`, `x${i}`, 'lf', opts()),
+      ),
+    );
+    expect(results.map((r) => r.content)).toEqual(Array.from({ length: runs }, (_, i) => `X${i}`));
+    let now = 0;
+    let most = 0;
+    for (const seen of logOf(root)) {
+      now += seen.tool === 'end' ? -1 : 1;
+      most = Math.max(most, now);
+    }
+    expect(most).toBeLessThanOrEqual(FORMAT_RUNNING_MAX);
+  }, 30_000);
 
   it('stderr with exit 0 is a success: the answer is stdout', async () => {
     const root = tmpProject();
