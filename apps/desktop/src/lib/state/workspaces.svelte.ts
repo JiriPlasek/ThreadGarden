@@ -1,4 +1,4 @@
-import type { BaselineSource } from '@threadgarden/protocol';
+import { FILE_WATCH_MAX, type BaselineSource } from '@threadgarden/protocol';
 import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
@@ -123,6 +123,15 @@ const migrateSplit = (
   };
 };
 
+const sameList = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** The same paths, in any order. */
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => {
+  const bs = new Set(b);
+  return a.length === b.length && a.every((x) => bs.has(x));
+};
+
 /** "a.ts", "a.ts and b.ts", "a.ts, b.ts and 3 more". */
 export const namesText = (names: string[]): string => {
   if (names.length <= 2) return names.join(' and ');
@@ -148,6 +157,8 @@ export class Workspace {
   private browser: FilesBrowser | null = null;
   /** The paths last sent in `files.watch`. */
   watched: string[] = [];
+  /** The Changed list's paths last sent in `files.watch` (`changed`). */
+  watchedListed: string[] = [];
 
   constructor(
     key: string,
@@ -185,7 +196,9 @@ export class Workspace {
     return (this.browser ??= new FilesBrowser({
       api: () => this.owner.apiFor(this.machineId),
       sessionId: this.sessionId,
-      // What the chat changed was asked again (a turn ended, Refresh): it may have committed.
+      onListed: () => this.owner.syncWatch(this),
+      // What the chat changed was asked again (a turn ended, a change on disk,
+      // Refresh): it may have committed.
       onChanges: () => this.refreshBlame(),
     }));
   }
@@ -284,6 +297,13 @@ export class Workspace {
     ...new Set(this.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [t.path]))),
   ];
 
+  /** The files the Files panel lists as changed that no tab shows, as many as a watch holds. */
+  listed = (): string[] => {
+    const open = new Set(this.paths());
+    const room = Math.max(0, FILE_WATCH_MAX - open.size);
+    return (this.browser?.listed() ?? []).filter((p) => !open.has(p)).slice(0, room);
+  };
+
   /** The chat's machine connected (again): its files are read, or checked against the files there. */
   reconnected = (): void => {
     for (const d of this.docs.values()) void d.reconnected();
@@ -297,6 +317,8 @@ export class Workspace {
       if (t.kind === 'file') this.docs.get(t.id)?.diskChanged(version);
       else void this.diffs.get(t.id)?.reloadCurrent();
     }
+    // The file may be back as it was, or changed now: the Files panel's lists catch up.
+    this.browser?.diskChanged();
   };
 
   /** The open files (with their unsaved edits), for the chat's workspace on another machine. */
@@ -631,7 +653,7 @@ export class WorkspacesState {
     let dropped = false;
     for (const [k, w] of this.all) {
       if (keys.has(k)) continue;
-      if (w.watched.length > 0) this.sendWatch(w, []);
+      if (w.watched.length + w.watchedListed.length > 0) this.sendWatch(w, [], []);
       this.all.delete(k);
       this.statuses.delete(k);
       dropped = true;
@@ -708,7 +730,8 @@ export class WorkspacesState {
     api.onOpen(() => {
       for (const w of this.all.values()) {
         if (w.machineId !== machineId) continue;
-        if (w.watched.length > 0 || w.paths().length > 0) this.syncWatch(w, true);
+        const said = w.watched.length + w.watchedListed.length;
+        if (said + w.paths().length + w.listed().length > 0) this.syncWatch(w, true);
         w.reconnected();
       }
     });
@@ -730,14 +753,17 @@ export class WorkspacesState {
   private readonly rewatching = new Set<string>();
 
   private rewatch = (chatKey: string): void => {
-    if (!this.all.get(chatKey)?.watched.length) return;
+    const watching = this.all.get(chatKey);
+    if (!watching || watching.watched.length + watching.watchedListed.length === 0) return;
     if (this.rewatching.size === 0) {
       queueMicrotask(() => {
         const keys = [...this.rewatching];
         this.rewatching.clear();
         for (const k of keys) {
           const w = this.all.get(k);
-          if (w && w.watched.length > 0) this.sendWatch(w, w.watched);
+          if (w && w.watched.length + w.watchedListed.length > 0) {
+            this.sendWatch(w, w.watched, w.watchedListed);
+          }
         }
       });
     }
@@ -756,22 +782,29 @@ export class WorkspacesState {
     this.scheduleSave();
   };
 
-  /** Sends `files.watch` when the paths the tabs show changed (or `force`). */
+  /** Sends `files.watch` when the paths the tabs show or the Files panel lists changed (or `force`). */
   syncWatch = (w: Workspace, force = false): void => {
     const paths = w.paths();
-    if (!force && paths.length === w.watched.length && paths.every((p, i) => p === w.watched[i]))
-      return;
-    this.sendWatch(w, paths);
+    const listed = w.listed();
+    if (!force && sameList(paths, w.watched) && sameSet(listed, w.watchedListed)) return;
+    this.sendWatch(w, paths, listed);
   };
 
   /** Sends `files.watch`; not recorded as said unless it went (the machine away: once it connects). */
-  private sendWatch = (w: Workspace, paths: string[]): void => {
+  private sendWatch = (w: Workspace, paths: string[], listed: string[]): void => {
     this.listen(w.machineId);
     if (this.opts.supports && !this.opts.supports(w.machineId)) return;
     const api = this.opts.apiFor(w.machineId);
     if (!api) return;
     w.watched = paths;
-    quietly(api.request('files.watch', { sessionId: w.sessionId, paths }));
+    w.watchedListed = listed;
+    quietly(
+      api.request('files.watch', {
+        sessionId: w.sessionId,
+        paths,
+        ...(listed.length > 0 ? { changed: listed } : {}),
+      }),
+    );
   };
 
   private scheduleSave = (): void => {

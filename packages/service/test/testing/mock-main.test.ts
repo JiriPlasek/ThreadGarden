@@ -1358,12 +1358,14 @@ describe('mock service: files in a chat', () => {
       sinceStart: { files: { path: string; change: string }[] } | null;
     };
     const changes = await c.call<Changes>('files.changes', { sessionId: 'session-47' });
-    expect(changes.edited.map((f) => f.path).sort()).toEqual(['src/greet.ts', 'src/util/math.ts']);
+    // Only greet.ts's edit is on disk: math.ts is as it was, not listed.
+    expect(changes.edited.map((f) => f.path)).toEqual(['src/greet.ts']);
     expect(changes.sinceStart?.files).toEqual([
       expect.objectContaining({ path: 'src/greet.ts', change: 'modified' }),
     ]);
     const other = await c.call<Changes>('files.changes', { sessionId: 'session-97' });
-    expect(other.edited.map((f) => f.path)).toEqual(['README.md']);
+    // Its README.md edit isn't on disk: the file is as it was, not listed.
+    expect(other.edited).toEqual([]);
     expect(
       await c.call('files.baseline', {
         sessionId: 'session-47',

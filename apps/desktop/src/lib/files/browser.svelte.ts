@@ -2,6 +2,7 @@ import { FILES_ERRORS, type FileChanges, type FileEntry } from '@threadgarden/pr
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
+import { coalesced } from './coalesce';
 import { UNREACHABLE, type FileProblem } from './file-doc.svelte';
 import { ancestorsOf, baseName, joinPath, parentOf } from './paths';
 
@@ -26,6 +27,9 @@ export type TreeRow =
     }
   | { type: 'note'; key: string; depth: number; text: string; problem?: FileProblem };
 
+/** How long change notices settle before the changes are asked for again. */
+const CHANGES_SETTLE_MS = 300;
+
 const problemOf = (err: unknown): FileProblem =>
   err instanceof RequestError
     ? { code: err.code, message: err.message }
@@ -49,6 +53,11 @@ export const folderProblemText = (p: FileProblem): string => {
  * A chat's Files panel: its folder as a tree, listed a folder at a time as
  * it opens, and what the chat changed (`files.changes`). Kept per chat while
  * the app runs, so the open folders stay as they were.
+ *
+ * The changes are asked for again each time the panel opens, when a turn
+ * ends (the panel), on Refresh, and, while the panel shows, a moment after
+ * a file it lists or a tab shows changes on disk (`files.changed`): its
+ * files are watched (`listed`), so a change undone leaves the list.
  */
 export class FilesBrowser {
   readonly sessionId: string;
@@ -61,20 +70,55 @@ export class FilesBrowser {
   changesProblem = $state<FileProblem | null>(null);
   /** The filter box. */
   filter = $state('');
+  /** The panel shows (its listed files are watched). */
+  shown = false;
 
   private readonly api: () => Api | null;
+  /** The files to watch changed (`listed`). */
+  private readonly onListed: () => void;
+  /** What the chat changed was asked for again (open files' blame may be stale). */
   private readonly onChanges: () => void;
+  private settle: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(o: { api: () => Api | null; sessionId: string; onChanges?: () => void }) {
+  constructor(o: {
+    api: () => Api | null;
+    sessionId: string;
+    onListed?: () => void;
+    onChanges?: () => void;
+  }) {
     this.api = o.api;
     this.sessionId = o.sessionId;
+    this.onListed = o.onListed ?? (() => {});
     this.onChanges = o.onChanges ?? (() => {});
   }
 
-  /** Lists the project's folder unless it is listed already. */
+  /** The panel opened: the project's folder is listed unless it is already, the changes again. */
   start = (): void => {
+    this.shown = true;
     if (!this.folders.has('')) void this.list('');
-    if (this.changesStatus === 'idle') void this.loadChanges();
+    void this.loadChanges();
+    this.onListed();
+  };
+
+  /** The panel closed: its files aren't watched any more. */
+  stop = (): void => {
+    this.shown = false;
+    clearTimeout(this.settle);
+    this.onListed();
+  };
+
+  /** The files the lists show, once each, while the panel shows. */
+  listed = (): string[] => {
+    const c = this.changes;
+    if (!this.shown || !c) return [];
+    return [...new Set([...c.edited, ...(c.sinceStart?.files ?? [])].map((f) => f.path))];
+  };
+
+  /** A watched file changed on disk: the changes are asked for again once the notices settle. */
+  diskChanged = (): void => {
+    if (!this.shown) return;
+    clearTimeout(this.settle);
+    this.settle = setTimeout(() => void this.loadChanges(), CHANGES_SETTLE_MS);
   };
 
   /** Lists every open folder again, and the changes. */
@@ -102,7 +146,10 @@ export class FilesBrowser {
     }
   };
 
-  loadChanges = async (): Promise<void> => {
+  /** Asks for the changes (one request at a time, at most one more queued). */
+  loadChanges = (): Promise<void> => this.loadOnce();
+
+  private readonly loadOnce = coalesced(async () => {
     const api = this.api();
     if (!api) return;
     if (this.changesStatus !== 'ready') this.changesStatus = 'loading';
@@ -115,7 +162,8 @@ export class FilesBrowser {
       this.changesProblem = problemOf(err);
       this.changesStatus = 'error';
     }
-  };
+    this.onListed();
+  });
 
   /** The project's own listing failed: the whole panel says why. */
   get rootProblem(): FileProblem | null {
