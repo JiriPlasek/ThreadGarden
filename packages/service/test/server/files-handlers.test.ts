@@ -4,11 +4,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import {
+  FILES_BLAME_CAPABILITY,
   FILES_CAPABILITY,
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
+  FILES_RESOLVE_CAPABILITY,
   PROTOCOL_VERSION,
   type FileChanges,
+  type FileBlame,
   type FileContent,
   type FileListing,
 } from '@threadgarden/protocol';
@@ -24,7 +27,7 @@ import { Router, type HandlerCtx } from '../../src/server/router.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { eventually, TestClient } from '../e2e/ws-client.js';
-import { put, tmpProject } from '../files/helpers.js';
+import { commitAll, hasGit, initRepo, put, tmpProject } from '../files/helpers.js';
 import { DatabaseSync } from 'node:sqlite';
 
 let dir: string;
@@ -78,6 +81,68 @@ describe('files.* in the service', () => {
     });
     expect(hello.machine.capabilities).toContain(FILES_CAPABILITY);
     expect(hello.machine.capabilities).toContain(FILES_FORMAT_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(FILES_RESOLVE_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(FILES_BLAME_CAPABILITY);
+  });
+
+  it('finds the files a path ends with, and refuses a path outside the folder', async () => {
+    const root = tmpProject();
+    put(root, 'libs/pay/components/PaymentDetailsDialog.tsx', 'x');
+    put(root, 'apps/web/components/Button.tsx', 'x');
+    put(root, 'libs/ui/components/Button.tsx', 'x');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const resolve = (p: string) =>
+      c.call<{ matches: string[] }>('files.resolve', { sessionId: 'chat-1', path: p });
+    expect(await resolve('components/PaymentDetailsDialog.tsx')).toEqual({
+      matches: ['libs/pay/components/PaymentDetailsDialog.tsx'],
+    });
+    expect((await resolve('components/Button.tsx')).matches.sort()).toEqual([
+      'apps/web/components/Button.tsx',
+      'libs/ui/components/Button.tsx',
+    ]);
+    expect(await resolve('components/Nope.tsx')).toEqual({ matches: [] });
+    expect(await resolve('./ponents/Button.tsx')).toEqual({ matches: [] });
+    for (const out of ['../x/Button.tsx', '/etc/passwd']) {
+      expect((await c.raw('files.resolve', { sessionId: 'chat-1', path: out })).error?.code).toBe(
+        FILES_ERRORS.outsideProject,
+      );
+    }
+    expect((await c.raw('files.resolve', { sessionId: 'nope', path: 'a.ts' })).error?.code).toBe(
+      FILES_ERRORS.noProject,
+    );
+  });
+
+  it('says how many more files a path ends with than it answers', async () => {
+    const root = tmpProject();
+    for (let i = 0; i < 25; i++) put(root, `p${String(i).padStart(2, '0')}/index.ts`, 'x');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const r = await c.call<{ matches: string[]; more?: number }>('files.resolve', {
+      sessionId: 'chat-1',
+      path: 'index.ts',
+    });
+    expect(r.matches).toHaveLength(20);
+    expect(r.more).toBe(5);
+  });
+
+  it.skipIf(!hasGit)("blames a chat's file", async () => {
+    const root = tmpProject();
+    initRepo(root);
+    put(root, 'src/a.ts', 'one\ntwo\n');
+    const commit = commitAll(root, 'Add a');
+    put(root, 'src/a.ts', 'one\nmine\n');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const r = await c.call<FileBlame>('files.blame', { sessionId: 'chat-1', path: 'src/a.ts' });
+    expect(r.lines).toEqual([{ commit }, { commit: null }]);
+    expect(r.commits[commit]).toMatchObject({ author: 'T', summary: 'Add a' });
+    expect((await c.raw('files.blame', { sessionId: 'nope', path: 'a.ts' })).error?.code).toBe(
+      FILES_ERRORS.noProject,
+    );
   });
 
   it("formats a chat's file with the project's formatter, without writing it", async () => {
@@ -214,6 +279,18 @@ describe('files.* in the service', () => {
     );
     expect(event?.data).toMatchObject({ sessionId: 'chat-1', path: 'a.ts' });
     expect(other.events.filter((e) => e.event === 'files.changed')).toEqual([]);
+  });
+
+  it("tells about the Changed list's files too (files.watch's changed)", async () => {
+    const root = tmpProject();
+    const file = put(root, 'a.ts', '1');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    await c.call('files.watch', { sessionId: 'chat-1', paths: [], changed: ['a.ts'] });
+    writeFileSync(file, '22');
+    const event = await eventually(() => c.events.find((e) => e.event === 'files.changed'), 10_000);
+    expect(event?.data).toMatchObject({ sessionId: 'chat-1', path: 'a.ts' });
   });
 
   it('stops telling about an archived chat’s files', async () => {

@@ -47,7 +47,8 @@ export const isThreadgardenTool = (name: string): boolean => TOOL_SET.has(name);
 const LINKS =
   'When you mention a file, write its path relative to the working folder, with a line or ' +
   'lines where it helps (src/app.ts:42 or src/app.ts:42-50): Threadgarden turns these into ' +
-  'links the user can click. The user may send you lines from a file as a quoted block ' +
+  'links the user can click. Always write the full path from the working folder, even ' +
+  'right after naming a folder. The user may send you lines from a file as a quoted block ' +
   'headed by its path and lines.';
 
 /** Appended to Claude Code's own system prompt (the `claude_code` preset's `append`). */

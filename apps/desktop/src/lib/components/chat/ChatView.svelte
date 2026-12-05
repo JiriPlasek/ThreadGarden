@@ -34,6 +34,7 @@
     supportsMcpConfig,
     supportsCodexFork,
     supportsFiles,
+    supportsFilesResolve,
     supportsShell,
   } from '#lib/projects.js';
   import { copyText, isPhone, openProjectFile } from '#lib/native.js';
@@ -75,7 +76,9 @@
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
-  import { missingNote, setChatFiles, type OpenTarget } from './files-context';
+  import { locate, setChatFiles, type OpenTarget } from './files-context';
+  import FilePicker, { type FilePickItem } from '#lib/components/files/FilePicker.svelte';
+  import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { forkableMessages } from './forkable';
@@ -836,6 +839,14 @@
   // ── Activity and Files panels ──────────────────────────────────────────
 
   const workspace = $derived(workspaces.of(chatKey(ref)));
+  // A turn ended: Claude may have committed, so open files' blame is asked again.
+  let lastTurnStatus: string | undefined;
+  $effect(() => {
+    const status = chat?.status;
+    const was = lastTurnStatus;
+    lastTurnStatus = status;
+    if (was === 'working' && status !== 'working') untrack(() => workspace.refreshBlame());
+  });
   /** The chat's own tabs in more than one group (never on the phone). */
   const grouped = $derived(!isPhone && workspace.layout.isSplit);
   /**
@@ -1034,13 +1045,46 @@
       openTab({ kind: 'diff', path: target.path, source: target.source });
       return null;
     }
-    const note = await missingNote(scope.api, sessionId, target.path);
-    if (note) return note;
+    const click = ++chatClicks;
+    const from = sessionId;
+    const found = await locate(scope.api, sessionId, target.path, supportsFilesResolve(entry));
+    // A later click, or another chat by now: this answer is stale, so it opens nothing.
+    if (click !== chatClicks || from !== sessionId) return null;
+    if ('note' in found) return found.note;
     const at =
       target.line !== undefined ? { line: target.line, endLine: target.endLine } : undefined;
-    openTab({ kind: 'file', path: target.path }, at);
+    if ('open' in found) {
+      openTab({ kind: 'file', path: found.open }, at);
+      return null;
+    }
+    // Several files end that way: the one picked opens at the same lines.
+    picking = {
+      items: found.pick.map((path) => ({ path })),
+      ...(found.more ? { more: found.more } : {}),
+      open: (item) => {
+        const id = openTab({ kind: 'file', path: item.path }, at);
+        if (!isPhone) editorFocus.doc = workspace.doc(id) ?? null;
+      },
+    };
     return null;
   };
+
+  /** Files to choose one of (a link several files end with), while the picker shows. */
+  let picking = $state.raw<{
+    items: FilePickItem[];
+    more?: number;
+    open: (item: FilePickItem) => void;
+  } | null>(null);
+  /** Clicks on links and cards: only the latest one's answer opens a file or a picker. */
+  let chatClicks = 0;
+  // Another chat in this view: answers still on the way, and a picker, were the last one's.
+  $effect(() => {
+    void sessionId;
+    return () => {
+      chatClicks++;
+      picking = null;
+    };
+  });
 
   /**
    * Add to chat (a file or diff tab): the lines become a badge in this chat's
@@ -1807,6 +1851,19 @@
     {/if}
   </div>
 </div>
+
+{#if picking}
+  <FilePicker
+    items={picking.items}
+    more={picking.more}
+    onPick={(item) => {
+      const open = picking?.open;
+      picking = null;
+      open?.(item);
+    }}
+    onCancel={() => (picking = null)}
+  />
+{/if}
 
 {#if mcp}
   <McpServersDialog

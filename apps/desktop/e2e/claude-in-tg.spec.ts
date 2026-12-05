@@ -86,7 +86,7 @@ test("paths in Claude's text open the file; a missing one says so", async ({ pag
 
   await tabs(page).getByRole('tab', { name: 'Chat' }).click();
   await reply.getByRole('link', { name: 'src/missing.ts' }).click();
-  await expect(page.getByText("src/missing.ts isn't in this chat's folder.")).toBeVisible();
+  await expect(page.getByText("Can't find src/missing.ts in this chat's folder.")).toBeVisible();
   await expect(tabs(page).getByRole('tab')).toHaveText(['Chat', 'index.ts']);
 });
 

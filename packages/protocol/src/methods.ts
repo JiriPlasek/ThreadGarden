@@ -43,7 +43,9 @@ import {
   FileListingSchema,
   FilePathSchema,
   FileVersionSchema,
+  FileBlameSchema,
   FileFormatResultSchema,
+  FileResolveResultSchema,
 } from './files.js';
 import { ContinuationLinksSchema } from './continuation.js';
 import {
@@ -956,10 +958,17 @@ export const methods = {
   ),
   /**
    * The files this connection has open in the chat: replaces the set (empty clears it).
-   * Each change on disk to one of them sends `files.changed`.
+   * Each change on disk to one of them sends `files.changed`. `changed`: the
+   * files the Files panel lists as changed, watched the same way so the list
+   * can catch up, but not open (not the agent's `open_tabs`); one that isn't
+   * allowed is skipped.
    */
   'files.watch': def(
-    z.object({ sessionId: z.string(), paths: z.array(FilePathSchema).max(FILE_WATCH_MAX) }),
+    z.object({
+      sessionId: z.string(),
+      paths: z.array(FilePathSchema).max(FILE_WATCH_MAX),
+      changed: z.array(FilePathSchema).max(FILE_WATCH_MAX).optional(),
+    }),
     empty,
   ),
   /**
@@ -975,6 +984,19 @@ export const methods = {
     }),
     FileFormatResultSchema,
   ),
+  /**
+   * Finds the files whose path ends with `path`, by whole parts: a link that
+   * named a file from a subfolder. Behind `files-resolve`.
+   */
+  'files.resolve': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema }),
+    FileResolveResultSchema,
+  ),
+  /**
+   * Who last changed each line of the file on disk (`git blame`); behind
+   * `files-blame`. Errors: `BLAME_FAILED`.
+   */
+  'files.blame': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileBlameSchema),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),

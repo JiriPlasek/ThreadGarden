@@ -4,6 +4,7 @@
  * `<pre>`s. `vi.mock('../../src/lib/editor/load', () => import('./fake-editor'))`.
  * `editors` and `diffs` hold what was made, newest last.
  */
+import type { FileBlame } from '@threadgarden/protocol';
 import type { DiffOptions, EditorOptions } from '../../src/lib/editor/editor';
 import { createSaveKeys } from '../../src/lib/editor/save-keys';
 
@@ -21,6 +22,10 @@ export type FakeEditor = {
   revealed: { from: number; to: number }[];
   /** What `selectedLines` answers (null: the first line). */
   selection: { from: number; to: number; text: string } | null;
+  /** The blame last given (`setBlame`), with the saved text it describes. */
+  blame: { data: FileBlame; base: string } | null;
+  blameInline: boolean;
+  blameGutter: boolean;
 };
 
 export type FakeDiff = {
@@ -63,6 +68,9 @@ const createEditor = async (o: EditorOptions) => {
     destroyed: false,
     revealed: [],
     selection: null,
+    blame: null,
+    blameInline: o.blameInline ?? true,
+    blameGutter: o.blameGutter ?? false,
   };
   const changed = (): void =>
     // The real editor hands over its document; the file takes any text.
@@ -110,6 +118,10 @@ const createEditor = async (o: EditorOptions) => {
       made.readOnly = on;
       textarea.readOnly = on;
     },
+    setBlame: (data: FileBlame | null, base: string) =>
+      void (made.blame = data ? { data, base } : null),
+    setBlameInline: (on: boolean) => void (made.blameInline = on),
+    setBlameGutter: (on: boolean) => void (made.blameGutter = on),
     openSearch: () => void made.searches++,
     gotoLine: () => void made.gotos++,
     focus: () => textarea.focus(),

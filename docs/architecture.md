@@ -1288,8 +1288,27 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   agent reported, else the service's snapshot taken when it saw the first
   live edit start (`file_baselines`, at most 200 MB per chat), else the
   start commit. Edits made while the service wasn't watching only have git.
+  A file back to its baseline is not "edited", nor is a new file deleted
+  again. Against the start commit that is git's own test, so both lists
+  agree: the file, cleaned as `git add` would (line endings, filters), is
+  the commit's blob (one `git hash-object --stdin-paths` for every file).
+  Against a snapshot it takes the same bytes. Against the agent's record
+  (`originalFile`, which may have lost the file's CRs) it takes the same
+  bytes, or, both valid UTF-8, the same text once CRLF is read as LF; a file
+  that isn't UTF-8 is compared byte for byte. A file with no known baseline,
+  or past 5 MB, stays listed. Recorded baselines are compared by size before
+  their content is read from the database, and an answer is kept while the
+  file's size and times stay. "Since start" is `git diff`, which leaves out
+  a file put back. (A diff tab reads CRLF as LF, so a file only converted
+  shows "No changes" there while the lists still name it.)
 - **Watching** (`watch.ts`): each connection names the files it has open per
-  chat. Linux watches each file's folder; Windows and macOS watch the chat's
+  chat, and (`changed`, optional) the files its Files panel lists: these are
+  watched alike, but aren't open tabs (`open_tabs`), a path not allowed is
+  skipped, and they get at most half of the connection's folders, and of
+  the service's. While the
+  panel shows, a change notice for its chat asks for `files.changes` again
+  (once the notices settle, 300 ms); it also asks when the panel opens, when
+  a turn ends, and on Refresh. Linux watches each file's folder; Windows and macOS watch the chat's
   folder once, recursively (a watched folder can't be renamed on Windows, so
   only that one is held). Watches are dropped on disconnect, and when the
   chat ends, moves or is archived; the UI sends its set again. When a
@@ -1505,6 +1524,69 @@ formats; the editor decides when.
   Save writes the text as it is and says nothing. Format document says
   "formatting needs a newer Threadgarden on this chat's machine".
 
+## Blame in the editor
+
+Who last changed each line, when, and why, as GitLens shows it (protocol 17,
+`files-blame` capability; design `docs/superpowers/specs/2026-12-05-git-blame-design.md`).
+Desktop only: the phone shows no blame.
+
+- **The service** (`packages/service/src/files/blame.ts`): `files.blame
+  {sessionId, path}` runs `git blame --porcelain` on the file as it is on
+  disk, by git's full path (`gitWith`) with `cleanEnv`, `-c safe.directory=`
+  (as format on save) and `--literal-pathspecs`, in the file's own folder (a
+  repo nested in the chat's folder counts). 5 s per git call
+  (`BLAME_TIMEOUT_MS`); a failure or timeout is `BLAME_FAILED` with git's own
+  words (`gitDetail`: the first line of its stderr). A `blame.ignoreRevsFile`
+  the repo lacks (a global `.git-blame-ignore-revs`) makes git stop with
+  "could not open object name list": blame runs again with
+  `--no-ignore-revs-file`, which drops the list. One `git show
+  --no-show-signature` per 100 commits adds their full messages.
+- **The answer:** `version` (the file's version as `files.read` gives it; a
+  file saved while it is blamed is blamed once more), `lines` (one `{commit}`
+  per line, `null` for a line not
+  committed yet) and `commits` (each commit's author, email, time in ms,
+  summary and message once). No blame is an answer, not an error: `noBlame`
+  is `not-repo`, `untracked` (git doesn't track it, or the repo has no commit
+  yet), `binary` (a NUL in the first 8 KB) or `too-large` (over
+  `FILE_BLAME_MAX`, 2 MB).
+- **Cached** by file (its real path, size and mtime) and HEAD, 64 files: the
+  same file at the same commit is answered without running blame. No-blame
+  answers and failures aren't kept.
+- **The app** (`lib/files/file-doc.svelte.ts`): a file tab asks when it
+  shows and for each new version (a save), keeping the saved text the answer
+  describes; an answer about another version than the one read is dropped.
+  A commit changes blame, not the file, so it asks again when the window gets
+  the focus back, when a turn ends (`ChatView`), and when the Files panel
+  asks for the chat's changes again (`FilesBrowser`'s `onChanges`: a turn's
+  end, a watched file changing on disk, Refresh); the service's cache keeps
+  that cheap.
+- **Unsaved edits** (`lib/editor/blame.ts`, in the lazy editor chunk): the
+  editor keeps the changes from the saved text to its own (a diff when blame
+  comes, then each edit composed on). The stretch of lines they touch is
+  matched to the saved lines by a line diff, so a line moved by edits keeps
+  its commit, a deleted line takes nothing from its neighbours, and a line
+  that matches none (typed, changed, a duplicated line's second copy) reads
+  "You · not committed yet".
+- **Inline:** faint text at the end of the cursor's line, "‹author›, ‹age›
+  ago · ‹title›", once the cursor rests there 150 ms. Setting "Show blame on
+  the current line" (`files.blameInline` in `uiState`, on by default).
+- **The gutter:** the file tab's Blame toggle (`files.blameGutter` in
+  `uiState`, for every tab), left of the line numbers: author and age on the
+  first line of each run of a commit, every line shaded by its commit's age
+  (rank in the file, newest strongest). A `gutter` with `lineMarker`, so only
+  the lines on screen are drawn, and each line's blame is memoised.
+- **The card:** hovering the inline text or a gutter entry shows the short
+  hash with Copy, the author and email, the date and the full message. From
+  the keyboard, Alt+B (⌥⌘B on macOS; `file-blame-card`) opens it for the
+  cursor's line with Copy focused, and Esc goes back to the editor. B for
+  blame, the same shape as Add to chat's Alt+K: never Ctrl+Alt+B, which is
+  AltGr+B on Windows and types `{` on Czech, and Option+B alone types on
+  macOS.
+- **No blame:** a machine without `files-blame` is never asked, and the
+  toggle says "Update Threadgarden on ‹machine› for blame"; a file with
+  `noBlame` (or a failure) says why there. The phone's core refuses
+  `files.blame`.
+
 ## Claude in Threadgarden
 
 Chats that Threadgarden runs know where they run: Claude can point the user at
@@ -1555,8 +1637,8 @@ call, and links and Add to chat are UI only.
   the call does. A refused call shows why, with nothing to click. A click
   opens the file through `openFromChat`, the lines selected and scrolled into
   view (with only `endLine`, at that line); a `suggest_diff` card opens the
-  diff. Nothing opens until the click. A file that is gone says "X isn't in
-  this chat's folder."
+  diff. Nothing opens until the click. A missing file is looked up by its
+  path ending, as a path link is (below).
 - **Path links** (`lib/files/links.ts`): in Claude's text and in tool output,
   a path to a file inside the chat's folder is a link that opens it the same
   way: `src/greet.ts`, `src/greet.ts:12`, `src/greet.ts:5-9`,
@@ -1566,6 +1648,24 @@ call, and links and Add to chat are UI only.
   markdown link's target may be a bare name (`package.json`). URLs, e-mail
   addresses, domains and version numbers never are, and nothing in a code
   block is. Whether the file is there is asked on click.
+- **A path that isn't there** (`components/X.tsx:54-63` written right after
+  naming `libs/pay/`) is looked up by its ending: `files.resolve {sessionId,
+  path}` answers up to 20 of the project's files that end with it by whole
+  parts (`a/components/X.tsx`, never `a/bcomponents/X.tsx`), and `more`, how
+  many past those. It searches the list quick open searches
+  (`FileIndex.endingWith`: `git ls-files`, or the folder walk outside git),
+  ignoring case on Windows and macOS. A file Claude has just made is found:
+  a `Write` (or a Codex add or move) seen live drops the folder's list, and
+  finding nothing in a list over a second old lists again. One opens at the
+  lines; several open a picker (`components/files/FilePicker.svelte`, styled
+  like quick open, "N more: use Ctrl+P" under it); none says "Can't find X in
+  this chat's folder.", as a machine without `files-resolve` does without
+  being asked. "X isn't in this chat's folder" is kept for a path that really
+  leads outside it (`OUTSIDE_PROJECT`). Only the latest click's answer opens
+  anything: one from an earlier click, or from before the view showed another
+  chat, is dropped. The phone's core refuses `files.resolve` like the other
+  `files.*` methods. The system prompt asks Claude (and Codex) for the full
+  path from the working folder every time.
 - **Paths with brackets**, as SvelteKit's `src/routes/[slug]/+page.svelte`,
   are links as a whole inline code span or a link's target. In plain prose
   the brackets end the path, so they are not.
