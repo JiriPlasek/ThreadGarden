@@ -353,6 +353,32 @@ test('Settings shows nothing that needs a keyboard, and no tooltip stays after a
   await expect(page.getByRole('tooltip')).toHaveCount(0);
 });
 
+test('the Usage row shows the plan usage, and opens the Usage dialog on screen', async ({
+  page,
+}) => {
+  await openPhone(page);
+  // Below Running, in the desktop's Analytics place: Ubuntu's account and its 5-hour figure.
+  const usage = places(page).getByRole('button', { name: /^Usage: Claude 5h / });
+  await expect(usage).toBeVisible();
+  await expect(usage).toContainText(/5h (\d+%|Limit reached)/);
+  await usage.tap();
+  const dialog = page.getByRole('dialog', { name: 'Usage' });
+  await expect(dialog.getByRole('meter', { name: '5-hour limit used' })).toBeVisible();
+  // The whole dialog sits inside the phone's screen, and scrolls rather than grow past it.
+  const box = (await dialog.boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+  expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(0);
+  await expect(dialog.getByRole('button', { name: 'Close' })).toBeInViewport();
+  // Back closes it, and leaves the chats of the place chosen before, as any menu row does.
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await expect(chatList(page)).toBeVisible();
+});
+
 test('Settings keeps its title and buttons on screen, and Back undoes a look being tried', async ({
   page,
 }) => {

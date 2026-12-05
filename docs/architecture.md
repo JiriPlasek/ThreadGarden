@@ -2214,7 +2214,9 @@ folder in step 3. Tests and the mock service inject the git reads (`moveGit` in
 The Android app ([phone.md](phone.md)) is the same SvelteKit UI in Tauri's
 Android webview, with a one-column layout (`components/phone/`) picked by
 platform (`native.isPhone`), never by width. It has no local machine and runs
-no Claude Code, and the app contains no Node.
+no Claude Code, and the app contains no Node. Its menu (`PlacesColumn`) has no
+Analytics (This PC's history): a Usage row (`PhoneUsageRow`) sits there, with
+the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
 
 - **The core** (`apps/desktop/src-tauri/core`, a plain Rust crate) takes the
   local service's place. It listens on `127.0.0.1` on a random port with a

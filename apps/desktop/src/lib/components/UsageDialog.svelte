@@ -107,7 +107,11 @@
           <div class="flex items-center gap-2 text-sm">
             <!-- The logo the account's chip in the bottom strip shows. -->
             <ProviderIcon codex={section.codex} decorative />
-            <h3 class="min-w-0 flex-1 truncate font-semibold" title={section.heading}>
+            <!-- A phone has no hover for the title: there the heading wraps instead. -->
+            <h3
+              class="min-w-0 flex-1 font-semibold wrap-anywhere sm:truncate"
+              title={section.heading}
+            >
               {section.heading}
             </h3>
             {#if section.asOf !== undefined}
