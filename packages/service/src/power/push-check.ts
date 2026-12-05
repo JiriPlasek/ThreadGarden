@@ -34,7 +34,7 @@ export const cleanEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
  */
 export const gitWith =
   // Looked up at call time: `files/git.ts` imports this module too (`cleanEnv`).
-  (find: () => string | undefined = () => gitPath()): Git =>
+  (find: () => string | undefined = () => gitPath(), timeoutMs = 10000): Git =>
     (args, cwd) =>
       new Promise((res, rej) => {
         const git = find();
@@ -44,7 +44,7 @@ export const gitWith =
           args,
           {
             cwd,
-            timeout: 10000,
+            timeout: timeoutMs,
             windowsHide: true,
             encoding: 'utf8',
             maxBuffer: 32 * 1024 * 1024,

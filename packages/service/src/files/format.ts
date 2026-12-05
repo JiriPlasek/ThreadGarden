@@ -41,7 +41,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX, type FileFormatResult } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
-import { defaultGit } from '../power/push-check.js';
+import { gitWith, type Git } from '../power/push-check.js';
 import { findOnPath } from '../which.js';
 import { isInside, resolveInProject } from './project-path.js';
 
@@ -49,6 +49,19 @@ import { isInside, resolveInProject } from './project-path.js';
 export const FORMAT_TIMEOUT_MS = 10_000;
 /** How many formats run at once on this machine; the rest wait their turn. */
 export const FORMAT_RUNNING_MAX = 2;
+/**
+ * How long a format may wait for its turn; then it's skipped. The app gives
+ * up at 25 s (`FORMAT_WAIT_MS`) and saves unformatted: past this, nobody
+ * waits for the answer.
+ */
+export const FORMAT_QUEUE_WAIT_MS = 20_000;
+/**
+ * git finding the work tree's top (instant when it works). With it, a
+ * formatter and ESLint at 10 s each, a format takes at most 23 s, inside the
+ * app's 25 s.
+ */
+const GIT_TIMEOUT_MS = 3_000;
+const formatGit: Git = gitWith(undefined, GIT_TIMEOUT_MS);
 /** ESLint answers in JSON: the fixed text, escaped, plus its messages. */
 const ESLINT_MAX_BYTES = 3 * FILE_TEXT_MAX + 1024 * 1024;
 /** After a tool exits, how long its output may take to close (a child of it may hold it). */
@@ -67,7 +80,14 @@ export type FormatOptions = {
   launch?: (program: string, args: string[]) => { file: string; args: string[] };
   /** Tests: whether a folder is the user's own (default `ownedByMe`). */
   ownedByMe?: (dir: string) => Promise<boolean>;
+  /** Tests: how git runs (default: by full path, 3 s limit). */
+  git?: Git;
+  /** Tests: how long it may wait for its turn (default `FORMAT_QUEUE_WAIT_MS`). */
+  queueWaitMs?: number;
 };
+
+/** Where node tools are looked for: whose folders count, and git to find the repo. */
+type Lookup = { owned: (dir: string) => Promise<boolean>; git: Git };
 
 const JS_FAMILY = new Set([
   '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx',
@@ -191,18 +211,24 @@ export const ownedByMe = async (dir: string): Promise<boolean> => {
 };
 
 /**
- * The top of the git work tree the chat's folder `root` is in, as git says
- * (it refuses a repo someone else owns, `safe.directory`); else `root`. A
- * `.git` alone is no proof: anyone may put one in `/tmp`.
+ * The top of the git work tree the chat's folder `root` is in, as git says;
+ * else `root`. A `.git` alone is no proof: anyone may put one in `/tmp`. git
+ * refuses a repo someone else owns, and `-c safe.directory=` empties the
+ * list of repos the user said to take anyway (`safe.directory=*` is common):
+ * the empty value resets it since git 2.35.2, where `safe.directory` began;
+ * an older git takes any repo, and the owner check below still holds on POSIX.
+ * `noGit`: git isn't installed.
  */
-const projectTop = async (root: string): Promise<string> => {
+const projectTop = async (root: string, git: Git): Promise<{ top: string; noGit: boolean }> => {
   try {
-    const out = (await defaultGit(['rev-parse', '--show-toplevel'], root)).trim();
-    if (!out) return root;
+    const args = ['-c', 'safe.directory=', 'rev-parse', '--show-toplevel'];
+    const out = (await git(args, root)).trim();
+    if (!out) return { top: root, noGit: false };
     const top = await realpath(path.resolve(out));
-    return isInside(top, root) ? top : root;
-  } catch {
-    return root;
+    return { top: isInside(top, root) ? top : root, noGit: false };
+  } catch (err) {
+    const noGit = err instanceof Error && /not installed/.test(err.message);
+    return { top: root, noGit };
   }
 };
 
@@ -272,7 +298,7 @@ const jsSteps = async (
   ext: string,
   node: string,
   root: string,
-  owned: (dir: string) => Promise<boolean>,
+  lookup: Lookup,
 ): Promise<Step[]> => {
   let formatter: Found | null = null;
   let eslint: EslintFound | null = null;
@@ -299,7 +325,8 @@ const jsSteps = async (
   const steps: Step[] = [];
   if (!formatter && !eslint) return steps;
   const home = await homeFolder();
-  const top = await projectTop(root);
+  const { top, noGit } = await projectTop(root, lookup.git);
+  const searched = noGit ? "; git isn't installed, so only the chat's folder was searched" : '';
   if (formatter) {
     const spec = {
       biome: { pkg: '@biomejs/biome', bin: 'biome', label: 'Biome' },
@@ -307,11 +334,11 @@ const jsSteps = async (
       prettier: { pkg: 'prettier', bin: 'prettier', label: 'Prettier' },
     }[formatter.tool];
     const found = await findNodePackage(
-      await nodeFolders(formatter.dir, top, home, owned),
+      await nodeFolders(formatter.dir, top, home, lookup.owned),
       spec.pkg,
       spec.bin,
     );
-    if (!found) throw notInstalled(spec.label, `no node_modules/${spec.pkg}`);
+    if (!found) throw notInstalled(spec.label, `no node_modules/${spec.pkg}${searched}`);
     const args = {
       biome: ['format', `--stdin-file-path=${abs}`],
       dprint: ['fmt', '--stdin', abs],
@@ -332,13 +359,15 @@ const jsSteps = async (
   }
   if (eslint) {
     const found = await findNodePackage(
-      await nodeFolders(eslint.dir, top, home, owned),
+      await nodeFolders(eslint.dir, top, home, lookup.owned),
       'eslint',
       'eslint',
     );
     if (!found) {
       // After a formatter that is there, the formatter still runs.
-      steps.push(missingStep('eslint', notInstalledText('ESLint', 'no node_modules/eslint')));
+      steps.push(
+        missingStep('eslint', notInstalledText('ESLint', `no node_modules/eslint${searched}`)),
+      );
       return steps;
     }
     const v = major(found.version);
@@ -436,12 +465,12 @@ const plan = async (
   root: string,
   node: string,
   env: NodeJS.ProcessEnv,
-  owned: (dir: string) => Promise<boolean>,
+  lookup: Lookup,
 ): Promise<Step[]> => {
   const ext = path.extname(abs).toLowerCase();
   const folder = path.dirname(abs);
   const dirs = foldersUp(folder, root);
-  if (JS_FAMILY.has(ext)) return jsSteps(abs, dirs, ext, node, root, owned);
+  if (JS_FAMILY.has(ext)) return jsSteps(abs, dirs, ext, node, root, lookup);
   if (PYTHON_EXTS.has(ext)) return pythonSteps(abs, dirs, env);
   if (ext === '.rs') {
     const rustfmt = onPath('rustfmt', env);
@@ -686,21 +715,48 @@ const withEol = (text: string, eol: 'lf' | 'crlf'): string => {
   return eol === 'crlf' ? lf.replace(/\n/g, '\r\n') : lf;
 };
 
+/** A format waiting for its turn. */
+type Waiting = { key: string; since: number; maxWaitMs: number; go: (run: boolean) => void };
+
 /** Formats running now; the ones waiting for a turn, in order. */
 let running = 0;
-const waiting: (() => void)[] = [];
+const waiting: Waiting[] = [];
 
-/** Runs `fn` when fewer than `FORMAT_RUNNING_MAX` formats are running. */
-const inTurn = async <T>(fn: () => Promise<T>): Promise<T> => {
+/** The next waiting format still worth running gets the turn (the ones waited too long are skipped). */
+const handOver = (): void => {
+  for (let next = waiting.shift(); next; next = waiting.shift()) {
+    if (Date.now() - next.since > next.maxWaitMs) {
+      next.go(false);
+      continue;
+    }
+    next.go(true);
+    return;
+  }
+  running--;
+};
+
+/**
+ * Runs `fn` when fewer than `FORMAT_RUNNING_MAX` formats are running. One
+ * that waited past `maxWaitMs` is skipped (nobody waits for it any more), and
+ * so is one waiting for `key` when a newer one for it comes.
+ */
+const inTurn = async <T>(key: string, maxWaitMs: number, fn: () => Promise<T>): Promise<T> => {
   if (running < FORMAT_RUNNING_MAX) running++;
+  else {
+    const go = await new Promise<boolean>((resolve) => {
+      const me: Waiting = { key, since: Date.now(), maxWaitMs, go: resolve };
+      const older = waiting.findIndex((w) => w.key === key);
+      if (older < 0) waiting.push(me);
+      else waiting.splice(older, 1, me)[0]!.go(false);
+    });
+    // Skipped: the turn (if any) went to the next one; `running` is as it was.
+    if (!go) throw failed('Skipped: a newer save of this file came, or it waited too long');
+  }
   // The turn is handed over by the one that ends: `running` stays as it is.
-  else await new Promise<void>((resolve) => waiting.push(resolve));
   try {
     return await fn();
   } finally {
-    const next = waiting.shift();
-    if (next) next();
-    else running--;
+    handOver();
   }
 };
 
@@ -715,7 +771,10 @@ export const formatContent = (
   content: string,
   eol: 'lf' | 'crlf',
   o: FormatOptions = {},
-): Promise<FileFormatResult> => inTurn(() => formatNow(cwd, rel, content, eol, o));
+): Promise<FileFormatResult> =>
+  inTurn(`${cwd}\0${rel}`, o.queueWaitMs ?? FORMAT_QUEUE_WAIT_MS, () =>
+    formatNow(cwd, rel, content, eol, o),
+  );
 
 const formatNow = async (
   cwd: string,
@@ -730,7 +789,10 @@ const formatNow = async (
   }
   const env = o.env ?? process.env;
   const node = o.node ?? process.execPath;
-  const steps = await plan(where.abs, where.root, node, env, o.ownedByMe ?? ownedByMe);
+  const steps = await plan(where.abs, where.root, node, env, {
+    owned: o.ownedByMe ?? ownedByMe,
+    git: o.git ?? formatGit,
+  });
   let text = content;
   const tools: string[] = [];
   let note: string | undefined;

@@ -434,6 +434,40 @@ describe("formatContent: node_modules only from folders that are the user's", ()
     expect(logOf(top)).toEqual([]);
   });
 
+  it("safe.directory=* in the user's settings does not vouch for a repo someone else owns", async () => {
+    const top = tmpProject();
+    git(top, 'init', '-q');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'x');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const settings = put(tmpProject('tg-gitconfig-'), 'gitconfig', '[safe]\n\tdirectory = *\n');
+    const keys = ['GIT_TEST_ASSUME_DIFFERENT_OWNER', 'GIT_CONFIG_GLOBAL'] as const;
+    const before = keys.map((k) => process.env[k]);
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+    process.env.GIT_CONFIG_GLOBAL = settings;
+    try {
+      const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+      expect(err.message).toMatch(/Prettier.*isn't installed/);
+    } finally {
+      keys.forEach((k, i) => {
+        if (before[i] === undefined) delete process.env[k];
+        else process.env[k] = before[i];
+      });
+    }
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it("without git, says only the chat's folder was searched", async () => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const noGit: FormatOptions['git'] = () => Promise.reject(new Error('git is not installed'));
+    const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', { ...opts(), git: noGit }));
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(err.message).toContain("git isn't installed, so only the chat's folder was searched");
+  });
+
   it("skips a folder that isn't the user's, even inside the repo", async () => {
     const top = tmpProject();
     git(top, 'init', '-q');
@@ -580,6 +614,55 @@ describe('formatContent: never a hang, never a lost edit', () => {
     // The limit, not the child: well under the test's own timeout.
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 20_000);
+
+  /** A project whose Prettier takes `ms`, logging its start and end. */
+  const slowProject = (ms: number): string => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    const log = JSON.stringify(path.join(root, 'tool-log.jsonl'));
+    nodeTool(
+      root,
+      root,
+      'prettier',
+      `setTimeout(() => {
+        fs.appendFileSync(${log}, JSON.stringify({ tool: 'end' }) + '\\n');
+        process.stdout.write(input.toUpperCase());
+      }, ${ms});`,
+    );
+    return root;
+  };
+  const starts = (root: string): number => logOf(root).filter((s) => s.tool === 'prettier').length;
+
+  it('a format that waited too long for its turn is skipped, never run', async () => {
+    const root = slowProject(1500);
+    const busy = Array.from({ length: FORMAT_RUNNING_MAX }, (_, i) =>
+      formatContent(root, `f${i}.ts`, 'x', 'lf', opts()),
+    );
+    // Waits at least as long as a run takes: past its limit.
+    const late = failure(
+      formatContent(root, 'late.ts', 'x', 'lf', { ...opts(), queueWaitMs: 300 }),
+    );
+    await Promise.all(busy);
+    const err = await late;
+    expect(err.code).toBe(FILES_ERRORS.formatFailed);
+    expect(err.message).toMatch(/skipped/i);
+    expect(starts(root)).toBe(FORMAT_RUNNING_MAX);
+  }, 30_000);
+
+  it('a newer format of the same file takes the place of one still waiting', async () => {
+    const root = slowProject(1500);
+    const busy = Array.from({ length: FORMAT_RUNNING_MAX }, (_, i) =>
+      formatContent(root, `f${i}.ts`, 'x', 'lf', opts()),
+    );
+    await vi.waitFor(() => expect(starts(root)).toBe(FORMAT_RUNNING_MAX), { timeout: 10_000 });
+    const older = failure(formatContent(root, 'a.ts', 'v1', 'lf', opts()));
+    const newer = formatContent(root, 'a.ts', 'v2', 'lf', opts());
+    const err = await older;
+    expect(err.message).toMatch(/skipped/i);
+    expect((await newer).content).toBe('V2');
+    await Promise.all(busy);
+    expect(starts(root)).toBe(FORMAT_RUNNING_MAX + 1);
+  }, 30_000);
 
   it('runs at most FORMAT_RUNNING_MAX formats at once; the rest wait their turn', async () => {
     const root = tmpProject();
