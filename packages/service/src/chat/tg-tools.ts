@@ -16,6 +16,7 @@
  * starts itself, not as an in-process server (docs/architecture.md).
  */
 import { readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { FILE_TEXT_MAX, FILES_ERRORS } from '@threadgarden/protocol';
 import { z } from 'zod';
@@ -75,6 +76,11 @@ type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
 const ok = (text: string): Result => ({ content: [{ type: 'text', text }] });
 const refused = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
 
+/**
+ * Ends each accepted suggestion's answer. The app's card reads the path back
+ * from "Shown to the user as a button: Open <path>. <this>" (its
+ * `acceptedPath`, in components/chat/tools.ts): keep the two in step.
+ */
 const NOTHING_OPENS = 'It opens only if they click it.';
 
 const looksAbsolute = (p: string): boolean => /^[\\/]/.test(p) || /^[A-Za-z]:([\\/]|$)/.test(p);
@@ -133,7 +139,16 @@ export const tgHandlers = (deps: TgToolDeps) => {
     if (!looksAbsolute(given)) return given;
     // The folder by both its names: as the chat has it, and its real path.
     const real = await realpath(deps.cwd).catch(() => deps.cwd);
-    return transcriptRel(given, [deps.cwd, real], platform) ?? outside;
+    const asGiven = transcriptRel(given, [deps.cwd, real], platform);
+    if (asGiven !== null) return asGiven;
+    // The path by its real name (another name of the folder, a symlink); a
+    // deleted file by its folder's.
+    const realGiven =
+      (await realpath(given).catch(() => null)) ??
+      (await realpath(path.dirname(given))
+        .then((dir) => path.join(dir, path.basename(given)))
+        .catch(() => null));
+    return (realGiven && transcriptRel(realGiven, [real], platform)) ?? outside;
   };
 
   const suggestOpen = async (a: {

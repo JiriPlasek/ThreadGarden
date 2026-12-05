@@ -47,6 +47,27 @@ describe('threadgarden tools: suggest_open', () => {
     expect(text(r)).toContain('src/greet.ts');
   });
 
+  it('takes an absolute path through another name of the folder (a symlink)', async () => {
+    const root = project();
+    const alias = path.join(tmpProject('tg-alias-'), 'alias');
+    try {
+      symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return; // no symlinks here
+    }
+    const h = tgHandlers({ cwd: root, openTabs: () => [] });
+    const r = (await h.suggestOpen({
+      path: path.join(alias, 'src', 'greet.ts'),
+      line: 2,
+    })) as Result;
+    expect(r.isError).toBeFalsy();
+    expect(text(r)).toContain('Open src/greet.ts:2.');
+    // A deleted file: its folder by the other name.
+    const d = (await h.suggestDiff({ path: path.join(alias, 'src', 'removed.ts') })) as Result;
+    expect(d.isError).toBeFalsy();
+    expect(text(d)).toContain('Open the changes to src/removed.ts.');
+  });
+
   it('takes a line written into the path (src/greet.ts:4)', async () => {
     const root = project();
     const h = tgHandlers({ cwd: root, openTabs: () => [] });
