@@ -18,8 +18,11 @@ vi.setConfig({ testTimeout: 15_000 });
 
 /** A side panel per chat (editor follow-ups spec §1): each chat view keeps its own. */
 
-/** Chats s1 and s2 side by side (s2 split off to the right, focused), both loaded. */
-const twoChats = async (o: { stored?: Record<string, unknown> } = {}) => {
+/**
+ * Chats s1 and s2 side by side (s2 split off to the right, focused), both
+ * loaded; with `split: false`, s1 to s3 as tabs of one group (s3 in front).
+ */
+const twoChats = async (o: { stored?: Record<string, unknown>; split?: boolean } = {}) => {
   document.body.removeAttribute('style');
   const env = await setup((server) => {
     server.handlers.hello = () => ({
@@ -48,11 +51,12 @@ const twoChats = async (o: { stored?: Record<string, unknown> } = {}) => {
   await env.app.workspaces.restore();
   env.app.tabs.openTab('s1');
   env.app.tabs.openTab('s2');
-  env.app.tabs.splitTab('s2', 'right');
+  if (o.split === false) env.app.tabs.openTab('s3');
+  else env.app.tabs.splitTab('s2', 'right');
   render(ChatPane, { context: env.context });
   await waitFor(() => {
-    expect(env.app.chats.get('s1')?.loaded).toBe(true);
-    expect(env.app.chats.get('s2')?.loaded).toBe(true);
+    expect(env.app.chats.get(o.split === false ? 's3' : 's1')?.loaded).toBe(true);
+    expect(env.app.chats.get('s2')?.loaded ?? o.split === false).toBe(true);
   });
   return env;
 };
@@ -153,5 +157,33 @@ describe('a side panel per chat', () => {
     await fireEvent.keyDown(window, { key: '.', code: 'Period', ctrlKey: true });
     await waitFor(() => expect(activityIn('s2')).toBeNull());
     expect(activityIn('s1')).toBeTruthy();
+  });
+
+  it('without splits, the panel is one setting for every chat, as before', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { app } = await twoChats({ split: false });
+    const shown = async (id: string) => {
+      app.tabs.activate(id);
+      await waitFor(() => expect(app.chats.get(id)?.loaded).toBe(true));
+      await waitFor(() => expect(view(id)).toBeTruthy());
+    };
+    // Each chat shown once, with Activity.
+    for (const id of ['s1', 's2', 's3']) {
+      await shown(id);
+      expect(activityIn(id)).toBeTruthy();
+    }
+    // Closed in s3: closed in s1 and s2 too.
+    await user.click(button('s3', 'Activity panel'));
+    await waitFor(() => expect(activityIn('s3')).toBeNull());
+    for (const id of ['s1', 's2']) {
+      await shown(id);
+      expect(activityIn(id)).toBeNull();
+      expect(filesIn(id)).toBeNull();
+    }
+    // Files in s2: Files in s1 too.
+    await user.click(button('s2', 'Files panel'));
+    await waitFor(() => expect(filesIn('s2')).toBeTruthy());
+    await shown('s1');
+    await waitFor(() => expect(filesIn('s1')).toBeTruthy());
   });
 });

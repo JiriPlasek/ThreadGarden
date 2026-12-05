@@ -227,16 +227,33 @@ describe('remembered per chat', () => {
 });
 
 describe('the side panel, per chat', () => {
-  it('a chat with no choice takes the last one, once, and keeps it', () => {
+  it('a chat with no choice follows the last one; a choice is its own', () => {
     const { ws } = make();
     expect(ws.panelOf(CHAT, 'files')).toBe('files');
-    // Not linked: the last choice moving on leaves it.
-    expect(ws.panelOf(CHAT, 'activity')).toBe('files');
-    expect(ws.panelOf(CHAT, null)).toBe('files');
+    expect(ws.panelOf(CHAT, 'activity')).toBe('activity');
     ws.setPanel(CHAT, null);
     expect(ws.panelOf(CHAT, 'activity')).toBeNull();
-    // Another chat is its own.
     expect(ws.panelOf(OTHER, 'activity')).toBe('activity');
+  });
+
+  it('a choice gives the other chats on screen with none a copy of the old one, and only them', async () => {
+    const { ws, calls } = make();
+    ws.setPanel('pc/s9', 'activity');
+    // s1 chooses Files while s2 and s9 are on screen beside it and s3 is behind a tab.
+    ws.setPanel(CHAT, 'files', { last: 'activity', shown: [CHAT, OTHER, 'pc/s9'] });
+    expect(ws.panelOf(CHAT, 'files')).toBe('files');
+    expect(ws.panelOf(OTHER, 'files')).toBe('activity');
+    // A chat with a choice keeps it.
+    ws.setPanel('pc/s9', null);
+    ws.setPanel(CHAT, 'activity', { last: 'files', shown: [CHAT, 'pc/s9'] });
+    expect(ws.panelOf('pc/s9', 'activity')).toBeNull();
+    // Not on screen: it follows the last choice.
+    expect(ws.panelOf('pc/s3', 'files')).toBe('files');
+    expect(ws.panelOf('pc/s3', null)).toBeNull();
+    await flush();
+    const value = calls('uiState.set').at(-1)!.value as Record<string, { panel?: unknown }>;
+    expect(value[OTHER]).toMatchObject({ tabs: [], panel: 'activity' });
+    expect(value['pc/s3']).toBeUndefined();
   });
 
   it('is stored with the tabs, also for a chat with only its chat tab, and restored', async () => {
@@ -256,13 +273,6 @@ describe('the side panel, per chat', () => {
     expect(again.ws.of(OTHER).tabs.map((t) => t.kind)).toEqual(['chat', 'file']);
     // A damaged entry is no choice.
     expect(again.ws.panelOf('pc/s3', 'activity')).toBe('activity');
-  });
-
-  it('a stored choice wins over one taken before the store was read', async () => {
-    const { ws } = make(true, { [CHAT]: { tabs: [], panel: 'files' } });
-    expect(ws.panelOf(CHAT, 'activity')).toBe('activity');
-    await ws.restore();
-    expect(ws.panelOf(CHAT, 'activity')).toBe('files');
   });
 
   it('a chat moved to another machine keeps its panel', async () => {

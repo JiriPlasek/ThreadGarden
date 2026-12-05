@@ -1,5 +1,4 @@
 import type { BaselineSource } from '@threadgarden/protocol';
-import { untrack } from 'svelte';
 import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
@@ -585,21 +584,32 @@ export class WorkspacesState {
   };
 
   /**
-   * The side panel chat `chatKey` shows (editor follow-ups §1). A chat with
-   * none yet takes a copy of `last` (the panel chosen most recently anywhere)
-   * and keeps it: the last choice moving on later leaves it. Kept in memory
-   * until the next save (any choice saves), so a view reads it as it renders.
+   * The side panel chat `chatKey` shows (editor follow-ups §1): its own
+   * choice, or with none yet `last`, the panel chosen most recently anywhere.
    */
   panelOf = (chatKey: string, last: SidePanel): SidePanel => {
-    const w = this.of(chatKey);
-    untrack(() => {
-      if (w.panel === undefined) w.panel = last;
-    });
-    return w.panel ?? null;
+    // Made if need be: a view reading it follows the choice once there is one.
+    const own = this.of(chatKey).panel;
+    return own === undefined ? last : own;
   };
 
-  /** Chat `chatKey` shows `panel` (none: null), remembered with its tabs. */
-  setPanel = (chatKey: string, panel: SidePanel): void => {
+  /**
+   * Chat `chatKey` shows `panel` (none: null), remembered with its tabs.
+   * `from.shown`: the chats on screen; those with no choice yet keep showing
+   * `from.last` (the choice this one replaces), so a chat beside it never
+   * changes. Chats not on screen keep following the last choice: a user who
+   * never splits sees one panel setting, as before.
+   */
+  setPanel = (
+    chatKey: string,
+    panel: SidePanel,
+    from?: { last: SidePanel; shown: readonly string[] },
+  ): void => {
+    for (const key of from?.shown ?? []) {
+      if (key === chatKey) continue;
+      const w = this.of(key);
+      if (w.panel === undefined) w.panel = from!.last;
+    }
     this.of(chatKey).panel = panel;
     this.scheduleSave();
   };

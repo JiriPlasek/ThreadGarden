@@ -638,7 +638,7 @@ describe('activity panel in a narrow chat pane (ruling R30)', () => {
   });
 
   it('is an overlay drawer, opened on request only; Esc closes it and refocuses the toggle', async () => {
-    paneWidth(600);
+    paneWidth(590);
     const { server, view, panel } = await renderChat({ tasks: [shell()] });
     // Tasks alone do not cover a narrow chat.
     expect(panel()).toBeNull();

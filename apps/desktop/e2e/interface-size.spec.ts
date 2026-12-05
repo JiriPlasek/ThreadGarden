@@ -79,13 +79,14 @@ for (const [label, presses] of [
 
 /**
  * Ruling R30: with background tasks present, the Activity panel never squeezes
- * the chat. Narrow chat panes get it as an overlay drawer (opened on request,
- * the messages and composer keep their width); wide ones as a side column of
- * at most 40 % of the pane. Its controls stay on screen either way.
+ * the chat. It docks where the chat keeps 360 px beside it (`sidePanelOverlay`);
+ * narrower chat panes get it as an overlay drawer (opened on request, the
+ * messages and composer keep their width). Its controls stay on screen either way.
  */
 for (const c of [
   { width: 720, scale: '100 %', presses: 0, session: 975, overlay: true },
-  { width: 1200, scale: '150 %', presses: 5, session: 974, overlay: true },
+  { width: 1000, scale: '150 %', presses: 5, session: 971, overlay: true },
+  { width: 1200, scale: '150 %', presses: 5, session: 974, overlay: false },
   { width: 1400, scale: '100 %', presses: 0, session: 973, overlay: false },
 ] as const) {
   test(`activity panel fits a ${c.width} px window at ${c.scale}`, async ({ page }) => {
@@ -119,7 +120,7 @@ for (const c of [
       await expect(activity).not.toHaveAttribute('data-overlay');
       const body = (await page.locator('[data-chat-body]').boundingBox())!;
       const panel = (await activity.boundingBox())!;
-      expect(panel.width).toBeLessThanOrEqual(body.width * 0.4 + 1);
+      expect(body.width - panel.width).toBeGreaterThanOrEqual(360 - 1);
       expect((await composer.boundingBox())!.width).toBeGreaterThanOrEqual(240);
     }
 

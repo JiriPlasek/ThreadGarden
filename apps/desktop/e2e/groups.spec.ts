@@ -273,10 +273,10 @@ test('screenshots of chats in groups', async ({ page }) => {
 
 /**
  * Chats 97 and 47 of the sample project side by side (47 split off to the
- * right), in a window wide enough for each to dock its panel.
+ * right), in a 1920 px window (or `width`).
  */
-const twoSplits = async (page: Page): Promise<{ left: Locator; right: Locator }> => {
-  await page.setViewportSize({ width: 2200, height: 900 });
+const twoSplits = async (page: Page, width = 1920): Promise<{ left: Locator; right: Locator }> => {
+  await page.setViewportSize({ width, height: 900 });
   await openApp(page);
   await (await chatRow(page, 'session-97')).click();
   await (await chatRow(page, 'session-47')).click();
@@ -287,6 +287,40 @@ const twoSplits = async (page: Page): Promise<{ left: Locator; right: Locator }>
 };
 const filesIn = (group: Locator) => group.getByRole('region', { name: 'Files' });
 const activityIn = (group: Locator) => group.getByRole('region', { name: 'Activity' });
+
+/** Activity docked in the left chat, Files in the right one, at 1920 px. */
+const dockedSplits = async (page: Page): Promise<{ left: Locator; right: Locator }> => {
+  const { left, right } = await twoSplits(page);
+  await right.getByRole('button', { name: 'Files panel' }).click();
+  await expect(filesIn(right).getByRole('treeitem', { name: 'src' })).toBeVisible();
+  await expect(activityIn(left)).toBeVisible();
+  // Docked beside the chat, not a drawer over it.
+  await expect(activityIn(left)).not.toHaveAttribute('data-overlay');
+  await expect(filesIn(right)).not.toHaveAttribute('data-overlay');
+  return { left, right };
+};
+
+test('at 1920 px two chats side by side dock their panels, and Send stays in view', async ({
+  page,
+}) => {
+  const { left, right } = await dockedSplits(page);
+  for (const group of [left, right]) {
+    const send = group.getByRole('button', { name: /^Send/ }).first();
+    const box = (await send.boundingBox())!;
+    const pane = (await group.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width);
+  }
+});
+
+test('at 1500 px two chats side by side get their panels as drawers', async ({ page }) => {
+  const { left, right } = await twoSplits(page, 1500);
+  // Drawers open on request only.
+  await expect(activityIn(left)).toHaveCount(0);
+  await expect(activityIn(right)).toHaveCount(0);
+  await right.getByRole('button', { name: 'Files panel' }).click();
+  await expect(filesIn(right)).toHaveAttribute('data-overlay', 'true');
+  await expect(filesIn(left)).toHaveCount(0);
+});
 
 test('each chat has its own side panel: Files in one never opens in the other, after a reload too', async ({
   page,
@@ -323,12 +357,10 @@ test('screenshots of a side panel per chat', async ({ page }) => {
     await resetTabs();
     await resetPanels();
     await serviceCall('settings.set', { theme });
-    const { left, right } = await twoSplits(page);
+    const { right } = await dockedSplits(page);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-    await right.getByRole('button', { name: 'Files panel' }).click();
     await filesIn(right).getByRole('treeitem', { name: 'src' }).click();
     await expect(filesIn(right).getByRole('treeitem', { name: 'greet.ts' })).toBeVisible();
-    await expect(activityIn(left)).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/panel-per-chat-${theme}.png`, animations: 'disabled' });
   }
 });

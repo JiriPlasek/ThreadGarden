@@ -24,7 +24,6 @@
   import SetupScreen from '#lib/components/SetupScreen.svelte';
   import { imageCountText } from '#lib/format/images.js';
   import { agoText, clockTime, sendTimeText } from '#lib/format/usage.js';
-  import { rowPx } from '#lib/interface-scale.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { retryOldCopy } from '#lib/move/move-chat.svelte.js';
   import { isThreadgardenNote } from '#lib/move/note.js';
@@ -65,6 +64,8 @@
   import Resizable from '#lib/components/layout/Resizable.svelte';
   import {
     SIDE_PANEL_MIN_PX,
+    chatFloor,
+    sidePanelOverlay,
     sidePanelDefault,
     sidePanelMax,
     sidePanelWidth,
@@ -97,13 +98,14 @@
    *
    * The Activity panel (spec v1.1 §2) sits on the right, or the Files panel
    * in its place. Each chat keeps its own choice (editor follow-ups §1), so
-   * chats side by side can show different panels; a chat with none yet takes
-   * a copy of the one chosen last. The header's buttons, Ctrl/Cmd+. and
-   * Ctrl/Cmd+Shift+E flip this chat's (the keys: the focused chat's). In a
-   * chat pane narrower than SIDE_PANEL_MIN_REM it would squeeze the
-   * messages, so there it is an overlay drawer instead, opened on request in
-   * this view only (ruling R30): one that covered the chat on every chat
-   * switch would be in the way.
+   * chats side by side can show different panels. A chat with none yet shows
+   * the one chosen last; a choice in another chat gives it a copy of the old
+   * one if it is on screen then (`WorkspacesState.setPanel`). The header's
+   * buttons, Ctrl/Cmd+. and Ctrl/Cmd+Shift+E flip this chat's (the keys: the
+   * focused chat's). In a chat pane too narrow to keep its floor beside it
+   * (`sidePanelOverlay`) it would squeeze the messages, so there it is an
+   * overlay drawer instead, opened on request in this view only (ruling
+   * R30): one that covered the chat on every chat switch would be in the way.
    *
    * A chat moved away (move-chat §6) is this machine's read-only old copy:
    * instead of the composer it says where it went, with a link to it there.
@@ -852,28 +854,16 @@
     drop: (id, target) => workspace.drop(id, target),
   });
 
-  /** Narrower chat panes (≈ 720 px at 100 %) get the panel as an overlay drawer. */
-  const SIDE_PANEL_MIN_REM = 42.5;
   /** The chat body's width (0 until measured: then the side column applies). */
   let bodyWidth = $state(0);
   let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
   /** What the chat (or its groups side by side) keeps beside the docked panel. */
-  const chatMin = $derived(minSize(workspace.layout.root, 'width'));
+  const chatMin = $derived(chatFloor(minSize(workspace.layout.root, 'width')));
   /**
-   * With groups, each needs its minimum width beside the docked panel (at its
-   * chosen width); where they wouldn't all have it, the panel is the drawer,
-   * as in a narrow chat.
+   * The panel docks where the chat keeps its floor beside it at its narrowest
+   * (it shrinks to fit, `sidePanelMax`); else it is the drawer.
    */
-  const splitCrowded = $derived.by(() => {
-    if (!grouped || bodyWidth <= 0) return false;
-    const room = { windowWidth, bodyWidth: 0, chatMin, overlay: false };
-    return bodyWidth - sidePanelWidth(settings.sidePanelWidth, settings.scale, room) < chatMin;
-  });
-  const overlay = $derived(
-    isPhone ||
-      (bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale)) ||
-      splitCrowded,
-  );
+  const overlay = $derived(sidePanelOverlay({ phone: isPhone, bodyWidth, floor: chatMin }));
   /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
   type Side = 'activity' | 'files' | null;
   let drawerPanel = $state<Side>(null);
@@ -882,15 +872,8 @@
   let timelinePanel = $state<Side>(null);
   /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
   const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
-  /**
-   * This chat's own panel: a copy of the last choice the first time it shows
-   * (once that choice is read; until then, the last choice as it stands).
-   */
-  const remembered = $derived<Side>(
-    settings.panelRestored
-      ? workspaces.panelOf(chatKey(ref), settings.lastPanel)
-      : (workspace.panel ?? settings.lastPanel),
-  );
+  /** This chat's own panel; with none yet, the last choice. */
+  const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), settings.lastPanel));
   const sidePanel = $derived<Side>(
     chat?.loaded !== true
       ? null
@@ -933,7 +916,8 @@
     else if (timelineShown) timelinePanel = timelinePanel === which ? null : which;
     else {
       const next = remembered === which ? null : which;
-      workspaces.setPanel(chatKey(ref), next);
+      // The other chats on screen keep what they show.
+      workspaces.setPanel(chatKey(ref), next, { last: settings.lastPanel, shown: tabs.shown });
       settings.setLastPanel(next);
     }
   };

@@ -68,8 +68,8 @@ export class SettingsState {
 
   /**
    * Whether the side panel chosen last, in any chat, is Activity. Each chat
-   * keeps its own panel (`WorkspacesState.panelOf`); a chat with none yet
-   * takes a copy of the last choice (editor follow-ups §1). Remembered in `uiState`.
+   * keeps its own panel once it has one (`WorkspacesState.panelOf`); a chat
+   * with none yet shows the last choice (editor follow-ups §1). Remembered in `uiState`.
    */
   activityOpen = $state(true);
 
@@ -78,12 +78,6 @@ export class SettingsState {
    * right side shows one of them at a time. Remembered in `uiState`.
    */
   filesOpen = $state(false);
-
-  /**
-   * The last choice above is read (`restoreActivity`): until then a chat
-   * shows it without taking a copy, which would keep the default instead.
-   */
-  panelRestored = $state(false);
 
   /** The Files panel shows gitignored entries, `.git` and `node_modules` too. */
   showHiddenFiles = $state(false);
@@ -210,7 +204,6 @@ export class SettingsState {
       // Open is fine.
     }
     await Promise.all([this.restoreFiles(), this.restoreSidePanel()]);
-    this.panelRestored = true;
   };
 
   /** Loads the side panel's width (the default when none). */
