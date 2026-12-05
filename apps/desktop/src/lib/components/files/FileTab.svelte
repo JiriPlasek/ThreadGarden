@@ -19,7 +19,7 @@
   import { editorColorStyle } from '#lib/editor/palette.js';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import type { EditorLink, FileDoc } from '#lib/files/file-doc.svelte.js';
-  import { fileProblemText } from '#lib/files/messages.js';
+  import { fileProblemText, saveProblemText } from '#lib/files/messages.js';
   import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
@@ -362,7 +362,7 @@
   {/if}
   {#if doc.saveError}
     <p class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
-      Not saved: {doc.saveError}
+      Not saved: {saveProblemText(doc.saveError, machineName)}
     </p>
   {/if}
   {#if doc.formatNote}

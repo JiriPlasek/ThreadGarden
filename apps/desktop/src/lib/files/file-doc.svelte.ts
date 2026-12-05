@@ -110,7 +110,8 @@ export class FileDoc {
   saving = $state(false);
   /** `files.format` is out (while saving, or Format document). */
   formatting = $state(false);
-  saveError = $state<string | null>(null);
+  /** Why the last save (or Keep mine) didn't go through; the tab says it (`saveProblemText`). */
+  saveError = $state<FileProblem | null>(null);
   /** Why the last save wasn't formatted, or what Format document found (shown quietly). */
   formatNote = $state<string | null>(null);
   /**
@@ -278,6 +279,7 @@ export class FileDoc {
    * stay, and a newer file shows "Changed on disk").
    */
   reconnected = async (): Promise<void> => {
+    if (this.saveError && CONNECTION_CODES.has(this.saveError.code)) this.saveError = null;
     if (this.status === 'error') {
       if (this.error && CONNECTION_CODES.has(this.error.code)) await this.load();
       return;
@@ -328,7 +330,7 @@ export class FileDoc {
         this.disk = 'deleted';
         return;
       }
-      this.saveError = problemOf(err).message;
+      this.saveError = problemOf(err);
     }
   };
 
@@ -445,7 +447,10 @@ export class FileDoc {
     if (this.formatRun) await this.formatRun;
     if (this.readOnly || this.saving || this.status !== 'ready') return false;
     const api = this.api();
-    if (!api) return false;
+    if (!api) {
+      this.saveError = { code: UNREACHABLE, message: "The chat's machine isn't connected." };
+      return false;
+    }
     let expected = this.version;
     if (this.disk === 'deleted' || this.overwrite === null) {
       const yes = await this.ask({
@@ -500,7 +505,7 @@ export class FileDoc {
         this.disk = 'changed';
         this.overwrite = undefined;
       } else {
-        this.saveError = problem.message;
+        this.saveError = problem;
       }
       return false;
     } finally {

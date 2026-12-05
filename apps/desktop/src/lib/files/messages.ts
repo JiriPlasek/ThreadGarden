@@ -27,3 +27,16 @@ export const fileProblemText = (p: FileProblem, machineName: string): string => 
       return p.message;
   }
 };
+
+/** Why a save didn't go through, in the app's words (after "Not saved: "). */
+export const saveProblemText = (p: FileProblem, machineName: string): string => {
+  switch (p.code) {
+    case 'METHOD_NOT_FOUND':
+      return notSupportedText(machineName);
+    case UNREACHABLE:
+    case 'DISCONNECTED':
+      return `${machineName} isn't connected.`;
+    default:
+      return p.message;
+  }
+};
