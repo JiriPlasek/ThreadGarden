@@ -43,6 +43,7 @@ import {
   FileListingSchema,
   FilePathSchema,
   FileVersionSchema,
+  FileBlameSchema,
   FileFormatResultSchema,
   FileResolveResultSchema,
   FileDefinitionResultSchema,
@@ -1006,6 +1007,10 @@ export const methods = {
     }),
     FileDefinitionResultSchema,
   ),
+   * Who last changed each line of the file on disk (`git blame`); behind
+   * `files-blame`. Errors: `BLAME_FAILED`.
+   */
+  'files.blame': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileBlameSchema),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),

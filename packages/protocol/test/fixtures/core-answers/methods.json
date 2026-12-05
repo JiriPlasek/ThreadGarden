@@ -85,6 +85,7 @@
     "devices.revoke",
     "external.stop",
     "files.baseline",
+    "files.blame",
     "files.changes",
     "files.definition",
     "files.format",

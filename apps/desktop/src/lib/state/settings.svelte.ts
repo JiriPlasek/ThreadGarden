@@ -30,6 +30,10 @@ export const WRAP_KEY = 'files.wrap';
 export const SIDE_PANEL_KEY = 'sidePanel.width';
 /** `uiState` key of "Format files on save". */
 export const FORMAT_ON_SAVE_KEY = 'files.formatOnSave';
+/** `uiState` key of "Show blame on the current line". */
+export const BLAME_INLINE_KEY = 'files.blameInline';
+/** `uiState` key of the file tab's Blame toggle (the gutter), for the whole app. */
+export const BLAME_GUTTER_KEY = 'files.blameGutter';
 /** Column widths are written this long after the last change (dragging fires many). */
 export const COLUMNS_SAVE_DELAY_MS = 300;
 export type ColumnWidths = Record<string, number>;
@@ -91,6 +95,10 @@ export class SettingsState {
    * (spec "Format on save"); on until turned off. Remembered in `uiState`.
    */
   formatOnSave = $state(true);
+  /** Blame at the end of the cursor's line in the file editor; on until turned off. */
+  blameInline = $state(true);
+  /** The file editor's blame gutter (the Blame toggle), in every file tab. */
+  blameGutter = $state(false);
 
   /** An API key is stored (spec §5.5); the key itself never leaves the credential store and the service. */
   hasApiKey = $state(false);
@@ -222,17 +230,21 @@ export class SettingsState {
   private restoreFiles = async (): Promise<void> => {
     if (!this.api) return;
     try {
-      const [open, hidden, wrap, format] = await Promise.all([
+      const [open, hidden, wrap, format, blameInline, blameGutter] = await Promise.all([
         this.api.request('uiState.get', { key: FILES_KEY }),
         this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
         this.api.request('uiState.get', { key: WRAP_KEY }),
         this.api.request('uiState.get', { key: FORMAT_ON_SAVE_KEY }),
+        this.api.request('uiState.get', { key: BLAME_INLINE_KEY }),
+        this.api.request('uiState.get', { key: BLAME_GUTTER_KEY }),
       ]);
       // One panel at a time: Activity wins a tie (it was there first).
       if (open.value === true && !this.activityOpen) this.filesOpen = true;
       if (typeof hidden.value === 'boolean') this.showHiddenFiles = hidden.value;
       if (typeof wrap.value === 'boolean') this.wrapLines = wrap.value;
       if (typeof format.value === 'boolean') this.formatOnSave = format.value;
+      if (typeof blameInline.value === 'boolean') this.blameInline = blameInline.value;
+      if (typeof blameGutter.value === 'boolean') this.blameGutter = blameGutter.value;
     } catch {
       // Closed and hiding is fine.
     }
@@ -266,6 +278,20 @@ export class SettingsState {
     if (on === this.formatOnSave) return;
     this.formatOnSave = on;
     if (this.api) quietly(this.api.request('uiState.set', { key: FORMAT_ON_SAVE_KEY, value: on }));
+  };
+
+  /** Shows blame on the cursor's line in the file editor, or not, and remembers it. */
+  setBlameInline = (on: boolean): void => {
+    if (on === this.blameInline) return;
+    this.blameInline = on;
+    if (this.api) quietly(this.api.request('uiState.set', { key: BLAME_INLINE_KEY, value: on }));
+  };
+
+  /** Shows the blame gutter in file tabs, or not, and remembers it. */
+  setBlameGutter = (on: boolean): void => {
+    if (on === this.blameGutter) return;
+    this.blameGutter = on;
+    if (this.api) quietly(this.api.request('uiState.set', { key: BLAME_GUTTER_KEY, value: on }));
   };
 
   /** Shows or hides the ignored entries in the Files panel and remembers it. */

@@ -16,6 +16,7 @@ const LAZY = new Set([
   'lib/editor/vscode-keys.ts',
   'lib/editor/add-to-chat-key.ts',
   'lib/editor/definition.ts',
+  'lib/editor/blame.ts',
 ]);
 
 const files = (dir: string): string[] =>

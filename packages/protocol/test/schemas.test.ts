@@ -248,6 +248,7 @@ describe('protocol schemas', () => {
       'files.format',
       'files.resolve',
       'files.definition',
+      'files.blame',
       'claude.account',
       'claude.signIn',
       'claude.signInCode',

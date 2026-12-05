@@ -433,6 +433,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Go back or forward to where you were before going to a definition',
   },
   {
+    // Blame in the editor (`lib/editor/blame.ts`): Alt+B, ⌥⌘B on macOS.
+    id: 'file-blame-card',
+    group: 'Files',
+    combos: [['Cmd', 'Alt', 'B']],
+    description: "Show the commit that last changed the cursor's line (in the editor)",
+  },
+  {
     id: 'file-tree-move',
     group: 'Files',
     combos: [['Up'], ['Down']],

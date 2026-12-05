@@ -7,6 +7,7 @@ import {
   CONTINUATION_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   FILES_CAPABILITY,
+  FILES_BLAME_CAPABILITY,
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
   FILES_DEFINITION_CAPABILITY,
@@ -88,6 +89,9 @@ export const supportsFilesFormat = (m: MachineEntry | undefined): boolean =>
 /** The machine's service finds a linked file by its path ending (`files.resolve`). */
 export const supportsFilesResolve = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(FILES_RESOLVE_CAPABILITY);
+/** The machine's service blames a chat's files (`files.blame`). */
+export const supportsFilesBlame = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(FILES_BLAME_CAPABILITY);
 
 /** The machine's service finds where a name is defined (`files.definition`). */
 export const supportsFilesDefinition = (m: MachineEntry | undefined): boolean =>

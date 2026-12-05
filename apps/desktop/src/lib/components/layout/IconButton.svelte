@@ -20,6 +20,7 @@
     tabindex,
     onauxclick,
     pressed,
+    unavailable = false,
   }: {
     label: string;
     onclick: () => void;
@@ -32,6 +33,11 @@
     onauxclick?: (e: MouseEvent) => void;
     /** A toggle: announced as pressed or not (`aria-pressed`). */
     pressed?: boolean;
+    /**
+     * Looks and acts disabled (`aria-disabled`), yet keeps its tooltip, so a
+     * `label` saying why can be read on hover (a disabled button gets none).
+     */
+    unavailable?: boolean;
   } = $props();
 
   const aria = $derived(shortcut ? ariaKeyShortcuts([shortcut]) || undefined : undefined);
@@ -43,13 +49,16 @@
       {...props}
       variant="ghost"
       size="icon-xs"
-      class="text-muted-foreground hover:text-foreground {className ?? ''}"
+      class="text-muted-foreground {unavailable
+        ? 'cursor-default opacity-50 hover:bg-transparent'
+        : 'hover:text-foreground'} {className ?? ''}"
       aria-label={label}
       aria-keyshortcuts={aria}
       aria-pressed={pressed}
+      aria-disabled={unavailable || undefined}
       {tabindex}
       {disabled}
-      {onclick}
+      onclick={unavailable ? undefined : onclick}
       {onauxclick}
     >
       {@render icon()}
