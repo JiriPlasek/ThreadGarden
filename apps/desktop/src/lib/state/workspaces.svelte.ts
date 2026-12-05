@@ -126,6 +126,12 @@ const migrateSplit = (
 const sameList = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((x, i) => x === b[i]);
 
+/** The same paths, in any order. */
+const sameSet = (a: readonly string[], b: readonly string[]): boolean => {
+  const bs = new Set(b);
+  return a.length === b.length && a.every((x) => bs.has(x));
+};
+
 /** "a.ts", "a.ts and b.ts", "a.ts, b.ts and 3 more". */
 export const namesText = (names: string[]): string => {
   if (names.length <= 2) return names.join(' and ');
@@ -762,7 +768,7 @@ export class WorkspacesState {
   syncWatch = (w: Workspace, force = false): void => {
     const paths = w.paths();
     const listed = w.listed();
-    if (!force && sameList(paths, w.watched) && sameList(listed, w.watchedListed)) return;
+    if (!force && sameList(paths, w.watched) && sameSet(listed, w.watchedListed)) return;
     this.sendWatch(w, paths, listed);
   };
 

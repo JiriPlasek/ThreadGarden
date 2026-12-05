@@ -200,6 +200,17 @@ describe('FileWatches: overlapping calls and limits', () => {
     });
     expect(w.watchedFolders()).toContain(path.join(root, 'd'));
   });
+
+  it("keeps half the service's folders for tabs, across connections", async () => {
+    const root = tmpProject();
+    for (const d of ['a', 'b', 'c', 'd', 'e']) put(root, `${d}/f.ts`);
+    const w = newWatches({ maxDirsPerClient: 10, maxDirs: 4 });
+    await w.set('c1', () => {}, 's1', root, [], { listed: ['a/f.ts', 'b/f.ts'] });
+    await w.set('c2', () => {}, 's1', root, [], { listed: ['c/f.ts', 'd/f.ts'] });
+    expect(w.watchedFolders()).toHaveLength(2);
+    await w.set('c3', () => {}, 's1', root, ['d/f.ts', 'e/f.ts']);
+    expect(w.watchedFolders().sort()).toEqual(['a', 'b', 'd', 'e'].map((d) => path.join(root, d)));
+  });
 });
 
 describe('FileWatches: one recursive watch per chat folder (Windows, macOS)', () => {

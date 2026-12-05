@@ -269,7 +269,9 @@ export class FileWatches {
     if (!mine.has(sub.dir) && mine.size >= (sub.open ? cap : Math.floor(cap / 2))) return;
     let folder = this.folders.get(sub.dir);
     if (!folder) {
-      if (this.folders.size >= (this.deps.maxDirs ?? MAX_DIRS)) return;
+      const max = this.deps.maxDirs ?? MAX_DIRS;
+      // Changed-list files get half the service's folders: tabs keep the rest.
+      if (this.folders.size >= (sub.open ? max : Math.floor(max / 2))) return;
       folder = { watcher: null, subs: new Set(), touched: new Set() };
       this.folders.set(sub.dir, folder);
     }

@@ -176,6 +176,29 @@ describe('Files panel', () => {
       );
     });
 
+    it('the same files in another order are not watched again', async () => {
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      const { server, project } = await renderChat();
+      await openPanel(user);
+      await waitFor(() =>
+        expect(server.calls('files.watch').at(-1)?.params).toMatchObject({
+          changed: ['src/a.ts', 'src/new.ts'],
+        }),
+      );
+      const sent = server.calls('files.watch').length;
+      const asked = server.calls('files.changes').length;
+      project.sinceStart!.files.reverse();
+      project.edited = [];
+      await user.click(screen.getByRole('button', { name: 'Refresh files' }));
+      await waitFor(() => expect(server.calls('files.changes').length).toBe(asked + 1));
+      await waitFor(() =>
+        expect(
+          screen.queryAllByRole('button', { name: 'Changes to src/a.ts, edited' }),
+        ).toHaveLength(1),
+      );
+      expect(server.calls('files.watch')).toHaveLength(sent);
+    });
+
     it('reloads the lists each time the panel opens', async () => {
       const user = userEvent.setup({ pointerEventsCheck: 0 });
       const { project } = await renderChat();
