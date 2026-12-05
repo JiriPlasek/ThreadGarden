@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -117,6 +118,19 @@ describe('threadgarden tools: suggest_open', () => {
     const r = (await h.suggestOpen({ path: 'src/greet.ts', line: 5, endLine: 2 })) as Result;
     expect(r.isError).toBe(true);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a pipe with a line rather than wait on it',
+    async () => {
+      const root = project();
+      execFileSync('mkfifo', [path.join(root, 'pipe')]);
+      const h = tgHandlers({ cwd: root, openTabs: () => [] });
+      const r = (await h.suggestOpen({ path: 'pipe', line: 1 })) as Result;
+      expect(r.isError).toBe(true);
+      expect(text(r)).toMatch(/isn't a file/);
+    },
+    5_000,
+  );
 
   it('refuses an empty path and a NUL', async () => {
     const root = project();

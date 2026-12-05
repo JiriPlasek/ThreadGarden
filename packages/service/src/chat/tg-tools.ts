@@ -148,6 +148,8 @@ export const tgHandlers = (deps: TgToolDeps) => {
       const where = await resolveInProject(deps.cwd, rel, { platform });
       const info = await stat(where.abs);
       if (info.isDirectory()) return refused(`${where.rel} is a folder. Suggest a file in it.`);
+      // A pipe or device would never finish reading.
+      if (!info.isFile()) return refused(`${where.rel} isn't a file.`);
       if (line !== undefined) {
         const count = await lineCount(where.abs, info.size);
         const last = endLine ?? line;
