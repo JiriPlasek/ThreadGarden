@@ -283,7 +283,7 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
   whole chat through `chat-harness`, opens the Files panel and opens two files
   with userEvent, which is slow on the Windows runner.
 - **Seen on:** `main` on push, run 47474315422 (2026-12-05).
-- **Status:** fixed by the `fix/bracket-links` PR: the `tests/files` files
+- **Status:** fixed by #128: the `tests/files` files
   that render a chat and open files (`chat-groups-ui`, `claude-in-tg`,
   `files-ui`, `format-ui`) have a 15 s test timeout, like the phone harness
   tests.
