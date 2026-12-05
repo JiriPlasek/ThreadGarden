@@ -94,6 +94,17 @@ const lineCount = async (abs: string, size: number): Promise<number | null> => {
 const lines = (from?: number, to?: number): string =>
   from === undefined ? '' : to !== undefined && to !== from ? `:${from}-${to}` : `:${from}`;
 
+/** `src/a.ts:12` or `src/a.ts:12-14`: the path and the lines written into it (not a drive's `C:12`). */
+const lineSuffix = (p: string): { path: string; line: number; endLine?: number } | null => {
+  const m = /^(.*?):(\d+)(?:-(\d+))?$/.exec(p);
+  if (!m || /^[A-Za-z]$/.test(m[1]!)) return null;
+  return {
+    path: m[1]!,
+    line: Number(m[2]),
+    ...(m[3] === undefined ? {} : { endLine: Number(m[3]) }),
+  };
+};
+
 /** Why a path was refused, as Claude reads it. */
 const problem = (err: unknown, shown: string): Result => {
   if (!(err instanceof ServiceError)) throw err;
@@ -132,12 +143,11 @@ export const tgHandlers = (deps: TgToolDeps) => {
     reason?: string;
   }): Promise<Result> => {
     let { path: p, line, endLine } = a;
-    // `src/a.ts:12` or `src/a.ts:12-14` written into the path.
-    const suffix = /^(.*?):(\d+)(?:-(\d+))?$/.exec(p);
-    if (suffix && line === undefined && !/^[A-Za-z]$/.test(suffix[1]!)) {
-      p = suffix[1]!;
-      line = Number(suffix[2]);
-      if (suffix[3] !== undefined) endLine = Number(suffix[3]);
+    const suffix = line === undefined ? lineSuffix(p) : null;
+    if (suffix) {
+      p = suffix.path;
+      line = suffix.line;
+      if (suffix.endLine !== undefined) endLine = suffix.endLine;
     }
     const rel = await relative(p);
     if (typeof rel !== 'string') return rel;
@@ -168,7 +178,8 @@ export const tgHandlers = (deps: TgToolDeps) => {
     path: string;
     source?: 'edited' | 'sinceStart';
   }): Promise<Result> => {
-    const rel = await relative(a.path);
+    // A line written into the path: the file's changes (the card opens the same).
+    const rel = await relative(lineSuffix(a.path)?.path ?? a.path);
     if (typeof rel !== 'string') return rel;
     try {
       // A deleted file still has changes to show: only its folder must be there.

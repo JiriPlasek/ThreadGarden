@@ -151,6 +151,16 @@ describe('threadgarden tools: suggest_diff', () => {
     expect(gone.isError).toBeFalsy();
   });
 
+  it('takes a line written into the path as the file (src/greet.ts:4)', async () => {
+    const root = project();
+    const h = tgHandlers({ cwd: root, openTabs: () => [] });
+    const r = (await h.suggestDiff({ path: 'src/greet.ts:4' })) as Result;
+    expect(r.isError).toBeFalsy();
+    expect(text(r)).toContain('Open the changes to src/greet.ts.');
+    const range = (await h.suggestDiff({ path: 'src/greet.ts:4-6' })) as Result;
+    expect(text(range)).toContain('Open the changes to src/greet.ts.');
+  });
+
   it('refuses a path outside the folder', async () => {
     const root = project();
     const h = tgHandlers({ cwd: root, openTabs: () => [] });

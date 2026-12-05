@@ -128,6 +128,13 @@ describe('suggestion cards', () => {
     await user.click(await screen.findByRole('button', { name: /Open changes to src\/a\.ts/ }));
     await waitFor(() => expect(diffs.at(-1)?.options.path).toBe('src/a.ts'));
   });
+
+  it('a diff suggestion with a line in its path opens the diff of that file', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({ items: [call('c1', 'suggest_diff', { path: 'src/a.ts:1' })] });
+    await user.click(await screen.findByRole('button', { name: 'Open changes to src/a.ts' }));
+    await waitFor(() => expect(diffs.at(-1)?.options.path).toBe('src/a.ts'));
+  });
 });
 
 describe('path links', () => {

@@ -220,9 +220,9 @@ export const suggestionOf = (
   if (!given) return null;
   let line = positive(input.line);
   let endLine = positive(input.endLine);
-  // `src/a.ts:12` written into the path, as the tool takes it.
+  // `src/a.ts:12` written into the path, as the tool takes it (a diff: its file).
   const suffix = /^(.*?):(\d+)(?:-(\d+))?$/.exec(given);
-  if (item.name === SUGGEST_OPEN && suffix && line === undefined && suffix[1]!.length > 1) {
+  if (suffix && suffix[1]!.length > 1 && (item.name === SUGGEST_DIFF || line === undefined)) {
     given = suffix[1]!;
     line = Number(suffix[2]);
     if (suffix[3] !== undefined) endLine = Number(suffix[3]);
