@@ -6,6 +6,7 @@ import {
 } from '@threadgarden/protocol';
 import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
+import { coalesced } from './coalesce';
 import { CONNECTION_CODES, UNREACHABLE, type FileProblem } from './file-doc.svelte';
 import { baseName } from './paths';
 
@@ -82,8 +83,12 @@ export class DiffDoc {
     await this.reloadCurrent();
   };
 
-  /** The file changed on disk: its new side. */
-  reloadCurrent = async (): Promise<void> => {
+  /** The file changed on disk: its new side (one read at a time, at most one more queued). */
+  reloadCurrent = (): Promise<void> => this.reloadOnce();
+
+  private readonly reloadOnce = coalesced(() => this.readNewSide());
+
+  private readNewSide = async (): Promise<void> => {
     const api = this.api();
     if (!api || this.status !== 'ready') return;
     try {
