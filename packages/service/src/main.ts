@@ -12,6 +12,7 @@ import {
   FILES_CAPABILITY,
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
+  FILES_DEFINITION_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -36,6 +37,7 @@ import { ChatTitles } from './chat/titles.js';
 import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
 import { ChatFiles } from './files/changes.js';
+import { Definitions } from './files/definition.js';
 import { FileIndex } from './files/file-index.js';
 import { isInside, resolveInProject } from './files/project-path.js';
 import { FilesStore } from './files/store.js';
@@ -371,10 +373,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
-  // Files in a chat (protocol 17) need chats to find the folders of; formatting
-  // and finding them by their path ending too.
+  // Files in a chat (protocol 17) need chats to find the folders of; formatting,
+  // finding them by their path ending and going to definitions too.
   const filesCapability = opts.adapter
-    ? [FILES_CAPABILITY, FILES_FORMAT_CAPABILITY, FILES_RESOLVE_CAPABILITY]
+    ? [
+        FILES_CAPABILITY,
+        FILES_FORMAT_CAPABILITY,
+        FILES_RESOLVE_CAPABILITY,
+        FILES_DEFINITION_CAPABILITY,
+      ]
     : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
@@ -519,6 +526,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let db: Db | undefined;
   /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
   let closeFiles: (() => Promise<void>) | undefined;
+  /** The project file lists behind `@` mentions, quick open, links and search. */
+  const fileIndex = new FileIndex();
   let power: PowerHub | undefined;
   /** Messages waiting for paired machines that are away (protocol 11; with a database). */
   let away: AwayDeliverer | undefined;
@@ -1090,7 +1099,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         },
         onError,
       });
-      closeFiles = () => chatFiles.close();
+      const definitions = new Definitions({ index: fileIndex });
+      closeFiles = async () => {
+        await chatFiles.close();
+        await definitions.close();
+      };
       const fileWatches = new FileWatches({
         resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
         // A chat archived, moved away, deleted or now in another folder: its watches go.
@@ -1298,6 +1311,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         },
         chatFiles,
         watches: fileWatches,
+        definitions,
       };
       const index = new Indexer(
         adapter,
@@ -1635,7 +1649,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     }
 
     registerFileHandlers(router, {
-      index: new FileIndex(),
+      index: fileIndex,
       ...(filesDeps ? { files: filesDeps } : {}),
     });
     registerExternalHandlers(router, {

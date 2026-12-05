@@ -8,12 +8,14 @@ import {
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
+  FILES_DEFINITION_CAPABILITY,
   PROTOCOL_VERSION,
   type FileChanges,
   type FileContent,
   type FileListing,
 } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Definitions } from '../../src/files/definition.js';
 import { FileIndex } from '../../src/files/file-index.js';
 import { ChatFiles } from '../../src/files/changes.js';
 import { resolveInProject } from '../../src/files/project-path.js';
@@ -80,6 +82,51 @@ describe('files.* in the service', () => {
     expect(hello.machine.capabilities).toContain(FILES_CAPABILITY);
     expect(hello.machine.capabilities).toContain(FILES_FORMAT_CAPABILITY);
     expect(hello.machine.capabilities).toContain(FILES_RESOLVE_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(FILES_DEFINITION_CAPABILITY);
+  });
+
+  it('finds where a name is defined, in the unsaved text or the saved file', async () => {
+    const root = tmpProject();
+    put(root, 'lib/tools.py', '\ndef tidy(s):\n    return s\n');
+    put(root, 'main.py', 'tidy(" a ")\n');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const want = {
+      targets: [{ path: 'lib/tools.py', line: 2, column: 5, preview: 'def tidy(s):' }],
+      via: 'search',
+    };
+    expect(
+      await c.call('files.definition', {
+        sessionId: 'chat-1',
+        path: 'main.py',
+        line: 1,
+        column: 2,
+      }),
+    ).toEqual(want);
+    expect(
+      await c.call('files.definition', {
+        sessionId: 'chat-1',
+        path: 'main.py',
+        line: 2,
+        column: 5,
+        content: '# unsaved\nx = tidy(1)\n',
+      }),
+    ).toEqual(want);
+    expect(
+      (
+        await c.raw('files.definition', {
+          sessionId: 'chat-1',
+          path: '../x.py',
+          line: 1,
+          column: 1,
+        })
+      ).error?.code,
+    ).toBe(FILES_ERRORS.outsideProject);
+    expect(
+      (await c.raw('files.definition', { sessionId: 'nope', path: 'a.py', line: 1, column: 1 }))
+        .error?.code,
+    ).toBe(FILES_ERRORS.noProject);
   });
 
   it('finds the files a path ends with, and refuses a path outside the folder', async () => {
@@ -339,6 +386,7 @@ describe('files.watch and the connection', () => {
           now: () => T0,
         }),
         watches,
+        definitions: new Definitions({ index: new FileIndex() }),
       },
     });
     const closers: (() => void)[] = [];
