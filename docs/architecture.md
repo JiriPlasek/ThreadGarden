@@ -169,7 +169,12 @@ to post notifications. A second launch focuses the existing window. The tray
 offers "Open Threadgarden", "Stop all work…", "Quit Threadgarden (keep agents running)" and
 "Quit Threadgarden completely…" (confirms, stops all work, shuts the service down,
 exits). Quitting the app alone leaves the service and its agents running; the
-next launch reconnects to them.
+next launch reconnects to them. The tray's Quit asks first when files have
+unsaved edits (`tray://quit`; with no answer from the window in 2 seconds it
+quits anyway). On macOS the app menu's Quit (Cmd+Q) is the app's own item
+(`tray::app_menu`) and asks the same way: Tauri's default one sends
+`terminate:`, which ends the app before any run event can stop it. The Dock's
+Quit and logging out still end it at once.
 
 **Service.** With no live session, no connected client and no pending
 scheduled send (v1.3) for 30 minutes the service exits; a headless service
