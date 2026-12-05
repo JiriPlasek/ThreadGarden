@@ -37,7 +37,10 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 - **Sign in to Claude:** sign a chat's machine in with `/login` (or the button under a turn whose sign-in expired), and out with `/logout`; switching account is both. Open the link anywhere (the phone too) and paste back the code claude.ai shows.
 - **Activity panel:** see and stop subagents and background processes.
 - **Files in a chat:** browse the chat's project, open files in tabs next to the chat, make small edits, and see what the chat changed as diffs (edited by it, or changed since it started). A file Claude changes while you look at it reloads, and your unsaved edits are never overwritten.
-- **Editor groups:** drag a tab to a side to show up to 4 chats at once, or a chat next to its files, in rows and columns with dividers you drag.
+- **Editor groups:** drag a tab to a side to show up to 4 chats at once, or a chat next to its files, in rows and columns with dividers you drag. Inside a chat, Ctrl+\ splits and Ctrl+1–4 goes to a group.
+- **Format on save** with the project's own Prettier, Biome, dprint, Ruff, Black, rustfmt or gofmt, then ESLint's fixes. Shift+Alt+F formats without saving; Settings turns it off.
+- **Claude points at files:** it suggests a file as a card you click (nothing opens by itself), the paths it writes are links, and Alt+K sends the lines you selected to the chat.
+- **Editor comforts:** VS Code's keys (Ctrl+/ comments, Alt+↑/↓ moves a line, Ctrl+D adds the next match…), Ctrl+P opens a file by name, file icons, and a side panel you can widen.
 - **Usage meter** per Claude account, and "send when the limit resets".
 - **Remote machines:** run chats on another computer from the same window. Start a project, clone a repo, or move a chat there with its whole conversation, and update it from Settings.
 - **Power:** turn a remote machine on and off through a Tasmota smart plug.
