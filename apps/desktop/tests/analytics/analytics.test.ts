@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 import AnalyticsView from '../../src/lib/components/analytics/AnalyticsView.svelte';
 import ChatPane from '../../src/lib/components/layout/ChatPane.svelte';
 import PlacesColumn from '../../src/lib/components/layout/PlacesColumn.svelte';
-import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import { TabsState } from '../../src/lib/state/tabs.svelte';
 import { RpcFail } from '../service/fake-ws';
@@ -84,15 +83,20 @@ describe('TabsState and the Analytics view', () => {
     const t = new TabsState();
     ['a', 'b'].forEach(t.openTab);
     t.showAnalytics();
-    expect(t).toMatchObject({ analyticsOpen: true, analyticsShown: true, active: null });
+    const state = () => ({
+      analyticsOpen: t.analyticsOpen,
+      analyticsShown: t.analyticsShown,
+      active: t.active,
+    });
+    expect(state()).toEqual({ analyticsOpen: true, analyticsShown: true, active: null });
     // A tab without a known local machine id is This PC's ('local').
     expect(t.open).toEqual(['local/a', 'local/b']);
     // A chat tab takes over; the Analytics tab stays open behind it.
     t.activate('a');
-    expect(t).toMatchObject({ analyticsOpen: true, analyticsShown: false, active: 'local/a' });
+    expect(state()).toEqual({ analyticsOpen: true, analyticsShown: false, active: 'local/a' });
     t.showAnalytics();
     t.closeAnalytics();
-    expect(t).toMatchObject({ analyticsOpen: false, analyticsShown: false, active: 'local/a' });
+    expect(state()).toEqual({ analyticsOpen: false, analyticsShown: false, active: 'local/a' });
   });
 
   it('a chat closed behind it is not brought back', () => {
@@ -123,7 +127,7 @@ describe('TabsState and the Analytics view', () => {
     t.openTab('a');
     t.showAnalytics();
     await waitFor(() =>
-      expect(store.get('tabs')).toEqual({ open: ['local/a'], active: 'local/a' }),
+      expect(store.get('tabs')).toMatchObject({ open: ['local/a'], active: 'local/a' }),
     );
   });
 });
@@ -340,7 +344,6 @@ describe('opening Analytics', () => {
       server.handlers['analytics.get'] = () => sample();
     });
     render(PlacesColumn, { context });
-    render(TabsBar, { context });
     render(ChatPane, { context });
     const places = screen.getByRole('navigation', { name: 'Places' });
     const items = within(places)

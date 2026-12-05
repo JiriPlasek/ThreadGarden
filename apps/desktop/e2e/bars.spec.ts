@@ -195,7 +195,8 @@ test('the running-agents strip and the tabs scroll by drag and by wheel', async 
     const room = await list.evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(room, `${name} overflows`).toBeGreaterThan(40);
     await list.evaluate((el) => (el.scrollLeft = 0));
-    const first = list.locator('[data-reorder-key]').first();
+    // Chips reorder in place; tabs are dragged between editor groups (`[data-drag-tab]`).
+    const first = list.locator(name === 'strip' ? '[data-reorder-key]' : '[data-drag-tab]').first();
     const box = (await first.boundingBox())!;
     const y = box.y + box.height / 2;
 
@@ -220,12 +221,14 @@ test('the running-agents strip and the tabs scroll by drag and by wheel', async 
       await page.mouse.move(box.x + box.width / 2, y);
       await page.mouse.down();
       await page.mouse.move(side.x + side.width - 4, y, { steps: 10 });
-      await expect(list.locator('[data-moving]')).toHaveCount(1);
+      await expect(page.locator('[data-drag-ghost]')).toHaveCount(1);
       await expect
         .poll(scroll, `${name} scrolls while a tab is held at its side`)
         .toBeGreaterThan(20);
+      // Esc drops the drag: the tab stays where it was.
+      await page.keyboard.press('Escape');
       await page.mouse.up();
-      await expect(list.locator('[data-moving]')).toHaveCount(0);
+      await expect(page.locator('[data-drag-ghost]')).toHaveCount(0);
     }
     // Neither opened the chat it started on.
     await expect(active).toHaveAttribute('data-tab', quiet);
@@ -254,17 +257,18 @@ test('a tab drags to a new place and keeps it after a reload', async ({ page }) 
   const active = page.getByRole('tab', { selected: true });
   await expect(active).toHaveAttribute('data-tab', ids[2]);
 
-  // The first tab, dragged past the middle of the last one, goes after it.
+  // The first tab, dragged past the middle of the last one, goes after it (a mark shows where).
   const from = (await page.locator(`[role="tab"][data-tab="${ids[0]}"]`).boundingBox())!;
-  const to = (await page.locator(`[data-reorder-key$="/${ids[2]}"]`).boundingBox())!;
+  const to = (await page.locator(`[data-drag-tab$="/${ids[2]}"]`).boundingBox())!;
   const y = from.y + from.height / 2;
   await page.mouse.move(from.x + from.width / 2, y);
   await page.mouse.down();
   await page.mouse.move(to.x + to.width * 0.75, y, { steps: 10 });
-  await expect.poll(order).toEqual([ids[1], ids[2], ids[0]]);
+  await expect(page.locator('[data-drop-mark]')).toBeVisible();
   await page.mouse.up();
-  // The drag opened nothing.
-  await expect(active).toHaveAttribute('data-tab', ids[2]);
+  await expect.poll(order).toEqual([ids[1], ids[2], ids[0]]);
+  // The dragged tab comes to the front, as in VS Code.
+  await expect(active).toHaveAttribute('data-tab', ids[0]);
   await expect
     .poll(async () => {
       const { value } = await serviceCall<{ value: { open: string[] } }>('uiState.get', {

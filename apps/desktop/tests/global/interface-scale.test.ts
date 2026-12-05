@@ -75,6 +75,16 @@ describe('interface scale', () => {
     expect(readCachedScale()).toBe(0.8);
   });
 
+  it('on a Czech keyboard Ctrl+1 (whose key is +) is left to the groups; numpad + still zooms', async () => {
+    const { app, context } = await setup();
+    render(AppShell, { context });
+    // The main row's 1 gives '+' on Czech QWERTZ: Ctrl+1 focuses a group, not the zoom.
+    expect(await zoom('+', 'Digit1')).toBe(true);
+    expect(app.settings.scale).toBe(1);
+    expect(await zoom('+', 'NumpadAdd')).toBe(false);
+    expect(app.settings.scale).toBe(1.1);
+  });
+
   it('restores the persisted scale at startup', async () => {
     const { app } = await setup((server) => {
       server.handlers['uiState.get'] = (p) => ({

@@ -1300,32 +1300,45 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   shows anything else in its folder.
 - **The phone**: the same panel as a sheet, one tab at a time.
 
-## Side by side
+## Editor groups
 
-- **Chats** (#116): Ctrl/Cmd+click picks 2–3 chat tabs, then Side by side
-  (button or right-click). Each pane is a full chat with its own composer;
-  the focused one has an accent line, and shortcuts, the window title and
-  "your turn" follow it. The split is kept with the `tabs` uiState. The
-  dividers (`components/layout/SplitPanes.svelte`) drag, take arrow keys, stop
-  at 280 px and equalise on double-click; when the panes can't fit, only the
-  focused one shows (the others stay mounted, hidden) with a note. Analytics
-  can't join; not on the phone.
-- **Inside a chat** (#119): Ctrl/Cmd+click picks 2–3 of a chat's own tabs
-  (the Chat tab too), then Side by side; the same `SplitPanes`, kept per chat
-  in `workspaces` with the focused pane. The focused pane is the row's
-  selected tab; clicking or typing in a pane focuses it. A tab outside the
-  split, or a file opened from the Files panel, replaces the focused pane; a
-  tab can't be in two panes. Files or Activity stays at the right of the
-  whole split, or opens as the overlay drawer when the panes need its room.
-  With a file or diff pane focused, Ctrl+W closes that tab (asking if
-  unsaved), Ctrl+Tab goes through the chat's own tabs and Ctrl+S saves it;
-  with the chat pane focused they act on the chat tabs. Esc in a file pane,
-  or with tabs picked, never stops the turn (with a pick it only drops it).
-  The chat itself is made once and its element moved between the panes, so
-  its composer keeps focus, draft and undo across split changes.
-- **One level at a time:** while chats are shown side by side (not when the
-  window is too narrow and shows one), each chat's own split waits (its row shows one tab at a time), and comes back as it was
-  when the top row goes back to one chat.
+The top tab row and each chat's own tabs are split the same way
+([`2026-12-04-editor-groups-design.md`](superpowers/specs/2026-12-04-editor-groups-design.md)),
+as VS Code's editor groups. Neither level exists on the phone.
+
+- **The model** (`state/layout.svelte.ts`): `LayoutState<T>` holds a tree of
+  groups (each its tabs and its active one) and row or column splits with
+  their sizes, at most 4 groups, plus the focused group. A tab is in one
+  group only; a group left empty goes and a split of one is folded away.
+  `TabsState.layout` holds the chats (and Analytics); `Workspace.layout` a
+  chat's Chat, file and diff tabs. Both are saved with their sizes and focus
+  (`tabs` and `workspaces` uiState); the #116 and #119 splits saved before
+  are read as a row of groups.
+- **On screen** (`components/layout/LayoutView.svelte`, `GroupView.svelte`):
+  each group is placed absolutely from the tree (`layout/geometry.ts`), in a
+  fixed order, so a split or a move never makes a group's view again (a chat
+  keeps its scroll and draft, an editor its undo). Each group has its own tab
+  row (`TabsBar` or `ChatTabRow`) above its active tab. Dividers drag, take
+  arrow keys and equalise on double-click; groups stop at 280 × 160 px, and
+  when they can't all fit only the focused one shows (the others stay
+  mounted, hidden) with a note.
+- **Moving tabs** (`layout/tab-drag.svelte.ts`): pointer events, not HTML5
+  drag and drop. A tab dragged past 4 px shows a ghost; over a group its
+  outer quarter on each side previews a new group there, its middle moves the
+  tab into it, its tab row shows where it would go. Esc, a cancelled pointer,
+  a lost capture or the window losing focus cancel it. The right-click menu
+  has Split right, Split down and Move to group.
+- **Keys** (`components/layout/TabKeys.svelte`, heard once): Ctrl/Cmd+\
+  splits the focused chat's tab in front to the right, Ctrl/Cmd+Alt+Left and
+  Right move it to the group before or after (a new one past the last),
+  Ctrl/Cmd+1 to 4 focus a group. The focused group's chat is "the chat" for
+  shortcuts, the window title and "your turn".
+- **Inside a chat:** files opened from the chat or its Files panel go to the
+  last focused group that isn't the chat's (`Workspace.openFromChat`). Files
+  or Activity stays at the right of all the groups, or opens as the drawer
+  when they need its room. With a file group focused, Ctrl+W, Ctrl+Tab and
+  Ctrl+S act on its tab; Esc there never stops the turn. The chat is made
+  once and its element moved between groups.
 
 ## Machines
 

@@ -1,35 +1,41 @@
 import { quietly, type Api } from './api';
+import type { DropTarget } from '../layout/tab-drag.svelte';
+import {
+  checkedLayout,
+  fractions,
+  GROUPS_MAX,
+  LayoutState,
+  storedLayout,
+  type Edge,
+  type Group,
+  type StoredLayout,
+} from './layout.svelte';
 import { chatKey, LOCAL_FALLBACK_ID, parseChatKey, type ChatRef } from './refs';
-import { moveBefore } from './strip-order';
 
 export const TABS_KEY = 'tabs';
 
-/** Up to three chats side by side. */
-export const SPLIT_MAX = 3;
+/**
+ * The Analytics view's tab (v1.3): not a chat, not remembered. No chat key
+ * has this form (keys contain a `/`).
+ */
+export const ANALYTICS_TAB = 'analytics';
+
+/** A tab of the main pane: a chat (by chat key) or the Analytics view. */
+export type TopTab = { id: string };
+
+const isChat = (id: string): boolean => id !== ANALYTICS_TAB;
 
 /**
- * Whole chats side by side in the main pane: their keys left to right, each
- * pane's share of the width (fractions summing to 1), and the focused pane's
- * key (the active chat while the split is on screen).
+ * Stored on the local service (the layout belongs to this desktop): the chat
+ * keys in reading order and the focused group's active chat (what builds
+ * before editor groups read), and the groups themselves.
  */
-export type Split = { keys: string[]; sizes: number[]; focused: string };
-
-/**
- * Stored on the local service (the layout belongs to this desktop): chat keys
- * since remote machines; `split` only while chats are side by side.
- */
-type Persisted = { open: string[]; active: string | null; split?: Split };
-
-/** `sizes` as fractions summing to 1, or null unless they are `count` positive numbers. */
-const fractions = (sizes: readonly unknown[], count: number): number[] | null => {
-  if (sizes.length !== count) return null;
-  const nums = sizes.filter((x): x is number => typeof x === 'number');
-  if (nums.length !== count || !nums.every((x) => Number.isFinite(x) && x > 0)) return null;
-  const sum = nums.reduce((s, x) => s + x, 0);
-  return nums.map((x) => x / sum);
+type Persisted = {
+  open: string[];
+  active: string | null;
+  layout?: StoredLayout;
+  focused?: string;
 };
-
-const equal = (count: number): number[] => Array.from({ length: count }, () => 1 / count);
 
 /**
  * One machine's view of the tabs: the session ids of its open tabs, and of the
@@ -38,7 +44,7 @@ const equal = (count: number): number[] => Array.from({ length: count }, () => 1
 export type MachineTabs = {
   readonly open: string[];
   readonly active: string | null;
-  /** The session ids of its chats on screen: the active one, or those side by side. */
+  /** The session ids of its chats on screen: each shown group's active one. */
   readonly shown: string[];
   openTab(sessionId: string): void;
 };
@@ -54,45 +60,28 @@ export type TabsOptions = {
  */
 export type CloseGuard = (keys: string[]) => boolean | Promise<boolean>;
 
+/**
+ * The main pane's tabs in editor groups (editor groups spec §1): each group
+ * has its own tab row, one group has the focus, and a chat's tab is in one
+ * group at a time. Never more than one group on the phone (it has no tab row).
+ */
 export class TabsState {
-  /** Chat keys (`machineId/sessionId`, see `refs.ts`) in tab order. */
-  open = $state<string[]>([]);
-  /**
-   * The chat key on screen; null when none is (no tabs, or the Analytics view
-   * is shown). Side by side, the focused pane's chat: "the chat" for shortcuts.
-   */
-  active = $state<string | null>(null);
+  readonly layout: LayoutState<TopTab>;
   restored = $state(false);
-  /**
-   * v1.3 analytics: the Analytics view has a tab of its own in the tab bar
-   * (not a chat, so not in `open` and not remembered across restarts), and
-   * `analyticsShown` while it fills the main pane instead of a chat.
-   */
-  analyticsOpen = $state(false);
-  analyticsShown = $state(false);
-  /** The chat that was active when the Analytics view was shown: it comes back after. */
+
+  /** The chat that was in front when the Analytics tab opened over it: it comes back after. */
   private behindAnalytics: string | null = null;
-  /**
-   * Chats side by side (2–3), or null. Remembered with the tabs; the
-   * Analytics view covers it while shown. Never on the phone.
-   */
-  split = $state.raw<Split | null>(null);
-  /**
-   * The split's row is wide enough for every pane (the main pane says, see
-   * `SplitPanes`); when not, only the focused chat is on screen.
-   */
-  splitFits = $state(true);
-  /** Chat tabs picked with Ctrl/Cmd+click, in the order picked (not remembered). */
-  selection = $state.raw<string[]>([]);
-
-  /** The order changed by a drag and is not saved yet. */
-  private unsaved = false;
-
   private api: Api | null = null;
   private localId: () => string = () => LOCAL_FALLBACK_ID;
   private readonly subscribers = new Set<() => void>();
   private guard: CloseGuard | null = null;
   private retargeted: ((from: string, to: string) => void) | null = null;
+  /** Changes made while restoring: neither saved nor told. */
+  private quiet = false;
+
+  constructor() {
+    this.layout = new LayoutState<TopTab>({ onChange: (persist) => this.changed(persist) });
+  }
 
   init = (api: Api, opts: TabsOptions = {}): void => {
     this.api = api;
@@ -111,11 +100,59 @@ export class TabsState {
   /** This PC's machine id (`'local'` until the local service said). */
   localMachineId = (): string => this.localId();
 
-  /** Called after the set of open tabs or the active tab changed. */
+  /** Called after the set of open tabs, the groups or the focus changed. */
   subscribe = (cb: () => void): (() => void) => {
     this.subscribers.add(cb);
     return () => this.subscribers.delete(cb);
   };
+
+  /** Chat keys (`machineId/sessionId`, see `refs.ts`), group by group in reading order. */
+  get open(): string[] {
+    return this.layout.tabs.map((t) => t.id).filter(isChat);
+  }
+
+  /**
+   * The focused group's active chat: "the chat" for shortcuts and the window
+   * title. Null when that group shows none (it is empty, or shows Analytics).
+   */
+  get active(): string | null {
+    const id = this.layout.active;
+    return id !== null && isChat(id) ? id : null;
+  }
+
+  /** The Analytics tab is open (in some group). */
+  get analyticsOpen(): boolean {
+    return this.layout.has(ANALYTICS_TAB);
+  }
+
+  /** The focused group shows the Analytics view. */
+  get analyticsShown(): boolean {
+    return this.layout.active === ANALYTICS_TAB;
+  }
+
+  /**
+   * The chats on screen: each shown group's active chat (only the focused
+   * group's while they don't all fit).
+   */
+  get shown(): string[] {
+    return this.layout.shownGroups.map((g) => g.active).filter((id) => id !== '' && isChat(id));
+  }
+
+  /** Whether a chat is on screen. */
+  isShown = (key: string): boolean => this.shown.includes(key);
+
+  /**
+   * The chat is on screen in a group that is not the focused one: shortcuts
+   * that act on "the chat" leave it to the focused group's.
+   */
+  inUnfocusedPane = (chat: ChatRef | string): boolean => {
+    const key = this.keyOf(chat);
+    const g = this.layout.groupOf(key);
+    return g !== null && g !== this.layout.focused && this.layout.group(g)?.active === key;
+  };
+
+  /** The id of the group holding a chat's tab (or the Analytics tab). */
+  groupOf = (id: string): string | null => this.layout.groupOf(id);
 
   /**
    * The key of a chat. A string is taken as a chat key when it is one, else
@@ -124,7 +161,7 @@ export class TabsState {
   keyOf = (chat: ChatRef | string): string =>
     typeof chat !== 'string'
       ? chatKey(chat)
-      : parseChatKey(chat)
+      : chat === ANALYTICS_TAB || parseChatKey(chat)
         ? chat
         : chatKey({ machineId: this.localMachineId(), sessionId: chat });
 
@@ -154,45 +191,43 @@ export class TabsState {
   };
 
   /**
-   * The chats on screen: those side by side (only the focused one while the
-   * row is too narrow for them), else the active one (none behind the Analytics view).
-   */
-  get shown(): string[] {
-    if (this.analyticsShown) return [];
-    if (this.split && this.splitFits) return this.split.keys;
-    return this.active === null ? [] : [this.active];
-  }
-
-  /** Whether a chat is on screen (the active one, or one side by side). */
-  isShown = (key: string): boolean => this.shown.includes(key);
-
-  /**
-   * A chat side by side in a pane that is not the focused one: shortcuts that
-   * act on "the chat" leave it to the focused pane.
-   */
-  inUnfocusedPane = (chat: ChatRef | string): boolean => {
-    const key = this.keyOf(chat);
-    return this.split !== null && this.split.keys.includes(key) && this.active !== key;
-  };
-
-  /**
    * Loads the persisted layout from the service (`uiState`). Entries stored
    * before remote machines (bare session ids), and keys made while This PC's id
-   * was not known (`local/…`), are This PC's.
+   * was not known (`local/…`), are This PC's. A layout from before editor
+   * groups (#116's chats side by side) becomes a row of groups.
    */
   restore = async (): Promise<void> => {
     if (!this.api) return;
     try {
       const { value } = await this.api.request('uiState.get', { key: TABS_KEY });
-      const v = value as Partial<Persisted> | null;
+      const v = value as Partial<Persisted> & { split?: unknown };
       if (v && Array.isArray(v.open)) {
-        const keys = v.open.filter((x): x is string => typeof x === 'string').map(this.storedKey);
-        this.open = [...new Set(keys)];
+        const keys = [
+          ...new Set(v.open.filter((x): x is string => typeof x === 'string').map(this.storedKey)),
+        ];
         const active = typeof v.active === 'string' ? this.storedKey(v.active) : null;
-        this.active =
-          active !== null && this.open.includes(active) ? active : (this.open[0] ?? null);
-        this.split = this.restoredSplit(v.split);
-        if (this.split) this.active = this.split.focused;
+        const stored = v.layout
+          ? { layout: v.layout, focused: v.focused }
+          : migrateSplit(keys, active, v.split, this.storedKey);
+        const tabOf = (id: string): TopTab | null => {
+          const key = this.storedKey(id);
+          return parseChatKey(key) ? { id: key } : null;
+        };
+        // A layout that can't be read keeps the listed tabs, in one group.
+        const checked = checkedLayout(stored.layout, tabOf);
+        const root =
+          checked ?? checkedLayout(migrateSplit(keys, active, null, this.storedKey).layout, tabOf);
+        if (root) {
+          const was = checked && typeof stored.focused === 'string' ? stored.focused : undefined;
+          this.layout.set(root, was);
+          // A chat listed but in no group (an older build changed the list): the focused group's.
+          this.quiet = true;
+          const focused = this.layout.focused;
+          for (const key of keys)
+            if (!this.layout.has(key))
+              this.layout.open({ id: key }, { group: focused, background: true });
+          this.quiet = false;
+        }
       }
     } catch {
       // Start with no tabs; the layout is a convenience.
@@ -201,269 +236,178 @@ export class TabsState {
     this.changed(false);
   };
 
-  /** Opens a chat's tab and shows it (side by side: in the focused pane). */
-  openTab = (chat: ChatRef | string): void => {
-    const key = this.keyOf(chat);
-    if (!this.open.includes(key)) this.open = [...this.open, key];
-    this.show(key);
-    this.changed();
-  };
+  /** Opens a chat's tab (in the focused group) and shows it; an open one comes forward where it is. */
+  openTab = (chat: ChatRef | string): void => this.layout.open({ id: this.keyOf(chat) });
 
-  /**
-   * Shows an open chat. Side by side, a chat in the split takes the focus and
-   * one outside it replaces the focused pane's chat. Clears the selection.
-   */
+  /** Shows an open chat (or the Analytics tab) in its group, which takes the focus. */
   activate = (chat: ChatRef | string): void => {
     const key = this.keyOf(chat);
-    if (!this.open.includes(key)) return;
-    if (this.selection.length > 0) this.selection = [];
-    else if (this.active === key) return;
-    this.show(key);
-    this.changed();
+    if (key === ANALYTICS_TAB) {
+      // The chat it now covers is the one to come back when it closes.
+      const g = this.layout.groupOf(ANALYTICS_TAB);
+      const front = g === null ? '' : this.layout.group(g)!.active;
+      if (front !== '' && front !== ANALYTICS_TAB) this.behindAnalytics = front;
+    }
+    this.layout.activate(key);
   };
 
   /** Closes a chat tab (after asking, when its files have unsaved edits). */
   close = (chat: ChatRef | string): void => {
     const key = this.keyOf(chat);
-    this.guarded([key], () => {
-      if (this.remove(key)) this.changed();
-    });
+    if (key === ANALYTICS_TAB) return this.closeAnalytics();
+    if (!this.layout.has(key)) return;
+    this.guarded([key], () => this.closeTabs([key]));
   };
 
-  /** "Close others" (the tab menu): every tab but `chat`'s goes, the Analytics tab too, and `chat` is shown. */
+  /** "Close others" (a tab's menu): the other tabs of its group go, the Analytics tab too. */
   closeOthers = (chat: ChatRef | string): void => {
     const key = this.keyOf(chat);
-    if (!this.open.includes(key)) return;
-    this.guarded(
-      this.open.filter((k) => k !== key),
-      () => {
-        if (!this.open.includes(key)) return;
-        this.open = [key];
-        this.split = null;
-        this.selection = [];
-        this.dropAnalytics();
-        this.active = key;
-        this.changed();
-      },
+    const g = this.groupTabs(key);
+    if (!g) return;
+    this.closeIn(
+      g.tabs.filter((id) => id !== key),
+      () => this.layout.activate(key),
     );
   };
 
-  /** "Close to the right": the tabs after `chat`'s go; if the active one went, `chat` is shown instead. */
+  /** "Close to the right": the tabs after it in its group go. */
   closeToRight = (chat: ChatRef | string): void => {
     const key = this.keyOf(chat);
-    const i = this.open.indexOf(key);
-    if (i < 0 || i === this.open.length - 1) return;
-    this.guarded(this.open.slice(i + 1), () => {
-      const at = this.open.indexOf(key);
-      if (at < 0) return;
-      const kept = this.open.slice(0, at + 1);
-      // Their panes go one by one, as when each tab closes.
-      for (const gone of this.open.slice(at + 1)) this.leaveSplit(gone);
-      this.open = kept;
-      this.selection = this.selection.filter((k) => kept.includes(k));
-      if (this.active !== null && !kept.includes(this.active)) this.active = key;
-      if (this.behindAnalytics !== null && !kept.includes(this.behindAnalytics)) {
-        this.behindAnalytics = key;
-      }
-      this.changed();
+    const g = this.groupTabs(key);
+    if (!g) return;
+    const after = g.tabs.slice(g.tabs.indexOf(key) + 1);
+    const activeGoes = after.includes(g.active);
+    this.closeIn(after, () => {
+      if (activeGoes) this.layout.activate(key);
     });
   };
 
-  /** Every chat tab goes; the Analytics tab, if open, stays and is shown ("Close others" on it). */
-  closeChats = (): void => {
-    if (this.open.length === 0) return;
-    this.guarded([...this.open], () => {
-      this.open = [];
-      this.split = null;
-      this.selection = [];
-      this.active = null;
-      this.behindAnalytics = null;
-      this.analyticsShown = this.analyticsOpen;
-      this.changed();
-    });
-  };
-
-  /** "Close all": every tab goes, the Analytics tab too. */
-  closeAll = (): void => {
-    if (this.open.length === 0 && !this.analyticsOpen) return;
-    this.guarded([...this.open], () => {
-      this.open = [];
-      this.split = null;
-      this.selection = [];
-      this.active = null;
-      this.dropAnalytics();
-      this.changed();
-    });
+  /** "Close all" (a tab's menu): every tab of its group goes (the group with them). */
+  closeAll = (chat: ChatRef | string): void => {
+    const g = this.groupTabs(this.keyOf(chat));
+    if (g) this.closeIn(g.tabs, () => {});
   };
 
   /** Closes the tabs of every machine not in `machineIds` (they were removed meanwhile). */
   keepMachines = (machineIds: ReadonlySet<string>): void => {
-    const keys = this.open.filter((k) => {
-      const id = parseChatKey(k)?.machineId;
-      return id !== undefined && !machineIds.has(id);
-    });
-    for (const key of keys) this.remove(key);
-    if (keys.length > 0) this.changed();
+    this.layout.close(
+      this.open.filter((k) => {
+        const id = parseChatKey(k)?.machineId;
+        return id !== undefined && !machineIds.has(id);
+      }),
+    );
   };
 
   /** Closes every tab of a machine (it was removed). */
   closeMachine = (machineId: string): void => {
-    const keys = this.open.filter((k) => parseChatKey(k)?.machineId === machineId);
-    for (const key of keys) this.remove(key);
-    if (keys.length > 0) this.changed();
+    this.layout.close(this.open.filter((k) => parseChatKey(k)?.machineId === machineId));
   };
 
-  /** Opens (or switches to) the Analytics view; the active chat steps aside until it closes. */
+  /** Opens (or shows) the Analytics tab, first in the focused group; the chat it covers comes back after. */
   showAnalytics = (): void => {
-    if (this.analyticsShown) return;
-    this.selection = [];
+    if (this.analyticsOpen) return this.activate(ANALYTICS_TAB);
     this.behindAnalytics = this.active;
-    this.analyticsOpen = true;
-    this.analyticsShown = true;
-    this.active = null;
-    this.changed();
+    this.layout.open({ id: ANALYTICS_TAB }, { index: 0 });
   };
 
-  /** Closes the Analytics tab; if it was on screen, the chat behind it comes back. */
+  /** Closes the Analytics tab; if its group showed it, the chat it covered comes back there. */
   closeAnalytics = (): void => {
-    if (!this.analyticsOpen) return;
-    this.analyticsOpen = false;
-    if (this.analyticsShown) {
-      this.analyticsShown = false;
-      this.active = this.behindAnalytics ?? this.open.at(-1) ?? null;
-    }
+    const g = this.layout.groupOf(ANALYTICS_TAB);
+    if (g === null) return;
+    const shown = this.layout.group(g)!.active === ANALYTICS_TAB;
+    const behind = this.behindAnalytics;
     this.behindAnalytics = null;
-    this.changed();
+    this.layout.close([ANALYTICS_TAB]);
+    if (shown && behind !== null && this.layout.groupOf(behind) === g && this.layout.focused === g)
+      this.layout.activate(behind);
   };
 
-  // ── side by side ────────────────────────────────────────────────────────
+  // ── groups ──────────────────────────────────────────────────────────────
 
-  /**
-   * Ctrl/Cmd+click on a chat tab: adds it to the selection or takes it out.
-   * A selection starts from what is on screen (the active chat, or the chats
-   * side by side), so one Ctrl+click on another tab picks two chats.
-   */
-  toggleSelect = (chat: ChatRef | string): void => {
+  /** Whether a tab can go into a new group on `edge` of `group` (see `LayoutState.canSplit`). */
+  canSplit = (id: string, group: string, edge: Edge): boolean =>
+    this.layout.canSplit(this.keyOf(id), group, edge);
+
+  /** "Split right / down" (a tab's menu): the tab into a new group beside its own. */
+  splitTab = (chat: ChatRef | string, edge: Edge): void => {
     const key = this.keyOf(chat);
-    if (!this.open.includes(key)) return;
-    const start = this.selection.length === 0;
-    const base = start ? this.shown : this.selection;
-    if (start && base.length === 1 && base[0] === key) this.selection = [key];
-    else if (base.includes(key)) this.selection = base.filter((k) => k !== key);
-    else this.selection = [...base, key];
+    const g = this.layout.groupOf(key);
+    if (g !== null) this.layout.split(key, g, edge);
   };
 
-  clearSelection = (): void => {
-    if (this.selection.length > 0) this.selection = [];
-  };
+  /** "Move to group" (a tab's menu): into another group, at its end. */
+  moveToGroup = (chat: ChatRef | string, group: string): void =>
+    this.layout.move(this.keyOf(chat), { group });
 
-  /** Two or three chats are selected: "Side by side" can show them. */
-  get canSideBySide(): boolean {
-    return this.selection.length >= 2 && this.selection.length <= SPLIT_MAX;
+  /** A dragged tab dropped (see `TabDrag`). */
+  drop = (id: string, target: DropTarget): void => this.layout.drop(id, target);
+
+  /** Whether one more group can be made (a tab's menu greys out Split otherwise). */
+  get canAddGroup(): boolean {
+    return this.layout.groups.length < GROUPS_MAX;
   }
 
-  /**
-   * The chats a tab's "Side by side" (its right-click menu) would show: the
-   * selection when the tab is in it, else the chats on screen (behind the
-   * Analytics view too) and this one.
-   */
-  sideBySideWith = (key: string): string[] => {
-    if (this.selection.length >= 2 && this.selection.includes(key)) return this.selection;
-    const current = this.analyticsShown ? this.behindAnalytics : this.active;
-    const base = this.split ? this.split.keys : current !== null ? [current] : [];
-    return base.includes(key) ? base : [...base, key];
-  };
-
-  /**
-   * Shows 2–3 open chats (the selection by default) side by side, in tab
-   * order, equally wide. The active chat keeps the focus when it is among them.
-   */
-  sideBySide = (keys: readonly string[] = this.selection): void => {
-    const wanted = new Set(keys.map(this.keyOf));
-    const picked = this.open.filter((k) => wanted.has(k));
-    if (picked.length !== wanted.size || picked.length < 2 || picked.length > SPLIT_MAX) return;
-    const focused = this.active !== null && picked.includes(this.active) ? this.active : picked[0]!;
-    this.split = { keys: picked, sizes: equal(picked.length), focused };
-    this.selection = [];
-    this.analyticsShown = false;
-    this.active = focused;
-    this.changed();
-  };
-
-  /** Back to one chat: the focused one. */
-  unsplit = (): void => {
-    const s = this.split;
-    if (!s) return;
-    this.split = null;
-    if (!this.analyticsShown) this.active = s.focused;
-    this.changed();
-  };
-
-  /** Whether the split's row holds every pane (not remembered: it depends on the window). */
-  setSplitFits = (fits: boolean): void => {
-    if (this.splitFits === fits) return;
-    this.splitFits = fits;
-    this.changed(false);
-  };
-
-  /** The panes' new widths (made fractions; ignored unless one positive number per pane). */
-  setSplitSizes = (sizes: readonly number[]): void => {
-    const s = this.split;
-    const next = s ? fractions(sizes, s.keys.length) : null;
-    if (!s || !next || next.every((x, i) => x === s.sizes[i])) return;
-    this.split = { ...s, sizes: next };
-    this.changed();
-  };
-
-  /** Moves a tab to `toIndex` among the open tabs (Ctrl+Shift+Left/Right) and saves the order. */
+  /** Moves a tab to `toIndex` in its group (Ctrl+Shift+Left/Right) and saves the order. */
   move = (chat: ChatRef | string, toIndex: number): void => {
     const key = this.keyOf(chat);
-    if (!this.open.includes(key)) return;
-    const rest = this.open.filter((x) => x !== key);
-    const at = Math.max(0, Math.min(toIndex, rest.length));
-    this.moveBefore(key, rest[at] ?? null);
-    this.saveOrder();
-  };
-
-  /**
-   * Moves a tab to just before the tab `before` (null: to the end), as a drag
-   * goes on. Not saved until `saveOrder` (the drop): a drag passes many places.
-   */
-  moveBefore = (chat: ChatRef | string, before: string | null): void => {
-    const next = moveBefore(this.open, this.keyOf(chat), before);
-    if (next === this.open) return;
-    this.open = next;
-    if (this.split) this.split = this.inTabOrder(this.split);
-    this.unsaved = true;
-    this.changed(false);
-  };
-
-  /** Saves the tabs' order after `moveBefore` (nothing when nothing moved). */
-  saveOrder = (): void => {
-    if (!this.unsaved) return;
-    this.unsaved = false;
-    this.changed();
+    const g = this.layout.groupOf(key);
+    if (g === null) return;
+    const group = this.layout.group(g)!;
+    const at = Math.max(0, Math.min(toIndex, group.tabs.length - 1));
+    if (group.tabs[at]?.id === key) return;
+    this.layout.move(key, { group: g, index: at });
   };
 
   /**
    * The chat `from` is now `to` (it moved to another machine): its tab keeps
-   * its place and, if it was the active one, stays active; so does its pane
-   * side by side. A tab already open on `to` (e.g. an old copy's) gives way to it.
+   * its place and, if it was in front, stays there. A tab already open on
+   * `to` (e.g. an old copy's) gives way to it.
    */
   retarget = (from: ChatRef, to: ChatRef): void => {
     const a = chatKey(from);
     const b = chatKey(to);
-    if (a === b || !this.open.includes(a)) return;
-    const swap = (key: string): string => (key === a ? b : key);
-    if (this.open.includes(b)) this.leaveSplit(b);
-    this.open = this.open.filter((k) => k !== b).map(swap);
-    this.active = this.active === null ? null : swap(this.active);
-    this.behindAnalytics = this.behindAnalytics === null ? null : swap(this.behindAnalytics);
-    const s = this.split;
-    if (s) this.split = { ...s, keys: s.keys.map(swap), focused: swap(s.focused) };
-    this.selection = this.selection.filter((k) => k !== b).map(swap);
+    if (a === b || !this.layout.has(a)) return;
+    if (this.behindAnalytics === a) this.behindAnalytics = b;
+    this.layout.replace(a, { id: b });
     this.retargeted?.(a, b);
-    this.changed();
+  };
+
+  /** The tab ids of `id`'s group and its active one; undefined when it isn't open. */
+  private groupTabs = (id: string): { tabs: string[]; active: string } | undefined => {
+    const g = this.layout.groupOf(id);
+    const group: Group<TopTab> | undefined = g === null ? undefined : this.layout.group(g);
+    return group && { tabs: group.tabs.map((t) => t.id), active: group.active };
+  };
+
+  /** Closes `ids` (asking first for chats with unsaved files), then runs `after`. */
+  private closeIn = (ids: string[], after: () => void): void => {
+    if (ids.length === 0) return;
+    const chats = ids.filter(isChat);
+    this.guarded(chats, () => {
+      this.closeTabs(ids);
+      after();
+    });
+  };
+
+  /**
+   * Closes tabs. The chat behind the Analytics tab, closed, gives way to the
+   * tab that takes its place in its group (it comes back instead).
+   */
+  private closeTabs = (ids: readonly string[]): void => {
+    const gone = new Set(ids);
+    if (gone.has(ANALYTICS_TAB)) this.behindAnalytics = null;
+    const behind = this.behindAnalytics;
+    if (behind !== null && gone.has(behind)) {
+      const g = this.groupTabs(behind)?.tabs ?? [];
+      const at = g.indexOf(behind);
+      const right = g.slice(at + 1).find((id) => !gone.has(id) && id !== ANALYTICS_TAB);
+      const left = g
+        .slice(0, at)
+        .reverse()
+        .find((id) => !gone.has(id) && id !== ANALYTICS_TAB);
+      this.behindAnalytics = right ?? left ?? null;
+    }
+    this.layout.close(ids);
   };
 
   /** Runs `close` now, or once the user agreed to lose unsaved file edits in `keys`' chats. */
@@ -484,120 +428,81 @@ export class TabsState {
       : this.keyOf(stored);
   };
 
-  /** The stored split, kept to the chats still open (null when fewer than two are). */
-  private restoredSplit = (stored: unknown): Split | null => {
-    if (typeof stored !== 'object' || stored === null) return null;
-    const v = stored as { keys?: unknown; sizes?: unknown; focused?: unknown };
-    if (!Array.isArray(v.keys)) return null;
-    const listed: unknown[] = v.keys;
-    const sizes = Array.isArray(v.sizes) ? fractions(v.sizes, listed.length) : null;
-    const panes: { key: string; size: number }[] = [];
-    listed.forEach((k, i) => {
-      if (typeof k !== 'string') return;
-      const key = this.storedKey(k);
-      if (!this.open.includes(key) || panes.some((p) => p.key === key)) return;
-      // Without usable sizes every pane gets the same.
-      panes.push({ key, size: sizes?.[i] ?? 1 });
-    });
-    // In tab order, as the panes always are.
-    const kept = panes
-      .slice(0, SPLIT_MAX)
-      .sort((a, b) => this.open.indexOf(a.key) - this.open.indexOf(b.key));
-    if (kept.length < 2) return null;
-    const keys = kept.map((p) => p.key);
-    const focused = typeof v.focused === 'string' ? this.storedKey(v.focused) : null;
-    return {
-      keys,
-      sizes: fractions(
-        kept.map((p) => p.size),
-        kept.length,
-      )!,
-      focused:
-        focused !== null && keys.includes(focused)
-          ? focused
-          : this.active !== null && keys.includes(this.active)
-            ? this.active
-            : keys[0]!,
-    };
-  };
-
-  /**
-   * Shows `key`: side by side, as the focused pane when it is in the split,
-   * else in the focused pane's place.
-   */
-  private show = (key: string): void => {
-    this.analyticsShown = false;
-    const s = this.split;
-    if (s) {
-      const keys = s.keys.includes(key) ? s.keys : s.keys.map((k) => (k === s.focused ? key : k));
-      this.split = this.inTabOrder({ ...s, keys, focused: key });
-    }
-    this.active = key;
-  };
-
-  /** `s` with its panes in the order of their tabs, each keeping its width. */
-  private inTabOrder = (s: Split): Split => {
-    const at = (k: string): number => this.open.indexOf(k);
-    const order = s.keys.map((_, i) => i).sort((a, b) => at(s.keys[a]!) - at(s.keys[b]!));
-    if (order.every((x, i) => x === i)) return s;
-    return { ...s, keys: order.map((i) => s.keys[i]!), sizes: order.map((i) => s.sizes[i]!) };
-  };
-
-  /** Closes the Analytics tab without bringing back the chat behind it (the caller sets `active`). */
-  private dropAnalytics = (): void => {
-    this.analyticsOpen = false;
-    this.analyticsShown = false;
-    this.behindAnalytics = null;
-  };
-
-  /** Drops the tab of `key` (without notifying); false when it was not open. */
-  private remove = (key: string): boolean => {
-    const i = this.open.indexOf(key);
-    if (i < 0) return false;
-    this.open = this.open.filter((x) => x !== key);
-    this.selection = this.selection.filter((x) => x !== key);
-    // Side by side, the neighbouring pane comes forward; else the neighbouring tab.
-    if (this.leaveSplit(key) !== null) return true;
-    const neighbour = this.open[Math.min(i, this.open.length - 1)] ?? null;
-    if (this.active === key) this.active = neighbour;
-    if (this.behindAnalytics === key) this.behindAnalytics = neighbour;
-    return true;
-  };
-
-  /**
-   * Takes `key`'s pane out of the split (without notifying): its width goes to
-   * the pane on its left (the first pane's to the right one), which also takes
-   * the focus if `key` had it. One pane left is no split. Returns that
-   * neighbour, or null when `key` had no pane.
-   */
-  private leaveSplit = (key: string): string | null => {
-    const s = this.split;
-    const at = s ? s.keys.indexOf(key) : -1;
-    if (!s || at < 0) return null;
-    const to = at > 0 ? at - 1 : 1;
-    const neighbour = s.keys[to]!;
-    const keys = s.keys.filter((_, i) => i !== at);
-    const sizes = s.sizes
-      .map((x, i) => (i === to ? x + s.sizes[at]! : x))
-      .filter((_, i) => i !== at);
-    this.split =
-      keys.length < 2 ? null : { keys, sizes, focused: s.focused === key ? neighbour : s.focused };
-    if (this.active === key) this.active = neighbour;
-    if (this.behindAnalytics === key) this.behindAnalytics = neighbour;
-    return neighbour;
-  };
-
   private changed = (persist = true): void => {
-    if (persist) this.unsaved = false;
+    if (this.quiet) return;
     if (persist && this.api) {
-      // Behind the Analytics view, the chat it covers is still the one to restore.
-      const active = this.analyticsShown ? this.behindAnalytics : this.active;
-      const value: Persisted = { open: [...this.open], active };
-      if (this.split) value.split = { ...this.split, keys: [...this.split.keys] };
+      const value: Persisted = {
+        open: this.open,
+        active: this.active ?? (this.analyticsShown ? this.behindAnalytics : null),
+        layout: storedLayout(
+          this.layout.root,
+          (t) => isChat(t.id),
+          // Behind the Analytics tab, the chat it covers is the one to come back.
+          (g) =>
+            this.behindAnalytics && g.tabs.some((t) => t.id === this.behindAnalytics)
+              ? this.behindAnalytics
+              : '',
+        ),
+        focused: this.layout.focused,
+      };
       quietly(this.api.request('uiState.set', { key: TABS_KEY, value }));
     }
     for (const cb of this.subscribers) cb();
   };
 }
+
+/**
+ * A layout stored before editor groups (#116): the chats side by side become
+ * a row of groups, one chat each; the focused one's group also takes every
+ * other open tab (in tab order). Without a split, one group of every tab.
+ */
+const migrateSplit = (
+  open: string[],
+  active: string | null,
+  split: unknown,
+  keyOf: (stored: string) => string,
+): { layout: StoredLayout; focused?: string } => {
+  const one = (): { layout: StoredLayout } => ({
+    layout: { kind: 'group', id: 'g1', tabs: open, active: active ?? open[0] ?? '' },
+  });
+  if (!split || typeof split !== 'object') return one();
+  const s = split as { keys?: unknown; sizes?: unknown; focused?: unknown };
+  if (!Array.isArray(s.keys)) return one();
+  const listed: unknown[] = s.keys;
+  const given = Array.isArray(s.sizes) ? fractions(s.sizes, listed.length) : null;
+  const panes: { key: string; size: number }[] = [];
+  listed.forEach((k, i) => {
+    if (typeof k !== 'string') return;
+    const key = keyOf(k);
+    if (!open.includes(key) || panes.some((p) => p.key === key)) return;
+    panes.push({ key, size: given?.[i] ?? 1 });
+  });
+  const kept = panes.slice(0, GROUPS_MAX);
+  if (kept.length < 2) return one();
+  const keys = kept.map((p) => p.key);
+  const stored = typeof s.focused === 'string' ? keyOf(s.focused) : null;
+  const focused =
+    stored !== null && keys.includes(stored)
+      ? stored
+      : active !== null && keys.includes(active)
+        ? active
+        : keys[0]!;
+  const rest = open.filter((k) => !keys.includes(k) || k === focused);
+  return {
+    layout: {
+      kind: 'split',
+      id: 's1',
+      dir: 'row',
+      sizes: kept.map((p) => p.size),
+      children: keys.map((key, i) => ({
+        kind: 'group',
+        id: `g${i + 1}`,
+        tabs: key === focused ? rest : [key],
+        active: key,
+      })),
+    },
+    focused: `g${keys.indexOf(focused) + 1}`,
+  };
+};
 
 export const tabs = new TabsState();

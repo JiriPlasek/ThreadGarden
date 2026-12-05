@@ -36,8 +36,7 @@ describe('closing chat tabs with unsaved files', () => {
     ['Close', (t: TabsState) => t.close('s2'), ['local/s1', 'local/s3']],
     ['Close others', (t: TabsState) => t.closeOthers('s1'), ['local/s1']],
     ['Close to the right', (t: TabsState) => t.closeToRight('s1'), ['local/s1']],
-    ['Close all', (t: TabsState) => t.closeAll(), []],
-    ['Close every chat', (t: TabsState) => t.closeChats(), []],
+    ['Close all', (t: TabsState) => t.closeAll('s1'), []],
   ])('%s asks once; No keeps every tab, Yes closes them', async (_, close, after) => {
     const no = make(false);
     close(no.tabs);
