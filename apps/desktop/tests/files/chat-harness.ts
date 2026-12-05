@@ -108,6 +108,14 @@ export const serveFiles = (server: FakeServer, p: Project): void => {
       return p.baselines?.[path] ?? { kind: 'unknown' };
     },
     'files.watch': () => ({}),
+    'files.resolve': (params: unknown) => {
+      const { path } = params as { path: string };
+      return {
+        matches: Object.keys(p.files)
+          .filter((f) => f === path || f.endsWith(`/${path}`))
+          .sort(),
+      };
+    },
     'files.suggest': (params: unknown) => {
       const { query } = params as { query: string };
       return Object.keys(p.files)

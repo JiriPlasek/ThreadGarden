@@ -20,6 +20,6 @@
  * 14 — Sign in to Claude: claude.account, claude.signIn, claude.signInCode, claude.signInCancel, claude.signOut, the claude.account event, the claude-login capability.
  * 15 — chat names on request: chat.regenerateTitle, the title-suggest capability, TITLE_GENERATION_FAILED and TITLE_TOO_SOON.
  * 16 — Continue with the other agent: chat.continue, continuationLinks on chat.open, the chat.continuation event, the continuation capability.
- * 17 — Files in a chat: files.list, .read, .write, .changes, .baseline, .watch, the files.changed event, the files capability; 'loop' as a move busy reason, loops in update.start's answer; files.format, FORMAT_FAILED and the files-format capability.
+ * 17 — Files in a chat: files.list, .read, .write, .changes, .baseline, .watch, the files.changed event, the files capability; 'loop' as a move busy reason, loops in update.start's answer; files.format, FORMAT_FAILED and the files-format capability; files.resolve and the files-resolve capability.
  */
 export const PROTOCOL_VERSION = 17;

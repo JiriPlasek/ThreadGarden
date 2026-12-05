@@ -198,3 +198,86 @@ describe('FileIndex', () => {
     expect(cacheKey('/a/b/', 'linux')).toBe('/a/b/');
   });
 });
+
+describe('FileIndex.endingWith', () => {
+  it('finds the files whose path ends with whole parts, the shortest first', async () => {
+    const idx = new FileIndex({
+      lister: fixed([
+        'a/b/components/X.tsx',
+        'a/bcomponents/X.tsx',
+        'web/components/X.tsx',
+        'web/components/X.tsx.bak',
+        'web/components/AX.tsx',
+      ]),
+    });
+    expect(await idx.endingWith('/p', 'components/X.tsx', 20)).toEqual({
+      matches: ['web/components/X.tsx', 'a/b/components/X.tsx'],
+      total: 2,
+    });
+  });
+
+  it('puts the path itself first when it is there', async () => {
+    const idx = new FileIndex({ lister: fixed(['libs/pay/src/X.tsx', 'X.tsx']) });
+    expect((await idx.endingWith('/p', 'X.tsx', 20)).matches).toEqual([
+      'X.tsx',
+      'libs/pay/src/X.tsx',
+    ]);
+  });
+
+  it('answers nothing for no match, a folder, or an empty path', async () => {
+    const idx = new FileIndex({ lister: fixed(['src/lib/a.ts']) });
+    const none = { matches: [], total: 0 };
+    expect(await idx.endingWith('/p', 'b.ts', 20)).toEqual(none);
+    expect(await idx.endingWith('/p', 'lib', 20)).toEqual(none);
+    expect(await idx.endingWith('/p', '', 20)).toEqual(none);
+  });
+
+  it('stops at the limit and counts the rest', async () => {
+    const list = Array.from({ length: 30 }, (_, i) => `p${String(i).padStart(2, '0')}/a.ts`);
+    const idx = new FileIndex({ lister: fixed(list) });
+    const got = await idx.endingWith('/p', 'a.ts', 20);
+    expect(got.matches).toHaveLength(20);
+    expect(got.matches[0]).toBe('p00/a.ts');
+    expect(got.total).toBe(30);
+  });
+
+  it('ignores case where the file system does (Windows, macOS), exact case first', async () => {
+    const list = ['src/components/button.tsx', 'web/Components/Button.tsx'];
+    const folding = new FileIndex({ lister: fixed(list), platform: 'darwin' });
+    expect((await folding.endingWith('/p', 'Components/Button.tsx', 20)).matches).toEqual([
+      'web/Components/Button.tsx',
+      'src/components/button.tsx',
+    ]);
+    const win = new FileIndex({ lister: fixed(list), platform: 'win32' });
+    expect((await win.endingWith('C:\\p', 'COMPONENTS/BUTTON.TSX', 20)).total).toBe(2);
+    const linux = new FileIndex({ lister: fixed(list), platform: 'linux' });
+    expect((await linux.endingWith('/p', 'components/Button.tsx', 20)).matches).toEqual([]);
+  });
+
+  it('lists again for a file made since the listing, when nothing matches', async () => {
+    let t = 0;
+    const list = ['src/a.ts'];
+    const lister = vi.fn(async () => [...list]);
+    const idx = new FileIndex({ lister, now: () => t });
+    expect((await idx.endingWith('/p', 'a.ts', 20)).matches).toEqual(['src/a.ts']);
+    list.push('libs/x/components/New.tsx');
+    t = 2_000; // the listing is 2 s old, far inside its 30 s
+    expect((await idx.endingWith('/p', 'components/New.tsx', 20)).matches).toEqual([
+      'libs/x/components/New.tsx',
+    ]);
+    expect(lister).toHaveBeenCalledTimes(2);
+    // A path that is really not there lists again only once the listing is old enough.
+    t = 2_500;
+    expect((await idx.endingWith('/p', 'gone.ts', 20)).matches).toEqual([]);
+    expect(lister).toHaveBeenCalledTimes(2);
+  });
+
+  it('walks a folder that is not a git repo', async () => {
+    const root = tmp();
+    put(root, 'apps/web/components/PaymentDetailsDialog.tsx');
+    put(root, 'node_modules/x/components/PaymentDetailsDialog.tsx');
+    expect(
+      (await new FileIndex().endingWith(root, 'components/PaymentDetailsDialog.tsx', 20)).matches,
+    ).toEqual(['apps/web/components/PaymentDetailsDialog.tsx']);
+  });
+});
