@@ -96,6 +96,41 @@ describe('keyboard shortcuts dialog', () => {
     }
   });
 
+  it('on Windows names the comment key as VS Code does: Ctrl+´ on Czech, Ctrl+/ unknown', async () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+    const comment = async () => {
+      const env = await withSettings();
+      render(KeyboardShortcutsDialog, { context: env.context });
+      env.app.interaction.shortcutsOpen = true;
+      const dialog = await findDialog();
+      return () =>
+        within(dialog)
+          .getByText('Comment or uncomment the line (or the selected lines)')
+          .closest('tr')!.textContent;
+    };
+    try {
+      const us = await comment();
+      expect(us()).toContain('Ctrl+/');
+      cleanup();
+
+      const czech = new Map([
+        ['Digit2', 'ě'],
+        ['Equal', '´'],
+        ['Slash', '-'],
+      ]);
+      Object.defineProperty(navigator, 'keyboard', {
+        configurable: true,
+        value: { getLayoutMap: () => Promise.resolve(czech) },
+      });
+      const cz = await comment();
+      await waitFor(() => expect(cz()).toContain('Ctrl+´'));
+      expect(cz()).not.toContain('Ctrl+-');
+    } finally {
+      platform.mockRestore();
+      Reflect.deleteProperty(navigator, 'keyboard');
+    }
+  });
+
   it('? opens it when focus is not in a text field', async () => {
     const { context } = await withSettings();
     render(KeyboardShortcutsDialog, { context });

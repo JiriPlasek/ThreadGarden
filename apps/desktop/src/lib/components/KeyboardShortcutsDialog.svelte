@@ -17,6 +17,8 @@
    * dialog. The composer rows follow the "Enter sends the message" setting.
    * The editor's keys are physical keys: named as the keyboard layout types
    * them where the webview can tell (Ctrl+- for Ctrl+/ on a Czech layout).
+   * On Windows punctuation keys go by virtual-key code, as in VS Code there,
+   * and are named the way VS Code names them (Ctrl+´ on Czech; `onLayout`).
    */
   const { interaction, settings } = useApp();
 

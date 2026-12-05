@@ -1,7 +1,9 @@
 /**
  * VS Code's keys in the editor (editor groups spec, "VS Code key layer"): the
  * `Editor` group of `shortcuts.ts`, matched on physical keys (`event.code`,
- * as VS Code does), with macOS's own combinations there. A key of the list
+ * as VS Code does), with macOS's own combinations there. On Windows,
+ * punctuation keys go by their virtual-key code instead, as VS Code's do
+ * there: Ctrl+´ comments on Czech. A key of the list
  * pressed in the editor is the editor's even where its command can't apply
  * (a read-only file, no line above): it never reaches the app's own keys, so
  * Ctrl/Cmd+/ comments here instead of opening the shortcuts help.
@@ -33,7 +35,15 @@ import {
 } from '@codemirror/search';
 import { EditorSelection, Prec, type Extension } from '@codemirror/state';
 import { EditorView, type Command, type KeyBinding } from '@codemirror/view';
-import { SHORTCUTS, combosFor, matchesCombo, type Combo, type Platform } from '../shortcuts';
+import { onWindows } from '../files/paths';
+import {
+  SHORTCUTS,
+  combosFor,
+  matchesCombo,
+  rememberKeyPlace,
+  type Combo,
+  type Platform,
+} from '../shortcuts';
 
 /** VS Code's "Insert line above": a line above each cursor's, indented as that one. */
 export const insertLineAbove: Command = (view) => {
@@ -154,6 +164,7 @@ export const vscodeKeys = (platform: Platform): Extension => {
           if (e.isComposing) return false;
           const b = bindings.find((x) => matchesCombo(e, x.combo, platform));
           if (!b) return false;
+          if (onWindows()) rememberKeyPlace(e);
           b.run(view);
           e.preventDefault();
           return true;

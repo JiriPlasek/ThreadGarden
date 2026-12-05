@@ -8,6 +8,7 @@ import {
   formatShortcut,
   matchesCombo,
   onLayout,
+  rememberKeyPlace,
   shortcut,
   shortcutsFor,
 } from '../../src/lib/shortcuts';
@@ -246,5 +247,83 @@ describe('editor keys on the keyboard layout', () => {
     // Keys the layout doesn't change, and no layout known.
     expect(onLayout(['Alt', 'Up'], czech)).toEqual(['Alt', 'Up']);
     expect(onLayout(['Mod', '/'], null)).toEqual(['Mod', '/']);
+  });
+});
+
+describe("editor keys on Windows (VS Code's virtual-key rule)", () => {
+  const key = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
+  const COMMENT = ['Mod', '/'] as const;
+
+  it('matches a punctuation key by its virtual-key code, not its place', () => {
+    // Czech: VK_OEM_2 (191) is the ´ key, which a US layout calls =.
+    const czechAcute = key({ code: 'Equal', key: 'Dead', keyCode: 191, ctrlKey: true });
+    expect(matchesCombo(czechAcute, COMMENT, 'other', true)).toBe(true);
+    expect(matchesCombo(czechAcute, COMMENT, 'other', false)).toBe(false);
+    // Czech: the key a US layout calls / types "-" (VK_OEM_MINUS, 189).
+    const czechMinus = key({ code: 'Slash', key: '-', keyCode: 189, ctrlKey: true });
+    expect(matchesCombo(czechMinus, COMMENT, 'other', true)).toBe(false);
+    expect(matchesCombo(czechMinus, COMMENT, 'other', false)).toBe(true);
+    // US.
+    const us = key({ code: 'Slash', key: '/', keyCode: 191, ctrlKey: true });
+    expect(matchesCombo(us, COMMENT, 'other', true)).toBe(true);
+    // Letters stay on their place.
+    const d = key({ code: 'KeyD', key: 'd', keyCode: 68, ctrlKey: true });
+    expect(matchesCombo(d, ['Mod', 'D'], 'other', true)).toBe(true);
+  });
+
+  it('never matches with Alt: AltGr (Ctrl+Alt) types its character', () => {
+    for (const [code, keyCode] of [
+      ['Equal', 191],
+      ['BracketLeft', 219],
+      ['BracketRight', 221],
+    ] as const) {
+      const altGr = key({ code, key: 'x', keyCode, ctrlKey: true, altKey: true });
+      expect(matchesCombo(altGr, COMMENT, 'other', true)).toBe(false);
+      expect(matchesCombo(altGr, ['Mod', '['], 'other', true)).toBe(false);
+      expect(matchesCombo(altGr, ['Mod', ']'], 'other', true)).toBe(false);
+    }
+  });
+
+  it('names the key as VS Code does: by the layout, else as on a US layout', () => {
+    const czech = new Map([
+      ['Digit2', 'ě'],
+      ['Equal', '´'],
+      ['Slash', '-'],
+      ['BracketLeft', 'ú'],
+      ['BracketRight', ')'],
+    ]);
+    const german = new Map([
+      ['Backslash', '#'],
+      ['BracketLeft', 'ü'],
+      ['Minus', 'ß'],
+      ['Equal', '´'],
+      ['Semicolon', 'ö'],
+    ]);
+    const label = (combo: readonly string[], layout: Map<string, string> | null) =>
+      formatShortcut(onLayout(combo, layout, true), 'other');
+    expect(label(COMMENT, czech)).toBe('Ctrl+´');
+    expect(label(['Mod', '['], czech)).toBe('Ctrl+Ú');
+    expect(label(['Mod', ']'], czech)).toBe('Ctrl+)');
+    expect(label(COMMENT, german)).toBe('Ctrl+#');
+    expect(label(['Mod', '['], german)).toBe('Ctrl+ß');
+    expect(label(['Mod', ']'], german)).toBe('Ctrl+´');
+    // A layout it doesn't know, and none at all: the US names.
+    expect(label(COMMENT, new Map([['Slash', '-']]))).toBe('Ctrl+/');
+    expect(label(COMMENT, null)).toBe('Ctrl+/');
+    // Letters as the layout types them.
+    expect(label(['Shift', 'Alt', 'A'], czech)).toBe('Shift+Alt+A');
+  });
+
+  it('names a key pressed once by the place it was pressed at', () => {
+    const unknown = new Map([
+      ['Equal', '´'],
+      ['Slash', '-'],
+    ]);
+    rememberKeyPlace(key({ code: 'Equal', key: 'Dead', keyCode: 191, ctrlKey: true }));
+    expect(formatShortcut(onLayout(COMMENT, unknown, true), 'other')).toBe('Ctrl+´');
+    // No layout to name the place: the character it typed, if it typed one.
+    expect(formatShortcut(onLayout(COMMENT, null, true), 'other')).toBe('Ctrl+/');
+    rememberKeyPlace(key({ code: 'Equal', key: '´', keyCode: 191, ctrlKey: true }));
+    expect(formatShortcut(onLayout(COMMENT, null, true), 'other')).toBe('Ctrl+´');
   });
 });

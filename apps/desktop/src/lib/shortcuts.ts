@@ -3,6 +3,7 @@
  * one place: the shortcuts dialog and tooltips are written from this list.
  * Each entry must match a real handler (see the component named in its comment).
  */
+import { onWindows } from './files/paths';
 
 /** macOS shows ⌘ and the other modifier glyphs; Windows and Linux show Ctrl+…. */
 export type Platform = 'mac' | 'other';
@@ -762,34 +763,128 @@ const codesOf = (key: Key): readonly string[] =>
 const MODIFIERS = new Set(['Mod', 'Cmd', 'Ctrl', 'Shift', 'Alt']);
 
 /**
- * A combination of physical keys as the keyboard layout names them: on a
- * Czech layout, the editor's Ctrl+/ is Ctrl+- (the key that types "-" there).
- * `layout`: `navigator.keyboard.getLayoutMap()`'s code → character (null:
- * unknown, as in WebKit; the US names stay).
+ * The Windows virtual-key codes (`KeyboardEvent.keyCode` in WebView2) of the
+ * punctuation keys, named as on a US layout. On Windows VS Code matches these
+ * keys by this code, not by place: on Czech, VK_OEM_2 (the US "/") is the ´
+ * key, so commenting is Ctrl+´ there.
  */
-export const onLayout = (combo: Combo, layout: ReadonlyMap<string, string> | null): Combo =>
-  layout
-    ? combo.map((k) => {
-        if (MODIFIERS.has(k) || MOUSE.has(k)) return k;
-        const typed = layout.get(codesOf(k)[0]!);
-        return typed && [...typed].length === 1 ? typed.toUpperCase() : k;
-      })
-    : combo;
+const VK: Record<string, number> = {
+  ';': 186,
+  '=': 187,
+  ',': 188,
+  '-': 189,
+  '.': 190,
+  '/': 191,
+  '`': 192,
+  '[': 219,
+  '\\': 220,
+  ']': 221,
+  "'": 222,
+};
 
 /**
- * Whether a key press is the combination, by physical key (`event.code`, as
- * VS Code matches): Ctrl+/ is the key right of the full stop on any layout.
- * The modifiers must be exactly the combination's (`Mod` is Ctrl, or ⌘ on
- * macOS; `Ctrl` is the Control key). A mouse gesture never matches.
+ * How known Windows layouts name the keys of `VK`, and how to tell each
+ * layout from `getLayoutMap()` (a code → character it types).
+ */
+const VK_LAYOUTS: readonly {
+  is: (m: ReadonlyMap<string, string>) => boolean;
+  keys: Record<string, string>;
+}[] = [
+  // Czech (QWERTZ and QWERTY).
+  { is: (m) => m.get('Digit2') === 'ě', keys: { '/': '´', '[': 'Ú', ']': ')' } },
+  // German and Austrian.
+  {
+    is: (m) => m.get('Backslash') === '#' && m.get('Semicolon') === 'ö',
+    keys: { '/': '#', '[': 'ß', ']': '´' },
+  },
+];
+
+/** Where the user pressed each key of `VK` (its code, and what it typed), in `localStorage`. */
+const PLACES_KEY = 'threadgarden.shortcuts.vk-places';
+
+type Place = { code: string; key: string };
+
+const readPlaces = (): Record<string, Place> => {
+  try {
+    return JSON.parse(localStorage.getItem(PLACES_KEY) ?? '{}') as Record<string, Place>;
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * Remembers the physical key a press of a `VK` key came from, so the help can
+ * name it as this keyboard does (Ctrl+´ on an unknown layout that puts
+ * VK_OEM_2 there).
+ */
+export const rememberKeyPlace = (e: KeyboardEvent): void => {
+  const name = Object.keys(VK).find((k) => VK[k] === e.keyCode);
+  if (!name || !e.code) return;
+  try {
+    localStorage.setItem(
+      PLACES_KEY,
+      JSON.stringify({ ...readPlaces(), [name]: { code: e.code, key: e.key } }),
+    );
+  } catch {
+    // Not remembering it only costs the help its US name.
+  }
+};
+
+/** A key name from one visible character, upper case where that stays one character. */
+const single = (s: string | undefined): string | undefined => {
+  if (!s || !/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(s)) return undefined;
+  const upper = s.toUpperCase();
+  return [...upper].length === 1 ? upper : s;
+};
+
+/**
+ * A `VK` key's name on Windows, as VS Code shows it: the place it was pressed
+ * at (named by the layout, or by what it typed), else the known layout's
+ * name, else the US one.
+ */
+const vkLabel = (key: Key, layout: ReadonlyMap<string, string> | null): string => {
+  const place = readPlaces()[key];
+  const pressed = place && (single(layout?.get(place.code)) ?? single(place.key));
+  return pressed ?? (layout && VK_LAYOUTS.find((l) => l.is(layout))?.keys[key]) ?? key;
+};
+
+/**
+ * A combination of physical keys as the keyboard layout names them: on a
+ * Czech layout, the editor's Ctrl+/ is Ctrl+- (the key that types "-" there).
+ * On Windows a punctuation key goes by its virtual-key code instead
+ * (`vkLabel`): Ctrl+´ on Czech. `layout`: `navigator.keyboard.getLayoutMap()`'s
+ * code → character (null: unknown, as in WebKit; the US names stay).
+ */
+export const onLayout = (
+  combo: Combo,
+  layout: ReadonlyMap<string, string> | null,
+  windows: boolean = onWindows(),
+): Combo =>
+  combo.map((k) => {
+    if (MODIFIERS.has(k) || MOUSE.has(k)) return k;
+    if (windows && k in VK) return vkLabel(k, layout);
+    return single(layout?.get(codesOf(k)[0]!)) ?? k;
+  });
+
+/**
+ * Whether a key press is the combination. By physical key (`event.code`, as
+ * VS Code matches on macOS and Linux): Ctrl+/ is the key right of the full
+ * stop on any layout. On Windows, as VS Code there, a punctuation key goes by
+ * its virtual-key code (`VK`) and never with Alt, which AltGr sends. The
+ * modifiers must be exactly the combination's (`Mod` is Ctrl, or ⌘ on macOS;
+ * `Ctrl` is the Control key). A mouse gesture never matches.
  */
 export const matchesCombo = (
   e: KeyboardEvent,
   combo: Combo,
   platform: Platform = currentPlatform(),
+  windows: boolean = onWindows(),
 ): boolean => {
   if (combo.some((k) => MOUSE.has(k))) return false;
   const key = combo.find((k) => !MODIFIERS.has(k));
-  if (key === undefined || !codesOf(key).includes(e.code)) return false;
+  if (key === undefined) return false;
+  const vk = windows && key in VK;
+  if (vk ? e.keyCode !== VK[key] || e.altKey : !codesOf(key).includes(e.code)) return false;
   const mac = platform === 'mac';
   const ctrl = combo.includes('Ctrl') || (!mac && combo.includes('Mod'));
   const meta = mac && (combo.includes('Mod') || combo.includes('Cmd'));

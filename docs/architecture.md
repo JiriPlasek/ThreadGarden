@@ -1611,15 +1611,25 @@ differ.
   on every layout: `/` on a US layout, `-` on a Czech one. Matching the
   character would put a key in a different place per layout, or nowhere where
   the character needs Shift. The shortcuts help names each editor key by what
-  the layout types, where the webview can read the layout (WebView2): Ctrl+-
-  on Czech. CodeMirror's own bindings for the same commands are removed, so
+  the layout types, where the webview can read the layout: Ctrl+- on Czech
+  Linux. (Windows differs, below.) CodeMirror's own bindings for the same commands are removed, so
   another key that types the same character doesn't run them too.
+- **Windows: virtual-key codes for punctuation:** VS Code on Windows matches
+  keys by their virtual-key code, so Threadgarden does too there, for the
+  punctuation keys (`keyCode` in WebView2: `/` is 191, `[` 219, `]` 221).
+  On Czech, 191 is the ´ key, so comment is Ctrl+´, and the key that types
+  `-` is the interface's Ctrl+-, in the editor too. On German, comment is
+  Ctrl+#. These keys never match with Alt, so AltGr still types. Letters
+  and digits keep their place. The help names the key from a table of known
+  layouts (Czech, German), told apart by `getLayoutMap()`; once pressed, by
+  the place it was pressed at; else as on a US layout.
 - **No key does two things:** a listed key pressed in an editor is the
   editor's, even when its command can't apply (a read-only file, no line
   above), and never reaches the window's keys. Ctrl+/ in a file comments and
   doesn't open the shortcuts help. The interface size keys (Ctrl+= / Ctrl+-)
-  ignore a key a handler already took, so on Czech or German, where the
-  comment key types `-`, Ctrl+/ doesn't also shrink the interface.
+  ignore a key a handler already took, so on Czech or German Linux and
+  macOS, where the comment key types `-`, Ctrl+/ doesn't also shrink the
+  interface.
 - **No Ctrl+Alt+character off macOS:** Windows sends AltGr as Ctrl+Alt, and
   Czech and many other layouts type characters with it (AltGr+Q `\`, AltGr+F
   `[`, AltGr+K `ł`). A Ctrl+Alt+character binding would eat the character.
