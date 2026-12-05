@@ -115,6 +115,11 @@ read every chat, send messages, answer permission requests, start, stop and
 move chats, and read and edit the files in a chat's folder (protocol 17). On a machine with power control it can also shut it down or keep
 it awake, and with plug details it can turn it on.
 
+In a chat, the files Claude suggests and the paths it writes open in the file
+sheet when you tap them. **Add to chat** in a file's or diff's header puts the
+selected lines (or the cursor's line) in your message. Saving a file formats
+it first, as on the desktop.
+
 On the **main PC** it can do what any paired device can: everything with its
 chats, and also change Threadgarden's settings and **Stop all work**. It
 can't turn Let my phone connect on or off, pair other devices, or read the

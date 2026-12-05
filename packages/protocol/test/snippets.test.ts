@@ -32,6 +32,17 @@ describe('file snippets on the wire', () => {
     expect(snippetRef(greet)).toBe('src/greet.ts:5-9');
   });
 
+  it("an extension with a space or backtick doesn't break the fence, and reads back", () => {
+    for (const path of ['notes.my file', 'a.x`y', 'a.c++ `x`']) {
+      const s: FileSnippet = { path, from: 1, to: 1, text: 'hi' };
+      const fenceLine = snippetBody(s).split('\n')[1]!;
+      expect(fenceLine, path).toMatch(/^```[\w+#.-]*$/);
+      const [block] = snippetBlocks(wrapSnippet('ab12', s));
+      expect(block?.snippet, path).toEqual(s);
+    }
+    expect(snippetBody({ path: 'x.c++', from: 1, to: 1, text: 'y' }).split('\n')[1]).toBe('```c++');
+  });
+
   it('reads back what it wrote, with the id, across paths with brackets', () => {
     const route: FileSnippet = {
       path: 'src/routes/[slug]/+page.svelte',

@@ -63,18 +63,19 @@ export const sizeText = (bytes: number): string => {
 
 /**
  * Extensions whose default app only shows the file: "Open in editor" opens
- * these; anything else (a script, a program, a kind nobody listed) is shown
- * in its folder. As src-tauri/src/project_files.rs's `OPENABLE`.
+ * these; anything else (a script, a program, a kind that may carry macros
+ * such as doc or xml, a kind nobody listed) is shown in its folder. As
+ * src-tauri/src/project_files.rs's `OPENABLE`.
  */
 export const OPENABLE: ReadonlySet<string> = new Set(
   (
     'txt md markdown mdx rst adoc org log csv tsv json jsonc json5 yaml yml toml ini cfg conf ' +
-    'properties env xml xsd html htm css scss sass less lock diff patch tex bib srt vtt ts tsx ' +
-    'mts cts jsx vue svelte astro c h cc cpp cxx hpp hh hxx rs go java kt kts swift m mm cs fs ' +
+    'properties env xsd html htm css scss sass less lock diff patch tex bib srt vtt ts tsx ' +
+    'mts cts vue svelte astro c h cc cpp cxx hpp hh hxx rs go java kt kts swift m mm cs fs ' +
     'dart scala clj cljs edn ex exs erl hrl hs elm ml mli zig nim lua r sql graphql gql proto ' +
     'prisma tf tfvars hcl gradle cmake mk sol ' +
     'png jpg jpeg gif webp bmp ico svg tif tiff avif heic ' +
-    'pdf doc docx xls xlsx ppt pptx odt ods odp rtf ' +
+    'pdf docx xlsx pptx odt ods odp rtf ' +
     'mp3 wav ogg oga flac m4a aac opus mp4 m4v mov webm mkv avi'
   ).split(' '),
 );
@@ -87,13 +88,51 @@ export const OPENABLE_NAMES: ReadonlySet<string> = new Set(
 );
 
 /**
+ * Settings files named by a dot and a word (`.gitignore`), the word in lower
+ * case. Windows reads all of such a name as the extension, so there a dot
+ * name opens only when its word is here or in `OPENABLE`. As
+ * `OPENABLE_DOTFILES` there.
+ */
+export const OPENABLE_DOTFILES: ReadonlySet<string> = new Set(
+  (
+    'gitignore gitattributes gitmodules gitkeep mailmap editorconfig dockerignore npmrc nvmrc ' +
+    'yarnrc prettierrc prettierignore eslintrc eslintignore stylelintrc babelrc browserslistrc ' +
+    'bashrc zshrc profile bash_profile vimrc inputrc node-version python-version ruby-version ' +
+    'tool-versions clang-format htaccess'
+  ).split(' '),
+);
+
+/** Whether this app runs on Windows (where "Open in editor" reads names as Windows does). */
+export const onWindows = (): boolean => {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  return /^win/i.test(nav.userAgentData?.platform || nav.platform || '');
+};
+
+/**
  * "Open in editor" shows this file in its folder instead of opening it (it
  * isn't a kind known to be a document; the app also does so for an
- * executable file, which only it can tell).
+ * executable file, which only it can tell). On Windows the kind is read as
+ * Windows reads it. As `known_kind` there.
  */
-export const showsInFolder = (path: string): boolean => {
-  const ext = extensionOf(path);
-  if (ext) return !OPENABLE.has(ext);
+export const showsInFolder = (path: string, windows: boolean = onWindows()): boolean => {
   const name = baseName(path).toLowerCase();
-  return !(name.startsWith('.') || OPENABLE_NAMES.has(name));
+  if (name === '') return true;
+  const i = name.lastIndexOf('.');
+  if (windows) {
+    // Windows drops trailing dots and spaces (`a.cmd.` runs as `a.cmd`), and
+    // `a.txt:x.cmd` names a stream of `a.txt`.
+    if (/[. ]$/.test(name) || name.includes(':')) return true;
+    // `.gitignore`: all of it is the extension on Windows.
+    if (i === 0) {
+      const word = name.slice(1);
+      return !(OPENABLE.has(word) || OPENABLE_DOTFILES.has(word));
+    }
+    // No extension (`LICENSE`): the shell may look for `LICENSE.cmd` beside it.
+    return i < 0 || !OPENABLE.has(name.slice(i + 1));
+  }
+  // A dot file (`.gitignore`, `.envrc`) is settings, read by its tools.
+  if (i === 0) return false;
+  if (i > 0) return !OPENABLE.has(name.slice(i + 1));
+  return !OPENABLE_NAMES.has(name);
 };

@@ -8,10 +8,16 @@ import { chmodSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX } from '@threadgarden/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ServiceError } from '../../src/errors.js';
-import { formatContent, type FormatOptions } from '../../src/files/format.js';
-import { put, tmpProject } from './helpers.js';
+import {
+  FORMAT_RUNNING_MAX,
+  formatContent,
+  killTree,
+  ownedByMe,
+  type FormatOptions,
+} from '../../src/files/format.js';
+import { git, put, tmpProject } from './helpers.js';
 
 const WIN = process.platform === 'win32';
 
@@ -129,7 +135,7 @@ describe('formatContent: which tool runs', () => {
   it('finds Prettier by a "prettier" key in package.json, and a hoisted node_modules', async () => {
     const top = tmpProject();
     // A monorepo: the git work tree's top holds node_modules.
-    put(top, '.git/HEAD', 'ref: refs/heads/main\n');
+    git(top, 'init', '-q');
     const root = path.join(top, 'app');
     put(root, 'package.json', JSON.stringify({ name: 'app', prettier: { semi: false } }));
     // Installed one level above the chat's folder (a workspace root): Node finds it there.
@@ -365,7 +371,8 @@ describe('formatContent: node_modules only inside the project', () => {
     const top = tmpProject();
     nodeTool(top, top, 'prettier', UPPER);
     const repo = path.join(top, 'repo');
-    put(repo, '.git/HEAD', 'ref: refs/heads/main\n');
+    put(repo, 'README.md', '');
+    git(repo, 'init', '-q');
     const root = path.join(repo, 'packages', 'app');
     put(root, '.prettierrc', '{}');
     put(root, 'a.ts', 'x');
@@ -392,6 +399,98 @@ describe('formatContent: node_modules only inside the project', () => {
     expect(err.message).toMatch(/isn't installed/);
     expect(logOf(top)).toEqual([]);
   });
+});
+
+describe("formatContent: node_modules only from folders that are the user's", () => {
+  it("a .git above a chat folder that isn't a repo doesn't make it one (another user's /tmp/.git)", async () => {
+    const top = tmpProject();
+    // Planted: a .git git doesn't take as a repo, and a prettier beside it.
+    put(top, '.git/HEAD', 'ref: refs/heads/main\n');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'x');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it('a repo git refuses as owned by someone else (safe.directory) is not the top', async () => {
+    const top = tmpProject();
+    git(top, 'init', '-q');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'x');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const before = process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+    try {
+      const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+      expect(err.message).toMatch(/Prettier.*isn't installed/);
+    } finally {
+      if (before === undefined) delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+      else process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = before;
+    }
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it("safe.directory=* in the user's settings does not vouch for a repo someone else owns", async () => {
+    const top = tmpProject();
+    git(top, 'init', '-q');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'x');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const settings = put(tmpProject('tg-gitconfig-'), 'gitconfig', '[safe]\n\tdirectory = *\n');
+    const keys = ['GIT_TEST_ASSUME_DIFFERENT_OWNER', 'GIT_CONFIG_GLOBAL'] as const;
+    const before = keys.map((k) => process.env[k]);
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+    process.env.GIT_CONFIG_GLOBAL = settings;
+    try {
+      const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+      expect(err.message).toMatch(/Prettier.*isn't installed/);
+    } finally {
+      keys.forEach((k, i) => {
+        if (before[i] === undefined) delete process.env[k];
+        else process.env[k] = before[i];
+      });
+    }
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it("without git, says only the chat's folder was searched", async () => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const noGit: FormatOptions['git'] = () => Promise.reject(new Error('git is not installed'));
+    const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', { ...opts(), git: noGit }));
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(err.message).toContain("git isn't installed, so only the chat's folder was searched");
+  });
+
+  it("skips a folder that isn't the user's, even inside the repo", async () => {
+    const top = tmpProject();
+    git(top, 'init', '-q');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'app');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const notTop: FormatOptions['ownedByMe'] = async (dir) => dir !== top;
+    const err = await failure(
+      formatContent(root, 'a.ts', 'x', 'lf', { ...opts(), ownedByMe: notTop }),
+    );
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it.skipIf(WIN || process.getuid?.() === 0)(
+    "by default, a folder is the user's when they own it",
+    async () => {
+      expect(await ownedByMe(tmpProject())).toBe(true);
+      // The root folder is root's.
+      expect(await ownedByMe('/')).toBe(false);
+    },
+  );
 });
 
 describe('formatContent: Python, Rust, Go', () => {
@@ -476,6 +575,27 @@ describe('formatContent: Python, Rust, Go', () => {
   });
 });
 
+describe.skipIf(WIN)('killTree', () => {
+  const esrch = (): never => {
+    throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+  };
+
+  it("kills the group, and the pid alone only while it hasn't exited", async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(esrch);
+    try {
+      await killTree({ pid: 4242, exitCode: null, signalCode: null });
+      expect(kill.mock.calls.map((c) => c[0])).toEqual([-4242, 4242]);
+      kill.mockClear();
+      // Exited: its pid may be someone else's by now.
+      await killTree({ pid: 4242, exitCode: 0, signalCode: null });
+      await killTree({ pid: 4242, exitCode: null, signalCode: 'SIGTERM' });
+      expect(kill.mock.calls.map((c) => c[0])).toEqual([-4242, -4242]);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+});
+
 describe('formatContent: never a hang, never a lost edit', () => {
   it('a tool that hangs (and a child holding its output) is stopped at the limit', async () => {
     const root = tmpProject();
@@ -494,6 +614,85 @@ describe('formatContent: never a hang, never a lost edit', () => {
     // The limit, not the child: well under the test's own timeout.
     expect(Date.now() - started).toBeLessThan(10_000);
   }, 20_000);
+
+  /** A project whose Prettier takes `ms`, logging its start and end. */
+  const slowProject = (ms: number): string => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    const log = JSON.stringify(path.join(root, 'tool-log.jsonl'));
+    nodeTool(
+      root,
+      root,
+      'prettier',
+      `setTimeout(() => {
+        fs.appendFileSync(${log}, JSON.stringify({ tool: 'end' }) + '\\n');
+        process.stdout.write(input.toUpperCase());
+      }, ${ms});`,
+    );
+    return root;
+  };
+  const starts = (root: string): number => logOf(root).filter((s) => s.tool === 'prettier').length;
+
+  it('a format that waited too long for its turn is skipped, never run', async () => {
+    const root = slowProject(1500);
+    const busy = Array.from({ length: FORMAT_RUNNING_MAX }, (_, i) =>
+      formatContent(root, `f${i}.ts`, 'x', 'lf', opts()),
+    );
+    // Waits at least as long as a run takes: past its limit.
+    const late = failure(
+      formatContent(root, 'late.ts', 'x', 'lf', { ...opts(), queueWaitMs: 300 }),
+    );
+    await Promise.all(busy);
+    const err = await late;
+    expect(err.code).toBe(FILES_ERRORS.formatFailed);
+    expect(err.message).toMatch(/skipped/i);
+    expect(starts(root)).toBe(FORMAT_RUNNING_MAX);
+  }, 30_000);
+
+  it('a newer format of the same file takes the place of one still waiting', async () => {
+    const root = slowProject(1500);
+    const busy = Array.from({ length: FORMAT_RUNNING_MAX }, (_, i) =>
+      formatContent(root, `f${i}.ts`, 'x', 'lf', opts()),
+    );
+    await vi.waitFor(() => expect(starts(root)).toBe(FORMAT_RUNNING_MAX), { timeout: 10_000 });
+    const older = failure(formatContent(root, 'a.ts', 'v1', 'lf', opts()));
+    const newer = formatContent(root, 'a.ts', 'v2', 'lf', opts());
+    const err = await older;
+    expect(err.message).toMatch(/skipped/i);
+    expect((await newer).content).toBe('V2');
+    await Promise.all(busy);
+    expect(starts(root)).toBe(FORMAT_RUNNING_MAX + 1);
+  }, 30_000);
+
+  it('runs at most FORMAT_RUNNING_MAX formats at once; the rest wait their turn', async () => {
+    const root = tmpProject();
+    put(root, '.prettierrc', '{}');
+    const log = JSON.stringify(path.join(root, 'tool-log.jsonl'));
+    // Each run takes a while, then logs its end.
+    nodeTool(
+      root,
+      root,
+      'prettier',
+      `setTimeout(() => {
+        fs.appendFileSync(${log}, JSON.stringify({ tool: 'end' }) + '\\n');
+        process.stdout.write(input.toUpperCase());
+      }, 1000);`,
+    );
+    const runs = FORMAT_RUNNING_MAX + 2;
+    const results = await Promise.all(
+      Array.from({ length: runs }, (_, i) =>
+        formatContent(root, `f${i}.ts`, `x${i}`, 'lf', opts()),
+      ),
+    );
+    expect(results.map((r) => r.content)).toEqual(Array.from({ length: runs }, (_, i) => `X${i}`));
+    let now = 0;
+    let most = 0;
+    for (const seen of logOf(root)) {
+      now += seen.tool === 'end' ? -1 : 1;
+      most = Math.max(most, now);
+    }
+    expect(most).toBeLessThanOrEqual(FORMAT_RUNNING_MAX);
+  }, 30_000);
 
   it('stderr with exit 0 is a success: the answer is stdout', async () => {
     const root = tmpProject();

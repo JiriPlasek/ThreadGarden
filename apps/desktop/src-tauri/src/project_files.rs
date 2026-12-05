@@ -1,7 +1,8 @@
 //! "Open in editor" for a file of a chat on This PC (files in a chat): the
 //! system's default app opens it. The path comes from the chat's own folder
 //! and stays inside it (symlinks resolved). Only kinds known to be documents
-//! open (text and code, images, PDF, office documents, audio and video);
+//! open (text and code, images, PDF, office documents without macros, audio
+//! and video);
 //! anything else, which could run as a program when opened (a script, an
 //! executable, a shortcut, a kind nobody listed), is shown in its folder.
 use std::path::{Component, Path, PathBuf};
@@ -18,7 +19,8 @@ pub enum Opening {
 /// Extensions whose default app shows the file (none runs it). Kept in step
 /// with the UI's `OPENABLE` (src/lib/files/paths.ts), which labels the button.
 pub const OPENABLE: &[&str] = &[
-    // Text and code (none that a default app runs: no js, py, sh, ps1, ...).
+    // Text and code (none that a default app runs: no js, jsx, py, sh, ps1, ...;
+    // no xml, which Office opens and runs the macros of).
     "txt",
     "md",
     "markdown",
@@ -40,7 +42,6 @@ pub const OPENABLE: &[&str] = &[
     "conf",
     "properties",
     "env",
-    "xml",
     "xsd",
     "html",
     "htm",
@@ -59,7 +60,6 @@ pub const OPENABLE: &[&str] = &[
     "tsx",
     "mts",
     "cts",
-    "jsx",
     "vue",
     "svelte",
     "astro",
@@ -123,13 +123,11 @@ pub const OPENABLE: &[&str] = &[
     "tiff",
     "avif",
     "heic",
-    // PDF and office documents (not the macro-enabled kinds).
+    // PDF and office documents (not the kinds that may carry macros: doc, xls,
+    // ppt, the *m ones).
     "pdf",
-    "doc",
     "docx",
-    "xls",
     "xlsx",
-    "ppt",
     "pptx",
     "odt",
     "ods",
@@ -168,19 +166,78 @@ pub const OPENABLE_NAMES: &[&str] = &[
     "procfile",
 ];
 
+/// Settings files named by a dot and a word (`.gitignore`), the word in lower
+/// case. Windows reads all of such a name as the extension, so there a dot
+/// name opens only when its word is here or in `OPENABLE` (`.env`, not `.cmd`).
+pub const OPENABLE_DOTFILES: &[&str] = &[
+    "gitignore",
+    "gitattributes",
+    "gitmodules",
+    "gitkeep",
+    "mailmap",
+    "editorconfig",
+    "dockerignore",
+    "npmrc",
+    "nvmrc",
+    "yarnrc",
+    "prettierrc",
+    "prettierignore",
+    "eslintrc",
+    "eslintignore",
+    "stylelintrc",
+    "babelrc",
+    "browserslistrc",
+    "bashrc",
+    "zshrc",
+    "profile",
+    "bash_profile",
+    "vimrc",
+    "inputrc",
+    "node-version",
+    "python-version",
+    "ruby-version",
+    "tool-versions",
+    "clang-format",
+    "htaccess",
+];
+
 /// Whether the default app only shows this file: a known kind, not executable.
 pub fn opens_safely(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let known = match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) => OPENABLE.contains(&ext.to_ascii_lowercase().as_str()),
-        // A dot file (`.gitignore`, `.env`) is settings, read by its tools.
-        None => name.starts_with('.') || OPENABLE_NAMES.contains(&name.as_str()),
-    };
-    known && !executable(path)
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    known_kind(name, cfg!(windows)) && !executable(path)
+}
+
+/// Whether `name` is a kind known to be a document. On Windows it is read as
+/// Windows reads it, which decides what runs there.
+fn known_kind(name: &str, windows: bool) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    if windows {
+        // Windows drops trailing dots and spaces (`a.cmd.` runs as `a.cmd`),
+        // and `a.txt:x.cmd` names a stream of `a.txt`: neither is opened.
+        if name.ends_with(['.', ' ']) || name.contains(':') {
+            return false;
+        }
+        return match name.rfind('.') {
+            // `.gitignore`: all of it is the extension on Windows.
+            Some(0) => {
+                let word = &name[1..];
+                OPENABLE.contains(&word) || OPENABLE_DOTFILES.contains(&word)
+            }
+            Some(i) => OPENABLE.contains(&&name[i + 1..]),
+            // No extension (`LICENSE`): the shell may look for `LICENSE.cmd`
+            // and the like beside it, so it's only shown.
+            None => false,
+        };
+    }
+    match name.rfind('.') {
+        // A dot file (`.gitignore`, `.envrc`) is settings, read by its tools.
+        Some(0) => true,
+        Some(i) => OPENABLE.contains(&&name[i + 1..]),
+        None => OPENABLE_NAMES.contains(&name.as_str()),
+    }
 }
 
 #[cfg(unix)]
@@ -298,7 +355,6 @@ mod tests {
             "clip.mp4",
             "main.rs",
             ".gitignore",
-            "Makefile",
         ] {
             std::fs::write(dir.path().join(name), "x").unwrap();
             assert!(
@@ -321,6 +377,105 @@ mod tests {
                 "{name} should be shown in its folder"
             );
         }
+    }
+
+    #[test]
+    fn on_windows_a_dot_name_is_judged_by_what_follows_the_dot() {
+        // Windows takes all of `.cmd` as the extension and runs it.
+        for name in [
+            ".cmd", ".CMD", ".bat", ".js", ".vbs", ".ps1", ".exe", ".lnk", ".url", ".scf", ".xyz",
+            ".envrc",
+        ] {
+            assert!(!known_kind(name, true), "{name} should not open on Windows");
+        }
+        for name in [
+            ".gitignore",
+            ".editorconfig",
+            ".env",
+            ".prettierrc",
+            ".json",
+        ] {
+            assert!(known_kind(name, true), "{name} should open on Windows");
+        }
+    }
+
+    #[test]
+    fn on_windows_names_it_reads_differently_do_not_open() {
+        for name in [
+            // Windows drops trailing dots and spaces: these run as `.cmd`.
+            "a.cmd.",
+            "a.cmd ",
+            "a.cmd. .",
+            "a.txt.",
+            // An alternate data stream.
+            "a.txt:evil.cmd",
+            "a.cmd:x.txt",
+            // Shortcuts and shell commands, in any case.
+            "x.lnk",
+            "x.URL",
+            "x.scf",
+            "RUN.CMD",
+            "..cmd",
+            // No extension: the shell may try LICENSE.cmd beside it.
+            "LICENSE",
+            "Makefile",
+        ] {
+            assert!(
+                !known_kind(name, true),
+                "{name:?} should not open on Windows"
+            );
+        }
+    }
+
+    #[test]
+    fn elsewhere_dot_files_and_known_names_open_as_before() {
+        for name in [
+            ".gitignore",
+            ".envrc",
+            ".npmignore",
+            ".gitconfig",
+            ".zprofile",
+            ".bash_aliases",
+            ".flake8",
+            ".pylintrc",
+            ".clang-tidy",
+            ".cmd",
+            "Makefile",
+            "LICENSE",
+            "a.txt:b.md",
+        ] {
+            assert!(known_kind(name, false), "{name:?} should open");
+        }
+        for name in ["a.cmd.", "a.cmd ", "x.lnk", "RUN.CMD", "..cmd", "notes"] {
+            assert!(!known_kind(name, false), "{name:?} should not open");
+        }
+    }
+
+    #[test]
+    fn kinds_that_may_carry_macros_or_run_do_not_open() {
+        for windows in [true, false] {
+            for name in [
+                "a.doc", "a.xls", "a.ppt", "a.xml", "a.jsx", "a.docm", "a.xlsm",
+            ] {
+                assert!(!known_kind(name, windows), "{name} should not open");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_pc_reads_names_as_windows() {
+        assert!(!opens_safely(Path::new(".cmd")));
+        assert!(!opens_safely(Path::new("LICENSE")));
+        assert!(opens_safely(Path::new(".gitignore")));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn this_pc_opens_dot_files() {
+        assert!(opens_safely(Path::new(".envrc")));
+        assert!(opens_safely(Path::new("LICENSE")));
+        assert!(!opens_safely(Path::new("a.cmd")));
     }
 
     #[cfg(unix)]
