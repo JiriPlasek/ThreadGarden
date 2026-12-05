@@ -95,6 +95,8 @@ export class InteractionState {
   moveNotices = $state<Record<string, string>>({});
   /** The Ctrl/Cmd+K quick switcher (spec §6.1). */
   switcherOpen = $state(false);
+  /** What the switcher opens with in its search (a letter typed after Ctrl+K in the file editor). */
+  switcherSeed = $state('');
   /** Threadgarden's settings dialog (spec §6.5). */
   settingsOpen = $state(false);
   /** The Add machine dialog (Settings → Machines). */

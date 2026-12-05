@@ -113,6 +113,51 @@ describe('format on save', () => {
     expect(t.files.get('src/a.ts')).toBe('y');
   });
 
+  it('a later tool failing (ESLint after Prettier): saves the earlier text, with a note', async () => {
+    const t = make({
+      format: (p) => ({
+        content: (p.content as string).toUpperCase(),
+        tools: ['prettier'],
+        note: 'eslint took longer than 10 s',
+      }),
+    });
+    t.files.set('src/a.ts', 'x');
+    await t.doc.load();
+    t.doc.edit('y');
+    expect(await t.doc.save()).toBe(true);
+    expect(t.files.get('src/a.ts')).toBe('Y');
+    expect(t.doc.formatNote).toBe('Saved, partly formatted: eslint took longer than 10 s');
+    expect(await t.doc.format()).toBe(true);
+    expect(t.doc.formatNote).toBe('Partly formatted: eslint took longer than 10 s');
+  });
+
+  it('Save while Format document is out waits for it, then saves the formatted text', async () => {
+    let answer: (v: unknown) => void = () => {};
+    let calls = 0;
+    const t = make({
+      onSave: false,
+      format: (p) => {
+        calls++;
+        if (calls === 1) return new Promise((r) => (answer = r));
+        return upper(p);
+      },
+    });
+    t.files.set('src/a.ts', 'x');
+    await t.doc.load();
+    t.doc.edit('y');
+    const formatting = t.doc.format();
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const saving = t.doc.save();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(t.calls('files.write')).toHaveLength(0);
+    answer({ content: 'Y', tools: ['prettier'] });
+    expect(await formatting).toBe(true);
+    expect(await saving).toBe(true);
+    expect(t.files.get('src/a.ts')).toBe('Y');
+    expect(String(t.doc.text)).toBe('Y');
+    expect(t.doc.dirty).toBe(false);
+  });
+
   it('a format failure saves unformatted, with a quiet note saying why', async () => {
     const t = make({
       format: () => {

@@ -47,7 +47,7 @@ export type EditorLink = {
 
 /** What `files.format` gave: text, nothing to apply, or why not. */
 type Formatted =
-  | { kind: 'text'; text: string }
+  | { kind: 'text'; text: string; note?: string }
   | { kind: 'none' }
   | { kind: 'failed'; reason: string }
   | { kind: 'unsupported' };
@@ -154,6 +154,8 @@ export class FileDoc {
   private readonly formatWaitMs: number;
   /** The editor while the tab is shown. */
   private link: EditorLink | null = null;
+  /** Format document while it is out: a Save waits for it. */
+  private formatRun: Promise<unknown> | null = null;
 
   constructor(o: FileDocOptions) {
     this.api = o.api;
@@ -297,7 +299,12 @@ export class FileDoc {
         }),
         late,
       ]);
-      return r.content === null ? { kind: 'none' } : { kind: 'text', text: toLf(r.content) };
+      if (r.content === null) return { kind: 'none' };
+      const out = toLf(r.content);
+      // A later tool failed (ESLint after Prettier): the earlier tools' text, and why.
+      return r.note === undefined
+        ? { kind: 'text', text: out }
+        : { kind: 'text', text: out, note: r.note };
     } catch (err) {
       const problem = problemOf(err);
       // Advertised, yet not known there (an older service behind it): as if not advertised.
@@ -346,9 +353,22 @@ export class FileDoc {
         "Not formatted: formatting needs a newer Threadgarden on this chat's machine.";
       return false;
     }
+    const run = this.formatDocument(api);
+    // Until its text is in the editor (or it gave up): a Save waits for that.
+    this.formatRun = run;
+    return run.finally(() => {
+      if (this.formatRun === run) this.formatRun = null;
+    });
+  };
+
+  private formatDocument = async (api: Api): Promise<boolean> => {
     const typed = String(this.text);
     const r = await this.formatted(api, typed);
-    if (r.kind === 'text') return this.applyFormatted(typed, r.text);
+    if (r.kind === 'text') {
+      const applied = this.applyFormatted(typed, r.text);
+      if (applied && r.note) this.formatNote = `Partly formatted: ${r.note}`;
+      return applied;
+    }
     this.formatNote =
       r.kind === 'failed'
         ? `Not formatted: ${r.reason}`
@@ -364,6 +384,8 @@ export class FileDoc {
    * (refused, cancelled, failed).
    */
   save = async (o: { format?: boolean } = {}): Promise<boolean> => {
+    // Format document still out: its text first, so what is saved is what the editor shows.
+    if (this.formatRun) await this.formatRun;
     if (this.readOnly || this.saving || this.status !== 'ready') return false;
     const api = this.api();
     if (!api) return false;
@@ -396,8 +418,10 @@ export class FileDoc {
       let text = String(this.text);
       if ((o.format ?? this.formatOnSave()) && this.canFormat()) {
         const r = await this.formatted(api, text);
-        if (r.kind === 'text' && this.applyFormatted(text, r.text)) text = r.text;
-        else if (r.kind === 'failed') this.formatNote = `Saved without formatting: ${r.reason}`;
+        if (r.kind === 'text' && this.applyFormatted(text, r.text)) {
+          text = r.text;
+          if (r.note) this.formatNote = `Saved, partly formatted: ${r.note}`;
+        } else if (r.kind === 'failed') this.formatNote = `Saved without formatting: ${r.reason}`;
       }
       const content = this.withEol(text);
       const { version } = await api.request('files.write', {

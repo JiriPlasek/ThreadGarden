@@ -5,9 +5,12 @@
  *
  * Mod+K is also the quick switcher. Inside the editor it waits up to
  * `CHORD_WAIT_MS` for S; any other key, or the wait running out, opens the
- * switcher as before (Esc just ends the wait). Matched on the physical key
- * (`event.code`), as VS Code does, so Alt changing the character doesn't
- * matter (the letter itself works too). Mod is Ctrl, ⌘ on macOS.
+ * switcher as before, with a letter typed meanwhile in its search (Esc just
+ * ends the wait; so does the editor losing focus: `cancel`). Mod+K is read
+ * by its letter (`event.key`), as the window's switcher key is, so both
+ * agree on every layout; S and F also by their place (`event.code`), as VS
+ * Code does, so Alt changing the character doesn't matter. Mod is Ctrl, ⌘
+ * on macOS.
  *
  * Plain DOM, no CodeMirror: `editor.ts` installs it ahead of the editor's own
  * keys, the tests' fake editor the same way.
@@ -18,7 +21,8 @@ export type SaveKeyActions = {
   save: () => void;
   saveUnformatted: () => void;
   format: () => void;
-  openSwitcher: () => void;
+  /** `typed`: the character typed after Mod+K, for the switcher's search. */
+  openSwitcher: (typed?: string) => void;
 };
 
 export type SaveKeys = {
@@ -57,11 +61,14 @@ export const createSaveKeys = (
         end();
         // S with Mod still held counts too (Ctrl+K Ctrl+S).
         if (is(e, 's') && !e.altKey && !e.shiftKey && !otherMod) actions.saveUnformatted();
-        else if (e.key !== 'Escape') actions.openSwitcher();
+        else if (e.key !== 'Escape') {
+          const typed = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+          actions.openSwitcher(typed ? e.key : undefined);
+        }
         return true;
       }
       const plainMod = mod && !otherMod && !e.altKey && !e.shiftKey;
-      if (plainMod && is(e, 'k')) {
+      if (plainMod && e.key.toLowerCase() === 'k') {
         waiting = setTimeout(() => {
           waiting = undefined;
           actions.openSwitcher();

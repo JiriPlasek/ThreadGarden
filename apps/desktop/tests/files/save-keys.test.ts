@@ -57,13 +57,28 @@ describe('save keys', () => {
     expect(actions.save).not.toHaveBeenCalled();
   });
 
-  it('Ctrl+K then another key opens the quick switcher', () => {
+  it('Ctrl+K then another key opens the quick switcher, with that letter typed in it', () => {
     const { actions, keys } = setup();
     keys.keydown(key({ key: 'k', code: 'KeyK', ctrlKey: true }));
     expect(keys.keydown(key({ key: 'a', code: 'KeyA' }))).toBe(true);
     expect(actions.openSwitcher).toHaveBeenCalledTimes(1);
+    expect(actions.openSwitcher).toHaveBeenLastCalledWith('a');
+    // A key that types nothing just opens it.
+    keys.keydown(key({ key: 'k', code: 'KeyK', ctrlKey: true }));
+    keys.keydown(key({ key: 'ArrowDown', code: 'ArrowDown' }));
+    expect(actions.openSwitcher).toHaveBeenLastCalledWith(undefined);
+    actions.openSwitcher.mockClear();
     expect(actions.saveUnformatted).not.toHaveBeenCalled();
     vi.advanceTimersByTime(CHORD_WAIT_MS * 2);
+    expect(actions.openSwitcher).not.toHaveBeenCalled();
+  });
+
+  it("Ctrl+K is the letter K, as the window's switcher key reads it (Dvorak and the like)", () => {
+    const { actions, keys } = setup();
+    // Dvorak: the key in QWERTY's K place types T.
+    expect(keys.keydown(key({ key: 't', code: 'KeyK', ctrlKey: true }))).toBe(false);
+    expect(keys.keydown(key({ key: 'k', code: 'KeyV', ctrlKey: true }))).toBe(true);
+    vi.advanceTimersByTime(CHORD_WAIT_MS);
     expect(actions.openSwitcher).toHaveBeenCalledTimes(1);
   });
 

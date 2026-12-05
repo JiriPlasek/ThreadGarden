@@ -66,8 +66,11 @@ export type EditorOptions = {
   onSaveUnformatted: () => void;
   /** Shift+Alt+F: format without saving. */
   onFormat: () => void;
-  /** Mod+K and no S (another key, or a second without one): the quick switcher. */
-  onSwitcher: () => void;
+  /**
+   * Mod+K and no S (another key, or a second without one): the quick
+   * switcher; `typed`, a character typed after Mod+K, goes on to its search.
+   */
+  onSwitcher: (typed?: string) => void;
   onCursor: (line: number, column: number) => void;
   /** Add to chat (Alt+K, ⌘⌥K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
@@ -166,7 +169,7 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       save: () => callbacks.onSave(),
       saveUnformatted: () => callbacks.onSaveUnformatted(),
       format: () => callbacks.onFormat(),
-      openSwitcher: () => callbacks.onSwitcher(),
+      openSwitcher: (typed) => callbacks.onSwitcher(typed),
     },
     { mac: currentPlatform() === 'mac' },
   );
@@ -186,6 +189,11 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
     }),
     Prec.highest(
       EditorView.domEventHandlers({
+        // Mod+K waits for S only while the editor has the focus.
+        focusout: () => {
+          saveKeys.cancel();
+          return false;
+        },
         keydown: (e) => {
           if (!saveKeys.keydown(e)) return false;
           // Not the window's too: Mod+K there opens the quick switcher at once.

@@ -121,7 +121,10 @@
             onSave: () => void doc.save(),
             onSaveUnformatted: () => void doc.save({ format: false }),
             onFormat: () => void doc.format(),
-            onSwitcher: () => (interaction.switcherOpen = true),
+            onSwitcher: (typed) => {
+              interaction.switcherSeed = typed ?? '';
+              interaction.switcherOpen = true;
+            },
             onCursor: (l, c) => {
               line = l;
               column = c;

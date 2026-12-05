@@ -113,6 +113,9 @@ describe('format on save in a file tab', () => {
     expect(app.interaction.switcherOpen).toBe(false);
     await key(ed.textarea, { key: 'p', code: 'KeyP' });
     expect(app.interaction.switcherOpen).toBe(true);
+    // The letter goes on to the switcher's search.
+    expect(app.interaction.switcherSeed).toBe('p');
+    app.interaction.switcherSeed = '';
 
     app.interaction.switcherOpen = false;
     vi.useFakeTimers();

@@ -77,10 +77,11 @@ const createEditor = async (o: EditorOptions) => {
       save: () => o.onSave(),
       saveUnformatted: () => o.onSaveUnformatted(),
       format: () => o.onFormat(),
-      openSwitcher: () => o.onSwitcher(),
+      openSwitcher: (typed) => o.onSwitcher(typed),
     },
     { mac: false },
   );
+  textarea.addEventListener('focusout', () => saveKeys.cancel());
   textarea.addEventListener('keydown', (e) => {
     if (saveKeys.keydown(e)) {
       e.preventDefault();

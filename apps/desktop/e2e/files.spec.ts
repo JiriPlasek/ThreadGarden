@@ -191,6 +191,12 @@ test("Save formats with the project's formatter (one undo step); Ctrl+K S saves 
     await page.keyboard.press(`${app}+k`);
     await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toBeVisible();
     await page.keyboard.press('Escape');
+    // Ctrl+K and a letter straight away: the letter is in the switcher's search, typing goes on.
+    await editor(page).click();
+    await page.keyboard.press(`${app}+k`);
+    await page.keyboard.type('gr');
+    await expect(page.getByRole('combobox', { name: 'Search chats' })).toHaveValue('gr');
+    await page.keyboard.press('Escape');
   } finally {
     await writeFile(file, before);
     await rm(onDisk('.prettierrc'), { force: true });

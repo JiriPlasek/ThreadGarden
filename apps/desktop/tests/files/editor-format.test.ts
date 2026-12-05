@@ -52,6 +52,22 @@ describe('the editor and format on save', () => {
     expect(state.doc.toString()).toBe('let a=1\nlet  b=2\nconst c = 3\n');
   });
 
+  it('the wait for S after Ctrl+K ends when the focus leaves the editor', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSwitcher = vi.fn();
+      const { content } = await editor('x', { onSwitcher });
+      content.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true }),
+      );
+      content.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      vi.advanceTimersByTime(2000);
+      expect(onSwitcher).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('the same text: no edit at all', async () => {
     const { handle, changes } = await editor('x\n');
     handle.replaceAll('x\n');
