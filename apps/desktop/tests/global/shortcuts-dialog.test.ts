@@ -131,6 +131,35 @@ describe('keyboard shortcuts dialog', () => {
     }
   });
 
+  it('names the keys from the last layout read while the webview reads it again', async () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+    localStorage.setItem(
+      'threadgarden.shortcuts.layout',
+      JSON.stringify([
+        ['Digit2', 'ě'],
+        ['Slash', '-'],
+      ]),
+    );
+    Object.defineProperty(navigator, 'keyboard', {
+      configurable: true,
+      value: { getLayoutMap: () => new Promise(() => {}) },
+    });
+    try {
+      const env = await withSettings();
+      render(KeyboardShortcutsDialog, { context: env.context });
+      env.app.interaction.shortcutsOpen = true;
+      const dialog = await findDialog();
+      expect(
+        within(dialog)
+          .getByText('Comment or uncomment the line (or the selected lines)')
+          .closest('tr')!.textContent,
+      ).toContain('Ctrl+´');
+    } finally {
+      platform.mockRestore();
+      Reflect.deleteProperty(navigator, 'keyboard');
+    }
+  });
+
   it('? opens it when focus is not in a text field', async () => {
     const { context } = await withSettings();
     render(KeyboardShortcutsDialog, { context });

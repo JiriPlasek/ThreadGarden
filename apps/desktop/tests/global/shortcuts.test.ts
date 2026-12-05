@@ -3,11 +3,13 @@ import {
   SHORTCUT_GROUPS,
   SHORTCUTS,
   ariaKeyShortcuts,
+  cachedLayout,
   combosFor,
   detectPlatform,
   formatShortcut,
   matchesCombo,
   onLayout,
+  readLayout,
   rememberKeyPlace,
   shortcut,
   shortcutsFor,
@@ -307,23 +309,151 @@ describe("editor keys on Windows (VS Code's virtual-key rule)", () => {
     expect(label(COMMENT, german)).toBe('Ctrl+#');
     expect(label(['Mod', '['], german)).toBe('Ctrl+ß');
     expect(label(['Mod', ']'], german)).toBe('Ctrl+´');
-    // A layout it doesn't know, and none at all: the US names.
-    expect(label(COMMENT, new Map([['Slash', '-']]))).toBe('Ctrl+/');
+    // A layout it doesn't know: what it types on the key's place, as before.
+    // None at all: the US names.
+    expect(label(COMMENT, new Map([['Slash', '-']]))).toBe('Ctrl+-');
+    expect(label(COMMENT, new Map([['Slash', 'ø']]))).toBe('Ctrl+Ø');
     expect(label(COMMENT, null)).toBe('Ctrl+/');
     // Letters as the layout types them.
     expect(label(['Shift', 'Alt', 'A'], czech)).toBe('Shift+Alt+A');
   });
 
-  it('names a key pressed once by the place it was pressed at', () => {
-    const unknown = new Map([
-      ['Equal', '´'],
-      ['Slash', '-'],
-    ]);
-    rememberKeyPlace(key({ code: 'Equal', key: 'Dead', keyCode: 191, ctrlKey: true }));
-    expect(formatShortcut(onLayout(COMMENT, unknown, true), 'other')).toBe('Ctrl+´');
-    // No layout to name the place: the character it typed, if it typed one.
-    expect(formatShortcut(onLayout(COMMENT, null, true), 'other')).toBe('Ctrl+/');
-    rememberKeyPlace(key({ code: 'Equal', key: '´', keyCode: 191, ctrlKey: true }));
-    expect(formatShortcut(onLayout(COMMENT, null, true), 'other')).toBe('Ctrl+´');
+  it("knows the other layouts' keys from Windows' layout tables", () => {
+    const table: [string, Map<string, string>, string, string, string][] = [
+      ['Slovak', new Map([['Digit2', 'ľ']]), '=', 'Ú', 'Ä'],
+      [
+        'French',
+        new Map([
+          ['Digit2', 'é'],
+          ['Slash', '!'],
+        ]),
+        ':',
+        ')',
+        '^',
+      ],
+      [
+        'Swiss German',
+        new Map([
+          ['Backquote', '§'],
+          ['Minus', "'"],
+          ['BracketLeft', 'ü'],
+        ]),
+        '§',
+        "'",
+        '^',
+      ],
+      [
+        'Swiss French',
+        new Map([
+          ['Backquote', '§'],
+          ['Minus', "'"],
+          ['BracketLeft', 'è'],
+        ]),
+        '§',
+        "'",
+        '^',
+      ],
+      [
+        'Spanish',
+        new Map([
+          ['Semicolon', 'ñ'],
+          ['Backslash', 'ç'],
+        ]),
+        'Ç',
+        "'",
+        '¡',
+      ],
+      [
+        'Italian',
+        new Map([
+          ['Semicolon', 'ò'],
+          ['Backslash', 'ù'],
+        ]),
+        'Ù',
+        "'",
+        'Ì',
+      ],
+    ];
+    for (const [name, layout, comment, outdent, indent] of table) {
+      const label = (k: string) => formatShortcut(onLayout(['Mod', k], layout, true), 'other');
+      expect([label('/'), label('['), label(']')], name).toEqual([
+        `Ctrl+${comment}`,
+        `Ctrl+${outdent}`,
+        `Ctrl+${indent}`,
+      ]);
+    }
+  });
+
+  // An unknown layout that puts VK_OEM_2 on the US = key, and a US one.
+  const unknown = new Map([
+    ['Digit2', '2'],
+    ['Equal', '´'],
+    ['Slash', '-'],
+  ]);
+  const us = new Map([
+    ['Digit2', '2'],
+    ['KeyY', 'y'],
+    ['Equal', '='],
+    ['Slash', '/'],
+  ]);
+  const czech = new Map([
+    ['Digit2', 'ě'],
+    ['KeyY', 'z'],
+    ['Equal', '´'],
+    ['Slash', '-'],
+  ]);
+  const label = (layout: Map<string, string> | null) =>
+    formatShortcut(onLayout(COMMENT, layout, true), 'other');
+
+  it('names a key pressed once by the place it was pressed at, on that layout only', () => {
+    const acute = key({ code: 'Equal', key: 'Dead', keyCode: 191, ctrlKey: true });
+    rememberKeyPlace(acute, unknown);
+    expect(label(unknown)).toBe('Ctrl+´');
+    // Switched to US: the place is another layout's.
+    expect(label(us)).toBe('Ctrl+/');
+    // No layout to tell: no place either.
+    expect(label(null)).toBe('Ctrl+/');
+    // What it typed, where the layout doesn't name the place.
+    rememberKeyPlace(key({ code: 'Equal', key: '´', keyCode: 191, ctrlKey: true }), new Map());
+    expect(label(new Map())).toBe('Ctrl+´');
+  });
+
+  it('a key pressed on Czech then on US is named for the layout in use', () => {
+    rememberKeyPlace(key({ code: 'Equal', key: 'Dead', keyCode: 191, ctrlKey: true }), czech);
+    expect(label(us)).toBe('Ctrl+/');
+    rememberKeyPlace(key({ code: 'Slash', key: '/', keyCode: 191, ctrlKey: true }), us);
+    expect(label(czech)).toBe('Ctrl+´');
+    expect(label(us)).toBe('Ctrl+/');
+    // Without a layout no place is kept.
+    localStorage.clear();
+    rememberKeyPlace(key({ code: 'Equal', key: '´', keyCode: 191, ctrlKey: true }), null);
+    expect(label(new Map())).toBe('Ctrl+/');
+  });
+
+  it('a broken memory of places is no memory', () => {
+    for (const stored of ['null', '[1]', '"x"', '7', '{"/": null}', '{"/": {"code": 7}}', '{']) {
+      localStorage.setItem('threadgarden.shortcuts.vk-places', stored);
+      expect(label(czech), stored).toBe('Ctrl+´');
+      expect(label(null), stored).toBe('Ctrl+/');
+      rememberKeyPlace(key({ code: 'Equal', key: '´', keyCode: 191, ctrlKey: true }), unknown);
+      expect(label(unknown), stored).toBe('Ctrl+´');
+    }
+  });
+
+  it('remembers the last layout read, for the next start', async () => {
+    expect(cachedLayout()).toBeNull();
+    Object.defineProperty(navigator, 'keyboard', {
+      configurable: true,
+      value: { getLayoutMap: () => Promise.resolve(czech) },
+    });
+    try {
+      expect(await readLayout()).toEqual(czech);
+      expect(cachedLayout()).toEqual(czech);
+    } finally {
+      Reflect.deleteProperty(navigator, 'keyboard');
+    }
+    expect(await readLayout()).toBeNull();
+    localStorage.setItem('threadgarden.shortcuts.layout', 'null');
+    expect(cachedLayout()).toBeNull();
   });
 });

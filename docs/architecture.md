@@ -1621,8 +1621,15 @@ differ.
   `-` is the interface's Ctrl+-, in the editor too. On German, comment is
   Ctrl+#. These keys never match with Alt, so AltGr still types. Letters
   and digits keep their place. The help names the key from a table of known
-  layouts (Czech, German), told apart by `getLayoutMap()`; once pressed, by
-  the place it was pressed at; else as on a US layout.
+  layouts (Czech, Slovak, German, French, Swiss, Spanish, Italian, taken
+  from Windows' layout tables), told apart by `getLayoutMap()`. On another
+  layout: where the key was pressed, kept per layout so a switch between
+  layouts doesn't carry it over; else what the layout types on the key's US
+  place; else the US name. The last layout read names the keys while the
+  help reads it again.
+- **German split key:** on German, Ctrl+# (the US Ctrl+\ place) is comment,
+  so split right has no key while an editor has the focus. VS Code is the
+  same.
 - **No key does two things:** a listed key pressed in an editor is the
   editor's, even when its command can't apply (a read-only file, no line
   above), and never reaches the window's keys. Ctrl+/ in a file comments and

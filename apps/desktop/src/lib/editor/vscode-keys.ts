@@ -40,6 +40,7 @@ import {
   SHORTCUTS,
   combosFor,
   matchesCombo,
+  readLayout,
   rememberKeyPlace,
   type Combo,
   type Platform,
@@ -164,7 +165,7 @@ export const vscodeKeys = (platform: Platform): Extension => {
           if (e.isComposing) return false;
           const b = bindings.find((x) => matchesCombo(e, x.combo, platform));
           if (!b) return false;
-          if (onWindows()) rememberKeyPlace(e);
+          if (onWindows()) void readLayout().then((layout) => rememberKeyPlace(e, layout));
           b.run(view);
           e.preventDefault();
           return true;

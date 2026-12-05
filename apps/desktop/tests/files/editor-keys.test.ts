@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import KeyboardShortcutsDialog from '../../src/lib/components/KeyboardShortcutsDialog.svelte';
 import AppShell from '../../src/lib/components/layout/AppShell.svelte';
 import { withoutVsCodeKeys } from '../../src/lib/editor/vscode-keys';
-import { SHORTCUTS, combosFor, onLayout, type Combo, type Platform } from '../../src/lib/shortcuts';
+import {
+  SHORTCUTS,
+  combosFor,
+  formatShortcut,
+  onLayout,
+  type Combo,
+  type Platform,
+} from '../../src/lib/shortcuts';
 import { setup } from '../layout/harness';
 import { mountEditor, type Mods } from './real-editor';
 
@@ -250,6 +257,28 @@ describe("VS Code's Windows rule: punctuation keys by virtual-key code", () => {
       expect(e.press(code, ALTGR, key, vk).defaultPrevented, `AltGr+${code}`).toBe(false);
       expect(e.press(code, { ...ALTGR, shift: true }, key, vk).defaultPrevented).toBe(false);
       expect(e.text()).toBe(TS);
+    }
+  });
+
+  it('remembers where the key was pressed, under the layout in use, for the help', async () => {
+    onWindows();
+    // A layout the help doesn't know, with VK_OEM_2 on the US = key.
+    const layout = new Map([
+      ['Equal', '´'],
+      ['Slash', '-'],
+    ]);
+    Object.defineProperty(navigator, 'keyboard', {
+      configurable: true,
+      value: { getLayoutMap: () => Promise.resolve(layout) },
+    });
+    try {
+      const comment = () => formatShortcut(onLayout(['Mod', '/'], layout, true), 'other');
+      expect(comment()).toBe('Ctrl+-');
+      const e = await mountEditor(TS, { cursor: 0 });
+      e.press('Equal', CTRL, 'Dead', 191);
+      await waitFor(() => expect(comment()).toBe('Ctrl+´'));
+    } finally {
+      Reflect.deleteProperty(navigator, 'keyboard');
     }
   });
 

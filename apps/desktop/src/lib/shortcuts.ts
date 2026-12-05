@@ -782,51 +782,136 @@ const VK: Record<string, number> = {
   "'": 222,
 };
 
+type Layout = ReadonlyMap<string, string>;
+
 /**
- * How known Windows layouts name the keys of `VK`, and how to tell each
- * layout from `getLayoutMap()` (a code → character it types).
+ * How known Windows layouts name the keys of `VK` (VK_OEM_2, 4 and 6, from
+ * Windows' own layout tables, kbd*.dll), and how to tell each layout from
+ * `getLayoutMap()` (a code → character it types).
  */
-const VK_LAYOUTS: readonly {
-  is: (m: ReadonlyMap<string, string>) => boolean;
-  keys: Record<string, string>;
-}[] = [
-  // Czech (QWERTZ and QWERTY).
+const VK_LAYOUTS: readonly { is: (m: Layout) => boolean; keys: Record<string, string> }[] = [
+  // Czech (QWERTZ and QWERTY): the ´ key, ú and ).
   { is: (m) => m.get('Digit2') === 'ě', keys: { '/': '´', '[': 'Ú', ']': ')' } },
+  // Slovak: VK_OEM_2 is the = key there, not ´ as on Czech.
+  { is: (m) => m.get('Digit2') === 'ľ', keys: { '/': '=', '[': 'Ú', ']': 'Ä' } },
   // German and Austrian.
   {
     is: (m) => m.get('Backslash') === '#' && m.get('Semicolon') === 'ö',
     keys: { '/': '#', '[': 'ß', ']': '´' },
   },
+  // French AZERTY (not Belgian, whose bottom row ends in =).
+  {
+    is: (m) => m.get('Digit2') === 'é' && m.get('Slash') === '!',
+    keys: { '/': ':', '[': ')', ']': '^' },
+  },
+  // Swiss German and Swiss French.
+  {
+    is: (m) => m.get('Backquote') === '§' && m.get('Minus') === "'",
+    keys: { '/': '§', '[': "'", ']': '^' },
+  },
+  // Spanish (Spain; not Latin American).
+  {
+    is: (m) => m.get('Semicolon') === 'ñ' && m.get('Backslash') === 'ç',
+    keys: { '/': 'Ç', '[': "'", ']': '¡' },
+  },
+  // Italian.
+  {
+    is: (m) => m.get('Semicolon') === 'ò' && m.get('Backslash') === 'ù',
+    keys: { '/': 'Ù', '[': "'", ']': 'Ì' },
+  },
 ];
 
-/** Where the user pressed each key of `VK` (its code, and what it typed), in `localStorage`. */
-const PLACES_KEY = 'threadgarden.shortcuts.vk-places';
+/** A layout's fingerprint: what it types on a few keys that differ between layouts. */
+const fingerprint = (m: Layout): string =>
+  JSON.stringify(
+    ['Digit2', 'KeyY', 'Slash', 'Backquote', 'Minus', 'Semicolon', 'BracketLeft'].map(
+      (c) => m.get(c) ?? '',
+    ),
+  );
 
-type Place = { code: string; key: string };
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
 
-const readPlaces = (): Record<string, Place> => {
+const readJson = (key: string): unknown => {
   try {
-    return JSON.parse(localStorage.getItem(PLACES_KEY) ?? '{}') as Record<string, Place>;
+    return JSON.parse(localStorage.getItem(key) ?? 'null') as unknown;
   } catch {
-    return {};
+    return null;
+  }
+};
+
+const writeJson = (key: string, value: unknown): void => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Not remembering it only costs the help a less exact name.
   }
 };
 
 /**
- * Remembers the physical key a press of a `VK` key came from, so the help can
- * name it as this keyboard does (Ctrl+´ on an unknown layout that puts
- * VK_OEM_2 there).
+ * Where the user pressed each key of `VK` (its code, and what it typed), for
+ * each layout (by `fingerprint`), in `localStorage`.
  */
-export const rememberKeyPlace = (e: KeyboardEvent): void => {
+const PLACES_KEY = 'threadgarden.shortcuts.vk-places';
+
+type Place = { code: string; key: string };
+
+/** The places kept for a layout; nothing that isn't one. */
+const placesOf = (print: string): Record<string, Place> => {
+  const all = readJson(PLACES_KEY);
+  const mine = isObject(all) ? all[print] : undefined;
+  if (!isObject(mine)) return {};
+  return Object.fromEntries(
+    Object.entries(mine).filter(
+      (e): e is [string, Place] =>
+        isObject(e[1]) && typeof e[1].code === 'string' && typeof e[1].key === 'string',
+    ),
+  );
+};
+
+/**
+ * Remembers the physical key a press of a `VK` key came from, under the
+ * layout in use, so the help can name it as this keyboard does (Ctrl+´ on a
+ * layout it doesn't know that puts VK_OEM_2 there). With no layout to tell
+ * layouts apart, nothing is kept.
+ */
+export const rememberKeyPlace = (e: KeyboardEvent, layout: Layout | null): void => {
   const name = Object.keys(VK).find((k) => VK[k] === e.keyCode);
-  if (!name || !e.code) return;
+  if (!name || !e.code || !layout) return;
+  const print = fingerprint(layout);
+  const all = readJson(PLACES_KEY);
+  writeJson(PLACES_KEY, {
+    ...(isObject(all) ? all : {}),
+    [print]: { ...placesOf(print), [name]: { code: e.code, key: e.key } },
+  });
+};
+
+/** The last keyboard layout read (`readLayout`), so the help names keys at once on the next start. */
+const LAYOUT_KEY = 'threadgarden.shortcuts.layout';
+
+export const cachedLayout = (): Layout | null => {
+  const entries = readJson(LAYOUT_KEY);
+  if (!Array.isArray(entries)) return null;
+  const pairs = entries.filter(
+    (p): p is [string, string] =>
+      Array.isArray(p) && typeof p[0] === 'string' && typeof p[1] === 'string',
+  );
+  return new Map(pairs);
+};
+
+type LayoutNavigator = { keyboard?: { getLayoutMap?: () => Promise<Layout> } };
+
+/** The keyboard layout (`navigator.keyboard.getLayoutMap()`), kept for `cachedLayout`; null where the webview can't tell. */
+export const readLayout = async (): Promise<Layout | null> => {
   try {
-    localStorage.setItem(
-      PLACES_KEY,
-      JSON.stringify({ ...readPlaces(), [name]: { code: e.code, key: e.key } }),
-    );
+    const nav = typeof navigator === 'undefined' ? undefined : (navigator as LayoutNavigator);
+    const map = await nav?.keyboard?.getLayoutMap?.();
+    if (!map) return null;
+    const copy = new Map(map);
+    writeJson(LAYOUT_KEY, [...copy]);
+    return copy;
   } catch {
-    // Not remembering it only costs the help its US name.
+    return null;
   }
 };
 
@@ -838,14 +923,18 @@ const single = (s: string | undefined): string | undefined => {
 };
 
 /**
- * A `VK` key's name on Windows, as VS Code shows it: the place it was pressed
- * at (named by the layout, or by what it typed), else the known layout's
- * name, else the US one.
+ * A `VK` key's name on Windows, as VS Code shows it: the known layout's name;
+ * else where it was pressed on this layout (named by the layout, or by what
+ * it typed); else what the layout types on its US place, right wherever the
+ * layout's virtual keys follow the US places; else the US name.
  */
-const vkLabel = (key: Key, layout: ReadonlyMap<string, string> | null): string => {
-  const place = readPlaces()[key];
-  const pressed = place && (single(layout?.get(place.code)) ?? single(place.key));
-  return pressed ?? (layout && VK_LAYOUTS.find((l) => l.is(layout))?.keys[key]) ?? key;
+const vkLabel = (key: Key, layout: Layout | null): string => {
+  if (!layout) return key;
+  const known = VK_LAYOUTS.find((l) => l.is(layout))?.keys[key];
+  if (known) return known;
+  const place = placesOf(fingerprint(layout))[key];
+  const pressed = place && (single(layout.get(place.code)) ?? single(place.key));
+  return pressed ?? single(layout.get(codesOf(key)[0]!)) ?? key;
 };
 
 /**
