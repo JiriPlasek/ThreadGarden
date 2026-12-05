@@ -14,6 +14,8 @@ import { z } from 'zod';
 export const FILES_CAPABILITY = 'files';
 /** Advertised besides `files` by a service that serves `files.format` (protocol 17). */
 export const FILES_FORMAT_CAPABILITY = 'files-format';
+/** Advertised besides `files` by a service that serves `files.blame` (protocol 17). */
+export const FILES_BLAME_CAPABILITY = 'files-blame';
 
 export const FILES_ERRORS = {
   notFound: 'NOT_FOUND',
@@ -30,6 +32,8 @@ export const FILES_ERRORS = {
   noProject: 'NO_PROJECT',
   /** `files.format`: the project's formatter or ESLint failed (the message is its first error line). */
   formatFailed: 'FORMAT_FAILED',
+  /** `files.blame`: git failed or took too long (the message says which). */
+  blameFailed: 'BLAME_FAILED',
 } as const;
 
 /** Largest text file `files.read` returns and `files.write` accepts, in bytes (UTF-8). */
@@ -151,6 +155,35 @@ export const FileFormatResultSchema = z.object({
   note: z.string().max(1000).optional(),
 });
 export type FileFormatResult = z.infer<typeof FileFormatResultSchema>;
+
+/** The largest file `files.blame` blames, in bytes; a bigger one is `too-large`. */
+export const FILE_BLAME_MAX = 2 * 1024 * 1024;
+
+/** A commit as blame shows it. `time`: when it was authored (ms). */
+export const BlameCommitSchema = z.object({
+  author: z.string(),
+  authorMail: z.string(),
+  time: z.number(),
+  /** The message's first line. */
+  summary: z.string(),
+  /** The whole message (cut to a few thousand characters). */
+  message: z.string(),
+});
+export type BlameCommit = z.infer<typeof BlameCommitSchema>;
+
+/**
+ * `files.blame`: who last changed each line of the file as it is on disk.
+ * `lines` has one entry per line; `commit` is a key of `commits`, or null for
+ * a line that isn't committed yet. `noBlame`: why there is none (`lines`
+ * empty): not in a git repo, a file git doesn't track (or a repo with no
+ * commit yet), a binary file, or one past `FILE_BLAME_MAX`.
+ */
+export const FileBlameSchema = z.object({
+  lines: z.array(z.object({ commit: z.string().nullable() })),
+  commits: z.record(z.string(), BlameCommitSchema),
+  noBlame: z.enum(['not-repo', 'untracked', 'binary', 'too-large']).optional(),
+});
+export type FileBlame = z.infer<typeof FileBlameSchema>;
 
 /** `files.changed`: a watched file changed on disk (`version` null: it was deleted). */
 export const FileChangedEventSchema = z.object({

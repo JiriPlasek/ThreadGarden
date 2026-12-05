@@ -3,6 +3,7 @@ import {
   FILE_TEXT_MAX,
   FILE_WATCH_MAX,
   FILES_CAPABILITY,
+  FILES_BLAME_CAPABILITY,
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
   FileBaselineSchema,
@@ -125,5 +126,39 @@ describe('protocol 17: format a file', () => {
   it('has its capability and error code', () => {
     expect(FILES_FORMAT_CAPABILITY).toBe('files-format');
     expect(FILES_ERRORS.formatFailed).toBe('FORMAT_FAILED');
+  });
+});
+
+describe('protocol 17: blame a file', () => {
+  it("answers each line's commit, with the commits' details once each", () => {
+    const m = methods['files.blame'];
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts' }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's' }).success).toBe(false);
+    const commit = {
+      author: 'Ana Wobble',
+      authorMail: 'ana@example.com',
+      time: 1_700_000_000_000,
+      summary: 'Add greet',
+      message: 'Add greet\n\nWith a test.',
+    };
+    const r = m.result.parse({
+      lines: [{ commit: 'c1' }, { commit: null }],
+      commits: { c1: commit },
+    });
+    expect(r.lines[1]!.commit).toBeNull();
+    expect(r.commits.c1).toEqual(commit);
+  });
+
+  it('says why a file has no blame', () => {
+    const m = methods['files.blame'];
+    for (const noBlame of ['not-repo', 'untracked', 'binary', 'too-large'] as const) {
+      expect(m.result.parse({ lines: [], commits: {}, noBlame }).noBlame).toBe(noBlame);
+    }
+    expect(m.result.safeParse({ lines: [], commits: {}, noBlame: 'nope' }).success).toBe(false);
+  });
+
+  it('has its capability and error code', () => {
+    expect(FILES_BLAME_CAPABILITY).toBe('files-blame');
+    expect(FILES_ERRORS.blameFailed).toBe('BLAME_FAILED');
   });
 });
