@@ -192,6 +192,27 @@ describe('file tabs', () => {
     expect(project.files['src/a.ts']).toBe('export const a = 2;\n');
   });
 
+  it("Ctrl+S while the chat's machine isn't connected says so in the tab; Save then works once it is", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server, app, workspace } = await renderChat();
+    await openPanel(user);
+    const ed = await openFile(user, 'src/a.ts');
+    typeInto(ed.textarea, 'export const a = 2;\n');
+    const apiFor = app.workspaces.apiFor;
+    app.workspaces.apiFor = () => null;
+
+    await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    const alert = await screen.findByText("Not saved: This PC isn't connected.");
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(server.calls('files.write')).toHaveLength(0);
+    expect(workspace.dirty('file:src/a.ts')).toBe(true);
+
+    app.workspaces.apiFor = apiFor;
+    await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await waitFor(() => expect(server.calls('files.write')).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText(/Not saved/)).toBeNull());
+  });
+
   it('leaves Ctrl+S to the focused group when chats are in groups', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const { server, app } = await renderChat();

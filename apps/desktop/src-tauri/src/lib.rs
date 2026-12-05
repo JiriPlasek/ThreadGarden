@@ -263,6 +263,8 @@ pub fn run() {
         // Self-update from GitHub Releases, verified against the bundled public key.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // macOS: Cmd+Q asks about unsaved files, as the tray's Quit does.
+        .on_menu_event(|app, event| tray::on_app_menu_event(app, &event))
         .invoke_handler(tauri::generate_handler![
             service_connection,
             service_stop,
@@ -306,6 +308,9 @@ pub fn run() {
                 _ => {}
             }
         });
+    // macOS: the app menu's Quit (Cmd+Q) asks about unsaved files first.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(tray::app_menu);
     #[cfg(target_os = "android")]
     let builder = builder
         .invoke_handler(tauri::generate_handler![

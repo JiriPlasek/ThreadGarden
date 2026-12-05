@@ -396,15 +396,33 @@ describe('MoveChat', () => {
       expect(app.workspaces.find(`${M1}/s1`)?.paths()).toEqual(['src/a.ts']);
     });
 
-    it('Move without saving drops the edits and moves', async () => {
-      const { move, log, app } = await withEdits();
+    it('Move without saving moves; the edits stay unsaved in their tab there', async () => {
+      const { move, log, app, doc } = await withEdits();
       const running = move.run({ moveAnyway: false });
-      await asked(app);
+      const q = await asked(app);
+      expect(q.description).toBe(
+        "Your changes to a.ts aren't saved. Saving writes them on This PC. Moving without saving keeps them in their tabs, unsaved, to save on Ubuntu PC.",
+      );
       app.workspaces.answer('alternative');
       await running;
       expect(move.state).toBe('done');
       expect(log).not.toContain('source files.write');
-      expect(app.workspaces.find(`${M1}/s1`)?.unsaved()).toEqual([]);
+      expect(app.workspaces.find(`${M1}/s1`)?.unsaved()).toEqual([doc]);
+      expect(String(doc.text)).toBe('one, mine\n');
+    });
+
+    it('what is typed while the chat moves (after Save and move) comes along', async () => {
+      const { move, app, doc } = await withEdits();
+      const running = move.run({ moveAnyway: false });
+      await asked(app);
+      app.workspaces.answer(true);
+      await vi.waitFor(() => expect(doc.dirty).toBe(false));
+      doc.edit('one, mine, more\n');
+      await running;
+      expect(move.state).toBe('done');
+      const moved = app.workspaces.find(`${M1}/s1`)!;
+      expect(moved.unsaved()).toEqual([doc]);
+      expect(String(doc.text)).toBe('one, mine, more\n');
     });
   });
 

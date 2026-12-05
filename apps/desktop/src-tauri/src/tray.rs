@@ -1,14 +1,19 @@
 //! The tray icon (spec §4.2): closing the window hides it here; the menu
 //! reopens it, quits the app only (once the UI has asked about unsaved
-//! files), or asks the UI to confirm stopping work.
+//! files), or asks the UI to confirm stopping work. The macOS app menu's Quit
+//! (Cmd+Q) asks the same way (`app_menu`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 const TRAY_ID: &str = "threadgarden";
+/// The tray menu's Quit.
+const TRAY_QUIT: &str = "quit";
+/// The app menu's Quit (macOS, Cmd+Q): not the tray's id, so each is handled once.
+const APP_QUIT: &str = "app-quit";
 /// Emitted to the webview; the UI confirms, then calls the service.
 pub const EVENT_STOP_ALL: &str = "tray://stop-all";
 pub const EVENT_QUIT_ALL: &str = "tray://quit-all";
@@ -22,7 +27,7 @@ static QUIT_HEARD: AtomicU64 = AtomicU64::new(0);
 /// Quit (keep agents running): the UI may ask about unsaved files first. With
 /// no window to ask in, or no answer from it (still loading, stuck), the app
 /// quits at once.
-fn ask_to_quit<R: Runtime>(app: &AppHandle<R>) {
+pub fn ask_to_quit<R: Runtime>(app: &AppHandle<R>) {
     let id = QUIT_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
     if app.get_webview_window("main").is_none() || app.emit(EVENT_QUIT, id).is_err() {
         app.exit(0);
@@ -104,7 +109,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 show_main_window(app);
                 let _ = app.emit(EVENT_QUIT_ALL, ());
             }
-            "quit" => ask_to_quit(app),
+            TRAY_QUIT => ask_to_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -122,6 +127,57 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// The app menu (macOS): Tauri's default one, whose app submenu's Quit
+/// (Cmd+Q) would end the app at once (`terminate:`, which no run event can
+/// stop), with that Quit made ours: it asks about unsaved files as the tray's
+/// Quit does (`ask_to_quit`). The rest is the default's, in its order.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let menu = Menu::default(app)?;
+    let info = app.package_info();
+    let config = app.config();
+    let about = AboutMetadata {
+        name: Some(info.name.clone()),
+        version: Some(info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+    let quit = MenuItem::with_id(
+        app,
+        APP_QUIT,
+        format!("Quit {}", info.name),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+    let own = Submenu::with_items(
+        app,
+        info.name.clone(),
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, Some(about))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
+    // On macOS the default's first submenu is the app's own: this one instead.
+    menu.remove_at(0)?;
+    menu.prepend(&own)?;
+    Ok(menu)
+}
+
+/// The app menu's items (every menu's events reach this): its Quit asks first.
+pub fn on_app_menu_event<R: Runtime>(app: &AppHandle<R>, event: &MenuEvent) {
+    if event.id().as_ref() == APP_QUIT {
+        ask_to_quit(app);
+    }
 }
 
 pub fn needs_you_tooltip(count: u32) -> String {

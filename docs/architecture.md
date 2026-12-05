@@ -169,7 +169,12 @@ to post notifications. A second launch focuses the existing window. The tray
 offers "Open Threadgarden", "Stop all work…", "Quit Threadgarden (keep agents running)" and
 "Quit Threadgarden completely…" (confirms, stops all work, shuts the service down,
 exits). Quitting the app alone leaves the service and its agents running; the
-next launch reconnects to them.
+next launch reconnects to them. The tray's Quit asks first when files have
+unsaved edits (`tray://quit`; with no answer from the window in 2 seconds it
+quits anyway). On macOS the app menu's Quit (Cmd+Q) is the app's own item
+(`tray::app_menu`) and asks the same way: Tauri's default one sends
+`terminate:`, which ends the app before any run event can stop it. The Dock's
+Quit and logging out still end it at once.
 
 **Service.** With no live session, no connected client and no pending
 scheduled send (v1.3) for 30 minutes the service exits; a headless service
@@ -1287,7 +1292,10 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   chat. Linux watches each file's folder; Windows and macOS watch the chat's
   folder once, recursively (a watched folder can't be renamed on Windows, so
   only that one is held). Watches are dropped on disconnect, and when the
-  chat ends, moves or is archived; the UI sends its set again.
+  chat ends, moves or is archived; the UI sends its set again. When a
+  machine connects (again), its chats' tabs read what they couldn't read
+  while it was away, and check the rest (a newer file reloads a clean tab,
+  or shows the bar over unsaved edits).
 - **UI**: a Files button next to Activity (Ctrl+Shift+E, Cmd+Shift+E on macOS) opens the Files
   panel (`components/files/FilesPanel.svelte`): the tree, a filter, Show
   hidden, and the two Changed sections. Each chat has its own tabs
@@ -1298,7 +1306,11 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   bundle never holds it), coloured from the look's tokens. A clean tab reloads
   quietly on `files.changed`; one with unsaved edits shows "Changed on disk"
   with Reload and Keep mine. Closing a tab or chat, moving the chat and
-  quitting ask first when edits are unsaved. A diff tab is
+  quitting ask first when edits are unsaved. A moved chat's tabs follow it,
+  its files with their unsaved edits (Move without saving keeps them too):
+  they are read and saved on the new machine from then on, checked against
+  the copy there (the same text saves over it; another text, or none, shows
+  the bar, saying the chat moved). A diff tab is
   `@codemirror/merge`, unified or side by side. "Open in editor" (This PC
   only, `src-tauri/src/project_files.rs`) opens known document types and
   shows anything else in its folder.
@@ -2061,7 +2073,10 @@ target, both read-only):
   Threadgarden". A live chat whose process holds a `/loop` wake-up or a
   scheduled prompt (`loop`, protocol 17; after the other reasons) can't move
   either, since moving would drop it: the dialog says so and offers End
-  session, which stops the loop with the chat's process.
+  session, which stops the loop with the chat's process. A reason the desktop
+  doesn't know (a newer machine's) shows as "The chat is busy on ‹machine›."
+  with End session; the desktop never parses `move.check` with the schema, so
+  a new reason needs no protocol bump to be shown.
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;

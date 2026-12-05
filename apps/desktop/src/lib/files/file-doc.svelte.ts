@@ -1,6 +1,7 @@
 import { FILES_ERRORS, type FileContent } from '@threadgarden/protocol';
 import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
+import { coalesced } from './coalesce';
 import { baseName } from './paths';
 
 /** A yes/no question for the user (the app shows it as a confirmation dialog). */
@@ -24,6 +25,8 @@ export type FileProblem = { code: string; message: string };
 
 /** No client for the chat's machine: it isn't connected. */
 export const UNREACHABLE = 'UNREACHABLE';
+/** What a file couldn't be read for that its machine connecting again mends. */
+export const CONNECTION_CODES: ReadonlySet<string> = new Set([UNREACHABLE, 'DISCONNECTED']);
 
 const problemOf = (err: unknown): FileProblem =>
   err instanceof RequestError
@@ -108,9 +111,15 @@ export class FileDoc {
   saving = $state(false);
   /** `files.format` is out (while saving, or Format document). */
   formatting = $state(false);
-  saveError = $state<string | null>(null);
+  /** Why the last save (or Keep mine) didn't go through; the tab says it (`saveProblemText`). */
+  saveError = $state<FileProblem | null>(null);
   /** Why the last save wasn't formatted, or what Format document found (shown quietly). */
   formatNote = $state<string | null>(null);
+  /**
+   * The chat moved to another machine while this file had unsaved edits: they
+   * were made to the copy on the machine before, and are saved on this one.
+   */
+  moved = $state(false);
   /**
    * Bumped whenever the text is replaced from outside the editor (a load, a
    * reload, Revert): the editor shows the new text.
@@ -147,9 +156,14 @@ export class FileDoc {
   private noticeWhileLoading: { version: string | null } | null = null;
   /** Reload was asked for: the read out replaces the text even over edits. */
   private replaceWanted = false;
-  private readonly api: () => Api | null;
+  /**
+   * Bumped when the file's machine changes (`moveTo`): a read sent before
+   * answers for the old machine's file, and is dropped.
+   */
+  private machineGen = 0;
+  private api: () => Api | null;
   private readonly ask: Ask;
-  private readonly canFormat: () => boolean;
+  private canFormat: () => boolean;
   private readonly formatOnSave: () => boolean;
   private readonly formatWaitMs: number;
   /** The editor while the tab is shown. */
@@ -236,15 +250,92 @@ export class FileDoc {
    * a change may have come while nobody watched); a newer one is handled as
    * a change on disk.
    */
-  revalidate = async (): Promise<void> => {
+  revalidate = (): Promise<void> => this.revalidateOnce();
+
+  /** One check at a time, and at most one more queued (reconnects can come in a row). */
+  private readonly revalidateOnce = coalesced(() => this.check());
+
+  private check = async (): Promise<void> => {
     const api = this.api();
     if (!api || this.status !== 'ready' || this.saving || this.loading) return;
+    const gen = this.machineGen;
+    const version = this.version;
+    // Saved, moved or read meanwhile: the answer is about a file that isn't the one shown.
+    const stale = (): boolean =>
+      gen !== this.machineGen ||
+      version !== this.version ||
+      this.saving ||
+      this.loading !== null ||
+      this.status !== 'ready';
     try {
       const now = await api.request('files.read', { sessionId: this.sessionId, path: this.path });
-      if (now.version !== this.version) this.diskChanged(now.version);
+      if (stale() || now.version === this.version) return;
+      if (this.sameAsBase(now)) {
+        // Another version of the very text the edits apply to (a copy on
+        // another machine, a touched file): the next Save writes over it.
+        this.version = now.version;
+        return;
+      }
+      this.diskChanged(now.version);
     } catch (err) {
+      if (stale()) return;
       if (err instanceof RequestError && err.code === FILES_ERRORS.notFound) this.diskChanged(null);
     }
+  };
+
+  /** `c` is the text the edits apply to, as it was read (nothing to tell the user). */
+  private sameAsBase = (c: FileContent): boolean =>
+    this.disk === 'same' &&
+    this.overwrite === undefined &&
+    this.kind === 'text' &&
+    c.kind === 'text' &&
+    !c.lossy &&
+    !this.lossy &&
+    c.eol === this.eol &&
+    toLf(c.content) === this.base;
+
+  /**
+   * The chat's machine connected (again): a file that couldn't be read is
+   * read now; one that was is checked against the file there (unsaved edits
+   * stay, and a newer file shows "Changed on disk").
+   */
+  reconnected = async (): Promise<void> => {
+    if (this.saveError && CONNECTION_CODES.has(this.saveError.code)) this.saveError = null;
+    // A read still out (sent before): this comes after it.
+    if (this.loading) await this.loading;
+    if (this.status === 'error') {
+      // Never over unsaved text: only a file that couldn't be read at all is read again.
+      if (!this.dirty && this.error && CONNECTION_CODES.has(this.error.code)) await this.load();
+      return;
+    }
+    await this.revalidate();
+  };
+
+  /**
+   * The chat moved to another machine (spec: files follow the chat's tab):
+   * the file is read and saved there from now on. Unsaved edits stay, and are
+   * checked against the copy there (`revalidate`): the same text saves over
+   * it, another one or none shows the bar.
+   */
+  moveTo = (o: { api: () => Api | null; canFormat: () => boolean }): void => {
+    this.api = o.api;
+    this.canFormat = o.canFormat;
+    // What was known of the file there (Keep mine, the bar, a save's problem)
+    // was the old machine's; the copy here is checked afresh.
+    this.overwrite = undefined;
+    this.disk = 'same';
+    this.saveError = null;
+    this.moved = this.dirty;
+    // A read still out asked the old machine: its answer is dropped, and the
+    // file is read (or checked) here once it is in.
+    this.machineGen++;
+    const reading = this.loading;
+    void (reading ?? Promise.resolve()).then(() =>
+      // Never read yet (a tab not shown): read when shown, as any tab.
+      (this.status === 'error' || (reading && this.status === 'loading')) && !this.dirty
+        ? this.load()
+        : this.reconnected(),
+    );
   };
 
   /** "Changed on disk" → Reload: the file as it is now, the edits dropped. */
@@ -271,7 +362,7 @@ export class FileDoc {
         this.disk = 'deleted';
         return;
       }
-      this.saveError = problemOf(err).message;
+      this.saveError = problemOf(err);
     }
   };
 
@@ -388,7 +479,10 @@ export class FileDoc {
     if (this.formatRun) await this.formatRun;
     if (this.readOnly || this.saving || this.status !== 'ready') return false;
     const api = this.api();
-    if (!api) return false;
+    if (!api) {
+      this.saveError = { code: UNREACHABLE, message: "The chat's machine isn't connected." };
+      return false;
+    }
     let expected = this.version;
     if (this.disk === 'deleted' || this.overwrite === null) {
       const yes = await this.ask({
@@ -435,6 +529,7 @@ export class FileDoc {
       this.dirty = String(this.text) !== text;
       this.disk = 'same';
       this.overwrite = undefined;
+      this.moved = false;
       return true;
     } catch (err) {
       const problem = problemOf(err);
@@ -442,7 +537,7 @@ export class FileDoc {
         this.disk = 'changed';
         this.overwrite = undefined;
       } else {
-        this.saveError = problem.message;
+        this.saveError = problem;
       }
       return false;
     } finally {
@@ -489,14 +584,21 @@ export class FileDoc {
 
   private read = async (quiet: boolean): Promise<void> => {
     const api = this.api();
+    // A file shown already keeps what it shows (and any edits) when a refresh fails.
     if (!api) {
+      if (this.status === 'ready') return;
       this.status = 'error';
       this.error = { code: UNREACHABLE, message: "The chat's machine isn't connected." };
       return;
     }
     if (this.status !== 'ready') this.status = 'loading';
+    const gen = this.machineGen;
+    const version = this.version;
+    // Moved meanwhile (the old machine's file), or saved over a quiet refresh's.
+    const stale = (): boolean => gen !== this.machineGen || (quiet && version !== this.version);
     try {
       const c = await api.request('files.read', { sessionId: this.sessionId, path: this.path });
+      if (stale()) return;
       if (quiet && !this.replaceWanted && this.status === 'ready' && this.dirty) {
         // Typed while the read was out: the typing stays, over the version it applies to.
         if (c.version !== this.version) this.disk = 'changed';
@@ -509,6 +611,7 @@ export class FileDoc {
       this.disk = 'same';
       this.overwrite = undefined;
       this.saveError = null;
+      this.moved = false;
       if (c.kind === 'text') {
         this.base = toLf(c.content);
         this.eol = c.eol;
@@ -525,11 +628,15 @@ export class FileDoc {
       this.revision++;
       this.status = 'ready';
     } catch (err) {
+      if (stale()) return;
       const problem = problemOf(err);
-      if (this.status === 'ready' && problem.code === FILES_ERRORS.notFound) {
-        // Gone while open: what was shown stays, marked deleted.
-        this.disk = 'deleted';
-        this.version = null;
+      if (this.status === 'ready') {
+        // Gone while open: what was shown stays, marked deleted. Any other
+        // failure is only a refresh's: what was shown stays as it is.
+        if (problem.code === FILES_ERRORS.notFound) {
+          this.disk = 'deleted';
+          this.version = null;
+        }
         return;
       }
       this.error = problem;

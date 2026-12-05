@@ -19,7 +19,7 @@
   import { editorColorStyle } from '#lib/editor/palette.js';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
   import type { EditorLink, FileDoc } from '#lib/files/file-doc.svelte.js';
-  import { fileProblemText } from '#lib/files/messages.js';
+  import { fileProblemText, saveProblemText } from '#lib/files/messages.js';
   import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
@@ -331,8 +331,10 @@
     >
       <TriangleAlertIcon class="size-4 shrink-0" aria-hidden="true" />
       <span class="min-w-0 flex-1"
-        ><span class="font-medium">Changed on disk.</span> Someone else saved this file after you opened
-        it.</span
+        >{#if doc.moved}<span class="font-medium">Changed on disk.</span> This chat moved to {machineName},
+          and the file there isn't the one you edited.{:else}<span class="font-medium"
+            >Changed on disk.</span
+          > Someone else saved this file after you opened it.{/if}</span
       >
       <button type="button" class="{barButton} text-foreground" onclick={() => void doc.reload()}
         >Reload</button
@@ -349,15 +351,18 @@
     >
       <FileXIcon class="size-4 shrink-0" aria-hidden="true" />
       <span class="min-w-0 flex-1"
-        ><span class="font-medium">Deleted on disk.</span>
-        {doc.readOnly ? '' : 'Save creates it again.'}</span
+        >{#if doc.moved}<span class="font-medium">Not on {machineName}.</span> This chat moved there.
+          Save creates the file with your text.{:else}<span class="font-medium"
+            >Deleted on disk.</span
+          >
+          {doc.readOnly ? '' : 'Save creates it again.'}{/if}</span
       >
       <button type="button" class="{barButton} text-foreground" onclick={onClose}>Close tab</button>
     </div>
   {/if}
   {#if doc.saveError}
     <p class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
-      Not saved: {doc.saveError}
+      Not saved: {saveProblemText(doc.saveError, machineName)}
     </p>
   {/if}
   {#if doc.formatNote}

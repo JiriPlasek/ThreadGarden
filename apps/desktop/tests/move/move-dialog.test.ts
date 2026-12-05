@@ -393,6 +393,32 @@ describe('the Move dialog', () => {
     );
   });
 
+  it('a busy reason this app does not know (a newer machine): says busy, End session checks again', async () => {
+    let busy: string | null = 'naptime';
+    const { dialog, server } = await openDialog({
+      source: {
+        'move.check': () => ({ cwd: 'C:\\work\\threadgarden', busy, git: CLEAN }),
+        'chat.end': () => {
+          busy = null;
+          return {};
+        },
+      },
+    });
+    expect(await within(dialog).findByText('The chat is busy on This PC.')).toBeTruthy();
+    expect(within(dialog).queryByText("The chat isn't busy.")).toBeNull();
+    expect(
+      (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End session' }));
+    await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
+    expect(server.calls('chat.interrupt')).toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+  });
+
   it('a running ! command says so; Stop stops the command and checks again', async () => {
     let busy: 'command' | null = 'command';
     const { dialog, server, app } = await openDialog({
