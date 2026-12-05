@@ -318,6 +318,28 @@ export class FileIndex {
     return rank(listing.entries, q.replaceAll('\\', '/'), limit);
   }
 
+  /**
+   * The files whose path is `rel` or ends with `/rel` (whole parts: never
+   * `a/bcomponents/X.tsx` for `components/X.tsx`), from the same listing as
+   * `suggest`: `rel` itself first, then the fewest parts, the shortest, by
+   * code unit. Folders never match.
+   */
+  async endingWith(cwd: string, rel: string, limit: number): Promise<string[]> {
+    if (rel === '' || limit <= 0) return [];
+    const listing = await this.listing(cwd);
+    if (!listing) return [];
+    const tail = `/${rel}`;
+    const found: string[] = [];
+    for (const e of listing.entries) {
+      if (!e.dir && (e.path === rel || e.path.endsWith(tail))) found.push(e.path);
+    }
+    const parts = (p: string): number => p.split('/').length;
+    found.sort(
+      (a, b) => parts(a) - parts(b) || a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
+    );
+    return found.slice(0, limit);
+  }
+
   private async listing(cwd: string): Promise<Listing | null> {
     const key = cacheKey(cwd);
     const hit = this.cache.get(key);

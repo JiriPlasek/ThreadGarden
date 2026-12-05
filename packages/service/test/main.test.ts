@@ -115,6 +115,7 @@ describe('startService', () => {
         'title-suggest',
         'files',
         'files-format',
+        'files-resolve',
       ],
     });
     const renamed = (await rpc(svc.port, svc.token, 'machine.rename', { name: ' Den ' })) as {

@@ -11,6 +11,7 @@ import {
   CONTINUATION_CAPABILITY,
   FILES_CAPABILITY,
   FILES_FORMAT_CAPABILITY,
+  FILES_RESOLVE_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -370,8 +371,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
-  // Files in a chat (protocol 17) need chats to find the folders of; formatting them too.
-  const filesCapability = opts.adapter ? [FILES_CAPABILITY, FILES_FORMAT_CAPABILITY] : [];
+  // Files in a chat (protocol 17) need chats to find the folders of; formatting
+  // and finding them by their path ending too.
+  const filesCapability = opts.adapter
+    ? [FILES_CAPABILITY, FILES_FORMAT_CAPABILITY, FILES_RESOLVE_CAPABILITY]
+    : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
   /** A worker in WSL: only a headless machine is ever one. */

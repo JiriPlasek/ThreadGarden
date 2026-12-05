@@ -198,3 +198,50 @@ describe('FileIndex', () => {
     expect(cacheKey('/a/b/', 'linux')).toBe('/a/b/');
   });
 });
+
+describe('FileIndex.endingWith', () => {
+  it('finds the files whose path ends with whole parts, the shortest first', async () => {
+    const idx = new FileIndex({
+      lister: fixed([
+        'a/b/components/X.tsx',
+        'a/bcomponents/X.tsx',
+        'web/components/X.tsx',
+        'web/components/X.tsx.bak',
+        'web/components/AX.tsx',
+      ]),
+    });
+    expect(await idx.endingWith('/p', 'components/X.tsx', 20)).toEqual([
+      'web/components/X.tsx',
+      'a/b/components/X.tsx',
+    ]);
+  });
+
+  it('puts the path itself first when it is there', async () => {
+    const idx = new FileIndex({ lister: fixed(['libs/pay/src/X.tsx', 'X.tsx']) });
+    expect(await idx.endingWith('/p', 'X.tsx', 20)).toEqual(['X.tsx', 'libs/pay/src/X.tsx']);
+  });
+
+  it('answers nothing for no match, a folder, or an empty path', async () => {
+    const idx = new FileIndex({ lister: fixed(['src/lib/a.ts']) });
+    expect(await idx.endingWith('/p', 'b.ts', 20)).toEqual([]);
+    expect(await idx.endingWith('/p', 'lib', 20)).toEqual([]);
+    expect(await idx.endingWith('/p', '', 20)).toEqual([]);
+  });
+
+  it('stops at the limit', async () => {
+    const list = Array.from({ length: 30 }, (_, i) => `p${String(i).padStart(2, '0')}/a.ts`);
+    const idx = new FileIndex({ lister: fixed(list) });
+    const got = await idx.endingWith('/p', 'a.ts', 20);
+    expect(got).toHaveLength(20);
+    expect(got[0]).toBe('p00/a.ts');
+  });
+
+  it('walks a folder that is not a git repo', async () => {
+    const root = tmp();
+    put(root, 'apps/web/components/PaymentDetailsDialog.tsx');
+    put(root, 'node_modules/x/components/PaymentDetailsDialog.tsx');
+    expect(
+      await new FileIndex().endingWith(root, 'components/PaymentDetailsDialog.tsx', 20),
+    ).toEqual(['apps/web/components/PaymentDetailsDialog.tsx']);
+  });
+});
