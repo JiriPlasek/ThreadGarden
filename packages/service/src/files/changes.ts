@@ -253,6 +253,11 @@ export type ChatFilesDeps = {
    */
   revision?(sessionId: string): string | undefined;
   onError?(err: unknown, context: string): void;
+  /**
+   * A live call that may have made a file in `cwd` (a `Write`, a Codex add or
+   * move) has its result: lists of the folder's files are out of date.
+   */
+  onFileWritten?(cwd: string): void;
   platform?: NodeJS.Platform;
   /** Bytes of baselines a chat keeps (default 200 MB). */
   maxBaselineBytes?: number;
@@ -280,6 +285,8 @@ export class ChatFiles {
    * snapshot could run after the first edit and keep its result.
    */
   private readonly firstLive = new Map<string, string>();
+  /** Live calls that may make a file, by tool use id: their chat's folder. */
+  private readonly making = new Map<string, string>();
 
   /** Everything under way (git runs, snapshots, start records), for `close`. */
   private readonly running = new Set<Promise<unknown>>();
@@ -862,6 +869,12 @@ export class ChatFiles {
           .filter(Boolean);
         // An edit's result (it may have failed): "edited" is read again.
         if (ids.some((id) => this.seen.has(id))) this.bumpLive(sessionId);
+        for (const id of ids) {
+          const folder = this.making.get(id);
+          if (folder === undefined) continue;
+          this.making.delete(id);
+          this.deps.onFileWritten?.(folder);
+        }
         if (ids[0] && isRec(m.tool_use_result)) {
           this.noteRecord(sessionId, cwd, ids[0], m.tool_use_result);
         }
@@ -894,6 +907,13 @@ export class ChatFiles {
           }))
         : [];
     if (targets.length > 0) this.bumpLive(sessionId);
+    const makes =
+      claude?.op === 'write' ||
+      (name === CODEX_PATCH && codexChanges(input).some((c) => c.kind === 'add' || c.movePath));
+    if (makes && id) {
+      if (this.making.size >= CLAIMS_KEPT) this.making.clear();
+      this.making.set(id, cwd);
+    }
     for (const t of targets) {
       const rel = t.path ? transcriptRel(t.path, this.liveRoots(cwd), this.platform) : null;
       if (rel === null || this.isWorktreePath(rel)) continue;

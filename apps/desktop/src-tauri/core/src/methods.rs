@@ -447,6 +447,7 @@ pub const REFUSED: &[&str] = &[
     "files.baseline",
     "files.watch",
     "files.format",
+    "files.resolve",
     "files.blame",
     // Signing in to Claude happens on a machine's own Claude Code: the phone's own core has none.
     "claude.account",

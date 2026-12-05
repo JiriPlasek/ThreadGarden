@@ -12,6 +12,7 @@ import {
   FILES_BLAME_CAPABILITY,
   FILES_CAPABILITY,
   FILES_FORMAT_CAPABILITY,
+  FILES_RESOLVE_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -371,9 +372,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
-  // Files in a chat (protocol 17) need chats to find the folders of; formatting and blame too.
+  // Files in a chat (protocol 17) need chats to find the folders of; formatting,
+  // finding them by their path ending and blame too.
   const filesCapability = opts.adapter
-    ? [FILES_CAPABILITY, FILES_FORMAT_CAPABILITY, FILES_BLAME_CAPABILITY]
+    ? [FILES_CAPABILITY, FILES_FORMAT_CAPABILITY, FILES_RESOLVE_CAPABILITY, FILES_BLAME_CAPABILITY]
     : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
@@ -518,6 +520,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let db: Db | undefined;
   /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
   let closeFiles: (() => Promise<void>) | undefined;
+  /** The project file lists behind `@` mentions, quick open, links and search. */
+  const fileIndex = new FileIndex();
   let power: PowerHub | undefined;
   /** Messages waiting for paired machines that are away (protocol 11; with a database). */
   let away: AwayDeliverer | undefined;
@@ -1087,6 +1091,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           const slot = live ? Math.floor(clock() / LIVE_EDITED_MS) : '';
           return `${opened.getSession(id)?.lastModified ?? ''}:${slot}`;
         },
+        // A file a live turn made is found by a link to it at once.
+        onFileWritten: (cwd) => fileIndex.invalidate(cwd),
         onError,
       });
       closeFiles = () => chatFiles.close();
@@ -1634,7 +1640,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     }
 
     registerFileHandlers(router, {
-      index: new FileIndex(),
+      index: fileIndex,
       ...(filesDeps ? { files: filesDeps } : {}),
     });
     registerExternalHandlers(router, {

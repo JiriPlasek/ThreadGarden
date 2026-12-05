@@ -115,6 +115,7 @@ describe('startService', () => {
         'title-suggest',
         'files',
         'files-format',
+        'files-resolve',
         'files-blame',
       ],
     });
