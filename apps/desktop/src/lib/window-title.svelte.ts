@@ -1,6 +1,6 @@
 /**
  * The desktop window's title names the chat in front: the active tab's, or
- * the focused pane's when chats are side by side ("‹chat› — Threadgarden").
+ * the focused group's when chats are in groups ("‹chat› — Threadgarden").
  * Plain "Threadgarden" without one (no tabs, the Analytics view, a title not
  * known yet). The phone has no window title.
  */

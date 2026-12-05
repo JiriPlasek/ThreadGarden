@@ -120,8 +120,8 @@
     if (!path || !t) return;
     chose = true;
     open = false;
-    // Editor groups will open it in the chat's last editor group (`openFromChat`).
-    const id = t.workspace.open({ kind: 'file', path });
+    // In the editor group last used, else beside the chat (a tab open comes forward).
+    const id = t.workspace.openFromChat({ kind: 'file', path });
     editorFocus.doc = t.workspace.doc(id) ?? null;
   };
 

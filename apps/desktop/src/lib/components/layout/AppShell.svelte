@@ -31,7 +31,6 @@
   import IconButton from './IconButton.svelte';
   import PlacesColumn from './PlacesColumn.svelte';
   import Resizable from './Resizable.svelte';
-  import TabsBar from './TabsBar.svelte';
 
   /**
    * Main window (spec §6.1): places | chat list | open chat with tabs, and the
@@ -184,7 +183,6 @@
         {/if}
 
         <main class="flex min-w-0 flex-1 flex-col">
-          <TabsBar />
           <ChatPane />
         </main>
       </div>

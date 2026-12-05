@@ -54,6 +54,23 @@ describe('quick open (Ctrl+P)', () => {
     await waitFor(() => expect(document.activeElement).toBe(editors.at(-1)!.textarea));
   });
 
+  it('opens the file in the editor group last used, not beside the chat', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { workspace } = await withQuickOpen();
+    workspace.open({ kind: 'file', path: 'src/b.ts' });
+    workspace.splitTab('file:src/b.ts', 'right');
+    const editorGroup = workspace.layout.groupOf('file:src/b.ts');
+    // Typing in the chat: its group has the focus.
+    workspace.activate('chat');
+    await ctrlP();
+    await waitFor(() => expect(options()).toContain('src/a.ts'));
+    await user.type(input(), 'a.ts');
+    await waitFor(() => expect(options()).toEqual(['src/a.ts']));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(workspace.active).toBe('file:src/a.ts'));
+    expect(workspace.layout.groupOf('file:src/a.ts')).toBe(editorGroup);
+  });
+
   it('moves with the arrows and Ctrl+P, and a click opens too', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const { workspace } = await withQuickOpen();

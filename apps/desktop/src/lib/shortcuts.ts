@@ -13,8 +13,8 @@ export type Platform = 'mac' | 'other';
  * out elsewhere (`Cmd+Alt+K`: ⌥⌘K, Alt+K). Other names: `Shift`, `Alt`,
  * `Enter`, `Esc`, `Tab`, `Space`, `Delete`, `Home`, `End`, `PageUp`,
  * `PageDown`, `Up`, `Down`, `Left`, `Right`, the mouse gestures `Click`,
- * `MiddleClick`, `DoubleClick` and `Drag`, or a printable character (`K`,
- * `/`, `?`, `@`, `=`, …).
+ * `MiddleClick`, `DoubleClick` and `Drag`, or a printable character (`K`, `/`, `?`,
+ * `@`, `=`, …).
  */
 export type Key = string;
 export type Combo = readonly Key[];
@@ -73,12 +73,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Close a dialog or menu',
   },
 
-  // Tabs — TabsBar (and, while a file or diff tab is shown, ChatTabRow's row).
+  // Tabs — ChatPane's keys, TabsBar and ChatTabRow (each group's tab row), TabDrag.
   {
     id: 'tab-close',
     group: 'Tabs',
     combos: [['Mod', 'W']],
-    description: 'Close the active tab (the file or diff tab when one is in front)',
+    description:
+      "Close the focused group's active tab (a chat's file or diff tab when one is in front)",
   },
   {
     id: 'tab-close-click',
@@ -90,13 +91,15 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'tab-next',
     group: 'Tabs',
     combos: [['Ctrl', 'Tab']],
-    description: "Next tab (of the chat's own tabs while a file or diff tab is in front)",
+    description:
+      "Next tab of the focused group (the chat's own while a file or diff tab is in front)",
   },
   {
     id: 'tab-previous',
     group: 'Tabs',
     combos: [['Ctrl', 'Shift', 'Tab']],
-    description: "Previous tab (of the chat's own tabs while a file or diff tab is in front)",
+    description:
+      "Previous tab of the focused group (the chat's own while a file or diff tab is in front)",
   },
   {
     id: 'tab-arrows',
@@ -117,7 +120,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
       ['Ctrl', 'Shift', 'Left'],
       ['Ctrl', 'Shift', 'Right'],
     ],
-    description: 'Move the focused tab left or right',
+    description: 'Move the focused tab left or right in its group',
   },
   {
     id: 'tab-delete',
@@ -126,16 +129,37 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Close the focused tab',
   },
   {
-    id: 'tab-pick',
+    id: 'tab-drag',
     group: 'Tabs',
-    combos: [['Mod', 'Click']],
-    description: "Pick tabs to show side by side (two or three chats, or a chat's own tabs)",
+    combos: [['Drag']],
+    description:
+      "Drag a tab to a group's edge to split, to its middle or its tab row to move it there (Esc cancels)",
   },
   {
-    id: 'tab-pick-clear',
+    id: 'group-split',
     group: 'Tabs',
-    combos: [['Esc']],
-    description: 'Drop the picked tabs',
+    combos: [['Mod', '\\']],
+    description: "Split right: the chat's active tab into a new group beside it",
+  },
+  {
+    id: 'group-move',
+    group: 'Tabs',
+    combos: [
+      ['Mod', 'Alt', 'Left'],
+      ['Mod', 'Alt', 'Right'],
+    ],
+    description: "Move the chat's active tab to the previous or next group",
+  },
+  {
+    id: 'group-focus',
+    group: 'Tabs',
+    combos: [
+      ['Mod', '1'],
+      ['Mod', '2'],
+      ['Mod', '3'],
+      ['Mod', '4'],
+    ],
+    description: "Focus the chat's first, second, third or fourth group",
   },
 
   // Chat list — ChatList.
@@ -555,6 +579,12 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Narrow or widen a column (focus on its divider; with Shift in bigger steps)',
   },
   {
+    id: 'resize-arrows-vertical',
+    group: 'Interface',
+    combos: [['Up'], ['Down']],
+    description: 'Make the groups above and below smaller or larger (focus on their divider)',
+  },
+  {
     id: 'resize-ends',
     group: 'Interface',
     combos: [['Home'], ['End']],
@@ -570,7 +600,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'split-equal',
     group: 'Interface',
     combos: [['DoubleClick']],
-    description: 'Make the panes side by side equal (on a divider between them)',
+    description: 'Make the groups beside each other equal (on a divider between them)',
   },
 ];
 

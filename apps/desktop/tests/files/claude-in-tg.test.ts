@@ -2,6 +2,7 @@ import { wrapSnippet, type ChatItem } from '@threadgarden/protocol';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHAT_TAB } from '../../src/lib/state/workspaces.svelte';
 import { openFile, openPanel, renderChat } from './chat-harness';
 import { diffs, editors, resetFakes } from './fake-editor';
 
@@ -58,6 +59,25 @@ describe('suggestion cards', () => {
     expect(screen.queryByRole('tablist', { name: 'Chat and files' })).toBeNull();
     await user.click(card);
     await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'a.ts' })).toBeTruthy());
+    await waitFor(() => expect(editors.at(-1)?.revealed).toEqual([{ from: 1, to: 1 }]));
+  });
+
+  it('with the chat and a file in groups, a card opens its file in the file group', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { workspace } = await renderChat({
+      items: [call('c1', 'suggest_open', { path: 'src/a.ts', line: 1, endLine: 1 })],
+    });
+    workspace.open({ kind: 'file', path: 'README.md' });
+    workspace.splitTab('file:README.md', 'right');
+    workspace.activate(CHAT_TAB);
+    await user.click(await screen.findByRole('button', { name: /Open src\/a\.ts:1/ }));
+    const fileGroup = await screen.findByRole('tablist', { name: 'Chat and files, group 2' });
+    await waitFor(() => expect(within(fileGroup).getByRole('tab', { name: 'a.ts' })).toBeTruthy());
+    const chatGroup = screen.getByRole('tablist', { name: 'Chat and files, group 1' });
+    expect(within(chatGroup).queryByRole('tab', { name: 'a.ts' })).toBeNull();
+    expect(workspace.layout.groupOf('file:src/a.ts')).toBe(
+      workspace.layout.groupOf('file:README.md'),
+    );
     await waitFor(() => expect(editors.at(-1)?.revealed).toEqual([{ from: 1, to: 1 }]));
   });
 

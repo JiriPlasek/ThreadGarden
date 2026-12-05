@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ServiceDialogs from '../../src/lib/components/ServiceDialogs.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import { ACTIVITY_KEY, FILES_KEY } from '../../src/lib/state/settings.svelte';
-import { here } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
 import {
   KEY,
@@ -190,16 +189,16 @@ describe('file tabs', () => {
     expect(project.files['src/a.ts']).toBe('export const a = 2;\n');
   });
 
-  it('leaves Ctrl+S to the focused pane when chats are side by side', async () => {
+  it('leaves Ctrl+S to the focused group when chats are in groups', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const { server, app } = await renderChat();
     await openPanel(user);
     const ed = await openFile(user, 'README.md');
     typeInto(ed.textarea, '# Mine\n');
 
-    // Another chat side by side, focused: this one is in the other pane.
+    // Another chat in a group beside it, focused: this one is in the other group.
     app.tabs.openTab('s2');
-    app.tabs.sideBySide([KEY, here('s2')]);
+    app.tabs.splitTab('s2', 'right');
     expect(app.tabs.inUnfocusedPane(KEY)).toBe(true);
     await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
     await new Promise((r) => setTimeout(r, 20));

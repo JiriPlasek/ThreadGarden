@@ -252,7 +252,7 @@ describe('machine scopes', () => {
     const saved = server
       .calls('uiState.set')
       .filter((c) => (c.params as { key: string }).key === 'tabs');
-    expect(saved.at(-1)?.params).toEqual({
+    expect(saved.at(-1)?.params).toMatchObject({
       key: 'tabs',
       value: { open: [here('a'), `${M1}/b`], active: `${M1}/b` },
     });

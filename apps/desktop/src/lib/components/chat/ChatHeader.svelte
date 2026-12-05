@@ -132,7 +132,7 @@
   };
   /**
    * F2 renames the open chat, unless the chat list's cursor took it first (or a popup is open).
-   * Side by side, the focused pane's chat (the active one).
+   * In groups, the focused group's chat (the active one).
    */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!summary || !isChatRenameKey(e)) return;
