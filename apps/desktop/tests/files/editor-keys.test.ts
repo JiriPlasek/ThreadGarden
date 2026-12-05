@@ -4,8 +4,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import KeyboardShortcutsDialog from '../../src/lib/components/KeyboardShortcutsDialog.svelte';
+import AppShell from '../../src/lib/components/layout/AppShell.svelte';
 import { withoutVsCodeKeys } from '../../src/lib/editor/vscode-keys';
-import { SHORTCUTS, combosFor, type Combo, type Platform } from '../../src/lib/shortcuts';
+import { SHORTCUTS, combosFor, onLayout, type Combo, type Platform } from '../../src/lib/shortcuts';
 import { setup } from '../layout/harness';
 import { mountEditor, type Mods } from './real-editor';
 
@@ -258,6 +259,38 @@ describe('no key does two things', () => {
       ['Ctrl-Shift-[', 'Cmd-Alt-[', undefined, undefined],
       ['Mod-Alt-ArrowUp', undefined, undefined, undefined],
     ]);
+  });
+
+  it('on a Czech layout Ctrl+/ types "-", and the editor still takes it: the interface keeps its size', async () => {
+    // The app's own keys go by the character (`event.key`), the editor's by the
+    // key's place: named as a Czech layout types them, Ctrl+/ is Ctrl+-.
+    const CZECH = new Map([
+      ['Slash', '-'],
+      ['BracketLeft', 'ú'],
+      ['BracketRight', ')'],
+      ['Backslash', '¨'],
+      ['Period', '.'],
+      ['Comma', ','],
+      ['KeyK', 'k'],
+    ]);
+    const WINDOW = ['Global', 'Tabs', 'Files', 'Interface'];
+    const same = (a: Combo, b: Combo) => a.length === b.length && a.every((k) => b.includes(k));
+    const czech = editorCombos('other').map((c) => onLayout(c, CZECH));
+    const shared = SHORTCUTS.filter((s) => WINDOW.includes(s.group))
+      .filter((s) => s.combos.some((c) => czech.some((d) => same(c, d))))
+      .map((s) => s.id);
+    expect(shared).toEqual(['scale-down']);
+
+    const env = await setup();
+    render(AppShell, { context: env.context });
+    const e = await mountEditor(TS, { cursor: 0 });
+    e.press('Slash', CTRL, '-');
+    expect(e.text()).toBe('// const a = 1;\nconst b = a;\n');
+    await tick();
+    expect(env.app.settings.scale).toBe(1);
+    // Outside the editor it is still the interface's Ctrl+-.
+    await fireEvent.keyDown(document.body, { key: '-', code: 'Slash', ctrlKey: true });
+    expect(env.app.settings.scale).toBe(0.9);
   });
 
   it("the app's own keys pass through the editor (quick open, close, the tab switcher)", async () => {
