@@ -18,6 +18,7 @@ import {
   row,
   tree,
   typeInto,
+  type Project,
 } from './chat-harness';
 import { diffs, editorGate, editors, resetFakes } from './fake-editor';
 
@@ -135,6 +136,87 @@ describe('Files panel', () => {
     // A section folds away.
     await user.click(edited);
     expect(edited.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  describe('a change undone', () => {
+    const editedA = () => screen.queryAllByRole('button', { name: 'Changes to src/a.ts, edited' });
+    /** src/a.ts put back: off both lists; src/new.ts still new. */
+    const undo = (project: Project) => {
+      project.files['src/a.ts'] = 'export const a = 0;\n';
+      project.edited = [];
+      project.sinceStart!.files = [{ path: 'src/new.ts', change: 'added', at: 3 }];
+    };
+
+    it('watches the files the lists show, and drops one once a change on disk undoes it', async () => {
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      const { server, project } = await renderChat();
+      await openPanel(user);
+      await waitFor(() => expect(editedA()).toHaveLength(2));
+      // Watched for the lists, not as open tabs.
+      await waitFor(() =>
+        expect(server.calls('files.watch').at(-1)?.params).toEqual({
+          sessionId: SID,
+          paths: [],
+          changed: ['src/a.ts', 'src/new.ts'],
+        }),
+      );
+      const asked = server.calls('files.changes').length;
+      undo(project);
+      // Several notices at once: one reload.
+      server.push('files.changed', { sessionId: SID, path: 'src/a.ts', version: 'v1' });
+      server.push('files.changed', { sessionId: SID, path: 'src/a.ts', version: 'v2' });
+      await waitFor(() => expect(editedA()).toHaveLength(0));
+      expect(screen.getByText('No edits yet.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Changes to src/new.ts, new' })).toBeTruthy();
+      expect(server.calls('files.changes')).toHaveLength(asked + 1);
+      await waitFor(() =>
+        expect(server.calls('files.watch').at(-1)?.params).toMatchObject({
+          changed: ['src/new.ts'],
+        }),
+      );
+    });
+
+    it('reloads the lists each time the panel opens', async () => {
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      const { project } = await renderChat();
+      await openPanel(user);
+      await waitFor(() => expect(editedA()).toHaveLength(2));
+      await user.click(screen.getByRole('button', { name: 'Hide files' }));
+      undo(project);
+      await openPanel(user);
+      await waitFor(() => expect(editedA()).toHaveLength(0));
+    });
+
+    it('reloads the lists when a turn ends, and with Refresh', async () => {
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      const { server, project } = await renderChat();
+      await openPanel(user);
+      await waitFor(() => expect(editedA()).toHaveLength(2));
+      server.push('chat.status', { sessionId: SID, seq: 2, status: 'working' });
+      await waitFor(() => expect(screen.getAllByRole('button', { name: /^Stop/ }).length).toBe(1));
+      undo(project);
+      server.push('chat.status', { sessionId: SID, seq: 3, status: 'idle' });
+      await waitFor(() => expect(editedA()).toHaveLength(0));
+
+      project.edited = [{ path: 'src/b.ts', change: 'modified', at: 5 }];
+      await user.click(screen.getByRole('button', { name: 'Refresh files' }));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Changes to src/b.ts, edited' })).toBeTruthy(),
+      );
+    });
+
+    it('an open diff of a file put back says "No changes"', async () => {
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      const { workspace, touch } = await renderChat();
+      await openPanel(user);
+      await user.click(
+        (await screen.findAllByRole('button', { name: /Changes to src\/a.ts/ }))[0]!,
+      );
+      await waitFor(() => expect(workspace.active).toBe('diff:edited:src/a.ts'));
+      await waitFor(() => expect(diffs.at(-1)?.options.after).toBe('export const a = 1;\n'));
+      touch('src/a.ts', 'export const a = 0;\r\n');
+      await waitFor(() => expect(screen.getByText('No changes.')).toBeTruthy());
+    });
   });
 
   it('filters by name across the folder', async () => {
