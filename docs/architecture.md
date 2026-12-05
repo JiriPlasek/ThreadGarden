@@ -1288,8 +1288,19 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   agent reported, else the service's snapshot taken when it saw the first
   live edit start (`file_baselines`, at most 200 MB per chat), else the
   start commit. Edits made while the service wasn't watching only have git.
+  A file back to its baseline is not "edited": the same bytes, or (both
+  text) the same once every CRLF is read as LF, as the diff tab compares
+  them. A new file deleted again is not listed either. A file with no known
+  baseline, or past 5 MB, stays listed. Sizes are compared first, and an
+  answer is kept while the file's size and times stay. "Since start" needs
+  nothing more: git leaves out a file put back.
 - **Watching** (`watch.ts`): each connection names the files it has open per
-  chat. Linux watches each file's folder; Windows and macOS watch the chat's
+  chat, and (`changed`, optional) the files its Files panel lists: these are
+  watched alike, but aren't open tabs (`open_tabs`), a path not allowed is
+  skipped, and they get at most half of the connection's folders. While the
+  panel shows, a change notice for its chat asks for `files.changes` again
+  (once the notices settle, 300 ms); it also asks when the panel opens, when
+  a turn ends, and on Refresh. Linux watches each file's folder; Windows and macOS watch the chat's
   folder once, recursively (a watched folder can't be renamed on Windows, so
   only that one is held). Watches are dropped on disconnect, and when the
   chat ends, moves or is archived; the UI sends its set again. When a
