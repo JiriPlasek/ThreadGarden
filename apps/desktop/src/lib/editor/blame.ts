@@ -434,8 +434,8 @@ const mix = (token: string, percent: number): string =>
 
 const shades = Object.fromEntries(
   [18, 32, 48, 66, 88].map((bar, i) => [
-    `.cm-blame-age-${i}`,
-    { borderLeftColor: mix('--primary', bar), backgroundColor: mix('--primary', i * 2) },
+    `.cm-blame-gutter .cm-gutterElement.cm-blame-age-${i}`,
+    { borderLeftColor: mix('--primary', bar), backgroundColor: mix('--primary', 2 + i * 2) },
   ]),
 );
 
@@ -452,7 +452,7 @@ export const blameTheme: Extension = EditorView.theme({
   },
   '.cm-blame-gutter .cm-gutterElement': {
     boxSizing: 'border-box',
-    width: '13rem',
+    width: '12rem',
     padding: '0 0.5rem 0 0.5rem',
     borderLeft: '3px solid transparent',
     fontFamily: 'var(--font-sans)',
@@ -463,11 +463,11 @@ export const blameTheme: Extension = EditorView.theme({
   '.cm-blame-author': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   '.cm-blame-age': { flexShrink: '0', opacity: '0.8' },
   ...shades,
-  '.cm-blame-uncommitted': {
+  '.cm-blame-gutter .cm-gutterElement.cm-blame-uncommitted': {
     borderLeftColor: mix('--needs-you-500', 80),
     fontStyle: 'italic',
   },
-  '.cm-tooltip.cm-tooltip-above:has(.cm-blame-card), .cm-tooltip:has(.cm-blame-card)': {
+  '.cm-tooltip:has(.cm-blame-card)': {
     boxShadow: '0 4px 16px rgb(0 0 0 / 0.18)',
   },
   '.cm-blame-card': {
