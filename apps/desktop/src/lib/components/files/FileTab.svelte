@@ -8,6 +8,7 @@
   import TextWrapIcon from '@lucide/svelte/icons/text-wrap';
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
   import MessageSquarePlusIcon from '@lucide/svelte/icons/message-square-plus';
+  import XIcon from '@lucide/svelte/icons/x';
   import { untrack } from 'svelte';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
@@ -17,7 +18,7 @@
   import { languageName } from '#lib/editor/names.js';
   import { editorColorStyle } from '#lib/editor/palette.js';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
-  import type { FileDoc } from '#lib/files/file-doc.svelte.js';
+  import type { EditorLink, FileDoc } from '#lib/files/file-doc.svelte.js';
   import { fileProblemText } from '#lib/files/messages.js';
   import { parentOf, showsInFolder, sizeText } from '#lib/files/paths.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
@@ -32,6 +33,8 @@
    * colours. Images show as images; a binary or too large file says so. A
    * change on disk reloads a tab without edits, else shows "Changed on disk"
    * with Reload and Keep mine; a deleted file says so, and Save puts it back.
+   * Save formats first while format on save is on (a note says when it
+   * couldn't); Shift+Alt+F formats, Ctrl/Cmd+K S saves without formatting.
    * The editor (CodeMirror) loads on first use.
    */
   let {
@@ -68,7 +71,7 @@
     if (e) void copyText(e.selectedLines().text).catch(() => {});
   };
 
-  const { settings } = useApp();
+  const { settings, interaction } = useApp();
 
   let host = $state<HTMLDivElement | null>(null);
   let editor = $state.raw<EditorHandle | null>(null);
@@ -98,6 +101,7 @@
     const d = doc;
     let gone = false;
     let made: EditorHandle | null = null;
+    let link: EditorLink | null = null;
     untrack(() => {
       editorProblem = null;
       /** The revision of the text the editor is made with (a reload may land while it's made). */
@@ -116,6 +120,12 @@
             wrap: settings.wrapLines,
             onChange: (text, dirty) => doc.edit(text, dirty),
             onSave: () => void doc.save(),
+            onSaveUnformatted: () => void doc.save({ format: false }),
+            onFormat: () => void doc.format(),
+            onSwitcher: (typed) => {
+              interaction.switcherSeed = typed ?? '';
+              interaction.switcherOpen = true;
+            },
             onCursor: (l, c) => {
               line = l;
               column = c;
@@ -126,6 +136,9 @@
         .then((e) => {
           if (gone) return e.destroy();
           made = e;
+          // A format goes into the editor as one undo step.
+          link = { replaceAll: (text) => e.replaceAll(text) };
+          d.attach(link);
           // Newer text since (a reload): the effect below shows it.
           shown = madeAt;
           e.scrollTop = doc.scrollTop;
@@ -137,6 +150,7 @@
     });
     return () => {
       gone = true;
+      if (link) d.detach(link);
       if (made) {
         d.editorState = made.saveState();
         d.scrollTop = made.scrollTop;
@@ -297,7 +311,8 @@
           disabled={!canSave}
           title="Save · {formatCombos(shortcut('file-save').combos).join(' or ')}"
           aria-keyshortcuts={ariaKeyShortcuts(shortcut('file-save').combos)}
-          onclick={save}>{doc.saving ? 'Saving…' : 'Save'}</button
+          onclick={save}
+          >{doc.saving && doc.formatting ? 'Formatting…' : doc.saving ? 'Saving…' : 'Save'}</button
         >
       {/if}
     </div>
@@ -339,6 +354,20 @@
     <p class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
       Not saved: {doc.saveError}
     </p>
+  {/if}
+  {#if doc.formatNote}
+    <div
+      class="bg-muted/60 text-muted-foreground flex shrink-0 items-center gap-2 py-0.5 pr-1.5 pl-3 text-xs"
+      role="status"
+    >
+      <span class="min-w-0 flex-1">{doc.formatNote}</span>
+      <button
+        type="button"
+        class="hover:bg-muted hover:text-foreground inline-flex size-5 shrink-0 items-center justify-center rounded"
+        aria-label="Dismiss"
+        onclick={doc.dismissFormatNote}><XIcon class="size-3.5" aria-hidden="true" /></button
+      >
+    </div>
   {/if}
   {#if openProblem}
     <p class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">

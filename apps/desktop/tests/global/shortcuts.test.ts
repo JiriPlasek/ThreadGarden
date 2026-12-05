@@ -83,6 +83,9 @@ describe('shortcut list', () => {
     expect(keys('activity-toggle')).toEqual(['Ctrl+.']);
     expect(keys('files-toggle')).toEqual(['Ctrl+Shift+E']);
     expect(keys('file-save')).toEqual(['Ctrl+S']);
+    expect(keys('file-format')).toEqual(['Shift+Alt+F']);
+    // Ctrl+K, then S (VS Code's "save without formatting").
+    expect(keys('file-save-unformatted')).toEqual(['Ctrl+K']);
     expect(keys('file-search')).toEqual(['Ctrl+F']);
     expect(keys('file-goto-line')).toEqual(['Ctrl+G']);
     expect(keys('quick-open')).toEqual(['Ctrl+P']);

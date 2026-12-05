@@ -260,11 +260,11 @@ describe('no key does two things', () => {
     ]);
   });
 
-  it("the app's own keys pass through the editor (quick open, save, close, switcher)", async () => {
+  it("the app's own keys pass through the editor (quick open, close, the tab switcher)", async () => {
+    // Ctrl+K is the editor's own there (Ctrl+K S, `save-keys.ts`), which opens the switcher.
     const e = await mountEditor(TS, { cursor: 0 });
     expect(e.press('KeyP', CTRL).defaultPrevented).toBe(false);
     expect(e.press('KeyW', CTRL).defaultPrevented).toBe(false);
-    expect(e.press('KeyK', CTRL).defaultPrevented).toBe(false);
     expect(e.press('Period', CTRL, '.').defaultPrevented).toBe(false);
   });
 

@@ -55,6 +55,9 @@ export const mountEditor = async (
     wrap: false,
     onChange: () => {},
     onSave: () => {},
+    onSaveUnformatted: () => {},
+    onFormat: () => {},
+    onSwitcher: () => {},
     onCursor: () => {},
   });
   const content = parent.querySelector<HTMLElement>('.cm-content')!;

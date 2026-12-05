@@ -52,6 +52,22 @@ describe('quick switcher', () => {
     await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
   });
 
+  it('opened with a letter already typed (Ctrl+K then a key in the file editor)', async () => {
+    const { app, context } = await setup((server) => {
+      server.handlers['search.quick'] = () => ({ items: [] });
+    });
+    render(QuickSwitcher, { context });
+    app.interaction.switcherSeed = 'r';
+    app.interaction.switcherOpen = true;
+    const input = (await screen.findByRole('combobox', {
+      name: /search chats/i,
+    })) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('r'));
+    expect(app.interaction.switcherSeed).toBe('');
+    await userEvent.type(input, 'e');
+    expect(input.value).toBe('re');
+  });
+
   it('Enter on a chat that is not open opens a new tab', async () => {
     const { app, context } = await setup((server) => {
       server.handlers['search.quick'] = () => ({ items: [hit('z')] });

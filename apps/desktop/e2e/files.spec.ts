@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
@@ -129,20 +129,84 @@ test('a diff tab shows what the chat changed, in one column or side by side', as
 });
 
 /**
- * The app's Mod key as it reads the platform (`detectPlatform`): the device's
- * Windows user agent makes it Ctrl even on a macOS runner.
+ * The modifiers a page expects: the app's Mod follows `detectPlatform` (the test device's
+ * Windows user agent makes it Ctrl even on a macOS runner), CodeMirror's own keys (undo,
+ * End) follow `navigator.platform`, which stays the runner's.
  */
-const modKey = async (page: Page): Promise<string> =>
-  (await page.evaluate(() => {
+const mods = async (page: Page): Promise<{ app: string; editorKeys: string }> => {
+  const [appMac, editorMac] = await page.evaluate(() => {
     const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-    return /mac|iphone|ipad/i.test(nav.userAgentData?.platform || nav.platform);
-  }))
-    ? 'Meta'
-    : 'Control';
+    return [
+      /mac|iphone|ipad/i.test(nav.userAgentData?.platform || nav.platform),
+      /Mac/.test(nav.platform),
+    ];
+  });
+  return { app: appMac ? 'Meta' : 'Control', editorKeys: editorMac ? 'Meta' : 'Control' };
+};
+
+test("Save formats with the project's formatter (one undo step); Ctrl+K S saves without; Ctrl+K alone opens the switcher", async ({
+  page,
+}) => {
+  const file = onDisk('src/index.ts');
+  const before = await readFile(file, 'utf8');
+  // A stand-in Prettier in the sample project: turns double quotes into single ones.
+  const pkg = onDisk('node_modules/prettier');
+  await mkdir(pkg, { recursive: true });
+  await writeFile(
+    path.join(pkg, 'package.json'),
+    JSON.stringify({ name: 'prettier', bin: 'p.js' }),
+  );
+  await writeFile(
+    path.join(pkg, 'p.js'),
+    `let s = ''; process.stdin.on('data', (d) => (s += d)); process.stdin.on('end', () => process.stdout.write(s.replace(/"/g, "'")));`,
+  );
+  await writeFile(onDisk('.prettierrc'), '{}');
+  try {
+    const panel = await openFiles(page);
+    await panel.getByRole('treeitem', { name: 'src' }).click();
+    await panel.getByRole('treeitem', { name: 'index.ts' }).click();
+    await expect(editor(page)).toContainText("console.log(greet('world'));");
+    const tabs = page.getByRole('tablist', { name: 'Chat and files' });
+
+    await editor(page).click();
+    const { app, editorKeys } = await mods(page);
+    await page.keyboard.press(`${editorKeys}+End`);
+    await page.keyboard.type('const q = "formatted";\n');
+    await page.keyboard.press(`${app}+s`);
+    await expect(tabs.getByRole('tab', { name: 'index.ts', exact: true })).toBeVisible();
+    await expect.poll(() => readFile(file, 'utf8')).toContain("const q = 'formatted';");
+    await expect(editor(page)).toContainText("const q = 'formatted';");
+
+    // The format is one undo step: the typed text comes back.
+    await page.keyboard.press(`${editorKeys}+z`);
+    await expect(editor(page)).toContainText('const q = "formatted";');
+    // Ctrl+K, then S: saved as it is, and no quick switcher.
+    await page.keyboard.press(`${app}+k`);
+    await page.keyboard.press('s');
+    await expect.poll(() => readFile(file, 'utf8')).toContain('const q = "formatted";');
+    await expect(editor(page)).toContainText('const q = "formatted";');
+    await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toHaveCount(0);
+
+    // Ctrl+K alone, inside the editor: the quick switcher, after a moment.
+    await page.keyboard.press(`${app}+k`);
+    await expect(page.getByRole('dialog', { name: 'Quick switcher' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    // Ctrl+K and a letter straight away: the letter is in the switcher's search, typing goes on.
+    await editor(page).click();
+    await page.keyboard.press(`${app}+k`);
+    await page.keyboard.type('gr');
+    await expect(page.getByRole('combobox', { name: 'Search chats' })).toHaveValue('gr');
+    await page.keyboard.press('Escape');
+  } finally {
+    await writeFile(file, before);
+    await rm(onDisk('.prettierrc'), { force: true });
+    await rm(pkg, { recursive: true, force: true });
+  }
+});
 
 test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", async ({ page }) => {
   await openFiles(page);
-  const mod = await modKey(page);
+  const mod = (await mods(page)).app;
   await page.keyboard.press(`${mod}+p`);
   const quick = page.getByRole('dialog', { name: 'Open a file' });
   await expect(quick).toBeVisible();
