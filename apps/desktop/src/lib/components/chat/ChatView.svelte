@@ -34,6 +34,7 @@
     supportsMcpConfig,
     supportsCodexFork,
     supportsFiles,
+    supportsFilesDefinition,
     supportsFilesResolve,
     supportsShell,
   } from '#lib/projects.js';
@@ -79,6 +80,8 @@
   import { locate, setChatFiles, type OpenTarget } from './files-context';
   import FilePicker, { type FilePickItem } from '#lib/components/files/FilePicker.svelte';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
+  import { askDefinition, type DefinitionAsk } from '#lib/files/definition-ask.js';
+  import { JumpHistory, type Place } from '#lib/files/jump-history.js';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { forkableMessages } from './forkable';
@@ -1056,10 +1059,54 @@
     return null;
   };
 
-  /** Files to choose one of (a link several files end with), while the picker shows. */
-  let picking = $state.raw<{ items: FilePickItem[]; open: (item: FilePickItem) => void } | null>(
-    null,
-  );
+  /** Files to choose one of (a link several files end with, a name defined in several places). */
+  let picking = $state.raw<{
+    items: FilePickItem[];
+    title?: string;
+    open: (item: FilePickItem) => void;
+  } | null>(null);
+
+  // ── go to definition (desktop) ──────────────────────────────────────────
+
+  /** The chat's way back and forward through its jumps to definitions. */
+  const jumps = new JumpHistory();
+
+  /** Shows a place of the chat's files: its tab comes forward with the cursor there. */
+  const showPlace = (to: Place): void => {
+    openTab({ kind: 'file', path: to.path }, { line: to.line, column: to.column });
+  };
+
+  /** F12 or Ctrl/⌘-click in a file tab: one place opens, several are offered, or a note. */
+  const goToDefinition = async (ask: DefinitionAsk): Promise<string | null> => {
+    const outcome = await askDefinition(scope.api, sessionId, ask, {
+      supported: supportsFilesDefinition(entry),
+      machineName,
+    });
+    if ('note' in outcome) return outcome.note;
+    const from: Place = { path: ask.path, line: ask.line, column: ask.column };
+    const jump = (to: Place): void => {
+      jumps.jumped(from);
+      showPlace(to);
+    };
+    if ('open' in outcome) jump(outcome.open);
+    else {
+      picking = {
+        items: outcome.pick,
+        title: `Definitions of ${ask.name ?? 'this'}`,
+        open: (item) => jump({ path: item.path, line: item.line ?? 1, column: item.column ?? 1 }),
+      };
+    }
+    return null;
+  };
+
+  const goBack = (here: Place): void => {
+    const to = jumps.back(here);
+    if (to) showPlace(to);
+  };
+  const goForward = (here: Place): void => {
+    const to = jumps.forward(here);
+    if (to) showPlace(to);
+  };
 
   /**
    * Add to chat (a file or diff tab): the lines become a badge in this chat's
@@ -1287,6 +1334,9 @@
           onClose={() => void workspace.close(id)}
           focused={() => !tabs.inUnfocusedPane(ref) && workspace.active === id}
           onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
+          onDefinition={isPhone ? undefined : goToDefinition}
+          onBack={goBack}
+          onForward={goForward}
         />
       {/if}
     {:else if t.kind === 'diff'}
@@ -1830,6 +1880,7 @@
 {#if picking}
   <FilePicker
     items={picking.items}
+    title={picking.title}
     onPick={(item) => {
       const open = picking?.open;
       picking = null;

@@ -406,6 +406,32 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: "Add the selected lines (or the cursor's line) to the chat",
   },
   {
+    // Go to definition: FileTab, the editor's `definition.ts` (keys in `definition-keys.ts`).
+    id: 'file-definition',
+    group: 'Files',
+    combos: [['F12']],
+    description: 'Go to the definition of the name at the cursor',
+  },
+  {
+    id: 'file-definition-click',
+    group: 'Files',
+    combos: [['Mod', 'Click']],
+    description: 'Go to the definition of the name clicked (underlined while the key is held)',
+  },
+  {
+    id: 'file-back',
+    group: 'Files',
+    combos: [
+      ['Alt', 'Left'],
+      ['Alt', 'Right'],
+    ],
+    mac: [
+      ['Ctrl', '-'],
+      ['Ctrl', 'Shift', '-'],
+    ],
+    description: 'Go back or forward to where you were before going to a definition',
+  },
+  {
     id: 'file-tree-move',
     group: 'Files',
     combos: [['Up'], ['Down']],

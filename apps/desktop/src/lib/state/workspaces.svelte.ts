@@ -130,8 +130,11 @@ export const namesText = (names: string[]): string => {
   return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
 };
 
-/** Lines of a file to bring into view and mark (a file opened from the chat). */
-export type LineRange = { line: number; endLine?: number };
+/**
+ * Lines of a file to bring into view and mark (a file opened from the chat);
+ * with `column`, the cursor goes to that line and column instead (a definition).
+ */
+export type LineRange = { line: number; endLine?: number; column?: number };
 
 /**
  * One chat's own tabs in editor groups (editor groups spec §1, inside a
@@ -220,7 +223,11 @@ export class Workspace {
    */
   openFromChat = (tab: NewTab, at?: LineRange): string => {
     const id = this.open(tab, { group: this.lastEditorGroup ?? this.layout.groupOf(CHAT_TAB)! });
-    if (at && tab.kind === 'file') this.docs.get(id)?.revealLines(at.line, at.endLine);
+    const doc = at && tab.kind === 'file' ? this.docs.get(id) : undefined;
+    if (at && doc) {
+      if (at.column !== undefined) doc.revealAt(at.line, at.column);
+      else doc.revealLines(at.line, at.endLine);
+    }
     return id;
   };
 

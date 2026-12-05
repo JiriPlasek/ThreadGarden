@@ -5,6 +5,7 @@
  * `editors` and `diffs` hold what was made, newest last.
  */
 import type { DiffOptions, EditorOptions } from '../../src/lib/editor/editor';
+import { definitionKeyOf } from '../../src/lib/editor/definition-keys';
 import { createSaveKeys } from '../../src/lib/editor/save-keys';
 
 export type FakeEditor = {
@@ -19,6 +20,8 @@ export type FakeEditor = {
   destroyed: boolean;
   /** The lines asked to be shown (`revealLines`), in order. */
   revealed: { from: number; to: number }[];
+  /** Where the cursor was put (`revealAt`, a definition), in order. */
+  revealedAt: { line: number; column: number }[];
   /** What `selectedLines` answers (null: the first line). */
   selection: { from: number; to: number; text: string } | null;
 };
@@ -62,6 +65,7 @@ const createEditor = async (o: EditorOptions) => {
     replaced: [],
     destroyed: false,
     revealed: [],
+    revealedAt: [],
     selection: null,
   };
   const changed = (): void =>
@@ -91,12 +95,27 @@ const createEditor = async (o: EditorOptions) => {
     if (addToChatKey(e) && o.onAddToChat) {
       e.preventDefault();
       o.onAddToChat();
+      return;
     }
+    // Go to definition's keys, as the real editor takes them (`definition.ts`).
+    const which = o.onDefinition ? definitionKeyOf(e, 'other') : null;
+    if (which === 'definition') {
+      const before = textarea.value.slice(0, textarea.selectionStart).split('\n');
+      o.onDefinition!(before.length, before.at(-1)!.length + 1);
+    } else if (which === 'back') o.onBack?.();
+    else if (which === 'forward') o.onForward?.();
+    if (which) e.preventDefault();
   });
   o.parent.append(textarea);
   editors.push(made);
   return {
     revealLines: (from: number, to: number) => void made.revealed.push({ from, to }),
+    revealAt: (line: number, column: number) => {
+      made.revealedAt.push({ line, column });
+      const lines = textarea.value.split('\n');
+      const at = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0) + column - 1;
+      textarea.setSelectionRange(at, at);
+    },
     selectedLines: () =>
       made.selection ?? { from: 1, to: 1, text: textarea.value.split('\n')[0] ?? '' },
     setText: (text: string) => void (textarea.value = text),

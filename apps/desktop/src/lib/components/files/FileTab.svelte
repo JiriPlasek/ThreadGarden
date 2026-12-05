@@ -14,7 +14,10 @@
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import EditorMenu from './EditorMenu.svelte';
   import { codeStyles } from '#lib/code-style.svelte.js';
+  import { nameAt } from '#lib/editor/definition-keys.js';
   import { loadEditor, type EditorHandle } from '#lib/editor/load.js';
+  import type { DefinitionAsk } from '#lib/files/definition-ask.js';
+  import type { Place } from '#lib/files/jump-history.js';
   import { languageName } from '#lib/editor/names.js';
   import { editorColorStyle } from '#lib/editor/palette.js';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
@@ -44,6 +47,9 @@
     onClose,
     focused = () => true,
     onAddToChat,
+    onDefinition,
+    onBack,
+    onForward,
   }: {
     doc: FileDoc;
     /** The chat's machine, as the app names it. */
@@ -56,7 +62,46 @@
     focused?: () => boolean;
     /** Add to chat: lines of this file go to the chat's composer (absent: the chat takes none). */
     onAddToChat?: (snippet: ChatSnippet) => void;
+    /**
+     * Go to definition (F12, Ctrl/⌘-click) from a place in this file, with its
+     * unsaved text when it has edits; resolves to a note to show, or null
+     * (absent: the phone, no definitions).
+     */
+    onDefinition?: (ask: DefinitionAsk) => Promise<string | null>;
+    /** Back and forward through the chat's jumps, from where the cursor is. */
+    onBack?: (here: Place) => void;
+    onForward?: (here: Place) => void;
   } = $props();
+
+  /** After this long without an answer, "Finding definition…". */
+  const FINDING_AFTER_MS = 300;
+  /** What the last go to definition says ("No definition found for x."), or that it's looking. */
+  let definitionNote = $state<string | null>(null);
+  let finding = false;
+  let asked = 0;
+
+  const goToDefinition = (l: number, c: number): void => {
+    if (!onDefinition) return;
+    const seq = ++asked;
+    const text = String(doc.text);
+    finding = true;
+    definitionNote = null;
+    const slow = setTimeout(() => {
+      if (seq === asked) definitionNote = 'Finding definition…';
+    }, FINDING_AFTER_MS);
+    void onDefinition({
+      path: doc.path,
+      line: l,
+      column: c,
+      name: nameAt(text, l, c),
+      ...(doc.dirty ? { content: text } : {}),
+    }).then((note) => {
+      clearTimeout(slow);
+      if (seq !== asked) return;
+      finding = false;
+      definitionNote = note;
+    });
+  };
 
   /** The selection (or the cursor's line) as the editor shows it, unsaved edits included. */
   const addToChat = (): void => {
@@ -129,8 +174,17 @@
             onCursor: (l, c) => {
               line = l;
               column = c;
+              // A note about the last go to definition goes once the cursor moves on.
+              if (!finding) definitionNote = null;
             },
             onAddToChat: () => addToChat(),
+            ...(onDefinition
+              ? {
+                  onDefinition: (l: number, c: number) => goToDefinition(l, c),
+                  onBack: () => onBack?.({ path: doc.path, line, column }),
+                  onForward: () => onForward?.({ path: doc.path, line, column }),
+                }
+              : {}),
           });
         })
         .then((e) => {
@@ -193,7 +247,8 @@
     if (!r || !e) return;
     untrack(() => {
       doc.reveal = null;
-      e.revealLines(r.from, r.to);
+      if (r.column !== undefined) e.revealAt(r.from, r.column);
+      else e.revealLines(r.from, r.to);
       // The phone's keyboard would cover the lines.
       if (!isPhone) e.focus();
     });
@@ -458,7 +513,12 @@
         >{doc.eol === 'crlf' ? 'CRLF' : 'LF'}</span
       >
       <span>{doc.lossy ? 'Not UTF-8' : 'UTF-8'}</span>
-      <span class="ml-auto">{languageName(doc.path)}</span>
+      {#if definitionNote}
+        <span class="text-foreground min-w-0 truncate" role="status" title={definitionNote}
+          >{definitionNote}</span
+        >
+      {/if}
+      <span class="ml-auto shrink-0">{languageName(doc.path)}</span>
     </div>
   {/if}
 </div>

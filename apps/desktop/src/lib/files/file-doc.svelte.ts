@@ -133,13 +133,19 @@ export class FileDoc {
   /**
    * Lines to show once the editor is there (a suggestion card or a path link
    * from the chat); the tab clears it when shown. A new object each time, so
-   * the same lines asked again show again.
+   * the same lines asked again show again. With `column`: the cursor goes
+   * there instead (a definition).
    */
-  reveal = $state.raw<{ from: number; to: number } | null>(null);
+  reveal = $state.raw<{ from: number; to: number; column?: number } | null>(null);
 
   /** Asks the tab to scroll to lines `from`…`to` and highlight them. */
   revealLines = (from: number, to = from): void => {
     this.reveal = { from, to: Math.max(from, to) };
+  };
+
+  /** Asks the tab to put the cursor at a 1-based line and column (a definition). */
+  revealAt = (line: number, column: number): void => {
+    this.reveal = { from: line, to: line, column };
   };
 
   /** The text as read (plain line breaks). */
