@@ -277,6 +277,12 @@ export class Workspace {
     ...new Set(this.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [t.path]))),
   ];
 
+  /** The chat's machine connected (again): its files are read, or checked against the files there. */
+  reconnected = (): void => {
+    for (const d of this.docs.values()) void d.reconnected();
+    for (const d of this.diffs.values()) void d.reconnected();
+  };
+
   /** The tabs whose file changed on disk. */
   diskChanged = (path: string, version: string | null): void => {
     for (const t of this.tabs) {
@@ -680,11 +686,13 @@ export class WorkspacesState {
     api.on('files.changed', (e) => {
       this.all.get(`${machineId}/${e.sessionId}`)?.diskChanged(e.path, e.version);
     });
-    // Connected (again): every open file there is watched, whatever was said before.
+    // Connected (again): every open file there is watched, whatever was said
+    // before, and read again (it may have changed meanwhile, or never been read).
     api.onOpen(() => {
       for (const w of this.all.values()) {
-        if (w.machineId === machineId && (w.watched.length > 0 || w.paths().length > 0))
-          this.syncWatch(w, true);
+        if (w.machineId !== machineId) continue;
+        if (w.watched.length > 0 || w.paths().length > 0) this.syncWatch(w, true);
+        w.reconnected();
       }
     });
     api.on('sessions.changed', (e) => {

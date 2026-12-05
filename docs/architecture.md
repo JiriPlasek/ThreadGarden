@@ -1284,7 +1284,10 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   chat. Linux watches each file's folder; Windows and macOS watch the chat's
   folder once, recursively (a watched folder can't be renamed on Windows, so
   only that one is held). Watches are dropped on disconnect, and when the
-  chat ends, moves or is archived; the UI sends its set again.
+  chat ends, moves or is archived; the UI sends its set again. When a
+  machine connects (again), its chats' tabs read what they couldn't read
+  while it was away, and check the rest (a newer file reloads a clean tab,
+  or shows the bar over unsaved edits).
 - **UI**: a Files button next to Activity (Ctrl+Shift+E, Cmd+Shift+E on macOS) opens the Files
   panel (`components/files/FilesPanel.svelte`): the tree, a filter, Show
   hidden, and the two Changed sections. Each chat has its own tab row

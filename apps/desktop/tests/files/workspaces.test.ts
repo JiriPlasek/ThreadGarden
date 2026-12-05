@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { tabLabels } from '../../src/lib/files/paths';
 import { answerQuit } from '../../src/lib/native';
+import { UNREACHABLE } from '../../src/lib/files/file-doc.svelte';
 import { WORKSPACES_KEY, WorkspacesState } from '../../src/lib/state/workspaces.svelte';
 import { fakeApi } from './fake-api';
 
@@ -319,6 +320,66 @@ describe('watching the open files', () => {
     ws.of('mac/s1').open({ kind: 'file', path: 'src/a.ts' });
     await flush();
     expect(mac.calls('files.watch')).toHaveLength(1);
+  });
+
+  /** A workspace on `mac`, which is away until `connect()`; `mac.files` holds its project. */
+  const away = () => {
+    const local = fakeApi();
+    const mac = fakeApi({
+      'files.baseline': () => ({ kind: 'text', content: 'base\n', eol: 'lf', lossy: false }),
+    });
+    let macOn = false;
+    const ws = new WorkspacesState();
+    ws.init(local.api, {
+      apiFor: (id) => (id === 'mac' ? (macOn ? mac.api : null) : local.api),
+      clientFor: (id) => (id === 'mac' ? mac.api : local.api),
+      supports: (id) => id !== 'mac' || macOn,
+      saveDelayMs: 0,
+    });
+    const connect = () => {
+      macOn = true;
+      mac.reopen();
+    };
+    const disconnect = () => void (macOn = false);
+    return { ws, mac, connect, disconnect, w: ws.of('mac/s1') };
+  };
+
+  it('restored tabs of a machine that was away read their files once it connects', async () => {
+    const { w, mac, connect } = away();
+    mac.files.set('src/a.ts', 'one\n');
+    const doc = w.doc(w.open({ kind: 'file', path: 'src/a.ts' }))!;
+    const diff = w.diff(w.open({ kind: 'diff', path: 'src/a.ts', source: 'edited' }))!;
+    await doc.load();
+    await diff.load();
+    expect(doc.status).toBe('error');
+    expect(doc.error?.code).toBe(UNREACHABLE);
+    expect(diff.status).toBe('error');
+    connect();
+    await vi.waitFor(() => expect(doc.status).toBe('ready'));
+    expect(String(doc.text)).toBe('one\n');
+    await vi.waitFor(() => expect(diff.status).toBe('ready'));
+    expect(diff.after).toBe('one\n');
+  });
+
+  it('after a reconnect, open files are checked: a clean one shows the newer file, edits stay with the bar', async () => {
+    const { w, mac, connect, disconnect } = away();
+    mac.files.set('a.ts', 'one\n');
+    mac.files.set('b.ts', 'one\n');
+    connect();
+    const clean = w.doc(w.open({ kind: 'file', path: 'a.ts' }))!;
+    const edited = w.doc(w.open({ kind: 'file', path: 'b.ts' }))!;
+    await clean.load();
+    await edited.load();
+    edited.edit('mine\n');
+    // Changed while the machine was away (no notice came).
+    disconnect();
+    mac.change('a.ts', 'two\n');
+    mac.change('b.ts', 'two\n');
+    connect();
+    await vi.waitFor(() => expect(String(clean.text)).toBe('two\n'));
+    await vi.waitFor(() => expect(edited.disk).toBe('changed'));
+    expect(String(edited.text)).toBe('mine\n');
+    expect(edited.dirty).toBe(true);
   });
 
   it('a chat moved where it already has tabs keeps those (and their edits), and adds its own', async () => {

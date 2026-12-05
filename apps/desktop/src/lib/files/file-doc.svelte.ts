@@ -24,6 +24,8 @@ export type FileProblem = { code: string; message: string };
 
 /** No client for the chat's machine: it isn't connected. */
 export const UNREACHABLE = 'UNREACHABLE';
+/** What a file couldn't be read for that its machine connecting again mends. */
+export const CONNECTION_CODES: ReadonlySet<string> = new Set([UNREACHABLE, 'DISCONNECTED']);
 
 const problemOf = (err: unknown): FileProblem =>
   err instanceof RequestError
@@ -271,6 +273,19 @@ export class FileDoc {
     toLf(c.content) === this.base;
 
   /**
+   * The chat's machine connected (again): a file that couldn't be read is
+   * read now; one that was is checked against the file there (unsaved edits
+   * stay, and a newer file shows "Changed on disk").
+   */
+  reconnected = async (): Promise<void> => {
+    if (this.status === 'error') {
+      if (this.error && CONNECTION_CODES.has(this.error.code)) await this.load();
+      return;
+    }
+    await this.revalidate();
+  };
+
+  /**
    * The chat moved to another machine (spec: files follow the chat's tab):
    * the file is read and saved there from now on. Unsaved edits stay, and are
    * checked against the copy there (`revalidate`): the same text saves over
@@ -286,7 +301,7 @@ export class FileDoc {
     this.saveError = null;
     this.moved = this.dirty;
     if (this.status === 'error') void this.load();
-    else void this.revalidate();
+    else void this.reconnected();
   };
 
   /** "Changed on disk" → Reload: the file as it is now, the edits dropped. */

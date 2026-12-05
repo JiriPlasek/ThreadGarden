@@ -6,7 +6,7 @@ import {
 } from '@threadgarden/protocol';
 import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
-import { UNREACHABLE, type FileProblem } from './file-doc.svelte';
+import { CONNECTION_CODES, UNREACHABLE, type FileProblem } from './file-doc.svelte';
 import { baseName } from './paths';
 
 const toLf = (s: string): string => s.replace(/\r\n?/g, '\n');
@@ -72,6 +72,15 @@ export class DiffDoc {
 
   ensure = (): Promise<void> =>
     this.status === 'ready' || this.loading ? (this.loading ?? Promise.resolve()) : this.load();
+
+  /** The chat's machine connected (again): a diff that couldn't be read is read now, one that was gets its new side. */
+  reconnected = async (): Promise<void> => {
+    if (this.status === 'error') {
+      if (this.error && CONNECTION_CODES.has(this.error.code)) await this.load();
+      return;
+    }
+    await this.reloadCurrent();
+  };
 
   /** The file changed on disk: its new side. */
   reloadCurrent = async (): Promise<void> => {
