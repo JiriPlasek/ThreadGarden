@@ -4,11 +4,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import {
+  FILES_BLAME_CAPABILITY,
   FILES_CAPABILITY,
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
   PROTOCOL_VERSION,
   type FileChanges,
+  type FileBlame,
   type FileContent,
   type FileListing,
 } from '@threadgarden/protocol';
@@ -24,7 +26,7 @@ import { Router, type HandlerCtx } from '../../src/server/router.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { eventually, TestClient } from '../e2e/ws-client.js';
-import { put, tmpProject } from '../files/helpers.js';
+import { commitAll, hasGit, initRepo, put, tmpProject } from '../files/helpers.js';
 import { DatabaseSync } from 'node:sqlite';
 
 let dir: string;
@@ -78,6 +80,24 @@ describe('files.* in the service', () => {
     });
     expect(hello.machine.capabilities).toContain(FILES_CAPABILITY);
     expect(hello.machine.capabilities).toContain(FILES_FORMAT_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(FILES_BLAME_CAPABILITY);
+  });
+
+  it.skipIf(!hasGit)("blames a chat's file", async () => {
+    const root = tmpProject();
+    initRepo(root);
+    put(root, 'src/a.ts', 'one\ntwo\n');
+    const commit = commitAll(root, 'Add a');
+    put(root, 'src/a.ts', 'one\nmine\n');
+    const adapter = new FakeAdapter();
+    withChat(adapter, 'chat-1', root);
+    const c = await connect(await start(adapter));
+    const r = await c.call<FileBlame>('files.blame', { sessionId: 'chat-1', path: 'src/a.ts' });
+    expect(r.lines).toEqual([{ commit }, { commit: null }]);
+    expect(r.commits[commit]).toMatchObject({ author: 'T', summary: 'Add a' });
+    expect((await c.raw('files.blame', { sessionId: 'nope', path: 'a.ts' })).error?.code).toBe(
+      FILES_ERRORS.noProject,
+    );
   });
 
   it("formats a chat's file with the project's formatter, without writing it", async () => {

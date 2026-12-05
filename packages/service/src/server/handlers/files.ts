@@ -2,11 +2,12 @@
  * Router handlers for files: `@` mention suggestions (`files.suggest`), and
  * files in a chat (protocol 17, the `files` capability): browse, read and
  * save the chat's project files, format them with the project's own tools
- * (`files-format`), what the chat changed and the earlier versions, and
+ * (`files-format`), blame them (`files-blame`), what the chat changed and the earlier versions, and
  * change notices for the files a connection has open. Every
  * path is relative to the chat's working folder and stays inside it.
  */
 import { FILES_ERRORS } from '@threadgarden/protocol';
+import { Blamer } from '../../files/blame.js';
 import type { ChatFiles } from '../../files/changes.js';
 import { readContent, writeContent } from '../../files/content.js';
 import type { FileIndex } from '../../files/file-index.js';
@@ -44,6 +45,8 @@ export const registerFileHandlers = (
   router.register('files.format', async (p) =>
     formatContent(await project(p.sessionId), p.path, p.content, p.eol),
   );
+  const blamer = new Blamer();
+  router.register('files.blame', async (p) => blamer.blame(await project(p.sessionId), p.path));
   router.register('files.changes', async (p) =>
     files.chatFiles.changes(p.sessionId, await project(p.sessionId)),
   );
