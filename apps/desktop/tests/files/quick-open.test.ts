@@ -1,8 +1,11 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import QuickOpen from '../../src/lib/components/files/QuickOpen.svelte';
-import { renderChat } from './chat-harness';
+import { editorFocus } from '../../src/lib/files/editor-focus.svelte';
+import { PROJECT, renderChat } from './chat-harness';
 import { editors, resetFakes } from './fake-editor';
 
 vi.mock('../../src/lib/editor/load', () => import('./fake-editor'));
@@ -111,6 +114,86 @@ describe('quick open (Ctrl+P)', () => {
     await user.type(input(), 'b');
     await waitFor(() => expect(server.calls('files.suggest').length).toBeGreaterThan(1));
     await waitFor(() => expect(options()).toEqual(['README.md', 'src/b.ts']));
+  });
+
+  it('Enter while a query is out waits for its files, never opening a stale row', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { workspace, server } = await withQuickOpen();
+    const answers = new Map<string, (files: { path: string; kind: 'file' }[]) => void>();
+    server.handlers['files.suggest'] = (params: unknown) => {
+      const { query } = params as { query: string };
+      if (query === '') return [{ path: 'README.md', kind: 'file' }];
+      return new Promise((resolve) => answers.set(query, resolve));
+    };
+    await ctrlP();
+    await waitFor(() => expect(options()).toEqual(['README.md']));
+    await user.type(input(), 'ab');
+    await waitFor(() => expect(answers.has('ab')).toBe(true));
+    // Enter before any answer: README.md (the empty query's) must not open.
+    await user.keyboard('{Enter}');
+    expect(dialog()).toBeTruthy();
+    answers.get('ab')!([{ path: 'src/ab.ts', kind: 'file' }]);
+    answers.get('a')!([{ path: 'src/a.ts', kind: 'file' }]);
+    await waitFor(() => expect(workspace.active).toBe('file:src/ab.ts'));
+    await waitFor(() => expect(dialog()).toBeNull());
+    const ids = workspace.tabs.map((t) => t.id);
+    expect(ids).not.toContain('file:README.md');
+    expect(ids).not.toContain('file:src/a.ts');
+  });
+
+  it('answers out of order: the later query keeps its files listed', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { server } = await withQuickOpen();
+    const answers = new Map<string, (files: { path: string; kind: 'file' }[]) => void>();
+    server.handlers['files.suggest'] = (params: unknown) => {
+      const { query } = params as { query: string };
+      if (query === '') return [];
+      return new Promise((resolve) => answers.set(query, resolve));
+    };
+    await ctrlP();
+    await user.type(input(), 'ab');
+    await waitFor(() => expect(answers.has('ab')).toBe(true));
+    answers.get('ab')!([{ path: 'src/ab.ts', kind: 'file' }]);
+    await waitFor(() => expect(options()).toEqual(['src/ab.ts']));
+    answers.get('a')!([{ path: 'src/a.ts', kind: 'file' }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(options()).toEqual(['src/ab.ts']);
+  });
+
+  it('Ctrl+P goes by the letter, as the help names it (Dvorak types P on the R key)', async () => {
+    await withQuickOpen();
+    await fireEvent.keyDown(document.body, { key: 'r', code: 'KeyP', ctrlKey: true });
+    expect(dialog()).toBeNull();
+    await fireEvent.keyDown(document.body, { key: 'p', code: 'KeyR', ctrlKey: true });
+    await waitFor(() => expect(dialog()).toBeTruthy());
+  });
+
+  it('Ctrl+K over quick open does not stack the quick switcher on it', async () => {
+    const env = await withQuickOpen();
+    render(QuickSwitcher, { context: env.context });
+    await ctrlP();
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    await fireEvent.keyDown(input(), { key: 'k', code: 'KeyK', ctrlKey: true });
+    await tick();
+    expect(screen.queryByRole('dialog', { name: 'Quick switcher' })).toBeNull();
+    expect(dialog()).toBeTruthy();
+  });
+
+  it('an image opened from it leaves no focus request behind', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const project = structuredClone(PROJECT);
+    project.files['logo.png'] = '';
+    project.reads = {
+      'logo.png': { kind: 'image', mime: 'image/png', base64: 'iVBOR', version: 'v0', size: 2048 },
+    };
+    const { workspace } = await withQuickOpen({ project });
+    await ctrlP();
+    await user.type(input(), 'logo');
+    await waitFor(() => expect(options()).toEqual(['logo.png']));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(workspace.active).toBe('file:logo.png'));
+    await screen.findByRole('img', { name: 'logo.png' });
+    await waitFor(() => expect(editorFocus.doc).toBeNull());
   });
 
   it('says so when nothing matches, and Esc closes it', async () => {

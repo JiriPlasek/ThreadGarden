@@ -11,7 +11,7 @@
   import { baseName, parentOf } from '#lib/files/paths.js';
   import { supportsFiles } from '#lib/projects.js';
   import { notSupportedText } from '#lib/service/client.js';
-  import { combosFor, matchesCombo, shortcut } from '#lib/shortcuts.js';
+  import { currentPlatform } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
   import { machineAway, machineNameOf } from '#lib/state/machines.svelte.js';
   import { chatKey, parseChatKey } from '#lib/state/refs.js';
@@ -48,7 +48,11 @@
   let input = $state<HTMLInputElement | null>(null);
   /** A file was chosen: the focus goes to its editor, not back where it was. */
   let chose = false;
+  /** The last query asked, and the last answered: Enter between them waits. */
   let latest = 0;
+  let settled = 0;
+  /** Enter came while a query was out: its first file opens when it answers. */
+  let enterWaiting = false;
 
   /** The chat in front, if any. */
   const targetNow = (): Target | null => {
@@ -80,14 +84,21 @@
     t.scope.interaction.suggestFiles(t.cwd, q, QUICK_OPEN_LIMIT).then(
       (found) => {
         if (seq !== latest) return;
+        settled = seq;
         const files = found.flatMap((f) => (f.kind === 'file' ? [f.path] : []));
         results = q === '' ? [...new Set([...openFiles(t), ...files])] : files;
         answered = true;
         problem = null;
         active = 0;
+        if (enterWaiting) {
+          enterWaiting = false;
+          choose(results[0]);
+        }
       },
       (err: unknown) => {
         if (seq !== latest) return;
+        settled = seq;
+        enterWaiting = false;
         results = [];
         answered = true;
         problem = err instanceof Error ? err.message : String(err);
@@ -103,6 +114,7 @@
     problem = null;
     active = 0;
     chose = false;
+    enterWaiting = false;
     open = true;
     search('');
   };
@@ -133,15 +145,28 @@
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'ArrowDown') move(1);
     else if (e.key === 'ArrowUp') move(-1);
-    else if (e.key === 'Enter' && !e.isComposing) choose(results[active]);
-    else return;
+    else if (e.key === 'Enter' && !e.isComposing) {
+      // The rows shown answer an older query: open the first of the latest's.
+      if (settled !== latest) enterWaiting = true;
+      else choose(results[active]);
+    } else return;
     e.preventDefault();
+  };
+
+  /**
+   * Ctrl/Cmd+P, read by its letter (`event.key`) as the window's other keys
+   * and the shortcuts help have it (the editor's keys go by their place).
+   */
+  const isQuickOpenKey = (e: KeyboardEvent): boolean => {
+    const mac = currentPlatform() === 'mac';
+    const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    return mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p';
   };
 
   /** Ctrl/Cmd+P: opens it for the chat in front; while open, the next file. */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (e.defaultPrevented || e.isComposing) return;
-    if (!combosFor(shortcut('quick-open')).some((c) => matchesCombo(e, c))) return;
+    if (!isQuickOpenKey(e)) return;
     // Never the webview's own Ctrl+P (print).
     e.preventDefault();
     if (open) return move(1);
