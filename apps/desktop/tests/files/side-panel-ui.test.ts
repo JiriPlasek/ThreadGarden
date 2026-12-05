@@ -86,13 +86,13 @@ describe("the side panel's edge", () => {
     bodyWidth(1000);
     const { app } = await renderChat({ stored: { [SIDE_PANEL_KEY]: 790 } });
     await waitFor(() => expect(app.settings.sidePanelWidth).toBe(790));
-    // 1000 px of chat body: the chat keeps 280 px.
-    await waitFor(() => expect(edge().getAttribute('aria-valuemax')).toBe('720'));
-    expect(edge().getAttribute('aria-valuenow')).toBe('720');
+    // 1000 px of chat body: the chat keeps 360 px to read.
+    await waitFor(() => expect(edge().getAttribute('aria-valuemax')).toBe('640'));
+    expect(edge().getAttribute('aria-valuenow')).toBe('640');
     expect(app.settings.sidePanelWidth).toBe(790);
   });
 
-  it('with groups side by side, a panel too wide for the groups beside it is the drawer', async () => {
+  it('with groups side by side, the panel narrows to leave them their minimum, and is the drawer below it', async () => {
     bodyWidth(1000);
     const { app, workspace } = await renderChat();
     const file = workspace.open({ kind: 'file', path: 'README.md' });
@@ -100,17 +100,29 @@ describe("the side panel's edge", () => {
     // Two groups need 560 px: beside them a 306 px panel fits.
     await waitFor(() => expect(screen.getAllByRole('tabpanel')).toHaveLength(2));
     expect(screen.getByRole('region', { name: 'Activity' }).dataset.overlay).toBeUndefined();
+    // Wider than fits: it shows at what is left, still docked.
     app.settings.setSidePanelWidth(500);
+    await waitFor(() => expect(edge().getAttribute('aria-valuenow')).toBe('440'));
+    expect(screen.getByRole('region', { name: 'Activity' }).dataset.overlay).toBeUndefined();
+  });
+
+  it('a chat of 790 px docks the panel, and splitting its tabs makes it the drawer', async () => {
+    bodyWidth(790);
+    const { workspace } = await renderChat();
+    expect(screen.getByRole('region', { name: 'Activity' }).dataset.overlay).toBeUndefined();
+    const file = workspace.open({ kind: 'file', path: 'README.md' });
+    workspace.splitTab(file, 'right');
+    // Two groups need 560 px, and the narrowest panel 240: more than 790.
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Activity' })).toBeNull());
   });
 
   it('a drawer over a narrow chat drags too, within the chat', async () => {
-    bodyWidth(600);
+    bodyWidth(590);
     await renderChat();
     await userEvent.click(screen.getByRole('button', { name: 'Activity panel' }));
     const activity = await screen.findByRole('region', { name: 'Activity' });
     expect(activity.dataset.overlay).toBe('true');
-    expect(edge().getAttribute('aria-valuemax')).toBe('540');
+    expect(edge().getAttribute('aria-valuemax')).toBe('531');
     await fireEvent.pointerDown(edge(), { button: 0, clientX: 300, pointerId: 1 });
     await fireEvent.pointerMove(edge(), { clientX: 200, pointerId: 1 });
     expect(edge().getAttribute('aria-valuenow')).toBe('406');

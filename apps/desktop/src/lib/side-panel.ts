@@ -23,6 +23,26 @@ export type SidePanelRoom = {
   overlay: boolean;
 };
 
+/**
+ * The chat keeps at least this much beside a docked panel, to read; its
+ * groups' minimum (280 px each, for the composer) when that is more.
+ */
+export const CHAT_READING_PX = 360;
+
+/** What the chat keeps beside a docked panel: its groups' minimum, never under the reading floor. */
+export const chatFloor = (groupsMin: number): number => Math.max(groupsMin, CHAT_READING_PX);
+
+/**
+ * The panel is a drawer over the chat: on the phone, and where even at its
+ * narrowest it would leave the chat less than its floor. Each chat view
+ * decides on its own, so only a crowded one gets the drawer.
+ */
+export const sidePanelOverlay = (o: {
+  phone: boolean;
+  bodyWidth: number;
+  floor: number;
+}): boolean => o.phone || (o.bodyWidth > 0 && o.bodyWidth - SIDE_PANEL_MIN_PX < o.floor);
+
 /** The default width at an interface size. */
 export const sidePanelDefault = (scale: number): number => rowPx(DEFAULT_REM, scale);
 

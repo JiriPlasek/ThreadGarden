@@ -200,7 +200,8 @@ test('a reload keeps both levels: chats in groups, and the chat’s own groups',
 test('no room beside the Files panel: it is a drawer; a file from it opens in the file group', async ({
   page,
 }) => {
-  // 1400 px: the chat's column holds the two groups, not the panel beside them too.
+  // 1300 px: the chat's column holds the two groups (560 px), not the narrowest panel beside them too.
+  await page.setViewportSize({ width: 1300, height: 900 });
   await chatAndFile(page);
   await expect(page.getByRole('region', { name: 'Files' })).toHaveCount(0);
   await composer(page).click();

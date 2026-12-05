@@ -2,7 +2,8 @@
  * Whole chats in editor groups (editor groups spec §1): a chat tab dragged to
  * each edge of a group and back into a tab row, a row and a column nested,
  * the groups (sizes and focus) back after a reload, a window too small for
- * them, and Esc in the middle of a drag.
+ * them, and Esc in the middle of a drag. Each chat has its own side panel
+ * (editor follow-ups spec §1).
  *
  * `THREADGARDEN_E2E_SHOTS=<dir>` also saves screenshots there, in a dark and a light look.
  */
@@ -11,9 +12,20 @@ import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
 
 const SHOTS = process.env.THREADGARDEN_E2E_SHOTS;
 
-test.beforeEach(resetTabs);
+/** Each chat's panel and the last choice back to the defaults (the mock keeps `uiState`). */
+const resetPanels = async (): Promise<void> => {
+  await serviceCall('uiState.set', { key: 'workspaces', value: {} });
+  await serviceCall('uiState.set', { key: 'files.open', value: false });
+  await serviceCall('uiState.set', { key: 'activity.open', value: true });
+};
+
+test.beforeEach(async () => {
+  await resetTabs();
+  await resetPanels();
+});
 test.afterEach(async () => {
   await resetTabs();
+  await resetPanels();
   await serviceCall('settings.set', { theme: 'system' });
 });
 
@@ -256,5 +268,99 @@ test('screenshots of chats in groups', async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 900 });
     await expect(page.getByRole('status').filter({ hasText: 'Not enough room' })).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/groups-narrow-${theme}.png`, animations: 'disabled' });
+  }
+});
+
+/**
+ * Chats 97 and 47 of the sample project side by side (47 split off to the
+ * right), in a 1920 px window (or `width`).
+ */
+const twoSplits = async (page: Page, width = 1920): Promise<{ left: Locator; right: Locator }> => {
+  await page.setViewportSize({ width, height: 900 });
+  await openApp(page);
+  await (await chatRow(page, 'session-97')).click();
+  await (await chatRow(page, 'session-47')).click();
+  await tab(page, 'session-47').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Split right' }).click();
+  await expect(chatPanels(page)).toHaveCount(2);
+  return { left: groupOf(page, 'session-97'), right: groupOf(page, 'session-47') };
+};
+const filesIn = (group: Locator) => group.getByRole('region', { name: 'Files' });
+const activityIn = (group: Locator) => group.getByRole('region', { name: 'Activity' });
+
+/** Activity docked in the left chat, Files in the right one, at 1920 px. */
+const dockedSplits = async (page: Page): Promise<{ left: Locator; right: Locator }> => {
+  const { left, right } = await twoSplits(page);
+  await right.getByRole('button', { name: 'Files panel' }).click();
+  await expect(filesIn(right).getByRole('treeitem', { name: 'src' })).toBeVisible();
+  await expect(activityIn(left)).toBeVisible();
+  // Docked beside the chat, not a drawer over it.
+  await expect(activityIn(left)).not.toHaveAttribute('data-overlay');
+  await expect(filesIn(right)).not.toHaveAttribute('data-overlay');
+  return { left, right };
+};
+
+test('at 1920 px two chats side by side dock their panels, and Send stays in view', async ({
+  page,
+}) => {
+  const { left, right } = await dockedSplits(page);
+  for (const group of [left, right]) {
+    const send = group.getByRole('button', { name: /^Send/ }).first();
+    const box = (await send.boundingBox())!;
+    const pane = (await group.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width);
+  }
+});
+
+test('at 1500 px two chats side by side get their panels as drawers', async ({ page }) => {
+  const { left, right } = await twoSplits(page, 1500);
+  // Drawers open on request only.
+  await expect(activityIn(left)).toHaveCount(0);
+  await expect(activityIn(right)).toHaveCount(0);
+  await right.getByRole('button', { name: 'Files panel' }).click();
+  await expect(filesIn(right)).toHaveAttribute('data-overlay', 'true');
+  await expect(filesIn(left)).toHaveCount(0);
+});
+
+test('each chat has its own side panel: Files in one never opens in the other, after a reload too', async ({
+  page,
+}) => {
+  const { left, right } = await twoSplits(page);
+  await expect(activityIn(left)).toBeVisible();
+  await expect(activityIn(right)).toBeVisible();
+  await right.getByRole('button', { name: 'Files panel' }).click();
+  await expect(filesIn(right).getByRole('treeitem', { name: 'src' })).toBeVisible();
+  await expect(activityIn(left)).toBeVisible();
+  await expect(filesIn(left)).toHaveCount(0);
+
+  // Ctrl+Shift+E acts on the focused chat only (the left one, once clicked).
+  await left.getByRole('textbox', { name: 'Message' }).click();
+  await page.keyboard.press('Control+Shift+E');
+  await expect(filesIn(left)).toBeVisible();
+  await expect(filesIn(right)).toBeVisible();
+  await page.keyboard.press('Control+Shift+E');
+  await expect(filesIn(left)).toHaveCount(0);
+  await expect(activityIn(left)).toHaveCount(0);
+  await expect(filesIn(right)).toBeVisible();
+
+  await page.waitForTimeout(400);
+  await page.reload();
+  await expect(chatPanels(page)).toHaveCount(2);
+  await expect(filesIn(right).getByRole('treeitem', { name: 'src' })).toBeVisible();
+  await expect(filesIn(left)).toHaveCount(0);
+  await expect(activityIn(left)).toHaveCount(0);
+});
+
+test('screenshots of a side panel per chat', async ({ page }) => {
+  test.skip(!SHOTS, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
+  for (const theme of ['dark', 'light'] as const) {
+    await resetTabs();
+    await resetPanels();
+    await serviceCall('settings.set', { theme });
+    const { right } = await dockedSplits(page);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await filesIn(right).getByRole('treeitem', { name: 'src' }).click();
+    await expect(filesIn(right).getByRole('treeitem', { name: 'greet.ts' })).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/panel-per-chat-${theme}.png`, animations: 'disabled' });
   }
 });
