@@ -20,7 +20,17 @@ test.beforeEach(async () => {
   await serviceCall('uiState.set', { key: 'files.open', value: false });
 });
 
-const ADD_TO_CHAT = process.platform === 'darwin' ? 'Meta+Alt+k' : 'Alt+k';
+/**
+ * Add to chat as the app reads the platform (`detectPlatform`): the device's Windows user
+ * agent makes it Alt+K even on a macOS runner.
+ */
+const addToChat = async (page: Page): Promise<string> =>
+  (await page.evaluate(() => {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    return /mac|iphone|ipad/i.test(nav.userAgentData?.platform || nav.platform);
+  }))
+    ? 'Meta+Alt+k'
+    : 'Alt+k';
 const editor = (page: Page) => page.locator('[data-editor] .cm-content');
 const tabs = (page: Page) => page.getByRole('tablist', { name: 'Chat and files' });
 
@@ -86,7 +96,7 @@ test('Alt+K (⌘⌥K on macOS) adds the selected lines to the chat as a badge', 
   await expect(page.locator('[data-editor] .cm-editor.cm-focused')).toBeVisible();
   const before = await editor(page).innerText();
   // The card left lines 4–7 selected.
-  await page.keyboard.press(ADD_TO_CHAT);
+  await page.keyboard.press(await addToChat(page));
   const composer = page.getByRole('textbox', { name: 'Message' });
   const chip = composer.locator('[data-kind="snippet"]');
   await expect(chip).toHaveText('[src/greet.ts:4-7]');
@@ -101,7 +111,7 @@ test('Alt+K (⌘⌥K on macOS) adds the selected lines to the chat as a badge', 
   await page.keyboard.press('Delete');
   await expect(chip).toHaveCount(0);
   // In the composer the key types nothing either.
-  await page.keyboard.press(ADD_TO_CHAT);
+  await page.keyboard.press(await addToChat(page));
   await expect(composer).toHaveText('');
   // Nor into the file.
   await tabs(page).getByRole('tab', { name: 'greet.ts' }).click();
