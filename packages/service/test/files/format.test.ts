@@ -8,9 +8,9 @@ import { chmodSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX } from '@threadgarden/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ServiceError } from '../../src/errors.js';
-import { formatContent, ownedByMe, type FormatOptions } from '../../src/files/format.js';
+import { formatContent, killTree, ownedByMe, type FormatOptions } from '../../src/files/format.js';
 import { git, put, tmpProject } from './helpers.js';
 
 const WIN = process.platform === 'win32';
@@ -532,6 +532,27 @@ describe('formatContent: Python, Rust, Go', () => {
       content: null,
       tools: [],
     });
+  });
+});
+
+describe.skipIf(WIN)('killTree', () => {
+  const esrch = (): never => {
+    throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+  };
+
+  it("kills the group, and the pid alone only while it hasn't exited", async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(esrch);
+    try {
+      await killTree({ pid: 4242, exitCode: null, signalCode: null });
+      expect(kill.mock.calls.map((c) => c[0])).toEqual([-4242, 4242]);
+      kill.mockClear();
+      // Exited: its pid may be someone else's by now.
+      await killTree({ pid: 4242, exitCode: 0, signalCode: null });
+      await killTree({ pid: 4242, exitCode: null, signalCode: 'SIGTERM' });
+      expect(kill.mock.calls.map((c) => c[0])).toEqual([-4242, -4242]);
+    } finally {
+      kill.mockRestore();
+    }
   });
 });
 

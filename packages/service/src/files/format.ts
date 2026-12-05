@@ -483,10 +483,18 @@ const KILL_WAIT_MS = 5_000;
 /**
  * Kills a process and everything it started (a node bin often starts the
  * real tool); resolves once that's done, so the files it held are let go.
+ * Once it has exited (and been reaped) its pid may be someone else's: only
+ * its group is killed then (POSIX; a group's id isn't reused while it lives),
+ * and nothing on Windows.
  */
-const killTree = (pid: number | undefined): Promise<void> => {
+export const killTree = (
+  child: Pick<ChildProcessWithoutNullStreams, 'pid' | 'exitCode' | 'signalCode'>,
+): Promise<void> => {
+  const pid = child.pid;
   if (pid === undefined) return Promise.resolve();
+  const exited = child.exitCode !== null || child.signalCode !== null;
   if (process.platform === 'win32') {
+    if (exited) return Promise.resolve();
     const root = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
     return new Promise((resolve) => {
       const timer = setTimeout(resolve, KILL_WAIT_MS);
@@ -504,10 +512,12 @@ const killTree = (pid: number | undefined): Promise<void> => {
   try {
     process.kill(-pid, 'SIGKILL');
   } catch {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Gone already.
+    if (!exited) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Gone already.
+      }
     }
   }
   return Promise.resolve();
@@ -569,7 +579,7 @@ const run = (
       finish(() => {
         child.stdout.destroy();
         child.stderr.destroy();
-        void killTree(child.pid).then(() => reject(err));
+        void killTree(child).then(() => reject(err));
       });
     const timer = setTimeout(
       () => stop(failed(`${step.name} took longer than ${Math.round(timeoutMs / 1000)} s`)),
@@ -594,7 +604,7 @@ const run = (
         child.stderr.destroy();
         // Its group outlives it while a child holds on (POSIX); on Windows the
         // pid of an exited process may already be someone else's.
-        if (process.platform !== 'win32') void killTree(child.pid);
+        if (process.platform !== 'win32') void killTree(child);
         done();
       }, CLOSE_GRACE_MS);
     });
