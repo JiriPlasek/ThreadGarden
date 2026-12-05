@@ -45,6 +45,8 @@ export type BaselineRow = {
   at: number;
 };
 
+export type BaselineInfo = Omit<BaselineRow, 'path' | 'content'> & { size: number | null };
+
 type RawBaseline = {
   path: string;
   kind: string;
@@ -85,6 +87,32 @@ export class FilesStore {
       path: r.path,
       kind: r.kind as BaselineKind,
       content: r.content === null ? null : Buffer.from(r.content),
+      source: r.source === 'record' ? 'record' : 'snapshot',
+      toolUseId: r.tool_use_id,
+      at: r.at,
+    };
+  }
+
+  /** A baseline without its content: `size` is the content's length (null: none). */
+  baselineInfo(sessionId: string, pathKey: string): BaselineInfo | undefined {
+    const r = this.raw
+      .prepare(
+        `SELECT kind, LENGTH(content) AS size, source, tool_use_id, at FROM file_baselines
+         WHERE session_id = ? AND path_key = ?`,
+      )
+      .get(sessionId, pathKey) as
+      | {
+          kind: string;
+          size: number | null;
+          source: string;
+          tool_use_id: string | null;
+          at: number;
+        }
+      | undefined;
+    if (!r) return undefined;
+    return {
+      kind: r.kind as BaselineKind,
+      size: r.size,
       source: r.source === 'record' ? 'record' : 'snapshot',
       toolUseId: r.tool_use_id,
       at: r.at,
