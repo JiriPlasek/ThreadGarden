@@ -1,5 +1,6 @@
 <script lang="ts">
   import FolderOpenIcon from '@lucide/svelte/icons/folder-open';
+  import { MoveBusySchema } from '@threadgarden/protocol';
   import { untrack } from 'svelte';
   import RunningTaskList from '#lib/components/chat/RunningTaskList.svelte';
   import { baseName } from '#lib/components/layout/chat-info.js';
@@ -128,6 +129,10 @@
   const notRepo = $derived(git?.kind === 'notRepo');
   /** Why the chat can't move now; a newer machine may give a reason this app doesn't know. */
   const busy = $derived<string | null>(check?.source.busy ?? null);
+  /** A reason this app knows (the protocol's list); a newer machine may give others. */
+  const known = $derived(
+    busy !== null && (MoveBusySchema.options as readonly string[]).includes(busy),
+  );
   const there = $derived(check?.target ?? null);
   const folder = $derived(picked ?? there?.folder ?? null);
   /** The target's folder is on another branch while chats run there (not for a folder picked instead). */
@@ -154,7 +159,7 @@
               ? 'A ! command is running in this chat; moving it stops the command.'
               : busy === 'loop'
                 ? "A /loop is running in this chat; moving it stops the loop. End session stops it with the chat's process."
-                : busy !== null
+                : busy !== null && !known
                   ? `The chat is busy on ${sourceName}.`
                   : null,
   );
@@ -229,7 +234,7 @@
    * Background agents and a `/loop` wake-up outlive an interrupt: only ending
    * the process stops them. So may whatever a reason this app doesn't know is.
    */
-  const ends = $derived(busy !== null && !['turn', 'prompt', 'terminal', 'command'].includes(busy));
+  const ends = $derived(busy === 'subagents' || busy === 'loop' || (busy !== null && !known));
 
   /** Stop the chat, then the checks again: the turn's stop, or End session for background agents or a /loop. */
   const stopChat = async (): Promise<void> => {
