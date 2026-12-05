@@ -1007,6 +1007,7 @@ export const methods = {
     }),
     FileDefinitionResultSchema,
   ),
+  /**
    * Who last changed each line of the file on disk (`git blame`); behind
    * `files-blame`. Errors: `BLAME_FAILED`.
    */

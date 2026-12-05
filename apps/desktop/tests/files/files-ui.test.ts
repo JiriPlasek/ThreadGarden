@@ -581,23 +581,21 @@ describe('file tabs', () => {
     const { server } = await renderChat();
     await openPanel(user);
     await openFile(user, 'README.md');
+    // Opening the panel saved first (the chat's panel); the tab's save follows.
     await waitFor(
-      () =>
-        expect(
-          server
-            .calls('uiState.set')
-            .some((c) => (c.params as { key: string }).key === 'workspaces'),
-        ).toBe(true),
+      () => {
+        const saved = server
+          .calls('uiState.set')
+          .filter((c) => (c.params as { key: string }).key === 'workspaces')
+          .at(-1)?.params as { value: Record<string, unknown> } | undefined;
+        expect(saved?.value[KEY]).toMatchObject({
+          tabs: [{ kind: 'file', path: 'README.md' }],
+          active: 'file:README.md',
+          split: null,
+          panel: 'files',
+        });
+      },
       { timeout: 2000 },
     );
-    const saved = server
-      .calls('uiState.set')
-      .filter((c) => (c.params as { key: string }).key === 'workspaces')
-      .at(-1)!.params as { value: Record<string, unknown> };
-    expect(saved.value[KEY]).toMatchObject({
-      tabs: [{ kind: 'file', path: 'README.md' }],
-      active: 'file:README.md',
-      split: null,
-    });
   });
 });

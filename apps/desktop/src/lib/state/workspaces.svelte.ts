@@ -41,6 +41,11 @@ export type WorkspaceTab =
 export type NewTab =
   { kind: 'file'; path: string } | { kind: 'diff'; path: string; source: BaselineSource };
 
+/** The side panel a chat shows: Activity, Files or none (one at a time). */
+export type SidePanel = 'activity' | 'files' | null;
+
+const isPanel = (v: unknown): v is SidePanel => v === 'activity' || v === 'files' || v === null;
+
 /** A moved chat's open files, by tab id (`Workspace.handOver`). */
 type Carried = ReadonlyMap<string, FileDoc>;
 
@@ -53,6 +58,8 @@ type Stored = {
   split: unknown;
   layout?: StoredLayout;
   focused?: string;
+  /** The chat's side panel; none stored before it had one (editor follow-ups §1). */
+  panel?: SidePanel;
 };
 
 const CHAT: WorkspaceTab = { id: CHAT_TAB, kind: 'chat' };
@@ -168,6 +175,8 @@ export class Workspace {
    * so it outlives the chat view (made again on each chat-tab switch).
    */
   readonly jumps = new JumpHistory();
+  /** Its side panel (`WorkspacesState.panelOf`); undefined until it has one. */
+  panel = $state<SidePanel | undefined>(undefined);
 
   constructor(
     key: string,
@@ -355,6 +364,7 @@ export class Workspace {
       this.layout.open({ id, ...t }, { background: true });
     }
     if (this.layout.has(s.active)) this.layout.activate(s.active);
+    if (s.panel !== undefined) this.panel = s.panel;
   };
 
   /**
@@ -364,6 +374,7 @@ export class Workspace {
    * `carried`: the files of a chat that moved here, kept with their edits.
    */
   restore = (s: Stored, carried?: Carried): void => {
+    if (s.panel !== undefined) this.panel = s.panel;
     const byId = new Map<string, WorkspaceTab>([[CHAT_TAB, CHAT]]);
     for (const t of s.tabs) {
       const id = tabIdOf(t);
@@ -394,10 +405,12 @@ export class Workspace {
     }
   };
 
-  /** What is stored; null when only the Chat tab is open. */
+  /** What is stored; null when only the Chat tab is open and it has no panel yet. */
   stored = (): Stored | null =>
     this.tabs.length <= 1
-      ? null
+      ? this.panel === undefined
+        ? null
+        : { tabs: [], active: CHAT_TAB, split: null, panel: this.panel }
       : {
           tabs: this.tabs.flatMap((t): NewTab[] =>
             t.kind === 'file'
@@ -410,6 +423,7 @@ export class Workspace {
           split: null,
           layout: storedLayout(this.layout.root),
           focused: this.layout.focused,
+          ...(this.panel === undefined ? {} : { panel: this.panel }),
         };
 
   /** The ids of the tabs in `id`'s group. */
@@ -621,6 +635,37 @@ export class WorkspacesState {
     return w;
   };
 
+  /**
+   * The side panel chat `chatKey` shows (editor follow-ups §1): its own
+   * choice, or with none yet `last`, the panel chosen most recently anywhere.
+   */
+  panelOf = (chatKey: string, last: SidePanel): SidePanel => {
+    // Made if need be: a view reading it follows the choice once there is one.
+    const own = this.of(chatKey).panel;
+    return own === undefined ? last : own;
+  };
+
+  /**
+   * Chat `chatKey` shows `panel` (none: null), remembered with its tabs.
+   * `from.shown`: the chats on screen; those with no choice yet keep showing
+   * `from.last` (the choice this one replaces), so a chat beside it never
+   * changes. Chats not on screen keep following the last choice: a user who
+   * never splits sees one panel setting, as before.
+   */
+  setPanel = (
+    chatKey: string,
+    panel: SidePanel,
+    from?: { last: SidePanel; shown: readonly string[] },
+  ): void => {
+    for (const key of from?.shown ?? []) {
+      if (key === chatKey) continue;
+      const w = this.of(key);
+      if (w.panel === undefined) w.panel = from!.last;
+    }
+    this.of(chatKey).panel = panel;
+    this.scheduleSave();
+  };
+
   /** A chat's workspace when it has one (none made). */
   find = (chatKey: string): Workspace | undefined => this.all.get(chatKey);
 
@@ -707,7 +752,12 @@ export class WorkspacesState {
           const tabs = Array.isArray(r.tabs)
             ? r.tabs.map(storedTab).filter((t): t is NewTab => t !== null)
             : [];
-          if (tabs.length === 0) continue;
+          const panel = 'panel' in r && isPanel(r.panel) ? r.panel : undefined;
+          if (tabs.length === 0) {
+            // Only its panel: the tabs stay as they are.
+            if (panel !== undefined) this.of(key).panel = panel;
+            continue;
+          }
           const w = this.of(key);
           w.restore({
             tabs,
@@ -715,6 +765,7 @@ export class WorkspacesState {
             split: r.split ?? null,
             layout: r.layout as StoredLayout | undefined,
             focused: typeof r.focused === 'string' ? r.focused : undefined,
+            panel,
           });
           this.syncWatch(w);
         }
