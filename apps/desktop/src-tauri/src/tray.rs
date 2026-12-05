@@ -175,13 +175,9 @@ pub fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 /// The app menu's items (every menu's events reach this): its Quit asks first.
 pub fn on_app_menu_event<R: Runtime>(app: &AppHandle<R>, event: &MenuEvent) {
-    if is_app_quit(event.id().as_ref()) {
+    if event.id().as_ref() == APP_QUIT {
         ask_to_quit(app);
     }
-}
-
-fn is_app_quit(id: &str) -> bool {
-    id == APP_QUIT
 }
 
 pub fn needs_you_tooltip(count: u32) -> String {
@@ -215,13 +211,6 @@ mod tests {
         let next = QUIT_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
         note_heard(id);
         assert!(!heard(next));
-    }
-
-    #[test]
-    fn the_app_menus_quit_is_not_the_trays() {
-        // The tray's own handler takes its Quit; the app menu's would ask twice.
-        assert!(is_app_quit(APP_QUIT));
-        assert!(!is_app_quit(TRAY_QUIT));
     }
 
     #[test]
