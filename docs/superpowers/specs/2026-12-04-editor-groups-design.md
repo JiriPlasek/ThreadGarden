@@ -129,7 +129,8 @@ folder:
 - Python: Ruff (`ruff.toml`, `[tool.ruff]`) else Black (`[tool.black]`).
 - Rust: rustfmt (edition from the nearest `Cargo.toml`). Go: gofmt.
 Only the project's installed copy (`node_modules` up to the git work tree's
-top, else the chat's folder, never a disk root or above home; Python's
+top as `git rev-parse --show-toplevel` says, else the chat's folder; only
+folders the user owns, never a disk root or above home; Python's
 `.venv`; rustfmt/gofmt from PATH by full path, rustup told not to install a
 toolchain) — never a download (`npx`), except that dprint fetches the
 plugins its config lists the first time. A later tool failing (ESLint after

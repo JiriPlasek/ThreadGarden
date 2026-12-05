@@ -10,8 +10,8 @@ import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { ServiceError } from '../../src/errors.js';
-import { formatContent, type FormatOptions } from '../../src/files/format.js';
-import { put, tmpProject } from './helpers.js';
+import { formatContent, ownedByMe, type FormatOptions } from '../../src/files/format.js';
+import { git, put, tmpProject } from './helpers.js';
 
 const WIN = process.platform === 'win32';
 
@@ -129,7 +129,7 @@ describe('formatContent: which tool runs', () => {
   it('finds Prettier by a "prettier" key in package.json, and a hoisted node_modules', async () => {
     const top = tmpProject();
     // A monorepo: the git work tree's top holds node_modules.
-    put(top, '.git/HEAD', 'ref: refs/heads/main\n');
+    git(top, 'init', '-q');
     const root = path.join(top, 'app');
     put(root, 'package.json', JSON.stringify({ name: 'app', prettier: { semi: false } }));
     // Installed one level above the chat's folder (a workspace root): Node finds it there.
@@ -365,7 +365,8 @@ describe('formatContent: node_modules only inside the project', () => {
     const top = tmpProject();
     nodeTool(top, top, 'prettier', UPPER);
     const repo = path.join(top, 'repo');
-    put(repo, '.git/HEAD', 'ref: refs/heads/main\n');
+    put(repo, 'README.md', '');
+    git(repo, 'init', '-q');
     const root = path.join(repo, 'packages', 'app');
     put(root, '.prettierrc', '{}');
     put(root, 'a.ts', 'x');
@@ -392,6 +393,64 @@ describe('formatContent: node_modules only inside the project', () => {
     expect(err.message).toMatch(/isn't installed/);
     expect(logOf(top)).toEqual([]);
   });
+});
+
+describe("formatContent: node_modules only from folders that are the user's", () => {
+  it("a .git above a chat folder that isn't a repo doesn't make it one (another user's /tmp/.git)", async () => {
+    const top = tmpProject();
+    // Planted: a .git git doesn't take as a repo, and a prettier beside it.
+    put(top, '.git/HEAD', 'ref: refs/heads/main\n');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'x');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it('a repo git refuses as owned by someone else (safe.directory) is not the top', async () => {
+    const top = tmpProject();
+    git(top, 'init', '-q');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'x');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const before = process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+    try {
+      const err = await failure(formatContent(root, 'a.ts', 'x', 'lf', opts()));
+      expect(err.message).toMatch(/Prettier.*isn't installed/);
+    } finally {
+      if (before === undefined) delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+      else process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = before;
+    }
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it("skips a folder that isn't the user's, even inside the repo", async () => {
+    const top = tmpProject();
+    git(top, 'init', '-q');
+    nodeTool(top, top, 'prettier', UPPER);
+    const root = path.join(top, 'app');
+    put(root, '.prettierrc', '{}');
+    put(root, 'a.ts', 'x');
+    const notTop: FormatOptions['ownedByMe'] = async (dir) => dir !== top;
+    const err = await failure(
+      formatContent(root, 'a.ts', 'x', 'lf', { ...opts(), ownedByMe: notTop }),
+    );
+    expect(err.message).toMatch(/Prettier.*isn't installed/);
+    expect(logOf(top)).toEqual([]);
+  });
+
+  it.skipIf(WIN || process.getuid?.() === 0)(
+    "by default, a folder is the user's when they own it",
+    async () => {
+      expect(await ownedByMe(tmpProject())).toBe(true);
+      // The root folder is root's.
+      expect(await ownedByMe('/')).toBe(false);
+    },
+  );
 });
 
 describe('formatContent: Python, Rust, Go', () => {

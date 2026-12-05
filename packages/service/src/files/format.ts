@@ -18,10 +18,11 @@
  * script (never a `.bin` shim, which is a `.cmd` on Windows); Ruff and Black
  * from the project's `.venv`, else PATH; rustfmt and gofmt from PATH (rustup
  * told not to install a toolchain). `node_modules` is looked for up from the
- * config's folder only as far as the project goes: the git work tree's top
- * (a monorepo's hoisted packages), else the chat's folder; never a disk's
- * root or above the home folder, where anyone could plant a package (a
- * `C:\node_modules`, a `/tmp/node_modules`). Programs always run by full
+ * config's folder only as far as the project goes: the top of the git work
+ * tree as git says (a monorepo's hoisted packages; git refuses a repo someone
+ * else owns), else the chat's folder; only in folders the user owns (POSIX),
+ * never a disk's root or above the home folder, where anyone could plant a
+ * package (a `C:\node_modules`, a `/tmp/node_modules`). Programs always run by full
  * path: a bare name with a project folder as cwd would run a program from
  * that folder on Windows. One exception to "never a download": dprint fetches
  * the plugins its config lists by URL the first time (its cache can't be
@@ -40,6 +41,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { FILES_ERRORS, FILE_TEXT_MAX, type FileFormatResult } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
+import { defaultGit } from '../power/push-check.js';
 import { findOnPath } from '../which.js';
 import { isInside, resolveInProject } from './project-path.js';
 
@@ -61,6 +63,8 @@ export type FormatOptions = {
   env?: NodeJS.ProcessEnv;
   /** Tests: how a native program (Ruff, rustfmt, …) is started; default: directly. */
   launch?: (program: string, args: string[]) => { file: string; args: string[] };
+  /** Tests: whether a folder is the user's own (default `ownedByMe`). */
+  ownedByMe?: (dir: string) => Promise<boolean>;
 };
 
 const JS_FAMILY = new Set([
@@ -172,27 +176,50 @@ const foldersUp = (from: string, root: string): string[] => {
   return out;
 };
 
-const exists = async (p: string): Promise<boolean> => (await stat(p).catch(() => null)) !== null;
-
 /** A disk's root, or a folder the home folder is inside (`/home`, `C:\Users`): anyone's. */
 const sharedFolder = (dir: string, home: string): boolean =>
   path.dirname(dir) === dir || (isInside(dir, home) && !isInside(home, dir));
 
+/** Whether `dir` is the user's own: this user owns it (POSIX; on Windows, always). */
+export const ownedByMe = async (dir: string): Promise<boolean> => {
+  const uid = process.getuid?.();
+  if (uid === undefined) return true;
+  const s = await stat(dir).catch(() => null);
+  return s !== null && s.uid === uid;
+};
+
+/**
+ * The top of the git work tree the chat's folder `root` is in, as git says
+ * (it refuses a repo someone else owns, `safe.directory`); else `root`. A
+ * `.git` alone is no proof: anyone may put one in `/tmp`.
+ */
+const projectTop = async (root: string): Promise<string> => {
+  try {
+    const out = (await defaultGit(['rev-parse', '--show-toplevel'], root)).trim();
+    if (!out) return root;
+    const top = await realpath(path.resolve(out));
+    return isInside(top, root) ? top : root;
+  } catch {
+    return root;
+  }
+};
+
 /**
  * The folders `node_modules` may come from for a config in `from` (inside
- * the chat's folder `root`), nearest first: up to the top of the git work
- * tree `root` is in (`.git`, a folder or a worktree's file), else `root`
- * alone; never a disk's root or a folder above the home folder.
+ * the chat's folder, which `top` holds), nearest first: up to `top`, only
+ * the user's own, never a disk's root or a folder above the home folder.
  */
-const nodeFolders = async (from: string, root: string, home: string): Promise<string[]> => {
-  let top = root;
-  for (let dir = root; !sharedFolder(dir, home); dir = path.dirname(dir)) {
-    if (await exists(path.join(dir, '.git'))) {
-      top = dir;
-      break;
-    }
+const nodeFolders = async (
+  from: string,
+  top: string,
+  home: string,
+  owned: (dir: string) => Promise<boolean>,
+): Promise<string[]> => {
+  const out: string[] = [];
+  for (const dir of foldersUp(from, top)) {
+    if (!sharedFolder(dir, home) && (await owned(dir))) out.push(dir);
   }
-  return foldersUp(from, top).filter((d) => !sharedFolder(d, home));
+  return out;
 };
 
 /** The home folder's real path (where nothing above it is the user's own). */
@@ -243,6 +270,7 @@ const jsSteps = async (
   ext: string,
   node: string,
   root: string,
+  owned: (dir: string) => Promise<boolean>,
 ): Promise<Step[]> => {
   let formatter: Found | null = null;
   let eslint: EslintFound | null = null;
@@ -267,7 +295,9 @@ const jsSteps = async (
   }
 
   const steps: Step[] = [];
+  if (!formatter && !eslint) return steps;
   const home = await homeFolder();
+  const top = await projectTop(root);
   if (formatter) {
     const spec = {
       biome: { pkg: '@biomejs/biome', bin: 'biome', label: 'Biome' },
@@ -275,7 +305,7 @@ const jsSteps = async (
       prettier: { pkg: 'prettier', bin: 'prettier', label: 'Prettier' },
     }[formatter.tool];
     const found = await findNodePackage(
-      await nodeFolders(formatter.dir, root, home),
+      await nodeFolders(formatter.dir, top, home, owned),
       spec.pkg,
       spec.bin,
     );
@@ -300,7 +330,7 @@ const jsSteps = async (
   }
   if (eslint) {
     const found = await findNodePackage(
-      await nodeFolders(eslint.dir, root, home),
+      await nodeFolders(eslint.dir, top, home, owned),
       'eslint',
       'eslint',
     );
@@ -404,11 +434,12 @@ const plan = async (
   root: string,
   node: string,
   env: NodeJS.ProcessEnv,
+  owned: (dir: string) => Promise<boolean>,
 ): Promise<Step[]> => {
   const ext = path.extname(abs).toLowerCase();
   const folder = path.dirname(abs);
   const dirs = foldersUp(folder, root);
-  if (JS_FAMILY.has(ext)) return jsSteps(abs, dirs, ext, node, root);
+  if (JS_FAMILY.has(ext)) return jsSteps(abs, dirs, ext, node, root, owned);
   if (PYTHON_EXTS.has(ext)) return pythonSteps(abs, dirs, env);
   if (ext === '.rs') {
     const rustfmt = onPath('rustfmt', env);
@@ -660,7 +691,7 @@ export const formatContent = async (
   }
   const env = o.env ?? process.env;
   const node = o.node ?? process.execPath;
-  const steps = await plan(where.abs, where.root, node, env);
+  const steps = await plan(where.abs, where.root, node, env, o.ownedByMe ?? ownedByMe);
   let text = content;
   const tools: string[] = [];
   let note: string | undefined;
