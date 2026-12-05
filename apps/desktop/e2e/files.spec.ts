@@ -128,14 +128,27 @@ test('a diff tab shows what the chat changed, in one column or side by side', as
   await expect(editor(page)).toContainText('export const greet');
 });
 
+/**
+ * The app's Mod key as it reads the platform (`detectPlatform`): the device's
+ * Windows user agent makes it Ctrl even on a macOS runner.
+ */
+const modKey = async (page: Page): Promise<string> =>
+  (await page.evaluate(() => {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    return /mac|iphone|ipad/i.test(nav.userAgentData?.platform || nav.platform);
+  }))
+    ? 'Meta'
+    : 'Control';
+
 test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", async ({ page }) => {
   await openFiles(page);
-  await page.keyboard.press('ControlOrMeta+p');
+  const mod = await modKey(page);
+  await page.keyboard.press(`${mod}+p`);
   const quick = page.getByRole('dialog', { name: 'Open a file' });
   await expect(quick).toBeVisible();
   // Closed and at once opened again (while it fades out).
   await page.keyboard.press('Escape');
-  await page.keyboard.press('ControlOrMeta+p');
+  await page.keyboard.press(`${mod}+p`);
   await expect(quick).toBeVisible();
   await quick.getByRole('combobox', { name: 'Find a file by name' }).fill('math');
   await expect(quick.getByRole('option').first()).toHaveAttribute('data-path', 'src/util/math.ts');
@@ -150,16 +163,19 @@ test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", asyn
   await expect(editor(page)).toBeFocused();
 
   // Ctrl+/ (⌘/ on a Mac) comments the line instead of opening the shortcuts help; Alt+↓ moves it.
-  await page.keyboard.press('ControlOrMeta+/');
+  await page.keyboard.press(`${mod}+/`);
   await expect(editor(page)).toContainText('// export const add');
   await expect(page.getByRole('dialog', { name: /keyboard shortcuts/i })).toHaveCount(0);
   await page.keyboard.press('Alt+ArrowDown');
   await expect(page.locator('[data-editor] .cm-line').nth(1)).toHaveText(
     '// export const add = (a: number, b: number): number => a + b;',
   );
-  // Undone, the file has no edits to ask about.
-  await page.keyboard.press('ControlOrMeta+z');
-  await page.keyboard.press('ControlOrMeta+z');
+  // Moved back and uncommented, the file has no edits to ask about.
+  await page.keyboard.press('Alt+ArrowUp');
+  await page.keyboard.press(`${mod}+/`);
+  await expect(page.locator('[data-editor] .cm-line').first()).toHaveText(
+    'export const add = (a: number, b: number): number => a + b;',
+  );
   await expect(tabs.getByRole('tab', { name: 'math.ts', exact: true })).toBeVisible();
 });
 

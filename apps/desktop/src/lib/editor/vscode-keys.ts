@@ -115,7 +115,7 @@ const REPLACED = new Set<Command>(
 /**
  * Whether a CodeMirror key name is Ctrl+Alt with a character: what AltGr sends
  * on Windows, where Czech AltGr+Q types "\" and AltGr+F "[". Such a binding
- * would eat the character, so it has no place off a Mac (⌘⌥ is no AltGr).
+ * would eat the character, so it has no place off a Mac (⌥⌘ is no AltGr).
  */
 const isAltGrKey = (name: string | undefined): boolean => {
   if (!name) return false;

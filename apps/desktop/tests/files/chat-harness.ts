@@ -3,6 +3,7 @@ import {
   FILES_ERRORS,
   PROTOCOL_VERSION,
   type ChangedFile,
+  type ChatItem,
   type FileBaseline,
   type FileContent,
   type FileEntry,
@@ -131,6 +132,10 @@ export type Options = {
   stored?: Record<string, unknown>;
   /** The chat was just made from the new-chat dialog: its composer takes the focus. */
   focusComposer?: boolean;
+  /** The chat's transcript. */
+  items?: ChatItem[];
+  /** The chat's folder (default the harness's `/work/alpha`). */
+  cwd?: string;
 };
 
 export const renderChat = async (o: Options = {}) => {
@@ -145,9 +150,9 @@ export const renderChat = async (o: Options = {}) => {
       value: o.stored?.[(params as { key: string }).key] ?? null,
     });
     server.handlers['chat.open'] = () => ({
-      summary: summary(SID, { status: 'idle', live: true }),
+      summary: summary(SID, { status: 'idle', live: true, ...(o.cwd ? { cwd: o.cwd } : {}) }),
       header: {},
-      items: [],
+      items: o.items ?? [],
       hasMore: false,
       seq: 1,
       tasks: [],

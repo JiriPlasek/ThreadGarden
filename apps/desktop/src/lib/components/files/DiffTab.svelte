@@ -2,8 +2,11 @@
   import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
   import Columns2Icon from '@lucide/svelte/icons/columns-2';
   import FileTextIcon from '@lucide/svelte/icons/file-text';
+  import MessageSquarePlusIcon from '@lucide/svelte/icons/message-square-plus';
   import Rows2Icon from '@lucide/svelte/icons/rows-2';
   import { untrack } from 'svelte';
+  import type { ChatSnippet } from '#lib/components/composer/tags.js';
+  import EditorMenu from './EditorMenu.svelte';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import { codeStyles } from '#lib/code-style.svelte.js';
   import { loadEditor, type DiffHandle } from '#lib/editor/load.js';
@@ -11,7 +14,7 @@
   import type { DiffDoc } from '#lib/files/diff-doc.svelte.js';
   import { fileProblemText } from '#lib/files/messages.js';
   import { parentOf } from '#lib/files/paths.js';
-  import { isPhone } from '#lib/native.js';
+  import { copyText, isPhone } from '#lib/native.js';
   import { cn } from '#lib/utils.js';
 
   /**
@@ -24,12 +27,28 @@
     doc,
     machineName,
     onOpenFile,
+    onAddToChat,
   }: {
     doc: DiffDoc;
     machineName: string;
     /** Opens the file itself in a file tab (not when it is gone). */
     onOpenFile: () => void;
+    /** Add to chat: lines of either side go to the chat's composer (absent: it takes none). */
+    onAddToChat?: (snippet: ChatSnippet) => void;
   } = $props();
+
+  /** The selection (or the cursor's line) of the side last used; the old side says so. */
+  const addToChat = (): void => {
+    const v = view;
+    if (!v || !onAddToChat) return;
+    const { side, ...lines } = v.selectedLines();
+    onAddToChat({ path: doc.path, ...lines, ...(side === 'before' ? { side } : {}) });
+  };
+
+  const copySelection = (): void => {
+    const v = view;
+    if (v) void copyText(v.selectedLines().text).catch(() => {});
+  };
 
   let host = $state<HTMLDivElement | null>(null);
   let view = $state.raw<DiffHandle | null>(null);
@@ -77,6 +96,7 @@
             before: unknown ? null : (before ?? ''),
             after: after ?? '',
             layout,
+            onAddToChat: () => addToChat(),
           }),
         )
         .then((v) => {
@@ -127,6 +147,12 @@
       <span class="text-muted-foreground shrink-0">Deleted</span>
     {/if}
     <div class="ml-auto flex shrink-0 items-center gap-0.5">
+      {#if isPhone && onAddToChat && showable && !same}
+        <!-- The phone has no right-click or keys: Add to chat is a button. -->
+        <IconButton label="Add to chat" disabled={!view} onclick={addToChat}>
+          <MessageSquarePlusIcon />
+        </IconButton>
+      {/if}
       <div class={cn('flex items-center', unknown && 'hidden')} role="group" aria-label="Layout">
         <IconButton
           label="One column"
@@ -183,12 +209,14 @@
       {:else if !view}
         <p class="text-muted-foreground absolute inset-0 p-6 text-sm" role="status">Loading…</p>
       {/if}
-      <div
-        bind:this={host}
-        class={cn('code-colors absolute inset-0', !view && 'invisible')}
-        style={colorStyle}
-        data-diff
-      ></div>
+      <EditorMenu onAddToChat={onAddToChat && addToChat} onCopy={copySelection}>
+        <div
+          bind:this={host}
+          class={cn('code-colors absolute inset-0', !view && 'invisible')}
+          style={colorStyle}
+          data-diff
+        ></div>
+      </EditorMenu>
     {/if}
   </div>
 </div>

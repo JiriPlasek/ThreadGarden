@@ -19,10 +19,19 @@ import {
   listSubagents,
   query,
 } from '@anthropic-ai/claude-agent-sdk';
+import {
+  CLAUDE_APPEND,
+  createTgServer,
+  isThreadgardenTool,
+  TG_SERVER,
+  TG_TOOL_NAMES,
+  type ThreadgardenContext,
+} from '../chat/tg-tools.js';
 import type {
   AccountInfo,
   AgentAdapter,
   AgentSession,
+  CanUseTool,
   EffortReading,
   HistoryOptions,
   ImportOptions,
@@ -170,7 +179,30 @@ export const buildQueryOptions = (o: StartOptions): Options => {
   // Each prediction is an extra model call after every turn: only when the user asked for them.
   if (o.promptSuggestions === true) opts.promptSuggestions = true;
   if (o.additionalDirectories?.length) opts.additionalDirectories = [...o.additionalDirectories];
+  if (o.threadgarden) inThreadgarden(opts, o.cwd, o.threadgarden, o.canUseTool);
   return opts;
+};
+
+/**
+ * A chat Threadgarden runs (spec "Claude in Threadgarden"): the preset gets the
+ * Threadgarden `append`, and the process its own `threadgarden` SDK server.
+ * Its tools change nothing, so they never ask: `allowedTools` lets them run in
+ * every permission mode, and `canUseTool` allows them too should Claude Code
+ * ask anyway (a managed setting that drops allow rules from the command line).
+ */
+const inThreadgarden = (
+  opts: Options,
+  cwd: string,
+  tg: ThreadgardenContext,
+  canUseTool: CanUseTool,
+): void => {
+  opts.systemPrompt = { type: 'preset', preset: 'claude_code', append: CLAUDE_APPEND };
+  opts.mcpServers = { [TG_SERVER]: createTgServer({ cwd, openTabs: () => tg.openTabs() }) };
+  opts.allowedTools = [...TG_TOOL_NAMES];
+  opts.canUseTool = (toolName, input, options) =>
+    isThreadgardenTool(toolName)
+      ? Promise.resolve({ behavior: 'allow', updatedInput: input })
+      : canUseTool(toolName, input, options);
 };
 
 // ── v1.2 C1: chat titles ──

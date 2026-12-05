@@ -9,7 +9,8 @@ export type Platform = 'mac' | 'other';
 
 /**
  * One key of a combination. `Mod` is Ctrl on Windows/Linux and ⌘ on macOS;
- * `Ctrl` is the Control key on every platform. Other names: `Shift`, `Alt`,
+ * `Ctrl` is the Control key on every platform; `Cmd` is ⌘ on macOS and left
+ * out elsewhere (`Cmd+Alt+K`: ⌥⌘K, Alt+K). Other names: `Shift`, `Alt`,
  * `Enter`, `Esc`, `Tab`, `Space`, `Delete`, `Home`, `End`, `PageUp`,
  * `PageDown`, `Up`, `Down`, `Left`, `Right`, the mouse gestures `Click`,
  * `MiddleClick`, `DoubleClick` and `Drag`, or a printable character (`K`,
@@ -362,6 +363,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: "Open a file of the chat's folder by name (quick open)",
   },
   {
+    // Claude in Threadgarden: FileTab and DiffTab (the editor's keymap, `editor.ts`).
+    id: 'file-add-to-chat',
+    group: 'Files',
+    combos: [['Cmd', 'Alt', 'K']],
+    description: "Add the selected lines (or the cursor's line) to the chat",
+  },
+  {
     id: 'file-tree-move',
     group: 'Files',
     combos: [['Up'], ['Down']],
@@ -609,11 +617,15 @@ export const isChatRenameKey = (e: KeyboardEvent): boolean =>
 
 const LABELS: Record<Platform, Record<string, string>> = {
   other: { Mod: 'Ctrl', Ctrl: 'Ctrl', Shift: 'Shift', Alt: 'Alt' },
-  mac: { Mod: '⌘', Ctrl: '⌃', Shift: '⇧', Alt: '⌥' },
+  mac: { Mod: '⌘', Cmd: '⌘', Ctrl: '⌃', Shift: '⇧', Alt: '⌥' },
 };
 
 /** On macOS, modifiers come in VS Code's order, whatever the combination's: ⌃⇧⌥⌘. */
-const MAC_ORDER = ['Ctrl', 'Shift', 'Alt', 'Mod'];
+const MAC_ORDER = ['Ctrl', 'Shift', 'Alt', 'Mod', 'Cmd'];
+
+/** The keys pressed on `platform`: `Cmd` only on macOS. */
+const keysOn = (keys: Combo, platform: Platform): Combo =>
+  platform === 'mac' ? keys : keys.filter((k) => k !== 'Cmd');
 
 const KEY_LABELS: Record<string, string> = {
   Up: '↑',
@@ -630,13 +642,11 @@ const KEY_LABELS: Record<string, string> = {
 
 /** A combination as people read it: "Ctrl+Shift+Tab" on Windows/Linux, "⌃⇧Tab" on macOS. */
 export const formatShortcut = (keys: Combo, platform: Platform = currentPlatform()): string => {
+  const on = keysOn(keys, platform);
   const ordered =
     platform === 'mac'
-      ? [
-          ...MAC_ORDER.filter((m) => keys.includes(m)),
-          ...keys.filter((k) => !MAC_ORDER.includes(k)),
-        ]
-      : keys;
+      ? [...MAC_ORDER.filter((m) => on.includes(m)), ...on.filter((k) => !MAC_ORDER.includes(k))]
+      : on;
   const parts = ordered.map((k) => LABELS[platform][k] ?? KEY_LABELS[k] ?? k);
   // macOS writes modifier glyphs together with the key: ⌘K, ⇧Enter.
   return parts.join(platform === 'mac' ? '' : '+');
@@ -667,8 +677,16 @@ export const ariaKeyShortcuts = (
   combos
     .filter((c) => !c.some((k) => MOUSE.has(k)))
     .map((c) =>
-      c
-        .map((k) => (k === 'Mod' ? (platform === 'mac' ? 'Meta' : 'Control') : (ARIA_KEYS[k] ?? k)))
+      keysOn(c, platform)
+        .map((k) =>
+          k === 'Mod'
+            ? platform === 'mac'
+              ? 'Meta'
+              : 'Control'
+            : k === 'Cmd'
+              ? 'Meta'
+              : (ARIA_KEYS[k] ?? k),
+        )
         .join('+'),
     )
     .join(' ');
@@ -699,7 +717,7 @@ const codesOf = (key: Key): readonly string[] =>
   CODES[key] ??
   (/^[A-Z]$/.test(key) ? [`Key${key}`] : /^[0-9]$/.test(key) ? [`Digit${key}`] : [key]);
 
-const MODIFIERS = new Set(['Mod', 'Ctrl', 'Shift', 'Alt']);
+const MODIFIERS = new Set(['Mod', 'Cmd', 'Ctrl', 'Shift', 'Alt']);
 
 /**
  * A combination of physical keys as the keyboard layout names them: on a
@@ -732,7 +750,7 @@ export const matchesCombo = (
   if (key === undefined || !codesOf(key).includes(e.code)) return false;
   const mac = platform === 'mac';
   const ctrl = combo.includes('Ctrl') || (!mac && combo.includes('Mod'));
-  const meta = mac && combo.includes('Mod');
+  const meta = mac && (combo.includes('Mod') || combo.includes('Cmd'));
   return (
     e.ctrlKey === ctrl &&
     e.metaKey === meta &&

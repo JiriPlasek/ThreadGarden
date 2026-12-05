@@ -38,6 +38,11 @@ describe('shortcut formatting', () => {
     expect(ariaKeyShortcuts([['Mod', 'N']], 'mac')).toBe('Meta+N');
     expect(ariaKeyShortcuts([['Esc']], 'other')).toBe('Escape');
     expect(ariaKeyShortcuts([['Mod', '/'], ['?']], 'other')).toBe('Control+/ ?');
+    // Cmd is ⌘ on macOS and isn't pressed elsewhere.
+    expect(ariaKeyShortcuts([['Cmd', 'Alt', 'K']], 'mac')).toBe('Meta+Alt+K');
+    expect(ariaKeyShortcuts([['Cmd', 'Alt', 'K']], 'other')).toBe('Alt+K');
+    expect(formatShortcut(['Cmd', 'Alt', 'K'], 'mac')).toBe('⌥⌘K');
+    expect(formatShortcut(['Cmd', 'Alt', 'K'], 'other')).toBe('Alt+K');
     // Mouse gestures have no key name.
     expect(ariaKeyShortcuts([['MiddleClick']], 'other')).toBe('');
   });

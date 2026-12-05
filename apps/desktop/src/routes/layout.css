@@ -339,6 +339,14 @@
   .md a {
     @apply text-link underline underline-offset-2;
   }
+  /* Paths of the chat's files (Claude in Threadgarden): a quieter dotted underline. */
+  .md a.file-link,
+  a.file-link {
+    @apply text-link decoration-dotted underline underline-offset-2;
+  }
+  .md a.file-link code {
+    @apply text-link;
+  }
   .md blockquote {
     @apply text-muted-foreground border-l-2 pl-3;
   }
