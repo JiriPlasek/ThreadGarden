@@ -137,11 +137,15 @@ describe.skipIf(!hasGit)('files.blame', () => {
     expect((await failure(new Blamer().blame(root, 'nope.ts'))).code).toBe(FILES_ERRORS.notFound);
   });
 
-  it('a file whose name looks like a pattern is that file only', async () => {
-    const { root } = twoAuthors();
-    put(root, 'src/*.ts', 'star\n');
-    expect((await new Blamer().blame(root, 'src/*.ts')).noBlame).toBe('untracked');
-  });
+  // Windows allows no `*` in a file name.
+  it.skipIf(process.platform === 'win32')(
+    'a file whose name looks like a pattern is that file only',
+    async () => {
+      const { root } = twoAuthors();
+      put(root, 'src/*.ts', 'star\n');
+      expect((await new Blamer().blame(root, 'src/*.ts')).noBlame).toBe('untracked');
+    },
+  );
 
   it('answers again from its cache until the file or HEAD changes', async () => {
     const { root, bo } = twoAuthors();
