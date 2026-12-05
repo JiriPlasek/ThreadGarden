@@ -16,6 +16,7 @@
  * starts itself, not as an in-process server (docs/architecture.md).
  */
 import { readFile, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { FILE_TEXT_MAX, FILES_ERRORS } from '@threadgarden/protocol';
 import { z } from 'zod';
@@ -69,12 +70,19 @@ export type TgToolDeps = ThreadgardenContext & {
   /** The chat's folder. */
   cwd: string;
   platform?: NodeJS.Platform;
+  /** Tests: how a path's real name is looked up (default `fs.realpath`). */
+  realpath?: (p: string) => Promise<string>;
 };
 
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
 const ok = (text: string): Result => ({ content: [{ type: 'text', text }] });
 const refused = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
 
+/**
+ * Ends each accepted suggestion's answer. The app's card reads the path back
+ * from "Shown to the user as a button: Open <path>. <this>" (its
+ * `acceptedPath`, in components/chat/tools.ts): keep the two in step.
+ */
 const NOTHING_OPENS = 'It opens only if they click it.';
 
 const looksAbsolute = (p: string): boolean => /^[\\/]/.test(p) || /^[A-Za-z]:([\\/]|$)/.test(p);
@@ -94,6 +102,17 @@ const lineCount = async (abs: string, size: number): Promise<number | null> => {
 const lines = (from?: number, to?: number): string =>
   from === undefined ? '' : to !== undefined && to !== from ? `:${from}-${to}` : `:${from}`;
 
+/** `src/a.ts:12` or `src/a.ts:12-14`: the path and the lines written into it (not a drive's `C:12`). */
+const lineSuffix = (p: string): { path: string; line: number; endLine?: number } | null => {
+  const m = /^(.*?):(\d+)(?:-(\d+))?$/.exec(p);
+  if (!m || /^[A-Za-z]$/.test(m[1]!)) return null;
+  return {
+    path: m[1]!,
+    line: Number(m[2]),
+    ...(m[3] === undefined ? {} : { endLine: Number(m[3]) }),
+  };
+};
+
 /** Why a path was refused, as Claude reads it. */
 const problem = (err: unknown, shown: string): Result => {
   if (!(err instanceof ServiceError)) throw err;
@@ -112,6 +131,7 @@ const problem = (err: unknown, shown: string): Result => {
 /** The tools' handlers (tested without an MCP server around them). */
 export const tgHandlers = (deps: TgToolDeps) => {
   const platform = deps.platform ?? process.platform;
+  const realpathOf = deps.realpath ?? realpath;
 
   /** `p` as a path relative to the chat's folder, or a refusal. */
   const relative = async (p: string): Promise<string | Result> => {
@@ -121,8 +141,23 @@ export const tgHandlers = (deps: TgToolDeps) => {
     if (given.startsWith('~')) return outside;
     if (!looksAbsolute(given)) return given;
     // The folder by both its names: as the chat has it, and its real path.
-    const real = await realpath(deps.cwd).catch(() => deps.cwd);
-    return transcriptRel(given, [deps.cwd, real], platform) ?? outside;
+    const real = await realpathOf(deps.cwd).catch(() => deps.cwd);
+    const asGiven = transcriptRel(given, [deps.cwd, real], platform);
+    if (asGiven !== null) return asGiven;
+    // Never looked up on a share (`\\host\share`, `//host/share`, `\\?\UNC\…`)
+    // or another drive: on Windows that connects to it, which hands over the
+    // user's credentials. The agent may write anything.
+    const api = platform === 'win32' ? path.win32 : path.posix;
+    const rootOf = (p: string): string => api.parse(p).root.toLowerCase();
+    if (/^[\\/]{2}/.test(given) || rootOf(given) !== rootOf(real)) return outside;
+    // The path by its real name (another name of the folder, a symlink); a
+    // deleted file by its folder's.
+    const realGiven =
+      (await realpathOf(given).catch(() => null)) ??
+      (await realpathOf(api.dirname(given))
+        .then((dir) => api.join(dir, api.basename(given)))
+        .catch(() => null));
+    return (realGiven && transcriptRel(realGiven, [real], platform)) ?? outside;
   };
 
   const suggestOpen = async (a: {
@@ -132,12 +167,11 @@ export const tgHandlers = (deps: TgToolDeps) => {
     reason?: string;
   }): Promise<Result> => {
     let { path: p, line, endLine } = a;
-    // `src/a.ts:12` or `src/a.ts:12-14` written into the path.
-    const suffix = /^(.*?):(\d+)(?:-(\d+))?$/.exec(p);
-    if (suffix && line === undefined && !/^[A-Za-z]$/.test(suffix[1]!)) {
-      p = suffix[1]!;
-      line = Number(suffix[2]);
-      if (suffix[3] !== undefined) endLine = Number(suffix[3]);
+    const suffix = line === undefined ? lineSuffix(p) : null;
+    if (suffix) {
+      p = suffix.path;
+      line = suffix.line;
+      if (suffix.endLine !== undefined) endLine = suffix.endLine;
     }
     const rel = await relative(p);
     if (typeof rel !== 'string') return rel;
@@ -148,6 +182,8 @@ export const tgHandlers = (deps: TgToolDeps) => {
       const where = await resolveInProject(deps.cwd, rel, { platform });
       const info = await stat(where.abs);
       if (info.isDirectory()) return refused(`${where.rel} is a folder. Suggest a file in it.`);
+      // A pipe or device would never finish reading.
+      if (!info.isFile()) return refused(`${where.rel} isn't a file.`);
       if (line !== undefined) {
         const count = await lineCount(where.abs, info.size);
         const last = endLine ?? line;
@@ -166,7 +202,8 @@ export const tgHandlers = (deps: TgToolDeps) => {
     path: string;
     source?: 'edited' | 'sinceStart';
   }): Promise<Result> => {
-    const rel = await relative(a.path);
+    // A line written into the path: the file's changes (the card opens the same).
+    const rel = await relative(lineSuffix(a.path)?.path ?? a.path);
     if (typeof rel !== 'string') return rel;
     try {
       // A deleted file still has changes to show: only its folder must be there.

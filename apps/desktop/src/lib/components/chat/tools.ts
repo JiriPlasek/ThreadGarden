@@ -202,6 +202,20 @@ export type Suggestion = {
   reason: string;
 };
 
+/**
+ * The path the service accepted, from its answer ("Shown to the user as a
+ * button: Open src/a.ts:12. …"): it compared the folder by its real path too,
+ * which the app can't (a symlinked folder, macOS's `/private/var`).
+ */
+const acceptedPath = (item: ToolCallItem): string | null => {
+  if (item.status !== 'ok' || typeof item.resultText !== 'string') return null;
+  const m =
+    /^Shown to the user as a button: Open (?:the changes to (.+)|(.+?)(?::\d+(?:-\d+)?)?)\. It opens only if they click it\.$/.exec(
+      item.resultText,
+    );
+  return m?.[1] ?? m?.[2] ?? null;
+};
+
 const positive = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined;
 
@@ -220,9 +234,9 @@ export const suggestionOf = (
   if (!given) return null;
   let line = positive(input.line);
   let endLine = positive(input.endLine);
-  // `src/a.ts:12` written into the path, as the tool takes it.
+  // `src/a.ts:12` written into the path, as the tool takes it (a diff: its file).
   const suffix = /^(.*?):(\d+)(?:-(\d+))?$/.exec(given);
-  if (item.name === SUGGEST_OPEN && suffix && line === undefined && suffix[1]!.length > 1) {
+  if (suffix && suffix[1]!.length > 1 && (item.name === SUGGEST_DIFF || line === undefined)) {
     given = suffix[1]!;
     line = Number(suffix[2]);
     if (suffix[3] !== undefined) endLine = Number(suffix[3]);
@@ -232,7 +246,7 @@ export const suggestionOf = (
   else if (endLine !== undefined && endLine <= line) endLine = undefined;
   return {
     kind: item.name === SUGGEST_OPEN ? 'file' : 'diff',
-    path: toPath(given),
+    path: toPath(given) ?? toPath(acceptedPath(item) ?? ''),
     given,
     ...(line === undefined || item.name !== SUGGEST_OPEN ? {} : { line }),
     ...(endLine === undefined || item.name !== SUGGEST_OPEN ? {} : { endLine }),

@@ -100,6 +100,32 @@ describe('suggestion cards', () => {
     await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'b.ts' })).toBeTruthy());
   });
 
+  it("takes the folder by its real name too (a symlink, macOS's /private/var), as the service did", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const said = (what: string) =>
+      `Shown to the user as a button: ${what}. It opens only if they click it.`;
+    await renderChat({
+      items: [
+        call(
+          'c1',
+          'suggest_open',
+          { path: `/private${CWD}/src/b.ts`, line: 1 },
+          { resultText: said('Open src/b.ts:1') },
+        ),
+        call(
+          'c2',
+          'suggest_diff',
+          { path: `/private${CWD}/src/a.ts` },
+          { resultText: said('Open the changes to src/a.ts') },
+        ),
+      ],
+    });
+    await user.click(await screen.findByRole('button', { name: /Open src\/b\.ts:1/ }));
+    await waitFor(() => expect(within(tabs()).getByRole('tab', { name: 'b.ts' })).toBeTruthy());
+    await user.click(await screen.findByRole('button', { name: 'Open changes to src/a.ts' }));
+    await waitFor(() => expect(diffs.at(-1)?.options.path).toBe('src/a.ts'));
+  });
+
   it("says so when the file isn't there, and opens nothing", async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await renderChat({ items: [call('c1', 'suggest_open', { path: 'src/gone.ts' })] });
@@ -129,6 +155,13 @@ describe('suggestion cards', () => {
       items: [call('c1', 'suggest_diff', { path: 'src/a.ts', reason: 'What changed' })],
     });
     await user.click(await screen.findByRole('button', { name: /Open changes to src\/a\.ts/ }));
+    await waitFor(() => expect(diffs.at(-1)?.options.path).toBe('src/a.ts'));
+  });
+
+  it('a diff suggestion with a line in its path opens the diff of that file', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await renderChat({ items: [call('c1', 'suggest_diff', { path: 'src/a.ts:1' })] });
+    await user.click(await screen.findByRole('button', { name: 'Open changes to src/a.ts' }));
     await waitFor(() => expect(diffs.at(-1)?.options.path).toBe('src/a.ts'));
   });
 });
