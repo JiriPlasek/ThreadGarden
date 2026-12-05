@@ -44,6 +44,7 @@ import {
   FilePathSchema,
   FileVersionSchema,
   FileFormatResultSchema,
+  FileResolveResultSchema,
 } from './files.js';
 import { ContinuationLinksSchema } from './continuation.js';
 import {
@@ -974,6 +975,14 @@ export const methods = {
       eol: z.enum(['lf', 'crlf']),
     }),
     FileFormatResultSchema,
+  ),
+  /**
+   * Finds the files whose path ends with `path`, by whole parts: a link that
+   * named a file from a subfolder. Behind `files-resolve`.
+   */
+  'files.resolve': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema }),
+    FileResolveResultSchema,
   ),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.

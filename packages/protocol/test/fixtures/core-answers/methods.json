@@ -89,6 +89,7 @@
     "files.format",
     "files.list",
     "files.read",
+    "files.resolve",
     "files.watch",
     "files.write",
     "folders.complete",
