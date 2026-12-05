@@ -1361,7 +1361,10 @@ no groups: one tab at a time.
   double-click. No group gets smaller than 280 × 160 px (`GROUP_MIN_PX`,
   nested splits adding up, `minSize`). When the box can't hold them all, only
   the focused group shows, filling it; the others stay mounted and hidden,
-  with a note, and come back once there is room.
+  with a note, and come back once there is room. A chat's composer fits a
+  group at its minimum: its footer is a container query, so the cache notice
+  truncates, and below 20rem Stop and "Send when the limit resets" show as
+  icons only.
 - **Keys** (`components/layout/TabKeys.svelte`, one window listener for both
   levels) act on the focused chat's own groups, with VS Code's bindings.
   Ctrl/Cmd+\ moves the active tab into a new group on the right; on a group's
@@ -1397,8 +1400,8 @@ no groups: one tab at a time.
   most 4), with their sizes. The focused tab's group also takes every other
   open tab, in tab order. Without a split, one group holds every tab.
 - **Where a file opened from the chat goes** (`Workspace.openFromChat`): a
-  suggestion card, a path link and the Files panel (and quick open, #125)
-  open through it. It picks `lastEditorGroup`: the most recently focused group that
+  suggestion card, a path link, the Files panel and quick open all open
+  through it. It picks `lastEditorGroup`: the most recently focused group that
   isn't the one holding the Chat tab (the layout keeps its groups in order of
   focus). With none, the file becomes a new tab in the chat's group, in front.
   A tab already open comes forward where it is. Lines given are selected and
@@ -1578,8 +1581,8 @@ call, and links and Add to chat are UI only.
 
 ## Editor keys, quick open, side panel, icons
 
-From #125. Keys are given as on Windows and Linux; macOS's are listed where
-they differ.
+#125. Keys are given as on Windows and Linux; macOS's are listed where they
+differ.
 
 - **VS Code's keys** (`lib/editor/vscode-keys.ts`, in the lazily loaded
   editor chunk; the Editor group of `shortcuts.ts`): line comment Ctrl+/,
@@ -1602,7 +1605,9 @@ they differ.
 - **No key does two things:** a listed key pressed in an editor is the
   editor's, even when its command can't apply (a read-only file, no line
   above), and never reaches the window's keys. Ctrl+/ in a file comments and
-  doesn't open the shortcuts help.
+  doesn't open the shortcuts help. The interface size keys (Ctrl+= / Ctrl+-)
+  ignore a key a handler already took, so on Czech or German, where the
+  comment key types `-`, Ctrl+/ doesn't also shrink the interface.
 - **No Ctrl+Alt+character off macOS:** Windows sends AltGr as Ctrl+Alt, and
   Czech and many other layouts type characters with it (AltGr+Q `\`, AltGr+F
   `[`, AltGr+K `ł`). A Ctrl+Alt+character binding would eat the character.
@@ -1610,15 +1615,21 @@ they differ.
   selection, `Ctrl-Alt-[` / `]` fold all, `Mod-Alt-g` go to line) stay on
   macOS only, where ⌥⌘ is no AltGr. That is why go to line is Ctrl+G and Add
   to chat is Alt+K. Ctrl+Alt with an arrow is fine: arrows type nothing.
-- **Ctrl+K stays the quick switcher,** matched by its letter as before. Only
-  inside an editor does it wait up to 1 s for S ([above](#format-on-save)).
+- **Ctrl+K stays the quick switcher,** matched by its letter as before. Inside
+  an editor it is the Ctrl+K S chord from `save-keys.ts`, which waits up to
+  1 s for S ([above](#format-on-save)); Shift+Alt+F comes from there too. The
+  switcher never opens over another modal dialog, quick open included: that
+  one keeps the keys.
 
 - **Quick open** (Ctrl/Cmd+P, `components/files/QuickOpen.svelte`, desktop
   only) finds a file of the chat in front by name through `files.suggest`
-  (the @ picker's ranking). With nothing typed it lists the chat's open files
-  first. Arrows, or Ctrl+P again, move; Enter or a click opens the file
-  through `openFromChat`, and its editor takes the focus. It says so when the
-  machine has no files support or isn't connected.
+  (the @ picker's ranking). Ctrl+P is read by its letter (`event.key`), as the
+  window's other keys are; only the editor's keys go by their place. With
+  nothing typed it lists the chat's open files first. Arrows, or Ctrl+P
+  again, move; Enter or a click opens the file through `openFromChat`, and
+  its editor takes the focus. Enter pressed while a search is still out opens
+  the first file of the latest answer. It says so when the machine has no
+  files support or isn't connected.
 
 - **The side panel's width** (`lib/side-panel.ts`): the left edge of the
   Files and Activity panel drags from 240 px to half the window. Beside the
