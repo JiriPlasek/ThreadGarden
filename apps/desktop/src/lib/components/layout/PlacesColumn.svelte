@@ -56,7 +56,7 @@
     onSelect,
   }: {
     onCollapse?: () => void;
-    /** A place was chosen (the phone then shows its chats); Usage passes the current one. */
+    /** A place was chosen (the phone then shows its chats). */
     onSelect?: (place: Place) => void;
   } = $props();
 
@@ -339,7 +339,7 @@
       {:else}
         <li>
           <!-- In Analytics' place: the plan usage of the paired machines' accounts. -->
-          <PhoneUsageRow class={itemClass(false)} onSelect={() => onSelect?.(places.selected)} />
+          <PhoneUsageRow class={itemClass(false)} />
         </li>
       {/if}
       {#each BUCKETS as b (b.kind)}

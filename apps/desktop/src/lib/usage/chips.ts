@@ -46,6 +46,18 @@ export const chipFigure = (w: UsageWindow, now: number): string => {
   return `${label} ${percentText(w.utilization)}`;
 };
 
+/**
+ * A figure in full words, for an accessible name: "5-hour limit 42%",
+ * "5-hour limit reached", or "5-hour limit has reset".
+ */
+export const chipSpoken = (w: UsageWindow, now: number): string => {
+  const label = windowLabel(w);
+  if (windowStatus(w, now) === 'rejected' && isFiveHour(w)) return `${label} reached`;
+  if (hasReset(w, now)) return `${label} ${resetText(w.resetsAt!, now)}`;
+  if (w.utilization === undefined) return label;
+  return `${label} ${percentText(w.utilization)}`;
+};
+
 /** A figure's colour: red while the limit refuses, amber at a warning. */
 export const chipTone = (w: UsageWindow, now: number): string => {
   const status = windowStatus(w, now);

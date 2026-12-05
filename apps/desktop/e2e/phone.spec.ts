@@ -358,7 +358,7 @@ test('the Usage row shows the plan usage, and opens the Usage dialog on screen',
 }) => {
   await openPhone(page);
   // Below Running, in the desktop's Analytics place: Ubuntu's account and its 5-hour figure.
-  const usage = places(page).getByRole('button', { name: /^Usage: Claude 5h / });
+  const usage = places(page).getByRole('button', { name: /^Usage: Claude 5-hour limit / });
   await expect(usage).toBeVisible();
   await expect(usage).toContainText(/5h (\d+%|Limit reached)/);
   await usage.tap();
@@ -373,10 +373,16 @@ test('the Usage row shows the plan usage, and opens the Usage dialog on screen',
   expect(box.y + box.height).toBeLessThanOrEqual(view.height);
   expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(0);
   await expect(dialog.getByRole('button', { name: 'Close' })).toBeInViewport();
-  // Back closes it, and leaves the chats of the place chosen before, as any menu row does.
+  // A look, not a place: Back closes it onto the menu, and so does Close.
   await page.goBack();
   await expect(dialog).toHaveCount(0);
-  await expect(chatList(page)).toBeVisible();
+  await expect(usage).toBeVisible();
+  await expect(chatList(page)).toHaveCount(0);
+  await usage.tap();
+  await dialog.getByRole('button', { name: 'Close' }).tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(usage).toBeVisible();
+  await expect(chatList(page)).toHaveCount(0);
 });
 
 test('Settings keeps its title and buttons on screen, and Back undoes a look being tried', async ({

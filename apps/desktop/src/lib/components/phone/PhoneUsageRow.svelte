@@ -3,7 +3,7 @@
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
   import { useApp } from '#lib/state/context.js';
   import { windowStatus } from '#lib/state/usage.svelte.js';
-  import { chipFigure, chipTone, usageChips } from '#lib/usage/chips.js';
+  import { chipFigure, chipSpoken, chipTone, usageChips } from '#lib/usage/chips.js';
   import { cn } from '#lib/utils.js';
 
   /**
@@ -12,15 +12,15 @@
    * figure, as the bottom strip's chips show them on a narrow bar (the same
    * rules, `usage/chips`). More than two accounts show the first two and
    * "+N". An account whose machines are all off shows its last figure dimmed.
-   * No figure when no account has one. Opens the Usage dialog.
+   * No figure when no account has one. Opens the Usage dialog and stays on
+   * the menu: Usage is a look, not a place (closing the dialog, or Back, lands
+   * on the menu again).
    */
   type Props = {
     /** The menu row's look (the places column's `itemClass`). */
     class?: string;
-    /** The row was chosen (the phone then leaves its menu). */
-    onSelect?: () => void;
   };
-  const { class: className, onSelect }: Props = $props();
+  const { class: className }: Props = $props();
   const { usageAccounts } = useApp();
 
   /** Accounts shown in full before "+N". */
@@ -39,7 +39,7 @@
         tone: chipTone(w, now),
         status: windowStatus(w, now) ?? 'unknown',
         asOf: chip.asOf,
-        spoken: `${provider} ${figure}${chip.asOf ? ` as of ${chip.asOf}` : ''}`,
+        spoken: `${provider} ${chipSpoken(w, now)}${chip.asOf ? ` as of ${chip.asOf}` : ''}`,
       };
     }),
   );
@@ -48,11 +48,6 @@
   const label = $derived(
     figures.length > 0 ? `Usage: ${figures.map((f) => f.spoken).join(', ')}` : 'Usage',
   );
-
-  const choose = (): void => {
-    usageAccounts.open();
-    onSelect?.();
-  };
 </script>
 
 <button
@@ -60,7 +55,7 @@
   class={className}
   aria-label={label}
   title={figures.length > 0 ? label : undefined}
-  onclick={choose}
+  onclick={() => usageAccounts.open()}
 >
   <GaugeIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
   <span class="shrink-0">Usage</span>

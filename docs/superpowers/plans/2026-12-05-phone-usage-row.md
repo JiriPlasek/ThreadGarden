@@ -17,7 +17,7 @@
 - Label "Usage"; figures as the narrow bar's chips: provider logo (`ProviderIcon`) plus the first figure ("5h 42%", "5h Limit reached", a reset window shows its label only, a plan without a 5-hour limit leads with Week).
 - Tone exactly as the chips: refused `text-danger-700 dark:text-danger-400`, warning `text-needs-you-700 dark:text-needs-you-400`.
 - No figure when no login account has one: the row reads just "Usage".
-- Tap: `usageAccounts.open()` and the menu closes like the other rows (`onSelect`).
+- Tap: `usageAccounts.open()` only; the phone stays on its menu (no `onSelect`), and closing the dialog or Back lands on the menu again.
 - Accessible name starts "Usage" and names each provider and figure.
 - The bottom strip's chips behave exactly as before.
 
@@ -60,9 +60,9 @@
 
 **Interfaces:**
 - Consumes: `usageChips`, `chipFigure`, `chipTone` (Task 1); `usageAccounts.open()`, `usageAccounts.entries`, `usageAccounts.now`.
-- Produces: `PhoneUsageRow` with prop `onSelect?: () => void`.
+- Produces: `PhoneUsageRow` (no `onSelect`: it never leaves the menu).
 
-- [ ] **Step 1:** Tests in `places.test.ts` (phone): the row is the item right after Running; with a Claude login at 42% and a Codex login at 18% its accessible name is "Usage: Claude 5h 42%, Codex 5h 18%" and it shows both figures; with only an API key it reads "Usage" with no figure; tapping it opens the Usage dialog and calls `onSelect`; the desktop menu (not phone) has no Usage row and still has Analytics; a refused window renders the danger class.
+- [ ] **Step 1:** Tests in `places.test.ts` (phone): the row is the item right after Running; with a Claude login at 42% and a Codex login at 18% its accessible name is "Usage: Claude 5h 42%, Codex 5h 18%" and it shows both figures; with only an API key it reads "Usage" with no figure; tapping it opens the Usage dialog, does not call `onSelect`, and the menu stays; the desktop menu (not phone) has no Usage row and still has Analytics; a refused window renders the danger class.
 - [ ] **Step 2:** Run them; expect failure.
 - [ ] **Step 3:** Build `PhoneUsageRow` with the same `itemClass` look as the other rows (pass it in or reuse the class), a gauge icon from `@lucide/svelte`, figures right-aligned, `min-w-0` so the label never squeezes; more than two accounts collapse to the first two plus "+N".
 - [ ] **Step 4:** Run the tests; pass. Run `tests/phone` and `tests/usage` whole.

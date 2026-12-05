@@ -24,8 +24,8 @@ where Analytics sits on the desktop.
   plan without a 5-hour limit leads with its weekly figure. No figure when no
   account has any (API key only, nothing known yet): just "Usage".
 - **Tap:** opens the existing Usage dialog (`usageAccounts.open()`), which is
-  already mounted on the phone. Choosing the row also closes the phone's menu
-  the way the other rows do.
+  already mounted on the phone. The phone stays on its menu: Usage is a look,
+  not a place, so closing the dialog (or Back) lands on the menu again.
 - **Accessible name:** like the chips, it names each provider and figure
   ("Usage: Claude 5-hour 42%, Codex 5-hour 18%").
 - No service, protocol or Rust core change: each paired machine already sends

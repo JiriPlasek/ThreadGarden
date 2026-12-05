@@ -3,6 +3,7 @@
   import type { UsageWindow } from '@threadgarden/protocol';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
   import { agoText, clockTime, percentText, resetText } from '#lib/format/usage.js';
+  import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import { sortWindows, windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
   import { cn } from '#lib/utils.js';
@@ -107,9 +108,9 @@
           <div class="flex items-center gap-2 text-sm">
             <!-- The logo the account's chip in the bottom strip shows. -->
             <ProviderIcon codex={section.codex} decorative />
-            <!-- A phone has no hover for the title: there the heading wraps instead. -->
+            <!-- A phone has no hover for the title, in either orientation: there it wraps. -->
             <h3
-              class="min-w-0 flex-1 font-semibold wrap-anywhere sm:truncate"
+              class={cn('min-w-0 flex-1 font-semibold', isPhone ? 'wrap-anywhere' : 'truncate')}
               title={section.heading}
             >
               {section.heading}

@@ -1,7 +1,7 @@
 import type { UsageAccount, UsageWindow } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { groupUsage, type UsageMachine } from '../../src/lib/usage/accounts';
-import { chipFigure, chipTone, usageChips } from '../../src/lib/usage/chips';
+import { chipFigure, chipSpoken, chipTone, usageChips } from '../../src/lib/usage/chips';
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 10, 2, 12, 0);
@@ -68,5 +68,14 @@ describe('the usage chip rules', () => {
   it('the label names the provider first', () => {
     const [chip] = chipsOf([machine('m1', login('me@x.cz'), [win('five_hour', 42)])]);
     expect(chip!.label.startsWith('Usage: Claude ·')).toBe(true);
+  });
+
+  it('says each figure in full words', () => {
+    expect(chipSpoken(win('five_hour', 42), NOW)).toBe('5-hour limit 42%');
+    expect(chipSpoken(win('seven_day', 40), NOW)).toBe('Weekly limit 40%');
+    expect(chipSpoken(win('five_hour', 100, { status: 'rejected' }), NOW)).toBe(
+      '5-hour limit reached',
+    );
+    expect(chipSpoken(win('five_hour', 42, { resetsAt: NOW }), NOW)).toBe('5-hour limit has reset');
   });
 });
