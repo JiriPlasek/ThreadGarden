@@ -6,6 +6,8 @@ import {
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
+  FILES_DEFINITION_CAPABILITY,
+  FILE_DEFINITION_MAX,
   FILE_RESOLVE_MAX,
   FileBaselineSchema,
   FileChangesSchema,
@@ -145,5 +147,37 @@ describe('protocol 17: find a file by its path ending', () => {
   it('has its capability', () => {
     expect(FILES_RESOLVE_CAPABILITY).toBe('files-resolve');
     expect(FILE_RESOLVE_MAX).toBe(20);
+  });
+});
+
+describe('protocol 17: go to definition', () => {
+  it('takes a 1-based position and the unsaved text; answers targets and how they were found', () => {
+    const m = methods['files.definition'];
+    expect(
+      m.params.safeParse({ sessionId: 's', path: 'a.ts', line: 3, column: 7, content: 'x' })
+        .success,
+    ).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', line: 3, column: 7 }).success).toBe(
+      true,
+    );
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', line: 0, column: 1 }).success).toBe(
+      false,
+    );
+    const target = { path: 'src/b.ts', line: 2, column: 14, preview: 'export const b = 1;' };
+    expect(m.result.parse({ targets: [target], via: 'typescript' })).toEqual({
+      targets: [target],
+      via: 'typescript',
+    });
+    expect(m.result.parse({ targets: [], via: 'typescript', outside: '@types/node' }).outside).toBe(
+      '@types/node',
+    );
+    expect(m.result.safeParse({ targets: [], via: 'grep' }).success).toBe(false);
+    const many = Array.from({ length: FILE_DEFINITION_MAX + 1 }, () => target);
+    expect(m.result.safeParse({ targets: many, via: 'search' }).success).toBe(false);
+  });
+
+  it('has its capability', () => {
+    expect(FILES_DEFINITION_CAPABILITY).toBe('files-definition');
+    expect(FILE_DEFINITION_MAX).toBe(20);
   });
 });

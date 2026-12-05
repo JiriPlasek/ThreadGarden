@@ -45,6 +45,7 @@ import {
   FileVersionSchema,
   FileFormatResultSchema,
   FileResolveResultSchema,
+  FileDefinitionResultSchema,
 } from './files.js';
 import { ContinuationLinksSchema } from './continuation.js';
 import {
@@ -983,6 +984,20 @@ export const methods = {
   'files.resolve': def(
     z.object({ sessionId: z.string(), path: FilePathSchema }),
     FileResolveResultSchema,
+  ),
+  /**
+   * Where the name at `line`/`column` (1-based) of `path` is defined; `content`
+   * is the file's unsaved text. Behind `files-definition`.
+   */
+  'files.definition': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      line: z.number().int().positive(),
+      column: z.number().int().positive(),
+      content: z.string().max(FILE_TEXT_MAX).optional(),
+    }),
+    FileDefinitionResultSchema,
   ),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
