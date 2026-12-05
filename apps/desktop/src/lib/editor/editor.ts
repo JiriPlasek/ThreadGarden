@@ -14,6 +14,7 @@ import {
   searchKeymap,
 } from '@codemirror/search';
 import { Compartment, EditorState, Prec, Text, type Extension } from '@codemirror/state';
+import type { FileBlame } from '@threadgarden/protocol';
 import {
   drawSelection,
   dropCursor,
@@ -27,6 +28,14 @@ import {
 } from '@codemirror/view';
 import { currentPlatform } from '../shortcuts';
 import { addToChatKeymap } from './add-to-chat-key';
+import {
+  blameCopy,
+  blameCore,
+  blameGutter,
+  blameInline,
+  blameTheme,
+  setBlameEffect,
+} from './blame';
 import { languageFor } from './languages';
 import { createSaveKeys } from './save-keys';
 import { linesOf, type LineSelection } from './selection';
@@ -46,6 +55,8 @@ const wrapSlot = new Compartment();
 const readOnlySlot = new Compartment();
 const handlersSlot = new Compartment();
 const labelSlot = new Compartment();
+const blameInlineSlot = new Compartment();
+const blameGutterSlot = new Compartment();
 
 export type EditorOptions = {
   parent: HTMLElement;
@@ -75,6 +86,12 @@ export type EditorOptions = {
   onCursor: (line: number, column: number) => void;
   /** Add to chat (Alt+K, ⌥⌘K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
+  /** Blame at the end of the cursor's line (the setting); default: on. */
+  blameInline?: boolean;
+  /** The blame gutter (the tab's Blame toggle); default: off. */
+  blameGutter?: boolean;
+  /** How the blame card's Copy writes the clipboard; default: the browser's. */
+  copyText?: (text: string) => Promise<void>;
 };
 
 export type EditorHandle = {
@@ -91,6 +108,10 @@ export type EditorHandle = {
   replaceAll: (text: string) => void;
   setWrap: (on: boolean) => void;
   setReadOnly: (on: boolean) => void;
+  /** Blame for the saved text `base` (null: none); unsaved edits are mapped through. */
+  setBlame: (blame: FileBlame | null, base: string) => void;
+  setBlameInline: (on: boolean) => void;
+  setBlameGutter: (on: boolean) => void;
   openSearch: () => void;
   gotoLine: () => void;
   focus: () => void;
@@ -153,6 +174,12 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
   let callbacks = o;
   let wrap = o.wrap;
   let readOnly = o.readOnly;
+  let inline = o.blameInline ?? true;
+  let blameGutterOn = o.blameGutter ?? false;
+  /** The blame shown, given again to a new state (a reload). */
+  let blame: { data: FileBlame; base: string } | null = null;
+  const inlineOf = (on: boolean): Extension => (on ? blameInline() : []);
+  const gutterOf = (on: boolean): Extension => (on ? blameGutter() : []);
 
   // The text on disk as CodeMirror text, rebuilt only when it changed (a save).
   let baseString: string | null = null;
@@ -207,13 +234,21 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       }),
     ),
     addToChatKeymap(() => callbacks.onAddToChat),
+    blameCopy((text) =>
+      callbacks.copyText ? callbacks.copyText(text) : navigator.clipboard.writeText(text),
+    ),
   ];
 
   const stateFor = (text: string): EditorState =>
     EditorState.create({
       doc: text,
       extensions: [
+        // Before the line numbers: its gutter goes left of them.
+        blameGutterSlot.of(gutterOf(blameGutterOn)),
         basics(),
+        blameCore,
+        blameTheme,
+        blameInlineSlot.of(inlineOf(inline)),
         history(),
         keymap.of([
           ...withoutVsCodeKeys([
@@ -242,6 +277,8 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         wrapSlot.reconfigure(o.wrap ? EditorView.lineWrapping : []),
         readOnlySlot.reconfigure(readOnlyOf(o.readOnly)),
         labelSlot.reconfigure(labelOf(o.name, o.readOnly)),
+        blameInlineSlot.reconfigure(inlineOf(inline)),
+        blameGutterSlot.reconfigure(gutterOf(blameGutterOn)),
       ],
     });
   }
@@ -265,7 +302,10 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       const at = view.state.selection.main.head;
       const next = stateFor(text);
       view.setState(next);
-      view.dispatch({ selection: { anchor: Math.min(at, next.doc.length) } });
+      view.dispatch({
+        selection: { anchor: Math.min(at, next.doc.length) },
+        effects: setBlameEffect.of(blame),
+      });
       view.scrollDOM.scrollTop = top;
       view.requestMeasure({ read: () => null, write: () => (view.scrollDOM.scrollTop = top) });
     },
@@ -299,6 +339,18 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         ],
       });
     },
+    setBlame: (data, base) => {
+      blame = data ? { data, base } : null;
+      view.dispatch({ effects: setBlameEffect.of(blame) });
+    },
+    setBlameInline: (on) => {
+      inline = on;
+      view.dispatch({ effects: blameInlineSlot.reconfigure(inlineOf(on)) });
+    },
+    setBlameGutter: (on) => {
+      blameGutterOn = on;
+      view.dispatch({ effects: blameGutterSlot.reconfigure(gutterOf(on)) });
+    },
     openSearch: () => {
       openSearchPanel(view);
     },
@@ -325,6 +377,7 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         onSwitcher: () => {},
         onCursor: () => {},
         onAddToChat: undefined,
+        copyText: undefined,
       };
       view.destroy();
     },
