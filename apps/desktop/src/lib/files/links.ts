@@ -9,6 +9,10 @@
  * words like "Node.js" or "e.g." stay text; a whole inline code span or a
  * markdown link's target may also be a bare name (`package.json`). URLs,
  * e-mail addresses, domains and version numbers never are.
+ *
+ * Route folders and files may have brackets (`src/routes/[slug]/+page.svelte`,
+ * `pages/[id].tsx`), but only in a path with a folder, so `array[i].length`
+ * and `see [1]` stay text.
  */
 
 export type FileRef = { path: string; line?: number; endLine?: number };
@@ -62,9 +66,12 @@ const NAMES =
 
 /** The last part names a file: an extension with a letter, a dotfile, or a well-known name. */
 const fileName = (name: string): boolean =>
-  /^[\w@+~-][\w@+~.-]*\.[A-Za-z][\w-]{0,15}$/.test(name) ||
+  /^[\w@+~[-][\w@+~.[\]-]*\.[A-Za-z][\w-]{0,15}$/.test(name) ||
   /^\.[\w-][\w.-]*$/.test(name) ||
   NAMES.test(name);
+
+/** A part whose brackets pair up, one or two deep: `[slug]`, `[[...slug]]`, `[id].tsx`. */
+const BRACKETS = /^(?:[^[\]]|\[\[[^[\]]*\]\]|\[[^[\]]*\])*$/;
 
 /** `:12`, `:12-14`, `:12:5`, `#L12`, `#L12-14`, `#L12-L14` at the end. */
 const LINES = /(?::(\d+)(?:[-–](\d+))?(?::\d+)?|#L(\d+)(?:-L?(\d+))?)$/;
@@ -91,6 +98,8 @@ const toRef = (candidate: string, cwd: string, prose: boolean): FileRef | null =
   const parts = raw.split(/[\\/]/).filter((p) => p !== '' && p !== '.');
   const name = parts.at(-1);
   if (!name || !fileName(name) || /[\\/]$/.test(raw)) return null;
+  // Brackets only in a route path: never in `items[0].ts`, always in pairs.
+  if (/[[\]]/.test(raw) && (parts.length < 2 || !parts.every((p) => BRACKETS.test(p)))) return null;
   // An e-mail address, or a domain written without its scheme.
   if (parts.some((p) => p.indexOf('@') > 0)) return null;
   const absolute = /^[\\/]/.test(raw) || looksWindows(raw);
@@ -109,11 +118,15 @@ export const parseFileRef = (raw: string, cwd: string): FileRef | null => {
 
 /**
  * A path-looking run: an optional drive or leading separator, then parts of
- * `[\w@+~.-]` split by `/` or `\`, then an optional line suffix. It can't
+ * `[\w@+~.[\]-]` split by `/` or `\`, then an optional line suffix. It can't
  * start just after a word, a separator, a dot or a colon (`https://x/a.ts`).
  */
 const CANDIDATE =
-  /(?<![\w/\\.:@~-])(?:[A-Za-z]:[\\/]|[\\/])?[\w@+~.-]+(?:[\\/][\w@+~.-]+)*(?::\d+(?:[-–]\d+)?(?::\d+)?|#L\d+(?:-L?\d+)?)?/g;
+  /(?<![\w/\\.:@~-])(?:[A-Za-z]:[\\/]|[\\/])?[\w@+~.[\]-]+(?:[\\/][\w@+~.[\]-]+)*(?::\d+(?:[-–]\d+)?(?::\d+)?|#L\d+(?:-L?\d+)?)?/g;
+
+/** How many more `open`s than `close`s `s` has. */
+const unclosed = (s: string, open: string, close: string): number =>
+  s.split(open).length - s.split(close).length;
 
 /** Every file ref in prose, with where it is. */
 export const findFileRefs = (
@@ -123,14 +136,26 @@ export const findFileRefs = (
   const out: { start: number; end: number; ref: FileRef }[] = [];
   for (const m of text.matchAll(CANDIDATE)) {
     let s = m[0];
-    // A sentence's full stop isn't part of the path.
-    while (/[.~-]$/.test(s)) s = s.slice(0, -1);
+    let start = m.index;
+    // A bracket around the path (`[src/a.ts]`) isn't part of it: one that
+    // opens in its first part and doesn't close there, or closes in its last.
+    while (s.startsWith('[') && unclosed(s.split(/[\\/]/)[0]!, '[', ']') > 0) {
+      s = s.slice(1);
+      start += 1;
+    }
+    // Nor is a sentence's full stop.
+    for (;;) {
+      if (/[.~-]$/.test(s)) s = s.slice(0, -1);
+      else if (s.endsWith(']') && unclosed(s.split(/[\\/]/).at(-1)!, ']', '[') > 0)
+        s = s.slice(0, -1);
+      else break;
+    }
     const after = text[m.index + m[0].length];
     // Part of something longer: a URL's scheme, an e-mail's host.
     if (after === ':' && text.slice(m.index + m[0].length, m.index + m[0].length + 3) === '://')
       continue;
     const ref = toRef(s, cwd, true);
-    if (ref) out.push({ start: m.index, end: m.index + s.length, ref });
+    if (ref) out.push({ start, end: start + s.length, ref });
   }
   return out;
 };

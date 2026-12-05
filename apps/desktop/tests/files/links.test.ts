@@ -7,6 +7,7 @@ import {
   projectPath,
   refLabel,
 } from '../../src/lib/files/links';
+import { renderMarkdown } from '../../src/lib/markdown';
 
 const CWD = '/home/u/proj';
 const WIN = 'C:\\Users\\me\\proj';
@@ -73,6 +74,51 @@ describe('paths in prose (Claude text and tool output)', () => {
   });
 });
 
+describe('route paths with brackets in prose', () => {
+  it.each([
+    ['see src/routes/[slug]/+page.svelte for it', 'src/routes/[slug]/+page.svelte'],
+    ['edit pages/[id].tsx now', 'pages/[id].tsx'],
+    ['app/[...slug]/page.tsx', 'app/[...slug]/page.tsx'],
+    ['app/[[...slug]]/page.tsx', 'app/[[...slug]]/page.tsx'],
+    ['pages/blog/[...all].tsx.', 'pages/blog/[...all].tsx'],
+    ['src/routes/[slug]/+page.svelte:12-20', 'src/routes/[slug]/+page.svelte:12-20'],
+    ['src/routes/[slug]/+page.svelte#L4', 'src/routes/[slug]/+page.svelte:4'],
+    ['(see src/routes/[slug]/+page.svelte)', 'src/routes/[slug]/+page.svelte'],
+    ['[see pages/[id].tsx]', 'pages/[id].tsx'],
+    ['[src/routes/[slug]/+page.svelte:2-3]', 'src/routes/[slug]/+page.svelte:2-3'],
+    ['[src/a.ts]', 'src/a.ts'],
+    ['/home/u/proj/src/routes/[slug]/+page.svelte:3', 'src/routes/[slug]/+page.svelte:3'],
+  ])('links %j as %s', (text, label) => {
+    expect(found(text)).toEqual([label]);
+  });
+
+  it('links only the path, not the punctuation around it', () => {
+    const text = '(see src/routes/[slug]/+page.svelte) and [pages/[id].tsx].';
+    const refs = findFileRefs(text, CWD);
+    expect(refs.map((r) => text.slice(r.start, r.end))).toEqual([
+      'src/routes/[slug]/+page.svelte',
+      'pages/[id].tsx',
+    ]);
+  });
+
+  it("takes a Windows chat's route paths", () => {
+    expect(found('src\\routes\\[slug]\\+page.svelte:2', WIN)).toEqual([
+      'src/routes/[slug]/+page.svelte:2',
+    ]);
+  });
+
+  it.each([
+    ['an index', 'array[i].length'],
+    ['a citation', 'see [1] and [2]'],
+    ['an index with an extension', 'items[0].ts'],
+    ['an index with a line', 'items[0].ts:3'],
+    ['a folder only', 'src/routes/[slug]/'],
+    ['unbalanced brackets', 'src/a]b.ts and src/[a.ts'],
+  ])('leaves %s alone', (_what, text) => {
+    expect(found(text)).toEqual([]);
+  });
+});
+
 describe('a whole path (inline code, a link target)', () => {
   it.each([
     ['package.json', 'package.json'],
@@ -81,17 +127,26 @@ describe('a whole path (inline code, a link target)', () => {
     ['.gitignore', '.gitignore'],
     ['./src/a.ts#L4', 'src/a.ts:4'],
     ['file:///home/u/proj/src/a.ts', 'src/a.ts'],
+    ['src/routes/[slug]/+page.svelte:5', 'src/routes/[slug]/+page.svelte:5'],
+    ['pages/[id].tsx', 'pages/[id].tsx'],
   ])('takes %j', (raw, label) => {
     const ref = parseFileRef(raw, CWD);
     expect(ref && refLabel(ref)).toBe(label);
   });
 
-  it.each(['npm test', 'https://x.dev/a.ts', 'src/', '/etc/passwd', 'foo()', '#anchor', ''])(
-    'refuses %j',
-    (raw) => {
-      expect(parseFileRef(raw, CWD)).toBeNull();
-    },
-  );
+  it.each([
+    'npm test',
+    'https://x.dev/a.ts',
+    'src/',
+    '/etc/passwd',
+    'foo()',
+    '#anchor',
+    '',
+    'items[0].ts',
+    '[id].tsx',
+  ])('refuses %j', (raw) => {
+    expect(parseFileRef(raw, CWD)).toBeNull();
+  });
 });
 
 describe('projectPath', () => {
@@ -135,6 +190,37 @@ describe('linkifyHtml', () => {
   it('turns a link to a path of the folder into a file link', () => {
     expect(links('<p><a href="src/a.ts#L4">here</a></p>')).toEqual([
       { text: 'here', ref: 'src/a.ts:4' },
+    ]);
+  });
+
+  it('links route paths in rendered markdown prose', () => {
+    expect(
+      links(renderMarkdown('Edit src/routes/[slug]/+page.svelte:12-20 and pages/[id].tsx.')),
+    ).toEqual([
+      { text: 'src/routes/[slug]/+page.svelte:12-20', ref: 'src/routes/[slug]/+page.svelte:12-20' },
+      { text: 'pages/[id].tsx', ref: 'pages/[id].tsx' },
+    ]);
+    expect(
+      links(renderMarkdown('In `app/[...slug]/page.tsx` (see [1]) or array[i].length')),
+    ).toEqual([{ text: 'app/[...slug]/page.tsx', ref: 'app/[...slug]/page.tsx' }]);
+  });
+
+  it('leaves markdown links with brackets as they were', () => {
+    expect(links(renderMarkdown('[src/routes/[slug]/+page.svelte](https://x.dev)'))).toEqual([
+      { text: 'src/routes/[slug]/+page.svelte', ref: null },
+    ]);
+    // Rendering keeps only http(s) targets, so a relative one is a plain link.
+    expect(links(renderMarkdown('[the page](pages/[id].tsx)'))).toEqual([
+      { text: 'the page', ref: null },
+    ]);
+    expect(links(renderMarkdown('see [1] and [src/a.ts]'))).toEqual([
+      { text: 'src/a.ts', ref: 'src/a.ts' },
+    ]);
+  });
+
+  it('turns a link to a route path of the folder into a file link', () => {
+    expect(links('<p><a href="pages/%5Bid%5D.tsx#L3">here</a></p>')).toEqual([
+      { text: 'here', ref: 'pages/[id].tsx:3' },
     ]);
   });
 
