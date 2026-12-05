@@ -70,6 +70,8 @@ export type TgToolDeps = ThreadgardenContext & {
   /** The chat's folder. */
   cwd: string;
   platform?: NodeJS.Platform;
+  /** Tests: how a path's real name is looked up (default `fs.realpath`). */
+  realpath?: (p: string) => Promise<string>;
 };
 
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
@@ -129,6 +131,7 @@ const problem = (err: unknown, shown: string): Result => {
 /** The tools' handlers (tested without an MCP server around them). */
 export const tgHandlers = (deps: TgToolDeps) => {
   const platform = deps.platform ?? process.platform;
+  const realpathOf = deps.realpath ?? realpath;
 
   /** `p` as a path relative to the chat's folder, or a refusal. */
   const relative = async (p: string): Promise<string | Result> => {
@@ -138,15 +141,21 @@ export const tgHandlers = (deps: TgToolDeps) => {
     if (given.startsWith('~')) return outside;
     if (!looksAbsolute(given)) return given;
     // The folder by both its names: as the chat has it, and its real path.
-    const real = await realpath(deps.cwd).catch(() => deps.cwd);
+    const real = await realpathOf(deps.cwd).catch(() => deps.cwd);
     const asGiven = transcriptRel(given, [deps.cwd, real], platform);
     if (asGiven !== null) return asGiven;
+    // Never looked up on a share (`\\host\share`, `//host/share`, `\\?\UNC\…`)
+    // or another drive: on Windows that connects to it, which hands over the
+    // user's credentials. The agent may write anything.
+    const api = platform === 'win32' ? path.win32 : path.posix;
+    const rootOf = (p: string): string => api.parse(p).root.toLowerCase();
+    if (/^[\\/]{2}/.test(given) || rootOf(given) !== rootOf(real)) return outside;
     // The path by its real name (another name of the folder, a symlink); a
     // deleted file by its folder's.
     const realGiven =
-      (await realpath(given).catch(() => null)) ??
-      (await realpath(path.dirname(given))
-        .then((dir) => path.join(dir, path.basename(given)))
+      (await realpathOf(given).catch(() => null)) ??
+      (await realpathOf(api.dirname(given))
+        .then((dir) => api.join(dir, api.basename(given)))
         .catch(() => null));
     return (realGiven && transcriptRel(realGiven, [real], platform)) ?? outside;
   };

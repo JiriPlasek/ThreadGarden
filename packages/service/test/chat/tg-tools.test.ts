@@ -68,6 +68,45 @@ describe('threadgarden tools: suggest_open', () => {
     expect(text(d)).toContain('Open the changes to src/removed.ts.');
   });
 
+  it.each([
+    ['a share (UNC)', String.raw`\\attacker\share\x.ts`],
+    ['a share written with slashes', '//attacker/share/x.ts'],
+    ['a long path', String.raw`\\?\UNC\attacker\share\x.ts`],
+  ])('never looks up %s (Windows would connect to it): outside', async (_what, p) => {
+    const root = project();
+    const looked: string[] = [];
+    const h = tgHandlers({
+      cwd: root,
+      openTabs: () => [],
+      realpath: async (x) => {
+        looked.push(x);
+        return x;
+      },
+    });
+    for (const r of [await h.suggestOpen({ path: p }), await h.suggestDiff({ path: p })]) {
+      expect((r as Result).isError).toBe(true);
+      expect(text(r as Result)).toMatch(/outside this chat's folder/);
+    }
+    expect(looked.filter((x) => x !== root)).toEqual([]);
+  });
+
+  it('never looks up a path on another drive than the folder (Windows)', async () => {
+    const looked: string[] = [];
+    const h = tgHandlers({
+      cwd: String.raw`C:\work\alpha`,
+      platform: 'win32',
+      openTabs: () => [],
+      realpath: async (x) => {
+        looked.push(x);
+        return x;
+      },
+    });
+    const r = (await h.suggestOpen({ path: String.raw`D:\x\a.ts` })) as Result;
+    expect(r.isError).toBe(true);
+    expect(text(r)).toMatch(/outside this chat's folder/);
+    expect(looked).toEqual([String.raw`C:\work\alpha`]);
+  });
+
   it('takes a line written into the path (src/greet.ts:4)', async () => {
     const root = project();
     const h = tgHandlers({ cwd: root, openTabs: () => [] });
