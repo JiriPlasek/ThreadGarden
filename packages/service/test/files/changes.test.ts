@@ -680,3 +680,124 @@ describe('ChatFiles: long lists', () => {
     expect(sinceStart?.files.map((f) => f.path)).toEqual(['b-new.ts', 'a-mid.ts']);
   });
 });
+
+describe.skipIf(!hasGit)('ChatFiles.changes: a change undone', () => {
+  /** A repo with `a.ts` committed, and a chat that started there. */
+  const started = async (o: { main?: unknown[] } = {}) => {
+    const root = tmpProject();
+    initRepo(root);
+    const file = put(root, 'a.ts', 'committed\n');
+    put(root, 'keep.ts', 'k\n');
+    commitAll(root);
+    const main = o.main ?? [];
+    const files = chatFiles(fakeTranscripts(main));
+    await files.noteStart('s', root);
+    return { root, file, files, main };
+  };
+  const listed = async (files: ChatFiles, root: string) => {
+    const c = await files.changes('s', root);
+    return { edited: c.edited.map((f) => f.path), since: c.sinceStart?.files.map((f) => f.path) };
+  };
+
+  it('drops a file Claude reverted', async () => {
+    const { root, file, files, main } = await started();
+    const edit = (id: string, at: number, from: string, to: string) => {
+      const call = assistant(at, use(id, 'Edit', { file_path: file, old_string: from }));
+      const done = result(id, at + 1, {
+        toolUseResult: { filePath: file, originalFile: `${from}\n` },
+      });
+      main.push(call, done);
+      files.noteLive('s', root, call);
+      writeFileSync(file, `${to}\n`);
+      files.noteLive('s', root, done);
+    };
+    edit('t1', T0, 'committed', 'changed');
+    await files.idle();
+    expect(await listed(files, root)).toEqual({ edited: ['a.ts'], since: ['a.ts'] });
+    edit('t2', T0 + 10, 'changed', 'committed');
+    await files.idle();
+    expect(await listed(files, root)).toEqual({ edited: [], since: [] });
+  });
+
+  it('drops a file edited back by hand', async () => {
+    const main = [assistant(T0, use('1', 'Edit', { file_path: 'a.ts' }))];
+    const { root, file, files } = await started({ main });
+    writeFileSync(file, 'changed\n');
+    expect(await listed(files, root)).toEqual({ edited: ['a.ts'], since: ['a.ts'] });
+    writeFileSync(file, 'committed\n');
+    expect(await listed(files, root)).toEqual({ edited: [], since: [] });
+  });
+
+  it('drops a file restored with git', async () => {
+    const main = [assistant(T0, use('1', 'Edit', { file_path: 'a.ts' }))];
+    const { root, file, files } = await started({ main });
+    writeFileSync(file, 'changed\n');
+    git(root, 'add', 'a.ts');
+    expect(await listed(files, root)).toEqual({ edited: ['a.ts'], since: ['a.ts'] });
+    git(root, 'checkout', 'HEAD', '--', 'a.ts');
+    expect(await listed(files, root)).toEqual({ edited: [], since: [] });
+  });
+
+  it('drops a new file deleted again, staged or not', async () => {
+    const main = [
+      assistant(T0, use('1', 'Write', { file_path: 'new.ts', content: 'n\n' })),
+      assistant(T0 + 1, use('2', 'Write', { file_path: 'staged.ts', content: 's\n' })),
+    ];
+    const { root, files } = await started({ main });
+    const a = put(root, 'new.ts', 'n\n');
+    const b = put(root, 'staged.ts', 's\n');
+    git(root, 'add', 'staged.ts');
+    expect(await listed(files, root)).toEqual({
+      edited: ['staged.ts', 'new.ts'],
+      since: expect.arrayContaining(['new.ts', 'staged.ts']),
+    });
+    rmSync(a);
+    rmSync(b);
+    expect(await listed(files, root)).toEqual({ edited: [], since: [] });
+  });
+
+  it('drops a new file Claude made and deleted in a live turn', async () => {
+    const { root, files, main } = await started();
+    const p = path.join(root, 'live.ts');
+    const call = assistant(T0, use('t1', 'Write', { file_path: p, content: 'x' }));
+    main.push(call);
+    files.noteLive('s', root, call);
+    await files.idle();
+    writeFileSync(p, 'x');
+    expect((await listed(files, root)).edited).toEqual(['live.ts']);
+    rmSync(p);
+    expect(await listed(files, root)).toEqual({ edited: [], since: [] });
+  });
+
+  it('drops a CRLF file reverted, whatever line endings its record has', async () => {
+    const root = tmpProject();
+    initRepo(root);
+    const file = put(root, 'win.txt', 'one\r\ntwo\r\n');
+    commitAll(root);
+    const call = assistant(T0, use('t1', 'Edit', { file_path: file, old_string: 'two' }));
+    // The agent's record of the original with plain line breaks.
+    const done = result('t1', T0 + 1, {
+      toolUseResult: { filePath: file, originalFile: 'one\ntwo\n' },
+    });
+    const files = chatFiles(fakeTranscripts([call, done]));
+    await files.noteStart('s', root);
+    files.noteLive('s', root, call);
+    writeFileSync(file, 'one\r\n2\r\n');
+    files.noteLive('s', root, done);
+    await files.idle();
+    expect(await listed(files, root)).toEqual({ edited: ['win.txt'], since: ['win.txt'] });
+    writeFileSync(file, 'one\r\ntwo\r\n');
+    expect(await listed(files, root)).toEqual({ edited: [], since: [] });
+  });
+
+  it('keeps a file whose earlier version is unknown, and one still changed', async () => {
+    const main = [
+      assistant(T0, use('1', 'Edit', { file_path: 'untracked.ts' })),
+      assistant(T0 + 1, use('2', 'Edit', { file_path: 'a.ts' })),
+    ];
+    const { root, file, files } = await started({ main });
+    put(root, 'untracked.ts', 'u\n');
+    writeFileSync(file, 'committed\nmore\n');
+    expect((await listed(files, root)).edited).toEqual(['a.ts', 'untracked.ts']);
+  });
+});
