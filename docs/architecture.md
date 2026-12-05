@@ -1288,8 +1288,27 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   agent reported, else the service's snapshot taken when it saw the first
   live edit start (`file_baselines`, at most 200 MB per chat), else the
   start commit. Edits made while the service wasn't watching only have git.
+  A file back to its baseline is not "edited", nor is a new file deleted
+  again. Against the start commit that is git's own test, so both lists
+  agree: the file, cleaned as `git add` would (line endings, filters), is
+  the commit's blob (one `git hash-object --stdin-paths` for every file).
+  Against a snapshot it takes the same bytes. Against the agent's record
+  (`originalFile`, which may have lost the file's CRs) it takes the same
+  bytes, or, both valid UTF-8, the same text once CRLF is read as LF; a file
+  that isn't UTF-8 is compared byte for byte. A file with no known baseline,
+  or past 5 MB, stays listed. Recorded baselines are compared by size before
+  their content is read from the database, and an answer is kept while the
+  file's size and times stay. "Since start" is `git diff`, which leaves out
+  a file put back. (A diff tab reads CRLF as LF, so a file only converted
+  shows "No changes" there while the lists still name it.)
 - **Watching** (`watch.ts`): each connection names the files it has open per
-  chat. Linux watches each file's folder; Windows and macOS watch the chat's
+  chat, and (`changed`, optional) the files its Files panel lists: these are
+  watched alike, but aren't open tabs (`open_tabs`), a path not allowed is
+  skipped, and they get at most half of the connection's folders, and of
+  the service's. While the
+  panel shows, a change notice for its chat asks for `files.changes` again
+  (once the notices settle, 300 ms); it also asks when the panel opens, when
+  a turn ends, and on Refresh. Linux watches each file's folder; Windows and macOS watch the chat's
   folder once, recursively (a watched folder can't be renamed on Windows, so
   only that one is held). Watches are dropped on disconnect, and when the
   chat ends, moves or is archived; the UI sends its set again. When a

@@ -13,7 +13,8 @@
  *   change not committed: `src/greet.ts`;
  * - edits in two chats' transcripts (`sampleEdits`): `src/greet.ts`,
  *   `src/util/math.ts`, `README.md`, and one inside `.claude/worktrees/`
- *   (left out of "Edited in this chat").
+ *   (left out of "Edited in this chat"). Those edits aren't on disk but for
+ *   `src/greet.ts`'s, so only it is listed as edited.
  *
  * Without git on the machine the files are still made, without the repo.
  */

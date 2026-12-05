@@ -69,7 +69,9 @@ export const registerFileHandlers = (
         files.watches.drop(id);
       });
     }
-    await files.watches.set(id, ctx.send, p.sessionId, cwd, p.paths);
+    await files.watches.set(id, ctx.send, p.sessionId, cwd, p.paths, {
+      listed: p.changed ?? [],
+    });
     // Closed while the paths were looked at: nothing may stay watched for it.
     if (conn.closed) files.watches.drop(id);
     return {};

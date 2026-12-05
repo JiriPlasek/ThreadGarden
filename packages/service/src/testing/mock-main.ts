@@ -135,7 +135,8 @@
  * gitignored `dist/` and `debug.log`, a git repo with one commit and
  * `src/greet.ts` changed since. `session-47` ("Summary 47: …") edited
  * `src/greet.ts`, `src/util/math.ts` and a worktree file; `session-97`
- * ("Summary 97: …") edited `README.md`. The mock-only method
+ * ("Summary 97: …") edited `README.md`. Only `src/greet.ts`'s edit is on
+ * disk, so only it shows in "Edited in this chat". The mock-only method
  * `mock.sampleProject` (local callers only) answers `{ path, sessionIds }`, and
  * the start line on stdout carries `sampleProject` too.
  */
