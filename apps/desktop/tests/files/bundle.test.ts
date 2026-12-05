@@ -9,7 +9,12 @@ import { describe, expect, it } from 'vitest';
  * CodeMirror-free `palette.ts` and `names.ts`.
  */
 const SRC = resolve(process.cwd(), 'src');
-const LAZY = new Set(['lib/editor/editor.ts', 'lib/editor/theme.ts', 'lib/editor/languages.ts']);
+const LAZY = new Set([
+  'lib/editor/editor.ts',
+  'lib/editor/theme.ts',
+  'lib/editor/languages.ts',
+  'lib/editor/add-to-chat-key.ts',
+]);
 
 const files = (dir: string): string[] =>
   readdirSync(dir).flatMap((name) => {

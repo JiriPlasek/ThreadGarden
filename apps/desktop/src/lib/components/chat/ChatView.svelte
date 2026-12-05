@@ -60,6 +60,8 @@
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
+  import { missingNote, setChatFiles, type OpenTarget } from './files-context';
+  import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { forkableMessages } from './forkable';
   import RequestCard from './items/RequestCard.svelte';
@@ -325,6 +327,16 @@
     get requests() {
       return readOnly ? undefined : requests;
     },
+  });
+  // Claude in Threadgarden: suggestion cards and path links open the chat's files.
+  setChatFiles({
+    get available() {
+      return filesSupported && !machineAway;
+    },
+    get cwd() {
+      return cwd;
+    },
+    open: (target) => openFromChat(target),
   });
 
   // ── sending and resume safety ───────────────────────────────────────────
@@ -978,10 +990,40 @@
     });
   });
 
-  const openTab = (tab: NewTab): void => {
-    workspace.open(tab);
+  const openTab = (tab: NewTab): string => {
+    const id = workspace.open(tab);
     // A drawer (or the phone's sheet) would cover the file.
     if (overlay && drawerPanel === 'files') void closeDrawer();
+    return id;
+  };
+
+  /**
+   * A suggestion card or a path link (Claude in Threadgarden): the file opens
+   * at its lines, highlighted (on the phone, in place of the chat), or the diff
+   * opens; a file that isn't there says so instead. (`Workspace.openFromChat`,
+   * when editor groups bring it, picks the group.)
+   */
+  const openFromChat = async (target: OpenTarget): Promise<string | null> => {
+    if (!filesSupported || machineAway) return "This chat's files can't be opened here.";
+    if (target.kind === 'diff') {
+      openTab({ kind: 'diff', path: target.path, source: target.source });
+      return null;
+    }
+    const note = await missingNote(scope.api, sessionId, target.path);
+    if (note) return note;
+    const id = openTab({ kind: 'file', path: target.path });
+    if (target.line !== undefined) workspace.doc(id)?.revealLines(target.line, target.endLine);
+    return null;
+  };
+
+  /**
+   * Add to chat (a file or diff tab): the lines become a badge in this chat's
+   * composer, and the chat comes forward with the focus in its box.
+   */
+  const addToChat = async (snippet: ChatSnippet): Promise<void> => {
+    if (chatHidden) workspace.activate(CHAT_TAB);
+    await tick();
+    await composer?.addSnippet(snippet);
   };
 
   /** Shows the tool call that started an agent, when it is among the loaded items. */
@@ -1202,13 +1244,19 @@
           openLocal={openLocal ? () => openLocal(path) : undefined}
           onClose={() => void workspace.close(id)}
           focused={() => !tabs.inUnfocusedPane(ref) && workspace.active === id}
+          onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
         />
       {/if}
     {:else if t.kind === 'diff'}
       {@const diff = workspace.diff(t.id)}
       {#if diff}
         {@const path = t.path}
-        <DiffTab doc={diff} {machineName} onOpenFile={() => openTab({ kind: 'file', path })} />
+        <DiffTab
+          doc={diff}
+          {machineName}
+          onOpenFile={() => openTab({ kind: 'file', path })}
+          onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
+        />
       {/if}
     {/if}
   {/snippet}

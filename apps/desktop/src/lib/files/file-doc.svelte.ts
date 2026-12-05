@@ -86,6 +86,17 @@ export class FileDoc {
   editorState: unknown = null;
   /** Where the tab was scrolled to. */
   scrollTop = 0;
+  /**
+   * Lines to show once the editor is there (a suggestion card or a path link
+   * from the chat); the tab clears it when shown. A new object each time, so
+   * the same lines asked again show again.
+   */
+  reveal = $state.raw<{ from: number; to: number } | null>(null);
+
+  /** Asks the tab to scroll to lines `from`…`to` and highlight them. */
+  revealLines = (from: number, to = from): void => {
+    this.reveal = { from, to: Math.max(from, to) };
+  };
 
   /** The text as read (plain line breaks). */
   private base = '';

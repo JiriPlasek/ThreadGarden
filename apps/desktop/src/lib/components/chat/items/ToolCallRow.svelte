@@ -2,8 +2,12 @@
   import type { ChatItem } from '@threadgarden/protocol';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import { SUBAGENT_TOOLS, type ToolCallItem } from '../rows';
-  import { editDiffs, prettyJson, str, summarize } from '../tools';
+  import { projectPath } from '#lib/files/links.js';
+  import { chatFiles } from '../files-context';
+  import { editDiffs, prettyJson, str, suggestionOf, summarize } from '../tools';
   import DiffView from './DiffView.svelte';
+  import LinkedText from './LinkedText.svelte';
+  import SuggestionCard from './SuggestionCard.svelte';
   import SubagentGroup from './SubagentGroup.svelte';
   import ToolStatus from './ToolStatus.svelte';
 
@@ -13,6 +17,10 @@
    * the subagent's items under them.
    */
   let { item, children = [] }: { item: ToolCallItem; children?: ChatItem[] } = $props();
+
+  const files = chatFiles();
+  /** Claude in Threadgarden: `suggest_open` / `suggest_diff` show as a card. */
+  const suggestion = $derived(suggestionOf(item, (raw) => projectPath(raw, files?.cwd ?? '')));
 
   let open = $state(false);
   const summary = $derived(summarize(item));
@@ -28,7 +36,9 @@
   );
 </script>
 
-{#if SUBAGENT_TOOLS.has(item.name)}
+{#if suggestion}
+  <SuggestionCard {item} {suggestion} />
+{:else if SUBAGENT_TOOLS.has(item.name)}
   <SubagentGroup {item} {children} />
 {:else}
   <div class="text-xs">
@@ -101,7 +111,7 @@
               class="bg-muted max-h-80 overflow-auto rounded p-2 font-mono text-[0.6875rem] leading-snug whitespace-pre-wrap {item.status ===
               'error'
                 ? 'text-destructive'
-                : ''}">{item.resultText}</pre>
+                : ''}"><LinkedText text={item.resultText ?? ''} /></pre>
             {#if item.resultTruncated}
               <p class="text-muted-foreground mt-0.5 italic">Output truncated</p>
             {/if}
