@@ -67,16 +67,23 @@ export class SettingsState {
   scale = $state(readCachedScale());
 
   /**
-   * Whether the chat view shows the Activity panel, on every chat (v1.3 §2;
-   * narrow panes open it as a drawer on request instead). Remembered in `uiState`.
+   * Whether the side panel chosen last, in any chat, is Activity. Each chat
+   * keeps its own panel (`WorkspacesState.panelOf`); a chat with none yet
+   * takes a copy of the last choice (editor follow-ups §1). Remembered in `uiState`.
    */
   activityOpen = $state(true);
 
   /**
-   * Whether the chat view shows the Files panel, in Activity's place: the
+   * Whether the side panel chosen last is Files, in Activity's place: the
    * right side shows one of them at a time. Remembered in `uiState`.
    */
   filesOpen = $state(false);
+
+  /**
+   * The last choice above is read (`restoreActivity`): until then a chat
+   * shows it without taking a copy, which would keep the default instead.
+   */
+  panelRestored = $state(false);
 
   /** The Files panel shows gitignored entries, `.git` and `node_modules` too. */
   showHiddenFiles = $state(false);
@@ -203,6 +210,7 @@ export class SettingsState {
       // Open is fine.
     }
     await Promise.all([this.restoreFiles(), this.restoreSidePanel()]);
+    this.panelRestored = true;
   };
 
   /** Loads the side panel's width (the default when none). */
@@ -235,6 +243,21 @@ export class SettingsState {
       if (typeof format.value === 'boolean') this.formatOnSave = format.value;
     } catch {
       // Closed and hiding is fine.
+    }
+  };
+
+  /** The side panel chosen last (none: null). */
+  get lastPanel(): 'activity' | 'files' | null {
+    return this.activityOpen ? 'activity' : this.filesOpen ? 'files' : null;
+  }
+
+  /** A chat's side panel was chosen: remembered as the last choice. */
+  setLastPanel = (panel: 'activity' | 'files' | null): void => {
+    if (panel === 'files') this.setFilesOpen(true);
+    else if (panel === 'activity') this.setActivityOpen(true);
+    else {
+      this.setActivityOpen(false);
+      this.setFilesOpen(false);
     }
   };
 

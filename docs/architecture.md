@@ -392,8 +392,12 @@ messages (`parent_tool_use_id`), remembered per tool use id because they
 arrive around the task frames in either order. The prompt, spawn depth and
 workflow name come from `task_started`. The UI orders each section (not
 ended first, then by end time), nests tasks under their `parentTaskId` and
-shows the panel on every chat while the one global `activity.open` setting
-is on; a narrow chat pane opens it as a drawer on request instead. A
+shows the panel, or the Files panel in its place, as each chat chose
+(editor follow-ups §1). The choice is stored per chat with its tabs (the
+`workspaces` uiState entry, so it follows a moved chat and goes with its
+tab). A chat with none yet takes a copy of the last choice anywhere
+(`activity.open` / `files.open`, read before any copy is taken); it is
+never linked to it. A narrow chat pane opens it as a drawer on request instead. A
 subagent's row in the messages takes its status from the same list, by the
 task's `toolUseId`: a background agent's Agent call returns as soon as the
 agent starts, so the row reads Running (with the elapsed time) until the task

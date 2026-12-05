@@ -95,12 +95,15 @@
    * has text, or another text field is focused) or focus is elsewhere in the
    * window (e.g. the chat list). The "waiting for you" bar always offers a jump.
    *
-   * The Activity panel (spec v1.1 §2) sits on the right. One remembered,
-   * global setting decides whether it shows, on every chat (v1.3 §2); the
-   * header's Activity button and Ctrl/Cmd+. flip it. In a chat pane narrower
-   * than SIDE_PANEL_MIN_REM it would squeeze the messages, so there it is an
-   * overlay drawer instead, opened on request in this view only (ruling R30):
-   * one that covered the chat on every chat switch would be in the way.
+   * The Activity panel (spec v1.1 §2) sits on the right, or the Files panel
+   * in its place. Each chat keeps its own choice (editor follow-ups §1), so
+   * chats side by side can show different panels; a chat with none yet takes
+   * a copy of the one chosen last. The header's buttons, Ctrl/Cmd+. and
+   * Ctrl/Cmd+Shift+E flip this chat's (the keys: the focused chat's). In a
+   * chat pane narrower than SIDE_PANEL_MIN_REM it would squeeze the
+   * messages, so there it is an overlay drawer instead, opened on request in
+   * this view only (ruling R30): one that covered the chat on every chat
+   * switch would be in the way.
    *
    * A chat moved away (move-chat §6) is this machine's read-only old copy:
    * instead of the composer it says where it went, with a link to it there.
@@ -879,8 +882,14 @@
   let timelinePanel = $state<Side>(null);
   /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
   const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
+  /**
+   * This chat's own panel: a copy of the last choice the first time it shows
+   * (once that choice is read; until then, the last choice as it stands).
+   */
   const remembered = $derived<Side>(
-    settings.activityOpen ? 'activity' : settings.filesOpen ? 'files' : null,
+    settings.panelRestored
+      ? workspaces.panelOf(chatKey(ref), settings.lastPanel)
+      : (workspace.panel ?? settings.lastPanel),
   );
   const sidePanel = $derived<Side>(
     chat?.loaded !== true
@@ -922,8 +931,11 @@
     if (!chats.get(sessionId)) return;
     if (overlay) void (drawerPanel === which ? closeDrawer() : openDrawer(which));
     else if (timelineShown) timelinePanel = timelinePanel === which ? null : which;
-    else if (which === 'activity') settings.setActivityOpen(!settings.activityOpen);
-    else settings.setFilesOpen(!settings.filesOpen);
+    else {
+      const next = remembered === which ? null : which;
+      workspaces.setPanel(chatKey(ref), next);
+      settings.setLastPanel(next);
+    }
   };
   const toggleActivity = (): void => toggleSide('activity');
   const toggleFiles = (): void => toggleSide('files');

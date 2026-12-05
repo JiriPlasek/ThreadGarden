@@ -226,6 +226,60 @@ describe('remembered per chat', () => {
   });
 });
 
+describe('the side panel, per chat', () => {
+  it('a chat with no choice takes the last one, once, and keeps it', () => {
+    const { ws } = make();
+    expect(ws.panelOf(CHAT, 'files')).toBe('files');
+    // Not linked: the last choice moving on leaves it.
+    expect(ws.panelOf(CHAT, 'activity')).toBe('files');
+    expect(ws.panelOf(CHAT, null)).toBe('files');
+    ws.setPanel(CHAT, null);
+    expect(ws.panelOf(CHAT, 'activity')).toBeNull();
+    // Another chat is its own.
+    expect(ws.panelOf(OTHER, 'activity')).toBe('activity');
+  });
+
+  it('is stored with the tabs, also for a chat with only its chat tab, and restored', async () => {
+    const { ws, calls } = make();
+    ws.setPanel(CHAT, 'files');
+    ws.of(OTHER).open({ kind: 'file', path: 'a.ts' });
+    ws.setPanel(OTHER, null);
+    await flush();
+    const value = calls('uiState.set').at(-1)!.value as Record<string, { panel?: unknown }>;
+    expect(value[CHAT]).toMatchObject({ tabs: [], panel: 'files' });
+    expect(value[OTHER]).toMatchObject({ tabs: [{ kind: 'file', path: 'a.ts' }], panel: null });
+
+    const again = make(true, { ...value, 'pc/s3': { tabs: [], panel: 'weird' } });
+    await again.ws.restore();
+    expect(again.ws.panelOf(CHAT, 'activity')).toBe('files');
+    expect(again.ws.panelOf(OTHER, 'activity')).toBeNull();
+    expect(again.ws.of(OTHER).tabs.map((t) => t.kind)).toEqual(['chat', 'file']);
+    // A damaged entry is no choice.
+    expect(again.ws.panelOf('pc/s3', 'activity')).toBe('activity');
+  });
+
+  it('a stored choice wins over one taken before the store was read', async () => {
+    const { ws } = make(true, { [CHAT]: { tabs: [], panel: 'files' } });
+    expect(ws.panelOf(CHAT, 'activity')).toBe('activity');
+    await ws.restore();
+    expect(ws.panelOf(CHAT, 'activity')).toBe('files');
+  });
+
+  it('a chat moved to another machine keeps its panel', async () => {
+    const { ws } = make();
+    ws.setPanel(CHAT, 'files');
+    ws.retarget(CHAT, 'mac/s1');
+    expect(ws.panelOf('mac/s1', 'activity')).toBe('files');
+    // Also where it already had tabs.
+    ws.of('pc/s2').open({ kind: 'file', path: 'a.ts' });
+    ws.setPanel('pc/s2', null);
+    ws.of('mac/s2').open({ kind: 'file', path: 'b.ts' });
+    ws.setPanel('mac/s2', 'activity');
+    ws.retarget('pc/s2', 'mac/s2');
+    expect(ws.panelOf('mac/s2', 'activity')).toBeNull();
+  });
+});
+
 describe('watching the open files', () => {
   it('watches the paths of the file and diff tabs, once each, and again after a reconnect', async () => {
     const { ws, calls, reopen } = make();
