@@ -57,8 +57,9 @@ describe('the freedesktop trash (Linux)', () => {
     expect(readFileSync(path.join(trash, 'files', 'my notes%.txt'), 'utf8')).toBe('one');
     const info = readFileSync(path.join(trash, 'info', 'my notes%.txt.trashinfo'), 'utf8');
     expect(info).toBe(
-      `[Trash Info]\nPath=${root.split('/').map(encodeURIComponent).join('/')}/my%20notes%25.txt\nDeletionDate=2026-12-06T09:05:07\n`,
+      `[Trash Info]\nPath=${first.split('/').map(encodeURIComponent).join('/')}\nDeletionDate=2026-12-06T09:05:07\n`,
     );
+    expect(info).toMatch(/\nPath=[^\n]*(?:\/|%5C)my%20notes%25\.txt\n/);
 
     const second = put(root, 'my notes%.txt', 'two');
     await moveToBin(second, bin!, env);
