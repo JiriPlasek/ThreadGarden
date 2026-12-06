@@ -293,6 +293,44 @@ pub fn project_file(cwd: &str, rel: &str) -> Result<Opening, String> {
     })
 }
 
+/// A file or folder `rel` of the chat's folder `cwd` (never the folder
+/// itself), for "Reveal in Explorer": its real path, inside the folder. Only
+/// shown in its folder, so any kind will do.
+pub fn project_item(cwd: &str, rel: &str) -> Result<PathBuf, String> {
+    let outside = || "This is outside the chat's folder.".to_string();
+    if rel.chars().any(char::is_control) {
+        return Err(outside());
+    }
+    let rel_path = Path::new(rel);
+    if rel_path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        || !rel_path
+            .components()
+            .any(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(outside());
+    }
+    let root = Path::new(cwd);
+    if !root.is_absolute() {
+        return Err("This chat has no folder on this PC.".into());
+    }
+    let root = root
+        .canonicalize()
+        .map_err(|_| "The chat's folder isn't there.".to_string())?;
+    let target = root
+        .join(rel_path)
+        .canonicalize()
+        .map_err(|_| "This isn't there.".to_string())?;
+    if target == root || !target.starts_with(&root) {
+        return Err(outside());
+    }
+    // Plain paths for the shell (no `\\?\` prefix on Windows).
+    #[cfg(windows)]
+    let target = dunce::simplified(&target).to_path_buf();
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +549,26 @@ mod tests {
             );
         }
         assert!(project_file("relative/folder", "a.ts").is_err());
+    }
+
+    #[test]
+    fn reveals_a_file_or_a_folder_of_the_project_but_not_the_folder_itself() {
+        let dir = project();
+        let root = dir.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let root = dunce::simplified(&root).to_path_buf();
+        assert_eq!(project_item(&cwd(&dir), "src").unwrap(), root.join("src"));
+        assert_eq!(
+            project_item(&cwd(&dir), "run.cmd").unwrap(),
+            root.join("run.cmd")
+        );
+        for rel in ["", ".", "../x", "src/../..", "missing.ts", "a\nb"] {
+            assert!(
+                project_item(&cwd(&dir), rel).is_err(),
+                "{rel:?} should be refused"
+            );
+        }
+        assert!(project_item("relative/folder", "src").is_err());
     }
 
     #[cfg(unix)]

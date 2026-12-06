@@ -92,7 +92,8 @@ export type FileDocOptions = {
  */
 export class FileDoc {
   readonly sessionId: string;
-  readonly path: string;
+  /** The file's path in the chat's folder; a rename in the Files tree changes it (`renamed`). */
+  path = $state('');
 
   status = $state<'loading' | 'ready' | 'error'>('loading');
   kind = $state<FileContent['kind'] | null>(null);
@@ -414,6 +415,41 @@ export class FileDoc {
         ? this.load()
         : this.reconnected(),
     );
+  };
+
+  /**
+   * The file was renamed or moved in the Files tree (the same file, now at
+   * `path`): its edits, cursor and scroll stay, and it is read and saved
+   * there from now on. A read still out asked about the old path: its answer
+   * is dropped, and the file is read again once it is in.
+   */
+  renamed = (path: string): void => {
+    if (path === this.path) return;
+    this.path = path;
+    this.blame = null;
+    this.blameProblem = null;
+    this.blaming = null;
+    this.machineGen++;
+    const reading = this.loading;
+    if (!reading) return;
+    void reading.then(() => {
+      if (this.status !== 'ready' && !this.dirty) void this.load();
+    });
+  };
+
+  /**
+   * Renamed after the machine did it (its tab waited for another tab to give
+   * way), so the old path may have been reported gone meanwhile: the file is
+   * at its new path. Edits keep their version (it's the same file); without
+   * edits it is read again.
+   */
+  arrived = (): void => {
+    if (this.disk !== 'deleted') return;
+    if (this.dirty && this.version !== null) {
+      this.disk = 'same';
+      return;
+    }
+    if (!this.dirty) void this.reload();
   };
 
   /** "Changed on disk" → Reload: the file as it is now, the edits dropped. */

@@ -11,6 +11,7 @@ import {
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
   FILES_DEFINITION_CAPABILITY,
+  FILES_MANAGE_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
@@ -92,6 +93,10 @@ export const supportsFilesResolve = (m: MachineEntry | undefined): boolean =>
 /** The machine's service blames a chat's files (`files.blame`). */
 export const supportsFilesBlame = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(FILES_BLAME_CAPABILITY);
+
+/** The machine renames and deletes a chat's files and makes folders (`files-manage`). */
+export const supportsFilesManage = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(FILES_MANAGE_CAPABILITY);
 
 /** The machine's service finds where a name is defined (`files.definition`). */
 export const supportsFilesDefinition = (m: MachineEntry | undefined): boolean =>

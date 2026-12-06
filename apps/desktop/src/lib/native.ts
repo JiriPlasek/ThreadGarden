@@ -222,6 +222,16 @@ export const openProjectFile = async (
   return invoke<'opened' | 'revealed'>('open_project_file', { cwd, path });
 };
 
+/**
+ * "Reveal in Explorer" (Finder, the file manager): a file or folder of a chat
+ * on This PC shown selected in its folder, whatever its kind. Only in the
+ * desktop app.
+ */
+export const revealProjectItem = async (cwd: string, path: string): Promise<void> => {
+  if (!desktopTauri) throw new Error('Showing files needs the Threadgarden desktop app.');
+  await invoke('reveal_project_item', { cwd, path });
+};
+
 /** Asks the user for a folder; null when cancelled (always null in a browser). */
 export const pickFolder = async (): Promise<string | null> => {
   if (!isTauri) return null;

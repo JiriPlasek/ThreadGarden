@@ -22,6 +22,14 @@ export const ancestorsOf = (path: string): string[] => {
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
 };
 
+/** `path` is `root` or inside it (relative paths, `/`-separated). */
+export const isUnder = (path: string, root: string): boolean =>
+  path === root || path.startsWith(`${root}/`);
+
+/** Where `path` is once `from` is renamed to `to`; null when it isn't `from` or under it. */
+export const movedPath = (path: string, from: string, to: string): string | null =>
+  path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : null;
+
 /** The extension, lower case and without the dot (`''` for none; a dotfile has none). */
 export const extensionOf = (path: string): string => {
   const name = baseName(path);

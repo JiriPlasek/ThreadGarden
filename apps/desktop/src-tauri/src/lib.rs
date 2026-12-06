@@ -221,6 +221,19 @@ async fn open_project_file(cwd: String, path: String) -> Result<&'static str, St
     .await
 }
 
+/// "Reveal in Explorer" (Finder, the file manager): a file or folder of a
+/// chat on This PC, shown selected in its folder.
+#[cfg(desktop)]
+#[tauri::command]
+async fn reveal_project_item(cwd: String, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::reveal_item_in_dir;
+    blocking(move || {
+        let p = project_files::project_item(&cwd, &path)?;
+        reveal_item_in_dir(&p).map_err(|e| e.to_string())
+    })
+    .await
+}
+
 #[cfg(desktop)]
 #[tauri::command]
 fn set_tray_needs_you(app: AppHandle, count: u32) -> Result<(), String> {
@@ -283,6 +296,7 @@ pub fn run() {
             read_dropped_image,
             install_kind,
             open_project_file,
+            reveal_project_item,
         ])
         .setup(|app| {
             tray::create(app.handle())?;

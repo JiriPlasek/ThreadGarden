@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
@@ -275,5 +275,53 @@ test("the side panel's edge drags, and a double-click puts it back", async ({ pa
     await expect.poll(width).toBeCloseTo(before, -1);
   } finally {
     await serviceCall('uiState.set', { key: 'sidePanel.width', value: null });
+  }
+});
+
+test('a file is made from the header, renamed with its tab following, and deleted with its tab closing', async ({
+  page,
+}) => {
+  const exists = (rel: string): Promise<boolean> =>
+    stat(onDisk(rel)).then(
+      () => true,
+      () => false,
+    );
+  try {
+    const panel = await openFiles(page);
+    const tabs = page.getByRole('tablist', { name: 'Chat and files' });
+
+    // New file, with a folder on the way.
+    await panel.getByRole('button', { name: 'New file', exact: true }).click();
+    const field = panel.getByRole('textbox', { name: 'Name of the new file' });
+    await expect(field).toBeFocused();
+    await field.fill('drafts/todo.md');
+    await field.press('Enter');
+    await expect(tabs.getByRole('tab', { name: 'todo.md' })).toBeVisible();
+    await expect.poll(() => exists('drafts/todo.md')).toBe(true);
+    await expect(panel.getByRole('treeitem', { name: 'todo.md' })).toBeVisible();
+
+    // Renamed in place: the name is selected without its extension.
+    await panel.getByRole('treeitem', { name: 'todo.md' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /^Rename/ }).click();
+    const name = panel.getByRole('textbox', { name: 'New name for todo.md' });
+    await expect(name).toBeFocused();
+    await page.keyboard.type('done');
+    await page.keyboard.press('Enter');
+    await expect(tabs.getByRole('tab', { name: 'done.md' })).toBeVisible();
+    await expect(tabs.getByRole('tab', { name: 'todo.md' })).toHaveCount(0);
+    await expect.poll(() => exists('drafts/done.md')).toBe(true);
+    expect(await exists('drafts/todo.md')).toBe(false);
+
+    // Deleted after the confirm: to the mock's own trash, and its tab closes.
+    await panel.getByRole('treeitem', { name: 'done.md' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: /^Delete/ }).click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog.getByText(/^Move done\.md to the (Recycle Bin|Trash)\?$/)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await expect(tabs.getByRole('tab', { name: 'done.md' })).toHaveCount(0);
+    await expect(panel.getByRole('treeitem', { name: 'done.md' })).toHaveCount(0);
+    expect(await exists('drafts/done.md')).toBe(false);
+  } finally {
+    await rm(onDisk('drafts'), { recursive: true, force: true });
   }
 });

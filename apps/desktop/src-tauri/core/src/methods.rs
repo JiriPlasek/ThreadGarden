@@ -450,6 +450,9 @@ pub const REFUSED: &[&str] = &[
     "files.resolve",
     "files.definition",
     "files.blame",
+    "files.rename",
+    "files.delete",
+    "files.mkdir",
     // Signing in to Claude happens on a machine's own Claude Code: the phone's own core has none.
     "claude.account",
     "claude.signIn",

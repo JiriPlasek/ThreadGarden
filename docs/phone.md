@@ -119,6 +119,7 @@ In a chat, the files Claude suggests and the paths it writes open in the file
 sheet when you tap them. **Add to chat** in a file's or diff's header puts the
 selected lines (or the cursor's line) in your message. Saving a file formats
 it first, as on the desktop.
+Press and hold a file or folder in Files to rename it, delete it or make a new one next to it.
 
 **Usage** in the menu, below Running, shows each account's plan usage (the
 5-hour figure, red at the limit). Tap it for the details.

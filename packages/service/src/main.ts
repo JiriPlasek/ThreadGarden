@@ -14,6 +14,7 @@ import {
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
   FILES_DEFINITION_CAPABILITY,
+  FILES_MANAGE_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -88,6 +89,7 @@ import { isCodexSession } from './sdk/providers.js';
 import { busyOf, MoveLocks, registerMoveHandlers, type MoveGit } from './server/handlers/move.js';
 import { makeResumeChecker, registerExternalHandlers } from './server/handlers/external.js';
 import { registerFileHandlers, type FilesDeps } from './server/handlers/files.js';
+import type { TrashEnv } from './files/trash.js';
 import { registerProjectHandlers } from './server/handlers/projects.js';
 import { systemTools, type Tools } from './projects/github.js';
 import { ProjectMaker } from './projects/maker.js';
@@ -267,6 +269,11 @@ export type StartOptions = {
    */
   host?: 'wsl' | null;
   /**
+   * Tests and the mock: the bin `files.delete` uses (default: the machine's
+   * own), so a run never fills a developer's real bin.
+   */
+  filesTrash?: Partial<TrashEnv>;
+  /**
    * Headless only: the remote listener's port (default `REMOTE_PORT`; 0 = any
    * free one) and where it listens. `addresses` fixes the addresses (tests:
    * loopback; never re-read); otherwise `addressSource` (default this
@@ -375,7 +382,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   // Files in a chat (protocol 17) need chats to find the folders of; formatting,
-  // finding them by their path ending, going to definitions and blame too.
+  // finding them by their path ending, going to definitions, blame, and the
+  // Files tree's rename, delete and new folder too.
   const filesCapability = opts.adapter
     ? [
         FILES_CAPABILITY,
@@ -383,6 +391,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         FILES_RESOLVE_CAPABILITY,
         FILES_DEFINITION_CAPABILITY,
         FILES_BLAME_CAPABILITY,
+        FILES_MANAGE_CAPABILITY,
       ]
     : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
@@ -1316,6 +1325,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         chatFiles,
         watches: fileWatches,
         definitions,
+        ...(wsl ? { host: 'wsl' as const } : {}),
+        ...(opts.filesTrash ? { trash: opts.filesTrash } : {}),
       };
       const index = new Indexer(
         adapter,

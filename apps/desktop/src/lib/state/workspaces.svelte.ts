@@ -3,6 +3,7 @@ import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
 import { JumpHistory } from '../files/jump-history';
+import { isUnder, movedPath } from '../files/paths';
 import { supportsFiles, supportsFilesBlame, supportsFilesFormat } from '../projects';
 import { quietly, type Api } from './api';
 import { machineAway, type MachinesState } from './machines.svelte';
@@ -43,6 +44,9 @@ export type NewTab =
 
 /** The side panel a chat shows: Activity, Files or none (one at a time). */
 export type SidePanel = 'activity' | 'files' | null;
+
+/** A rename's tab moves (`Workspace.movePaths`): the rest after the machine renamed, or all put back. */
+export type TabMove = { commit: () => void; undo: () => void };
 
 const isPanel = (v: unknown): v is SidePanel => v === 'activity' || v === 'files' || v === null;
 
@@ -318,6 +322,109 @@ export class Workspace {
   paths = (): string[] => [
     ...new Set(this.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [t.path]))),
   ];
+
+  /**
+   * A rename in the Files tree, its tabs first: the tabs of `from`, or of a
+   * file under it, show the same place under `to`; a file tab keeps its
+   * edits, cursor and scroll, and saves to the new path. Every new place is
+   * worked out before anything changes: one landing on an open tab with
+   * unsaved edits, or on a tab that is moving too, stops it all (`blocked`,
+   * that tab's path). The tabs whose new place is free move at once (the
+   * machine's notice that the old path is gone then finds none); one whose
+   * new place holds a tab (a file deleted on disk, no edits) waits for
+   * `commit`, after the machine renamed, and that tab gives way then (one
+   * edited meanwhile stays, the moving tab left at its old path). `undo`
+   * (the rename failed) puts back exactly what moved. Remembered.
+   */
+  movePaths = (from: string, to: string): TabMove | { blocked: string } => {
+    const moves: { id: string; tab: NewTab; nextId: string; next: NewTab }[] = [];
+    for (const t of this.tabs) {
+      if (t.kind === 'chat') continue;
+      const path = movedPath(t.path, from, to);
+      if (path === null || path === t.path) continue;
+      const [tab, next]: [NewTab, NewTab] =
+        t.kind === 'file'
+          ? [
+              { kind: 'file', path: t.path },
+              { kind: 'file', path },
+            ]
+          : [
+              { kind: 'diff', path: t.path, source: t.source },
+              { kind: 'diff', path, source: t.source },
+            ];
+      moves.push({ id: t.id, tab, nextId: tabIdOf(next), next });
+    }
+    const moving = new Set(moves.map((m) => m.id));
+    for (const m of moves) {
+      if (this.layout.has(m.nextId) && (moving.has(m.nextId) || this.dirty(m.nextId))) {
+        return { blocked: m.next.path };
+      }
+    }
+    const now = moves.filter((m) => !this.layout.has(m.nextId));
+    const later = moves.filter((m) => this.layout.has(m.nextId));
+    for (const m of now) this.retarget(m.id, m.nextId, m.next);
+    if (now.length > 0) this.owner.changed(this);
+    return {
+      commit: () => {
+        for (const m of later) {
+          // Edited meanwhile: that tab stays, and so does the one that would replace it.
+          if (this.dirty(m.nextId)) continue;
+          this.docs.delete(m.nextId);
+          this.diffs.delete(m.nextId);
+          this.retarget(m.id, m.nextId, m.next);
+          this.docs.get(m.nextId)?.arrived();
+        }
+        if (later.length > 0) this.owner.changed(this);
+      },
+      undo: () => {
+        for (const m of [...now].reverse()) this.retarget(m.nextId, m.id, m.tab);
+        if (now.length > 0) this.owner.changed(this);
+      },
+    };
+  };
+
+  /** Tab `id` shows `next` (its id `nextId`), a file tab with its doc and edits. */
+  private retarget = (id: string, nextId: string, next: NewTab): void => {
+    this.layout.replace(id, { id: nextId, ...next });
+    if (next.kind === 'file') {
+      const doc = this.docs.get(id);
+      this.docs.delete(id);
+      if (doc) {
+        doc.renamed(next.path);
+        this.docs.set(nextId, doc);
+      }
+    } else {
+      this.diffs.delete(id);
+      this.add(next);
+    }
+  };
+
+  /** Sends the watch again, whatever was said (a renamed folder's files can be watched now). */
+  watchAgain = (): void => this.owner.syncWatch(this, true);
+
+  /** The paths of the tabs showing `path` or a file under it, once each, with unsaved edits or not. */
+  pathsUnder = (path: string): { path: string; dirty: boolean }[] => {
+    const out = new Map<string, boolean>();
+    for (const t of this.tabs) {
+      if (t.kind === 'chat' || !isUnder(t.path, path)) continue;
+      out.set(t.path, (out.get(t.path) ?? false) || this.dirty(t.id));
+    }
+    return [...out].map(([p, dirty]) => ({ path: p, dirty }));
+  };
+
+  /** The tabs showing `path` or a file under it close, without asking (it was deleted). */
+  closePaths = (path: string): void => {
+    const gone = this.tabs
+      .filter((t) => t.kind !== 'chat' && isUnder(t.path, path))
+      .map((t) => t.id);
+    if (gone.length === 0) return;
+    this.layout.close(gone);
+    for (const id of gone) {
+      this.docs.delete(id);
+      this.diffs.delete(id);
+    }
+    this.owner.changed(this);
+  };
 
   /** The files the Files panel lists as changed that no tab shows, as many as a watch holds. */
   listed = (): string[] => {
