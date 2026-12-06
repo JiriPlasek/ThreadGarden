@@ -205,6 +205,20 @@ test("Save formats with the project's formatter (one undo step); Ctrl+K S saves 
   }
 });
 
+/**
+ * A line's own text, without the inline blame ("You · not committed yet") that
+ * shows at the end of the cursor's line 150 ms after it changes.
+ */
+const lineText = (page: Page, n: number): Promise<string> =>
+  page
+    .locator('[data-editor] .cm-line')
+    .nth(n)
+    .evaluate((line) => {
+      const copy = line.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll('.cm-blame-inline').forEach((w) => w.remove());
+      return copy.textContent ?? '';
+    });
+
 test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", async ({ page }) => {
   await openFiles(page);
   const mod = (await mods(page)).app;
@@ -232,15 +246,15 @@ test("Ctrl+P opens a file to type in, and the editor takes VS Code's keys", asyn
   await expect(editor(page)).toContainText('// export const add');
   await expect(page.getByRole('dialog', { name: /keyboard shortcuts/i })).toHaveCount(0);
   await page.keyboard.press('Alt+ArrowDown');
-  await expect(page.locator('[data-editor] .cm-line').nth(1)).toHaveText(
-    '// export const add = (a: number, b: number): number => a + b;',
-  );
+  await expect
+    .poll(() => lineText(page, 1))
+    .toBe('// export const add = (a: number, b: number): number => a + b;');
   // Moved back and uncommented, the file has no edits to ask about.
   await page.keyboard.press('Alt+ArrowUp');
   await page.keyboard.press(`${mod}+/`);
-  await expect(page.locator('[data-editor] .cm-line').first()).toHaveText(
-    'export const add = (a: number, b: number): number => a + b;',
-  );
+  await expect
+    .poll(() => lineText(page, 0))
+    .toBe('export const add = (a: number, b: number): number => a + b;');
   await expect(tabs.getByRole('tab', { name: 'math.ts', exact: true })).toBeVisible();
 });
 
