@@ -18,6 +18,7 @@ import type { FileIndex } from '../../files/file-index.js';
 import { formatContent } from '../../files/format.js';
 import { listFolder } from '../../files/listing.js';
 import { deletePath, makeFolder, renamePath } from '../../files/manage.js';
+import { checkWindowsNames } from '../../files/names.js';
 import { relSegments } from '../../files/project-path.js';
 import type { TrashEnv } from '../../files/trash.js';
 import type { FileWatches } from '../../files/watch.js';
@@ -52,9 +53,17 @@ export const registerFileHandlers = (
 
   router.register('files.list', async (p) => listFolder(await project(p.sessionId), p.path));
   router.register('files.read', async (p) => readContent(await project(p.sessionId), p.path));
-  router.register('files.write', async (p) =>
-    writeContent(await project(p.sessionId), p.path, p.content, p.version),
-  );
+  /** Where the chat's machine is, for the names a Windows disk won't keep. */
+  const where = {
+    ...(files.host ? { host: files.host } : {}),
+    ...(files.trash?.platform ? { platform: files.trash.platform } : {}),
+  };
+  router.register('files.write', async (p) => {
+    const cwd = await project(p.sessionId);
+    // A new file (no version yet) gets a name Windows keeps as typed.
+    if (p.version === null) checkWindowsNames(relSegments(p.path), cwd, where);
+    return writeContent(cwd, p.path, p.content, p.version);
+  });
   router.register('files.format', async (p) =>
     formatContent(await project(p.sessionId), p.path, p.content, p.eol),
   );
@@ -86,7 +95,7 @@ export const registerFileHandlers = (
   const tidy = (rel: string): string => relSegments(rel).join('/');
   router.register('files.rename', async (p) => {
     const cwd = await project(p.sessionId);
-    await renamePath(cwd, p.from, p.to);
+    await renamePath(cwd, p.from, p.to, where);
     await changed(p.sessionId, cwd, [tidy(p.from), tidy(p.to)]);
     return {};
   });
@@ -94,6 +103,7 @@ export const registerFileHandlers = (
     const cwd = await project(p.sessionId);
     const r = await deletePath(cwd, p.path, {
       dryRun: p.dryRun === true,
+      ...(p.trash === undefined ? {} : { trash: p.trash }),
       ...(files.host ? { host: files.host } : {}),
       ...(files.trash ? { env: files.trash } : {}),
     });
@@ -102,7 +112,7 @@ export const registerFileHandlers = (
   });
   router.register('files.mkdir', async (p) => {
     const cwd = await project(p.sessionId);
-    await makeFolder(cwd, p.path);
+    await makeFolder(cwd, p.path, where);
     await changed(p.sessionId, cwd, [tidy(p.path)]);
     return {};
   });

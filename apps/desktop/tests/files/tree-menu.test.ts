@@ -209,6 +209,20 @@ describe('rename in place', () => {
     expect((field() as HTMLInputElement).value).toBe('src');
   });
 
+  it('a folder going inside itself is refused before any tab moves', async () => {
+    const { user, server, workspace } = await start();
+    await openFile(user, 'src/a.ts');
+    row('src').focus();
+    await user.keyboard('{F2}');
+    await user.clear(field());
+    await user.keyboard('src/inner{Enter}');
+    await waitFor(() =>
+      expect(within(tree()).getByRole('alert').textContent).toBe("src can't go inside itself."),
+    );
+    expect(server.calls('files.rename')).toEqual([]);
+    expect(workspace.tabs.map((t) => t.id)).toEqual(['chat', 'file:src/a.ts']);
+  });
+
   it('the open tab follows the rename', async () => {
     const { user, workspace } = await start();
     await openFile(user, 'README.md');
@@ -302,7 +316,12 @@ describe('delete', () => {
     ]);
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() =>
-      expect(params(server, 'files.delete').at(-1)).toEqual({ sessionId: SID, path: 'README.md' }),
+      // What the confirm promised: the bin.
+      expect(params(server, 'files.delete').at(-1)).toEqual({
+        sessionId: SID,
+        path: 'README.md',
+        trash: true,
+      }),
     );
     await waitFor(() => expect(workspace.tabs.map((t) => t.id)).toEqual(['chat']));
     await waitFor(() =>
@@ -324,13 +343,71 @@ describe('delete', () => {
     await waitFor(() => expect(workspace.tabs.map((t) => t.id)).toEqual(['chat']));
   });
 
-  it('says when there is no bin', async () => {
-    const { user } = await start({ project: { ...structuredClone(PROJECT), trashed: false } });
+  it('says when there is no bin, and then deletes for good', async () => {
+    const { user, server } = await start({
+      project: { ...structuredClone(PROJECT), trashed: false },
+    });
     row('README.md').focus();
     await user.keyboard('{Delete}');
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('Delete README.md for good?')).toBeTruthy();
     expect(within(dialog).getByText(/This machine has no bin\./)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() =>
+      expect(params(server, 'files.delete').at(-1)).toEqual({
+        sessionId: SID,
+        path: 'README.md',
+        trash: false,
+      }),
+    );
+  });
+
+  it('a bin that refuses asks once more, plainly; Delete for good then deletes for good', async () => {
+    const { user, server } = await start({
+      project: { ...structuredClone(PROJECT), binRefuses: 'the file is open in another app.' },
+    });
+    row('README.md').focus();
+    await user.keyboard('{Delete}');
+    let dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'The bin refused: the file is open in another app. Delete README.md for good?',
+        ),
+      ).toBeTruthy(),
+    );
+    dialog = screen.getByRole('alertdialog');
+    // Nothing is gone yet.
+    expect(row('README.md')).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Delete for good' }));
+    await waitFor(() =>
+      expect(params(server, 'files.delete').filter((p) => !p.dryRun)).toEqual([
+        { sessionId: SID, path: 'README.md', trash: true },
+        { sessionId: SID, path: 'README.md', trash: false },
+      ]),
+    );
+    await waitFor(() =>
+      expect(within(tree()).queryByRole('treeitem', { name: 'README.md' })).toBeNull(),
+    );
+  });
+
+  it('Cancel on the second question keeps the file', async () => {
+    const { user, server } = await start({
+      project: { ...structuredClone(PROJECT), binRefuses: 'no room.' },
+    });
+    row('README.md').focus();
+    await user.keyboard('{Delete}');
+    let dialog = await screen.findByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.getByText(/^The bin refused: no room\./)).toBeTruthy());
+    dialog = screen.getByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(params(server, 'files.delete').filter((p) => !p.dryRun)).toEqual([
+      { sessionId: SID, path: 'README.md', trash: true },
+    ]);
+    expect(row('README.md')).toBeTruthy();
   });
 
   it('Cancel changes nothing', async () => {

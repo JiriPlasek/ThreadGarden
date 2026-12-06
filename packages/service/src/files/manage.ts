@@ -7,14 +7,25 @@
  * must be inside the chat's folder, its own name never followed. The chat's
  * folder itself is never a target (`OUTSIDE_PROJECT`). A rename never
  * overwrites (`EXISTS`), except onto the very same item with another case of
- * its name (Windows, macOS).
+ * its name (Windows, macOS): a file moves by a hard link that fails when the
+ * name is taken. On a Windows disk a new name Windows wouldn't keep as typed
+ * is refused (`names.ts`), and so is a delete through such a name.
  */
 import { lstat, mkdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { FILES_ERRORS } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
+import { checkWindowsNames } from './names.js';
+import { linkMove } from './no-replace.js';
 import { fsFailure, isInside, relSegments } from './project-path.js';
-import { binFor, moveToBin, type TrashEnv } from './trash.js';
+import { binFor, isWindowsItem, moveToBin, trashItem, type TrashEnv } from './trash.js';
+
+/** Where the chat's machine is (tests: another platform). */
+export type ManageOptions = {
+  platform?: NodeJS.Platform;
+  /** A worker in WSL (its `/mnt/<letter>/` folders are on Windows drives). */
+  host?: 'wsl';
+};
 
 const outside = (): ServiceError =>
   new ServiceError(FILES_ERRORS.outsideProject, "That's outside this chat's folder");
@@ -55,9 +66,10 @@ const itemOf = async (cwd: string, rel: string): Promise<Item> => {
   return { abs: path.join(parent, segments.at(-1)!), rel: tidy, root };
 };
 
+/** Bigint numbers: an inode past 2^53 (some filesystems) still compares exactly. */
 const lstatOf = async (abs: string, rel: string) => {
   try {
-    return await lstat(abs);
+    return await lstat(abs, { bigint: true });
   } catch (err) {
     throw fsFailure(err, rel);
   }
@@ -126,9 +138,16 @@ const caseOnly = (a: string, b: string): boolean => a !== b && a.toLowerCase() =
  * Renames or moves `from` to `to`, both relative to the chat's folder `cwd`;
  * the folders `to` needs are made. Never overwrites.
  */
-export const renamePath = async (cwd: string, from: string, to: string): Promise<void> => {
-  const src = await itemOf(cwd, from);
+export const renamePath = async (
+  cwd: string,
+  from: string,
+  to: string,
+  opts: ManageOptions = {},
+): Promise<void> => {
   const toSegments = segmentsOf(to);
+  // The old name may be one Windows drops (Node made it): renaming it away is how it's fixed.
+  checkWindowsNames(toSegments, cwd, opts);
+  const src = await itemOf(cwd, from);
   const toRel = toSegments.join('/');
   const before = await lstatOf(src.abs, src.rel);
   const { at, rest } = await existingFolder(src.root, toSegments.slice(0, -1), toRel);
@@ -140,17 +159,28 @@ export const renamePath = async (cwd: string, from: string, to: string): Promise
   }
   const parent = await makeUnder(src.root, at, rest, toRel);
   const dest = path.join(parent, name);
-  const there = await lstat(dest).catch((err: unknown) => {
+  const there = await lstat(dest, { bigint: true }).catch((err: unknown) => {
     if (code(err) === 'ENOENT') return null;
     throw fsFailure(err, toRel);
   });
   // Something is there: only the same item, its name in another case, may be renamed onto.
-  if (there && !(there.dev === before.dev && there.ino === before.ino && caseOnly(src.abs, dest))) {
-    throw exists(toRel);
-  }
+  const sameItem =
+    there !== null &&
+    there.dev === before.dev &&
+    there.ino === before.ino &&
+    caseOnly(src.abs, dest);
+  if (there && !sameItem) throw exists(toRel);
   try {
+    if (before.isFile() && !sameItem) {
+      // A hard link fails when the name was taken meanwhile: nothing is overwritten.
+      const r = await linkMove(src.abs, dest);
+      if (r === 'moved') return;
+      if (r === 'exists') throw exists(toRel);
+      // No hard links here (another drive, FAT): the look above, then the rename.
+    }
     await rename(src.abs, dest);
   } catch (err) {
+    if (err instanceof ServiceError) throw err;
     switch (code(err)) {
       case 'EEXIST':
       case 'ENOTEMPTY':
@@ -171,6 +201,12 @@ export const renamePath = async (cwd: string, from: string, to: string): Promise
 export type DeleteOptions = {
   /** Only say where it would go. */
   dryRun?: boolean;
+  /**
+   * What the confirm promised: `true`, the bin (`TRASH_FAILED` when it can't
+   * take the item now, never a delete for good); `false`, for good. Not given
+   * (an older app): the bin when there is one, else for good.
+   */
+  trash?: boolean;
   /** A worker in WSL (a Windows drive's item goes to the Recycle Bin). */
   host?: 'wsl';
   /** Tests: the bin's environment. */
@@ -178,25 +214,46 @@ export type DeleteOptions = {
 };
 
 /**
- * Deletes `rel` (a file, or a folder with its contents): to the bin where the
- * machine has one for it (`trashed: true`), else for good. A link goes as the
- * link; on Windows it is removed directly, since the shell's bin may follow a
- * link to a folder.
+ * Deletes `rel` (a file, or a folder with its contents): to the bin, or for
+ * good (see `trash`). A link goes as the link; on Windows it is removed
+ * directly, since the shell's bin may follow a link to a folder. On a Windows
+ * disk a path through a name Windows reads differently (`...`, `a.`) is
+ * refused: the shell would act on another item.
  */
 export const deletePath = async (
   cwd: string,
   rel: string,
   opts: DeleteOptions = {},
 ): Promise<{ trashed: boolean }> => {
+  const env: Partial<TrashEnv> = { ...(opts.host ? { host: opts.host } : {}), ...opts.env };
+  checkWindowsNames(segmentsOf(rel), cwd, {
+    ...(env.platform ? { platform: env.platform } : {}),
+    ...(env.host ? { host: env.host } : {}),
+    then: 'Rename it first, then delete it.',
+  });
   const item = await itemOf(cwd, rel);
   const st = await lstatOf(item.abs, item.rel);
-  const env: Partial<TrashEnv> = { ...(opts.host ? { host: opts.host } : {}), ...opts.env };
-  let bin = await binFor(item.abs, env);
-  if (bin?.kind === 'windows' && st.isSymbolicLink()) bin = null;
-  if (opts.dryRun) return { trashed: bin !== null };
-  if (bin) {
-    await moveToBin(item.abs, bin, env);
+  const windowsLink = st.isSymbolicLink() && isWindowsItem(item.abs, env);
+  if (opts.dryRun) {
+    if (windowsLink) return { trashed: false };
+    return { trashed: (await binFor(item.abs, env)) !== null };
+  }
+  if (opts.trash === true) {
+    if (windowsLink) {
+      throw new ServiceError(
+        FILES_ERRORS.trashFailed,
+        "It couldn't go to the bin: a link can't go to the Recycle Bin",
+      );
+    }
+    await trashItem(item.abs, env);
     return { trashed: true };
+  }
+  if (opts.trash === undefined && !windowsLink) {
+    const bin = await binFor(item.abs, env);
+    if (bin) {
+      await moveToBin(item.abs, bin, env);
+      return { trashed: true };
+    }
   }
   try {
     // `rm` removes a link as the link, never what it points to.
@@ -208,8 +265,13 @@ export const deletePath = async (
 };
 
 /** Makes the folder `rel` and its missing parents; `EXISTS` when anything is there. */
-export const makeFolder = async (cwd: string, rel: string): Promise<void> => {
+export const makeFolder = async (
+  cwd: string,
+  rel: string,
+  opts: ManageOptions = {},
+): Promise<void> => {
   const segments = segmentsOf(rel);
+  checkWindowsNames(segments, cwd, opts);
   const tidy = segments.join('/');
   const root = await rootOf(cwd);
   const { at, rest } = await existingFolder(root, segments.slice(0, -1), tidy);

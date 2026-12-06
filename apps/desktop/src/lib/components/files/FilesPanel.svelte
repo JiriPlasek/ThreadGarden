@@ -18,8 +18,10 @@
   import {
     absolutePath,
     binLabel,
+    binRefusal,
     closeTabsUnder,
     deleteQuestion,
+    refusedQuestion,
     existsText,
     isUnder,
     manageUpdateText,
@@ -369,22 +371,26 @@
   const renameTo = async (e: Item, value: string): Promise<string> => {
     const to = joinPath(parentOf(e.path), value);
     if (to === e.path) return to;
-    // A tab of a file that isn't there (deleted, its edits kept) would give way to the moved one.
-    const held = tabsUnder(workspace, to).find((t) => t.dirty && !isUnder(t.path, e.path));
-    if (held) {
-      throw new RequestError(
-        'HELD',
-        `${baseName(held.path)} is open with unsaved edits. Save or close it first.`,
-      );
+    // A folder can't go inside itself: refused before any tab moves.
+    if (isUnder(to, e.path)) {
+      throw new RequestError(FILES_ERRORS.invalidName, `${e.name} can't go inside itself.`);
     }
     // The tabs move first: the machine's notice that the old path is gone then finds none.
-    retargetTabs(workspace, e.path, to);
+    // A tab with unsaved edits where one would land stops it, nothing changed.
+    const move = retargetTabs(workspace, e.path, to);
+    if ('blocked' in move) {
+      throw new RequestError(
+        'HELD',
+        `${baseName(move.blocked)} is open with unsaved edits. Save or close it first.`,
+      );
+    }
     try {
       await files.renameItem(e.path, to);
     } catch (err) {
-      retargetTabs(workspace, to, e.path);
+      move.undo();
       throw err;
     }
+    move.commit();
     workspace.watchAgain();
     await files.moved(e.path, to);
     return to;
@@ -471,38 +477,68 @@
   const deleteProblem = (name: string, err: unknown): string =>
     `Couldn't delete ${name}: ${actionText(problemOf(err))}`;
 
-  /** Del or Delete: always asked first, saying where it goes and which unsaved edits go with it. */
+  /** Why the bin refused, when `err` is the machine's `TRASH_FAILED`; else null. */
+  const refusalOf = (err: unknown): string | null =>
+    err instanceof RequestError && err.code === FILES_ERRORS.trashFailed
+      ? binRefusal(err.message)
+      : null;
+
+  /**
+   * Del or Delete: always asked first, saying where it goes and which unsaved
+   * edits go with it; the delete then does what the question said. A bin that
+   * refuses asks once more, plainly, before a delete for good.
+   */
   const askDelete = async (it: Item): Promise<void> => {
     if (!manageable) return;
     actionProblem = null;
-    let trashed: boolean;
+    const unsaved = (): string[] =>
+      tabsUnder(workspace, it.path)
+        .filter((t) => t.dirty)
+        .map((t) => baseName(t.path));
+    const cancelled = (): void => void focusRow(it.path);
+    let refused: string | null = null;
+    let trashed = false;
     try {
-      ({ trashed } = await files.deleteItem(it.path, true));
+      ({ trashed } = await files.whereDeleted(it.path));
     } catch (err) {
-      actionProblem = deleteProblem(it.name, err);
-      return;
+      refused = refusalOf(err);
+      if (refused === null) {
+        actionProblem = deleteProblem(it.name, err);
+        return;
+      }
     }
-    const unsaved = tabsUnder(workspace, it.path)
-      .filter((t) => t.dirty)
-      .map((t) => baseName(t.path));
-    const ok = await workspaces.ask(
-      deleteQuestion({
-        name: it.name,
-        folder: it.kind === 'folder',
-        trashed,
-        bin: binLabel(machine, cwd),
-        unsaved,
-      }),
-    );
-    if (!ok) {
-      void focusRow(it.path);
-      return;
+    if (refused === null) {
+      const ok = await workspaces.ask(
+        deleteQuestion({
+          name: it.name,
+          folder: it.kind === 'folder',
+          trashed,
+          bin: binLabel(machine, cwd),
+          unsaved: unsaved(),
+        }),
+      );
+      if (!ok) return cancelled();
+      try {
+        await files.deleteItem(it.path, trashed);
+      } catch (err) {
+        refused = trashed ? refusalOf(err) : null;
+        if (refused === null) {
+          actionProblem = deleteProblem(it.name, err);
+          return;
+        }
+      }
     }
-    try {
-      await files.deleteItem(it.path);
-    } catch (err) {
-      actionProblem = deleteProblem(it.name, err);
-      return;
+    if (refused !== null) {
+      const ok = await workspaces.ask(
+        refusedQuestion({ name: it.name, reason: refused, unsaved: unsaved() }),
+      );
+      if (!ok) return cancelled();
+      try {
+        await files.deleteItem(it.path, false);
+      } catch (err) {
+        actionProblem = deleteProblem(it.name, err);
+        return;
+      }
     }
     closeTabsUnder(workspace, it.path);
     await files.removed(it.path);

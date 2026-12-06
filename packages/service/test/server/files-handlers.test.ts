@@ -465,7 +465,7 @@ describe('files.watch and the connection', () => {
 
 describe('files.rename, files.delete and files.mkdir (files-manage)', () => {
   /** The handlers on a router, a real project, and one connection watching files. */
-  const setup = (root: string) => {
+  const setup = (root: string, platform: NodeJS.Platform = 'linux') => {
     const db = new DatabaseSync(':memory:');
     db.exec(FILE_TABLES);
     const watches = new FileWatches({
@@ -486,7 +486,7 @@ describe('files.rename, files.delete and files.mkdir (files-manage)', () => {
         watches,
         definitions: new Definitions({ index: new FileIndex() }),
         // No bin: a headless Linux server.
-        trash: { platform: 'linux', home: tmpProject('tg-home-') },
+        trash: { platform, home: tmpProject('tg-home-') },
       },
     });
     const sent: { event: string; data: unknown }[] = [];
@@ -558,6 +558,39 @@ describe('files.rename, files.delete and files.mkdir (files-manage)', () => {
     ] as const) {
       expect(await t.call(method, params), method).toMatchObject({
         error: { code: FILES_ERRORS.outsideProject },
+      });
+    }
+    expect(readdirSync(root)).toEqual(['a.ts']);
+    t.close();
+  });
+
+  it('trash: true is TRASH_FAILED without a bin, and nothing is deleted', async () => {
+    const root = tmpProject();
+    put(root, 'a.ts', 'A');
+    const t = setup(root);
+    expect(await t.call('files.delete', { path: 'a.ts', trash: true })).toMatchObject({
+      error: { code: FILES_ERRORS.trashFailed },
+    });
+    expect(readFileSync(join(root, 'a.ts'), 'utf8')).toBe('A');
+    expect(await t.call('files.delete', { path: 'a.ts', trash: false })).toMatchObject({
+      result: { trashed: false },
+    });
+    expect(existsSync(join(root, 'a.ts'))).toBe(false);
+    t.close();
+  });
+
+  it('on a Windows disk, a new file, folder or name Windows would not keep is INVALID_NAME', async () => {
+    const root = tmpProject();
+    put(root, 'a.ts', 'A');
+    const t = setup(root, 'win32');
+    for (const [method, params] of [
+      ['files.write', { path: 'notes.', content: '', version: null }],
+      ['files.write', { path: 'aux.md', content: '', version: null }],
+      ['files.mkdir', { path: 'dir ' }],
+      ['files.rename', { from: 'a.ts', to: 'a.ts.' }],
+    ] as const) {
+      expect(await t.call(method, params), method).toMatchObject({
+        error: { code: FILES_ERRORS.invalidName },
       });
     }
     expect(readdirSync(root)).toEqual(['a.ts']);

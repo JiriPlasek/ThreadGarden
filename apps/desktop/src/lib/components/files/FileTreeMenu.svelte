@@ -102,6 +102,15 @@
   /** When the finger of that press lifted (0: still down). */
   let liftedAt = 0;
   const CLICK_AFTER_LIFT_MS = 500;
+  /** The press is forgotten this long after the finger lifted, click or not. */
+  const FORGET_AFTER_LIFT_MS = 1000;
+  let forgetTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const forget = (): void => {
+    pressed = false;
+    liftedAt = 0;
+    clearTimeout(forgetTimer);
+  };
 
   const cancelPress = (): void => {
     if (press) clearTimeout(press.timer);
@@ -110,13 +119,20 @@
 
   const onPointerUp = (): void => {
     cancelPress();
-    if (pressed && liftedAt === 0) liftedAt = Date.now();
+    if (pressed && liftedAt === 0) {
+      liftedAt = Date.now();
+      forgetTimer = setTimeout(forget, FORGET_AFTER_LIFT_MS);
+    }
+  };
+
+  /** A new touch anywhere (the sheet's own items too) after the press lifted: its tap counts. */
+  const onAnyPointerDown = (): void => {
+    if (pressed && liftedAt !== 0) forget();
   };
 
   const onPointerDown = (e: PointerEvent): void => {
     cancelPress();
-    pressed = false;
-    liftedAt = 0;
+    forget();
     if (e.pointerType === 'mouse' || e.isPrimary === false) return;
     press = {
       x: e.clientX,
@@ -136,8 +152,9 @@
 
   const onClick = (e: MouseEvent): void => {
     if (!pressed) return;
-    pressed = false;
-    if (liftedAt !== 0 && Date.now() - liftedAt > CLICK_AFTER_LIFT_MS) return;
+    const late = liftedAt !== 0 && Date.now() - liftedAt > CLICK_AFTER_LIFT_MS;
+    forget();
+    if (late) return;
     e.preventDefault();
     e.stopPropagation();
   };
@@ -157,10 +174,13 @@
     ] as const;
     for (const [type, fn] of listeners) el.addEventListener(type, fn as EventListener, true);
     document.addEventListener('click', onClick, true);
+    document.addEventListener('pointerdown', onAnyPointerDown, true);
     return () => {
       cancelPress();
+      forget();
       for (const [type, fn] of listeners) el.removeEventListener(type, fn as EventListener, true);
       document.removeEventListener('click', onClick, true);
+      document.removeEventListener('pointerdown', onAnyPointerDown, true);
     };
   };
 </script>

@@ -437,6 +437,21 @@ export class FileDoc {
     });
   };
 
+  /**
+   * Renamed after the machine did it (its tab waited for another tab to give
+   * way), so the old path may have been reported gone meanwhile: the file is
+   * at its new path. Edits keep their version (it's the same file); without
+   * edits it is read again.
+   */
+  arrived = (): void => {
+    if (this.disk !== 'deleted') return;
+    if (this.dirty && this.version !== null) {
+      this.disk = 'same';
+      return;
+    }
+    if (!this.dirty) void this.reload();
+  };
+
   /** "Changed on disk" → Reload: the file as it is now, the edits dropped. */
   reload = async (): Promise<void> => {
     this.overwrite = undefined;

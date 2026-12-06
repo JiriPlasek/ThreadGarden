@@ -12,6 +12,7 @@ import path from 'node:path';
 import { FILES_ERRORS } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { deletePath, makeFolder, renamePath } from '../../src/files/manage.js';
+import { linkMove } from '../../src/files/no-replace.js';
 import type { TrashEnv } from '../../src/files/trash.js';
 import { put, tmpProject } from './helpers.js';
 
@@ -134,6 +135,64 @@ describe('renamePath', () => {
   });
 });
 
+describe('renamePath, safe from races and on Windows disks', () => {
+  it('moves a file by a hard link: the same file, one name', async () => {
+    const root = tmpProject();
+    put(root, 'a.txt', 'A');
+    const before = lstatSync(path.join(root, 'a.txt'), { bigint: true });
+    await renamePath(root, 'a.txt', 'b.txt');
+    const after = lstatSync(path.join(root, 'b.txt'), { bigint: true });
+    expect(after.ino).toBe(before.ino);
+    expect(after.nlink).toBe(1n);
+    expect(existsSync(path.join(root, 'a.txt'))).toBe(false);
+  });
+
+  it('linkMove never replaces: a taken name leaves both as they were', async () => {
+    const root = tmpProject();
+    const a = put(root, 'a.txt', 'A');
+    const b = put(root, 'b.txt', 'B');
+    expect(await linkMove(a, b)).toBe('exists');
+    expect(readFileSync(a, 'utf8')).toBe('A');
+    expect(readFileSync(b, 'utf8')).toBe('B');
+    expect(await linkMove(a, path.join(root, 'c.txt'))).toBe('moved');
+    expect(existsSync(a)).toBe(false);
+  });
+
+  it('refuses a new name Windows would not keep, on a Windows disk only', async () => {
+    const root = tmpProject();
+    put(root, 'a.txt', 'A');
+    const win = { platform: 'win32' as const };
+    for (const [to, why] of [
+      ['b.', "b. can't end in a dot or a space on Windows."],
+      ['b ', "b  can't end in a dot or a space on Windows."],
+      ['...', "... can't end in a dot or a space on Windows."],
+      ['ab:c', "ab:c can't have a colon on Windows."],
+      ['CON', 'CON is a reserved name on Windows.'],
+      ['nul.txt', 'nul.txt is a reserved name on Windows.'],
+      ['dir./b.txt', "dir. can't end in a dot or a space on Windows."],
+      ['Com1.log', 'Com1.log is a reserved name on Windows.'],
+    ] as const) {
+      await expect(renamePath(root, 'a.txt', to, win)).rejects.toMatchObject({
+        code: FILES_ERRORS.invalidName,
+        message: why,
+      });
+      await expect(makeFolder(root, to, win)).rejects.toMatchObject({
+        code: FILES_ERRORS.invalidName,
+      });
+    }
+    // A WSL machine's folder on a Windows drive: refused before anything is looked at.
+    await expect(makeFolder('/mnt/c/work', 'b.', { host: 'wsl' })).rejects.toMatchObject({
+      code: FILES_ERRORS.invalidName,
+    });
+    // Fine names, and the same names elsewhere.
+    await renamePath(root, 'a.txt', 'console.txt', win);
+    await renamePath(root, 'console.txt', 'b.', { platform: 'linux' });
+    // A name Windows drops can be renamed away (Node made it literally).
+    await renamePath(root, 'b.', 'fixed.txt', win);
+    expect(readFileSync(path.join(root, 'fixed.txt'), 'utf8')).toBe('A');
+  });
+});
+
 describe('deletePath', () => {
   it('without a bin, deletes for good: a file, and a folder with its contents', async () => {
     const root = tmpProject();
@@ -154,6 +213,45 @@ describe('deletePath', () => {
     expect(readdirSync(root)).toEqual([]);
     expect(readFileSync(path.join(trash, 'files', 'a.txt'), 'utf8')).toBe('A');
     expect(readFileSync(path.join(trash, 'files', 'src', 'y.ts'), 'utf8')).toBe('Y');
+  });
+
+  it('trash: true keeps the confirm’s promise: the bin, or TRASH_FAILED and nothing deleted', async () => {
+    const root = tmpProject();
+    put(root, 'a.txt', 'A');
+    await expect(deletePath(root, 'a.txt', { trash: true, env: noBin() })).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+    });
+    expect(readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('A');
+    const { env, trash } = tempBin();
+    expect(await deletePath(root, 'a.txt', { trash: true, env })).toEqual({ trashed: true });
+    expect(readFileSync(path.join(trash, 'files', 'a.txt'), 'utf8')).toBe('A');
+  });
+
+  it('trash: false deletes for good, even with a bin there', async () => {
+    const root = tmpProject();
+    put(root, 'a.txt', 'A');
+    const { env, trash } = tempBin();
+    expect(await deletePath(root, 'a.txt', { trash: false, env })).toEqual({ trashed: false });
+    expect(existsSync(path.join(root, 'a.txt'))).toBe(false);
+    expect(existsSync(path.join(trash, 'files', 'a.txt'))).toBe(false);
+  });
+
+  it('on a Windows disk, refuses a path through a name Windows reads differently', async () => {
+    const root = tmpProject();
+    put(root, 'x./a.txt', 'A');
+    for (const rel of ['x./a.txt', 'x.']) {
+      for (const o of [{}, { dryRun: true }, { trash: true }, { trash: false }]) {
+        await expect(
+          deletePath(root, rel, { ...o, env: { ...noBin(), platform: 'win32' } }),
+        ).rejects.toMatchObject({
+          code: FILES_ERRORS.invalidName,
+          message: "x. can't end in a dot or a space on Windows. Rename it first, then delete it.",
+        });
+      }
+    }
+    expect(readFileSync(path.join(root, 'x.', 'a.txt'), 'utf8')).toBe('A');
+    // Elsewhere such a name is an ordinary one.
+    expect(await deletePath(root, 'x.', { env: noBin() })).toEqual({ trashed: false });
   });
 
   it('dryRun deletes nothing and answers where it would go', async () => {

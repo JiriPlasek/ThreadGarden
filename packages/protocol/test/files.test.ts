@@ -244,6 +244,10 @@ describe('protocol 17: rename, delete and new folders (files-manage)', () => {
     expect(m.params.safeParse({ sessionId: 's', path: 'a.ts' }).success).toBe(true);
     expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', dryRun: true }).success).toBe(true);
     expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', dryRun: 'yes' }).success).toBe(false);
+    // What the confirm promised: the bin, or for good.
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', trash: true }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', trash: false }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', trash: 'bin' }).success).toBe(false);
     expect(m.result.parse({ trashed: true })).toEqual({ trashed: true });
     expect(m.result.safeParse({}).success).toBe(false);
   });

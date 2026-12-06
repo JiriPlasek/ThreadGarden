@@ -114,6 +114,61 @@ describe('retargetTabs', () => {
     expect(w.diff('diff:edited:lib/a/x.ts')?.path).toBe('lib/a/x.ts');
   });
 
+  it('stops, changing nothing, when a new place holds unsaved edits', async () => {
+    const { f, w } = setup();
+    f.files.set('a.ts', 'a\n');
+    f.files.set('b.ts', 'b\n');
+    await openRead(w, 'a.ts');
+    const b = await openRead(w, 'b.ts');
+    w.doc(b)!.edit('kept\n');
+    const before = w.tabs.map((t) => t.id);
+
+    expect(retargetTabs(w, 'a.ts', 'b.ts')).toEqual({ blocked: 'b.ts' });
+    expect(w.tabs.map((t) => t.id)).toEqual(before);
+    expect(w.doc('file:a.ts')?.path).toBe('a.ts');
+    expect(String(w.doc(b)!.text)).toBe('kept\n');
+  });
+
+  it('a clean tab at the new place gives way only once the machine renamed', async () => {
+    const { f, w } = setup();
+    f.files.set('a.ts', 'a\n');
+    f.files.set('b.ts', 'old b\n');
+    const a = await openRead(w, 'a.ts');
+    const b = await openRead(w, 'b.ts');
+    const docB = w.doc(b)!;
+    const move = retargetTabs(w, 'a.ts', 'b.ts');
+    if ('blocked' in move) throw new Error('blocked');
+    // Before the answer: both tabs still there, as they were.
+    expect(w.tabs.map((t) => t.id)).toEqual(['chat', a, b]);
+    expect(w.doc(b)).toBe(docB);
+    move.commit();
+    expect(w.tabs.map((t) => t.id)).toEqual(['chat', 'file:b.ts']);
+    expect(w.doc('file:b.ts')).not.toBe(docB);
+    expect(w.doc('file:b.ts')!.path).toBe('b.ts');
+  });
+
+  it('a failed rename puts back exactly what moved, and only that', async () => {
+    const { f, w } = setup();
+    f.files.set('a/x.ts', 'x\n');
+    f.files.set('b/x.ts', 'b\n');
+    f.files.set('b/y.ts', 'y\n');
+    const x = await openRead(w, 'a/x.ts');
+    const docX = w.doc(x)!;
+    docX.edit('edited\n');
+    // A tab already under the new place, and one at a moved file's new place.
+    await openRead(w, 'b/y.ts');
+    const bx = await openRead(w, 'b/x.ts');
+    const docBx = w.doc(bx)!;
+    const move = retargetTabs(w, 'a', 'b');
+    if ('blocked' in move) throw new Error('blocked');
+    move.undo();
+    expect(w.tabs.map((t) => t.id)).toEqual(['chat', 'file:a/x.ts', 'file:b/y.ts', 'file:b/x.ts']);
+    expect(w.doc('file:a/x.ts')).toBe(docX);
+    expect(docX.path).toBe('a/x.ts');
+    expect(String(docX.text)).toBe('edited\n');
+    expect(w.doc('file:b/x.ts')).toBe(docBx);
+  });
+
   it('is remembered, and the machine watches the new paths', async () => {
     const { f, w } = setup();
     f.files.set('a.ts', 'a\n');

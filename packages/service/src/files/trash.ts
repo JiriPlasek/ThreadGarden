@@ -3,19 +3,24 @@
  *
  * - **Windows** (and WSL for a Windows drive, `/mnt/<letter>/…`): the Recycle
  *   Bin, through Windows PowerShell by its full path. The path goes to it as
- *   an argument (PowerShell's own encoded argument list), never in the script.
- *   The script calls the shell's delete with every dialog off, after checking
- *   that the bin would keep the item: the shell deletes for good, without a
- *   word, what its bin can't take (a network drive, a bin turned off, an item
- *   larger than the bin holds). Such an item has no bin here.
- * - **macOS:** `~/.Trash`, or another volume's `.Trashes/<uid>` when it has
- *   one. Finder isn't asked: it needs an automation permission.
+ *   an argument (PowerShell's own encoded argument list), never in the script,
+ *   and a path Windows would read differently (`GetFullPath` changes it) is
+ *   refused. The script deletes with `IFileOperation`, every dialog off and
+ *   recycling asked for; a progress sink aborts the delete of any item the
+ *   shell would not recycle, so nothing is ever deleted for good by it. The
+ *   dry run first asks whether the bin would keep the item (a network drive,
+ *   a bin turned off by its setting or a policy, an item larger than the bin
+ *   holds, a drive whose bin can't be read have none).
+ * - **macOS:** the Trash, through `NSFileManager trashItemAtURL` in a JXA
+ *   script run by `/usr/bin/osascript` (the path an argument of `run(argv)`):
+ *   it puts the item in the right volume's Trash, with Put Back, and needs no
+ *   access to `~/.Trash` itself (Full Disk Access). The dry run guesses: the
+ *   home volume, or a volume with a `.Trashes/<uid>`.
  * - **Linux:** the freedesktop trash (`$XDG_DATA_HOME/Trash`), only when that
  *   folder is there already (a desktop made it) and on the item's filesystem,
  *   so a headless server never fills a bin nobody empties.
  *
- * No bin: the caller deletes for good, and its confirm said so. A bin that
- * fails is `TRASH_FAILED`, never a permanent delete.
+ * A bin that fails is `TRASH_FAILED`; the bin never deletes for good.
  */
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
@@ -24,6 +29,7 @@ import path from 'node:path';
 import { FILES_ERRORS } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
 import { POWERSHELL as WSL_POWERSHELL_EXE } from '../power/windows-host.js';
+import { linkMove } from './no-replace.js';
 
 export type RunResult = { code: number | null; stdout: string; stderr: string };
 export type Run = (file: string, args: string[], o: { timeoutMs: number }) => Promise<RunResult>;
@@ -33,10 +39,13 @@ export const WINDOWS_POWERSHELL = (systemRoot: string): string =>
   path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 /** Windows PowerShell as WSL reaches it. */
 export const WSL_POWERSHELL = WSL_POWERSHELL_EXE;
+/** macOS's script runner, by its full path. */
+export const OSASCRIPT = '/usr/bin/osascript';
 
 /** Where a deleted item goes. */
 export type Bin =
   | { kind: 'freedesktop'; dir: string }
+  /** `dir`: the dry run's guess of the Trash; the system picks the real one. */
   | { kind: 'mac'; dir: string }
   /** `path`: the item as Windows names it; `size`: its bytes, for the bin's limit. */
   | { kind: 'windows'; exe: string; path: string; size: number };
@@ -113,43 +122,140 @@ const reason = (err: unknown): string => (err instanceof Error ? err.message : S
 const isDir = async (p: string): Promise<boolean> =>
   (await stat(p).catch(() => null))?.isDirectory() === true;
 
+const gone = async (p: string): Promise<boolean> =>
+  lstat(p).then(
+    () => false,
+    (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT',
+  );
+
 // ── Windows ────────────────────────────────────────────────────────────────
 
 /**
- * The helper the script compiles: whether the bin takes an item (`Why`: empty
- * when it does) and the shell's delete to the bin with no dialog
- * (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI |
- * FOF_NOCONFIRMMKDIR | FOF_NO_CONNECTED_ELEMENTS).
+ * The helper the script compiles. `Why`: why the bin wouldn't keep an item,
+ * empty when it would; a bin that can't be read counts as none. `Recycle`:
+ * `IFileOperation` with FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO, no UI at all
+ * (FOF_NO_UI) and FOF_NO_CONNECTED_ELEMENTS, its progress sink aborting the
+ * delete of any item the shell isn't recycling (`PreDeleteItem` without
+ * TSF_DELETE_RECYCLE_IF_POSSIBLE). 0: recycled; 1: the bin wouldn't take it;
+ * 2: failed (`Detail` says how).
  */
 const RECYCLER_CS = String.raw`
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
-public static class TgRecycler {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  struct Op {
-    public IntPtr hwnd; public uint func; public string from; public string to;
-    public ushort flags; public int aborted; public IntPtr maps; public string title;
+
+[ComImport, Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ITgFileOperation {
+  [PreserveSig] int Advise(ITgProgressSink sink, out uint cookie);
+  [PreserveSig] int Unadvise(uint cookie);
+  [PreserveSig] int SetOperationFlags(uint flags);
+  [PreserveSig] int SetProgressMessage([MarshalAs(UnmanagedType.LPWStr)] string message);
+  [PreserveSig] int SetProgressDialog(IntPtr dialog);
+  [PreserveSig] int SetProperties(IntPtr properties);
+  [PreserveSig] int SetOwnerWindow(IntPtr hwnd);
+  [PreserveSig] int ApplyPropertiesToItem(IntPtr item);
+  [PreserveSig] int ApplyPropertiesToItems(IntPtr items);
+  [PreserveSig] int RenameItem(IntPtr item, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink);
+  [PreserveSig] int RenameItems(IntPtr items, [MarshalAs(UnmanagedType.LPWStr)] string name);
+  [PreserveSig] int MoveItem(IntPtr item, IntPtr folder, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink);
+  [PreserveSig] int MoveItems(IntPtr items, IntPtr folder);
+  [PreserveSig] int CopyItem(IntPtr item, IntPtr folder, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr sink);
+  [PreserveSig] int CopyItems(IntPtr items, IntPtr folder);
+  [PreserveSig] int DeleteItem(IntPtr item, IntPtr sink);
+  [PreserveSig] int DeleteItems(IntPtr items);
+  [PreserveSig] int NewItem(IntPtr folder, uint attributes, [MarshalAs(UnmanagedType.LPWStr)] string name, [MarshalAs(UnmanagedType.LPWStr)] string template, IntPtr sink);
+  [PreserveSig] int PerformOperations();
+  [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool aborted);
+}
+
+[ComImport, Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ITgProgressSink {
+  [PreserveSig] int StartOperations();
+  [PreserveSig] int FinishOperations(int hr);
+  [PreserveSig] int PreRenameItem(uint flags, IntPtr item, IntPtr name);
+  [PreserveSig] int PostRenameItem(uint flags, IntPtr item, IntPtr name, int hr, IntPtr created);
+  [PreserveSig] int PreMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name);
+  [PreserveSig] int PostMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created);
+  [PreserveSig] int PreCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name);
+  [PreserveSig] int PostCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created);
+  [PreserveSig] int PreDeleteItem(uint flags, IntPtr item);
+  [PreserveSig] int PostDeleteItem(uint flags, IntPtr item, int hr, IntPtr created);
+  [PreserveSig] int PreNewItem(uint flags, IntPtr folder, IntPtr name);
+  [PreserveSig] int PostNewItem(uint flags, IntPtr folder, IntPtr name, IntPtr template, uint attributes, int hr, IntPtr created);
+  [PreserveSig] int UpdateProgress(uint total, uint done);
+  [PreserveSig] int ResetTimer();
+  [PreserveSig] int PauseTimer();
+  [PreserveSig] int ResumeTimer();
+}
+
+[ComVisible(true)]
+public class TgRecycleOnly : ITgProgressSink {
+  public bool Refused;
+  public int Failed;
+  const int E_ABORT = unchecked((int)0x80004004);
+  const uint TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x80;
+  public int PreDeleteItem(uint flags, IntPtr item) {
+    if ((flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) != 0) return 0;
+    Refused = true;
+    return E_ABORT;
   }
-  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperationW(ref Op op);
+  public int PostDeleteItem(uint flags, IntPtr item, int hr, IntPtr created) {
+    if (hr < 0 && Failed == 0) Failed = hr;
+    return 0;
+  }
+  public int StartOperations() { return 0; }
+  public int FinishOperations(int hr) { return 0; }
+  public int PreRenameItem(uint flags, IntPtr item, IntPtr name) { return 0; }
+  public int PostRenameItem(uint flags, IntPtr item, IntPtr name, int hr, IntPtr created) { return 0; }
+  public int PreMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name) { return 0; }
+  public int PostMoveItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created) { return 0; }
+  public int PreCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name) { return 0; }
+  public int PostCopyItem(uint flags, IntPtr item, IntPtr folder, IntPtr name, int hr, IntPtr created) { return 0; }
+  public int PreNewItem(uint flags, IntPtr folder, IntPtr name) { return 0; }
+  public int PostNewItem(uint flags, IntPtr folder, IntPtr name, IntPtr template, uint attributes, int hr, IntPtr created) { return 0; }
+  public int UpdateProgress(uint total, uint done) { return 0; }
+  public int ResetTimer() { return 0; }
+  public int PauseTimer() { return 0; }
+  public int ResumeTimer() { return 0; }
+}
+
+public static class TgRecycler {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern bool GetVolumePathNameW(string path, StringBuilder root, int size);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern bool GetVolumeNameForVolumeMountPointW(string root, StringBuilder name, int size);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint GetDriveTypeW(string root);
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  static extern int SHCreateItemFromParsingName(string path, IntPtr bc, ref Guid riid, out IntPtr item);
+
+  public static string Detail = "";
+
+  static bool PolicyOff() {
+    foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine }) {
+      using (var k = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer")) {
+        if (k == null) continue;
+        var v = k.GetValue("NoRecycleFiles");
+        if (v is int && (int)v != 0) return true;
+      }
+    }
+    return false;
+  }
+
   public static string Why(string path, long size) {
+    if (PolicyOff()) return "the Recycle Bin is turned off by a policy";
     var root = new StringBuilder(1024);
     if (!GetVolumePathNameW(path, root, root.Capacity)) return "its drive wasn't found";
     if (GetDriveTypeW(root.ToString()) != 3) return "its drive has no Recycle Bin";
+    const string unknown = "its drive's Recycle Bin couldn't be checked";
     var name = new StringBuilder(1024);
-    if (!GetVolumeNameForVolumeMountPointW(root.ToString(), name, name.Capacity)) return "";
+    if (!GetVolumeNameForVolumeMountPointW(root.ToString(), name, name.Capacity)) return unknown;
     var n = name.ToString();
     int a = n.IndexOf('{'), b = n.IndexOf('}');
-    if (a < 0 || b < a) return "";
+    if (a < 0 || b < a) return unknown;
     var key = @"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + n.Substring(a, b - a + 1);
     using (var k = Registry.CurrentUser.OpenSubKey(key)) {
-      if (k == null) return "";
+      if (k == null) return unknown;
       var nuke = k.GetValue("NukeOnDelete");
       if (nuke is int && (int)nuke != 0) return "the Recycle Bin is off for its drive";
       var max = k.GetValue("MaxCapacity");
@@ -157,14 +263,35 @@ public static class TgRecycler {
     }
     return "";
   }
+
   public static int Recycle(string path) {
-    var op = new Op();
-    op.func = 3;
-    op.from = path + "\0\0";
-    op.flags = 0x40 | 0x10 | 0x4 | 0x400 | 0x200 | 0x2000;
-    int r = SHFileOperationW(ref op);
-    if (r == 0 && op.aborted != 0) return 1223;
-    return r;
+    var shellItem = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+    IntPtr item;
+    int hr = SHCreateItemFromParsingName(path, IntPtr.Zero, ref shellItem, out item);
+    if (hr < 0) { Detail = "Windows couldn't find it (0x" + hr.ToString("X8") + ")"; return 2; }
+    try {
+      var op = (ITgFileOperation)Activator.CreateInstance(
+        Type.GetTypeFromCLSID(new Guid("3ad05575-8857-4850-9277-11b85bdb8e09")));
+      var sink = new TgRecycleOnly();
+      uint cookie;
+      hr = op.Advise(sink, out cookie);
+      if (hr < 0) { Detail = "Windows answered 0x" + hr.ToString("X8"); return 2; }
+      // FOF_ALLOWUNDO | FOF_NO_UI | FOF_NO_CONNECTED_ELEMENTS | FOFX_RECYCLEONDELETE
+      hr = op.SetOperationFlags(0x40 | 0x614 | 0x2000 | 0x80000);
+      if (hr >= 0) hr = op.DeleteItem(item, IntPtr.Zero);
+      if (hr >= 0) hr = op.PerformOperations();
+      op.Unadvise(cookie);
+      if (sink.Refused) { Detail = "the Recycle Bin can't take it"; return 1; }
+      if (hr >= 0 && sink.Failed < 0) hr = sink.Failed;
+      bool aborted;
+      if (hr >= 0 && op.GetAnyOperationsAborted(out aborted) >= 0 && aborted) {
+        Detail = "Windows stopped it"; return 2;
+      }
+      if (hr < 0) { Detail = "Windows answered 0x" + hr.ToString("X8"); return 2; }
+      return 0;
+    } finally {
+      Marshal.Release(item);
+    }
   }
 }
 `;
@@ -173,11 +300,15 @@ public static class TgRecycler {
  * Takes `mode` (`probe` or `recycle`), the item's Windows path and its size as
  * its arguments (`$args`). `probe` writes `bin`, or `none:<why>` for an item
  * the bin wouldn't keep; `recycle` checks the same, then recycles. Exit 3:
- * the bin wouldn't keep it; 4: the shell refused; 1: the script failed.
+ * the bin wouldn't keep it (or Windows would read the path as another
+ * item); 4: Windows refused; 1: the script failed.
  */
 const RECYCLER_PS = `$ErrorActionPreference = 'Stop'
 try {
   $mode = [string]$args[0]; $item = [string]$args[1]; $size = [long]$args[2]
+  if ([IO.Path]::GetFullPath($item) -cne $item) {
+    [Console]::Error.Write("Windows would read its name as another item's"); exit 3
+  }
   Add-Type -TypeDefinition @'
 ${RECYCLER_CS}
 '@
@@ -189,7 +320,8 @@ ${RECYCLER_CS}
   if ($why) { [Console]::Error.Write($why); exit 3 }
   if (-not (Test-Path -LiteralPath $item)) { [Console]::Error.Write("it isn't there"); exit 4 }
   $r = [TgRecycler]::Recycle($item)
-  if ($r -ne 0) { [Console]::Error.Write('Windows answered ' + $r); exit 4 }
+  if ($r -eq 1) { [Console]::Error.Write([TgRecycler]::Detail); exit 3 }
+  if ($r -ne 0) { [Console]::Error.Write([TgRecycler]::Detail); exit 4 }
   if (Test-Path -LiteralPath $item) { [Console]::Error.Write('it is still there'); exit 4 }
   exit 0
 } catch {
@@ -203,8 +335,9 @@ const clixmlString = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/_/g, '_x005F_');
 
 /**
- * PowerShell's arguments for the recycler: no profile, no prompts, the script
- * and its arguments each encoded (`-EncodedArguments` is the serialized list
+ * PowerShell's arguments for the recycler: no profile, no prompts, one
+ * apartment thread (the shell's COM objects need it), the script and its
+ * arguments each encoded (`-EncodedArguments` is the serialized list
  * PowerShell itself passes to a child; it becomes `$args`).
  */
 export const powershellArgs = (mode: 'probe' | 'recycle', item: string, size: number): string[] => {
@@ -214,6 +347,7 @@ export const powershellArgs = (mode: 'probe' | 'recycle', item: string, size: nu
     '-NoProfile',
     '-NonInteractive',
     '-NoLogo',
+    '-Sta',
     '-OutputFormat',
     'Text',
     '-EncodedCommand',
@@ -228,47 +362,104 @@ const psError = (r: RunResult): string =>
   r.stderr.replace(/\s+/g, ' ').trim() ||
   (r.code === null ? 'PowerShell was stopped' : `PowerShell exited with ${r.code}`);
 
-const windowsBin = async (
-  exe: string,
-  winPath: string,
+/** Whether `abs` goes to the Windows Recycle Bin (Windows, or WSL on a Windows drive). */
+export const isWindowsItem = (abs: string, given: Partial<TrashEnv> = {}): boolean => {
+  const env = withDefaults(given);
+  return env.platform === 'win32' || (env.host === 'wsl' && /^\/mnt\/[A-Za-z]\//.test(abs));
+};
+
+/** The Recycle Bin's call for `abs`: PowerShell, the item as Windows names it, its size. */
+const windowsTarget = async (
   abs: string,
   env: TrashEnv,
-): Promise<Bin | null> => {
-  // A network share (UNC) has no bin: the shell would delete for good.
-  if (winPath.startsWith('\\\\')) return null;
+): Promise<{ kind: 'windows'; exe: string; path: string; size: number }> => {
+  let exe = WINDOWS_POWERSHELL(env.systemRoot);
+  let winPath = abs;
+  if (env.platform !== 'win32') {
+    let r: RunResult;
+    try {
+      r = await env.run('wslpath', ['-w', abs], { timeoutMs: PROBE_TIMEOUT_MS });
+    } catch (err) {
+      throw failed(reason(err));
+    }
+    winPath = r.stdout.trim();
+    if (r.code !== 0 || !winPath) throw failed(r.stderr.trim() || "wslpath couldn't name it");
+    exe = WSL_POWERSHELL;
+  }
   const size = await env.sizeOf(abs).catch(() => 0);
+  return { kind: 'windows', exe, path: winPath, size };
+};
+
+const windowsBin = async (abs: string, env: TrashEnv): Promise<Bin | null> => {
+  const target = await windowsTarget(abs, env);
+  // A network share (UNC) has no bin: the shell would delete for good.
+  if (target.path.startsWith('\\\\')) return null;
   let r: RunResult;
   try {
-    r = await env.run(exe, powershellArgs('probe', winPath, size), { timeoutMs: PROBE_TIMEOUT_MS });
+    r = await env.run(target.exe, powershellArgs('probe', target.path, target.size), {
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
   } catch (err) {
     throw failed(reason(err));
   }
   if (r.code !== 0) throw failed(psError(r));
   const out = r.stdout.trim();
-  if (out === 'bin') return { kind: 'windows', exe, path: winPath, size };
+  if (out === 'bin') return target;
   if (out.startsWith('none:')) return null;
   throw failed(`PowerShell answered "${out.slice(0, 200)}"`);
 };
 
-// ── macOS and freedesktop ─────────────────────────────────────────────────
-
-/** `name`, then `name 2`, `name 3`… (before the extension). */
-const candidates = function* (name: string): Generator<string> {
-  yield name;
-  const ext = path.extname(name);
-  const stem = ext && ext !== name ? name.slice(0, -ext.length) : name;
-  const tail = stem === name ? '' : ext;
-  for (let n = 2; n < 10_000; n++) yield `${stem} ${n}${tail}`;
+const toRecycleBin = async (
+  bin: { exe: string; path: string; size: number },
+  env: TrashEnv,
+): Promise<void> => {
+  if (bin.path.startsWith('\\\\')) throw failed('its drive has no Recycle Bin');
+  const r = await env.run(bin.exe, powershellArgs('recycle', bin.path, bin.size), {
+    timeoutMs: RECYCLE_TIMEOUT_MS,
+  });
+  if (r.code !== 0) throw failed(psError(r));
 };
 
-const taken = async (p: string): Promise<boolean> => {
-  try {
-    await lstat(p);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw err;
+// ── macOS ──────────────────────────────────────────────────────────────────
+
+/** `run(argv)`: the item's path is `argv[0]`, never in the script's text. */
+const MAC_TRASH_JS = `ObjC.import('Foundation');
+function run(argv) {
+  var url = $.NSURL.fileURLWithPath(argv[0]);
+  var moved = Ref();
+  var error = Ref();
+  var ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(url, moved, error);
+  if (!ok) {
+    var e = error[0];
+    throw new Error(e && e.localizedDescription ? e.localizedDescription.js : 'the Trash refused it');
   }
+  return 'ok';
+}`;
+
+/** osascript's arguments: the JXA script, then the item's path for `run(argv)`. */
+export const osascriptArgs = (abs: string): string[] => [
+  '-l',
+  'JavaScript',
+  '-e',
+  MAC_TRASH_JS,
+  abs,
+];
+
+/** The readable part of osascript's error (`…: execution error: Error: <why> (-2700)`). */
+const osaError = (r: RunResult): string => {
+  const text = r.stderr.replace(/\s+/g, ' ').trim();
+  const m = /execution error: (?:Error: )?(.*?)(?: \(-?\d+\))?$/.exec(text);
+  return (
+    m?.[1] ||
+    text ||
+    (r.code === null ? 'osascript was stopped' : `osascript exited with ${r.code}`)
+  );
+};
+
+const toMacTrash = async (abs: string, env: TrashEnv): Promise<void> => {
+  const r = await env.run(OSASCRIPT, osascriptArgs(abs), { timeoutMs: RECYCLE_TIMEOUT_MS });
+  if (r.code !== 0) throw failed(osaError(r));
+  if (!(await gone(abs))) throw failed('it is still there');
 };
 
 /** The topmost folder above `abs` still on its device: the volume's root. */
@@ -291,6 +482,19 @@ const macBin = async (abs: string, env: TrashEnv): Promise<Bin | null> => {
   return (await isDir(theirs)) ? { kind: 'mac', dir: theirs } : null;
 };
 
+// ── freedesktop ────────────────────────────────────────────────────────────
+
+/** `name`, then `name 2`, `name 3`… (before the extension). */
+const candidates = function* (name: string): Generator<string> {
+  yield name;
+  const ext = path.extname(name);
+  const stem = ext && ext !== name ? name.slice(0, -ext.length) : name;
+  const tail = stem === name ? '' : ext;
+  for (let n = 2; n < 10_000; n++) yield `${stem} ${n}${tail}`;
+};
+
+const taken = async (p: string): Promise<boolean> => !(await gone(p));
+
 const freedesktopDir = (env: TrashEnv): string =>
   env.xdgDataHome && path.isAbsolute(env.xdgDataHome)
     ? path.join(env.xdgDataHome, 'Trash')
@@ -307,6 +511,19 @@ const pad = (n: number): string => String(n).padStart(2, '0');
 /** Local time, as the spec has it: `YYYY-MM-DDThh:mm:ss`. */
 const deletionDate = (d: Date): string =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+
+/** Moves `abs` to `target`, never over an item there: `false` when the name is taken. */
+const moveInto = async (abs: string, target: string): Promise<boolean> => {
+  if ((await lstat(abs)).isFile()) {
+    const r = await linkMove(abs, target);
+    if (r === 'moved') return true;
+    if (r === 'exists') return false;
+  }
+  // A folder, a link, or no hard links here: look, then move.
+  if (await taken(target)) return false;
+  await rename(abs, target);
+  return true;
+};
 
 const toFreedesktop = async (abs: string, dir: string, env: TrashEnv): Promise<void> => {
   const files = path.join(dir, 'files');
@@ -326,34 +543,22 @@ const toFreedesktop = async (abs: string, dir: string, env: TrashEnv): Promise<v
     }
     try {
       await handle.writeFile(text);
-    } finally {
-      await handle.close();
+    } catch (err) {
+      // Half written: it would name an item that isn't in the trash.
+      await handle.close().catch(() => {});
+      await unlink(infoFile).catch(() => {});
+      throw err;
     }
-    const target = path.join(files, name);
+    await handle.close();
     try {
-      if (await taken(target)) {
-        await unlink(infoFile);
-        continue;
-      }
-      await rename(abs, target);
-      return;
+      if (await moveInto(abs, path.join(files, name))) return;
+      await unlink(infoFile);
     } catch (err) {
       await unlink(infoFile).catch(() => {});
       throw err;
     }
   }
   throw new Error('no free name in the trash');
-};
-
-const toMacTrash = async (abs: string, dir: string): Promise<void> => {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  for (const name of candidates(path.basename(abs))) {
-    const target = path.join(dir, name);
-    if (await taken(target)) continue;
-    await rename(abs, target);
-    return;
-  }
-  throw new Error('no free name in the Trash');
 };
 
 // ── the bin for an item ────────────────────────────────────────────────────
@@ -367,21 +572,8 @@ const withDefaults = (env: Partial<TrashEnv>): TrashEnv => ({ ...defaultTrashEnv
  */
 export const binFor = async (abs: string, given: Partial<TrashEnv> = {}): Promise<Bin | null> => {
   const env = withDefaults(given);
-  if (env.platform === 'win32') {
-    return windowsBin(WINDOWS_POWERSHELL(env.systemRoot), abs, abs, env);
-  }
+  if (isWindowsItem(abs, env)) return windowsBin(abs, env);
   if (env.platform === 'darwin') return macBin(abs, env);
-  if (env.host === 'wsl' && /^\/mnt\/[A-Za-z]\//.test(abs)) {
-    let r: RunResult;
-    try {
-      r = await env.run('wslpath', ['-w', abs], { timeoutMs: PROBE_TIMEOUT_MS });
-    } catch (err) {
-      throw failed(reason(err));
-    }
-    const winPath = r.stdout.trim();
-    if (r.code !== 0 || !winPath) throw failed(r.stderr.trim() || "wslpath couldn't name it");
-    return windowsBin(WSL_POWERSHELL, winPath, abs, env);
-  }
   return freedesktopBin(abs, env);
 };
 
@@ -394,13 +586,23 @@ export const moveToBin = async (
   const env = withDefaults(given);
   try {
     if (bin.kind === 'freedesktop') return await toFreedesktop(abs, bin.dir, env);
-    if (bin.kind === 'mac') return await toMacTrash(abs, bin.dir);
-    const r = await env.run(bin.exe, powershellArgs('recycle', bin.path, bin.size), {
-      timeoutMs: RECYCLE_TIMEOUT_MS,
-    });
-    if (r.code !== 0) throw failed(psError(r));
+    if (bin.kind === 'mac') return await toMacTrash(abs, env);
+    return await toRecycleBin(bin, env);
   } catch (err) {
     if (err instanceof ServiceError) throw err;
     throw failed(reason(err));
   }
+};
+
+/**
+ * Moves `abs` to the bin, which must take it: `TRASH_FAILED` when there is
+ * none for it now, or it refuses. On Windows the recycle checks the bin
+ * itself, so no separate check runs first.
+ */
+export const trashItem = async (abs: string, given: Partial<TrashEnv> = {}): Promise<void> => {
+  const env = withDefaults(given);
+  if (isWindowsItem(abs, env)) return moveToBin(abs, await windowsTarget(abs, env), env);
+  const bin = await binFor(abs, env);
+  if (!bin) throw failed('this machine has no bin for it now');
+  return moveToBin(abs, bin, env);
 };

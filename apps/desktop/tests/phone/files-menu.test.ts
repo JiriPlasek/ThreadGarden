@@ -90,6 +90,19 @@ describe('file actions on the phone', () => {
     await waitFor(() => expect(workspace.tabs.map((t) => t.id)).toContain('file:README.md'));
   });
 
+  it('a new touch on the sheet right after the press is a choice, never swallowed', async () => {
+    const { workspace } = await start();
+    await fireEvent.pointerDown(row('README.md'), touch);
+    await wait(600);
+    await waitFor(() => expect(sheet()).toBeTruthy());
+    // The finger lifts with no click (Android after a long press), then taps an item at once.
+    await fireEvent.pointerUp(row('README.md'), touch);
+    const open = within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Open' });
+    await fireEvent.pointerDown(open, touch);
+    await fireEvent.click(open);
+    await waitFor(() => expect(workspace.tabs.map((t) => t.id)).toContain('file:README.md'));
+  });
+
   it('a tap opens the file, and a finger that moves (a scroll) opens nothing', async () => {
     const { workspace } = await start();
     await fireEvent.pointerDown(row('src'), touch);

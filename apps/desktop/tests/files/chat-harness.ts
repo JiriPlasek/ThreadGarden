@@ -48,6 +48,8 @@ export type Project = {
   baselines?: Record<string, FileBaseline>;
   /** What `files.delete` answers for `trashed` (default: the bin takes it). */
   trashed?: boolean;
+  /** The bin there refuses the delete (`TRASH_FAILED`), saying this. */
+  binRefuses?: string;
 };
 
 export const PROJECT: Project = {
@@ -167,10 +169,18 @@ export const serveFiles = (server: FakeServer, p: Project): void => {
       return {};
     },
     'files.delete': (params: unknown) => {
-      const { path, dryRun } = params as { path: string; dryRun?: boolean };
+      const { path, dryRun, trash } = params as { path: string; dryRun?: boolean; trash?: boolean };
       if (!exists(path)) throw new RpcFail(FILES_ERRORS.notFound);
-      if (!dryRun) remove(path, true);
-      return { trashed: p.trashed ?? true };
+      const bin = p.trashed ?? true;
+      if (dryRun) return { trashed: bin };
+      if (trash === true && (!bin || p.binRefuses)) {
+        throw new RpcFail(
+          FILES_ERRORS.trashFailed,
+          `It couldn't go to the bin: ${p.binRefuses ?? 'this machine has no bin for it now'}`,
+        );
+      }
+      remove(path, true);
+      return { trashed: trash ?? bin };
     },
     'files.mkdir': (params: unknown) => {
       const { path } = params as { path: string };

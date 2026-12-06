@@ -1025,13 +1025,20 @@ export const methods = {
     empty,
   ),
   /**
-   * Deletes a file or a folder with its contents: into the system's bin where
-   * the machine has one there (`trashed: true`), else for good. A bin that
-   * refuses is `TRASH_FAILED`, never a permanent delete. `dryRun`: only says
-   * where it would go, deleting nothing.
+   * Deletes a file or a folder with its contents. `dryRun`: only says where
+   * it would go (`trashed`), deleting nothing. `trash`: what the confirm
+   * promised. `true`: into the system's bin, or `TRASH_FAILED` when the bin
+   * can't take it now. `false`: for good. Not given: the bin where the
+   * machine has one there, else for good. A bin that refuses is
+   * `TRASH_FAILED`, never a permanent delete.
    */
   'files.delete': def(
-    z.object({ sessionId: z.string(), path: FilePathSchema, dryRun: z.boolean().optional() }),
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      dryRun: z.boolean().optional(),
+      trash: z.boolean().optional(),
+    }),
     z.object({ trashed: z.boolean() }),
   ),
   /** Makes a folder, and its missing parents. `EXISTS` when anything is at `path`. */

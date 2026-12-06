@@ -241,13 +241,16 @@ export class FilesBrowser {
   renameItem = (from: string, to: string): Promise<unknown> =>
     this.client().request('files.rename', { sessionId: this.sessionId, from, to });
 
-  /** Deletes `path`; `dryRun` only asks whether it would go to the bin. */
-  deleteItem = (path: string, dryRun = false): Promise<{ trashed: boolean }> =>
-    this.client().request('files.delete', {
-      sessionId: this.sessionId,
-      path,
-      ...(dryRun ? { dryRun: true } : {}),
-    });
+  /** Asks where `path` would go if deleted: the bin (`trashed`) or for good. */
+  whereDeleted = (path: string): Promise<{ trashed: boolean }> =>
+    this.client().request('files.delete', { sessionId: this.sessionId, path, dryRun: true });
+
+  /**
+   * Deletes `path` as the confirm promised: `trash`, to the bin (refused with
+   * `TRASH_FAILED` when the bin can't take it), else for good.
+   */
+  deleteItem = (path: string, trash: boolean): Promise<{ trashed: boolean }> =>
+    this.client().request('files.delete', { sessionId: this.sessionId, path, trash });
 
   makeFolder = (path: string): Promise<unknown> =>
     this.client().request('files.mkdir', { sessionId: this.sessionId, path });

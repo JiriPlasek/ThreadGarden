@@ -1,13 +1,17 @@
 /** The system's bin for `files.delete`: freedesktop, macOS, Windows and WSL. */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 import { FILES_ERRORS } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { deletePath } from '../../src/files/manage.js';
 import {
   binFor,
   moveToBin,
+  OSASCRIPT,
+  osascriptArgs,
   powershellArgs,
+  trashItem,
   WINDOWS_POWERSHELL,
   WSL_POWERSHELL,
   type Run,
@@ -114,21 +118,87 @@ describe('the freedesktop trash (Linux)', () => {
   });
 });
 
+describe('the freedesktop trash, never over an item', () => {
+  it('a name taken in files/ (no info for it) is skipped, and that item stays', async () => {
+    const env = envOf();
+    const trash = path.join(env.home, '.local', 'share', 'Trash');
+    mkdirSync(path.join(trash, 'files'), { recursive: true });
+    writeFileSync(path.join(trash, 'files', 'a.txt'), 'already there');
+    const item = put(tmpProject(), 'a.txt', 'mine');
+    await moveToBin(item, (await binFor(item, env))!, env);
+    expect(readFileSync(path.join(trash, 'files', 'a.txt'), 'utf8')).toBe('already there');
+    expect(readFileSync(path.join(trash, 'files', 'a 2.txt'), 'utf8')).toBe('mine');
+    expect(readdirSync(path.join(trash, 'info'))).toEqual(['a 2.txt.trashinfo']);
+  });
+
+  it('removes a half-written info file, and the item stays', async () => {
+    const env = envOf();
+    const trash = path.join(env.home, '.local', 'share', 'Trash');
+    mkdirSync(trash, { recursive: true });
+    const item = put(tmpProject(), 'a.txt', 'keep');
+    const probe = await open(item, 'r');
+    const proto = Object.getPrototypeOf(probe) as { writeFile: () => Promise<void> };
+    await probe.close();
+    const spy = vi.spyOn(proto, 'writeFile').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      await expect(moveToBin(item, (await binFor(item, env))!, env)).rejects.toMatchObject({
+        code: FILES_ERRORS.trashFailed,
+        message: expect.stringContaining('disk full'),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readFileSync(item, 'utf8')).toBe('keep');
+    expect(readdirSync(path.join(trash, 'info'))).toEqual([]);
+  });
+});
+
 describe('the macOS Trash', () => {
-  it("moves the item into the home's .Trash, numbering a taken name", async () => {
-    const env = envOf({ platform: 'darwin' });
-    const trash = path.join(env.home, '.Trash');
-    mkdirSync(trash);
+  it('asks NSFileManager through osascript, the path an argument and never in the script', async () => {
     const root = tmpProject();
-    const first = put(root, 'README.md', 'one');
-    const bin = await binFor(first, env);
-    expect(bin).toEqual({ kind: 'mac', dir: trash });
-    await moveToBin(first, bin!, env);
-    expect(readFileSync(path.join(trash, 'README.md'), 'utf8')).toBe('one');
-    await moveToBin(put(root, 'README.md', 'two'), bin!, env);
-    expect(readFileSync(path.join(trash, 'README 2.md'), 'utf8')).toBe('two');
-    await moveToBin(put(root, 'README.md', 'three'), bin!, env);
-    expect(readFileSync(path.join(trash, 'README 3.md'), 'utf8')).toBe('three');
+    const item = put(root, "it's $HOME `x`.md", 'one');
+    const run = vi.fn<Run>(async (_file, args) => {
+      rmSync(args.at(-1)!);
+      return { code: 0, stdout: 'ok\n', stderr: '' };
+    });
+    const env = envOf({ platform: 'darwin', run });
+    const bin = await binFor(item, env);
+    expect(bin).toEqual({ kind: 'mac', dir: path.join(env.home, '.Trash') });
+    await moveToBin(item, bin!, env);
+    const [file, args] = run.mock.calls[0]!;
+    expect(file).toBe(OSASCRIPT);
+    expect(file).toBe('/usr/bin/osascript');
+    expect(args).toEqual(osascriptArgs(item));
+    expect(args.slice(0, 3)).toEqual(['-l', 'JavaScript', '-e']);
+    expect(args[3]).toContain('function run(argv)');
+    expect(args[3]).toContain('trashItemAtURLResultingItemURLError');
+    expect(args[3]).not.toContain(root);
+    expect(args[4]).toBe(item);
+  });
+
+  it('a Trash that refuses is TRASH_FAILED with its reason, and so is an item still there', async () => {
+    const item = put(tmpProject(), 'a.txt', 'keep');
+    const refuses = vi.fn<Run>(async () => ({
+      code: 1,
+      stdout: '',
+      stderr:
+        'execution error: Error: “a.txt” couldn’t be moved to the trash because you don’t have permission to access it. (-2700)\n',
+    }));
+    await expect(
+      moveToBin(item, { kind: 'mac', dir: '/x' }, envOf({ platform: 'darwin', run: refuses })),
+    ).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+      message:
+        "It couldn't go to the bin: “a.txt” couldn’t be moved to the trash because you don’t have permission to access it.",
+    });
+    const quiet = vi.fn<Run>(async () => ({ code: 0, stdout: 'ok', stderr: '' }));
+    await expect(
+      moveToBin(item, { kind: 'mac', dir: '/x' }, envOf({ platform: 'darwin', run: quiet })),
+    ).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+      message: expect.stringContaining('still there'),
+    });
+    expect(readFileSync(item, 'utf8')).toBe('keep');
   });
 
   it("uses another volume's .Trashes/<uid>, and is none without it", async () => {
@@ -226,6 +296,53 @@ describe('the Windows Recycle Bin', () => {
       message: expect.stringContaining('open in another app'),
     });
   });
+
+  it('the script refuses a path Windows reads differently, and recycles only', () => {
+    const args = powershellArgs('recycle', 'C:\\a.txt', 1);
+    expect(args).toContain('-Sta');
+    const { script } = decoded(args);
+    expect(script).toContain('[IO.Path]::GetFullPath($item) -cne $item');
+    // IFileOperation, no UI, recycling asked; a delete that isn't a recycle is aborted.
+    expect(script).toContain('ITgFileOperation');
+    expect(script).toContain('0x40 | 0x614 | 0x2000 | 0x80000');
+    expect(script).toContain('TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x80');
+    expect(script).toContain('return E_ABORT');
+    expect(script).not.toContain('SHFileOperationW');
+    // A bin turned off by policy, or one that can't be read, is no bin.
+    expect(script).toContain('NoRecycleFiles');
+    expect(script).toContain("its drive's Recycle Bin couldn't be checked");
+  });
+
+  it('a delete that must go to the bin runs the recycle alone, and fails when the bin won’t take it', async () => {
+    const run = vi.fn<Run>(async () => ({ code: 0, stdout: '', stderr: '' }));
+    const env = envOf({ platform: 'win32', run, sizeOf: async () => 7 });
+    await trashItem('C:\\work\\a.txt', env);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(decoded(run.mock.calls[0]![1]).args).toContain('<S>recycle</S>');
+    expect(decoded(run.mock.calls[0]![1]).args).toContain('<S>7</S>');
+
+    run.mockResolvedValueOnce({ code: 3, stdout: '', stderr: 'the Recycle Bin can’t take it' });
+    await expect(trashItem('C:\\work\\big.iso', env)).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+      message: "It couldn't go to the bin: the Recycle Bin can’t take it",
+    });
+    run.mockClear();
+    await expect(trashItem('\\\\server\\share\\a.txt', env)).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('a delete that must go to the bin (Linux, macOS)', () => {
+  it('is TRASH_FAILED when there is no bin for the item now', async () => {
+    const item = put(tmpProject(), 'a.txt', 'keep');
+    await expect(trashItem(item, envOf())).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+      message: expect.stringContaining('no bin'),
+    });
+    expect(readFileSync(item, 'utf8')).toBe('keep');
+  });
 });
 
 describe('WSL', () => {
@@ -270,6 +387,47 @@ describe.runIf(process.platform === 'win32')('the Recycle Bin, for real', () => 
     const bin = await binFor(item);
     expect(bin?.kind).toBe('windows');
     await moveToBin(item, bin!);
+    expect(existsSync(item)).toBe(false);
+  });
+
+  it('takes a folder when the delete must go to the bin', { timeout: 120_000 }, async () => {
+    const root = tmpProject();
+    put(root, 'old/deep/a.txt', 'bye');
+    await trashItem(path.join(root, 'old'));
+    expect(existsSync(path.join(root, 'old'))).toBe(false);
+    expect(existsSync(root)).toBe(true);
+  });
+
+  // Node makes a literal `...` (through `\\?\`); the shell would read it as its folder.
+  it('a literal "..." never takes the chat\'s folder anywhere', { timeout: 120_000 }, async () => {
+    const root = tmpProject();
+    put(root, 'keep.txt', 'stay');
+    mkdirSync(path.join(root, '...'));
+    await expect(deletePath(root, '...')).rejects.toMatchObject({ code: FILES_ERRORS.invalidName });
+    await expect(deletePath(root, '...', { trash: true })).rejects.toMatchObject({
+      code: FILES_ERRORS.invalidName,
+    });
+    // Straight to the script: it refuses too.
+    const bin = {
+      kind: 'windows',
+      exe: WINDOWS_POWERSHELL(process.env.SystemRoot ?? 'C:\\Windows'),
+      path: `${root}\\...`,
+      size: 0,
+    } as const;
+    await expect(moveToBin(path.join(root, '...'), bin)).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+    });
+    expect(readFileSync(path.join(root, 'keep.txt'), 'utf8')).toBe('stay');
+    expect(existsSync(path.join(root, '...'))).toBe(true);
+  });
+});
+
+// The real thing, on the macOS runner: NSFileManager through osascript.
+describe.runIf(process.platform === 'darwin')('the macOS Trash, for real', () => {
+  it('takes a file, with the path as an argument', { timeout: 60_000 }, async () => {
+    const item = put(tmpProject(), "it's $HOME `x`.txt", 'bye');
+    expect((await binFor(item))?.kind).toBe('mac');
+    await trashItem(item);
     expect(existsSync(item)).toBe(false);
   });
 });

@@ -6,17 +6,21 @@
 import type { MachineInfo } from '@threadgarden/protocol';
 import type { Question } from '#lib/files/file-doc.svelte.js';
 import { isUnder, movedPath } from '#lib/files/paths.js';
-import type { Workspace } from '#lib/state/workspaces.svelte.js';
+import type { TabMove, Workspace } from '#lib/state/workspaces.svelte.js';
 
 export { isUnder, movedPath };
 
 /**
  * A rename: every file and diff tab of `from`, or of a file under it, moves
- * to the same place under `to`, with its unsaved text, cursor and scroll.
- * Remembered with the chat's tabs.
+ * to the same place under `to`, with its unsaved text, cursor and scroll
+ * (`Workspace.movePaths`: `commit` once the machine renamed, `undo` if it
+ * didn't; `blocked` when a new place holds unsaved edits, nothing moved).
  */
-export const retargetTabs = (ws: Workspace, from: string, to: string): void =>
-  ws.movePaths(from, to);
+export const retargetTabs = (
+  ws: Workspace,
+  from: string,
+  to: string,
+): TabMove | { blocked: string } => ws.movePaths(from, to);
 
 /** The paths this chat's tabs show at `path` or under it, and which have unsaved edits. */
 export const tabsUnder = (ws: Workspace, path: string): { path: string; dirty: boolean }[] =>
@@ -110,6 +114,31 @@ export const deleteQuestion = (o: {
     destructive: true,
   };
 };
+
+/** Why the bin refused, from the machine's `TRASH_FAILED` ("It couldn't go to the bin: …"). */
+export const binRefusal = (message: string): string =>
+  message
+    .replace(/^It couldn't go to the bin:\s*/, '')
+    .replace(/[.\s]+$/, '')
+    .trim() || 'no reason given';
+
+/**
+ * The bin refused (`TRASH_FAILED`): the second, explicit question before a
+ * delete for good. Nothing is deleted for good without it.
+ */
+export const refusedQuestion = (o: {
+  name: string;
+  reason: string;
+  unsaved: string[];
+}): Question => ({
+  title: `The bin refused: ${o.reason}. Delete ${o.name} for good?`,
+  description:
+    o.unsaved.length > 0
+      ? `${names(o.unsaved)} ${o.unsaved.length === 1 ? 'has' : 'have'} unsaved edits. They will be lost.`
+      : '',
+  confirmLabel: 'Delete for good',
+  destructive: true,
+});
 
 // ── the menu ───────────────────────────────────────────────────────────────
 
