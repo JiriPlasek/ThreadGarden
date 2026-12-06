@@ -333,3 +333,27 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
   tests.
 - **Do:** if one of them times out again, read how long it took. Near 15 s,
   look for a slower step rather than raising the limit again.
+
+## Windows: `buckets.test.ts` archived pid-less background session
+
+- **Test and job:** `packages/service/test/server/buckets.test.ts` "an
+  archived pid-less background session returns when new history is indexed,
+  though Claude Code reports it unchanged", in `check (windows-latest)`.
+- **Symptom:** an `eventually` wait timed out: the session never came back
+  into the list in time.
+- **Seen on:** PR #134 (`fix/changed-stale`, 2026-12-05), a change that
+  doesn't touch history or buckets; the rerun passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, look at how long indexing
+  takes on the Windows runner before raising the wait.
+
+## Local: `activity.test.ts` "clicking an agent whose call is not loaded"
+
+- **Test and job:** `apps/desktop/tests/chat/activity.test.ts` "clicking an
+  agent whose call is not loaded does nothing", in a full local desktop run.
+- **Symptom:** failed once in a full run under load; passed 3 of 3 on its own.
+- **Seen on:** the `feat/definition` branch's full local run (2026-12-05),
+  with no change to Activity. Not seen in CI yet.
+- **Status:** open; seen once, locally.
+- **Do:** run it alone. If it fails in CI, look for a missing wait after the
+  click rather than a bug.
