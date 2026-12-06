@@ -346,7 +346,26 @@ test('Settings shows nothing that needs a keyboard, and no tooltip stays after a
   await expect(settings.getByText(/Enter sends/)).toHaveCount(0);
   await expect(settings.getByRole('button', { name: /Keyboard shortcuts/ })).toHaveCount(0);
   await expect(settings.getByText(/Ctrl\+|⌘/)).toHaveCount(0);
+  // A list of pages: a row opens its page, with Back to the list.
+  const list = settings.getByRole('list', { name: 'Settings categories' });
+  await expect(list.getByRole('button')).toHaveText([
+    'General',
+    'Notifications',
+    'Appearance',
+    'Machines',
+    'This phone',
+  ]);
+  await list.getByRole('button', { name: 'Appearance' }).tap();
   await expect(settings.getByLabel('Interface size')).toBeVisible();
+  await expect(list).toHaveCount(0);
+  await settings.getByRole('button', { name: 'Back to settings' }).tap();
+  await expect(list).toBeVisible();
+  // Android's Back: from a page to the list, then from the list out of Settings.
+  await list.getByRole('button', { name: 'Machines' }).tap();
+  await expect(settings.getByRole('heading', { name: 'Machines' })).toBeAttached();
+  await page.goBack();
+  await expect(list).toBeVisible();
+  await expect(settings).toBeVisible();
   await page.goBack();
   await expect(settings).toHaveCount(0);
   await expect(places(page)).toBeVisible();
@@ -392,10 +411,11 @@ test('Settings keeps its title and buttons on screen, and Back undoes a look bei
   await page.getByRole('button', { name: 'Settings' }).tap();
   const settings = page.getByRole('dialog', { name: 'Settings' });
   await expect(settings).toBeVisible();
-  const body = settings.getByTestId('settings-body');
+  await settings.getByRole('button', { name: 'Appearance' }).tap();
+  const body = settings.locator('#settings-panel-appearance');
   await body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
   await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-  await expect(settings.getByRole('heading', { name: 'Settings' })).toBeInViewport();
+  await expect(settings.getByRole('button', { name: 'Back to settings' })).toBeInViewport();
   await expect(settings.getByRole('button', { name: 'Close' })).toBeInViewport();
   await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
 
@@ -405,9 +425,42 @@ test('Settings keeps its title and buttons on screen, and Back undoes a look bei
   const gallery = settings.getByRole('radiogroup', { name: 'Light looks' });
   await gallery.locator('label').filter({ hasText: look }).tap();
   await expect(root).toHaveAttribute('data-light-style', look.toLowerCase());
+  // Back to the list still shows the look; Back again leaves Settings without it.
+  await page.goBack();
+  await expect(settings.getByRole('list', { name: 'Settings categories' })).toBeVisible();
+  await expect(root).toHaveAttribute('data-light-style', look.toLowerCase());
   await page.goBack();
   await expect(settings).toHaveCount(0);
   await expect(root).toHaveAttribute('data-light-style', before!);
+});
+
+test('pictures of Settings on the phone', async ({ page }) => {
+  const shots = process.env.THREADGARDEN_E2E_SHOTS;
+  test.skip(!shots, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
+  await page.setViewportSize({ width: 360, height: 780 });
+  for (const scheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await openPhone(page);
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await expect(settings.getByRole('list', { name: 'Settings categories' })).toBeVisible();
+    await page.screenshot({
+      path: `${shots}/phone-settings-list-${scheme}.png`,
+      animations: 'disabled',
+    });
+    for (const name of ['Appearance', 'Machines', 'This phone']) {
+      await settings.getByRole('button', { name }).tap();
+      await expect(settings.getByRole('button', { name: 'Back to settings' })).toBeVisible();
+      const file = name.toLowerCase().replace(' ', '-');
+      await page.screenshot({
+        path: `${shots}/phone-settings-${file}-${scheme}.png`,
+        animations: 'disabled',
+      });
+      await settings.getByRole('button', { name: 'Back to settings' }).tap();
+    }
+    await settings.getByRole('button', { name: 'Cancel' }).tap();
+    await expect(settings).toHaveCount(0);
+  }
 });
 
 test("the keyboard doesn't cover the composer", async ({ page }) => {
