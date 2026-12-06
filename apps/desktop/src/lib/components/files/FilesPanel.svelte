@@ -519,18 +519,22 @@
     if (g !== null && workspace.layout.canSplit(id, g, 'right')) workspace.splitTab(id, 'right');
   };
 
-  /** A right-click in the tree: the row it was on (or the space below the rows). */
-  const onMenuTarget = (e: MouseEvent): void => {
+  /**
+   * A right-click (a long press) in the tree: the row it was on, or the space
+   * below the rows. `false`: no menu there.
+   */
+  const onMenuTarget = (e: MouseEvent): boolean => {
     const el = e.target instanceof Element ? e.target : null;
     // The Changed lists and the name field keep the system's menu.
     if (el?.closest('[data-no-tree-menu], input')) {
       e.stopPropagation();
-      return;
+      return false;
     }
     const row = el?.closest<HTMLElement>('[data-path]');
     const r = row ? entries.find((x) => x.path === row.dataset.path) : undefined;
     menuTarget = r ? itemOf(r) : { kind: 'space' };
     if (r) files.cursor = r.path;
+    return true;
   };
 
   /** Shift+F10, the context-menu key: the menu of the focused row, beside it. */

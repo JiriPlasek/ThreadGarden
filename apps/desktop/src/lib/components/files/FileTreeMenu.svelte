@@ -36,8 +36,11 @@
     items: MenuItem[];
     note?: string | null;
     onSelect: (action: MenuAction) => void;
-    /** A right-click inside the tree: what it was on (before the menu opens). */
-    onTarget?: (e: MouseEvent) => void;
+    /**
+     * A right-click (a long press) inside the tree: what it was on, before the
+     * menu opens. `false`: no menu there.
+     */
+    onTarget?: (e: MouseEvent) => boolean | void;
     /** The menu closed without an action that took the focus. */
     onClosed?: () => void;
     sheet?: boolean;
@@ -66,24 +69,112 @@
   let acted = false;
   const choose = (action: MenuAction): void => {
     acted = true;
-    sheetOpen = false;
     onSelect(action);
+  };
+
+  /**
+   * The sheet's item waits for the sheet to go: its focus trap would take
+   * the focus back from a name field (and the field's blur cancels it).
+   */
+  let chosen: MenuAction | null = null;
+  const chooseInSheet = (action: MenuAction): void => {
+    chosen = action;
+    sheetOpen = false;
+  };
+  const sheetGone = (e: Event): void => {
+    e.preventDefault();
+    const action = chosen;
+    chosen = null;
+    if (action) choose(action);
+    else onClosed?.();
+  };
+
+  // ── the phone: a long press opens the sheet ─────────────────────────────
+  const LONG_PRESS_MS = 500;
+  /** How far a finger may drift before it counts as a scroll. */
+  const SLOP_PX = 10;
+  let press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
+  /**
+   * The long press opened the sheet: the click that ends it does nothing,
+   * wherever it lands (under the finger may now be one of the sheet's items).
+   */
+  let pressed = false;
+  /** When the finger of that press lifted (0: still down). */
+  let liftedAt = 0;
+  const CLICK_AFTER_LIFT_MS = 500;
+
+  const cancelPress = (): void => {
+    if (press) clearTimeout(press.timer);
+    press = null;
+  };
+
+  const onPointerUp = (): void => {
+    cancelPress();
+    if (pressed && liftedAt === 0) liftedAt = Date.now();
+  };
+
+  const onPointerDown = (e: PointerEvent): void => {
+    cancelPress();
+    pressed = false;
+    liftedAt = 0;
+    if (e.pointerType === 'mouse' || e.isPrimary === false) return;
+    press = {
+      x: e.clientX,
+      y: e.clientY,
+      timer: setTimeout(() => {
+        press = null;
+        if (onTarget?.(e) === false) return;
+        pressed = true;
+        sheetOpen = true;
+      }, LONG_PRESS_MS),
+    };
+  };
+
+  const onPointerMove = (e: PointerEvent): void => {
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP_PX) cancelPress();
+  };
+
+  const onClick = (e: MouseEvent): void => {
+    if (!pressed) return;
+    pressed = false;
+    if (liftedAt !== 0 && Date.now() - liftedAt > CLICK_AFTER_LIFT_MS) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  /**
+   * The press is heard on the element itself, in the capture phase (Svelte's
+   * delegated handlers at the root hear some pointer events late or not at
+   * all); the click that ends it, on the whole page.
+   */
+  const longPress = (el: HTMLElement): (() => void) => {
+    const listeners = [
+      ['pointerdown', onPointerDown],
+      ['pointermove', onPointerMove],
+      ['pointerup', onPointerUp],
+      ['pointercancel', onPointerUp],
+      ['contextmenu', (e: Event) => e.preventDefault()],
+    ] as const;
+    for (const [type, fn] of listeners) el.addEventListener(type, fn as EventListener, true);
+    document.addEventListener('click', onClick, true);
+    return () => {
+      cancelPress();
+      for (const [type, fn] of listeners) el.removeEventListener(type, fn as EventListener, true);
+      document.removeEventListener('click', onClick, true);
+    };
   };
 </script>
 
 {#if sheet}
-  <div class={className}>{@render children()}</div>
-  <Dialog.Root
-    bind:open={sheetOpen}
-    onOpenChange={(open) => {
-      if (open) acted = false;
-      else if (!acted) onClosed?.();
-    }}
-  >
+  <!-- The long press is the phone's right-click: the system's own menu stays away. -->
+  <div class={cn(className, '[-webkit-touch-callout:none]')} {@attach longPress}>
+    {@render children()}
+  </div>
+  <Dialog.Root bind:open={sheetOpen}>
     <Dialog.Content
       showCloseButton={false}
       class="top-auto bottom-0 left-0 max-w-full translate-x-0 translate-y-0 gap-0 rounded-t-xl rounded-b-none p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:max-w-full"
-      onCloseAutoFocus={(e) => e.preventDefault()}
+      onCloseAutoFocus={sheetGone}
     >
       <Dialog.Title class="truncate px-3 pt-1 pb-2 text-sm font-semibold">{title}</Dialog.Title>
       <div role="menu" aria-label={title} class="flex flex-col">
@@ -101,7 +192,7 @@
               'hover:bg-accent flex min-h-11 items-center gap-3 rounded-md px-3 text-left text-sm',
               it.disabled && 'opacity-50',
             )}
-            onclick={() => choose(it.action)}
+            onclick={() => chooseInSheet(it.action)}
           >
             <Icon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
             <span>{it.label}</span>
