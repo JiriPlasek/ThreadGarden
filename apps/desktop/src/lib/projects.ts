@@ -10,6 +10,7 @@ import {
   FILES_BLAME_CAPABILITY,
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
+  FILES_DEFINITION_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
@@ -91,6 +92,10 @@ export const supportsFilesResolve = (m: MachineEntry | undefined): boolean =>
 /** The machine's service blames a chat's files (`files.blame`). */
 export const supportsFilesBlame = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(FILES_BLAME_CAPABILITY);
+
+/** The machine's service finds where a name is defined (`files.definition`). */
+export const supportsFilesDefinition = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(FILES_DEFINITION_CAPABILITY);
 
 export const projectsApi = (api: Api) => ({
   list: (path: string): Promise<FolderListing> => api.request('folders.list', { path }),

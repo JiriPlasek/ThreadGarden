@@ -13,6 +13,7 @@ import {
   FILES_CAPABILITY,
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
+  FILES_DEFINITION_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -37,6 +38,7 @@ import { ChatTitles } from './chat/titles.js';
 import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
 import { ChatFiles } from './files/changes.js';
+import { Definitions } from './files/definition.js';
 import { FileIndex } from './files/file-index.js';
 import { isInside, resolveInProject } from './files/project-path.js';
 import { FilesStore } from './files/store.js';
@@ -373,9 +375,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   // Files in a chat (protocol 17) need chats to find the folders of; formatting,
-  // finding them by their path ending and blame too.
+  // finding them by their path ending, going to definitions and blame too.
   const filesCapability = opts.adapter
-    ? [FILES_CAPABILITY, FILES_FORMAT_CAPABILITY, FILES_RESOLVE_CAPABILITY, FILES_BLAME_CAPABILITY]
+    ? [
+        FILES_CAPABILITY,
+        FILES_FORMAT_CAPABILITY,
+        FILES_RESOLVE_CAPABILITY,
+        FILES_DEFINITION_CAPABILITY,
+        FILES_BLAME_CAPABILITY,
+      ]
     : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
@@ -1095,7 +1103,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onFileWritten: (cwd) => fileIndex.invalidate(cwd),
         onError,
       });
-      closeFiles = () => chatFiles.close();
+      const definitions = new Definitions({ index: fileIndex, log: (m) => log.warn(m) });
+      closeFiles = async () => {
+        await chatFiles.close();
+        await definitions.close();
+      };
       const fileWatches = new FileWatches({
         resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
         // A chat archived, moved away, deleted or now in another folder: its watches go.
@@ -1303,6 +1315,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         },
         chatFiles,
         watches: fileWatches,
+        definitions,
       };
       const index = new Indexer(
         adapter,

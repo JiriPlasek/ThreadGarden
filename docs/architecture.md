@@ -1774,6 +1774,88 @@ differ.
   notice is in `static/file-icons/LICENSE` and the README's License section;
   `icons.test.ts` checks that the folder holds exactly the icons in use.
 
+## Go to definition
+
+Design: `docs/superpowers/specs/2026-12-05-editor-followups-design.md`, item 3.
+Exact for TypeScript and JavaScript through the project's own TypeScript;
+found by search for every other language. Desktop only.
+
+- **The protocol:** `files.definition {sessionId, path, line, column,
+  content?}` (1-based; `content` is the file's unsaved text, sent only while
+  it has edits) answers `{targets: {path, line, column, preview}[], via:
+  'typescript' | 'search', outside?}`, at most 20. Additive in protocol 17,
+  behind `files-definition`. The phone's core refuses it like the other
+  `files.*` methods. A machine without the capability is never asked: F12
+  says "Update Threadgarden on ‹machine› to go to definitions."
+- **TypeScript** (`packages/service/src/files/definition.ts`): for `.ts .tsx
+  .mts .cts .js .jsx .mjs .cjs`, when a `typescript` package is in the
+  project's `node_modules`. It is looked for by format on save's rules, from
+  `format.ts` (`projectCodeFolders`): from the file's folder up to the top of
+  the git work tree as git says, with `safe.directory=` reset (else the chat's
+  folder), only in the user's own folders, never a disk's root or above home.
+  So a repo git doesn't trust never has its TypeScript loaded. The language
+  service is built for the nearest `tsconfig.json` or `jsconfig.json` up to
+  that top; a solution-style config (`files: []` with `references`) is
+  followed to the referenced project that holds the file. tsconfig `plugins`
+  are dropped. As in tsserver, a referenced project (`references`) is read
+  from its source (`useSourceOfProjectReferenceRedirect`): F12 lands in
+  `lib/src`, built or not, never `lib/dist/*.d.ts`.
+- **The worker** (`ts-worker.ts`): the services run in a worker thread, so
+  building one for a big project never blocks the service. Its code is a
+  string run with `eval`, since the service ships as one bundled file. One
+  service per config, at most 2: the least recently used goes before a new
+  one is built, so no more than two programs are ever held. None is kept past
+  10 minutes unused. A service is built again when its tsconfig, or one it
+  extends by a path, has a new modification time; the open file keeps its
+  version while its text is the same, so asking again rebuilds nothing. The
+  worker's heap is a quarter of the machine's memory, from 512 MB to 1536 MB
+  (two big programs fit; running out stops only the worker). The worker goes
+  after 10 minutes idle, and is stopped when a request goes 2 minutes
+  unanswered. When it hangs, runs out of memory or crashes, the next request
+  starts a new one, and the projects it was working on use search for 10
+  minutes (logged), rather than being built again on every F12. TypeScript
+  gets 5 s, finding it included, and search runs alongside: on a timeout, an error or no
+  answer, search's answer comes within those 5 s. The worker keeps building,
+  so the next F12 is exact. A `typescript` without
+  `createLanguageService` (TypeScript 7, native) means search.
+- **Only the chat's folder:** targets outside it (a hoisted package, a
+  sibling folder, TypeScript's `lib.*.d.ts`) are dropped. When only those
+  remain the answer names the package or file (`outside`), and F12 says
+  "‹name› is defined outside this chat's folder (‹package or file›)." Targets
+  in the folder's own `node_modules` open like any file.
+- **Search** (`search-definition.ts`): the name at the position, and
+  definition patterns for the file's language family: JS/TS/Svelte/Vue,
+  Python, Rust, Go, Java/Kotlin/C#, C/C++, Ruby, PHP, else generic ones. It
+  runs `git -c safe.directory= grep -n -z -I -E` over the tracked files of
+  the chat's folder with those extensions, with the user's `grep.fullName`,
+  `grep.column` and `grep.fallbackToNoIndex` turned off (patterns are
+  written once, with `[:blank:]` for git and ` \t` for JavaScript). Outside git (not a repo, or
+  one git refuses) it reads the file index's list (its walk and caps). The
+  open file is searched in its unsaved text. Ranking: the open file, then the
+  files it imports (relative imports, Python modules, `#include`, `mod`), then
+  by folder distance. At most 20, within 3 s. Lines end as TypeScript's do
+  (CRLF, CR, LF, U+2028, U+2029), and a name is read by code point, so
+  astral-plane letters count.
+- **The app:** F12 (`lib/editor/definition.ts`, keys in `definition-keys.ts`
+  from the `file-definition` and `file-back` shortcuts) asks for the name at
+  the cursor. Ctrl+click (⌘-click on macOS) moves the cursor there and asks;
+  the name is underlined while the key is held over it. Alt+click still adds
+  a cursor. One target opens through `openFromChat` with the cursor at its
+  line and column (`revealAt`); several open the `FilePicker` ("Definitions of
+  ‹name›", each `path:line` with its line's text); none says "No definition
+  found for ‹name›." After 300 ms without an answer the tab's details bar
+  says "Finding definition…". As with path links, only the latest ask's (or
+  link click's) answer opens anything. The logic is in `ChatView` and
+  `lib/files/definition-ask.ts`; the note shows in `FileTab`.
+- **Back and forward** (`lib/files/jump-history.ts`): each chat keeps where
+  its last 20 jumps started, on its `Workspace`, so the way back outlives the
+  chat view (made again on each chat-tab switch). Alt+←/→ go back and forward
+  (AltGr+← is not back). On macOS it is Ctrl+- and Ctrl+Shift+-, as VS Code,
+  matched by the character typed ("-"), not the physical key: the label holds
+  on any layout (on a Czech one the US Minus key types "="), and macOS's
+  WebKit gives no layout map to name the key by instead. A new jump drops the
+  way forward.
+
 ## Machines
 
 v1.4 lets the desktop run chats on another computer: a **machine** is one

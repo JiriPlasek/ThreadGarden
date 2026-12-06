@@ -186,7 +186,7 @@ const readJson = async (file: string): Promise<Record<string, unknown> | null> =
 };
 
 /** `from` and its parents up to `root` (both real paths, `from` inside `root`), nearest first. */
-const foldersUp = (from: string, root: string): string[] => {
+export const foldersUp = (from: string, root: string): string[] => {
   const out: string[] = [];
   let dir = from;
   while (isInside(root, dir)) {
@@ -254,6 +254,27 @@ const nodeFolders = async (
 const homeFolder = async (): Promise<string> => {
   const home = os.homedir();
   return realpath(home).catch(() => home);
+};
+
+/** How project code is looked for: whose folders count, and git to find the repo (tests). */
+export type ProjectLookup = { ownedByMe?: (dir: string) => Promise<boolean>; git?: Git };
+
+/**
+ * Where project code may be loaded from for a file in `from` (a real path
+ * inside the chat's folder `root`), by format on save's rules: `top` is the
+ * git work tree's top as git says (`safe.directory=` reset), else `root`;
+ * `folders` are the folders from `from` up to `top` whose `node_modules`
+ * count, nearest first (the user's own, never a disk's root or above home).
+ * Go to definition loads the project's TypeScript by the same rules.
+ */
+export const projectCodeFolders = async (
+  from: string,
+  root: string,
+  o: ProjectLookup = {},
+): Promise<{ top: string; folders: string[]; noGit: boolean }> => {
+  const home = await homeFolder();
+  const { top, noGit } = await projectTop(root, o.git ?? formatGit);
+  return { top, noGit, folders: await nodeFolders(from, top, home, o.ownedByMe ?? ownedByMe) };
 };
 
 type NodePackage = { dir: string; bin: string; version: string };

@@ -41,6 +41,7 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 - **Format on save** with the project's own Prettier, Biome, dprint, Ruff, Black, rustfmt or gofmt, then ESLint's fixes. Shift+Alt+F formats without saving; Settings turns it off.
 - **Claude points at files:** it suggests a file as a card you click (nothing opens by itself), the paths it writes are links, and Alt+K sends the lines you selected to the chat.
 - **Editor comforts:** VS Code's keys (Ctrl+/ comments, Alt+↑/↓ moves a line, Ctrl+D adds the next match…), Ctrl+P opens a file by name, file icons, and a side panel you can widen.
+- **Go to definition:** F12 or Ctrl+click, exact for TypeScript and JavaScript with the project's own TypeScript, found by search for other languages. Alt+← goes back.
 - **Usage meter** per Claude account, and "send when the limit resets".
 - **Remote machines:** run chats on another computer from the same window. Start a project, clone a repo, or move a chat there with its whole conversation, and update it from Settings.
 - **Power:** turn a remote machine on and off through a Tasmota smart plug.

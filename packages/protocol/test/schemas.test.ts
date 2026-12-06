@@ -247,6 +247,7 @@ describe('protocol schemas', () => {
       'files.watch',
       'files.format',
       'files.resolve',
+      'files.definition',
       'files.blame',
       'claude.account',
       'claude.signIn',

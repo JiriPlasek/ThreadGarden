@@ -87,6 +87,7 @@
     "files.baseline",
     "files.blame",
     "files.changes",
+    "files.definition",
     "files.format",
     "files.list",
     "files.read",

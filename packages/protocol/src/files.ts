@@ -16,6 +16,8 @@ export const FILES_CAPABILITY = 'files';
 export const FILES_FORMAT_CAPABILITY = 'files-format';
 /** Advertised besides `files` by a service that serves `files.resolve` (protocol 17). */
 export const FILES_RESOLVE_CAPABILITY = 'files-resolve';
+/** Advertised besides `files` by a service that serves `files.definition` (protocol 17). */
+export const FILES_DEFINITION_CAPABILITY = 'files-definition';
 /** Advertised besides `files` by a service that serves `files.blame` (protocol 17). */
 export const FILES_BLAME_CAPABILITY = 'files-blame';
 
@@ -48,6 +50,8 @@ export const FILE_LIST_MAX = 5000;
 export const FILE_WATCH_MAX = 100;
 /** Most paths one `files.resolve` answers. */
 export const FILE_RESOLVE_MAX = 20;
+/** Most targets one `files.definition` answers. */
+export const FILE_DEFINITION_MAX = 20;
 /** Longest relative path. */
 export const FILE_PATH_MAX = 4096;
 
@@ -174,6 +178,28 @@ export const FileResolveResultSchema = z.object({
 });
 export type FileResolveResult = z.infer<typeof FileResolveResultSchema>;
 
+/** Where a name is defined: a file of the chat's folder, 1-based line and column, that line's text. */
+export const FileDefinitionTargetSchema = z.object({
+  path: FilePathSchema,
+  line: z.number().int().positive(),
+  /** In UTF-16 code units, as an editor counts. */
+  column: z.number().int().positive(),
+  preview: z.string().max(500),
+});
+export type FileDefinitionTarget = z.infer<typeof FileDefinitionTargetSchema>;
+
+/**
+ * `files.definition`: where the name at a position is defined. `via`: found
+ * exactly by the project's TypeScript, or by searching the project for
+ * definition patterns. Only targets inside the chat's folder are answered;
+ * `outside` names the package or file when every one was outside it.
+ */
+export const FileDefinitionResultSchema = z.object({
+  targets: z.array(FileDefinitionTargetSchema).max(FILE_DEFINITION_MAX),
+  via: z.enum(['typescript', 'search']),
+  outside: z.string().max(500).optional(),
+});
+export type FileDefinitionResult = z.infer<typeof FileDefinitionResultSchema>;
 /** The largest file `files.blame` blames, in bytes; a bigger one is `too-large`. */
 export const FILE_BLAME_MAX = 2 * 1024 * 1024;
 
