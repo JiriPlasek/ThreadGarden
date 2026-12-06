@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import KeyboardShortcutsDialog from '../../src/lib/components/KeyboardShortcutsDialog.svelte';
 import AppShell from '../../src/lib/components/layout/AppShell.svelte';
 import { withoutVsCodeKeys } from '../../src/lib/editor/vscode-keys';
-import { SHORTCUTS, combosFor, onLayout, type Combo, type Platform } from '../../src/lib/shortcuts';
+import {
+  SHORTCUTS,
+  combosFor,
+  formatShortcut,
+  onLayout,
+  type Combo,
+  type Platform,
+} from '../../src/lib/shortcuts';
 import { setup } from '../layout/harness';
 import { mountEditor, type Mods } from './real-editor';
 
@@ -185,6 +192,119 @@ describe("the editor's VS Code keys", () => {
   });
 });
 
+describe("VS Code's Windows rule: punctuation keys by virtual-key code", () => {
+  const onWindows = () => vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+  const COMMENTED = '// const a = 1;\nconst b = a;\n';
+
+  it('Czech: Ctrl+´ (VK_OEM_2, the key a US layout calls =) comments the line', async () => {
+    onWindows();
+    for (const key of ['Dead', '´']) {
+      const e = await mountEditor(TS, { cursor: 0 });
+      expect(e.press('Equal', CTRL, key, 191).defaultPrevented, key).toBe(true);
+      expect(e.text(), key).toBe(COMMENTED);
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('US: Ctrl+/ still comments; German: Ctrl+# (also VK_OEM_2) comments', async () => {
+    onWindows();
+    const us = await mountEditor(TS, { cursor: 0 });
+    us.press('Slash', CTRL, '/', 191);
+    expect(us.text()).toBe(COMMENTED);
+    const de = await mountEditor(TS, { cursor: 0 });
+    de.press('Backslash', CTRL, '#', 191);
+    expect(de.text()).toBe(COMMENTED);
+  });
+
+  it('Czech: the key a US layout calls / types "-" there, and is left to the interface size', async () => {
+    onWindows();
+    const env = await setup();
+    render(AppShell, { context: env.context });
+    const e = await mountEditor(TS, { cursor: 0 });
+    e.press('Slash', CTRL, '-', 189);
+    expect(e.text()).toBe(TS);
+    await tick();
+    expect(env.app.settings.scale).toBe(0.9);
+  });
+
+  it('Ctrl+] and Ctrl+[ go by VK_OEM_6 and VK_OEM_4 (Czech: the ) and ú keys)', async () => {
+    onWindows();
+    const e = await mountEditor('a\n', { cursor: 0 });
+    e.press('BracketRight', CTRL, ')', 221);
+    expect(e.text()).toBe('  a\n');
+    e.press('BracketLeft', CTRL, 'ú', 219);
+    expect(e.text()).toBe('a\n');
+    // German: VK_OEM_6 is the ´ key, and the key a US layout calls ] is VK_OEM_PLUS.
+    const de = await mountEditor(TS, { cursor: 0 });
+    expect(de.press('BracketRight', { ctrl: true, shift: true }, '*', 187).defaultPrevented).toBe(
+      false,
+    );
+  });
+
+  it('AltGr (Ctrl+Alt) on these keys runs nothing, so it still types', async () => {
+    onWindows();
+    const ALTGR: Mods = { ctrl: true, alt: true };
+    const e = await mountEditor(TS, { cursor: 0 });
+    for (const [code, key, vk] of [
+      ['Equal', '´', 191],
+      ['Slash', '*', 189],
+      ['BracketLeft', '÷', 219],
+      ['BracketRight', '×', 221],
+      ['Backslash', '¤', 220],
+      ['KeyQ', '\\', 81],
+      ['KeyF', '[', 70],
+    ] as const) {
+      expect(e.press(code, ALTGR, key, vk).defaultPrevented, `AltGr+${code}`).toBe(false);
+      expect(e.press(code, { ...ALTGR, shift: true }, key, vk).defaultPrevented).toBe(false);
+      expect(e.text()).toBe(TS);
+    }
+  });
+
+  it('remembers where the key was pressed, under the layout in use, for the help', async () => {
+    onWindows();
+    // A layout the help doesn't know, with VK_OEM_2 on the US = key.
+    const layout = new Map([
+      ['Equal', '´'],
+      ['Slash', '-'],
+    ]);
+    Object.defineProperty(navigator, 'keyboard', {
+      configurable: true,
+      value: { getLayoutMap: () => Promise.resolve(layout) },
+    });
+    try {
+      const comment = () => formatShortcut(onLayout(['Mod', '/'], layout, true), 'other');
+      expect(comment()).toBe('Ctrl+-');
+      const e = await mountEditor(TS, { cursor: 0 });
+      e.press('Equal', CTRL, 'Dead', 191);
+      await waitFor(() => expect(comment()).toBe('Ctrl+´'));
+    } finally {
+      Reflect.deleteProperty(navigator, 'keyboard');
+    }
+  });
+
+  it('letters keep their keys', async () => {
+    onWindows();
+    const e = await mountEditor('one\ntwo\n', { cursor: 0 });
+    e.press('KeyK', { ctrl: true, shift: true });
+    expect(e.text()).toBe('two\n');
+  });
+
+  it('Linux and macOS keep the physical key', async () => {
+    for (const [platform, mods] of [
+      ['Linux x86_64', CTRL],
+      ['MacIntel', { meta: true }],
+    ] as const) {
+      vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+      const e = await mountEditor(TS, { cursor: 0 });
+      expect(e.press('Equal', mods, 'Dead', 191).defaultPrevented, platform).toBe(false);
+      expect(e.text()).toBe(TS);
+      e.press('Slash', mods, '-', 189);
+      expect(e.text(), platform).toBe(COMMENTED);
+      document.body.innerHTML = '';
+    }
+  });
+});
+
 /** A key press of a combination, on its first physical key. */
 const pressOf = (combo: Combo, platform: Platform): { code: string; mods: Mods } => {
   const CODES: Record<string, string> = {
@@ -216,14 +336,16 @@ const editorCombos = (platform: Platform): Combo[] =>
 
 describe('no key does two things', () => {
   it('the editor takes every key it lists, so no app action runs on it', async () => {
-    for (const platform of ['other', 'mac'] as const) {
-      vi.spyOn(navigator, 'platform', 'get').mockReturnValue(
-        platform === 'mac' ? 'MacIntel' : 'Linux x86_64',
-      );
+    for (const [platform, name] of [
+      ['other', 'Linux x86_64'],
+      ['other', 'Win32'],
+      ['mac', 'MacIntel'],
+    ] as const) {
+      vi.spyOn(navigator, 'platform', 'get').mockReturnValue(name);
       for (const combo of editorCombos(platform)) {
         const e = await mountEditor(TS, { cursor: 0 });
         const { code, mods } = pressOf(combo, platform);
-        expect(e.press(code, mods).defaultPrevented, `${platform} ${combo.join('+')}`).toBe(true);
+        expect(e.press(code, mods).defaultPrevented, `${name} ${combo.join('+')}`).toBe(true);
         document.body.innerHTML = '';
       }
     }
