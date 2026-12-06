@@ -27,8 +27,7 @@ const open = async (env: Awaited<ReturnType<typeof withSettings>>) => {
   return screen.findByRole('dialog', { name: /^settings$/i });
 };
 
-const tab = (dialog: HTMLElement, name: string) =>
-  within(dialog).getByRole('tab', { name });
+const tab = (dialog: HTMLElement, name: string) => within(dialog).getByRole('tab', { name });
 
 describe('settings in categories', () => {
   it('opens on General: its fields show, the theme gallery does not', async () => {
@@ -129,6 +128,44 @@ describe('settings in categories', () => {
     const dialog = await open(env);
     expect(tab(dialog, 'Machines').getAttribute('aria-selected')).toBe('true');
     await waitFor(() => expect(document.activeElement?.id).toBe('settings-machines'));
+  });
+
+  it('a typed API key not yet stored marks Agents, and the main Save leaves it alone', async () => {
+    const env = await withSettings();
+    render(SettingsDialog, { context: env.context });
+    const dialog = await open(env);
+    await userEvent.click(tab(dialog, 'Agents'));
+    expect(within(tab(dialog, 'Agents')).queryByText(/unsaved changes/i)).toBeNull();
+    await userEvent.type(within(dialog).getByLabelText(/api key/i), 'sk-ant-wobble');
+    expect(within(tab(dialog, 'Agents')).getByText(/unsaved changes/i)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(env.app.interaction.settingsOpen).toBe(false));
+    expect(env.server.calls('auth.setApiKey')).toHaveLength(0);
+  });
+
+  it('About, with nothing to focus, is itself a Tab stop; the other panels are not', async () => {
+    const env = await withSettings();
+    render(SettingsDialog, { context: env.context });
+    const dialog = await open(env);
+    await userEvent.click(tab(dialog, 'About'));
+    expect(within(dialog).getByRole('tabpanel', { name: 'About' }).getAttribute('tabindex')).toBe(
+      '0',
+    );
+    await userEvent.keyboard('{Tab}');
+    expect(document.activeElement).toBe(within(dialog).getByRole('tabpanel', { name: 'About' }));
+    await userEvent.click(tab(dialog, 'General'));
+    expect(within(dialog).getByRole('tabpanel', { name: 'General' }).hasAttribute('tabindex')).toBe(
+      false,
+    );
+  });
+
+  it("settingsSection 'agents' opens on Agents with the API key field focused", async () => {
+    const env = await withSettings();
+    render(SettingsDialog, { context: env.context });
+    env.app.interaction.settingsSection = 'agents';
+    const dialog = await open(env);
+    expect(tab(dialog, 'Agents').getAttribute('aria-selected')).toBe('true');
+    await waitFor(() => expect(document.activeElement?.id).toBe('settings-api-key'));
   });
 
   it('one Save from Appearance also saves a change made on General', async () => {

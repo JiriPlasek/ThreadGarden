@@ -200,6 +200,42 @@ test('a look shows on the whole app at once, until Cancel; Save keeps it', async
   expect(await color(page, '--background')).toBe('rgb(40, 42, 54)');
 });
 
+test('the keyboard shortcuts open over Settings, which keeps the look being tried', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await openApp(page);
+  const root = page.locator('html');
+  const settings = await openSettings(page);
+  await opened(settings);
+  await settings.getByLabel('Theme').selectOption('dark');
+  await pickLook(settings, 'Dark looks', 'Dracula');
+  await settings.getByRole('tab', { name: 'Editor' }).click();
+  await settings
+    .getByRole('tabpanel', { name: 'Editor' })
+    .getByRole('button', { name: /Keyboard shortcuts/ })
+    .click();
+  const shortcuts = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect(shortcuts).toBeVisible();
+  await expect(root).toHaveAttribute('data-dark-style', 'dracula');
+  // Escape closes the shortcuts only; Settings is still there, still trying the look.
+  await page.keyboard.press('Escape');
+  await expect(shortcuts).toBeHidden();
+  await expect(settings).toBeVisible();
+  await expect(root).toHaveAttribute('data-dark-style', 'dracula');
+  // The footer's button too.
+  await settings
+    .getByRole('button', { name: /Keyboard shortcuts/ })
+    .last()
+    .click();
+  await expect(shortcuts).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(shortcuts).toBeHidden();
+  await settings.getByRole('button', { name: 'Cancel' }).click();
+  await expect(settings).toBeHidden();
+  await expect(root).toHaveAttribute('data-dark-style', 'default');
+});
+
 /** The dialog's top and bottom rows stay where they are while its middle scrolls. */
 const expectStickyEnds = async (page: Page, dialog: Locator): Promise<void> => {
   const title = dialog.getByRole('heading', { name: 'Settings' });

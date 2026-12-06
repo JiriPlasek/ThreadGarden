@@ -23,7 +23,7 @@ Settings has grown into one long scroll ("I get a headache when opening it"). Th
 - **Errors:** a field that blocks Save (an invalid idle time, say) marks its category in the danger colour. Pressing Save then switches to that category and focuses the field.
 - **Where it opens:** General every time. `interaction.settingsSection = 'machines'` opens Machines and focuses its heading, replacing today's scroll.
 - **Keyboard:** the list is a vertical tab list (`role="tablist"`, ↑/↓ moves and selects, Home/End). Each panel is a `tabpanel` labelled by its tab. Tab moves from the list into the panel.
-- **Phone:** the categories are a full-width list. Tapping one opens it with a Back arrow and its name in the header. Back (the arrow or Android's Back) returns to the list first and closes Settings only from the list. Only categories with phone content show: General (Enter sends), Notifications, Appearance, Machines, and "This phone" (`PhoneSettings`) as its own category.
+- **Phone:** the categories are a full-width list. Tapping one opens it with a Back arrow and its name in the header. Back (the arrow or Android's Back) returns to the list first and closes Settings only from the list. Only categories with phone content show: General (the permission mode and format on save; Enter sends stays desktop-only), Notifications, Appearance, Machines, and "This phone" (`PhoneSettings`) as its own category.
 - **Narrow desktop window** (under about 640 px): the list collapses to an icon rail, with the names as tooltips and accessible names.
 
 ## Approaches

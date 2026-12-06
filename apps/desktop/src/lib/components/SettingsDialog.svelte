@@ -62,6 +62,8 @@
   let blameInline = $state(settings.blameInline);
   let saving = $state(false);
   let error = $state<string | null>(null);
+  /** An API key typed but not stored yet (Save key stores it, not Save). */
+  let keyInput = $state('');
   /** The category shown; on the phone, null is the list. */
   let selected = $state<SettingsCategory | null>(isPhone ? null : 'general');
 
@@ -69,10 +71,12 @@
   const showSection = (): void => {
     const section = interaction.settingsSection;
     interaction.settingsSection = null;
-    selected = section ?? (isPhone ? null : 'general');
-    if (section !== 'machines') return;
+    const shown = categories.some((c) => c.id === section) ? section : null;
+    selected = shown ?? (isPhone ? null : 'general');
+    if (!shown) return;
     // The dialog's content mounts after `open` flips.
-    setTimeout(() => document.getElementById('settings-machines')?.focus(), 0);
+    const target = shown === 'machines' ? 'settings-machines' : 'settings-api-key';
+    setTimeout(() => document.getElementById(target)?.focus(), 0);
   };
 
   let wasOpen = false;
@@ -83,6 +87,7 @@
       formatOnSave = settings.formatOnSave;
       blameInline = settings.blameInline;
       error = null;
+      keyInput = '';
       // The phone's core has no Claude Code and no API key to check.
       if (!isPhone) {
         interaction.loadStatus().catch(() => {});
@@ -127,6 +132,7 @@
         blameInline,
         savedFormatOnSave: settings.formatOnSave,
         savedBlameInline: settings.blameInline,
+        apiKeyTyped: keyInput.trim() !== '',
       },
       isPhone,
     ),
@@ -137,11 +143,18 @@
     interaction.settingsOpen = false;
   };
 
-  /** The shortcuts dialog replaces this one (one modal at a time). */
+  /** The shortcuts open on top: Settings stays, with its changes and the look being tried. */
   const showShortcuts = (): void => {
-    close();
     interaction.shortcutsOpen = true;
   };
+
+  /** The phone's Back from a page: the list again, with the focus on the row just left. */
+  const backToList = (): void => {
+    const left = selected;
+    selected = null;
+    if (left) void tick().then(() => document.getElementById(rowId(left))?.focus());
+  };
+  const rowId = (id: SettingsCategory): string => `settings-row-${id}`;
 
   const save = async (): Promise<void> => {
     // A field that blocks Save, maybe in a category not shown: show it, never a silent no.
@@ -206,13 +219,17 @@
     app behind shows the look being tried.
   -->
   <Dialog.Content
-    class="flex h-[min(720px,90vh)] flex-col gap-0 overflow-clip p-0 shadow-xl sm:max-w-4xl"
+    class={cn(
+      'flex flex-col gap-0 overflow-clip p-0 shadow-xl sm:max-w-4xl',
+      // The phone's list fits its rows, and a page grows up to the screen.
+      isPhone ? 'max-h-[90vh]' : 'h-[min(720px,90vh)]',
+    )}
     overlayClass="bg-black/10"
     onEscapeKeydown={(event) => {
       // The phone's Back (sent as Escape) goes from a page to the list first.
       if (isPhone && selected !== null) {
         event.preventDefault();
-        selected = null;
+        backToList();
       }
     }}
   >
@@ -223,7 +240,7 @@
             type="button"
             class="hover:bg-accent flex h-9 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1 text-sm"
             aria-label="Back to settings"
-            onclick={() => (selected = null)}
+            onclick={backToList}
           >
             <ChevronLeftIcon class="size-5" aria-hidden="true" />
             Settings
@@ -252,6 +269,7 @@
             <li class="border-b">
               <button
                 type="button"
+                id={rowId(c.id)}
                 class="hover:bg-accent flex h-12 w-full min-w-0 items-center gap-3 px-5 text-left text-sm"
                 onclick={() => (selected = c.id)}
               >
@@ -278,12 +296,15 @@
         the dialog, so no row can make it scroll sideways.
       -->
       {#each categories as c (c.id)}
+        <!-- The tabindex is only ever set on a tabpanel with nothing to focus (About), as the ARIA tabs pattern asks. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div
           id={panelId(c.id)}
           role={isPhone ? undefined : 'tabpanel'}
           aria-labelledby={isPhone ? undefined : tabLabelId(c.id)}
+          tabindex={!isPhone && c.id === 'about' ? 0 : undefined}
           hidden={selected !== c.id}
-          class="relative min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+          class="focus-visible:ring-ring/50 relative min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-inset"
         >
           {#if c.id === 'general'}
             <GeneralSettings bind:form />
@@ -293,7 +314,7 @@
               </div>
             {/if}
           {:else if c.id === 'agents'}
-            <AgentsSettings bind:form />
+            <AgentsSettings bind:form bind:keyInput />
           {:else if c.id === 'editor'}
             <EditorSettings bind:formatOnSave bind:blameInline onShowShortcuts={showShortcuts} />
           {:else if c.id === 'notifications'}

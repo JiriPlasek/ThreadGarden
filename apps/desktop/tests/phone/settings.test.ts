@@ -71,6 +71,12 @@ describe("the phone's Settings: a list, then a page", () => {
 
     await userEvent.click(back);
     expect(within(dialog).getByRole('list', { name: 'Settings categories' })).toBeTruthy();
+    // The focus is back on the row just left.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole('button', { name: 'Appearance' }),
+      ),
+    );
     expect(within(dialog).queryByRole('combobox', { name: 'Theme' })).toBeNull();
     expect(env.app.interaction.settingsOpen).toBe(true);
   });
@@ -96,6 +102,11 @@ describe("the phone's Settings: a list, then a page", () => {
     nav.popped('places');
     await waitFor(() =>
       expect(within(dialog).getByRole('list', { name: 'Settings categories' })).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole('button', { name: 'Appearance' }),
+      ),
     );
     expect(env.app.interaction.settingsOpen).toBe(true);
     await waitFor(() => expect(ops).toEqual(['push places dialog', 'push places dialog']));

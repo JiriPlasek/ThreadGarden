@@ -207,15 +207,22 @@ describe('keyboard shortcuts dialog', () => {
     await findDialog();
   });
 
-  it('opens from the settings dialog, which closes', async () => {
-    const env = await withSettings();
+  it('opens over the settings dialog, which stays with its changes; Escape closes only it', async () => {
+    const env = await withSettings({ enterToSend: true });
     render(SettingsDialog, { context: env.context });
     render(KeyboardShortcutsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const settings = await screen.findByRole('dialog', { name: /settings/i });
+    const enter = within(settings).getByRole('checkbox', { name: /enter sends/i });
+    await userEvent.click(enter);
     await userEvent.click(within(settings).getByRole('button', { name: /keyboard shortcuts/i }));
     await findDialog();
-    expect(env.app.interaction.settingsOpen).toBe(false);
+    expect(env.app.interaction.settingsOpen).toBe(true);
+    await userEvent.keyboard('{Escape}');
+    await waitFor(noDialog);
+    expect(env.app.interaction.settingsOpen).toBe(true);
+    expect((enter as HTMLInputElement).checked).toBe(false);
+    expect(env.server.calls('settings.set')).toHaveLength(0);
   });
 
   it('opens from Settings → Editor too', async () => {
@@ -228,7 +235,7 @@ describe('keyboard shortcuts dialog', () => {
     const panel = within(settings).getByRole('tabpanel', { name: 'Editor' });
     await userEvent.click(within(panel).getByRole('button', { name: /keyboard shortcuts/i }));
     await findDialog();
-    expect(env.app.interaction.settingsOpen).toBe(false);
+    expect(env.app.interaction.settingsOpen).toBe(true);
   });
 
   it('does not open over another dialog', async () => {

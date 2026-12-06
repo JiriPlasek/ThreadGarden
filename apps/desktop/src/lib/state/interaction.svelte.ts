@@ -104,7 +104,7 @@ export class InteractionState {
   /** The phone: the machine whose plug details are being entered (null: none). */
   plugFor = $state<string | null>(null);
   /** A section of the settings dialog to scroll to and focus when it opens (cleared once shown). */
-  settingsSection = $state<'machines' | null>(null);
+  settingsSection = $state<'machines' | 'agents' | null>(null);
   /** The keyboard shortcuts dialog (Ctrl/Cmd+/ or ?). */
   shortcutsOpen = $state(false);
   /** The user chose to browse history although Claude Code is missing. */

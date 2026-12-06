@@ -11,12 +11,13 @@
    * Settings → Agents: where Claude Code and Codex are, what Threadgarden asks
    * of them besides the chat, and the Anthropic API key (stored in the OS
    * credential store at once, apart from Save; spec §5.5). Desktop only.
+   * A key typed but not stored yet is the dialog's (`keyInput`): it marks
+   * Agents as unsaved, and the dialog's Save leaves it alone.
    */
-  let { form = $bindable() }: { form: Form } = $props();
+  let { form = $bindable(), keyInput = $bindable() }: { form: Form; keyInput: string } = $props();
 
   const { settings } = useApp();
 
-  let keyInput = $state('');
   let keyBusy = $state(false);
   let keyError = $state<string | null>(null);
 

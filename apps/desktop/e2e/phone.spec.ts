@@ -355,11 +355,20 @@ test('Settings shows nothing that needs a keyboard, and no tooltip stays after a
     'Machines',
     'This phone',
   ]);
+  // The list fits its rows; a long page grows up to the screen.
+  const listHeight = (await settings.boundingBox())!.height;
+  const screen = page.viewportSize()!.height;
+  expect(listHeight).toBeLessThan(screen * 0.75);
   await list.getByRole('button', { name: 'Appearance' }).tap();
   await expect(settings.getByLabel('Interface size')).toBeVisible();
   await expect(list).toHaveCount(0);
+  await expect
+    .poll(async () => (await settings.boundingBox())!.height)
+    .toBeGreaterThan(screen * 0.85);
+  expect((await settings.boundingBox())!.height).toBeLessThanOrEqual(screen);
   await settings.getByRole('button', { name: 'Back to settings' }).tap();
   await expect(list).toBeVisible();
+  await expect(list.getByRole('button', { name: 'Appearance' })).toBeFocused();
   // Android's Back: from a page to the list, then from the list out of Settings.
   await list.getByRole('button', { name: 'Machines' }).tap();
   await expect(settings.getByRole('heading', { name: 'Machines' })).toBeAttached();

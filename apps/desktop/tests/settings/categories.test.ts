@@ -56,6 +56,23 @@ describe('settings categories', () => {
     expect(dirty({ theme: 'dark', codexHome: '/x' }).sort()).toEqual(['agents', 'appearance']);
   });
 
+  it('text that saves the same shows no change', () => {
+    const same = (patch: Partial<Form>) => dirtyCategories({ ...saved, ...patch }, saved, local);
+    expect(same({ idleReclaimMinutes: `0${saved.idleReclaimMinutes}` }).size).toBe(0);
+    expect(same({ idleReclaimMinutes: ` ${saved.idleReclaimMinutes} ` }).size).toBe(0);
+    expect(same({ claudePath: '  ', codexPath: ' ', codexHome: '\t' }).size).toBe(0);
+    expect(same({ codeFont: '   ' }).size).toBe(0);
+    const withFont = formFromSettings({ ...settingsDefaults, codeFont: 'Fira Code' });
+    expect(dirtyCategories({ ...withFont, codeFont: 'Fira Code ' }, withFont, local).size).toBe(0);
+    expect([...dirtyCategories({ ...saved, idleReclaimMinutes: 'abc' }, saved, local)]).toEqual([
+      'general',
+    ]);
+  });
+
+  it('a typed API key not yet stored marks Agents', () => {
+    expect([...dirtyCategories(saved, saved, { ...local, apiKeyTyped: true })]).toEqual(['agents']);
+  });
+
   it('on the phone, format on save belongs to General (the phone has no Editor)', () => {
     const dirty = dirtyCategories(saved, saved, { ...local, formatOnSave: true }, true);
     expect([...dirty]).toEqual(['general']);

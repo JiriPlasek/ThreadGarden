@@ -1,4 +1,4 @@
-import type { Settings } from '@threadgarden/protocol';
+import { sanitizeFontFamily, type Settings } from '@threadgarden/protocol';
 import { IDLE_MINUTES_MAX } from '#lib/state/settings.svelte.js';
 
 /**
@@ -83,10 +83,21 @@ const FIELD_CATEGORY: Partial<Record<keyof Form, SettingsCategory>> = {
   codeFont: 'appearance',
 };
 
+/** A field's value as Save would send it, so text that saves the same is no change. */
+const asSaved = (form: Form, key: keyof Form): unknown => {
+  const value = form[key];
+  if (key === 'idleReclaimMinutes') return parseIdleMinutes(form.idleReclaimMinutes) ?? value;
+  if (key === 'codeFont') return sanitizeFontFamily(form.codeFont);
+  if (key === 'claudePath' || key === 'codexPath' || key === 'codexHome')
+    return (value as string).trim() || null;
+  return value;
+};
+
 /**
  * The categories with unsaved changes. `extra` holds this device's own
- * settings (format on save, blame), which the form doesn't carry. On the
- * phone, format on save sits in General.
+ * settings (format on save, blame), which the form doesn't carry, and
+ * whether an API key is typed but not stored (it has its own Save key). On
+ * the phone, format on save sits in General.
  */
 export const dirtyCategories = (
   form: Form,
@@ -96,6 +107,7 @@ export const dirtyCategories = (
     blameInline: boolean;
     savedFormatOnSave: boolean;
     savedBlameInline: boolean;
+    apiKeyTyped?: boolean;
   },
   phone = false,
 ): Set<SettingsCategory> => {
@@ -104,10 +116,11 @@ export const dirtyCategories = (
     keyof Form,
     SettingsCategory,
   ][]) {
-    if (form[key] !== saved[key]) dirty.add(category);
+    if (asSaved(form, key) !== asSaved(saved, key)) dirty.add(category);
   }
   if (extra.formatOnSave !== extra.savedFormatOnSave) dirty.add(phone ? 'general' : 'editor');
   if (extra.blameInline !== extra.savedBlameInline) dirty.add('editor');
+  if (extra.apiKeyTyped) dirty.add('agents');
   return dirty;
 };
 

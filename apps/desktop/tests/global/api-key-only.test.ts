@@ -63,6 +63,8 @@ describe('API-key-only build (THREADGARDEN_API_KEY_ONLY)', () => {
     expect(note.textContent).toMatch(/API key/);
     await userEvent.click(within(note).getByRole('button', { name: /open settings/i }));
     expect(e.app.interaction.settingsOpen).toBe(true);
+    // On Agents, where the key goes.
+    expect(e.app.interaction.settingsSection).toBe('agents');
   });
 
   it('with a key stored, nothing gets in the way', async () => {
