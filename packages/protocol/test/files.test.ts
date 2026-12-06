@@ -4,6 +4,7 @@ import {
   FILE_WATCH_MAX,
   FILES_CAPABILITY,
   FILES_BLAME_CAPABILITY,
+  FILES_MANAGE_CAPABILITY,
   FILES_ERRORS,
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
@@ -227,5 +228,36 @@ describe('protocol 17: blame a file', () => {
   it('has its capability and error code', () => {
     expect(FILES_BLAME_CAPABILITY).toBe('files-blame');
     expect(FILES_ERRORS.blameFailed).toBe('BLAME_FAILED');
+  });
+});
+
+describe('protocol 17: rename, delete and new folders (files-manage)', () => {
+  it('renames from one path to another', () => {
+    const m = methods['files.rename'];
+    expect(m.params.safeParse({ sessionId: 's', from: 'a.ts', to: 'src/b.ts' }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's', from: 'a.ts' }).success).toBe(false);
+    expect(m.result.parse({})).toEqual({});
+  });
+
+  it('deletes, or only says where it would go with dryRun', () => {
+    const m = methods['files.delete'];
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts' }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', dryRun: true }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's', path: 'a.ts', dryRun: 'yes' }).success).toBe(false);
+    expect(m.result.parse({ trashed: true })).toEqual({ trashed: true });
+    expect(m.result.safeParse({}).success).toBe(false);
+  });
+
+  it('makes a folder', () => {
+    const m = methods['files.mkdir'];
+    expect(m.params.safeParse({ sessionId: 's', path: 'a/b' }).success).toBe(true);
+    expect(m.params.safeParse({ sessionId: 's' }).success).toBe(false);
+    expect(m.result.parse({})).toEqual({});
+  });
+
+  it('has its capability and error codes', () => {
+    expect(FILES_MANAGE_CAPABILITY).toBe('files-manage');
+    expect(FILES_ERRORS.exists).toBe('EXISTS');
+    expect(FILES_ERRORS.trashFailed).toBe('TRASH_FAILED');
   });
 });

@@ -1012,6 +1012,30 @@ export const methods = {
    * `files-blame`. Errors: `BLAME_FAILED`.
    */
   'files.blame': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileBlameSchema),
+  // Behind `files-manage` (0.15.2, no protocol bump). Nothing outside the chat's
+  // folder is touched, and the folder itself is never renamed or deleted
+  // (`OUTSIDE_PROJECT`); a symlink is renamed or deleted as the link itself.
+  /**
+   * Renames or moves `from` to `to` (into another folder inside the chat's, its
+   * missing folders made). Never overwrites: `EXISTS` when `to` is taken. Only a
+   * change of case is allowed onto the same item (Windows, macOS).
+   */
+  'files.rename': def(
+    z.object({ sessionId: z.string(), from: FilePathSchema, to: FilePathSchema }),
+    empty,
+  ),
+  /**
+   * Deletes a file or a folder with its contents: into the system's bin where
+   * the machine has one there (`trashed: true`), else for good. A bin that
+   * refuses is `TRASH_FAILED`, never a permanent delete. `dryRun`: only says
+   * where it would go, deleting nothing.
+   */
+  'files.delete': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema, dryRun: z.boolean().optional() }),
+    z.object({ trashed: z.boolean() }),
+  ),
+  /** Makes a folder, and its missing parents. `EXISTS` when anything is at `path`. */
+  'files.mkdir': def(z.object({ sessionId: z.string(), path: FilePathSchema }), empty),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),
