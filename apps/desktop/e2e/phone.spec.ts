@@ -866,6 +866,10 @@ test('a long press on a file opens its actions; Back closes them, and Rename ren
       .toBe(true);
   } finally {
     await remoteCall('chat.end', { sessionId }).catch(() => undefined);
-    await rm(dir, { recursive: true, force: true });
+    // On Windows the folder stays busy while Ubuntu's watch on it lets go; it is
+    // in the temp folder, so one that is still busy is left there.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(
+      () => undefined,
+    );
   }
 });
