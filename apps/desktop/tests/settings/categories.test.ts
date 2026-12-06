@@ -1,0 +1,73 @@
+import { settingsDefaults } from '@threadgarden/protocol';
+import { describe, expect, it } from 'vitest';
+import {
+  categoriesFor,
+  dirtyCategories,
+  formFromSettings,
+  invalidCategory,
+  type Form,
+} from '../../src/lib/settings/categories';
+
+const saved: Form = formFromSettings(settingsDefaults);
+const local = {
+  formatOnSave: false,
+  blameInline: true,
+  savedFormatOnSave: false,
+  savedBlameInline: true,
+};
+
+describe('settings categories', () => {
+  it('lists eight categories on the desktop and five on the phone, in order', () => {
+    expect(categoriesFor(false).map((c) => c.id)).toEqual([
+      'general',
+      'agents',
+      'editor',
+      'notifications',
+      'appearance',
+      'machines',
+      'updates',
+      'about',
+    ]);
+    expect(categoriesFor(true).map((c) => c.id)).toEqual([
+      'general',
+      'notifications',
+      'appearance',
+      'machines',
+      'phone',
+    ]);
+    expect(categoriesFor(true).at(-1)?.label).toBe('This phone');
+  });
+
+  it('an unchanged form has no unsaved changes', () => {
+    expect(dirtyCategories({ ...saved }, saved, local).size).toBe(0);
+  });
+
+  it('a change marks only its own category', () => {
+    const dirty = (patch: Partial<Form>, extra = local) => [
+      ...dirtyCategories({ ...saved, ...patch }, saved, extra),
+    ];
+    expect(dirty({ enterToSend: !saved.enterToSend })).toEqual(['general']);
+    expect(dirty({ idleReclaimMinutes: '30' })).toEqual(['general']);
+    expect(dirty({ codexPath: '/opt/codex' })).toEqual(['agents']);
+    expect(dirty({}, { ...local, formatOnSave: true })).toEqual(['editor']);
+    expect(dirty({}, { ...local, blameInline: false })).toEqual(['editor']);
+    expect(dirty({ notifyOnFinish: !saved.notifyOnFinish })).toEqual(['notifications']);
+    expect(dirty({ theme: 'dark' })).toEqual(['appearance']);
+    expect(dirty({ theme: 'dark', codexHome: '/x' }).sort()).toEqual(['agents', 'appearance']);
+  });
+
+  it('on the phone, format on save belongs to General (the phone has no Editor)', () => {
+    const dirty = dirtyCategories(saved, saved, { ...local, formatOnSave: true }, true);
+    expect([...dirty]).toEqual(['general']);
+  });
+
+  it('finds the first field that blocks Save', () => {
+    expect(invalidCategory(saved)).toBeNull();
+    expect(invalidCategory({ ...saved, idleReclaimMinutes: 'abc' })).toEqual({
+      category: 'general',
+      fieldId: 'settings-idle',
+    });
+    expect(invalidCategory({ ...saved, idleReclaimMinutes: '2000' })?.category).toBe('general');
+    expect(invalidCategory({ ...saved, idleReclaimMinutes: ' 1440 ' })).toBeNull();
+  });
+});

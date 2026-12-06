@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { panelHeadingClass } from '#lib/settings/classes.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { appVersion, keepAlive, type KeepAliveStatus } from '#lib/native.js';
 
@@ -44,8 +45,8 @@
   };
 </script>
 
-<section class="grid gap-2 border-t pt-3 text-sm" aria-labelledby="settings-this-phone">
-  <h3 id="settings-this-phone" class="text-muted-foreground text-xs font-medium">This phone</h3>
+<section class="grid gap-2 text-sm" aria-labelledby="settings-this-phone">
+  <h3 id="settings-this-phone" class={panelHeadingClass}>This phone</h3>
   {#if status}
     <div class="flex flex-wrap items-center gap-2">
       <span class="min-w-0 flex-1">

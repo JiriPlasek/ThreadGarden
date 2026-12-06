@@ -8,6 +8,7 @@ import { appVersion } from '../../src/lib/native';
 import { compareVersions } from '../../src/lib/state/connection.svelte.js';
 import { setupTwoMachines } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
+import { showCategory } from '../settings/category';
 
 const native = vi.hoisted(() => {
   const state = { connected: true, batteryExempt: false, notificationsAllowed: true };
@@ -94,6 +95,7 @@ describe("the phone's Settings", () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    await showCategory(dialog, 'This phone');
     const phone = await within(dialog).findByRole('region', { name: 'This phone' });
     expect(within(phone).getByText(`Threadgarden ${appVersion}`)).toBeTruthy();
     expect(await within(phone).findByText(/Android may stop Threadgarden/)).toBeTruthy();
@@ -116,6 +118,7 @@ describe("the phone's Settings", () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    await showCategory(dialog, 'This phone');
     const phone = await within(dialog).findByRole('region', { name: 'This phone' });
     expect(await within(phone).findByText(/Allowed to run in the background/)).toBeTruthy();
     expect(within(phone).queryByRole('button', { name: 'Allow in the background' })).toBeNull();
@@ -131,6 +134,7 @@ describe("the phone's Settings", () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    await showCategory(dialog, 'Machines');
     const card = await within(dialog).findByRole('group', { name: 'Ubuntu PC' });
     expect(
       within(card).getByText("Enter this machine's plug details to turn it on from here"),

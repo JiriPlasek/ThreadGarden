@@ -47,6 +47,7 @@ const pairUbuntu = async (page: Page): Promise<void> => {
   const places = page.getByRole('navigation', { name: 'Places' });
   await places.getByRole('button', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('tab', { name: 'Machines' }).click();
   await settings.getByRole('button', { name: 'Add machine…' }).click();
   const add = page.getByRole('dialog', { name: 'Add machine' });
   await add.getByLabel('Address').fill('127.0.0.1');
@@ -105,7 +106,7 @@ test('the pictures', async ({ page }) => {
     card.getByRole('button', { name: `Update to ${LATEST} on ${MACHINE}` }),
   ).toBeVisible();
   // Just the Machines section, from its heading to the Add machine… button.
-  const heading = settings.getByText('Machines', { exact: true });
+  const heading = settings.getByRole('heading', { name: 'Machines' });
   await heading.scrollIntoViewIfNeeded();
   const add = settings.getByRole('button', { name: 'Add machine…' });
   await add.scrollIntoViewIfNeeded();

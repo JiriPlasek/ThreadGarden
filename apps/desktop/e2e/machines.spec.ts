@@ -44,6 +44,7 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   await places.getByRole('button', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
   await expect(settings).toBeVisible();
+  await settings.getByRole('tab', { name: 'Machines' }).click();
   const addMachine = settings.getByRole('button', { name: 'Add machine…' });
   await addMachine.click();
   const add = page.getByRole('dialog', { name: 'Add machine' });
@@ -109,6 +110,7 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   // Settings → Machines → Remove: a confirmation over Settings; Escape closes it only.
   await places.getByRole('button', { name: 'Settings' }).click();
   await expect(settings).toBeVisible();
+  await settings.getByRole('tab', { name: 'Machines' }).click();
   const remove = settings.getByRole('button', { name: `Remove ${MACHINE}` });
   await remove.click();
   const confirm = page.getByRole('alertdialog', { name: `Remove ${MACHINE}?` });
@@ -143,6 +145,7 @@ test('a machine with a long name does not make Settings scroll sideways', async 
     .getByRole('button', { name: 'Settings' })
     .click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('tab', { name: 'Machines' }).click();
   await settings.getByRole('button', { name: 'Add machine…' }).click();
   const add = page.getByRole('dialog', { name: 'Add machine' });
   await add.getByLabel('Address').fill('127.0.0.1');
@@ -158,4 +161,7 @@ test('a machine with a long name does not make Settings scroll sideways', async 
   // Its buttons still name the machine to assistive technology.
   await expect(settings.getByRole('button', { name: `Remove ${name}` })).toBeVisible();
   expect(await settings.evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0);
+  // The category column scrolls only up and down.
+  const panel = settings.getByRole('tabpanel', { name: 'Machines' });
+  expect(await panel.evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0);
 });

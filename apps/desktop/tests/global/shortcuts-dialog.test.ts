@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import KeyboardShortcutsDialog from '../../src/lib/components/KeyboardShortcutsDialog.svelte';
 import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { showCategory } from '../settings/category';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import { renderChat } from '../interaction/helpers';
 import { setup } from '../layout/harness';
@@ -213,6 +214,19 @@ describe('keyboard shortcuts dialog', () => {
     env.app.interaction.settingsOpen = true;
     const settings = await screen.findByRole('dialog', { name: /settings/i });
     await userEvent.click(within(settings).getByRole('button', { name: /keyboard shortcuts/i }));
+    await findDialog();
+    expect(env.app.interaction.settingsOpen).toBe(false);
+  });
+
+  it('opens from Settings → Editor too', async () => {
+    const env = await withSettings();
+    render(SettingsDialog, { context: env.context });
+    render(KeyboardShortcutsDialog, { context: env.context });
+    env.app.interaction.settingsOpen = true;
+    const settings = await screen.findByRole('dialog', { name: /settings/i });
+    await showCategory(settings, 'Editor');
+    const panel = within(settings).getByRole('tabpanel', { name: 'Editor' });
+    await userEvent.click(within(panel).getByRole('button', { name: /keyboard shortcuts/i }));
     await findDialog();
     expect(env.app.interaction.settingsOpen).toBe(false);
   });

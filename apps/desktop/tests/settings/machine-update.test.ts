@@ -14,6 +14,7 @@ import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import * as native from '../../src/lib/native';
 import type { AppState } from '../../src/lib/state/context';
 import { M1, machineInfo, setupTwoMachines } from '../layout/harness';
+import { showCategory } from './category';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -82,6 +83,7 @@ const openSettings = async (env: Pick<Env, 'app' | 'context'>) => {
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
   const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+  await showCategory(dialog, 'Machines');
   return within(within(dialog).getByRole('group', { name: 'Ubuntu PC' }));
 };
 

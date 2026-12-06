@@ -54,12 +54,15 @@ const pickLook = async (dialog: Locator, gallery: string, name: string): Promise
   await expect(group.getByRole('radio', { name })).toBeChecked();
 };
 
+/** Settings, open on Appearance (it opens on General). */
 const openSettings = async (page: Page) => {
   await page
     .getByRole('navigation', { name: 'Places' })
     .getByRole('button', { name: 'Settings' })
     .click();
-  return page.getByRole('dialog', { name: 'Settings' });
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  await dialog.getByRole('tab', { name: 'Appearance' }).click();
+  return dialog;
 };
 
 test('the default look has no appearance overrides', async ({ page }) => {
@@ -164,6 +167,14 @@ test('a look shows on the whole app at once, until Cancel; Save keeps it', async
   await expect(settings).toBeHidden();
   await savedLook();
 
+  // Cancel from another category: still the saved look.
+  await pickDracula();
+  await settings.getByRole('tab', { name: 'General' }).click();
+  await expect(root).toHaveAttribute('data-dark-style', 'dracula');
+  await settings.getByRole('button', { name: 'Cancel' }).click();
+  await expect(settings).toBeHidden();
+  await savedLook();
+
   await pickDracula();
   await page.keyboard.press('Escape');
   await expect(settings).toBeHidden();
@@ -194,7 +205,7 @@ const expectStickyEnds = async (page: Page, dialog: Locator): Promise<void> => {
   const title = dialog.getByRole('heading', { name: 'Settings' });
   const close = dialog.getByRole('button', { name: 'Close' });
   const save = dialog.getByRole('button', { name: 'Save', exact: true });
-  const body = dialog.getByTestId('settings-body');
+  const body = dialog.getByRole('tabpanel');
   const before = { title: await title.boundingBox(), save: await save.boundingBox() };
   // The middle scrolls (more than fits), the dialog itself doesn't.
   expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
@@ -245,7 +256,7 @@ test('picking a look or an accent leaves the Settings header and buttons where t
     expect((await save.boundingBox())!.y).toBe(before.save);
   }
   // Once more with the middle scrolled, and by keyboard.
-  const body = dialog.getByTestId('settings-body');
+  const body = dialog.getByRole('tabpanel');
   await body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
   await dialog.getByText('Nord', { exact: true }).first().click();
   await page.keyboard.press('ArrowRight');
@@ -258,7 +269,7 @@ test('pictures of the Settings dialog scrolled to its middle', async ({ page }) 
   await openApp(page);
   const dialog = await openSettings(page);
   await opened(dialog);
-  const body = dialog.getByTestId('settings-body');
+  const body = dialog.getByRole('tabpanel');
   const middle = () =>
     body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
   await middle();
@@ -266,6 +277,44 @@ test('pictures of the Settings dialog scrolled to its middle', async ({ page }) 
   await page.setViewportSize({ width: 412, height: 800 });
   await middle();
   await page.screenshot({ path: `${SHOTS}/settings-sticky-narrow.png`, animations: 'disabled' });
+});
+
+test('pictures of Settings in categories', async ({ page }) => {
+  test.skip(!SHOTS, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
+  for (const theme of ['dark', 'light'] as const) {
+    await serviceCall('settings.set', { ...DEFAULTS, theme });
+    for (const width of [1280, 600]) {
+      await page.setViewportSize({ width, height: 800 });
+      await openApp(page);
+      await page
+        .getByRole('navigation', { name: 'Places' })
+        .getByRole('button', { name: 'Settings' })
+        .click();
+      const dialog = page.getByRole('dialog', { name: 'Settings' });
+      await opened(dialog);
+      // An unsaved change shows its dot.
+      await dialog.getByRole('checkbox', { name: /Enter sends/ }).click();
+      await page.mouse.move(0, 0);
+      await page.screenshot({
+        path: `${SHOTS}/settings-general-${theme}-${width}.png`,
+        animations: 'disabled',
+      });
+      await dialog.getByRole('tab', { name: 'Appearance' }).click();
+      await page.mouse.move(0, 0);
+      await page.screenshot({
+        path: `${SHOTS}/settings-appearance-${theme}-${width}.png`,
+        animations: 'disabled',
+      });
+      await dialog.getByRole('tab', { name: 'Machines' }).click();
+      await page.mouse.move(0, 0);
+      await page.screenshot({
+        path: `${SHOTS}/settings-machines-${theme}-${width}.png`,
+        animations: 'disabled',
+      });
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toBeHidden();
+    }
+  }
 });
 
 /** Every look, built-in styles included: one picture each, named by its value. */
@@ -347,7 +396,7 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
   await opened(dialog);
   const box = await dialog.boundingBox();
   expect(box!.width).toBeGreaterThanOrEqual(900);
-  const body = dialog.getByTestId('settings-body');
+  const body = dialog.getByRole('tabpanel');
   const sideways = async () =>
     Math.max(
       await dialog.evaluate((d) => d.scrollWidth - d.clientWidth),
@@ -358,4 +407,27 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
   await page.setViewportSize({ width: 560, height: 700 });
   expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(560);
   expect(await sideways()).toBe(0);
+
+  // At 600 px the categories are icons, named for the mouse and screen readers; each one
+  // opens, and none scrolls sideways.
+  await page.setViewportSize({ width: 600, height: 800 });
+  const tabs = dialog.getByRole('tab');
+  await expect(tabs).toHaveCount(8);
+  await expect(dialog.getByRole('tab', { name: 'General' })).toHaveAttribute('title', 'General');
+  const label = dialog.locator('#settings-tab-general-label');
+  expect((await label.boundingBox())!.width).toBeLessThanOrEqual(1);
+  for (const name of [
+    'General',
+    'Agents',
+    'Editor',
+    'Notifications',
+    'Appearance',
+    'Machines',
+    'Updates',
+    'About',
+  ]) {
+    await dialog.getByRole('tab', { name }).click();
+    await expect(dialog.getByRole('tabpanel', { name })).toBeVisible();
+    expect(await sideways(), name).toBe(0);
+  }
 });
