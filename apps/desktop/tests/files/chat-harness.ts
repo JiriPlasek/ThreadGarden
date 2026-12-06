@@ -46,6 +46,8 @@ export type Project = {
   edited?: ChangedFile[];
   sinceStart?: { commit: string; since: number; files: ChangedFile[] } | null;
   baselines?: Record<string, FileBaseline>;
+  /** What `files.delete` answers for `trashed` (default: the bin takes it). */
+  trashed?: boolean;
 };
 
 export const PROJECT: Project = {
@@ -66,8 +68,37 @@ export const PROJECT: Project = {
   baselines: { 'src/a.ts': { kind: 'text', content: 'export const a = 0;\n', lossy: false } },
 };
 
+const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+const baseOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
 /** The fake `files.*` methods over `p` (writes change it; versions count writes). */
 export const serveFiles = (server: FakeServer, p: Project): void => {
+  const exists = (path: string): boolean =>
+    p.folders[parentOf(path)]?.some((e) => e.name.toLowerCase() === baseOf(path).toLowerCase()) ??
+    false;
+  /** Takes `path` out of its folder's listing (and, `all`, its files and folders). */
+  const remove = (path: string, all: boolean): void => {
+    const folder = p.folders[parentOf(path)];
+    if (folder)
+      folder.splice(
+        folder.findIndex((e) => e.name === baseOf(path)),
+        1,
+      );
+    if (!all) return;
+    for (const k of Object.keys(p.files)) {
+      if (k === path || k.startsWith(`${path}/`)) delete p.files[k];
+    }
+    for (const k of Object.keys(p.folders)) {
+      if (k === path || k.startsWith(`${path}/`)) delete p.folders[k];
+    }
+  };
+  /** Makes the folder `path` and its parents, in their listings. */
+  const makeFolders = (path: string): void => {
+    if (path === '' || p.folders[path]) return;
+    makeFolders(parentOf(path));
+    p.folders[parentOf(path)]!.push(entry(baseOf(path), 'folder'));
+    p.folders[path] = [];
+  };
   const versions = new Map<string, number>();
   const versionOf = (path: string): string => `v${versions.get(path) ?? 0}`;
   Object.assign(server.handlers, {
@@ -97,10 +128,55 @@ export const serveFiles = (server: FakeServer, p: Project): void => {
         content: string;
         version: string | null;
       };
-      if (version !== versionOf(path)) throw new RpcFail(FILES_ERRORS.changedOnDisk);
+      if (version === null) {
+        // A new file: refused when anything is there.
+        if (exists(path)) throw new RpcFail(FILES_ERRORS.changedOnDisk);
+        const folder = p.folders[parentOf(path)];
+        if (!folder) throw new RpcFail(FILES_ERRORS.notFound);
+        folder.push(entry(baseOf(path)));
+      } else if (version !== versionOf(path)) throw new RpcFail(FILES_ERRORS.changedOnDisk);
       p.files[path] = content;
       versions.set(path, (versions.get(path) ?? 0) + 1);
       return { version: versionOf(path) };
+    },
+    // Rename, delete, new folder (`files-manage`): on the project's listings and files.
+    'files.rename': (params: unknown) => {
+      const { from, to } = params as { from: string; to: string };
+      if (!exists(from)) throw new RpcFail(FILES_ERRORS.notFound);
+      if (exists(to) && from.toLowerCase() !== to.toLowerCase()) {
+        throw new RpcFail(FILES_ERRORS.exists, `${to} already exists`);
+      }
+      const e = p.folders[parentOf(from)]!.find((x) => x.name === baseOf(from))!;
+      remove(from, false);
+      makeFolders(parentOf(to));
+      p.folders[parentOf(to)]!.push({ ...e, name: baseOf(to) });
+      const moved = (path: string): string | null =>
+        path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : null;
+      for (const [path, content] of Object.entries(p.files)) {
+        const m = moved(path);
+        if (m === null) continue;
+        delete p.files[path];
+        p.files[m] = content;
+      }
+      for (const [path, entries] of Object.entries(p.folders)) {
+        const m = moved(path);
+        if (m === null) continue;
+        delete p.folders[path];
+        p.folders[m] = entries;
+      }
+      return {};
+    },
+    'files.delete': (params: unknown) => {
+      const { path, dryRun } = params as { path: string; dryRun?: boolean };
+      if (!exists(path)) throw new RpcFail(FILES_ERRORS.notFound);
+      if (!dryRun) remove(path, true);
+      return { trashed: p.trashed ?? true };
+    },
+    'files.mkdir': (params: unknown) => {
+      const { path } = params as { path: string };
+      if (exists(path)) throw new RpcFail(FILES_ERRORS.exists, `${path} already exists`);
+      makeFolders(path);
+      return {};
     },
     'files.changes': () => ({ edited: p.edited ?? [], sinceStart: p.sinceStart ?? null }),
     'files.baseline': (params: unknown) => {

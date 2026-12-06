@@ -4,7 +4,7 @@ import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
 import { coalesced } from './coalesce';
 import { UNREACHABLE, type FileProblem } from './file-doc.svelte';
-import { ancestorsOf, baseName, joinPath, parentOf } from './paths';
+import { ancestorsOf, baseName, isUnder, joinPath, movedPath, parentOf } from './paths';
 
 type Folder =
   | { status: 'loading' }
@@ -188,6 +188,83 @@ export class FilesBrowser {
   toggle = (path: string): void => {
     if (this.expanded.has(path)) this.collapse(path);
     else this.expand(path);
+  };
+
+  /**
+   * `from` was renamed to `to` (the Files tree): open folders under it stay
+   * open at their new place, its row has the cursor, and the folders it left
+   * and joined are listed again.
+   */
+  moved = async (from: string, to: string): Promise<void> => {
+    for (const p of [...this.expanded]) {
+      const m = movedPath(p, from, to);
+      if (m === null) continue;
+      this.expanded.delete(p);
+      this.expanded.add(m);
+    }
+    for (const p of [...this.folders.keys()]) {
+      if (movedPath(p, from, to) !== null) this.folders.delete(p);
+    }
+    for (const a of ancestorsOf(to)) this.expanded.add(a);
+    if (this.cursor !== null) this.cursor = movedPath(this.cursor, from, to) ?? this.cursor;
+    await this.relist([
+      parentOf(from),
+      ...ancestorsOf(to),
+      ...[...this.expanded].filter((p) => isUnder(p, to)),
+    ]);
+  };
+
+  /** `path` was deleted: forgotten with what was under it, its folder listed again. */
+  removed = async (path: string): Promise<void> => {
+    for (const p of [...this.expanded]) if (isUnder(p, path)) this.expanded.delete(p);
+    for (const p of [...this.folders.keys()]) if (isUnder(p, path)) this.folders.delete(p);
+    if (this.cursor !== null && isUnder(this.cursor, path)) this.cursor = parentOf(path) || null;
+    await this.relist([parentOf(path)]);
+  };
+
+  /** `path` was made: the folders down to it open and are listed again, and it has the cursor. */
+  created = async (path: string): Promise<void> => {
+    const folders = ancestorsOf(path);
+    for (const a of folders) this.expanded.add(a);
+    this.cursor = path;
+    await this.relist(['', ...folders]);
+  };
+
+  // ── file actions (`files-manage`): requests to the chat's machine ─────────
+
+  private client = (): Api => {
+    const api = this.api();
+    if (!api) throw new RequestError(UNREACHABLE, "The chat's machine isn't connected.");
+    return api;
+  };
+
+  renameItem = (from: string, to: string): Promise<unknown> =>
+    this.client().request('files.rename', { sessionId: this.sessionId, from, to });
+
+  /** Deletes `path`; `dryRun` only asks whether it would go to the bin. */
+  deleteItem = (path: string, dryRun = false): Promise<{ trashed: boolean }> =>
+    this.client().request('files.delete', {
+      sessionId: this.sessionId,
+      path,
+      ...(dryRun ? { dryRun: true } : {}),
+    });
+
+  makeFolder = (path: string): Promise<unknown> =>
+    this.client().request('files.mkdir', { sessionId: this.sessionId, path });
+
+  /** Makes an empty file; refused (`CHANGED_ON_DISK`) when anything is there. */
+  writeNew = (path: string): Promise<unknown> =>
+    this.client().request('files.write', {
+      sessionId: this.sessionId,
+      path,
+      content: '',
+      version: null,
+    });
+
+  /** Lists these folders again (once each); one never listed is left until it opens. */
+  private relist = async (paths: string[]): Promise<void> => {
+    const open = [...new Set(paths)].filter((p) => p === '' || this.expanded.has(p));
+    await Promise.all(open.map((p) => this.list(p)));
   };
 
   /** Opens every folder above `path`, so its row shows (the file of a tab, say). */

@@ -3,6 +3,7 @@ import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
 import { JumpHistory } from '../files/jump-history';
+import { isUnder, movedPath } from '../files/paths';
 import { supportsFiles, supportsFilesBlame, supportsFilesFormat } from '../projects';
 import { quietly, type Api } from './api';
 import { machineAway, type MachinesState } from './machines.svelte';
@@ -318,6 +319,70 @@ export class Workspace {
   paths = (): string[] => [
     ...new Set(this.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [t.path]))),
   ];
+
+  /**
+   * A rename in the Files tree: the tabs of `from`, or of a file under it,
+   * show the same place under `to`; a file tab keeps its edits, cursor and
+   * scroll, and saves to the new path. A tab already showing a new path gives
+   * way (the rename refused anything there, so its file isn't there).
+   * Remembered, and the new paths are watched.
+   */
+  movePaths = (from: string, to: string): void => {
+    let moved = false;
+    for (const t of [...this.tabs]) {
+      if (t.kind === 'chat') continue;
+      const path = movedPath(t.path, from, to);
+      if (path === null || path === t.path) continue;
+      const next: NewTab =
+        t.kind === 'file' ? { kind: 'file', path } : { kind: 'diff', path, source: t.source };
+      const id = tabIdOf(next);
+      if (this.layout.has(id)) {
+        this.docs.delete(id);
+        this.diffs.delete(id);
+      }
+      this.layout.replace(t.id, { id, ...next });
+      if (t.kind === 'file') {
+        const doc = this.docs.get(t.id);
+        this.docs.delete(t.id);
+        if (doc) {
+          doc.renamed(path);
+          this.docs.set(id, doc);
+        }
+      } else {
+        this.diffs.delete(t.id);
+        this.add(next);
+      }
+      moved = true;
+    }
+    if (moved) this.owner.changed(this);
+  };
+
+  /** Sends the watch again, whatever was said (a renamed folder's files can be watched now). */
+  watchAgain = (): void => this.owner.syncWatch(this, true);
+
+  /** The paths of the tabs showing `path` or a file under it, once each, with unsaved edits or not. */
+  pathsUnder = (path: string): { path: string; dirty: boolean }[] => {
+    const out = new Map<string, boolean>();
+    for (const t of this.tabs) {
+      if (t.kind === 'chat' || !isUnder(t.path, path)) continue;
+      out.set(t.path, (out.get(t.path) ?? false) || this.dirty(t.id));
+    }
+    return [...out].map(([p, dirty]) => ({ path: p, dirty }));
+  };
+
+  /** The tabs showing `path` or a file under it close, without asking (it was deleted). */
+  closePaths = (path: string): void => {
+    const gone = this.tabs
+      .filter((t) => t.kind !== 'chat' && isUnder(t.path, path))
+      .map((t) => t.id);
+    if (gone.length === 0) return;
+    this.layout.close(gone);
+    for (const id of gone) {
+      this.docs.delete(id);
+      this.diffs.delete(id);
+    }
+    this.owner.changed(this);
+  };
 
   /** The files the Files panel lists as changed that no tab shows, as many as a watch holds. */
   listed = (): string[] => {
