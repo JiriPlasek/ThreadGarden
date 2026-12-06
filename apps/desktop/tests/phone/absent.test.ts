@@ -9,6 +9,7 @@ import ServiceBanner from '../../src/lib/components/ServiceBanner.svelte';
 import ServiceDialogs from '../../src/lib/components/ServiceDialogs.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { LOCAL, M1, setupTwoMachines } from '../layout/harness';
+import { showCategory } from '../settings/category';
 
 const native = vi.hoisted(() => ({
   serviceConnection: vi.fn(async (): Promise<never> => {
@@ -94,6 +95,7 @@ describe('desktop-only parts on the phone', () => {
     expect(within(dialog).queryByRole('heading', { name: 'System' })).toBeNull();
     expect(within(dialog).queryByText(/^This PC · Threadgarden/)).toBeNull();
     // The paired machine's card is still there.
+    await showCategory(dialog, 'Machines');
     expect(within(dialog).getByRole('group', { name: 'Ubuntu PC' })).toBeTruthy();
     await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
     expect(native.setAutostart).not.toHaveBeenCalled();

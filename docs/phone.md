@@ -123,6 +123,10 @@ it first, as on the desktop.
 **Usage** in the menu, below Running, shows each account's plan usage (the
 5-hour figure, red at the limit). Tap it for the details.
 
+**Settings** is a list: General, Notifications, Appearance, Machines and This
+phone. Tap one to open it. Back returns to the list, and from the list closes
+Settings. One Save keeps the changes from every page.
+
 On the **main PC** it can do what any paired device can: everything with its
 chats, and also change Threadgarden's settings and **Stop all work**. It
 can't turn Let my phone connect on or off, pair other devices, or read the

@@ -15,6 +15,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { showCategory } from '../settings/category';
 import { BLAME_GUTTER_KEY, BLAME_INLINE_KEY } from '../../src/lib/state/settings.svelte';
 import { setup } from '../layout/harness';
 import { openFile, openPanel, renderChat, typeInto } from './chat-harness';
@@ -196,6 +197,7 @@ describe('the "Show blame on the current line" setting', () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /settings/i });
+    await showCategory(dialog, 'Editor');
     const box = within(dialog).getByLabelText(
       /^show blame on the current line$/i,
     ) as HTMLInputElement;

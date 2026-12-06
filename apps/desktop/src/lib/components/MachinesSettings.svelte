@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { panelHeadingClass } from '#lib/settings/classes.js';
   import { tick } from 'svelte';
   import {
     MAX_MACHINE_ADDRESSES,
@@ -186,14 +187,8 @@
   const fieldClass = 'bg-background h-8 w-full min-w-0 rounded-md border px-2 text-sm';
 </script>
 
-<section class="grid gap-3 border-t pt-3" aria-labelledby="settings-machines">
-  <h3
-    id="settings-machines"
-    class="text-muted-foreground text-xs font-medium outline-none"
-    tabindex="-1"
-  >
-    Machines
-  </h3>
+<section class="grid gap-3" aria-labelledby="settings-machines">
+  <h3 id="settings-machines" class={panelHeadingClass} tabindex="-1">Machines</h3>
 
   {#if !isPhone}
     <p class="text-sm">{THIS_PC} · Threadgarden {appVersion}</p>

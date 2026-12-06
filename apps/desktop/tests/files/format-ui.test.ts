@@ -14,6 +14,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { showCategory } from '../settings/category';
 import { FORMAT_ON_SAVE_KEY } from '../../src/lib/state/settings.svelte';
 import { setup } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
@@ -173,6 +174,7 @@ describe('the "Format files on save" setting', () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /settings/i });
+    await showCategory(dialog, 'Editor');
     const toggle = within(dialog).getByLabelText(/^format files on save$/i) as HTMLInputElement;
     expect(toggle.checked).toBe(true);
     expect(within(dialog).getByText(/Ctrl\+K S saves once without formatting/)).toBeTruthy();

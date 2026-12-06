@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { setup } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
+import { showCategory } from './category';
 
 const { setAutostart } = vi.hoisted(() => ({
   setAutostart: vi.fn(async (on: boolean) => void on),
@@ -88,6 +89,7 @@ const start = async (
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
   const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+  await showCategory(dialog, 'Machines');
   const section = await within(dialog).findByRole('group', { name: SETTING });
   const toggle = within(section).getByRole('checkbox', { name: SETTING }) as HTMLInputElement;
   return {

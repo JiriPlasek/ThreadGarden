@@ -40,6 +40,7 @@ const pairUbuntu = async (page: Page): Promise<void> => {
   const places = page.getByRole('navigation', { name: 'Places' });
   await places.getByRole('button', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
+  await settings.getByRole('tab', { name: 'Machines' }).click();
   await settings.getByRole('button', { name: 'Add machine…' }).click();
   const add = page.getByRole('dialog', { name: 'Add machine' });
   await add.getByLabel('Address').fill('127.0.0.1');

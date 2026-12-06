@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { panelHeadingClass } from '#lib/settings/classes.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { agoText } from '#lib/format/usage.js';
   import { useApp } from '#lib/state/context.js';
@@ -13,8 +14,8 @@
   const checking = $derived(updates.phase === 'checking');
 </script>
 
-<section class="grid gap-1 border-t pt-3 text-xs" aria-labelledby="settings-updates">
-  <h3 id="settings-updates" class="text-muted-foreground font-medium">Updates</h3>
+<section class="grid gap-1 text-xs" aria-labelledby="settings-updates">
+  <h3 id="settings-updates" class="{panelHeadingClass} mb-2">Updates</h3>
   {#if updates.phase === 'unsupported'}
     <p class="text-muted-foreground">Updates are installed by the app build you run.</p>
   {:else}

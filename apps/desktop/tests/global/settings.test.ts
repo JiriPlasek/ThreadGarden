@@ -6,6 +6,7 @@ import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { apiKey } from '../../src/lib/native';
 import { applyTheme } from '../../src/lib/theme';
 import { setup } from '../layout/harness';
+import { showCategory } from '../settings/category';
 
 const { setAutostart } = vi.hoisted(() => ({
   setAutostart: vi.fn(async (on: boolean) => void on),
@@ -38,6 +39,7 @@ describe('settings dialog', () => {
   it('saves the Codex executable and history home independently from Claude settings', async () => {
     const env = await withSettings();
     const dialog = await openDialog(env);
+    await showCategory(dialog, 'Agents');
     await userEvent.type(within(dialog).getByLabelText('Codex executable'), 'C:/tools/codex.exe');
     await userEvent.type(within(dialog).getByLabelText('Codex data folder'), 'C:/profiles/codex');
     await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
@@ -90,6 +92,7 @@ describe('settings dialog', () => {
   it('api key saved to keychain and sent to service', async () => {
     const env = await withSettings();
     const dialog = await openDialog(env);
+    await showCategory(dialog, 'Agents');
     const input = within(dialog).getByLabelText(/api key/i);
     expect(input.getAttribute('type')).toBe('password');
     await userEvent.type(input, 'sk-ant-test');
@@ -110,6 +113,7 @@ describe('settings dialog', () => {
     await apiKey.set('sk-old');
     const env = await withSettings();
     const dialog = await openDialog(env);
+    await showCategory(dialog, 'Agents');
     await userEvent.click(await within(dialog).findByRole('button', { name: /remove key/i }));
     await waitFor(() =>
       expect(env.server.calls('auth.setApiKey').at(-1)!.params).toEqual({ key: null }),
@@ -141,13 +145,19 @@ describe('settings dialog', () => {
     await userEvent.clear(idle);
     await userEvent.type(idle, '2000');
     expect(within(dialog).getByText(/0 to 1440/i)).toBeTruthy();
-    expect((save as HTMLButtonElement).disabled).toBe(true);
+    // Save says why it can't: it shows the field instead of sending.
+    await userEvent.click(save);
+    expect(document.activeElement).toBe(idle);
+    expect(env.server.calls('settings.set')).toHaveLength(0);
 
     await userEvent.clear(idle);
     await userEvent.type(idle, '30');
-    await userEvent.click(within(dialog).getByLabelText(/notifications/i));
-    await userEvent.selectOptions(within(dialog).getByLabelText(/theme/i), 'dark');
     await userEvent.click(within(dialog).getByLabelText(/start on login/i));
+    await showCategory(dialog, 'Notifications');
+    await userEvent.click(within(dialog).getByLabelText(/notifications when/i));
+    await showCategory(dialog, 'Appearance');
+    await userEvent.selectOptions(within(dialog).getByLabelText(/theme/i), 'dark');
+    await showCategory(dialog, 'Agents');
     await userEvent.type(within(dialog).getByLabelText(/claude code executable/i), '/opt/claude');
     await userEvent.click(save);
 
@@ -168,6 +178,7 @@ describe('settings dialog', () => {
   it('"Notify when a chat finishes" is on by default and can be turned off', async () => {
     const env = await withSettings();
     const dialog = await openDialog(env);
+    await showCategory(dialog, 'Notifications');
     const toggle = within(dialog).getByLabelText(
       /notify when a chat finishes/i,
     ) as HTMLInputElement;
@@ -182,6 +193,7 @@ describe('settings dialog', () => {
   it('v1.2: "Name chats automatically" is on by default and can be turned off', async () => {
     const env = await withSettings();
     const dialog = await openDialog(env);
+    await showCategory(dialog, 'Agents');
     const toggle = within(dialog).getByLabelText(/^name chats automatically$/i) as HTMLInputElement;
     expect(toggle.checked).toBe(true);
     // Ruling R33: the toggle says when titles are skipped.
@@ -198,6 +210,7 @@ describe('settings dialog', () => {
   it('"Suggest my next reply" is off by default, says what it costs, and can be turned on', async () => {
     const env = await withSettings();
     const dialog = await openDialog(env);
+    await showCategory(dialog, 'Agents');
     const toggle = within(dialog).getByLabelText(/^suggest my next reply$/i) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     const hint = within(dialog).getByText(/an extra model call after every turn/i);
@@ -218,6 +231,7 @@ describe('settings dialog', () => {
       indexing: { done: 3, total: 10 },
     });
     const dialog = await openDialog(env);
+    await showCategory(dialog, 'About');
     expect(await within(dialog).findByText(/external sessions are unavailable/i)).toBeTruthy();
     expect(within(dialog).getByText('/usr/bin/claude')).toBeTruthy();
     expect(within(dialog).getByText(/2\.1\.314/)).toBeTruthy();

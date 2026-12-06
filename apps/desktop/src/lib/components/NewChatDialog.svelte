@@ -718,7 +718,10 @@
           <button
             type="button"
             class="underline underline-offset-2"
-            onclick={() => (interaction.settingsOpen = true)}>Open settings</button
+            onclick={() => {
+              interaction.settingsSection = 'agents';
+              interaction.settingsOpen = true;
+            }}>Open settings</button
           >
         </p>
       {/if}

@@ -17,6 +17,7 @@ import { RequestError } from '../../src/lib/service/client';
 import { codeStyles } from '../../src/lib/code-style.svelte';
 import { SettingsState } from '../../src/lib/state/settings.svelte';
 import { setup } from '../layout/harness';
+import { showCategory } from '../settings/category';
 import { RpcFail } from '../service/fake-ws';
 
 const root = document.documentElement;
@@ -170,6 +171,7 @@ describe('settings dialog: appearance', () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /settings/i });
+    await showCategory(dialog, 'Appearance');
     return { ...env, dialog };
   };
 
@@ -324,11 +326,25 @@ describe('settings dialog: appearance', () => {
     expect(server.calls('settings.set')).toHaveLength(0);
   });
 
+  it('Cancel from another category still puts the saved look back', async () => {
+    const { dialog, server, app } = await withSettings();
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Dracula' }));
+    await waitFor(() => expect(app.settings.appearance.darkStyle).toBe('dracula'));
+    await showCategory(dialog, 'General');
+    expect(app.settings.appearance.darkStyle).toBe('dracula');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(app.interaction.settingsOpen).toBe(false));
+    expect(app.settings.preview).toBeNull();
+    expect(app.settings.appearance.darkStyle).toBe('default');
+    expect(server.calls('settings.set')).toHaveLength(0);
+  });
+
   it('Escape and the close button put the saved look back', async () => {
     const { server, app } = await withSettings();
     const pick = async (name: string) => {
       app.interaction.settingsOpen = true;
       const dialog = await screen.findByRole('dialog', { name: /settings/i });
+      await showCategory(dialog, 'Appearance');
       await userEvent.click(within(dialog).getByRole('radio', { name }));
       await waitFor(() => expect(app.settings.appearance.darkStyle).not.toBe('default'));
       return dialog;
@@ -411,6 +427,7 @@ describe('settings dialog: an older local service', () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /settings/i });
+    await showCategory(dialog, 'Appearance');
     return { ...env, dialog };
   };
 
@@ -454,6 +471,7 @@ describe('settings dialog: an older local service', () => {
     };
     app.interaction.settingsOpen = true;
     const again = await screen.findByRole('dialog', { name: /settings/i });
+    await showCategory(again, 'Notifications');
     await userEvent.click(within(again).getByLabelText(/notifications when/i));
     await userEvent.click(within(again).getByRole('button', { name: /^save$/i }));
     expect((await within(again).findByRole('alert')).textContent).toBe(

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/sve
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { showCategory } from '../settings/category';
 import AppShell from '../../src/lib/components/layout/AppShell.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import {
@@ -111,6 +112,7 @@ describe('interface scale', () => {
     render(SettingsDialog, { context });
     app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /settings/i });
+    await showCategory(dialog, 'Appearance');
     const size = within(dialog).getByLabelText(/interface size/i) as HTMLSelectElement;
     expect(size.value).toBe('1');
     await userEvent.selectOptions(size, '1.2');

@@ -5,6 +5,7 @@ import MachineHeading from '../../src/lib/components/layout/MachineHeading.svelt
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { RpcFail } from '../service/fake-ws';
 import { M1, pairedMachine, setup, setupTwoMachines } from './harness';
+import { showCategory } from '../settings/category';
 
 const TOKEN = 'ab'.repeat(32);
 const M2 = 'machine-2';
@@ -14,7 +15,9 @@ type Env = Awaited<ReturnType<typeof setupTwoMachines>>;
 const openSettings = async (env: Pick<Env, 'app' | 'context'>) => {
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
-  return screen.findByRole('dialog', { name: /^settings$/i });
+  const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+  await showCategory(dialog, 'Machines');
+  return dialog;
 };
 
 const openAdd = async (env: Pick<Env, 'app' | 'context'>) => {
