@@ -277,12 +277,24 @@ describe('deletePath', () => {
     expect(readFileSync(path.join(elsewhere, 'keep.txt'), 'utf8')).toBe('K');
     expect(readFileSync(path.join(elsewhere, 'deep', 'also.txt'), 'utf8')).toBe('A');
 
+    // With a bin: a link never goes there (macOS's Trash would follow one to a
+    // folder); it is removed for good, as the link.
     linkFolder(elsewhere, path.join(root, 'out'));
     const { env, trash } = tempBin();
-    await deletePath(root, 'out', { env });
+    expect(await deletePath(root, 'out', { dryRun: true, env })).toEqual({ trashed: false });
+    await expect(deletePath(root, 'out', { trash: true, env })).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+      message: expect.stringContaining("a link can't go to the bin"),
+    });
+    expect(lstatSync(path.join(root, 'out')).isSymbolicLink()).toBe(true);
+    expect(await deletePath(root, 'out', { env })).toEqual({ trashed: false });
     expect(existsSync(path.join(root, 'out'))).toBe(false);
-    expect(lstatSync(path.join(trash, 'files', 'out')).isSymbolicLink()).toBe(true);
+    linkFolder(elsewhere, path.join(root, 'out'));
+    expect(await deletePath(root, 'out', { trash: false, env })).toEqual({ trashed: false });
+    expect(existsSync(path.join(root, 'out'))).toBe(false);
+    expect(existsSync(path.join(trash, 'files', 'out'))).toBe(false);
     expect(readFileSync(path.join(elsewhere, 'keep.txt'), 'utf8')).toBe('K');
+    expect(readFileSync(path.join(elsewhere, 'deep', 'also.txt'), 'utf8')).toBe('A');
   });
 
   it("refuses the chat's folder itself and anything outside it", async () => {

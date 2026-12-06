@@ -125,9 +125,12 @@
     }
   };
 
-  /** A new touch anywhere (the sheet's own items too) after the press lifted: its tap counts. */
+  /**
+   * A new touch anywhere (the sheet's own items too): its tap counts, even
+   * when the press's pointerup never came.
+   */
   const onAnyPointerDown = (): void => {
-    if (pressed && liftedAt !== 0) forget();
+    if (pressed) forget();
   };
 
   const onPointerDown = (e: PointerEvent): void => {

@@ -10,7 +10,8 @@
  *   shell would not recycle, so nothing is ever deleted for good by it. The
  *   dry run first asks whether the bin would keep the item (a network drive,
  *   a bin turned off by its setting or a policy, an item larger than the bin
- *   holds, a drive whose bin can't be read have none).
+ *   holds have none; a drive whose bin can't be told is tried, the sink
+ *   keeping it a recycle).
  * - **macOS:** the Trash, through `NSFileManager trashItemAtURL` in a JXA
  *   script run by `/usr/bin/osascript` (the path an argument of `run(argv)`):
  *   it puts the item in the right volume's Trash, with Put Back, and needs no
@@ -20,7 +21,9 @@
  *   folder is there already (a desktop made it) and on the item's filesystem,
  *   so a headless server never fills a bin nobody empties.
  *
- * A bin that fails is `TRASH_FAILED`; the bin never deletes for good.
+ * A link never goes to a bin (macOS's Trash and Windows' shell may follow one
+ * to a folder): `TRASH_FAILED`, the caller removes it as the link. A bin that
+ * fails is `TRASH_FAILED`; the bin never deletes for good.
  */
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
@@ -116,6 +119,9 @@ export const defaultTrashEnv = (): TrashEnv => ({
 
 const failed = (why: string): ServiceError =>
   new ServiceError(FILES_ERRORS.trashFailed, `It couldn't go to the bin: ${why}`);
+
+/** Why a link isn't sent to a bin: one may follow it to a folder outside. */
+export const LINK = "a link can't go to the bin";
 
 const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -247,15 +253,15 @@ public static class TgRecycler {
     var root = new StringBuilder(1024);
     if (!GetVolumePathNameW(path, root, root.Capacity)) return "its drive wasn't found";
     if (GetDriveTypeW(root.ToString()) != 3) return "its drive has no Recycle Bin";
-    const string unknown = "its drive's Recycle Bin couldn't be checked";
+    // Can't tell (no volume name, no key for it): the bin is tried, and the sink keeps it a recycle.
     var name = new StringBuilder(1024);
-    if (!GetVolumeNameForVolumeMountPointW(root.ToString(), name, name.Capacity)) return unknown;
+    if (!GetVolumeNameForVolumeMountPointW(root.ToString(), name, name.Capacity)) return "";
     var n = name.ToString();
     int a = n.IndexOf('{'), b = n.IndexOf('}');
-    if (a < 0 || b < a) return unknown;
+    if (a < 0 || b < a) return "";
     var key = @"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\" + n.Substring(a, b - a + 1);
     using (var k = Registry.CurrentUser.OpenSubKey(key)) {
-      if (k == null) return unknown;
+      if (k == null) return "";
       var nuke = k.GetValue("NukeOnDelete");
       if (nuke is int && (int)nuke != 0) return "the Recycle Bin is off for its drive";
       var max = k.GetValue("MaxCapacity");
@@ -303,7 +309,7 @@ public static class TgRecycler {
  * the bin wouldn't keep it (or Windows would read the path as another
  * item); 4: Windows refused; 1: the script failed.
  */
-const RECYCLER_PS = `$ErrorActionPreference = 'Stop'
+export const RECYCLER_PS = `$ErrorActionPreference = 'Stop'
 try {
   $mode = [string]$args[0]; $item = [string]$args[1]; $size = [long]$args[2]
   if ([IO.Path]::GetFullPath($item) -cne $item) {
@@ -338,9 +344,14 @@ const clixmlString = (s: string): string =>
  * PowerShell's arguments for the recycler: no profile, no prompts, one
  * apartment thread (the shell's COM objects need it), the script and its
  * arguments each encoded (`-EncodedArguments` is the serialized list
- * PowerShell itself passes to a child; it becomes `$args`).
+ * PowerShell itself passes to a child; it becomes `$args`). `script`: tests.
  */
-export const powershellArgs = (mode: 'probe' | 'recycle', item: string, size: number): string[] => {
+export const powershellArgs = (
+  mode: 'probe' | 'recycle',
+  item: string,
+  size: number,
+  script = RECYCLER_PS,
+): string[] => {
   const list = [mode, item, String(size)].map((a) => `<S>${clixmlString(a)}</S>`).join('');
   const clixml = `<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj RefId="0"><TN RefId="0"><T>System.Collections.ArrayList</T><T>System.Object</T></TN><LST>${list}</LST></Obj></Objs>`;
   return [
@@ -351,7 +362,7 @@ export const powershellArgs = (mode: 'probe' | 'recycle', item: string, size: nu
     '-OutputFormat',
     'Text',
     '-EncodedCommand',
-    Buffer.from(RECYCLER_PS, 'utf16le').toString('base64'),
+    Buffer.from(script, 'utf16le').toString('base64'),
     '-EncodedArguments',
     Buffer.from(clixml, 'utf16le').toString('base64'),
   ];
@@ -422,10 +433,13 @@ const toRecycleBin = async (
 
 // ── macOS ──────────────────────────────────────────────────────────────────
 
-/** `run(argv)`: the item's path is `argv[0]`, never in the script's text. */
+/**
+ * `run(argv)`: the item's path is `argv[0]`, never in the script's text;
+ * `argv[1]` says whether it's a folder, so nothing is guessed from the disk.
+ */
 const MAC_TRASH_JS = `ObjC.import('Foundation');
 function run(argv) {
-  var url = $.NSURL.fileURLWithPath(argv[0]);
+  var url = $.NSURL.fileURLWithPathIsDirectory(argv[0], argv[1] === 'folder');
   var moved = Ref();
   var error = Ref();
   var ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(url, moved, error);
@@ -436,13 +450,14 @@ function run(argv) {
   return 'ok';
 }`;
 
-/** osascript's arguments: the JXA script, then the item's path for `run(argv)`. */
-export const osascriptArgs = (abs: string): string[] => [
+/** osascript's arguments: the JXA script, then the item's path and kind for `run(argv)`. */
+export const osascriptArgs = (abs: string, folder: boolean): string[] => [
   '-l',
   'JavaScript',
   '-e',
   MAC_TRASH_JS,
   abs,
+  folder ? 'folder' : 'file',
 ];
 
 /** The readable part of osascript's error (`…: execution error: Error: <why> (-2700)`). */
@@ -456,8 +471,10 @@ const osaError = (r: RunResult): string => {
   );
 };
 
-const toMacTrash = async (abs: string, env: TrashEnv): Promise<void> => {
-  const r = await env.run(OSASCRIPT, osascriptArgs(abs), { timeoutMs: RECYCLE_TIMEOUT_MS });
+const toMacTrash = async (abs: string, env: TrashEnv, folder: boolean): Promise<void> => {
+  const r = await env.run(OSASCRIPT, osascriptArgs(abs, folder), {
+    timeoutMs: RECYCLE_TIMEOUT_MS,
+  });
   if (r.code !== 0) throw failed(osaError(r));
   if (!(await gone(abs))) throw failed('it is still there');
 };
@@ -584,9 +601,12 @@ export const moveToBin = async (
   given: Partial<TrashEnv> = {},
 ): Promise<void> => {
   const env = withDefaults(given);
+  // The item itself, never followed (a fake path in tests: none).
+  const st = await lstat(abs).catch(() => null);
+  if (st?.isSymbolicLink()) throw failed(LINK);
   try {
     if (bin.kind === 'freedesktop') return await toFreedesktop(abs, bin.dir, env);
-    if (bin.kind === 'mac') return await toMacTrash(abs, env);
+    if (bin.kind === 'mac') return await toMacTrash(abs, env, st?.isDirectory() === true);
     return await toRecycleBin(bin, env);
   } catch (err) {
     if (err instanceof ServiceError) throw err;
@@ -601,6 +621,7 @@ export const moveToBin = async (
  */
 export const trashItem = async (abs: string, given: Partial<TrashEnv> = {}): Promise<void> => {
   const env = withDefaults(given);
+  if ((await lstat(abs).catch(() => null))?.isSymbolicLink()) throw failed(LINK);
   if (isWindowsItem(abs, env)) return moveToBin(abs, await windowsTarget(abs, env), env);
   const bin = await binFor(abs, env);
   if (!bin) throw failed('this machine has no bin for it now');

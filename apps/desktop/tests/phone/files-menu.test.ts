@@ -103,6 +103,18 @@ describe('file actions on the phone', () => {
     await waitFor(() => expect(workspace.tabs.map((t) => t.id)).toContain('file:README.md'));
   });
 
+  it('a new touch before the press lifted (no pointerup came) is a choice too', async () => {
+    const { workspace } = await start();
+    await fireEvent.pointerDown(row('README.md'), touch);
+    await wait(600);
+    await waitFor(() => expect(sheet()).toBeTruthy());
+    // The webview never sent the pointerup of the press: the next touch still counts.
+    const open = within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Open' });
+    await fireEvent.pointerDown(open, { ...touch, pointerId: 2 });
+    await fireEvent.click(open);
+    await waitFor(() => expect(workspace.tabs.map((t) => t.id)).toContain('file:README.md'));
+  });
+
   it('a tap opens the file, and a finger that moves (a scroll) opens nothing', async () => {
     const { workspace } = await start();
     await fireEvent.pointerDown(row('src'), touch);

@@ -1,5 +1,15 @@
 /** The system's bin for `files.delete`: freedesktop, macOS, Windows and WSL. */
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 import { FILES_ERRORS } from '@threadgarden/protocol';
@@ -11,6 +21,7 @@ import {
   OSASCRIPT,
   osascriptArgs,
   powershellArgs,
+  RECYCLER_PS,
   trashItem,
   WINDOWS_POWERSHELL,
   WSL_POWERSHELL,
@@ -158,7 +169,7 @@ describe('the macOS Trash', () => {
     const root = tmpProject();
     const item = put(root, "it's $HOME `x`.md", 'one');
     const run = vi.fn<Run>(async (_file, args) => {
-      rmSync(args.at(-1)!);
+      rmSync(args[4]!);
       return { code: 0, stdout: 'ok\n', stderr: '' };
     });
     const env = envOf({ platform: 'darwin', run });
@@ -168,12 +179,26 @@ describe('the macOS Trash', () => {
     const [file, args] = run.mock.calls[0]!;
     expect(file).toBe(OSASCRIPT);
     expect(file).toBe('/usr/bin/osascript');
-    expect(args).toEqual(osascriptArgs(item));
+    expect(args).toEqual(osascriptArgs(item, false));
     expect(args.slice(0, 3)).toEqual(['-l', 'JavaScript', '-e']);
     expect(args[3]).toContain('function run(argv)');
     expect(args[3]).toContain('trashItemAtURLResultingItemURLError');
+    // Whether it's a folder is told, never guessed from the disk.
+    expect(args[3]).toContain("fileURLWithPathIsDirectory(argv[0], argv[1] === 'folder')");
     expect(args[3]).not.toContain(root);
-    expect(args[4]).toBe(item);
+    expect(args.slice(4)).toEqual([item, 'file']);
+  });
+
+  it('tells the script a folder is one', async () => {
+    const root = tmpProject();
+    put(root, 'old/a.txt', 'one');
+    const folder = path.join(root, 'old');
+    const run = vi.fn<Run>(async (_file, args) => {
+      rmSync(args[4]!, { recursive: true });
+      return { code: 0, stdout: 'ok\n', stderr: '' };
+    });
+    await moveToBin(folder, { kind: 'mac', dir: '/x' }, envOf({ platform: 'darwin', run }));
+    expect(run.mock.calls[0]![1].slice(4)).toEqual([folder, 'folder']);
   });
 
   it('a Trash that refuses is TRASH_FAILED with its reason, and so is an item still there', async () => {
@@ -310,7 +335,8 @@ describe('the Windows Recycle Bin', () => {
     expect(script).not.toContain('SHFileOperationW');
     // A bin turned off by policy, or one that can't be read, is no bin.
     expect(script).toContain('NoRecycleFiles');
-    expect(script).toContain("its drive's Recycle Bin couldn't be checked");
+    // One whose bin can't be told (no volume name, no key for it) is tried: the sink keeps it a recycle.
+    expect(script).not.toContain("couldn't be checked");
   });
 
   it('a delete that must go to the bin runs the recycle alone, and fails when the bin won’t take it', async () => {
@@ -331,6 +357,33 @@ describe('the Windows Recycle Bin', () => {
       code: FILES_ERRORS.trashFailed,
     });
     expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe('a link', () => {
+  it('never goes to any bin, and nothing is run for it', async () => {
+    const root = tmpProject();
+    const elsewhere = tmpProject('tg-elsewhere-');
+    put(elsewhere, 'keep.txt', 'K');
+    const link = path.join(root, 'out');
+    symlinkSync(elsewhere, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const run = vi.fn<Run>(async () => ({ code: 0, stdout: 'ok', stderr: '' }));
+    for (const env of [
+      envOf({ platform: 'darwin', run }),
+      envOf({ platform: 'win32', run }),
+      envOf({ run }),
+    ]) {
+      await expect(trashItem(link, env)).rejects.toMatchObject({
+        code: FILES_ERRORS.trashFailed,
+        message: expect.stringContaining("a link can't go to the bin"),
+      });
+    }
+    await expect(
+      moveToBin(link, { kind: 'mac', dir: '/x' }, envOf({ platform: 'darwin', run })),
+    ).rejects.toMatchObject({ code: FILES_ERRORS.trashFailed });
+    expect(run).not.toHaveBeenCalled();
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(path.join(elsewhere, 'keep.txt'), 'utf8')).toBe('K');
   });
 });
 
@@ -422,6 +475,77 @@ describe.runIf(process.platform === 'win32')('the Recycle Bin, for real', () => 
   });
 });
 
+// A Recycle Bin turned off for the temp folder's drive (`NukeOnDelete`), for
+// real. CI only: it changes the runner's own setting for a moment.
+describe.runIf(process.platform === 'win32' && !!process.env.CI)(
+  'a Recycle Bin that refuses, for real',
+  () => {
+    const system = process.env.SystemRoot ?? 'C:\\Windows';
+    const tool = (name: string): string => path.join(system, 'System32', name);
+    const reg = (...args: string[]) => spawnSync(tool('reg.exe'), args, { encoding: 'utf8' });
+
+    /** Runs `fn` with the bin off for `dir`'s drive, the setting put back after. */
+    const withBinOff = async (dir: string, fn: () => Promise<void>): Promise<void> => {
+      const vol = spawnSync(tool('mountvol.exe'), [path.parse(dir).root, '/L'], {
+        encoding: 'utf8',
+      }).stdout;
+      const guid = /\{[0-9a-fA-F-]+\}/.exec(vol)?.[0];
+      if (!guid) throw new Error(`no volume for ${dir}: ${vol}`);
+      const key = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\${guid}`;
+      const hadKey = reg('query', key).status === 0;
+      const old = /NukeOnDelete\s+REG_DWORD\s+(0x[0-9a-fA-F]+)/.exec(
+        reg('query', key, '/v', 'NukeOnDelete').stdout,
+      )?.[1];
+      const set = reg('add', key, '/v', 'NukeOnDelete', '/t', 'REG_DWORD', '/d', '1', '/f');
+      try {
+        expect(set.status, set.stderr).toBe(0);
+        await fn();
+      } finally {
+        if (!hadKey) reg('delete', key, '/f');
+        else if (old === undefined) reg('delete', key, '/v', 'NukeOnDelete', '/f');
+        else
+          reg('add', key, '/v', 'NukeOnDelete', '/t', 'REG_DWORD', '/d', String(Number(old)), '/f');
+      }
+    };
+
+    it('the delete is TRASH_FAILED, and the file stays', { timeout: 120_000 }, async () => {
+      const root = tmpProject();
+      const item = put(root, 'a.txt', 'stay');
+      await withBinOff(root, async () => {
+        expect(await deletePath(root, 'a.txt', { dryRun: true })).toEqual({ trashed: false });
+        await expect(trashItem(item)).rejects.toMatchObject({ code: FILES_ERRORS.trashFailed });
+        expect(readFileSync(item, 'utf8')).toBe('stay');
+      });
+    });
+
+    // The script's own check skipped: the progress sink alone stops the delete for good.
+    it(
+      'the sink alone aborts a delete the shell would not recycle',
+      { timeout: 120_000 },
+      async () => {
+        const root = tmpProject();
+        const item = put(root, 'b.txt', 'stay');
+        const sinkOnly = RECYCLER_PS.replace('$why = [TgRecycler]::Why($item, $size)', "$why = ''");
+        expect(sinkOnly).not.toBe(RECYCLER_PS);
+        await withBinOff(root, async () => {
+          const r = spawnSync(
+            WINDOWS_POWERSHELL(system),
+            powershellArgs('recycle', item, 4, sinkOnly),
+            {
+              encoding: 'utf8',
+            },
+          );
+          expect({ code: r.status, err: r.stderr }).toEqual({
+            code: 3,
+            err: "the Recycle Bin can't take it",
+          });
+          expect(readFileSync(item, 'utf8')).toBe('stay');
+        });
+      },
+    );
+  },
+);
+
 // The real thing, on the macOS runner: NSFileManager through osascript.
 describe.runIf(process.platform === 'darwin')('the macOS Trash, for real', () => {
   it('takes a file, with the path as an argument', { timeout: 60_000 }, async () => {
@@ -430,4 +554,33 @@ describe.runIf(process.platform === 'darwin')('the macOS Trash, for real', () =>
     await trashItem(item);
     expect(existsSync(item)).toBe(false);
   });
+
+  it('takes a folder', { timeout: 60_000 }, async () => {
+    const root = tmpProject();
+    put(root, 'old/deep/a.txt', 'bye');
+    await trashItem(path.join(root, 'old'));
+    expect(existsSync(path.join(root, 'old'))).toBe(false);
+    expect(existsSync(root)).toBe(true);
+  });
+
+  it(
+    'a link to a folder outside is deleted as the link, its target and files untouched',
+    { timeout: 60_000 },
+    async () => {
+      const root = tmpProject();
+      const elsewhere = tmpProject('tg-elsewhere-');
+      put(elsewhere, 'keep.txt', 'K');
+      put(elsewhere, 'deep/also.txt', 'A');
+      symlinkSync(elsewhere, path.join(root, 'out'), 'dir');
+      expect(await deletePath(root, 'out', { dryRun: true })).toEqual({ trashed: false });
+      await expect(deletePath(root, 'out', { trash: true })).rejects.toMatchObject({
+        code: FILES_ERRORS.trashFailed,
+      });
+      expect(lstatSync(path.join(root, 'out')).isSymbolicLink()).toBe(true);
+      expect(await deletePath(root, 'out', { trash: false })).toEqual({ trashed: false });
+      expect(existsSync(path.join(root, 'out'))).toBe(false);
+      expect(readFileSync(path.join(elsewhere, 'keep.txt'), 'utf8')).toBe('K');
+      expect(readFileSync(path.join(elsewhere, 'deep', 'also.txt'), 'utf8')).toBe('A');
+    },
+  );
 });

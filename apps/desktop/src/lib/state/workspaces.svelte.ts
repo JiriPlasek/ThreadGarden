@@ -332,7 +332,8 @@ export class Workspace {
    * that tab's path). The tabs whose new place is free move at once (the
    * machine's notice that the old path is gone then finds none); one whose
    * new place holds a tab (a file deleted on disk, no edits) waits for
-   * `commit`, after the machine renamed, and that tab gives way then. `undo`
+   * `commit`, after the machine renamed, and that tab gives way then (one
+   * edited meanwhile stays, the moving tab left at its old path). `undo`
    * (the rename failed) puts back exactly what moved. Remembered.
    */
   movePaths = (from: string, to: string): TabMove | { blocked: string } => {
@@ -366,6 +367,8 @@ export class Workspace {
     return {
       commit: () => {
         for (const m of later) {
+          // Edited meanwhile: that tab stays, and so does the one that would replace it.
+          if (this.dirty(m.nextId)) continue;
           this.docs.delete(m.nextId);
           this.diffs.delete(m.nextId);
           this.retarget(m.id, m.nextId, m.next);

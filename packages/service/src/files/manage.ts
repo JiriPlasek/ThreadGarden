@@ -18,7 +18,7 @@ import { ServiceError } from '../errors.js';
 import { checkWindowsNames } from './names.js';
 import { linkMove } from './no-replace.js';
 import { fsFailure, isInside, relSegments } from './project-path.js';
-import { binFor, isWindowsItem, moveToBin, trashItem, type TrashEnv } from './trash.js';
+import { binFor, LINK, moveToBin, trashItem, type TrashEnv } from './trash.js';
 
 /** Where the chat's machine is (tests: another platform). */
 export type ManageOptions = {
@@ -215,8 +215,9 @@ export type DeleteOptions = {
 
 /**
  * Deletes `rel` (a file, or a folder with its contents): to the bin, or for
- * good (see `trash`). A link goes as the link; on Windows it is removed
- * directly, since the shell's bin may follow a link to a folder. On a Windows
+ * good (see `trash`). A link never goes to a bin (macOS's Trash and Windows'
+ * shell may follow one to a folder): it is removed as the link, for good,
+ * and `trash: true` on one is `TRASH_FAILED`. On a Windows
  * disk a path through a name Windows reads differently (`...`, `a.`) is
  * refused: the shell would act on another item.
  */
@@ -233,22 +234,18 @@ export const deletePath = async (
   });
   const item = await itemOf(cwd, rel);
   const st = await lstatOf(item.abs, item.rel);
-  const windowsLink = st.isSymbolicLink() && isWindowsItem(item.abs, env);
+  const link = st.isSymbolicLink();
   if (opts.dryRun) {
-    if (windowsLink) return { trashed: false };
+    if (link) return { trashed: false };
     return { trashed: (await binFor(item.abs, env)) !== null };
   }
   if (opts.trash === true) {
-    if (windowsLink) {
-      throw new ServiceError(
-        FILES_ERRORS.trashFailed,
-        "It couldn't go to the bin: a link can't go to the Recycle Bin",
-      );
-    }
+    if (link)
+      throw new ServiceError(FILES_ERRORS.trashFailed, `It couldn't go to the bin: ${LINK}`);
     await trashItem(item.abs, env);
     return { trashed: true };
   }
-  if (opts.trash === undefined && !windowsLink) {
+  if (opts.trash === undefined && !link) {
     const bin = await binFor(item.abs, env);
     if (bin) {
       await moveToBin(item.abs, bin, env);

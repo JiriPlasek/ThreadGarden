@@ -1339,21 +1339,27 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   act on another item (`...` is its folder). The dry run says whether the bin
   would take the item: the Recycle Bin through Windows PowerShell by its full
   path, the path passed as an encoded argument (not a network drive, not off
-  by its setting or the `NoRecycleFiles` policy, the item within its size, the
-  bin's settings readable); `~/.Trash` or a volume's `.Trashes/<uid>` on macOS;
+  by its setting or the `NoRecycleFiles` policy, the item within its size; a
+  drive whose bin can't be told is tried, the sink keeping it a recycle);
+  `~/.Trash` or a volume's `.Trashes/<uid>` on macOS;
   the freedesktop trash on Linux only when it already exists on the item's
   filesystem. The delete then does what the confirm said. `trash: true` goes
   to the bin or fails with `TRASH_FAILED`: on Windows `IFileOperation` with
   recycling asked and no UI, a progress sink aborting any delete that isn't a
   recycle, and a path `GetFullPath` would change refused; on macOS
   `NSFileManager trashItemAtURL` in a JXA script through `/usr/bin/osascript`
-  (Put Back works, no Full Disk Access needed). `trash: false` deletes for
-  good. The app answers a `TRASH_FAILED` with a second question ("The bin
+  (Put Back works, no Full Disk Access needed; whether it's a folder is passed,
+  never read from the disk). A link never goes to a bin, on any system (the
+  Trash or the shell may follow one to a folder outside): the dry run says
+  "for good", `trash: true` is `TRASH_FAILED`, and `rm` removes the link
+  only. `trash: false` deletes for good. The app answers a `TRASH_FAILED` with a second question ("The bin
   refused: … Delete … for good?") before it sends `trash: false`. After each action the
   watched files at those paths are told at once (`FileWatches.touch`) and the
   file index forgets the folder. In the app, the tree's menu
   (`FileTreeMenu.svelte`) and in-place name fields; this chat's tabs follow a
-  rename (unsaved edits too) and close on a delete, after a confirm that names
+  rename (unsaved edits too; a clean tab at the new place gives way only after
+  the machine renamed, and not if it got edits meanwhile) and close on a
+  delete, after a confirm that names
   any unsaved file (`files/file-actions.ts`). On the phone, a long press opens
   the same items as a sheet.
 - **UI**: a Files button next to Activity (Ctrl+Shift+E, Cmd+Shift+E on macOS) opens the Files

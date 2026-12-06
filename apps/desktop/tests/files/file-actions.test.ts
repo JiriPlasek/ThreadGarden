@@ -147,6 +147,26 @@ describe('retargetTabs', () => {
     expect(w.doc('file:b.ts')!.path).toBe('b.ts');
   });
 
+  it('a tab at the new place edited while the machine renamed is kept, and the moving tab stays put', async () => {
+    const { f, w } = setup();
+    f.files.set('a.ts', 'a\n');
+    f.files.set('b.ts', 'old b\n');
+    const a = await openRead(w, 'a.ts');
+    const b = await openRead(w, 'b.ts');
+    const docA = w.doc(a)!;
+    const docB = w.doc(b)!;
+    const move = retargetTabs(w, 'a.ts', 'b.ts');
+    if ('blocked' in move) throw new Error('blocked');
+    docB.edit('typed meanwhile\n');
+    move.commit();
+    expect(w.tabs.map((t) => t.id)).toEqual(['chat', a, b]);
+    expect(w.doc(b)).toBe(docB);
+    expect(String(docB.text)).toBe('typed meanwhile\n');
+    expect(w.doc(a)).toBe(docA);
+    expect(docA.path).toBe('a.ts');
+    expect(String(docA.text)).toBe('a\n');
+  });
+
   it('a failed rename puts back exactly what moved, and only that', async () => {
     const { f, w } = setup();
     f.files.set('a/x.ts', 'x\n');
