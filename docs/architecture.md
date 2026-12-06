@@ -1328,18 +1328,28 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   0.15.2, no protocol bump; design
   `docs/superpowers/specs/2026-12-06-file-actions-design.md`): `files.rename`,
   `files.delete` (with `dryRun`, which only says whether the item would go to
-  the bin) and `files.mkdir`. The item is the link itself for a link: its
-  folder is resolved and must be inside the chat's, and the chat's folder
-  itself is never a target (`OUTSIDE_PROJECT`). A rename never overwrites
-  (`EXISTS`; a change of case only is allowed). Delete goes to the bin where
-  there is one for the item: the Recycle Bin through Windows PowerShell by its
-  full path, the path passed as an encoded argument, with the shell's dialogs
-  off and only after checking the bin would keep it (not a network drive, the
-  bin on, the item within its size), also from WSL for `/mnt/<letter>/…`;
-  `~/.Trash` or a volume's `.Trashes/<uid>` on macOS; the freedesktop trash on
-  Linux only when it already exists on the item's filesystem. Otherwise the
-  delete is for good, and the confirm says so. A bin that refuses is
-  `TRASH_FAILED`, never a silent permanent delete. After each action the
+  the bin, and `trash`, what the confirm promised) and `files.mkdir`. The item
+  is the link itself for a link: its folder is resolved and must be inside the
+  chat's, and the chat's folder itself is never a target (`OUTSIDE_PROJECT`).
+  A rename never overwrites (`EXISTS`; a change of case only is allowed): a
+  file moves by a hard link, which fails when the name is taken. On a Windows
+  disk (Windows, or WSL for `/mnt/<letter>/…`) a new name Windows wouldn't keep
+  as typed (a trailing dot or space, a colon, a device name) is
+  `INVALID_NAME` (`names.ts`), and so is a delete through one: the shell would
+  act on another item (`...` is its folder). The dry run says whether the bin
+  would take the item: the Recycle Bin through Windows PowerShell by its full
+  path, the path passed as an encoded argument (not a network drive, not off
+  by its setting or the `NoRecycleFiles` policy, the item within its size, the
+  bin's settings readable); `~/.Trash` or a volume's `.Trashes/<uid>` on macOS;
+  the freedesktop trash on Linux only when it already exists on the item's
+  filesystem. The delete then does what the confirm said. `trash: true` goes
+  to the bin or fails with `TRASH_FAILED`: on Windows `IFileOperation` with
+  recycling asked and no UI, a progress sink aborting any delete that isn't a
+  recycle, and a path `GetFullPath` would change refused; on macOS
+  `NSFileManager trashItemAtURL` in a JXA script through `/usr/bin/osascript`
+  (Put Back works, no Full Disk Access needed). `trash: false` deletes for
+  good. The app answers a `TRASH_FAILED` with a second question ("The bin
+  refused: … Delete … for good?") before it sends `trash: false`. After each action the
   watched files at those paths are told at once (`FileWatches.touch`) and the
   file index forgets the folder. In the app, the tree's menu
   (`FileTreeMenu.svelte`) and in-place name fields; this chat's tabs follow a

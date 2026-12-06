@@ -357,3 +357,30 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Status:** open; seen once, locally.
 - **Do:** run it alone. If it fails in CI, look for a missing wait after the
   click rather than a bug.
+
+## macOS: `files-handlers.test.ts` "tells about the Changed list's files too"
+
+- **Test and job:** `packages/service/test/server/files-handlers.test.ts`
+  "tells about the Changed list's files too (files.watch's changed)", in
+  `check (macos-latest)`.
+- **Symptom:** `Error: eventually: timed out` (`test/e2e/ws-client.ts:95`):
+  the change to a file in the Changed list never arrived as `files.changed`.
+- **Seen on:** PR #143 (`feat/file-actions`, 77e27b03, 2026-12-06). The test
+  is older than the branch, which doesn't change its path; the rerun passed.
+- **Cause (likely):** the same as the `watch.test.ts` entry above: macOS's
+  file events (FSEvents) come late or merged on a busy runner.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give the watch a moment to be
+  live before the write, as for `watch.test.ts`.
+
+## Windows: `update/github.test.ts` "one budget covers the redirects too"
+
+- **Test and job:** `packages/service/test/update/github.test.ts` >
+  timeouts > "one budget covers the redirects too", in
+  `check (windows-latest)`.
+- **Symptom:** `Error: Test timed out in 15000ms.`
+- **Seen on:** PR #143 (`feat/file-actions`, 77e27b03, 2026-12-06), a change
+  that doesn't touch the updater; the rerun passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, see whether the local test
+  server is slow to answer on the Windows runner before raising the limit.
