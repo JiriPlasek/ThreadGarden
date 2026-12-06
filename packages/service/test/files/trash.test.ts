@@ -21,6 +21,7 @@ import {
   OSASCRIPT,
   osascriptArgs,
   powershellArgs,
+  psError,
   RECYCLER_PS,
   trashItem,
   WINDOWS_POWERSHELL,
@@ -322,10 +323,26 @@ describe('the Windows Recycle Bin', () => {
     });
   });
 
+  // What the Windows runner's PowerShell wrote: its progress, as CLIXML, around the reason.
+  it('the reason comes without the CLIXML PowerShell may put around it', async () => {
+    const stderr =
+      '#< CLIXML\r\nthe Recycle Bin can\'t take it<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><MS><PR N="Record"><AV>Preparing modules for first use.</AV></PR></MS></Obj></Objs>';
+    const run = vi.fn<Run>(async () => ({ code: 3, stdout: '', stderr }));
+    const bin = { kind: 'windows', exe: 'C:\\ps.exe', path: 'C:\\a.txt', size: 3 } as const;
+    await expect(
+      moveToBin('C:\\a.txt', bin, envOf({ platform: 'win32', run })),
+    ).rejects.toMatchObject({
+      code: FILES_ERRORS.trashFailed,
+      message: "It couldn't go to the bin: the Recycle Bin can't take it",
+    });
+  });
+
   it('the script refuses a path Windows reads differently, and recycles only', () => {
     const args = powershellArgs('recycle', 'C:\\a.txt', 1);
     expect(args).toContain('-Sta');
     const { script } = decoded(args);
+    // No progress records (they come as CLIXML on stderr).
+    expect(script).toContain("$ProgressPreference = 'SilentlyContinue'");
     expect(script).toContain('[IO.Path]::GetFullPath($item) -cne $item');
     // IFileOperation, no UI, recycling asked; a delete that isn't a recycle is aborted.
     expect(script).toContain('ITgFileOperation');
@@ -535,7 +552,10 @@ describe.runIf(process.platform === 'win32' && !!process.env.CI)(
               encoding: 'utf8',
             },
           );
-          expect({ code: r.status, err: r.stderr }).toEqual({
+          expect({
+            code: r.status,
+            err: psError({ code: r.status, stdout: r.stdout, stderr: r.stderr }),
+          }).toEqual({
             code: 3,
             err: "the Recycle Bin can't take it",
           });

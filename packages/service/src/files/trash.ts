@@ -310,6 +310,7 @@ public static class TgRecycler {
  * item); 4: Windows refused; 1: the script failed.
  */
 export const RECYCLER_PS = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 try {
   $mode = [string]$args[0]; $item = [string]$args[1]; $size = [long]$args[2]
   if ([IO.Path]::GetFullPath($item) -cne $item) {
@@ -368,10 +369,16 @@ export const powershellArgs = (
   ];
 };
 
-/** The readable part of PowerShell's error output. */
-const psError = (r: RunResult): string =>
-  r.stderr.replace(/\s+/g, ' ').trim() ||
-  (r.code === null ? 'PowerShell was stopped' : `PowerShell exited with ${r.code}`);
+/**
+ * The readable part of PowerShell's error output, without the CLIXML it may
+ * wrap around it (`#< CLIXML`, then `<Objs …>` records such as progress).
+ */
+export const psError = (r: RunResult): string =>
+  r.stderr
+    .replace(/#< CLIXML/g, '')
+    .replace(/<Objs[\s\S]*?<\/Objs>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim() || (r.code === null ? 'PowerShell was stopped' : `PowerShell exited with ${r.code}`);
 
 /** Whether `abs` goes to the Windows Recycle Bin (Windows, or WSL on a Windows drive). */
 export const isWindowsItem = (abs: string, given: Partial<TrashEnv> = {}): boolean => {

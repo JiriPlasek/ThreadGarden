@@ -384,3 +384,17 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Status:** open; seen once.
 - **Do:** rerun the failed job. If it repeats, see whether the local test
   server is slow to answer on the Windows runner before raising the limit.
+
+## macOS: core `back_off_grows_to_60_s_and_a_network_change_resets_it` (Rust)
+
+- **Test and job:** `apps/desktop/src-tauri/core/tests/alerts.rs`
+  `back_off_grows_to_60_s_and_a_network_change_resets_it`, in
+  `rust (macos-latest)`.
+- **Symptom:** the panic at `tests/alerts.rs:528` printed `155.411083ms`:
+  the attempt after a network change came later than the 100 ms the test
+  allows.
+- **Seen on:** PR #143 (`feat/file-actions`, 7eed95d5, 2026-12-06), a change
+  that doesn't touch the core's alerts.
+- **Cause (likely):** a busy runner; the test measures wall-clock time.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give "at once" more room on CI.
