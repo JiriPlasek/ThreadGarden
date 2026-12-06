@@ -116,6 +116,7 @@ describe('startService', () => {
         'files',
         'files-format',
         'files-resolve',
+        'files-definition',
         'files-blame',
       ],
     });

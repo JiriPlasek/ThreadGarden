@@ -28,6 +28,7 @@ import {
 } from '@codemirror/view';
 import { currentPlatform } from '../shortcuts';
 import { addToChatKeymap } from './add-to-chat-key';
+import { definitionKeys } from './definition';
 import {
   blameCopy,
   blameCore,
@@ -86,6 +87,11 @@ export type EditorOptions = {
   onCursor: (line: number, column: number) => void;
   /** Add to chat (Alt+K, ⌥⌘K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
+  /** Go to definition (F12, Ctrl/⌘-click) of the name at a 1-based line and column. */
+  onDefinition?: (line: number, column: number) => void;
+  /** Back and forward through the jumps (Alt+←/→; Ctrl+- and Ctrl+Shift+- on macOS). */
+  onBack?: () => void;
+  onForward?: () => void;
   /** Blame at the end of the cursor's line (the setting); default: on. */
   blameInline?: boolean;
   /** The blame gutter (the tab's Blame toggle); default: off. */
@@ -97,6 +103,8 @@ export type EditorOptions = {
 export type EditorHandle = {
   /** Scrolls lines `from`…`to` (1-based, kept to the file) into the middle and selects them. */
   revealLines: (from: number, to: number) => void;
+  /** Puts the cursor at a 1-based line and column (kept to the file), scrolled into the middle. */
+  revealAt: (line: number, column: number) => void;
   /** What Add to chat sends: the selection, or the cursor's line. */
   selectedLines: () => LineSelection;
   /** Shows new text (a reload, Revert), keeping the scroll position; undo history starts over. */
@@ -234,6 +242,16 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       }),
     ),
     addToChatKeymap(() => callbacks.onAddToChat),
+    Prec.highest(
+      definitionKeys(
+        () => ({
+          definition: callbacks.onDefinition,
+          back: callbacks.onBack,
+          forward: callbacks.onForward,
+        }),
+        currentPlatform(),
+      ),
+    ),
     blameCopy((text) =>
       callbacks.copyText ? callbacks.copyText(text) : navigator.clipboard.writeText(text),
     ),
@@ -294,6 +312,15 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       view.dispatch({
         selection: { anchor: first.from, head: last.to },
         effects: EditorView.scrollIntoView(first.from, { y: 'center' }),
+      });
+    },
+    revealAt: (lineNumber, column) => {
+      const doc = view.state.doc;
+      const line = doc.line(Math.min(Math.max(1, lineNumber), doc.lines));
+      const pos = Math.min(line.from + Math.max(column - 1, 0), line.to);
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: 'center' }),
       });
     },
     selectedLines: () => selectedIn(view),
@@ -377,6 +404,9 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         onSwitcher: () => {},
         onCursor: () => {},
         onAddToChat: undefined,
+        onDefinition: undefined,
+        onBack: undefined,
+        onForward: undefined,
         copyText: undefined,
       };
       view.destroy();

@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** A file to choose: at a line, with that line's text, where known. */
-  export type FilePickItem = { path: string; line?: number; preview?: string };
+  export type FilePickItem = { path: string; line?: number; column?: number; preview?: string };
 
   let pickers = 0;
 </script>

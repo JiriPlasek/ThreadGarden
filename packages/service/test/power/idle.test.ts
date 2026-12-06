@@ -419,6 +419,7 @@ describe('power on a service', () => {
       'files',
       'files-format',
       'files-resolve',
+      'files-definition',
       'files-blame',
       'power',
     ]);
@@ -439,6 +440,7 @@ describe('power on a service', () => {
       'files',
       'files-format',
       'files-resolve',
+      'files-definition',
       'files-blame',
     ]);
     await d.close();
@@ -493,6 +495,7 @@ describe('power on a service', () => {
         'files',
         'files-format',
         'files-resolve',
+        'files-definition',
         'files-blame',
       ]);
       const power = await svc.router.dispatch(

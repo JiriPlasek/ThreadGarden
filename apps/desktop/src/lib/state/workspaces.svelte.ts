@@ -2,6 +2,7 @@ import { FILE_WATCH_MAX, type BaselineSource } from '@threadgarden/protocol';
 import { DiffDoc } from '../files/diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
+import { JumpHistory } from '../files/jump-history';
 import { supportsFiles, supportsFilesBlame, supportsFilesFormat } from '../projects';
 import { quietly, type Api } from './api';
 import { machineAway, type MachinesState } from './machines.svelte';
@@ -146,8 +147,11 @@ export const namesText = (names: string[]): string => {
   return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
 };
 
-/** Lines of a file to bring into view and mark (a file opened from the chat). */
-export type LineRange = { line: number; endLine?: number };
+/**
+ * Lines of a file to bring into view and mark (a file opened from the chat);
+ * with `column`, the cursor goes to that line and column instead (a definition).
+ */
+export type LineRange = { line: number; endLine?: number; column?: number };
 
 /**
  * One chat's own tabs in editor groups (editor groups spec §1, inside a
@@ -166,6 +170,11 @@ export class Workspace {
   watched: string[] = [];
   /** The Changed list's paths last sent in `files.watch` (`changed`). */
   watchedListed: string[] = [];
+  /**
+   * The chat's way back and forward through its jumps to definitions: here,
+   * so it outlives the chat view (made again on each chat-tab switch).
+   */
+  readonly jumps = new JumpHistory();
   /** Its side panel (`WorkspacesState.panelOf`); undefined until it has one. */
   panel = $state<SidePanel | undefined>(undefined);
 
@@ -249,7 +258,11 @@ export class Workspace {
    */
   openFromChat = (tab: NewTab, at?: LineRange): string => {
     const id = this.open(tab, { group: this.lastEditorGroup ?? this.layout.groupOf(CHAT_TAB)! });
-    if (at && tab.kind === 'file') this.docs.get(id)?.revealLines(at.line, at.endLine);
+    const doc = at && tab.kind === 'file' ? this.docs.get(id) : undefined;
+    if (at && doc) {
+      if (at.column !== undefined) doc.revealAt(at.line, at.column);
+      else doc.revealLines(at.line, at.endLine);
+    }
     return id;
   };
 

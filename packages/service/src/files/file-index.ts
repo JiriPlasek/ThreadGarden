@@ -372,6 +372,12 @@ export class FileIndex {
     return found;
   }
 
+  /** Every file of the listing (the same one `suggest` ranks), folders left out. */
+  async files(cwd: string): Promise<string[]> {
+    const listing = await this.listing(cwd);
+    return listing ? listing.entries.flatMap((e) => (e.dir ? [] : [e.path])) : [];
+  }
+
   private async listing(cwd: string): Promise<Listing | null> {
     const key = cacheKey(cwd, this.platform);
     const hit = this.cache.get(key);

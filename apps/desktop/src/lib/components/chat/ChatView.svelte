@@ -33,6 +33,7 @@
     supportsMcpConfig,
     supportsCodexFork,
     supportsFiles,
+    supportsFilesDefinition,
     supportsFilesResolve,
     supportsShell,
   } from '#lib/projects.js';
@@ -80,6 +81,8 @@
   import { locate, setChatFiles, type OpenTarget } from './files-context';
   import FilePicker, { type FilePickItem } from '#lib/components/files/FilePicker.svelte';
   import { editorFocus } from '#lib/files/editor-focus.svelte.js';
+  import { askDefinition, type DefinitionAsk } from '#lib/files/definition-ask.js';
+  import type { Place } from '#lib/files/jump-history.js';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { forkableMessages } from './forkable';
@@ -1065,13 +1068,17 @@
     return null;
   };
 
-  /** Files to choose one of (a link several files end with), while the picker shows. */
+  /** Files to choose one of (a link several files end with, a name defined in several places). */
   let picking = $state.raw<{
     items: FilePickItem[];
+    title?: string;
     more?: number;
     open: (item: FilePickItem) => void;
   } | null>(null);
-  /** Clicks on links and cards: only the latest one's answer opens a file or a picker. */
+  /**
+   * Clicks on links and cards, and asks for definitions: only the latest
+   * one's answer opens a file or a picker.
+   */
   let chatClicks = 0;
   // Another chat in this view: answers still on the way, and a picker, were the last one's.
   $effect(() => {
@@ -1081,6 +1088,49 @@
       picking = null;
     };
   });
+
+  // ── go to definition (desktop) ──────────────────────────────────────────
+
+  /** Shows a place of the chat's files: its tab comes forward with the cursor there. */
+  const showPlace = (to: Place): void => {
+    openTab({ kind: 'file', path: to.path }, { line: to.line, column: to.column });
+  };
+
+  /** F12 or Ctrl/⌘-click in a file tab: one place opens, several are offered, or a note. */
+  const goToDefinition = async (ask: DefinitionAsk): Promise<string | null> => {
+    const click = ++chatClicks;
+    const chatId = sessionId;
+    const outcome = await askDefinition(scope.api, sessionId, ask, {
+      supported: supportsFilesDefinition(entry),
+      machineName,
+    });
+    // A later ask, or another chat by now: this answer is stale.
+    if (click !== chatClicks || chatId !== sessionId) return null;
+    if ('note' in outcome) return outcome.note;
+    const from: Place = { path: ask.path, line: ask.line, column: ask.column };
+    const jump = (to: Place): void => {
+      workspace.jumps.jumped(from);
+      showPlace(to);
+    };
+    if ('open' in outcome) jump(outcome.open);
+    else {
+      picking = {
+        items: outcome.pick,
+        title: `Definitions of ${ask.name ?? 'this'}`,
+        open: (item) => jump({ path: item.path, line: item.line ?? 1, column: item.column ?? 1 }),
+      };
+    }
+    return null;
+  };
+
+  const goBack = (here: Place): void => {
+    const to = workspace.jumps.back(here);
+    if (to) showPlace(to);
+  };
+  const goForward = (here: Place): void => {
+    const to = workspace.jumps.forward(here);
+    if (to) showPlace(to);
+  };
 
   /**
    * Add to chat (a file or diff tab): the lines become a badge in this chat's
@@ -1308,6 +1358,9 @@
           onClose={() => void workspace.close(id)}
           focused={() => !tabs.inUnfocusedPane(ref) && workspace.active === id}
           onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
+          onDefinition={isPhone ? undefined : goToDefinition}
+          onBack={goBack}
+          onForward={goForward}
         />
       {/if}
     {:else if t.kind === 'diff'}
@@ -1851,6 +1904,7 @@
 {#if picking}
   <FilePicker
     items={picking.items}
+    title={picking.title}
     more={picking.more}
     onPick={(item) => {
       const open = picking?.open;
