@@ -1,5 +1,5 @@
 /** files.* against the real service wiring, a fake adapter and a real temp project. */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
@@ -10,13 +10,14 @@ import {
   FILES_FORMAT_CAPABILITY,
   FILES_RESOLVE_CAPABILITY,
   FILES_DEFINITION_CAPABILITY,
+  FILES_MANAGE_CAPABILITY,
   PROTOCOL_VERSION,
   type FileChanges,
   type FileBlame,
   type FileContent,
   type FileListing,
 } from '@threadgarden/protocol';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Definitions } from '../../src/files/definition.js';
 import { FileIndex } from '../../src/files/file-index.js';
 import { ChatFiles } from '../../src/files/changes.js';
@@ -86,6 +87,7 @@ describe('files.* in the service', () => {
     expect(hello.machine.capabilities).toContain(FILES_RESOLVE_CAPABILITY);
     expect(hello.machine.capabilities).toContain(FILES_DEFINITION_CAPABILITY);
     expect(hello.machine.capabilities).toContain(FILES_BLAME_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(FILES_MANAGE_CAPABILITY);
   });
 
   it('finds where a name is defined, in the unsaved text or the saved file', async () => {
@@ -458,5 +460,151 @@ describe('files.watch and the connection', () => {
     closers[0]!();
     expect(watches.watchedFolders()).toEqual([]);
     watches.close();
+  });
+});
+
+describe('files.rename, files.delete and files.mkdir (files-manage)', () => {
+  /** The handlers on a router, a real project, and one connection watching files. */
+  const setup = (root: string, platform: NodeJS.Platform = 'linux') => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(FILE_TABLES);
+    const watches = new FileWatches({
+      resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
+    });
+    const index = new FileIndex();
+    const invalidate = vi.spyOn(index, 'invalidate');
+    const router = new Router();
+    registerFileHandlers(router, {
+      index,
+      files: {
+        cwdOf: async () => root,
+        chatFiles: new ChatFiles({
+          store: new FilesStore(db),
+          transcripts: { main: async () => [] },
+          now: () => T0,
+        }),
+        watches,
+        definitions: new Definitions({ index: new FileIndex() }),
+        // No bin: a headless Linux server.
+        trash: { platform, home: tmpProject('tg-home-') },
+      },
+    });
+    const sent: { event: string; data: unknown }[] = [];
+    const ctx: HandlerCtx = {
+      clientId: 'c1',
+      origin: 'remote',
+      deviceId: 'd',
+      send: (e) => void sent.push(e as { event: string; data: unknown }),
+      onClose: () => {},
+    };
+    let id = 0;
+    const call = (method: string, params: Record<string, unknown>) =>
+      router.dispatch({ id: ++id, method, params: { sessionId: 's', ...params } } as never, ctx);
+    const notices = () => sent.filter((e) => e.event === 'files.changed').map((e) => e.data);
+    return { call, notices, invalidate, close: () => watches.close() };
+  };
+
+  it('renames, telling the watchers of the old path at once, and forgets the file list', async () => {
+    const root = tmpProject();
+    put(root, 'src/a.ts', 'A');
+    put(root, 'b.ts', 'B');
+    const t = setup(root);
+    await t.call('files.watch', { paths: ['src/a.ts', 'b.ts'] });
+    expect(await t.call('files.rename', { from: 'src', to: 'lib' })).toMatchObject({ result: {} });
+    expect(readFileSync(join(root, 'lib', 'a.ts'), 'utf8')).toBe('A');
+    expect(t.notices()).toEqual([{ sessionId: 's', path: 'src/a.ts', version: null }]);
+    expect(t.invalidate).toHaveBeenCalledWith(root);
+    t.close();
+  });
+
+  it('never overwrites: EXISTS', async () => {
+    const root = tmpProject();
+    put(root, 'a.ts', 'A');
+    put(root, 'b.ts', 'B');
+    const t = setup(root);
+    expect(await t.call('files.rename', { from: 'a.ts', to: 'b.ts' })).toMatchObject({
+      error: { code: FILES_ERRORS.exists },
+    });
+    expect(readFileSync(join(root, 'b.ts'), 'utf8')).toBe('B');
+    t.close();
+  });
+
+  it('deletes (for good without a bin), and dryRun only says where it would go', async () => {
+    const root = tmpProject();
+    put(root, 'a.ts', 'A');
+    const t = setup(root);
+    await t.call('files.watch', { paths: ['a.ts'] });
+    expect(await t.call('files.delete', { path: 'a.ts', dryRun: true })).toMatchObject({
+      result: { trashed: false },
+    });
+    expect(existsSync(join(root, 'a.ts'))).toBe(true);
+    expect(t.notices()).toEqual([]);
+    expect(await t.call('files.delete', { path: 'a.ts' })).toMatchObject({
+      result: { trashed: false },
+    });
+    expect(existsSync(join(root, 'a.ts'))).toBe(false);
+    expect(t.notices()).toEqual([{ sessionId: 's', path: 'a.ts', version: null }]);
+    t.close();
+  });
+
+  it("refuses the chat's folder itself", async () => {
+    const root = tmpProject();
+    put(root, 'a.ts');
+    const t = setup(root);
+    for (const [method, params] of [
+      ['files.delete', { path: '' }],
+      ['files.rename', { from: '.', to: 'x' }],
+      ['files.mkdir', { path: '' }],
+    ] as const) {
+      expect(await t.call(method, params), method).toMatchObject({
+        error: { code: FILES_ERRORS.outsideProject },
+      });
+    }
+    expect(readdirSync(root)).toEqual(['a.ts']);
+    t.close();
+  });
+
+  it('trash: true is TRASH_FAILED without a bin, and nothing is deleted', async () => {
+    const root = tmpProject();
+    put(root, 'a.ts', 'A');
+    const t = setup(root);
+    expect(await t.call('files.delete', { path: 'a.ts', trash: true })).toMatchObject({
+      error: { code: FILES_ERRORS.trashFailed },
+    });
+    expect(readFileSync(join(root, 'a.ts'), 'utf8')).toBe('A');
+    expect(await t.call('files.delete', { path: 'a.ts', trash: false })).toMatchObject({
+      result: { trashed: false },
+    });
+    expect(existsSync(join(root, 'a.ts'))).toBe(false);
+    t.close();
+  });
+
+  it('on a Windows disk, a new file, folder or name Windows would not keep is INVALID_NAME', async () => {
+    const root = tmpProject();
+    put(root, 'a.ts', 'A');
+    const t = setup(root, 'win32');
+    for (const [method, params] of [
+      ['files.write', { path: 'notes.', content: '', version: null }],
+      ['files.write', { path: 'aux.md', content: '', version: null }],
+      ['files.mkdir', { path: 'dir ' }],
+      ['files.rename', { from: 'a.ts', to: 'a.ts.' }],
+    ] as const) {
+      expect(await t.call(method, params), method).toMatchObject({
+        error: { code: FILES_ERRORS.invalidName },
+      });
+    }
+    expect(readdirSync(root)).toEqual(['a.ts']);
+    t.close();
+  });
+
+  it('makes a folder with its parents; EXISTS when taken', async () => {
+    const root = tmpProject();
+    const t = setup(root);
+    expect(await t.call('files.mkdir', { path: 'a/b' })).toMatchObject({ result: {} });
+    expect(existsSync(join(root, 'a', 'b'))).toBe(true);
+    expect(await t.call('files.mkdir', { path: 'a/b' })).toMatchObject({
+      error: { code: FILES_ERRORS.exists },
+    });
+    t.close();
   });
 });

@@ -1,3 +1,6 @@
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
 import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
@@ -795,4 +798,78 @@ test('the phone layout runs a command and stops it with the button', async ({ pa
   }).toPass({ timeout: 15_000 });
   await expect(block).toContainText('Stopped ·');
   await expect(block.getByRole('button', { name: 'Stop' })).toHaveCount(0);
+});
+
+/** Holds a finger on `target` for `ms` (Playwright's touchscreen only taps). */
+const longPress = async (page: Page, target: Locator, ms = 700): Promise<void> => {
+  const box = (await target.boundingBox())!;
+  const point = { x: box.x + Math.min(40, box.width / 2), y: box.y + box.height / 2 };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await page.waitForTimeout(ms);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+};
+
+test('a long press on a file opens its actions; Back closes them, and Rename renames', async ({
+  page,
+}) => {
+  // A real folder on this disk for a new chat on Ubuntu (the remote mock runs here).
+  const dir = await mkdtemp(path.join(tmpdir(), 'tg-phone-files-'));
+  await writeFile(path.join(dir, 'notes.md'), '# Notes\n');
+  const { sessionId } = await remoteCall<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Look at the notes',
+  });
+  try {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await openPhone(page);
+    await places(page)
+      .getByRole('group', { name: MACHINE })
+      .getByRole('button', { name: new RegExp(path.basename(dir)) })
+      .tap();
+    await (await chatRow(page, sessionId)).tap();
+    await expect(composer(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Chat state' }).tap();
+    await page.getByRole('menuitem', { name: 'Show files' }).tap();
+    const files = page.getByRole('dialog', { name: 'Files' });
+    const notes = files.getByRole('treeitem', { name: 'notes.md' });
+    await expect(notes).toBeVisible();
+    // The header's menu has let go of the page (it holds pointer events while it closes).
+    await expect(page.locator('body')).not.toHaveCSS('pointer-events', 'none');
+
+    await longPress(page, notes);
+    const sheet = page.getByRole('dialog', { name: 'notes.md' });
+    await expect(sheet.getByRole('menuitem', { name: 'Rename…' })).toBeVisible();
+    await expect(sheet.getByRole('menuitem', { name: /^Reveal/ })).toHaveCount(0);
+    const shots = process.env.THREADGARDEN_E2E_SHOTS;
+    if (shots) await page.screenshot({ path: `${shots}/phone-file-actions.png` });
+    // Back closes the sheet first; the files stay.
+    await page.goBack();
+    await expect(sheet).toHaveCount(0);
+    await expect(notes).toBeVisible();
+
+    await longPress(page, notes);
+    await sheet.getByRole('menuitem', { name: 'Rename…' }).tap();
+    const name = files.getByRole('textbox', { name: 'New name for notes.md' });
+    await expect(name).toBeFocused();
+    await name.fill('ideas.md');
+    await name.press('Enter');
+    await expect(files.getByRole('treeitem', { name: 'ideas.md' })).toBeVisible();
+    await expect
+      .poll(() =>
+        stat(path.join(dir, 'ideas.md')).then(
+          () => true,
+          () => false,
+        ),
+      )
+      .toBe(true);
+  } finally {
+    await remoteCall('chat.end', { sessionId }).catch(() => undefined);
+    // On Windows the folder stays busy while Ubuntu's watch on it lets go; it is
+    // in the temp folder, so one that is still busy is left there.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(
+      () => undefined,
+    );
+  }
 });

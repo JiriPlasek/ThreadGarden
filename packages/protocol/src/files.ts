@@ -20,6 +20,12 @@ export const FILES_RESOLVE_CAPABILITY = 'files-resolve';
 export const FILES_DEFINITION_CAPABILITY = 'files-definition';
 /** Advertised besides `files` by a service that serves `files.blame` (protocol 17). */
 export const FILES_BLAME_CAPABILITY = 'files-blame';
+/**
+ * Advertised besides `files` by a service that serves `files.rename`,
+ * `files.delete` and `files.mkdir` (added in 0.15.2 without a protocol bump,
+ * like `mcp-config`): a client hides or disables those actions without it.
+ */
+export const FILES_MANAGE_CAPABILITY = 'files-manage';
 
 export const FILES_ERRORS = {
   notFound: 'NOT_FOUND',
@@ -38,6 +44,12 @@ export const FILES_ERRORS = {
   formatFailed: 'FORMAT_FAILED',
   /** `files.blame`: git failed or took too long (the message says which). */
   blameFailed: 'BLAME_FAILED',
+  /** `files.rename` / `files.mkdir`: something is already at the path (never overwritten). */
+  exists: 'EXISTS',
+  /** `files.rename`: a folder can't go inside itself. */
+  invalidName: 'INVALID_NAME',
+  /** `files.delete`: the machine has a bin, and it refused the item (the message says why). Nothing was deleted. */
+  trashFailed: 'TRASH_FAILED',
 } as const;
 
 /** Largest text file `files.read` returns and `files.write` accepts, in bytes (UTF-8). */

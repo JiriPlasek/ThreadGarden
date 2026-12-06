@@ -447,8 +447,11 @@ service and the UI; the service validates every request.
   a waiting message for a machine only with `away`, and the MCP servers banner,
   dialog and menu item only with `mcp`, Add server and Remove only with
   `mcp-config`, `!` only with `shell`, Sign in, `/login` and `/logout` only
-  with `claude-login`, Fork in a Codex chat only with `codex-fork`, and Continue
-  in Codex / Claude only with `continuation`. A worker in
+  with `claude-login`, Fork in a Codex chat only with `codex-fork`, Continue
+  in Codex / Claude only with `continuation`, and Rename, Delete, New file and
+  New folder in the Files tree only with `files-manage` (0.15.2, no protocol
+  bump; an older machine shows them disabled with "Update Threadgarden on
+  ‹machine› to rename and delete files."). A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
   as Windows (WSL). `machine.arch` (optional too) says `x64` or `arm64`: the
@@ -1321,6 +1324,44 @@ A chat's project files, in the chat (protocol 17, `files` capability). Design:
   machine connects (again), its chats' tabs read what they couldn't read
   while it was away, and check the rest (a newer file reloads a clean tab,
   or shows the bar over unsaved edits).
+- **File actions** (`manage.ts`, `trash.ts`; the `files-manage` capability,
+  0.15.2, no protocol bump; design
+  `docs/superpowers/specs/2026-12-06-file-actions-design.md`): `files.rename`,
+  `files.delete` (with `dryRun`, which only says whether the item would go to
+  the bin, and `trash`, what the confirm promised) and `files.mkdir`. The item
+  is the link itself for a link: its folder is resolved and must be inside the
+  chat's, and the chat's folder itself is never a target (`OUTSIDE_PROJECT`).
+  A rename never overwrites (`EXISTS`; a change of case only is allowed): a
+  file moves by a hard link, which fails when the name is taken. On a Windows
+  disk (Windows, or WSL for `/mnt/<letter>/…`) a new name Windows wouldn't keep
+  as typed (a trailing dot or space, a colon, a device name) is
+  `INVALID_NAME` (`names.ts`), and so is a delete through one: the shell would
+  act on another item (`...` is its folder). The dry run says whether the bin
+  would take the item: the Recycle Bin through Windows PowerShell by its full
+  path, the path passed as an encoded argument (not a network drive, not off
+  by its setting or the `NoRecycleFiles` policy, the item within its size; a
+  drive whose bin can't be told is tried, the sink keeping it a recycle);
+  `~/.Trash` or a volume's `.Trashes/<uid>` on macOS;
+  the freedesktop trash on Linux only when it already exists on the item's
+  filesystem. The delete then does what the confirm said. `trash: true` goes
+  to the bin or fails with `TRASH_FAILED`: on Windows `IFileOperation` with
+  recycling asked and no UI, a progress sink aborting any delete that isn't a
+  recycle, and a path `GetFullPath` would change refused; on macOS
+  `NSFileManager trashItemAtURL` in a JXA script through `/usr/bin/osascript`
+  (Put Back works, no Full Disk Access needed; whether it's a folder is passed,
+  never read from the disk). A link never goes to a bin, on any system (the
+  Trash or the shell may follow one to a folder outside): the dry run says
+  "for good", `trash: true` is `TRASH_FAILED`, and `rm` removes the link
+  only. `trash: false` deletes for good. The app answers a `TRASH_FAILED` with a second question ("The bin
+  refused: … Delete … for good?") before it sends `trash: false`. After each action the
+  watched files at those paths are told at once (`FileWatches.touch`) and the
+  file index forgets the folder. In the app, the tree's menu
+  (`FileTreeMenu.svelte`) and in-place name fields; this chat's tabs follow a
+  rename (unsaved edits too; a clean tab at the new place gives way only after
+  the machine renamed, and not if it got edits meanwhile) and close on a
+  delete, after a confirm that names
+  any unsaved file (`files/file-actions.ts`). On the phone, a long press opens
+  the same items as a sheet.
 - **UI**: a Files button next to Activity (Ctrl+Shift+E, Cmd+Shift+E on macOS) opens the Files
   panel (`components/files/FilesPanel.svelte`): the tree, a filter, Show
   hidden, and the two Changed sections. Each chat has its own tabs

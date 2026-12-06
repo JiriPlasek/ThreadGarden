@@ -2065,6 +2065,10 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       throw err;
     });
   }
+  // Deleting in the Files tree: into the mock's own trash (a freedesktop one on
+  // every host), never the developer's real bin.
+  const mockHome = join(root, 'home');
+  await mkdir(join(mockHome, '.local', 'share', 'Trash'), { recursive: true });
   const sampleEditors: string[] = [];
   let sampleChats = 0;
   for (const [id, s] of corpus.sessions) {
@@ -2143,6 +2147,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       platform: remote ? 'linux' : process.platform,
       // Never detected: a mock run inside WSL is not a Windows worker.
       host: null,
+      filesTrash: { platform: 'linux', home: mockHome },
       ...(remote
         ? {
             headless: true,

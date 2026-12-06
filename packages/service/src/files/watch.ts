@@ -220,6 +220,38 @@ export class FileWatches {
     return [...paths].sort();
   }
 
+  /**
+   * The service itself renamed, deleted or made `rels` (`files-manage`): the
+   * watched files at them, or under them, are looked at now, without waiting
+   * for the folder's watch (which may not see a parent folder renamed).
+   */
+  async touch(sessionId: string, rels: readonly string[]): Promise<void> {
+    const fold = (p: string): string =>
+      this.platform === 'win32' || this.platform === 'darwin' ? p.toLowerCase() : p;
+    const roots = rels.map(fold);
+    const hit = (rel: string): boolean => {
+      const r = fold(rel);
+      return roots.some((t) => r === t || r.startsWith(`${t}/`));
+    };
+    const subs: Sub[] = [];
+    for (const chats of this.clients.values()) {
+      for (const sub of chats.get(sessionId)?.values() ?? []) if (hit(sub.rel)) subs.push(sub);
+    }
+    for (const sub of subs) {
+      const now = await this.version(sub.abs, sub.version);
+      if (now === sub.version) continue;
+      sub.version = now;
+      try {
+        sub.send({
+          event: 'files.changed',
+          data: { sessionId: sub.sessionId, path: sub.rel, version: now },
+        });
+      } catch (err) {
+        this.deps.onError?.(err, 'files: change notice');
+      }
+    }
+  }
+
   /** A connection closed: everything it watched stops. */
   drop(clientId: string): void {
     const chats = this.clients.get(clientId);

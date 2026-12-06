@@ -3,8 +3,9 @@
  * files in a chat (protocol 17, the `files` capability): browse, read and
  * save the chat's project files, format them with the project's own tools
  * (`files-format`), find a linked file by its path ending (`files-resolve`),
- * go to definition (`files-definition`), blame them (`files-blame`), what
- * the chat changed and the earlier versions,
+ * go to definition (`files-definition`), blame them (`files-blame`), rename,
+ * delete and make folders (`files-manage`), what the chat changed and the
+ * earlier versions,
  * and change notices for the files a connection has open. Every path is
  * relative to the chat's working folder and stays inside it.
  */
@@ -16,7 +17,10 @@ import type { Definitions } from '../../files/definition.js';
 import type { FileIndex } from '../../files/file-index.js';
 import { formatContent } from '../../files/format.js';
 import { listFolder } from '../../files/listing.js';
+import { deletePath, makeFolder, renamePath } from '../../files/manage.js';
+import { checkWindowsNames } from '../../files/names.js';
 import { relSegments } from '../../files/project-path.js';
+import type { TrashEnv } from '../../files/trash.js';
 import type { FileWatches } from '../../files/watch.js';
 import { ServiceError, type Router } from '../router.js';
 
@@ -27,6 +31,10 @@ export type FilesDeps = {
   watches: FileWatches;
   /** Go to definition (`files-definition`); its owner closes it. */
   definitions: Definitions;
+  /** A worker in WSL: a Windows drive's deleted item goes to the Recycle Bin. */
+  host?: 'wsl';
+  /** Tests: the bin's environment for `files.delete`. */
+  trash?: Partial<TrashEnv>;
 };
 
 export const registerFileHandlers = (
@@ -45,9 +53,17 @@ export const registerFileHandlers = (
 
   router.register('files.list', async (p) => listFolder(await project(p.sessionId), p.path));
   router.register('files.read', async (p) => readContent(await project(p.sessionId), p.path));
-  router.register('files.write', async (p) =>
-    writeContent(await project(p.sessionId), p.path, p.content, p.version),
-  );
+  /** Where the chat's machine is, for the names a Windows disk won't keep. */
+  const where = {
+    ...(files.host ? { host: files.host } : {}),
+    ...(files.trash?.platform ? { platform: files.trash.platform } : {}),
+  };
+  router.register('files.write', async (p) => {
+    const cwd = await project(p.sessionId);
+    // A new file (no version yet) gets a name Windows keeps as typed.
+    if (p.version === null) checkWindowsNames(relSegments(p.path), cwd, where);
+    return writeContent(cwd, p.path, p.content, p.version);
+  });
   router.register('files.format', async (p) =>
     formatContent(await project(p.sessionId), p.path, p.content, p.eol),
   );
@@ -69,6 +85,37 @@ export const registerFileHandlers = (
   router.register('files.baseline', async (p) =>
     files.chatFiles.baseline(p.sessionId, await project(p.sessionId), p.path, p.source),
   );
+
+  // Rename, delete, new folder (`files-manage`). Afterwards the files watched
+  // at those paths are told at once, and the folder's file list is read again.
+  const changed = async (sessionId: string, cwd: string, rels: string[]): Promise<void> => {
+    deps.index.invalidate(cwd);
+    await files.watches.touch(sessionId, rels);
+  };
+  const tidy = (rel: string): string => relSegments(rel).join('/');
+  router.register('files.rename', async (p) => {
+    const cwd = await project(p.sessionId);
+    await renamePath(cwd, p.from, p.to, where);
+    await changed(p.sessionId, cwd, [tidy(p.from), tidy(p.to)]);
+    return {};
+  });
+  router.register('files.delete', async (p) => {
+    const cwd = await project(p.sessionId);
+    const r = await deletePath(cwd, p.path, {
+      dryRun: p.dryRun === true,
+      ...(p.trash === undefined ? {} : { trash: p.trash }),
+      ...(files.host ? { host: files.host } : {}),
+      ...(files.trash ? { env: files.trash } : {}),
+    });
+    if (!p.dryRun) await changed(p.sessionId, cwd, [tidy(p.path)]);
+    return r;
+  });
+  router.register('files.mkdir', async (p) => {
+    const cwd = await project(p.sessionId);
+    await makeFolder(cwd, p.path, where);
+    await changed(p.sessionId, cwd, [tidy(p.path)]);
+    return {};
+  });
 
   /** Connections whose close drops their watches. */
   const connections = new Map<string, { closed: boolean }>();

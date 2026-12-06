@@ -33,11 +33,12 @@
     supportsMcpConfig,
     supportsCodexFork,
     supportsFiles,
+    supportsFilesManage,
     supportsFilesDefinition,
     supportsFilesResolve,
     supportsShell,
   } from '#lib/projects.js';
-  import { copyText, isPhone, openProjectFile } from '#lib/native.js';
+  import { copyText, isPhone, openProjectFile, revealProjectItem } from '#lib/native.js';
   import { RequestError } from '#lib/service/client.js';
   import type { ResumeCheck } from '#lib/state/chats.svelte.js';
   import { quietly } from '#lib/state/api.js';
@@ -959,6 +960,7 @@
   // ── the chat's own tabs (files in a chat) ───────────────────────────────
 
   const filesSupported = $derived(supportsFiles(entry));
+  const filesManageable = $derived(supportsFilesManage(entry));
   const activeTab = $derived(
     workspace.tabs.find((t) => t.id === workspace.active) ?? workspace.tabs[0]!,
   );
@@ -968,6 +970,12 @@
   const openLocal = $derived(
     entry?.local === true && !isPhone && cwd !== ''
       ? (path: string): Promise<void> => openProjectFile(cwd, path).then(() => undefined)
+      : undefined,
+  );
+  /** Reveal in Explorer (Finder, the file manager): items of chats on This PC, as Open in editor. */
+  const revealLocal = $derived(
+    entry?.local === true && !isPhone && cwd !== ''
+      ? (path: string): void => void revealProjectItem(cwd, path).catch(() => {})
       : undefined,
   );
   const tabPanelId = $derived(`chat-tab-panel-${sessionId}`);
@@ -1880,6 +1888,9 @@
           {chat}
           {cwd}
           supported={filesSupported}
+          manageable={filesManageable}
+          machine={entry?.info ?? undefined}
+          onReveal={revealLocal}
           away={machineAway}
           {machineName}
           overlay={overlay && !isPhone}
