@@ -125,6 +125,17 @@ describe('keyboard shortcuts dialog', () => {
       const cz = await comment();
       await waitFor(() => expect(cz()).toContain('Ctrl+´'));
       expect(cz()).not.toContain('Ctrl+-');
+      // The other keys stay as they are: blame's Alt+B, and Ctrl+K then S.
+      const row = (text: string) =>
+        within(screen.getByRole('dialog', { name: dialogName }))
+          .getByText(text)
+          .closest('tr')!.textContent;
+      expect(row("Show the commit that last changed the cursor's line (in the editor)")).toContain(
+        'Alt+B',
+      );
+      expect(row('Then S: save the file once without formatting (in the editor)')).toContain(
+        'Ctrl+K',
+      );
     } finally {
       platform.mockRestore();
       Reflect.deleteProperty(navigator, 'keyboard');
