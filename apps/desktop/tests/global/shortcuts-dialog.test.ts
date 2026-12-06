@@ -125,7 +125,7 @@ describe('keyboard shortcuts dialog', () => {
       const cz = await comment();
       await waitFor(() => expect(cz()).toContain('Ctrl+´'));
       expect(cz()).not.toContain('Ctrl+-');
-      // The other keys stay as they are: blame's Alt+B, and Ctrl+K then S.
+      // The other keys stay as they are: blame's Alt+B, Ctrl+K then S, F12 and Alt+←/→.
       const row = (text: string) =>
         within(screen.getByRole('dialog', { name: dialogName }))
           .getByText(text)
@@ -135,6 +135,10 @@ describe('keyboard shortcuts dialog', () => {
       );
       expect(row('Then S: save the file once without formatting (in the editor)')).toContain(
         'Ctrl+K',
+      );
+      expect(row('Go to the definition of the name at the cursor')).toContain('F12');
+      expect(row('Go back or forward to where you were before going to a definition')).toContain(
+        'Alt+←',
       );
     } finally {
       platform.mockRestore();
