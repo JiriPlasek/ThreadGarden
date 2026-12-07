@@ -8,7 +8,7 @@ The owner wants to **browse and read** a chat's project files without leaving Th
 
 ## Goals
 
-- A **Files** button in the chat header, next to the Activity button, opens a **file browser** for the chat's project (its working folder), on the machine the chat runs on (This PC, kumbal, a Windows worker).
+- A **Files** button in the chat header, next to the Activity button, opens a **file browser** for the chat's project (its working folder), on the machine the chat runs on (This PC, wobbletron, a Windows worker).
 - Clicking a file opens it as a **tab inside the chat**: a **second row of tabs** under the chat tabs, belonging to the selected chat. The **chat itself is always the first tab** of that row.
 - Files are shown with highlighting in the current look's colours, with search in the file, and can be **edited and saved** (small edits).
 - **Changed:** the files this chat touched, each opening as a **diff tab** (before the chat's first edit vs now).
