@@ -64,7 +64,7 @@ const wire = (): void => {
   // Each chat's own tabs: its files, on the chat's machine.
   wireWorkspaces(workspaces, { local: client, tabs, scopes, machines, settings });
   // Each chat's git status (the Git panel, the Files tree's markers), on the chat's machine.
-  wireGit(gitStatuses, { scopes, machines, window });
+  wireGit(gitStatuses, { scopes, machines, tabs, window });
   agents.init(client, { machineId: () => localScope.machineId });
   lifecycle.init(client, agents, connection, connectTo);
   usage.init(client);

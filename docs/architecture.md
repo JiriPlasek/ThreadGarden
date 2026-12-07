@@ -1652,22 +1652,27 @@ A Fork-like Git panel per chat, and git status markers in the Files tree
 `.show`, `.stash`, `.stashList`, `.stashApply`, `.stashDrop`, `.continue` and
 `.abort`, all on the repository that holds the chat's folder, with paths
 relative to its top (`GitStatus.chatPrefix` is where the chat's folder is; a
-change outside it is "Elsewhere in the repository"). Errors: `GIT_ERRORS`
-(`NOT_A_REPO`, `STALE`, `HOOK_FAILED`, `DIRTY`, `AUTH`, `DIVERGED`, `LOCKED`,
+change outside it is "Elsewhere in the repository"; every path is a
+`GitPathSchema` path). Errors: `GIT_ERRORS` (`NOT_A_REPO`, `STALE`,
+`HOOK_FAILED`, `DIRTY`, `AUTH`, `DIVERGED`, `CONFLICT`, `REJECTED`, `LOCKED`,
 `GIT_FAILED` with git's own words), and `OUTSIDE_PROJECT` and `TRASH_FAILED`
-as `files.*` has them. A hunk is named by its ranges and the sha1 of its
-lines, so a hunk of a file that changed since is `STALE`, never applied
-somewhere else. The service sends `git.changed` when HEAD, the index or the
+as `files.*` has them. A hunk is named by its ranges (always at git's default
+3 lines of context) and the sha1 of its lines, and a stash by its index and
+sha, so a hunk of a file that changed since, or a stash list that moved, is
+`STALE`, never applied somewhere else. The service's binding rules are in
+`git.ts`'s comments. The service sends `git.changed` when HEAD, the index or the
 refs change, and after its own writes. The phone's core refuses every
 `git.*` method (the phone asks the chat's machine). In the app,
 `lib/git/git-client.ts` makes the calls for one chat (`gitClient(conn,
 sessionId)`), and `lib/git/git-status.svelte.ts` keeps each chat's status,
-shared by the Git panel and the Files tree (`gitStatusFor(chatKey)`): one
-request at a time (one more after it, however many were asked), asked again
-while a panel shows it (`markVisible`) on `git.changed`, on `files.changed`
+shared by the Git panel and the Files tree (`gitStatusFor(chatKey)`, dropped
+once the chat's tab is closed and no panel shows it): one request at a time
+(one more after it, however many were asked), asked again while a panel
+shows it (`markVisible(chatKey)`, which returns the function that undoes it) on `git.changed`, on `files.changed`
 once the notices settle (300 ms), when one of the agent's tool calls that
 can write ends, when a turn ends, on the window's focus, and every 10 s
-(skipped while a request runs). No recursive watch of the worktree. The
+(skipped while a request runs); its `generation` counts `git.changed`, for the
+views that read more than status. No recursive watch of the worktree. The
 app's tests run against an in-memory repository, `tests/git/stub.ts`.
 
 ## Claude in Threadgarden

@@ -1,6 +1,7 @@
 /**
  * Each chat's `git.status`, shared by the Git panel and the Files tree (one
- * store per chat, made on first use and kept while the app runs).
+ * store per chat, by chat key, made on first use; dropped once the chat's
+ * tab is closed and no panel shows it).
  *
  * It is asked again (spec, "How live the tree markers are"), while a panel
  * that shows it is on screen (`markVisible`):
@@ -23,6 +24,7 @@ import type { Api } from '../state/api';
 import { machineAway, machineNameOf, type MachinesState } from '../state/machines.svelte';
 import { parseChatKey } from '../state/refs';
 import type { Scopes } from '../state/scope';
+import type { TabsState } from '../state/tabs.svelte';
 import { gitProblemText, gitUnsupportedText } from './git-client';
 
 /** How often status is asked while a panel shows it. */
@@ -42,26 +44,53 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   'CodexPatch',
 ]);
 
-/** Where `path` (relative to the repository's top) is inside the chat's folder `prefix`. */
-export const isInsideChat = (prefix: string, path: string): boolean =>
-  prefix === '' || path === prefix || path.startsWith(`${prefix}/`);
+/**
+ * `p` as `/`-separated parts with no empty or `.` part and no leading or
+ * trailing `/` (`''`: the top); null when it has a `..` part.
+ */
+const normalised = (p: string): string | null => {
+  const parts = p
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((s) => s !== '' && s !== '.');
+  return parts.includes('..') ? null : parts.join('/');
+};
+
+/**
+ * Where `path` (relative to the repository's top) is under the chat's folder
+ * `prefix`. The folder itself is not: nothing acts on it. Both are
+ * normalised first, and a `..` in either is never inside.
+ */
+export const isInsideChat = (prefix: string, path: string): boolean => {
+  const pre = normalised(prefix);
+  const p = normalised(path);
+  if (pre === null || p === null || p === '') return false;
+  return pre === '' || p.startsWith(`${pre}/`);
+};
 
 /**
  * `path` (relative to the repository's top) relative to the chat's folder,
- * as `files.*` and the Files tree name it; null when it is outside the folder.
+ * as `files.*` and the Files tree name it (`''`: the folder itself); null
+ * when it is outside the folder, or has a `..`.
  */
 export const chatRelative = (prefix: string, path: string): string | null => {
-  if (prefix === '') return path;
-  if (path === prefix) return '';
-  return path.startsWith(`${prefix}/`) ? path.slice(prefix.length + 1) : null;
+  const pre = normalised(prefix);
+  const p = normalised(path);
+  if (pre === null || p === null) return null;
+  if (pre === '') return p;
+  if (p === pre) return '';
+  return p.startsWith(`${pre}/`) ? p.slice(pre.length + 1) : null;
 };
 
 /** What the stores need of the app: each machine's client, whether it has `git`, its name. */
 export type GitDeps = {
   /** The machine's client while it is connected; null while it is away. */
   apiFor: (machineId: string) => Api | null;
-  /** The machine's service serves `git.*` (the `git` capability). */
-  supports: (machineId: string) => boolean;
+  /**
+   * The machine's service serves `git.*` (the `git` capability); undefined
+   * while that isn't known yet (no `hello` heard from it).
+   */
+  supports: (machineId: string) => boolean | undefined;
   /** The machine's name, for "Update Threadgarden on ‹machine› for Git." */
   machineName: (machineId: string) => string;
 };
@@ -83,8 +112,16 @@ export class GitStatusStore {
   error = $state<string | null>(null);
   /** The code behind `error`: `GIT_ERRORS`, `GIT_UNSUPPORTED`, `UNREACHABLE`, … */
   errorCode = $state<string | null>(null);
-  /** A `git.status` request is running. */
+  /**
+   * A `git.status` request is running, or the machine's capabilities aren't
+   * known yet (asked again once it connects).
+   */
   loading = $state(false);
+  /**
+   * Bumped by every `git.changed` for the chat (shown or not): History,
+   * Stashes and Branches reload when it moves.
+   */
+  generation = $state(0);
 
   readonly key: string;
   readonly machineId: string;
@@ -101,10 +138,11 @@ export class GitStatusStore {
     key: string,
     private readonly owner: GitStatuses,
   ) {
-    this.key = key;
     const ref = parseChatKey(key);
-    this.machineId = ref?.machineId ?? '';
-    this.sessionId = ref?.sessionId ?? key;
+    if (!ref) throw new Error(`Not a chat key: ${key}`);
+    this.key = key;
+    this.machineId = ref.machineId;
+    this.sessionId = ref.sessionId;
   }
 
   /** A panel showing it is on screen. */
@@ -115,8 +153,12 @@ export class GitStatusStore {
   /** Asks for the status now (or once more after the request running). */
   refresh = (): Promise<void> => this.load();
 
-  /** `path` (relative to the repository's top) is in the chat's folder; true before any status. */
-  insideChat = (path: string): boolean => isInsideChat(this.status?.chatPrefix ?? '', path);
+  /**
+   * `path` (relative to the repository's top) is under the chat's folder (not
+   * the folder itself); everything is before any status.
+   */
+  insideChat = (path: string): boolean =>
+    this.status ? isInsideChat(this.status.chatPrefix, path) : true;
 
   /** `path` relative to the chat's folder; null when outside it (or before any status). */
   chatPath = (path: string): string | null =>
@@ -125,6 +167,12 @@ export class GitStatusStore {
   /** Something may have changed: asked again at once while visible. */
   changed = (): void => {
     if (this.visible) void this.refresh();
+  };
+
+  /** `git.changed`: the views that read more than status reload, and status is asked again. */
+  repoChanged = (): void => {
+    this.generation++;
+    this.changed();
   };
 
   /** A watched file changed on disk: asked again once the notices settle. */
@@ -144,21 +192,35 @@ export class GitStatusStore {
         if (!this.loading) void this.refresh();
       }, GIT_POLL_MS);
     } else if (was && !this.visible) {
-      clearInterval(this.poll);
-      clearTimeout(this.settle);
-      this.poll = undefined;
+      this.stop();
     }
+  };
+
+  /** No more timers (the store is dropped, or no panel shows it). */
+  stop = (): void => {
+    clearInterval(this.poll);
+    clearTimeout(this.settle);
+    this.poll = undefined;
   };
 
   private readonly load = coalesced(async () => {
     const deps = this.owner.deps;
     const name = deps.machineName(this.machineId);
-    if (!deps.supports(this.machineId)) {
+    const supported = deps.supports(this.machineId);
+    if (supported === undefined) {
+      // Not known yet: the machine connecting asks again (`listen`).
+      this.loading = true;
+      this.owner.listen(this.machineId);
+      return;
+    }
+    if (!supported) {
+      this.loading = false;
       this.fail(GIT_UNSUPPORTED, gitUnsupportedText(name), true);
       return;
     }
     const api = deps.apiFor(this.machineId);
     if (!api) {
+      this.loading = false;
       this.fail(UNREACHABLE, "The chat's machine isn't connected.", false);
       return;
     }
@@ -190,12 +252,14 @@ export class GitStatuses {
   deps: GitDeps = NO_DEPS;
   private readonly all = new Map<string, GitStatusStore>();
   private readonly listening = new WeakSet<Api>();
+  /** The chats still open (`keep`); null until told, when every store stays. */
+  private open: ReadonlySet<string> | null = null;
 
   init = (deps: GitDeps): void => {
     this.deps = deps;
   };
 
-  /** The chat's store (made on first use). */
+  /** The chat's store (made on first use). Throws on anything but a chat key. */
   of = (chatKey: string): GitStatusStore => {
     let s = this.all.get(chatKey);
     if (!s) {
@@ -206,8 +270,41 @@ export class GitStatuses {
     return s;
   };
 
-  /** A panel showing chat `chatKey`'s status opened (`on`) or closed: polls while any shows. */
-  markVisible = (chatKey: string, on: boolean): void => this.of(chatKey).setVisible(on);
+  /** The chat's store when it has one (none made). */
+  find = (chatKey: string): GitStatusStore | undefined => this.all.get(chatKey);
+
+  /**
+   * A panel showing chat `chatKey`'s status is on screen: polls while any
+   * shows it. The returned function says it closed; calling it again does
+   * nothing.
+   */
+  markVisible = (chatKey: string): (() => void) => {
+    const s = this.of(chatKey);
+    s.setVisible(true);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      s.setVisible(false);
+      this.prune();
+    };
+  };
+
+  /** Only these chats are open: the others' stores go once no panel shows them. */
+  keep = (chatKeys: readonly string[]): void => {
+    this.open = new Set(chatKeys);
+    this.prune();
+  };
+
+  private prune = (): void => {
+    const open = this.open;
+    if (!open) return;
+    for (const [k, s] of this.all) {
+      if (open.has(k) || s.visible) continue;
+      s.stop();
+      this.all.delete(k);
+    }
+  };
 
   /** The window got the focus: every status on screen is asked again. */
   focused = (): void => {
@@ -221,7 +318,7 @@ export class GitStatuses {
     this.listening.add(api);
     const of = (sessionId: string): GitStatusStore | undefined =>
       this.all.get(`${machineId}/${sessionId}`);
-    api.on('git.changed', (e) => of(e.sessionId)?.changed());
+    api.on('git.changed', (e) => of(e.sessionId)?.repoChanged());
     api.on('files.changed', (e) => of(e.sessionId)?.diskChanged());
     api.on('chat.items', (e) => {
       if (e.items.some(endsWriteTool)) of(e.sessionId)?.changed();
@@ -233,6 +330,7 @@ export class GitStatuses {
       s.lastChatStatus = e.status;
       if (was === 'working' && e.status !== 'working') s.changed();
     });
+    // Connected (again), its capabilities now known: every store of it shown asks.
     api.onOpen(() => {
       for (const s of this.all.values()) if (s.machineId === machineId) s.changed();
     });
@@ -241,32 +339,47 @@ export class GitStatuses {
 
 export const gitStatuses = new GitStatuses();
 
-/** Chat `chatKey`'s git status (`machineId/sessionId`), shared by every panel. */
+/**
+ * Chat `chatKey`'s git status (`machineId/sessionId`), shared by every panel.
+ * Throws on anything but a chat key.
+ */
 export const gitStatusFor = (chatKey: string): GitStatusStore => gitStatuses.of(chatKey);
 
-/** A panel showing chat `chatKey`'s git status opened (`on: true`) or closed. */
-export const markVisible = (chatKey: string, on: boolean): void =>
-  gitStatuses.markVisible(chatKey, on);
+/**
+ * A panel showing chat `chatKey`'s git status opened; call the returned
+ * function when it closes (again: nothing). In a component:
+ * `$effect(() => markVisible(key))`.
+ */
+export const markVisible = (chatKey: string): (() => void) => gitStatuses.markVisible(chatKey);
 
 /**
  * Wires the stores the way the app runs them: each chat's machine's client
- * (none while it is away), its `git` capability and name, and the window's focus.
+ * (none while it is away), its `git` capability and name, the open tabs
+ * (closed chats' stores go), and the window's focus.
  */
 export const wireGit = (
   g: GitStatuses,
   d: {
     scopes: Pick<Scopes, 'get'>;
     machines: Pick<MachinesState, 'get' | 'onAdded'>;
+    tabs?: Pick<TabsState, 'subscribe' | 'restored' | 'open'>;
     /** Where the focus is heard (the window; none in tests). */
     window?: Pick<Window, 'addEventListener'>;
   },
 ): void => {
   g.init({
     apiFor: (id) => (machineAway(d.machines, id) ? null : (d.scopes.get(id)?.api ?? null)),
-    supports: (id) => supportsGit(d.machines.get(id)),
+    supports: (id) => {
+      const m = d.machines.get(id);
+      return m?.info ? supportsGit(m) : undefined;
+    },
     machineName: (id) => machineNameOf(d.machines, id),
   });
   // A machine paired (or connected) after its chats' stores were made: heard from once its client is there.
   d.machines.onAdded((m) => queueMicrotask(() => g.listen(m.id)));
+  const tabs = d.tabs;
+  tabs?.subscribe(() => {
+    if (tabs.restored) g.keep(tabs.open);
+  });
   d.window?.addEventListener('focus', g.focused);
 };

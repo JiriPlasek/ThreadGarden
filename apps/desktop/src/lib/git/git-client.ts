@@ -6,6 +6,7 @@
 import {
   GIT_ERRORS,
   GIT_METHODS,
+  type GitCommit,
   type GitMethodName,
   type Params,
   type Result,
@@ -47,9 +48,14 @@ export const gitUnsupportedText = (machineName: string): string =>
 /** Longest git message the panel shows; the rest is cut. */
 const MESSAGE_MAX = 2000;
 
+/** What the panel says when a push is refused because the remote has new commits (`REJECTED`). */
+export const REJECTED_TEXT = 'The remote has new commits. Pull first.';
+
 /**
  * A git failure in the panel's words: plain lines for the codes that have
- * them (spec, "Errors"), else git's own message, trimmed.
+ * them (spec, "Errors"), else git's own message, trimmed. A hook's output
+ * (`HOOK_FAILED`) keeps its end when cut, where the hook says what failed;
+ * other messages keep their start.
  */
 export const gitProblemText = (code: string, message: string, machineName: string): string => {
   switch (code) {
@@ -59,11 +65,29 @@ export const gitProblemText = (code: string, message: string, machineName: strin
       return NOT_A_REPO_TEXT;
     case GIT_ERRORS.diverged:
       return 'The branches have diverged. Pull with merge or rebase in a terminal for now.';
+    case GIT_ERRORS.rejected:
+      return REJECTED_TEXT;
     case GIT_ERRORS.locked:
       return 'Another git is working in this repository. If none is, delete .git/index.lock there.';
+    case GIT_ERRORS.hookFailed: {
+      const text = message.trim();
+      return text.length > MESSAGE_MAX ? `…${text.slice(-MESSAGE_MAX)}` : text;
+    }
     default: {
       const text = message.trim();
       return text.length > MESSAGE_MAX ? `${text.slice(0, MESSAGE_MAX)}…` : text;
     }
   }
+};
+
+/**
+ * History so far with the next `git.log` page after it, each sha once: pages
+ * overlap when commits arrive between them.
+ */
+export const appendCommits = (
+  shown: readonly GitCommit[],
+  page: readonly GitCommit[],
+): GitCommit[] => {
+  const seen = new Set(shown.map((c) => c.sha));
+  return [...shown, ...page.filter((c) => !seen.has(c.sha) && seen.add(c.sha))];
 };

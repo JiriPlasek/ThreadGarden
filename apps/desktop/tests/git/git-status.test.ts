@@ -7,20 +7,22 @@ import {
   GitStatuses,
   chatRelative,
   gitStatusFor,
+  isInsideChat,
   markVisible,
   wireGit,
+  type GitDeps,
 } from '../../src/lib/git/git-status.svelte';
 import { GitStub, everyState } from './stub';
 
 const M = 'wobble-id';
 const KEY = `${M}/s1`;
 
-const setup = (o: { stub?: GitStub; supports?: boolean; connected?: boolean } = {}) => {
+const setup = (o: { stub?: GitStub; supports?: GitDeps['supports']; connected?: boolean } = {}) => {
   const stub = o.stub ?? everyState();
   const g = new GitStatuses();
   g.init({
     apiFor: () => (o.connected === false ? null : stub.api),
-    supports: () => o.supports ?? true,
+    supports: o.supports ?? (() => true),
     machineName: () => 'wobble',
   });
   const store = g.of(KEY);
@@ -77,7 +79,7 @@ describe('the git status store', () => {
 
   it('coalesces the triggers too: git.changed, a write tool ending and a turn ending', async () => {
     const { g, store, stub, asked } = setup();
-    g.markVisible(KEY, true);
+    const hide = g.markVisible(KEY);
     await settle();
     const release = stub.hold('git.status');
     void store.refresh();
@@ -90,21 +92,21 @@ describe('the git status store', () => {
     release();
     await settle();
     expect(asked()).toBe(before + 1);
-    g.markVisible(KEY, false);
+    hide();
   });
 
   it('polls every 10 s only while a panel shows it', async () => {
     const { g, asked } = setup();
     await vi.advanceTimersByTimeAsync(GIT_POLL_MS * 3);
     expect(asked()).toBe(0);
-    g.markVisible(KEY, true);
+    const hide = g.markVisible(KEY);
     await settle();
     expect(asked()).toBe(1);
     await vi.advanceTimersByTimeAsync(GIT_POLL_MS);
     expect(asked()).toBe(2);
     await vi.advanceTimersByTimeAsync(GIT_POLL_MS);
     expect(asked()).toBe(3);
-    g.markVisible(KEY, false);
+    hide();
     await vi.advanceTimersByTimeAsync(GIT_POLL_MS * 3);
     expect(asked()).toBe(3);
   });
@@ -112,25 +114,26 @@ describe('the git status store', () => {
   it('skips a poll while a request runs', async () => {
     const { g, stub, asked } = setup();
     const release = stub.hold('git.status');
-    g.markVisible(KEY, true);
+    const hide = g.markVisible(KEY);
     await vi.advanceTimersByTimeAsync(GIT_POLL_MS * 3);
     expect(asked()).toBe(1);
     release();
     await settle();
     expect(asked()).toBe(1);
-    g.markVisible(KEY, false);
+    hide();
   });
 
-  it('keeps polling while either panel shows it (the Git panel and the Files panel)', async () => {
+  it('keeps polling while either panel shows it; closing one twice counts once', async () => {
     const { g, asked } = setup();
-    g.markVisible(KEY, true);
-    g.markVisible(KEY, true);
+    const gitPanel = g.markVisible(KEY);
+    const filesPanel = g.markVisible(KEY);
     await settle();
     expect(asked()).toBe(1);
-    g.markVisible(KEY, false);
+    gitPanel();
+    gitPanel();
     await vi.advanceTimersByTimeAsync(GIT_POLL_MS);
     expect(asked()).toBe(2);
-    g.markVisible(KEY, false);
+    filesPanel();
     await vi.advanceTimersByTimeAsync(GIT_POLL_MS * 2);
     expect(asked()).toBe(2);
   });
@@ -141,11 +144,27 @@ describe('the git status store', () => {
     expect(store.insideChat('packages/b/y.ts')).toBe(true);
     await store.refresh();
     expect(store.insideChat('packages/a/x.ts')).toBe(true);
-    expect(store.insideChat('packages/a')).toBe(true);
+    // The folder itself is not inside: nothing acts on it.
+    expect(store.insideChat('packages/a')).toBe(false);
     expect(store.insideChat('packages/b/y.ts')).toBe(false);
     expect(store.insideChat('packages/ab/y.ts')).toBe(false);
     expect(store.chatPath('packages/a/src/x.ts')).toBe('src/x.ts');
+    expect(store.chatPath('packages/a')).toBe('');
     expect(store.chatPath('packages/b/y.ts')).toBeNull();
+  });
+
+  it('normalises both sides, and never lets a .. in', () => {
+    expect(isInsideChat('packages/a/', 'packages/a/x.ts')).toBe(true);
+    expect(isInsideChat('/packages/a', 'packages\\a\\x.ts')).toBe(true);
+    expect(isInsideChat('packages/./a', 'packages/a//x.ts')).toBe(true);
+    expect(isInsideChat('packages/a', 'packages/a/../b/y.ts')).toBe(false);
+    expect(isInsideChat('packages/a/..', 'packages/b/y.ts')).toBe(false);
+    expect(isInsideChat('.', 'x.ts')).toBe(true);
+    expect(isInsideChat('', '')).toBe(false);
+    expect(chatRelative('packages/a/', 'packages\\a\\x.ts')).toBe('x.ts');
+    expect(chatRelative('', 'x/y.ts')).toBe('x/y.ts');
+    expect(chatRelative('x', 'x')).toBe('');
+    expect(chatRelative('x', 'x/../y')).toBeNull();
   });
 
   it('a chat at the top of the repository has everything inside', async () => {
@@ -153,17 +172,34 @@ describe('the git status store', () => {
     await store.refresh();
     expect(store.status?.chatPrefix).toBe('');
     expect(store.insideChat('packages/b/y.ts')).toBe(true);
-    expect(chatRelative('', 'x/y.ts')).toBe('x/y.ts');
-    expect(chatRelative('x', 'x')).toBe('');
   });
 
   it('asks nothing of a machine without git, and says to update it', async () => {
-    const { store, asked } = setup({ supports: false });
+    const { store, asked } = setup({ supports: () => false });
     await store.refresh();
     expect(asked()).toBe(0);
     expect(store.error).toBe('Update Threadgarden on wobble for Git.');
     expect(store.errorCode).toBe(GIT_UNSUPPORTED);
     expect(store.status).toBeNull();
+    expect(store.loading).toBe(false);
+  });
+
+  it('waits, without an error, while the machine has not said what it can do', async () => {
+    let known: boolean | undefined = undefined;
+    const { g, stub, store, asked } = setup({ supports: () => known });
+    const hide = g.markVisible(KEY);
+    await settle();
+    expect(asked()).toBe(0);
+    expect(store.loading).toBe(true);
+    expect(store.error).toBeNull();
+    // Its hello arrives: the machine connecting asks again.
+    known = true;
+    stub.reopen();
+    await settle();
+    expect(asked()).toBe(1);
+    expect(store.loading).toBe(false);
+    expect(store.status).not.toBeNull();
+    hide();
   });
 
   it('says when the folder is no repository', async () => {
@@ -198,18 +234,34 @@ describe('the git status store', () => {
     expect(store.error).toBeNull();
     expect(store.errorCode).toBeNull();
   });
+
+  it('counts every git.changed in generation, shown or not', async () => {
+    const { g, store, stub, asked } = setup();
+    expect(store.generation).toBe(0);
+    stub.changed();
+    stub.changed();
+    await settle();
+    expect(store.generation).toBe(2);
+    expect(asked()).toBe(0);
+    stub.emit('git.changed', { sessionId: 's2' });
+    expect(store.generation).toBe(2);
+    // Its own writes count too (the service sends git.changed after them).
+    await stub.client().stage({ paths: ['packages/a/modified.ts'] });
+    expect(store.generation).toBe(3);
+    g.markVisible(KEY)();
+  });
 });
 
 describe('what asks for the status again', () => {
   const shown = async () => {
     const s = setup();
-    s.g.markVisible(KEY, true);
+    const hide = s.g.markVisible(KEY);
     await settle();
-    return s;
+    return { ...s, hide };
   };
 
   it('git.changed, at once', async () => {
-    const { g, stub, asked } = await shown();
+    const { hide, stub, asked } = await shown();
     stub.changed();
     await settle();
     expect(asked()).toBe(2);
@@ -217,11 +269,11 @@ describe('what asks for the status again', () => {
     stub.emit('git.changed', { sessionId: 's2' });
     await settle();
     expect(asked()).toBe(2);
-    g.markVisible(KEY, false);
+    hide();
   });
 
   it('files.changed, once the notices settle', async () => {
-    const { g, stub, asked } = await shown();
+    const { hide, stub, asked } = await shown();
     for (let i = 0; i < 3; i++) {
       stub.emit('files.changed', { sessionId: 's1', path: `a${i}.ts`, version: 'v' });
       await vi.advanceTimersByTimeAsync(GIT_SETTLE_MS / 3);
@@ -229,11 +281,11 @@ describe('what asks for the status again', () => {
     expect(asked()).toBe(1);
     await vi.advanceTimersByTimeAsync(GIT_SETTLE_MS);
     expect(asked()).toBe(2);
-    g.markVisible(KEY, false);
+    hide();
   });
 
   it('a tool call that can write ending, not one that reads or still runs', async () => {
-    const { g, stub, asked } = await shown();
+    const { hide, stub, asked } = await shown();
     const items = (i: ChatItem) => stub.emit('chat.items', { sessionId: 's1', seq: 1, items: [i] });
     items(tool('Read', 'ok'));
     items(tool('Edit', 'running'));
@@ -244,11 +296,11 @@ describe('what asks for the status again', () => {
       await settle();
     }
     expect(asked()).toBe(7);
-    g.markVisible(KEY, false);
+    hide();
   });
 
   it('a turn ending', async () => {
-    const { g, stub, asked } = await shown();
+    const { hide, stub, asked } = await shown();
     stub.emit('chat.status', { sessionId: 's1', seq: 1, status: 'working' });
     await settle();
     expect(asked()).toBe(1);
@@ -258,18 +310,18 @@ describe('what asks for the status again', () => {
     stub.emit('chat.status', { sessionId: 's1', seq: 3, status: 'idle' });
     await settle();
     expect(asked()).toBe(2);
-    g.markVisible(KEY, false);
+    hide();
   });
 
   it('the window getting the focus, and the machine connecting again', async () => {
-    const { g, stub, asked } = await shown();
+    const { g, hide, stub, asked } = await shown();
     g.focused();
     await settle();
     expect(asked()).toBe(2);
     stub.reopen();
     await settle();
     expect(asked()).toBe(3);
-    g.markVisible(KEY, false);
+    hide();
   });
 
   it('nothing while no panel shows it; opening one asks', async () => {
@@ -280,10 +332,10 @@ describe('what asks for the status again', () => {
     g.focused();
     await vi.advanceTimersByTimeAsync(GIT_SETTLE_MS * 2);
     expect(asked()).toBe(0);
-    g.markVisible(KEY, true);
+    const hide = g.markVisible(KEY);
     await settle();
     expect(asked()).toBe(1);
-    g.markVisible(KEY, false);
+    hide();
   });
 });
 
@@ -292,44 +344,75 @@ describe('the shared stores', () => {
     expect(gitStatusFor(KEY)).toBe(gitStatusFor(KEY));
     expect(gitStatusFor(`${M}/s2`)).not.toBe(gitStatusFor(KEY));
     // Not wired: no machine to ask, nothing thrown.
-    markVisible(`${M}/s3`, true);
-    markVisible(`${M}/s3`, false);
+    markVisible(`${M}/s3`)();
   });
 
-  it('wireGit asks the chat machine, by its capability, and hears the window focus', async () => {
+  it('only by chat key', () => {
+    expect(() => gitStatusFor('s1')).toThrow(/chat key/);
+    expect(() => gitStatusFor('wobble-id/')).toThrow(/chat key/);
+    expect(() => markVisible('/s1')).toThrow(/chat key/);
+  });
+
+  it("drops a closed chat's store once no panel shows it", () => {
+    const { g } = setup();
+    const open = g.of(KEY);
+    const closed = g.of(`${M}/s2`);
+    const shownClosed = g.of(`${M}/s3`);
+    const hide = g.markVisible(`${M}/s3`);
+    g.keep([KEY]);
+    expect(g.find(KEY)).toBe(open);
+    expect(g.find(`${M}/s2`)).toBeUndefined();
+    expect(g.of(`${M}/s2`)).not.toBe(closed);
+    g.keep([KEY]);
+    // Still shown: kept until its panel closes.
+    expect(g.find(`${M}/s3`)).toBe(shownClosed);
+    hide();
+    expect(g.find(`${M}/s3`)).toBeUndefined();
+  });
+
+  it('wireGit asks the chat machine, by its capability, keeps the open tabs, hears the focus', async () => {
     const stub = everyState();
     const listeners: (() => void)[] = [];
+    const tabListeners: (() => void)[] = [];
+    const tabs = {
+      restored: true,
+      open: [KEY],
+      subscribe: (cb: () => void) => (tabListeners.push(cb), () => {}),
+    };
     const g = new GitStatuses();
-    const added: ((m: { id: string }) => void)[] = [];
+    const machineList: Record<string, unknown> = {
+      [M]: { id: M, local: true, status: 'on', info: { name: 'wobble', capabilities: ['git'] } },
+      old: { id: 'old', local: false, status: 'on', info: { name: 'old', capabilities: [] } },
+      early: { id: 'early', local: true, status: 'on', info: null },
+    };
     wireGit(g, {
       scopes: { get: (id: string) => (id === M ? { api: stub.api } : undefined) } as never,
       machines: {
-        get: (id: string) =>
-          id === M
-            ? ({
-                id,
-                local: true,
-                status: 'on',
-                info: { name: 'wobble', capabilities: ['git'] },
-              } as never)
-            : undefined,
-        onAdded: (cb: (m: { id: string }) => void) => {
-          added.push(cb);
-          return () => {};
-        },
+        get: (id: string) => machineList[id] as never,
+        onAdded: () => () => {},
       } as never,
+      tabs: tabs as never,
       window: { addEventListener: (_: string, cb: () => void) => listeners.push(cb) } as never,
     });
-    g.markVisible(KEY, true);
+    const hide = g.markVisible(KEY);
     await settle();
     expect(stub.calls('git.status')).toHaveLength(1);
     for (const l of listeners) l();
     await settle();
     expect(stub.calls('git.status')).toHaveLength(2);
-    g.markVisible(KEY, false);
+    hide();
     // Another machine, without git: says so.
-    const other = g.of('other/s1');
+    const other = g.of('old/s1');
     await other.refresh();
     expect(other.errorCode).toBe(GIT_UNSUPPORTED);
+    // One not heard from yet: waits.
+    const early = g.of('early/s1');
+    await early.refresh();
+    expect(early.loading).toBe(true);
+    expect(early.errorCode).toBeNull();
+    // The tabs changed: closed chats' stores go.
+    for (const l of tabListeners) l();
+    expect(g.find('old/s1')).toBeUndefined();
+    expect(g.find(KEY)).toBeDefined();
   });
 });

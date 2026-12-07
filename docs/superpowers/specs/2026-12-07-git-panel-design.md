@@ -89,27 +89,32 @@ The first version covers Fork's daily loop well and leaves the rarer tools for l
 
 All take `sessionId`, and all fail with `NOT_A_REPO` when there's no repository.
 
-- `git.status` → the branch (name, or a detached HEAD sha), the upstream, ahead and behind, a state (`merging`, `rebasing`, `cherry-picking` or none), and the entries.
-  - Each entry has a path, an `orig` for renames, an index state and a worktree state, a conflicted flag, and an outside-folder flag.
-  - Plus `truncated` past 5,000 entries.
-  - Built from `git status --porcelain=v2 -z --branch` (with `-unormal`; ignored files come from `files.list`'s existing logic).
+- `git.status` → the branch (name, or a detached HEAD sha), the upstream, ahead and behind, a state (`merging`, `rebasing`, `cherry-picking`, `reverting`, `applying` or none), the default remote, whether the upstream is gone, and the entries.
+  - Each entry has a path, an `orig` for renames, an index state and a worktree state, and a conflicted flag; one entry per path. Whether it is outside the chat's folder follows from `chatPrefix`.
+  - Every path is a `GitPathSchema` path: no empty, `.` or `..` parts, nothing absolute, no `\`, no NUL, no leading `-` or `:`.
+  - Plus `truncated` past 5,000 entries, listed with the chat's folder first so the cut falls elsewhere.
+  - Built from `git status --porcelain=v2 -z --branch` (with `-uall`, so every untracked file is its own entry; ignored files come from `files.list`'s existing logic).
 - `git.stage { paths }`, `git.unstage { paths }`, `git.discard { paths }`.
   - Discard restores tracked files to the index (`git restore --worktree`) and sends untracked ones to the bin.
   - Discard with any untracked path needs `trash` as in `files.delete`.
   - `git.discard` and `git.applyHunk` refuse a path outside the chat's folder (`OUTSIDE_PROJECT`).
-- `git.diff { path, staged, context? }` → the patch for one file, in a form the diff tab can show by hunk.
-- `git.applyHunk { path, hunk, action: 'stage' | 'unstage' | 'discard' }`: the hunk is identified by its header and checked against the current diff. If the file changed since, the answer is `STALE` and the tab refreshes.
-- `git.commit { summary, description?, amend }` → the new sha, or `HOOK_FAILED` with the hook's output (trimmed to 64 KB).
-- `git.branches` → local branches with their upstream and ahead/behind; `git.checkout { branch }`; `git.createBranch { name, from? , checkout }`; `git.deleteBranch { name }`.
+- `git.diff { path, staged? }` (or `{ path, commit, orig? }`) → the patch for one file, in a form the diff tab can show by hunk. No `context`: hunks are always cut at git's default 3 lines, so their ids match `git.applyHunk`'s.
+- `git.applyHunk { path, hunk, action: 'stage' | 'unstage' | 'discard' }`: the hunk is identified by its header and checked against the current diff. If the file changed since, the answer is `STALE` and the tab refreshes. The service applies the hunk from its own fresh diff, never from lines the client sent.
+- `git.commit { summary, description?, amend }` → the new sha, or `HOOK_FAILED` with the hook's output (trimmed to its last 64 KB).
+- `git.branches` → local branches with their upstream and ahead/behind; `git.checkout { branch, remote? }` (with `remote`: `git switch -c <branch> --track <remote>/<branch>`; always `git switch`); `git.createBranch { name, from? , checkout }`; `git.deleteBranch { name }`.
   - Delete uses only `-d`, and git's refusal ("not fully merged") is shown as it is.
-  - Checkout refused by git because of local changes answers `DIRTY` with git's file list.
+  - Checkout refused by git because of local changes, or untracked files in the way, answers `DIRTY` with git's file list.
 - `git.fetch`, `git.pull`, `git.push { publish? }`.
   - `publish` sets the upstream on the default remote: `origin`, or the only remote.
   - The pull strategy comes from the user's config. When it's unset, use `--ff-only` and say so if it fails ("The branches have diverged. Pull with merge or rebase in a terminal for now.").
   - A failure for missing credentials answers `AUTH`.
-- `git.log { skip, limit }` → commits (sha, parents, author, time, summary) for the current branch (`--first-parent` off, so merges show their second parent's commits once), plus a `more` flag. The app draws the graph from the parents.
-- `git.show { sha }` → the commit's full message and its files with their states. Each file's diff comes from `git.diff { path, commit }`.
-- `git.stash { message?, includeUntracked }`, `git.stashList`, `git.stashApply { index, pop }`, `git.stashDrop { index }`.
+  - A pull that stops on conflicts answers `CONFLICT`, and the status shows the merge or rebase.
+  - A push the remote refuses as not a fast-forward answers `REJECTED` ("The remote has new commits. Pull first.").
+- `git.log { skip, limit }` → commits (sha, parents, author, time, summary) for the current branch (`--first-parent` off, so merges show their second parent's commits once), plus a `more` flag, in `--topo-order`. The app draws the graph from the parents and keeps each sha once across pages.
+- `git.show { sha }` → the commit's full message and its files with their states. Each file's diff comes from `git.diff { path, commit, orig? }`. At most 5,000 files (`truncated`).
+- `git.stash { message?, includeUntracked }` → `{ stashed, sha? }` (nothing to stash is `stashed: false`), `git.stashList` (each with its `sha`), `git.stashApply { index, expect, pop }`, `git.stashDrop { index, expect }`.
+  - `expect` is the stash's sha: when `stash@{index}` is another stash now, the answer is `STALE`.
+  - An apply that conflicts answers `CONFLICT` and keeps the stash.
 - **Event:** `git.changed { sessionId }`. The service sends it when `.git/HEAD`, `.git/index` or the refs change, or after its own write commands. The app then asks `git.status` again. File edits already reach the app through `files.changed`, and the panel refreshes status after those settle (300 ms, one request at a time, as the Changed list does).
 
 ## App
@@ -163,11 +168,11 @@ A reviewer read this as the builder; these are the lead's calls on its questions
   - **Merge:** Commit concludes it, with the box filled from `MERGE_MSG`.
   - **Rebase or cherry-pick:** Commit is replaced by **Continue**, which is enabled once no file is conflicted.
   - **Every state** has **Abort**, behind a confirm.
-  - Two methods, `git.continue` and `git.abort`, run with `GIT_EDITOR=true`, so the existing message is kept.
+  - Two methods, `git.continue` and `git.abort`, run with `GIT_EDITOR=true`, so the existing message is kept. They also apply to a revert or a `git am` in progress (`reverting`, `applying`).
   - Nothing else from those tools is in this version.
-- **Amend on a pushed commit:** Amend is disabled when HEAD is already on its upstream, with the reason "Already pushed: amending it would need a force push." `git.status` reports whether HEAD is pushed.
-- **Stash and switch:** the stash stays behind, named "Before switching to ‹branch›". A line in the panel says where the changes went and offers Apply. Nothing pops by itself, so a switch never ends in a conflict.
-- **Remote branches:** the branch menu also lists remote-only branches under their remote, after a Fetch. Checking one out creates the local tracking branch (`git switch <name>`, git's own guess).
+- **Amend on a pushed commit:** Amend is disabled when HEAD is already on its upstream, with the reason "Already pushed: amending it would need a force push." `git.status` reports whether HEAD is pushed: reachable from any remote-tracking ref (`git branch -r --contains HEAD`), and false with no remote.
+- **Stash and switch:** it stashes with `includeUntracked: true`. The stash stays behind, named "Before switching to ‹branch›". A line in the panel says where the changes went and offers Apply. Nothing pops by itself, so a switch never ends in a conflict.
+- **Remote branches:** the branch menu also lists remote-only branches under their remote, after a Fetch. Checking one out creates the local tracking branch (`git.checkout { branch, remote }`: `git switch -c <name> --track <remote>/<name>`).
 - **How live the tree markers are:** status is asked again on these:
   - `git.changed` and `files.changed`;
   - the end of each of the agent's tool calls that can write (Edit, Write, MultiEdit, NotebookEdit, Bash, and Codex patch and command);
