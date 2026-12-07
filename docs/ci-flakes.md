@@ -299,7 +299,8 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
   `userEvent` step each time.
 - **Seen on:** PR #126 (`feat/editor-groups`, 62d97f6d, 2026-12-05), a change
   that doesn't touch Settings; the next commit passed.
-- **Status:** open; seen once.
+- **Status:** open; seen once. Since PR #151, every desktop test has 15 s
+  on CI.
 - **Do:** rerun the failed job. If it repeats, give the test a longer timeout
   (it does two rounds of dialog steps) rather than looking for a bug.
 
@@ -307,16 +308,32 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 
 - **Test and job:** `packages/service/test/files/watch.test.ts` "tells the
   connection when a watched file changes, is deleted and comes back", in
-  `check (macos-latest)`.
+  `check (macos-latest)`. Two more tests of the file failed the same way:
+  "watches the Changed list's files too, without calling them open tabs" and
+  "sees a change through a real recursive watch, and lets a watched file's
+  folder be renamed".
 - **Symptom:** `Error: timed out waiting` (watch.test.ts:45) after 10 s: the
   first change to the watched file never arrived as `files.changed`.
 - **Seen on:** PR #125 (`feat/editor-keys-icons`, b9027f79, 2026-12-05), a
-  change with no service code; the next commit passed.
-- **Cause (likely):** macOS's file events (FSEvents) can come late or be
-  merged on a busy runner, and the test writes right after the watch starts.
-- **Status:** open; seen once.
-- **Do:** rerun the failed job. If it repeats, start the watch, wait a moment
-  for it to be live, and write again until an event comes.
+  change with no service code; the next commit passed. Then four times on
+  2026-12-07, after the git service (#146) merged: PR #145 (f8f9c501, the
+  Changed list), `main` at f4804aa4 (run 47842277150, the recursive watch)
+  and e4f58488 (run 47867223966, the Changed list), and the v0.16.0 release
+  run (37eb9690, run 47876449303, this test). Each rerun passed.
+- **Cause:** macOS watches a folder with FSEvents, which libuv starts on its
+  own thread a moment after `fs.watch` returns, reporting only changes made
+  after that. A change made in between is lost, not late: the passing runs
+  heard the change in 50-200 ms, the failing ones nothing in 10 s, and the
+  same file's later tests passed. libuv also makes the process's one FSEvents
+  stream again for every folder watched or let go of. A busy runner widens
+  the gap: the git tests start many git processes, and the macOS service run
+  went from about 200 s to 250 s with them.
+- **Status:** fixed by PR #151. Every test that waits for a real file event
+  first writes a probe file in the watched folder until it hears of it
+  (`test/watch-live.ts`), then makes its real change, and doesn't count the
+  probe's events. On macOS the service's watch tests also run after the
+  rest, one file at a time (`vitest.config.ts`).
+- **Do:** if one fails again, it is a new cause: read the log.
 
 ## Windows: `chat-groups-ui.test.ts` 5 s test timeout
 
@@ -367,11 +384,25 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
   the change to a file in the Changed list never arrived as `files.changed`.
 - **Seen on:** PR #143 (`feat/file-actions`, 77e27b03, 2026-12-06). The test
   is older than the branch, which doesn't change its path; the rerun passed.
-- **Cause (likely):** the same as the `watch.test.ts` entry above: macOS's
-  file events (FSEvents) come late or merged on a busy runner.
-- **Status:** open; seen once.
-- **Do:** rerun the failed job. If it repeats, give the watch a moment to be
-  live before the write, as for `watch.test.ts`.
+  Again on PR #147 (`feat/vcs-panel`, c3ec2c86, 2026-12-07).
+- **Cause:** the same as the `watch.test.ts` entry above: a change made
+  before macOS's FSEvents watch is live is lost.
+- **Status:** fixed by PR #151, as for `watch.test.ts`.
+- **Do:** if it fails again, it is a new cause: read the log.
+
+## macOS: `files-handlers.test.ts` "sends files.changed to the watching connection only"
+
+- **Test and job:** `packages/service/test/server/files-handlers.test.ts` >
+  files.\* in the service > "sends files.changed to the watching connection
+  only", in `check (macos-latest)`.
+- **Symptom:** `Error: eventually: timed out` (`test/e2e/ws-client.ts:95`)
+  after 10 s: the change never arrived as `files.changed`.
+- **Seen on:** PR #147 (`feat/vcs-panel`, bd5ea33d, 2026-12-07), a change
+  with no service code; the rerun passed.
+- **Cause:** the same as the `watch.test.ts` entry above: a change made
+  before macOS's FSEvents watch is live is lost.
+- **Status:** fixed by PR #151, as for `watch.test.ts`.
+- **Do:** if it fails again, it is a new cause: read the log.
 
 ## Windows: `update/github.test.ts` "one budget covers the redirects too"
 
@@ -384,6 +415,34 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Status:** open; seen once.
 - **Do:** rerun the failed job. If it repeats, see whether the local test
   server is slow to answer on the Windows runner before raising the limit.
+
+## Windows: `absent.test.ts` "analytics, tray, autostart and desktop update are absent"
+
+- **Test and job:** `apps/desktop/tests/phone/absent.test.ts` >
+  desktop-only parts on the phone > "analytics, tray, autostart and desktop
+  update are absent", in `check (windows-latest)`.
+- **Symptom:** `Test timed out in 5000ms`, at 5673 ms. The test imports the
+  whole app (`src/lib/state/app`), then renders the places, the quick
+  switcher and Settings.
+- **Seen on:** `main` at 6f43add6, run 47820686682 (2026-12-07), a change
+  with no desktop code. The same 5 s limit stopped `appearance.test.ts` on
+  macOS (PR #145, run 47786374173).
+- **Status:** fixed by PR #151: on CI every desktop test has 15 s, as in
+  the service (`apps/desktop/vite.config.ts`). Locally it stays 5 s.
+- **Do:** if one times out at 15 s, read how long it took and look for a
+  slower step rather than raising the limit again.
+
+## Windows: `vcs/remote.test.ts` 15 s test timeout
+
+- **Test and job:** `packages/service/test/vcs/remote.test.ts` > fetch,
+  pull and push > "follows pull.rebase=false: a conflict leaves the merge",
+  in `check (windows-latest)`.
+- **Symptom:** `Test timed out in 15000ms`. The test runs several real git
+  commands against a local bare repository.
+- **Seen on:** `main` at 19c1f05b, run 47853687530 (2026-12-07).
+- **Status:** fixed by #149: the fetch, pull and push tests have 45 s.
+- **Do:** if one times out at 45 s, read the log: git may be waiting on
+  something (a prompt, a lock) rather than slow.
 
 ## macOS: core `back_off_grows_to_60_s_and_a_network_change_resets_it` (Rust)
 
