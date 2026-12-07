@@ -16,12 +16,27 @@ export const hasGit = (() => {
 
 /** Temp folders made by `tmpProject`, removed after each test of the file that imports this. */
 const made: string[] = [];
-afterEach(() => {
-  // Windows keeps a folder busy while a process just stopped still has it open.
-  for (const d of made.splice(0)) {
-    rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
+afterEach(async () => {
+  for (const d of made.splice(0)) await removeSoon(d);
 });
+
+/**
+ * Removes `dir`, waiting (5 s at most) while Windows keeps it busy: a git
+ * stopped at its limit lets go of it only once the event loop turns, so the
+ * waits must not block it (as `rmSync`'s own retries do).
+ */
+export const removeSoon = async (dir: string, ms = 5000): Promise<void> => {
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (Date.now() > end) throw err;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+};
 
 /** A new empty folder (its real path: macOS's /var is /private/var). */
 export const tmpProject = (prefix = 'tg-files-'): string => {

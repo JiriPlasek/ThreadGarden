@@ -1,10 +1,10 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createGitRunner, GitError, GitLanes } from '../../src/files/git.js';
 import { gitIgnored } from '../../src/files/listing.js';
 import { findOnPath } from '../../src/which.js';
-import { tmpProject } from './helpers.js';
+import { removeSoon, tmpProject } from './helpers.js';
 
 /** A runner whose "git" is node running `-e <script>`: a process that takes as long as asked. */
 const nodeRunner = (atOnce: number, maxWaiting = 16) =>
@@ -19,20 +19,6 @@ const failureOf = async (p: Promise<unknown>): Promise<GitError> => {
     throw err;
   }
   throw new Error('resolved');
-};
-
-/** Removes `dir` once nothing has it open (Windows refuses while a process does), within 3 s. */
-const removable = async (dir: string): Promise<void> => {
-  const end = Date.now() + 3000;
-  for (;;) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (err) {
-      if (Date.now() > end) throw err;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
 };
 
 describe('createGitRunner', () => {
@@ -68,7 +54,7 @@ describe('createGitRunner', () => {
     expect((await failureOf(run(sleeper(5000), cwd, { timeoutMs: 100 }))).reason).toBe('timeout');
     const loud = ['-e', 'process.stdout.write("x".repeat(5000))'];
     expect((await failureOf(run(loud, cwd, { maxBytes: 100 }))).reason).toBe('tooLarge');
-    await removable(cwd);
+    await removeSoon(cwd, 3000);
   });
 
   it('stops at the limit even when a child of git holds its output open', async () => {
@@ -81,7 +67,7 @@ describe('createGitRunner', () => {
     expect(err.reason).toBe('timeout');
     expect(Date.now() - started).toBeLessThan(4000);
     // The whole tree is gone soon after (Windows keeps a folder a process has open).
-    await removable(cwd);
+    await removeSoon(cwd, 3000);
   });
 
   it('runs the found git, and says so when there is none', async () => {
