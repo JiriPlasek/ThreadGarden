@@ -60,7 +60,7 @@ afterEach(() => {
 const start = async (
   o: {
     git?: GitState;
-    busy?: 'turn' | 'prompt' | 'subagents' | 'terminal' | 'command' | null;
+    busy?: 'turn' | 'prompt' | 'subagents' | 'terminal' | 'command' | 'loop' | null;
     m1Move?: boolean;
     /** This PC's service can move chats (default true). */
     localMove?: boolean;
@@ -346,13 +346,77 @@ describe('the Move dialog', () => {
     expect(within(dialog).queryByText(/Claude is working in this chat/)).toBeNull();
   });
 
-  it('background agents: Stop the chat ends it (an interrupt would leave them running)', async () => {
+  it('background agents: End session ends it (an interrupt would leave them running)', async () => {
     const { dialog, server } = await openDialog({ busy: 'subagents' });
-    expect(await within(dialog).findByText(/Background agents are running/)).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Stop the chat' }));
+    expect(
+      await within(dialog).findByText(
+        "Background agents are running in this chat; moving it would cut them off. End session stops them with the chat's process.",
+      ),
+    ).toBeTruthy();
+    // It ends the session, and says so.
+    expect(within(dialog).queryByRole('button', { name: 'Stop the chat' })).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End session' }));
     await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
     expect(server.calls('chat.end')[0]!.params).toEqual({ sessionId: 's1' });
     expect(server.calls('chat.interrupt')).toHaveLength(0);
+  });
+
+  it('a running /loop says so; End session stops it with the chat and checks again', async () => {
+    let busy: 'loop' | null = 'loop';
+    const { dialog, server } = await openDialog({
+      source: {
+        'move.check': () => ({ cwd: 'C:\\work\\threadgarden', busy, git: CLEAN }),
+        'chat.end': () => {
+          busy = null;
+          return {};
+        },
+      },
+    });
+    expect(
+      await within(dialog).findByText(
+        "A /loop is running in this chat; moving it stops the loop. End session stops it with the chat's process.",
+      ),
+    ).toBeTruthy();
+    expect(
+      (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    // An interrupt leaves the wake-up in place: it ends the session.
+    expect(within(dialog).queryByRole('button', { name: 'Stop the chat' })).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End session' }));
+    await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
+    expect(server.calls('chat.end')[0]!.params).toEqual({ sessionId: 's1' });
+    expect(server.calls('chat.interrupt')).toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+  });
+
+  it('a busy reason this app does not know (a newer machine): says busy, End session checks again', async () => {
+    let busy: string | null = 'naptime';
+    const { dialog, server } = await openDialog({
+      source: {
+        'move.check': () => ({ cwd: 'C:\\work\\threadgarden', busy, git: CLEAN }),
+        'chat.end': () => {
+          busy = null;
+          return {};
+        },
+      },
+    });
+    expect(await within(dialog).findByText('The chat is busy on This PC.')).toBeTruthy();
+    expect(within(dialog).queryByText("The chat isn't busy.")).toBeNull();
+    expect(
+      (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End session' }));
+    await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
+    expect(server.calls('chat.interrupt')).toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
   });
 
   it('a running ! command says so; Stop stops the command and checks again', async () => {
@@ -408,9 +472,14 @@ describe('the Move dialog', () => {
     );
   });
 
-  it('a chat running in a terminal says so and cannot move', async () => {
+  it('a chat running in Claude Code outside Threadgarden says so and cannot move', async () => {
     const { dialog } = await openDialog({ busy: 'terminal' });
-    expect(await within(dialog).findByText('This chat is running in a terminal')).toBeTruthy();
+    // A terminal or a Claude Code background session: the words fit both.
+    expect(
+      await within(dialog).findByText(
+        'This chat is running in Claude Code outside Threadgarden, in a terminal or as a background session. End it there, then check again.',
+      ),
+    ).toBeTruthy();
     expect(
       (within(dialog).getByRole('button', { name: 'Move' }) as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -509,6 +578,33 @@ describe('the Move dialog', () => {
     );
     expect(within(dialog).queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(server.calls('move.markMoved')).toHaveLength(2);
+  });
+
+  it('a source that drops as the old copy is hidden: no Retry while it is waited for', async () => {
+    let dropped = false;
+    const env = await openDialog();
+    const local = env.app.machines.get(LOCAL)!;
+    env.server.handlers['move.markMoved'] = () => {
+      if (dropped) return {};
+      dropped = true;
+      local.status = 'unreachable';
+      throw new RpcFail('DISCONNECTED', 'dropped');
+    };
+    const { dialog } = env;
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Move' }));
+    expect(await within(dialog).findByText('Moved to Ubuntu PC')).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        'The old copy on This PC is still shown; it is hidden once This PC is back',
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Retry' })).toBeNull();
+
+    local.status = 'on';
+    await waitFor(() => expect(env.server.calls('move.markMoved')).toHaveLength(2), {
+      timeout: 5_000,
+    });
+    await waitFor(() => expect(within(dialog).queryByText(/is still shown/)).toBeNull());
   });
 
   it('a failed first note offers Send again', async () => {

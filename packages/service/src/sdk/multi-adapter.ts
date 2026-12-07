@@ -181,7 +181,7 @@ export class MultiAdapter implements AgentAdapter {
     id: string,
     options: { upToMessageId?: string },
   ): Promise<{ sessionId: string }> {
-    if (isCodexSession(id)) throw new Error('Forking Codex conversations is not available yet.');
+    if (isCodexSession(id)) return this.codex.history.fork(id, options);
     return this.claude.forkSession(id, options);
   }
   async getSubagentMessages(
@@ -213,12 +213,33 @@ export class MultiAdapter implements AgentAdapter {
     }
     return this.claude.getSubagentMessages?.(id, agentId, options) ?? [];
   }
+  async listSubagents(id: string, options?: HistoryOptions): Promise<string[]> {
+    // Codex names its agents in the chat's own transcript (the spawn results).
+    if (isCodexSession(id)) return [];
+    return this.claude.listSubagents?.(id, options) ?? [];
+  }
   async importSession(id: string, store: SessionStore, options: ImportOptions): Promise<void> {
     if (isCodexSession(id))
       throw new Error('Moving Codex conversations between machines is not available yet.');
     return this.claude.importSession(id, store, options);
   }
   oneShot(options: OneShotOptions): Promise<string> {
+    if (isCodexModel(options.model)) {
+      const record = options.sourceSessionId
+        ? this.codex.store.read(options.sourceSessionId)
+        : undefined;
+      return this.codex.oneShot(
+        {
+          ...options,
+          model: record?.model ?? options.model,
+          env: {
+            ...this.runtimeEnv(options.env),
+            ...(record?.home ? { CODEX_HOME: record.home } : {}),
+          },
+        },
+        record?.modelProvider,
+      );
+    }
     return this.claude.oneShot(options);
   }
 }

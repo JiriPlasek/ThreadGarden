@@ -5,6 +5,7 @@
         "code": "NOT_FOUND"
       },
       "params": {
+        "addresses": ["192.0.2.10", "wobble.local"],
         "machineId": "m1",
         "name": "Desk"
       }

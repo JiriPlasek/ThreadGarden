@@ -20,10 +20,41 @@ not failed.
   `bundle (windows-latest)`.
 - **Symptom:** the Active count stays at a low number (250, 62) instead of
   1001 for the whole 60 s wait.
-- **Cause:** the mock is still indexing on a slow runner; a timing race, not a
-  regression.
-- **Status:** open. The e2e retry added in 9a45bcc may absorb it.
+- **Cause:** the mock is still indexing on a slow runner. The count looked
+  stuck because a full sync announces its chats in one `sessions.changed` at
+  the very end, and until 2026-12-02 the places counts refreshed only on that
+  (and on a new project), not on `index.progress`. Locally the mock's first
+  index of 1001 chats takes about 4 s.
+- **Status:** open, not seen in the 40 failed runs before 2026-12-02. The e2e
+  retry added in 9a45bcc may absorb it; the counts now also follow
+  `index.progress`, so a slow index shows as a climbing count.
 - **Do:** `gh run rerun <id> --failed`; merge when green.
+
+## Windows: `main.test.ts` "retries a failed listener start on the next tick"
+
+- **Test and job:** `packages/service/test/main.test.ts`, in
+  `check (windows-latest)` (seen during the machine-update work, and on PR #86,
+  2026-12-02).
+- **Symptom:** the listener comes up on its port, but `service.json` never
+  shows the new `remotePort` within the poll (`expected undefined to be <port>`).
+- **Cause (likely):** on Windows, renaming the temp file over `service.json`
+  fails with `EPERM` while another handle has it open; the test reads it every
+  50 ms. The write wasn't retried, so the file stayed stale (only a log line).
+  Real readers (the desktop, an antivirus scan) can hit the same.
+- **Status:** fixed by `replaceFile` (retries a replacing rename on Windows for
+  about a second), used by every atomic write in the service.
+- **Do:** if it shows again, the cause is something else: read the job log.
+
+## Windows: core `an_oversized_frame_is_refused` (Rust)
+
+- **Test and job:** `apps/desktop/src-tauri/core/tests/server.rs`, in
+  `rust (windows-latest)` (PR #81, 2026-12-03), and on the owner's Windows PC.
+- **Symptom:** `not refused: Error("IO error: An existing connection was
+  forcibly closed by the remote host. (os error 10054)")`.
+- **Cause:** Windows resets (RST) a socket closed with unread data in it, here
+  the rest of the oversized frame, so the client can see the reset before the
+  core's 1009 close frame. The frame is refused either way.
+- **Status:** fixed: the test accepts a reset on Windows only.
 
 ## Windows e2e: pairing a second machine
 
@@ -47,7 +78,7 @@ not failed.
 ## Windows: `release.test.ts` sumsFor timeout
 
 - **Test and job:** `release.test.ts > sumsFor > lists every file but
-  SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
+SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Seen on:** a release run, where it blocked the draft and publish jobs.
 - **Status:** open. Service tests have a longer timeout on CI since 9a45bcc;
   not seen since.
@@ -79,14 +110,23 @@ not failed.
 - **Do:** rerun the failed jobs. If it repeats, find the row with `chatRow`
   (which scrolls) instead of expecting it drawn.
 
-## macOS e2e: `!` command on a paired machine
+## macOS and Windows e2e: `!` command on a paired machine
 
 - **Test and job:** `shell.spec.ts` "a command on a paired machine shows its
-  output once, live", in `bundle (macos-latest)` only.
-- **Symptom:** the shell block (`[data-shell-block]`) never appears.
-- **Seen on:** PRs #49, #54 and #52 (2026-11-29/30); each re-run passed.
-- **Status:** open, recurring. Worth investigating if it keeps showing up.
-- **Do:** rerun the failed job.
+  output once, live", in `bundle (macos-latest)` and `bundle (windows-latest)`.
+- **Symptom:** the shell block (`[data-shell-block]`) never appears, or
+  "Runs on Ubuntu" never shows; the retry fails too.
+- **Seen on:** PRs #49, #54, #52 (2026-11-29/30), #80 and #82 (2026-12-02).
+- **Cause:** the test, not the app. It waited for the mock's reply text, which
+  Ubuntu's session-19 already showed (mcp.spec.ts says hello there), so it
+  typed the `!` line while its own message was still being sent; the box
+  ignores Enter until a send returns. A retry always failed: the first try had
+  ended the chat seconds before, so the message asked "Continue this chat
+  here?" first. Separately, the row search could find This PC's session-19
+  before Ubuntu's chats were listed.
+- **Status:** fixed (PR #95): the test opens the chat from Ubuntu's tg-cli,
+  answers Continue here, and waits for the box to clear and End session.
+- **Do:** if it fails again, it is a new cause.
 
 ## Ubuntu: `tests/power.rs` bridge test
 
@@ -94,6 +134,104 @@ not failed.
   `rust (ubuntu-22.04)` (PR #58, 2026-11-30).
 - **Status:** open; seen once.
 - **Do:** rerun the failed job.
+
+## Windows: `tests/power.rs` wait cleared meanwhile
+
+- **Test and job:** `a_wait_for_details_cleared_meanwhile_sends_nothing`
+  (power.rs:341, `waitMs: 0`), in `rust (windows-latest)` (`main`, efae6bd,
+  2026-12-01).
+- **Cause:** the test left only a 1-2 s wait, and the slow runner's set-up
+  used it up before `turn_on` asked.
+- **Status:** fixed (70ca113): a 5-6 s wait.
+- **Do:** if it fails again, it is a new cause.
+
+## Not a flake: `codex-adapter.test.ts` tool output while running
+
+- **Test and job:** "shows reasoning summaries and tool output while the
+  native tool is still running", `resultText` `"hel"` instead of `"hello"`, in
+  `check` on Ubuntu (a PR run) and Windows (`main`, f6d7ae0, 2026-12-01).
+- **Cause:** a race in the test: output deltas are batched since #59, and the
+  test checked the output right after waiting only for the reasoning text.
+- **Status:** fixed (70ca113): the test waits for the output too.
+- **Do:** if it fails again, it is a new cause.
+
+## Windows: `windows-updater.test.ts` failure record
+
+- **Test and job:** "records failure and removes pending state", in the
+  Windows `check` job of a PR run (2026-12-01).
+- **Status:** open; seen once, passed on re-run.
+- **Do:** rerun the failed job.
+
+## Windows: `pty.real-module.test.ts` real command
+
+- **Test and job:** "runs a real command in a PTY", exit code -2147483644
+  instead of 0 (pty.real-module.test.ts:56), in `check (windows-latest)` (PR
+  #90, 2026-12-02; PR #110, 2026-12-04).
+- **Status:** open; seen twice, each time passed on the next run of the PR.
+- **Do:** rerun the failed job.
+
+## Windows: `titles.test.ts` refinement naming call
+
+- **Test and job:** "after the first turn a small model names the chat
+  (sessions.changed)", `oneShots` length 1 instead of 2 (titles.test.ts:153),
+  in `check (windows-latest)` (PR #73, 2026-12-01).
+- **Cause:** after the fourth message the test gave the refinement call a
+  fixed 50 ms; the slow runner asked later.
+- **Status:** fixed (3f59431): it waits for the call.
+- **Do:** if it fails again, it is a new cause.
+
+## Not a flake: bypass confirmation button "at the dialog's side"
+
+- **Test and job:** `bypass-permissions.spec.ts:40`, the gap to the dialog's
+  right edge `24.4` and `26.1` (limit `< 24`), in `ci / bundle (macos)` of the
+  first v0.13.0 release run (2026-12-01), both tries; the release stopped
+  before the draft.
+- **Cause:** dialogs zoom in from 95% as they open. The test measured the
+  button, then the dialog, while it was still growing, so a slow runner read
+  them at different sizes. Reproduced locally by slowing animations 20× and
+  pausing between the two measurements (`28.7`).
+- **Status:** fixed (1c5a21b): the `opened()` helper waits for the dialog's
+  animations before measuring; `appearance.spec.ts` (the Settings dialog at
+  least 900 px wide) uses it too, as a dialog mid-zoom reads up to 5% narrow.
+- **Do:** a dialog measured right after it opens should go through `opened()`.
+
+## Not a flake: preview placement e2e, "follow badges near the top"
+
+- **Test and job:** `attachment-tags.spec.ts:70`, the gap `-352` or `-396`
+  instead of `6` (the preview opened above the badge), in `bundle (macos)` (PR
+  #73) and every full local run on Ubuntu; passed alone. Its CI retry then
+  failed on two `[Pasted text #1 +100 lines]` badges.
+- **Cause:** the test needs the badge scrolled near the top, but only about one
+  screen of text sat below it (one long message, clamped past 3,000
+  characters), so whether it got there depended on the fonts' wrapping. Near
+  the bottom the preview rightly opens above.
+- **Status:** fixed (3f59431): three shorter messages below it, a check that
+  the badge reached the top, and the newest badge, so a retry works.
+- **Do:** if it fails again, it is a new cause; download the artifact.
+
+## Not a flake: preview placement e2e, the badge moving while measured
+
+- **Test and job:** `attachment-tags.spec.ts:70` again, passed on retry, in
+  `bundle (ubuntu-22.04)` (PR #95: the badge stuck at `368` px from the top)
+  and `bundle (macos-latest)` (PR #98: "Element is not attached to the DOM",
+  then the gap `-352` on the retry), 2026-12-02/03. Locally 4 in 20 with
+  `--repeat-each 20`.
+- **Cause:** the test sent its four messages back to back (since 3f59431),
+  and it started while the test before's turn still ran, so its messages
+  waited in the queue. The trace shows the badge in a "Queued message" row at
+  the send; when Claude read it, the row was drawn again, and the replies
+  streamed in while the test scrolled and measured. That uncovered two real
+  bugs. A scroll the browser had not reported yet (its event comes with the
+  next frame) was undone when the queue changed first: the list put the view
+  back where it was, and stayed there. And a preview followed its badge only
+  on a scroll or resize event, so when the badge moved without one (the
+  window resized, the layout settling a frame later), the preview stayed
+  where it was, hidden or above the badge.
+- **Status:** fixed (PR #100). The list keeps a scroll it has not heard of yet
+  (`message-scroll.spec.ts` holds the service's messages to land one in
+  between); a preview follows its badge every frame. The test sends each
+  message once the turn before has ended, and scrolls up to the badge.
+- **Do:** if it fails again, it is a new cause; download the artifact.
 
 ## Not a flake: smoke "Last 24 hours" header
 
@@ -126,3 +264,137 @@ not failed.
   runner is neither a pass nor a code failure. If another run of the same
   commit passed the same jobs, that is enough evidence to merge; otherwise wait
   and rerun.
+
+## Windows: `chat-open.perf.test.ts` service start
+
+- **Test and job:** the `beforeAll` of `test/perf/chat-open.perf.test.ts`
+  (`startService`) timed out at 60 s, in `check (windows-latest)`, during
+  `test:perf`.
+- **Seen on:** #114 (2026-12-04), a change with no service code.
+- **Status:** open; the rerun passed.
+- **Do:** rerun the failed job.
+
+## Windows: `analytics.test.ts` "rejects an unknown range"
+
+- **Test and job:** `packages/service/test/server/analytics.test.ts` "rejects
+  an unknown range", in `check (windows-latest)`.
+- **Symptom:** not kept: the failed run isn't among the branches' runs in
+  `gh run list` any more. The test starts a whole service and waits up to 5 s
+  (`eventually`) for the indexer to list the 30 mock chats before its one
+  check (`analytics.get` with range `14d`); on a slow runner that wait is the
+  likely part to run out.
+- **Seen on:** the 0.15.0 work (2026-12-04/05), a change with no analytics
+  code.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, the test doesn't need the
+  indexed chats: check the range before waiting for them.
+
+## macOS: `machines-settings.test.ts` "forgets the code and the error on every way of closing"
+
+- **Test and job:** `apps/desktop/tests/layout/machines-settings.test.ts`
+  "forgets the code and the error on every way of closing", in
+  `check (macos-latest)`.
+- **Symptom:** `Test timed out in 5000ms`. The test opens Add machine, pairs,
+  waits for the error and closes the dialog, twice (Cancel, then Esc), with a
+  `userEvent` step each time.
+- **Seen on:** PR #126 (`feat/editor-groups`, 62d97f6d, 2026-12-05), a change
+  that doesn't touch Settings; the next commit passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give the test a longer timeout
+  (it does two rounds of dialog steps) rather than looking for a bug.
+
+## macOS: `watch.test.ts` "tells the connection when a watched file changes"
+
+- **Test and job:** `packages/service/test/files/watch.test.ts` "tells the
+  connection when a watched file changes, is deleted and comes back", in
+  `check (macos-latest)`.
+- **Symptom:** `Error: timed out waiting` (watch.test.ts:45) after 10 s: the
+  first change to the watched file never arrived as `files.changed`.
+- **Seen on:** PR #125 (`feat/editor-keys-icons`, b9027f79, 2026-12-05), a
+  change with no service code; the next commit passed.
+- **Cause (likely):** macOS's file events (FSEvents) can come late or be
+  merged on a busy runner, and the test writes right after the watch starts.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, start the watch, wait a moment
+  for it to be live, and write again until an event comes.
+
+## Windows: `chat-groups-ui.test.ts` 5 s test timeout
+
+- **Test and job:** `apps/desktop/tests/files/chat-groups-ui.test.ts` >
+  "Ctrl+\ splits the tab in front to the right; Ctrl+Alt+Left takes it back",
+  in `check (windows-latest)`.
+- **Symptom:** "Test timed out in 5000ms", at 6009 ms. The test renders a
+  whole chat through `chat-harness`, opens the Files panel and opens two files
+  with userEvent, which is slow on the Windows runner.
+- **Seen on:** `main` on push, run 47474315422 (2026-12-05).
+- **Status:** fixed by #128: the `tests/files` files
+  that render a chat and open files (`chat-groups-ui`, `claude-in-tg`,
+  `files-ui`, `format-ui`) have a 15 s test timeout, like the phone harness
+  tests.
+- **Do:** if one of them times out again, read how long it took. Near 15 s,
+  look for a slower step rather than raising the limit again.
+
+## Windows: `buckets.test.ts` archived pid-less background session
+
+- **Test and job:** `packages/service/test/server/buckets.test.ts` "an
+  archived pid-less background session returns when new history is indexed,
+  though Claude Code reports it unchanged", in `check (windows-latest)`.
+- **Symptom:** an `eventually` wait timed out: the session never came back
+  into the list in time.
+- **Seen on:** PR #134 (`fix/changed-stale`, 2026-12-05), a change that
+  doesn't touch history or buckets; the rerun passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, look at how long indexing
+  takes on the Windows runner before raising the wait.
+
+## Local: `activity.test.ts` "clicking an agent whose call is not loaded"
+
+- **Test and job:** `apps/desktop/tests/chat/activity.test.ts` "clicking an
+  agent whose call is not loaded does nothing", in a full local desktop run.
+- **Symptom:** failed once in a full run under load; passed 3 of 3 on its own.
+- **Seen on:** the `feat/definition` branch's full local run (2026-12-05),
+  with no change to Activity. Not seen in CI yet.
+- **Status:** open; seen once, locally.
+- **Do:** run it alone. If it fails in CI, look for a missing wait after the
+  click rather than a bug.
+
+## macOS: `files-handlers.test.ts` "tells about the Changed list's files too"
+
+- **Test and job:** `packages/service/test/server/files-handlers.test.ts`
+  "tells about the Changed list's files too (files.watch's changed)", in
+  `check (macos-latest)`.
+- **Symptom:** `Error: eventually: timed out` (`test/e2e/ws-client.ts:95`):
+  the change to a file in the Changed list never arrived as `files.changed`.
+- **Seen on:** PR #143 (`feat/file-actions`, 77e27b03, 2026-12-06). The test
+  is older than the branch, which doesn't change its path; the rerun passed.
+- **Cause (likely):** the same as the `watch.test.ts` entry above: macOS's
+  file events (FSEvents) come late or merged on a busy runner.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give the watch a moment to be
+  live before the write, as for `watch.test.ts`.
+
+## Windows: `update/github.test.ts` "one budget covers the redirects too"
+
+- **Test and job:** `packages/service/test/update/github.test.ts` >
+  timeouts > "one budget covers the redirects too", in
+  `check (windows-latest)`.
+- **Symptom:** `Error: Test timed out in 15000ms.`
+- **Seen on:** PR #143 (`feat/file-actions`, 77e27b03, 2026-12-06), a change
+  that doesn't touch the updater; the rerun passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, see whether the local test
+  server is slow to answer on the Windows runner before raising the limit.
+
+## macOS: core `back_off_grows_to_60_s_and_a_network_change_resets_it` (Rust)
+
+- **Test and job:** `apps/desktop/src-tauri/core/tests/alerts.rs`
+  `back_off_grows_to_60_s_and_a_network_change_resets_it`, in
+  `rust (macos-latest)`.
+- **Symptom:** the panic at `tests/alerts.rs:528` printed `155.411083ms`:
+  the attempt after a network change came later than the 100 ms the test
+  allows.
+- **Seen on:** PR #143 (`feat/file-actions`, 7eed95d5, 2026-12-06), a change
+  that doesn't touch the core's alerts.
+- **Cause (likely):** a busy runner; the test measures wall-clock time.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give "at once" more room on CI.

@@ -15,16 +15,19 @@
     portalProps,
     children,
     showCloseButton = true,
+    overlayClass,
     ...restProps
   }: WithoutChildrenOrChild<DialogPrimitive.ContentProps> & {
     portalProps?: WithoutChildrenOrChild<ComponentProps<typeof DialogPortal>>;
     children: Snippet;
     showCloseButton?: boolean;
+    /** Extra classes for the overlay behind the dialog (a lighter one, say). */
+    overlayClass?: string;
   } = $props();
 </script>
 
 <DialogPortal {...portalProps}>
-  <DialogOverlay />
+  <DialogOverlay class={overlayClass} />
   <DialogPrimitive.Content
     bind:ref
     data-slot="dialog-content"

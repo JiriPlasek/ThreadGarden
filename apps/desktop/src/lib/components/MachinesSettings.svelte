@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { MachineAddressSchema, MachinePortSchema } from '@threadgarden/protocol';
+  import { panelHeadingClass } from '#lib/settings/classes.js';
+  import { tick } from 'svelte';
+  import {
+    MAX_MACHINE_ADDRESSES,
+    MachineAddressSchema,
+    MachinePortSchema,
+  } from '@threadgarden/protocol';
   import PlusIcon from '@lucide/svelte/icons/plus';
+  import XIcon from '@lucide/svelte/icons/x';
   import AddMachineDialog from '#lib/components/AddMachineDialog.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import MachineUpdate from '#lib/components/MachineUpdate.svelte';
@@ -38,7 +45,7 @@
 
   const paired = $derived(machines.list.filter((m) => !m.local));
 
-  type Draft = { name: string; address: string; port: string };
+  type Draft = { name: string; address: string; extra: string[]; port: string };
   /** What the owner typed per machine id; absent: the machine's own values. */
   let drafts = $state<Record<string, Partial<Draft>>>({});
   let busy = $state<Record<string, boolean>>({});
@@ -47,11 +54,36 @@
   const valuesOf = (m: MachineEntry): Draft => ({
     name: m.name,
     address: m.address,
+    extra: m.addresses?.slice(1) ?? [],
     port: String(m.port),
   });
+  /** Equal as typed (the extra addresses are a list). */
+  const same = (a: Draft[keyof Draft] | undefined, b: Draft[keyof Draft] | undefined): boolean =>
+    JSON.stringify(a) === JSON.stringify(b);
+  /** The extra addresses once the empty rows are dropped. */
+  const filled = (extra: string[]): string[] => extra.map((x) => x.trim()).filter((x) => x !== '');
   const draftOf = (m: MachineEntry): Draft => ({ ...valuesOf(m), ...drafts[m.id] });
   const edit = (m: MachineEntry, patch: Partial<Draft>): void => {
     drafts[m.id] = { ...drafts[m.id], ...patch };
+  };
+
+  /** Once the rows are drawn: focus extra row `i`, or "Also reachable at…" when there's none. */
+  const focusExtra = async (id: string, i: number): Promise<void> => {
+    await tick();
+    (
+      document.getElementById(`machine-extra-${id}-${i}`) ??
+      document.getElementById(`machine-also-${id}`)
+    )?.focus();
+  };
+  const addExtra = (m: MachineEntry, d: Draft): void => {
+    edit(m, { extra: [...d.extra, ''] });
+    void focusExtra(m.id, d.extra.length);
+  };
+  /** The focus goes to the row that takes its place, the one before it, or "Also reachable at…". */
+  const removeExtra = (m: MachineEntry, d: Draft, i: number): void => {
+    const extra = d.extra.filter((_, j) => j !== i);
+    edit(m, { extra });
+    void focusExtra(m.id, Math.min(i, extra.length - 1));
   };
 
   /** The values each machine had when last seen, to tell a change from `machines.changed` from typing. */
@@ -65,9 +97,11 @@
       const draft = drafts[m.id];
       if (!draft) continue;
       for (const key of Object.keys(draft) as (keyof Draft)[]) {
-        const external = before !== undefined && before[key] !== now[key];
+        const external = before !== undefined && !same(before[key], now[key]);
         // A field being edited keeps what is typed; the others follow the service.
-        if ((external && focused !== `machine-${key}-${m.id}`) || draft[key] === now[key]) {
+        const editing =
+          focused === `machine-${key}-${m.id}` || focused.startsWith(`machine-${key}-${m.id}-`);
+        if ((external && !editing) || same(draft[key], now[key])) {
           delete draft[key];
         }
       }
@@ -76,7 +110,12 @@
   });
   const dirty = (m: MachineEntry): boolean => {
     const d = draftOf(m);
-    return d.name !== m.name || d.address !== m.address || d.port !== String(m.port);
+    return (
+      d.name !== m.name ||
+      d.address !== m.address ||
+      d.port !== String(m.port) ||
+      !same(filled(d.extra), m.addresses?.slice(1) ?? [])
+    );
   };
 
   const save = async (m: MachineEntry): Promise<void> => {
@@ -96,12 +135,32 @@
       errors[m.id] = 'The port is a number from 1 to 65535.';
       return;
     }
+    const extras: string[] = [];
+    for (const row of filled(d.extra)) {
+      const parsed = MachineAddressSchema.safeParse(row);
+      if (!parsed.success) {
+        errors[m.id] = 'The address is an IP address or a host name, such as ubuntu-pc.local.';
+        return;
+      }
+      extras.push(parsed.data);
+    }
+    const addresses = [address.data, ...extras];
+    const lower = addresses.map((a) => a.trim().toLowerCase());
+    if (new Set(lower).size !== lower.length) {
+      errors[m.id] = 'Each address only once.';
+      return;
+    }
     busy[m.id] = true;
     errors[m.id] = null;
     try {
       if (name !== m.name) await machines.rename(m.id, name);
-      if (address.data !== m.address || port.data !== m.port) {
-        await machines.setAddress(m.id, address.data, port.data);
+      if (m.addresses === undefined) {
+        // A service that does not list addresses keeps the one address.
+        if (address.data !== m.address || port.data !== m.port) {
+          await machines.setAddress(m.id, address.data, port.data);
+        }
+      } else if (!same(addresses, m.addresses) || port.data !== m.port) {
+        await machines.setAddresses(m.id, addresses, port.data);
       }
       delete drafts[m.id];
     } catch (err) {
@@ -128,14 +187,8 @@
   const fieldClass = 'bg-background h-8 w-full min-w-0 rounded-md border px-2 text-sm';
 </script>
 
-<section class="grid gap-3 border-t pt-3" aria-labelledby="settings-machines">
-  <h3
-    id="settings-machines"
-    class="text-muted-foreground text-xs font-medium outline-none"
-    tabindex="-1"
-  >
-    Machines
-  </h3>
+<section class="grid gap-3" aria-labelledby="settings-machines">
+  <h3 id="settings-machines" class={panelHeadingClass} tabindex="-1">Machines</h3>
 
   {#if !isPhone}
     <p class="text-sm">{THIS_PC} · Threadgarden {appVersion}</p>
@@ -148,7 +201,8 @@
     {@const d = draftOf(m)}
     <div class="grid min-w-0 gap-2 rounded-md border p-2" role="group" aria-label={m.name}>
       <div class="flex items-center justify-between gap-2 text-xs">
-        <span class={cn('font-medium', shown.tone === 'red' && 'text-red-700 dark:text-red-400')}
+        <span
+          class={cn('font-medium', shown.tone === 'red' && 'text-danger-700 dark:text-danger-400')}
           >{shown.label}</span
         >
         {#if shown.reason}<span class="text-muted-foreground">{shown.reason}</span>{/if}
@@ -195,6 +249,47 @@
           />
         </div>
       </div>
+      {#if m.addresses !== undefined}
+        {#each d.extra as row, i (i)}
+          <div class="grid grid-cols-[1fr_auto] gap-2">
+            <input
+              id="machine-extra-{m.id}-{i}"
+              class={fieldClass}
+              aria-label="Address {i + 2}"
+              spellcheck="false"
+              autocomplete="off"
+              value={row}
+              oninput={(e) =>
+                edit(m, {
+                  extra: d.extra.map((x, j) => (j === i ? e.currentTarget.value : x)),
+                })}
+            />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Remove address {i + 2}"
+              onclick={() => removeExtra(m, d, i)}><XIcon aria-hidden="true" /></Button
+            >
+          </div>
+        {/each}
+        {#if d.extra.length > 0}
+          <p class="text-muted-foreground text-xs">
+            Tried after the first one: a Tailscale address, say.
+          </p>
+        {/if}
+        {#if d.extra.length + 1 < MAX_MACHINE_ADDRESSES}
+          <div>
+            <Button
+              id="machine-also-{m.id}"
+              variant="ghost"
+              size="sm"
+              onclick={() => addExtra(m, d)}
+            >
+              Also reachable at…
+            </Button>
+          </div>
+        {/if}
+      {/if}
       <div aria-live="polite">
         {#if errors[m.id]}
           <p class="text-destructive text-xs" role="alert">{errors[m.id]}</p>

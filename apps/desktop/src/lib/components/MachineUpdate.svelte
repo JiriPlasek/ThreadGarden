@@ -21,6 +21,18 @@
       ? 'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/windows-machines.md#updating'
       : 'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#upgrading',
   );
+  const arm64 = $derived(machine.info?.arch === 'arm64');
+  const ARM64_GUIDE =
+    'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#an-arm64-machine';
+  // This PC's own update, named here too: its Restart to update (or Download) is the notice's.
+  const pcUpdate = $derived.by((): string | null => {
+    const v = updates.available?.version;
+    if (!v) return null;
+    if (updates.dismissed || updates.phase !== 'available') return `This PC has ${v} too.`;
+    return updates.canSelfUpdate
+      ? `This PC has ${v} too. Restart to update in the bar at the bottom.`
+      : `This PC has ${v} too. Download it from the bar at the bottom.`;
+  });
   const SCRIPT = '~/.local/share/threadgarden-headless/current/install.sh';
 
   const latest = $derived(machineUpdates.latest);
@@ -28,20 +40,39 @@
   const outcome = $derived(machineUpdates.outcome(machine.id));
   const behind = $derived(machineUpdates.behind(machine));
   const canStart = $derived(machineUpdates.canStart(machine));
-  // Only a machine that can't answer is helped by turning it on; locked, mismatched and the like are not.
-  const needsTurningOn = $derived(machines.shown(machine) === 'unreachable');
+  // Why a disabled Update can't be pressed, where the owner can do something about it.
+  const blocked = $derived.by((): string | null => {
+    switch (machines.shown(machine)) {
+      // Only a machine that can't answer is helped by turning it on.
+      case 'unreachable':
+        return 'Turn it on to update';
+      case 'locked':
+      case 'refused':
+        return 'Pair it again to update';
+      case 'mismatch':
+        return 'Check its address to update';
+      default:
+        return null;
+    }
+  });
 
-  const stageText = $derived(
-    stage === 'turningOn'
-      ? 'Turning on…'
-      : stage === 'downloading'
-        ? `Downloading ${machineUpdates.target(machine.id)}…`
-        : stage === 'installing'
-          ? 'Installing…'
-          : stage === 'restarting'
-            ? 'Restarting…'
-            : null,
-  );
+  const stageText = $derived.by((): string | null => {
+    switch (stage) {
+      case 'starting':
+        return 'Starting…';
+      case 'turningOn':
+        return 'Turning on…';
+      case 'downloading':
+        return `Downloading ${machineUpdates.target(machine.id)}…`;
+      case 'installing':
+        return 'Installing…';
+      // The install runs until the service goes down for its restart.
+      case 'restarting':
+        return machineUpdates.wentDown(machine.id) ? 'Restarting…' : 'Installing…';
+      default:
+        return null;
+    }
+  });
 
   const failureText = $derived.by((): string | null => {
     if (outcome?.state !== 'failed') return null;
@@ -74,12 +105,23 @@
   );
 
   let askOpen = $state(false);
-  let chats = $state(0);
+  /** The chats the update would stop, and how many of them hold a /loop. */
+  let stopping = $state({ busy: 0, loops: 0 });
+
+  /** Chats holding a /loop are named as loops, the rest as chats Claude is working in. */
+  const askText = $derived.by(() => {
+    const { busy, loops } = stopping;
+    const working = busy - loops;
+    const loopText = `${loops} ${loops === 1 ? '/loop' : '/loops'} will stop`;
+    if (working <= 0) return `Updating restarts Threadgarden on ${machine.name}. ${loopText}.`;
+    const chats = `Claude is working in ${working} ${working === 1 ? 'chat' : 'chats'} on ${machine.name}. Updating restarts Threadgarden there and stops them.`;
+    return loops > 0 ? `${chats} ${loopText} too.` : chats;
+  });
 
   const press = async (): Promise<void> => {
     const answer = await machineUpdates.prepare(machine.id);
     if (!answer) return;
-    chats = answer.busy;
+    stopping = answer;
     askOpen = true;
   };
 </script>
@@ -99,8 +141,8 @@
     {#if behind && latest}
       <!-- The group names the machine; the label says so to assistive technology only. -->
       <div class="flex flex-wrap items-center justify-end gap-1.5">
-        {#if !canStart && needsTurningOn}
-          <span class="text-muted-foreground">Turn it on to update</span>
+        {#if !canStart && blocked}
+          <span class="text-muted-foreground">{blocked}</span>
         {/if}
         <Button
           variant="outline"
@@ -110,6 +152,21 @@
           onclick={() => void press()}>Update to {latest}</Button
         >
       </div>
+      {#if pcUpdate}
+        <p class="text-muted-foreground break-words">{pcUpdate}</p>
+      {/if}
+    {:else if machineUpdates.tooOld(machine) && arm64}
+      <p class="text-muted-foreground break-words">
+        Releases have no arm64 build, so Settings can't update this machine.
+      </p>
+      <a
+        href={ARM64_GUIDE}
+        class="underline underline-offset-2"
+        onclick={(e) => {
+          e.preventDefault();
+          openExternal(ARM64_GUIDE).catch(() => {});
+        }}>How to build it for arm64</a
+      >
     {:else if machineUpdates.tooOld(machine)}
       <a
         href={guide}
@@ -126,7 +183,7 @@
 <ConfirmDialog
   bind:open={askOpen}
   title={`Update ${machine.name} now?`}
-  description={`Claude is working in ${chats} ${chats === 1 ? 'chat' : 'chats'} on ${machine.name}. Updating restarts Threadgarden there and stops them.`}
+  description={askText}
   confirmLabel="Update anyway"
   onConfirm={() => machineUpdates.update(machine.id)}
 >

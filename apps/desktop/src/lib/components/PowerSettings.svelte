@@ -2,18 +2,28 @@
   import { untrack } from 'svelte';
   import { POWER_CAPABILITY } from '@threadgarden/protocol';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import PowerLineFields from '#lib/components/PowerLineFields.svelte';
   import PowerSetupDialog from '#lib/components/PowerSetupDialog.svelte';
   import { Button } from '#lib/components/ui/button/index.js';
-  import { failureText, offLineSuggestion, powerFailure, wattsText } from '#lib/power-setup.js';
+  import {
+    failureText,
+    offLineSuggestion,
+    offWattsFrom,
+    powerFailure,
+    waitSecondsFrom,
+    wattsText,
+  } from '#lib/power-setup.js';
   import { useApp } from '#lib/state/context.js';
   import type { MachineEntry } from '#lib/state/machines.svelte.js';
 
   /**
    * The Power subsection of a paired machine's card in Settings → Machines,
    * for a machine that offers power control: a button to set it up, or what is
-   * set up (the switch, the plug, its live watts, the "off" line, the wait
-   * before switching on), the suggested "off" line once both draws are known,
-   * "Shut down after idle" (kept on the machine itself) and Remove.
+   * set up (the switch, the plug, its live watts), the "off" line and the wait
+   * before switching on (changed in place), the suggested "off" line once both
+   * draws are known, "Shut down after idle" (kept on the machine itself),
+   * Change switch… (the setup again, for the address, password and plug) and
+   * Remove.
    */
   let { machine }: { machine: MachineEntry } = $props();
 
@@ -48,6 +58,41 @@
       await power.configure(machine.id, { ...config, offWatts: watts });
     } catch (e) {
       error = failureText(powerFailure(e, config.address));
+    }
+  };
+
+  // ── the "off" line and the wait, changed in place ─────────────────────────
+
+  // Only the saved numbers: a new measurement must not overwrite what is being typed.
+  const savedOff = $derived(config?.offWatts ?? null);
+  const savedWait = $derived(config?.minOffSeconds ?? null);
+  let offText = $state('');
+  let waitText = $state('');
+  // What is saved, again each time it changes (Use, Change switch…, a Save here).
+  $effect(() => {
+    offText = savedOff === null ? '' : String(savedOff);
+  });
+  $effect(() => {
+    waitText = savedWait === null ? '' : String(savedWait);
+  });
+  const newOff = $derived(offWattsFrom(offText));
+  const newWait = $derived(waitSecondsFrom(waitText));
+  const lineChanged = $derived(
+    newOff !== null && newWait !== null && (newOff !== savedOff || newWait !== savedWait),
+  );
+  let savingLine = $state(false);
+
+  const saveLine = async (): Promise<void> => {
+    if (!config || !lineChanged || savingLine || newOff === null || newWait === null) return;
+    savingLine = true;
+    error = null;
+    try {
+      // The switch's rule is rewritten with the password it already has.
+      await power.configure(machine.id, { ...config, offWatts: newOff, minOffSeconds: newWait });
+    } catch (e) {
+      error = failureText(powerFailure(e, config.address));
+    } finally {
+      savingLine = false;
     }
   };
 
@@ -154,11 +199,27 @@
         {/if}
         <dt class="text-muted-foreground">Now drawing</dt>
         <dd>{reading ? wattsText(reading.watts) : 'unknown'}</dd>
-        <dt class="text-muted-foreground">Off below</dt>
-        <dd>{config.offWatts} W</dd>
-        <dt class="text-muted-foreground">Wait before switching on</dt>
-        <dd>{config.minOffSeconds} s</dd>
       </dl>
+
+      <form
+        class="grid max-w-sm gap-2"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void saveLine();
+        }}
+      >
+        <PowerLineFields
+          idPrefix="power-{machine.id}"
+          bind:offWatts={offText}
+          bind:minOffSeconds={waitText}
+          disabled={savingLine}
+        />
+        <div>
+          <Button type="submit" variant="outline" size="sm" disabled={savingLine || !lineChanged}
+            >{savingLine ? 'Saving…' : 'Save'}</Button
+          >
+        </div>
+      </form>
 
       {#if suggestion !== null}
         <p class="flex flex-wrap items-center gap-2 text-xs">
@@ -192,7 +253,10 @@
         {/if}
       </div>
 
-      <div class="flex justify-end">
+      <div class="flex flex-wrap justify-between gap-2">
+        <Button variant="outline" size="sm" onclick={() => (setupOpen = true)}
+          >Change switch…</Button
+        >
         <Button
           variant="ghost"
           size="sm"

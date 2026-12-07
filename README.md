@@ -21,7 +21,7 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 
 <img src="docs/images/move-chat.png" alt="The Move this chat dialog: the machine Ubuntu chosen, a folder there, and three passed checks: the chat isn't busy, the project is clean, Ubuntu is on." width="420">
 
-<img src="docs/images/settings-machines.png" alt="Settings, Machines: a paired machine that is On, showing its Threadgarden version, that a newer one is available, and an Update button." width="700">
+<img src="docs/images/settings-machines.png" alt="Settings, Machines: a paired machine that is On, showing its Threadgarden version, that a newer one is available, its address with Also reachable at… for more, and an Update button." width="700">
 
 <img src="docs/images/usage.png" alt="The Usage dialog: 5-hour and weekly limits as bars, listed separately for each machine's Claude account." width="360">
 
@@ -36,12 +36,18 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 - **`!` commands:** start a message with `!` to run a shell command on the chat's machine, in the chat's folder, in a live terminal block in the chat (passwords and `[Y/n]` work, **Stop** ends it). Claude sees the output with your next message, as with the CLI's own `!`.
 - **Sign in to Claude:** sign a chat's machine in with `/login` (or the button under a turn whose sign-in expired), and out with `/logout`; switching account is both. Open the link anywhere (the phone too) and paste back the code claude.ai shows.
 - **Activity panel:** see and stop subagents and background processes.
+- **Files in a chat:** browse the chat's project, open files in tabs next to the chat, make small edits, and see what the chat changed as diffs (edited by it, or changed since it started). A file Claude changes while you look at it reloads, and your unsaved edits are never overwritten.
+- **Editor groups:** drag a tab to a side to show up to 4 chats at once, or a chat next to its files, in rows and columns with dividers you drag. Inside a chat, Ctrl+\ splits and Ctrl+1–4 goes to a group.
+- **Format on save** with the project's own Prettier, Biome, dprint, Ruff, Black, rustfmt or gofmt, then ESLint's fixes. Shift+Alt+F formats without saving; Settings turns it off.
+- **Claude points at files:** it suggests a file as a card you click (nothing opens by itself), the paths it writes are links, and Alt+K sends the lines you selected to the chat.
+- **Editor comforts:** VS Code's keys (Ctrl+/ comments, Alt+↑/↓ moves a line, Ctrl+D adds the next match…), Ctrl+P opens a file by name, file icons, and a side panel you can widen.
+- **Go to definition:** F12 or Ctrl+click, exact for TypeScript and JavaScript with the project's own TypeScript, found by search for other languages. Alt+← goes back.
 - **Usage meter** per Claude account, and "send when the limit resets".
 - **Remote machines:** run chats on another computer from the same window. Start a project, clone a repo, or move a chat there with its whole conversation, and update it from Settings.
 - **Power:** turn a remote machine on and off through a Tasmota smart plug.
 - **Away machines:** read an off machine's chats from a local copy; a reply waits and goes out once it's on.
 - **Android app:** every machine's chats on the phone, with an alert as soon as a chat needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md).
-- Analytics, a quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes.
+- Analytics, a quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura, with matching code colours (Settings → Appearance).
 
 ## Install
 
@@ -165,3 +171,7 @@ There's no Threadgarden account; it uses whatever Claude Code uses, except that 
 ## License
 
 Not yet chosen: all rights reserved until a license is added.
+
+The named themes after editor schemes adapt the colour palettes of GitHub Primer, Atom One Dark, Dracula, Nord, Tokyo Night, Catppuccin, Gruvbox and Solarized, all under the MIT license. Their notices are in [themes.css](apps/desktop/src/routes/themes.css).
+
+The file icons are a subset of [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) 5.41.0 by Material Extensions, under the MIT license. Its notice is in [apps/desktop/static/file-icons/LICENSE](apps/desktop/static/file-icons/LICENSE).

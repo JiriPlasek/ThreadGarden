@@ -6,10 +6,11 @@
  * default styles, Inter, the default monospace stack) has no rule here, so
  * it is exactly the look before v1.3.
  *
- * Cascade: style blocks have two attribute selectors and come first; accent
- * blocks have two as well and come later, so an accent's selection tint wins
- * over a style's neutral one. tests/global/theme-contrast.test.ts checks WCAG
- * AA contrast for every accent × style × theme from this file.
+ * Cascade: style blocks (named themes included) have two attribute
+ * selectors and come first; accent blocks have two as well and come later,
+ * so an accent's primary and selection tint win over a style's own.
+ * tests/global/theme-contrast.test.ts checks WCAG AA contrast for every
+ * accent × style × theme from this file.
  */
 
 /* ── Light styles ─────────────────────────────────────────────────────────── */
@@ -87,6 +88,947 @@
   --sidebar-border: oklch(1 0 0 / 12%);
 }
 
+/* ── Named themes ─────────────────────────────────────────────────────────── */
+
+/*
+ * Light and dark styles after popular editor colour schemes, from their
+ * published palettes (credits at the end of this file). Each sets every
+ * colour token: its own surfaces, text and signature primary. Muted text,
+ * borders and an error red that a palette lacks (or has below WCAG AA) are
+ * mixed from its own colours. The rule below derives the ring and the
+ * selection tint from the primary, as the colour accents do; a colour accent
+ * (later in this file) replaces the primary, the theme's surfaces stay.
+ */
+[data-theme='light']:is(
+  [data-light-style='github-light'],
+  [data-light-style='solarized-light'],
+  [data-light-style='catppuccin-latte'],
+  [data-light-style='desert'],
+  [data-light-style='sakura'],
+  [data-light-style='matcha'],
+  [data-light-style='lavender'],
+  [data-light-style='peach']
+),
+[data-theme='dark']:is(
+  [data-dark-style='github-dark'],
+  [data-dark-style='one-dark'],
+  [data-dark-style='dracula'],
+  [data-dark-style='nord'],
+  [data-dark-style='tokyo-night'],
+  [data-dark-style='catppuccin-mocha'],
+  [data-dark-style='gruvbox-dark'],
+  [data-dark-style='synthwave'],
+  [data-dark-style='cyberpunk'],
+  [data-dark-style='retro-terminal'],
+  [data-dark-style='forest'],
+  [data-dark-style='ocean'],
+  [data-dark-style='autumn']
+) {
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent: color-mix(in oklab, var(--primary) 14%, var(--background));
+  --accent-foreground: var(--foreground);
+  --ring: var(--primary);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: color-mix(in oklab, var(--primary) 16%, var(--sidebar));
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-ring: var(--ring);
+  --list: var(--sidebar);
+  --bar-accent: color-mix(in oklab, var(--primary) 22%, var(--bar));
+  --bar-accent-foreground: var(--bar-foreground);
+}
+[data-theme='dark']:is(
+  [data-dark-style='github-dark'],
+  [data-dark-style='one-dark'],
+  [data-dark-style='dracula'],
+  [data-dark-style='nord'],
+  [data-dark-style='tokyo-night'],
+  [data-dark-style='catppuccin-mocha'],
+  [data-dark-style='gruvbox-dark'],
+  [data-dark-style='synthwave'],
+  [data-dark-style='cyberpunk'],
+  [data-dark-style='retro-terminal'],
+  [data-dark-style='forest'],
+  [data-dark-style='ocean'],
+  [data-dark-style='autumn']
+) {
+  --accent: color-mix(in oklab, var(--primary) 22%, var(--background));
+}
+/* In a light theme a selected place or running agent is a light chip on its coloured surface. */
+[data-theme='light']:is(
+  [data-light-style='github-light'],
+  [data-light-style='solarized-light'],
+  [data-light-style='catppuccin-latte'],
+  [data-light-style='desert'],
+  [data-light-style='sakura'],
+  [data-light-style='matcha'],
+  [data-light-style='lavender'],
+  [data-light-style='peach']
+) {
+  --sidebar-accent: color-mix(in oklab, var(--primary) 10%, var(--background));
+  --bar-accent: color-mix(in oklab, var(--primary) 10%, var(--background));
+}
+
+/*
+ * Status and diff colours: each theme sets one colour per family (needs you,
+ * working, success, your turn, danger), as bright as Tailwind's 500 shade;
+ * the other shades the components use are mixed from it, lighter toward the
+ * background and darker toward the text in a light theme, the other way round
+ * in a dark one.
+ */
+[data-theme='light']:is(
+  [data-light-style='github-light'],
+  [data-light-style='solarized-light'],
+  [data-light-style='catppuccin-latte'],
+  [data-light-style='desert'],
+  [data-light-style='sakura'],
+  [data-light-style='matcha'],
+  [data-light-style='lavender'],
+  [data-light-style='peach']
+) {
+  --needs-you-200: color-mix(in oklab, var(--needs-you) 34%, var(--background));
+  --needs-you-300: color-mix(in oklab, var(--needs-you) 52%, var(--background));
+  --needs-you-400: color-mix(in oklab, var(--needs-you) 76%, var(--background));
+  --needs-you-500: var(--needs-you);
+  --needs-you-600: color-mix(in oklab, var(--needs-you) 56%, var(--foreground));
+  --needs-you-700: color-mix(
+    in oklab,
+    var(--needs-you) 44%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --needs-you-800: color-mix(
+    in oklab,
+    var(--needs-you) 34%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --needs-you-900: color-mix(
+    in oklab,
+    var(--needs-you) 26%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --needs-you-950: color-mix(
+    in oklab,
+    var(--needs-you) 14%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --working-300: color-mix(in oklab, var(--working) 52%, var(--background));
+  --working-400: color-mix(in oklab, var(--working) 76%, var(--background));
+  --working-500: var(--working);
+  --working-600: color-mix(in oklab, var(--working) 56%, var(--foreground));
+  --working-700: color-mix(
+    in oklab,
+    var(--working) 44%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --working-800: color-mix(
+    in oklab,
+    var(--working) 34%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --success-100: color-mix(in oklab, var(--success) 18%, var(--background));
+  --success-400: color-mix(in oklab, var(--success) 76%, var(--background));
+  --success-500: var(--success);
+  --success-600: color-mix(in oklab, var(--success) 56%, var(--foreground));
+  --success-700: color-mix(
+    in oklab,
+    var(--success) 44%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --success-950: color-mix(
+    in oklab,
+    var(--success) 14%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --your-turn-400: color-mix(in oklab, var(--your-turn) 76%, var(--background));
+  --your-turn-500: var(--your-turn);
+  --your-turn-600: color-mix(in oklab, var(--your-turn) 56%, var(--foreground));
+  --danger-100: color-mix(in oklab, var(--danger) 18%, var(--background));
+  --danger-400: color-mix(in oklab, var(--danger) 76%, var(--background));
+  --danger-500: var(--danger);
+  --danger-700: color-mix(
+    in oklab,
+    var(--danger) 44%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+  --danger-950: color-mix(
+    in oklab,
+    var(--danger) 14%,
+    color-mix(in oklab, var(--foreground) 50%, #000)
+  );
+}
+[data-theme='dark']:is(
+  [data-dark-style='github-dark'],
+  [data-dark-style='one-dark'],
+  [data-dark-style='dracula'],
+  [data-dark-style='nord'],
+  [data-dark-style='tokyo-night'],
+  [data-dark-style='catppuccin-mocha'],
+  [data-dark-style='gruvbox-dark'],
+  [data-dark-style='synthwave'],
+  [data-dark-style='cyberpunk'],
+  [data-dark-style='retro-terminal'],
+  [data-dark-style='forest'],
+  [data-dark-style='ocean'],
+  [data-dark-style='autumn']
+) {
+  --needs-you-200: color-mix(in oklab, var(--needs-you) 32%, var(--foreground));
+  --needs-you-300: color-mix(in oklab, var(--needs-you) 48%, var(--foreground));
+  --needs-you-400: color-mix(in oklab, var(--needs-you) 66%, var(--foreground));
+  --needs-you-500: var(--needs-you);
+  --needs-you-600: color-mix(in oklab, var(--needs-you) 80%, var(--background));
+  --needs-you-700: color-mix(in oklab, var(--needs-you) 62%, var(--background));
+  --needs-you-800: color-mix(in oklab, var(--needs-you) 46%, var(--background));
+  --needs-you-900: color-mix(in oklab, var(--needs-you) 34%, var(--background));
+  --needs-you-950: color-mix(in oklab, var(--needs-you) 14%, var(--background));
+  --working-300: color-mix(in oklab, var(--working) 48%, var(--foreground));
+  --working-400: color-mix(in oklab, var(--working) 66%, var(--foreground));
+  --working-500: var(--working);
+  --working-600: color-mix(in oklab, var(--working) 80%, var(--background));
+  --working-700: color-mix(in oklab, var(--working) 62%, var(--background));
+  --working-800: color-mix(in oklab, var(--working) 46%, var(--background));
+  --success-100: color-mix(in oklab, var(--success) 18%, var(--foreground));
+  --success-400: color-mix(in oklab, var(--success) 66%, var(--foreground));
+  --success-500: var(--success);
+  --success-600: color-mix(in oklab, var(--success) 80%, var(--background));
+  --success-700: color-mix(in oklab, var(--success) 62%, var(--background));
+  --success-950: color-mix(in oklab, var(--success) 14%, var(--background));
+  --your-turn-400: color-mix(in oklab, var(--your-turn) 66%, var(--foreground));
+  --your-turn-500: var(--your-turn);
+  --your-turn-600: color-mix(in oklab, var(--your-turn) 80%, var(--background));
+  --danger-100: color-mix(in oklab, var(--danger) 18%, var(--foreground));
+  --danger-400: color-mix(in oklab, var(--danger) 66%, var(--foreground));
+  --danger-500: var(--danger);
+  --danger-700: color-mix(in oklab, var(--danger) 62%, var(--background));
+  --danger-950: color-mix(in oklab, var(--danger) 14%, var(--background));
+}
+
+/* GitHub Light: Primer's light palette. */
+[data-theme='light'][data-light-style='github-light'] {
+  --background: #ffffff;
+  --foreground: #1f2328;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #0969da;
+  --primary-foreground: #ffffff;
+  --secondary: #f6f8fa;
+  --muted: #f6f8fa;
+  --muted-foreground: #59636e;
+  --destructive: #d1242f;
+  --border: #d1d9e0;
+  --input: #d1d9e0;
+  --chart-1: #0969da;
+  --chart-2: #1a7f37;
+  --chart-3: #9a6700;
+  --chart-4: #8250df;
+  --chart-5: #cf222e;
+  --sidebar: #f6f8fa;
+  --sidebar-border: #d1d9e0;
+  --list: #f6f8fa;
+  --bar: #eaeef2;
+  --bar-foreground: #1f2328;
+  --bar-muted-foreground: #59636e;
+  --bar-border: #d1d9e0;
+  --link: #0969da;
+  --needs-you: #d4a72c;
+  --working: #2da44e;
+  --success: #2da44e;
+  --your-turn: #218bff;
+  --danger: #fa4549;
+}
+
+/* Solarized Light: base3 paper with base02 text; yellow, as in editors' Solarized Light. */
+[data-theme='light'][data-light-style='solarized-light'] {
+  --background: #fdf6e3;
+  --foreground: #073642;
+  --card: #fdf6e3;
+  --popover: #fdf6e3;
+  --primary: #b58900;
+  --primary-foreground: #002b36;
+  --secondary: #eee8d5;
+  --muted: #eee8d5;
+  --muted-foreground: color-mix(in oklab, #586e75 70%, #073642);
+  --destructive: color-mix(in oklab, #dc322f 85%, #073642);
+  --border: color-mix(in oklab, #93a1a1 45%, #eee8d5);
+  --input: color-mix(in oklab, #93a1a1 45%, #eee8d5);
+  --chart-1: #268bd2;
+  --chart-2: #859900;
+  --chart-3: #b58900;
+  --chart-4: #d33682;
+  --chart-5: #cb4b16;
+  --sidebar: #eee8d5;
+  --sidebar-border: color-mix(in oklab, #93a1a1 45%, #eee8d5);
+  --list: #eee8d5;
+  --bar: color-mix(in oklab, #93a1a1 30%, #eee8d5);
+  --bar-foreground: #073642;
+  --bar-muted-foreground: color-mix(in oklab, #586e75 70%, #073642);
+  --bar-border: color-mix(in oklab, #93a1a1 60%, #eee8d5);
+  --link: color-mix(in oklab, #268bd2 72%, #073642);
+  --needs-you: color-mix(in oklab, #b58900 80%, #fdf6e3);
+  --working: #2aa198;
+  --success: #859900;
+  --your-turn: #268bd2;
+  --danger: #dc322f;
+}
+
+/* Catppuccin Latte: base, mantle and surface0, text and subtext1, mauve. */
+[data-theme='light'][data-light-style='catppuccin-latte'] {
+  --background: #eff1f5;
+  --foreground: #4c4f69;
+  --card: #eff1f5;
+  --popover: #eff1f5;
+  --primary: #8839ef;
+  --primary-foreground: #eff1f5;
+  --secondary: #e6e9ef;
+  --muted: #e6e9ef;
+  --muted-foreground: #5c5f77;
+  --destructive: #d20f39;
+  --border: #ccd0da;
+  --input: #bcc0cc;
+  --chart-1: #8839ef;
+  --chart-2: #40a02b;
+  --chart-3: #df8e1d;
+  --chart-4: #1e66f5;
+  --chart-5: #fe640b;
+  --sidebar: #e6e9ef;
+  --sidebar-border: #ccd0da;
+  --list: #e6e9ef;
+  --bar: #dce0e8;
+  --bar-foreground: #4c4f69;
+  --bar-muted-foreground: #5c5f77;
+  --bar-border: #ccd0da;
+  --link: color-mix(in oklab, #1e66f5 85%, #4c4f69);
+  --needs-you: #df8e1d;
+  --working: #179299;
+  --success: #40a02b;
+  --your-turn: color-mix(in oklab, #1e66f5 80%, #4c4f69);
+  --danger: #d20f39;
+}
+
+/* GitHub Dark: Primer's dark palette. */
+[data-theme='dark'][data-dark-style='github-dark'] {
+  --background: #0d1117;
+  --foreground: #e6edf3;
+  --card: #151b23;
+  --popover: #151b23;
+  --primary: #4493f8;
+  --primary-foreground: #0d1117;
+  --secondary: #212830;
+  --muted: #212830;
+  --muted-foreground: color-mix(in oklab, #9198a1 80%, #e6edf3);
+  --destructive: #f85149;
+  --border: #3d444d;
+  --input: #3d444d;
+  --chart-1: #4493f8;
+  --chart-2: #3fb950;
+  --chart-3: #d29922;
+  --chart-4: #ab7df8;
+  --chart-5: #f85149;
+  --sidebar: #010409;
+  --sidebar-border: #3d444d;
+  --list: #010409;
+  --bar: #151b23;
+  --bar-foreground: #e6edf3;
+  --bar-muted-foreground: color-mix(in oklab, #9198a1 80%, #e6edf3);
+  --bar-border: #3d444d;
+  --link: #4493f8;
+  --needs-you: #d29922;
+  --working: #3fb950;
+  --success: #3fb950;
+  --your-turn: #4493f8;
+  --danger: #f85149;
+}
+
+/* One Dark: Atom's One Dark UI and syntax colours. */
+[data-theme='dark'][data-dark-style='one-dark'] {
+  --background: #282c34;
+  --foreground: #d7dae0;
+  --card: #21252b;
+  --popover: #21252b;
+  --primary: #61afef;
+  --primary-foreground: #282c34;
+  --secondary: #3a3f4b;
+  --muted: #2c313a;
+  --muted-foreground: color-mix(in oklab, #abb2bf 65%, #d7dae0);
+  --destructive: color-mix(in oklab, #e06c75 85%, #d7dae0);
+  --border: #3e4451;
+  --input: #3e4451;
+  --chart-1: #61afef;
+  --chart-2: #98c379;
+  --chart-3: #e5c07b;
+  --chart-4: #c678dd;
+  --chart-5: #e06c75;
+  --sidebar: #21252b;
+  --sidebar-border: #181a1f;
+  --list: #21252b;
+  --bar: #1b1d23;
+  --bar-foreground: #d7dae0;
+  --bar-muted-foreground: color-mix(in oklab, #abb2bf 65%, #d7dae0);
+  --bar-border: #181a1f;
+  --link: #61afef;
+  --needs-you: #e5c07b;
+  --working: #56b6c2;
+  --success: #98c379;
+  --your-turn: #61afef;
+  --danger: #e06c75;
+}
+
+/* Dracula: the official palette, with its darker background shades. */
+[data-theme='dark'][data-dark-style='dracula'] {
+  --background: #282a36;
+  --foreground: #f8f8f2;
+  --card: #21222c;
+  --popover: #21222c;
+  --primary: #bd93f9;
+  --primary-foreground: #282a36;
+  --secondary: #44475a;
+  --muted: #343746;
+  --muted-foreground: color-mix(in oklab, #6272a4 45%, #f8f8f2);
+  --destructive: #ff5555;
+  --border: #44475a;
+  --input: #44475a;
+  --chart-1: #bd93f9;
+  --chart-2: #50fa7b;
+  --chart-3: #ffb86c;
+  --chart-4: #ff79c6;
+  --chart-5: #8be9fd;
+  --sidebar: #21222c;
+  --sidebar-border: #191a21;
+  --list: #21222c;
+  --bar: #343746;
+  --bar-foreground: #f8f8f2;
+  --bar-muted-foreground: color-mix(in oklab, #6272a4 45%, #f8f8f2);
+  --bar-border: #44475a;
+  --bar-accent: #44475a;
+  --link: #8be9fd;
+  --needs-you: #ffb86c;
+  --working: #50fa7b;
+  --success: #50fa7b;
+  --your-turn: #8be9fd;
+  --danger: #ff5555;
+}
+
+/* Nord: Polar Night surfaces, Snow Storm text, Frost primary, Aurora for the rest. */
+[data-theme='dark'][data-dark-style='nord'] {
+  --background: #2e3440;
+  --foreground: #e5e9f0;
+  --card: #3b4252;
+  --popover: #3b4252;
+  --primary: #88c0d0;
+  --primary-foreground: #2e3440;
+  --secondary: #434c5e;
+  --muted: #3b4252;
+  --muted-foreground: color-mix(in oklab, #d8dee9 88%, #4c566a);
+  --destructive: color-mix(in oklab, #bf616a 70%, #eceff4);
+  --border: #434c5e;
+  --input: #4c566a;
+  --chart-1: #88c0d0;
+  --chart-2: #a3be8c;
+  --chart-3: #ebcb8b;
+  --chart-4: #b48ead;
+  --chart-5: #d08770;
+  --sidebar: #3b4252;
+  --sidebar-border: #434c5e;
+  --list: #3b4252;
+  --bar: #434c5e;
+  --bar-foreground: #eceff4;
+  --bar-muted-foreground: #e5e9f0;
+  --bar-border: #4c566a;
+  --link: #88c0d0;
+  --needs-you: #ebcb8b;
+  --working: color-mix(in oklab, #88c0d0 80%, #eceff4);
+  --success: #a3be8c;
+  --your-turn: color-mix(in oklab, #81a1c1 70%, #eceff4);
+  --danger: color-mix(in oklab, #bf616a 60%, #eceff4);
+}
+
+/* Tokyo Night: the Night variant. */
+[data-theme='dark'][data-dark-style='tokyo-night'] {
+  --background: #1a1b26;
+  --foreground: #c0caf5;
+  --card: #1f2335;
+  --popover: #1f2335;
+  --primary: #7aa2f7;
+  --primary-foreground: #1a1b26;
+  --secondary: #292e42;
+  --muted: #292e42;
+  --muted-foreground: #a9b1d6;
+  --destructive: #f7768e;
+  --border: #292e42;
+  --input: #3b4261;
+  --chart-1: #7aa2f7;
+  --chart-2: #9ece6a;
+  --chart-3: #e0af68;
+  --chart-4: #bb9af7;
+  --chart-5: #f7768e;
+  --sidebar: #16161e;
+  --sidebar-border: #101014;
+  --list: #16161e;
+  --bar: #13131a;
+  --bar-foreground: #c0caf5;
+  --bar-muted-foreground: #a9b1d6;
+  --bar-border: #101014;
+  --link: #7dcfff;
+  --needs-you: #e0af68;
+  --working: #73daca;
+  --success: #9ece6a;
+  --your-turn: #7aa2f7;
+  --danger: #f7768e;
+}
+
+/* Catppuccin Mocha: base, mantle and surface0, text and subtext0, mauve. */
+[data-theme='dark'][data-dark-style='catppuccin-mocha'] {
+  --background: #1e1e2e;
+  --foreground: #cdd6f4;
+  --card: #181825;
+  --popover: #181825;
+  --primary: #cba6f7;
+  --primary-foreground: #1e1e2e;
+  --secondary: #313244;
+  --muted: #313244;
+  --muted-foreground: #a6adc8;
+  --destructive: #f38ba8;
+  --border: #313244;
+  --input: #45475a;
+  --chart-1: #cba6f7;
+  --chart-2: #a6e3a1;
+  --chart-3: #f9e2af;
+  --chart-4: #89b4fa;
+  --chart-5: #fab387;
+  --sidebar: #181825;
+  --sidebar-border: #11111b;
+  --list: #181825;
+  --bar: #11111b;
+  --bar-foreground: #cdd6f4;
+  --bar-muted-foreground: #a6adc8;
+  --bar-border: #313244;
+  --link: #89b4fa;
+  --needs-you: #fab387;
+  --working: #94e2d5;
+  --success: #a6e3a1;
+  --your-turn: #89b4fa;
+  --danger: #f38ba8;
+}
+
+/* Gruvbox Dark: the medium contrast background, fg1 text, bright yellow. */
+[data-theme='dark'][data-dark-style='gruvbox-dark'] {
+  --background: #282828;
+  --foreground: #ebdbb2;
+  --card: #32302f;
+  --popover: #32302f;
+  --primary: #fabd2f;
+  --primary-foreground: #282828;
+  --secondary: #3c3836;
+  --muted: #3c3836;
+  --muted-foreground: #d5c4a1;
+  --destructive: color-mix(in oklab, #fb4934 85%, #ebdbb2);
+  --border: #3c3836;
+  --input: #504945;
+  --chart-1: #fabd2f;
+  --chart-2: #b8bb26;
+  --chart-3: #83a598;
+  --chart-4: #d3869b;
+  --chart-5: #fe8019;
+  --sidebar: #1d2021;
+  --sidebar-border: #3c3836;
+  --list: #1d2021;
+  --bar: #3c3836;
+  --bar-foreground: #fbf1c7;
+  --bar-muted-foreground: #ebdbb2;
+  --bar-border: #504945;
+  --link: #83a598;
+  --needs-you: #fe8019;
+  --working: #8ec07c;
+  --success: #b8bb26;
+  --your-turn: color-mix(in oklab, #83a598 75%, #ebdbb2);
+  --danger: color-mix(in oklab, #fb4934 85%, #ebdbb2);
+}
+
+/* ── Our own palettes ─────────────────────────────────────────────────────── */
+
+/*
+ * Threadgarden's own looks, original palettes: coloured surfaces, the
+ * sidebar, the chat list and the bars in their own colour around the chat,
+ * code colours to match (src/lib/code-themes.ts).
+ */
+
+/* Synthwave: a deep purple night, hot pink and cyan neon, a pink line on the bars. */
+[data-theme='dark'][data-dark-style='synthwave'] {
+  --background: #241b3a;
+  --foreground: #f3e8ff;
+  --card: #2b2147;
+  --popover: #2b2147;
+  --primary: #ff3ea5;
+  --primary-foreground: #1a0b2e;
+  --secondary: #34285a;
+  --muted: #34285a;
+  --muted-foreground: #bba8de;
+  --destructive: #ff6b81;
+  --border: #3e2f66;
+  --input: #4a3a78;
+  --chart-1: #ff3ea5;
+  --chart-2: #36f9f6;
+  --chart-3: #fede5d;
+  --chart-4: #b98bff;
+  --chart-5: #ff8b39;
+  --sidebar: #170f2b;
+  --sidebar-border: #2c1f4d;
+  --list: #1a1230;
+  --bar: #36114f;
+  --bar-foreground: #ffe3f6;
+  --bar-muted-foreground: #efa6d8;
+  --bar-border: #ff3ea5;
+  --link: #36f9f6;
+  --needs-you: #fede5d;
+  --working: #36f9f6;
+  --success: #72f1b8;
+  --your-turn: #8fb2ff;
+  --danger: #ff5c7a;
+}
+
+/* Cyberpunk: near black with a violet cast, magenta panels, mustard bars in signal yellow. */
+[data-theme='dark'][data-dark-style='cyberpunk'] {
+  --background: #0f0b16;
+  --foreground: #eafcff;
+  --card: #171121;
+  --popover: #171121;
+  --primary: #fcee0a;
+  --primary-foreground: #0f0b16;
+  --secondary: #21182e;
+  --muted: #21182e;
+  --muted-foreground: #a59cba;
+  --destructive: #ff4d6d;
+  --border: #2e2340;
+  --input: #3a2c52;
+  --chart-1: #fcee0a;
+  --chart-2: #ff2fa0;
+  --chart-3: #00f0ff;
+  --chart-4: #b38cff;
+  --chart-5: #ff9e3d;
+  --sidebar: #1c0a22;
+  --sidebar-border: #3a1544;
+  --list: #180a1e;
+  --bar: #2b2600;
+  --bar-foreground: #fcee0a;
+  --bar-muted-foreground: #d4c94a;
+  --bar-border: #8a8000;
+  --bar-accent: #4a4200;
+  --link: #00f0ff;
+  --needs-you: #ff2fa0;
+  --working: #00e5ff;
+  --success: #3dff9a;
+  --your-turn: #9d8cff;
+  --danger: #ff4d4d;
+}
+
+/* Retro Terminal: phosphor green on black, amber for what needs you. */
+[data-theme='dark'][data-dark-style='retro-terminal'] {
+  --background: #06130a;
+  --foreground: #8ff5a9;
+  --card: #0a1d0f;
+  --popover: #0a1d0f;
+  --primary: #33ff66;
+  --primary-foreground: #02200a;
+  --secondary: #0f2a16;
+  --muted: #0f2a16;
+  --muted-foreground: #5fbf78;
+  --destructive: #ff6b5b;
+  --border: #18402a;
+  --input: #215435;
+  --chart-1: #33ff66;
+  --chart-2: #ffb000;
+  --chart-3: #7dffd4;
+  --chart-4: #a6ff4d;
+  --chart-5: #5ff5ff;
+  --sidebar: #020a04;
+  --sidebar-border: #103320;
+  --list: #030c05;
+  --bar: #0b2e15;
+  --bar-foreground: #7dff9b;
+  --bar-muted-foreground: #5fe07f;
+  --bar-border: #1f6b35;
+  --link: #7dffd4;
+  --needs-you: #ffb000;
+  --working: #33ff66;
+  --success: #a6ff4d;
+  --your-turn: #5ff5ff;
+  --danger: #ff5f56;
+}
+
+/* Forest: deep pine greens, moss bars, amber light. */
+[data-theme='dark'][data-dark-style='forest'] {
+  --background: #15241b;
+  --foreground: #e2ecdc;
+  --card: #1a2c21;
+  --popover: #1a2c21;
+  --primary: #e3ab52;
+  --primary-foreground: #1a1408;
+  --secondary: #22382a;
+  --muted: #22382a;
+  --muted-foreground: #a6bc9f;
+  --destructive: #ff8a7a;
+  --border: #2c4434;
+  --input: #375441;
+  --chart-1: #e3ab52;
+  --chart-2: #9fd88a;
+  --chart-3: #78c2d6;
+  --chart-4: #d9a3c4;
+  --chart-5: #f07a64;
+  --sidebar: #0d1912;
+  --sidebar-border: #1d3326;
+  --list: #0e1b13;
+  --bar: #2f4423;
+  --bar-foreground: #f0f6dd;
+  --bar-muted-foreground: #cddcae;
+  --bar-border: #4a6638;
+  --link: #a6dc8f;
+  --needs-you: #f2b84b;
+  --working: #7fd3a0;
+  --success: #a6d96a;
+  --your-turn: #7ec4d8;
+  --danger: #f2806a;
+}
+
+/* Ocean: navy depths, teal bars, aqua and coral. */
+[data-theme='dark'][data-dark-style='ocean'] {
+  --background: #0b1d33;
+  --foreground: #dbe8f6;
+  --card: #0f2440;
+  --popover: #0f2440;
+  --primary: #2fd5c4;
+  --primary-foreground: #04201f;
+  --secondary: #16304f;
+  --muted: #16304f;
+  --muted-foreground: #98b2cf;
+  --destructive: #ff8a94;
+  --border: #1c3a5c;
+  --input: #24486f;
+  --chart-1: #2fd5c4;
+  --chart-2: #6fb7ff;
+  --chart-3: #ffc35c;
+  --chart-4: #ff9e9e;
+  --chart-5: #c3b1ff;
+  --sidebar: #071427;
+  --sidebar-border: #13304d;
+  --list: #081529;
+  --bar: #0a3a47;
+  --bar-foreground: #d2fbf6;
+  --bar-muted-foreground: #93d6ce;
+  --bar-border: #16606e;
+  --link: #7cd4ff;
+  --needs-you: #ffc35c;
+  --working: #2fd5c4;
+  --success: #7ee2a8;
+  --your-turn: #74b9ff;
+  --danger: #ff7a88;
+}
+
+/* Autumn: bark browns, rust bars, gold. */
+[data-theme='dark'][data-dark-style='autumn'] {
+  --background: #241712;
+  --foreground: #f3e3d3;
+  --card: #2c1d16;
+  --popover: #2c1d16;
+  --primary: #e9a23b;
+  --primary-foreground: #241405;
+  --secondary: #38251b;
+  --muted: #38251b;
+  --muted-foreground: #c7aa92;
+  --destructive: #ff8a70;
+  --border: #46301f;
+  --input: #563b27;
+  --chart-1: #e9a23b;
+  --chart-2: #e8834a;
+  --chart-3: #b5c95a;
+  --chart-4: #8fb8d9;
+  --chart-5: #d8a0c0;
+  --sidebar: #190f0b;
+  --sidebar-border: #33201a;
+  --list: #1b100c;
+  --bar: #511f0e;
+  --bar-foreground: #ffe4c8;
+  --bar-muted-foreground: #eab08a;
+  --bar-border: #8a3a1a;
+  --link: #f2bd66;
+  --needs-you: #f5c542;
+  --working: #ec8f45;
+  --success: #b5c95a;
+  --your-turn: #8fbbe0;
+  --danger: #ff6e58;
+}
+
+/* Desert: warm sand, terracotta bars and buttons. */
+[data-theme='light'][data-light-style='desert'] {
+  --background: #f6ecd3;
+  --foreground: #3b2a1d;
+  --card: #faf3e2;
+  --popover: #faf3e2;
+  --primary: #a34a22;
+  --primary-foreground: #fff8f0;
+  --secondary: #efdfc5;
+  --muted: #efdfc5;
+  --muted-foreground: #704f37;
+  --destructive: #ad2a1d;
+  --border: #dcc5a2;
+  --input: #cfb58e;
+  --chart-1: #b04e27;
+  --chart-2: #2e9d8f;
+  --chart-3: #e0a030;
+  --chart-4: #6f9a35;
+  --chart-5: #3d7fb8;
+  --sidebar: #ead6a8;
+  --sidebar-border: #d6bc84;
+  --list: #efdeb6;
+  --bar: #dcbd7e;
+  --bar-foreground: #341a0c;
+  --bar-muted-foreground: #663a20;
+  --bar-border: #cc9864;
+  --link: #953c1a;
+  --needs-you: #e8a838;
+  --working: #2a9d8f;
+  --success: #6f9a35;
+  --your-turn: #3f80bd;
+  --danger: #d4492f;
+}
+
+/* Sakura: blossom pinks, deep rose. */
+[data-theme='light'][data-light-style='sakura'] {
+  --background: #fcebf0;
+  --foreground: #3d1a28;
+  --card: #fef4f7;
+  --popover: #fef4f7;
+  --primary: #b02a5f;
+  --primary-foreground: #fff5f8;
+  --secondary: #f8e1e8;
+  --muted: #f8e1e8;
+  --muted-foreground: #854460;
+  --destructive: #b4231f;
+  --border: #ecc6d3;
+  --input: #e2b1c2;
+  --chart-1: #b02a5f;
+  --chart-2: #5f9e3e;
+  --chart-3: #e8a33d;
+  --chart-4: #6b6fd6;
+  --chart-5: #d33a3a;
+  --sidebar: #f6d2de;
+  --sidebar-border: #e8b3c5;
+  --list: #f8dce6;
+  --bar: #efb6c9;
+  --bar-foreground: #380c1e;
+  --bar-muted-foreground: #722a48;
+  --bar-border: #de8fab;
+  --link: #9b2356;
+  --needs-you: #eaa53f;
+  --working: #3e9e8a;
+  --success: #5f9e3e;
+  --your-turn: #6a6fd8;
+  --danger: #d63b3b;
+}
+
+/* Matcha: whisked greens, deep green. */
+[data-theme='light'][data-light-style='matcha'] {
+  --background: #f1f6e9;
+  --foreground: #1f2e18;
+  --card: #f7faf1;
+  --popover: #f7faf1;
+  --primary: #3b6a28;
+  --primary-foreground: #f4fbec;
+  --secondary: #e3eed4;
+  --muted: #e3eed4;
+  --muted-foreground: #4e663c;
+  --destructive: #b3261e;
+  --border: #cfdfba;
+  --input: #bcd3a0;
+  --chart-1: #3b6a28;
+  --chart-2: #3d9a63;
+  --chart-3: #d9a520;
+  --chart-4: #3a7fb0;
+  --chart-5: #cf4334;
+  --sidebar: #d8e8c2;
+  --sidebar-border: #bcd49e;
+  --list: #e0ecce;
+  --bar: #bdd79c;
+  --bar-foreground: #12270a;
+  --bar-muted-foreground: #345222;
+  --bar-border: #97bd70;
+  --link: #2c6537;
+  --needs-you: #dca62a;
+  --working: #2f9a6e;
+  --success: #4f9a2f;
+  --your-turn: #3a80b4;
+  --danger: #d04434;
+}
+
+/* Lavender: soft violets, purple. */
+[data-theme='light'][data-light-style='lavender'] {
+  --background: #f2edfd;
+  --foreground: #2a2045;
+  --card: #f9f6ff;
+  --popover: #f9f6ff;
+  --primary: #6a3ec2;
+  --primary-foreground: #faf7ff;
+  --secondary: #ebe5f9;
+  --muted: #ebe5f9;
+  --muted-foreground: #625689;
+  --destructive: #b4232f;
+  --border: #dcd3f0;
+  --input: #cdc0ea;
+  --chart-1: #6a3ec2;
+  --chart-2: #4f9e8a;
+  --chart-3: #e5a43a;
+  --chart-4: #4a78d4;
+  --chart-5: #d03a52;
+  --sidebar: #e2d8f6;
+  --sidebar-border: #cbbcec;
+  --list: #e8e0f8;
+  --bar: #d1c0f1;
+  --bar-foreground: #1f1040;
+  --bar-muted-foreground: #4a347e;
+  --bar-border: #b29ae4;
+  --link: #5732ad;
+  --needs-you: #e6a53c;
+  --working: #3f9e8a;
+  --success: #4c9a5a;
+  --your-turn: #4a78d4;
+  --danger: #d23c54;
+}
+
+/* Peach: ripe peach and apricot, coral. */
+[data-theme='light'][data-light-style='peach'] {
+  --background: #fff0eb;
+  --foreground: #3f2218;
+  --card: #fff7f4;
+  --popover: #fff7f4;
+  --primary: #c4384a;
+  --primary-foreground: #fff8f3;
+  --secondary: #fde3d4;
+  --muted: #fde3d4;
+  --muted-foreground: #844e3d;
+  --destructive: #a8231c;
+  --border: #f3cdb8;
+  --input: #ebbaa0;
+  --chart-1: #c2412a;
+  --chart-2: #2f9e9a;
+  --chart-3: #e6a030;
+  --chart-4: #5a9a3a;
+  --chart-5: #4a7fc8;
+  --sidebar: #fdd3c6;
+  --sidebar-border: #f2b3a0;
+  --list: #fedcd0;
+  --bar: #f9b5a3;
+  --bar-foreground: #3b1407;
+  --bar-muted-foreground: #74361b;
+  --bar-border: #ec9870;
+  --link: #ab3519;
+  --needs-you: #e8a232;
+  --working: #2a9e98;
+  --success: #5a9a3a;
+  --your-turn: #4a80ca;
+  --danger: #d6403f;
+}
+
 /* ── Accents ──────────────────────────────────────────────────────────────── */
 
 /*
@@ -132,9 +1074,9 @@
 /*
  * On white, the default muted text (0.54, layout.css) is 4.64:1 on the muted
  * grey but less on a tinted selected row; with a colour accent it is a little
- * darker, for AA.
+ * darker, for AA. Only the default light style: the others bring their own.
  */
-[data-theme='light']:not([data-light-style='warm']):is(
+[data-theme='light']:where(:not([data-light-style]), [data-light-style='default']):is(
     [data-accent='blue'],
     [data-accent='teal'],
     [data-accent='green'],
@@ -214,3 +1156,34 @@
     ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
     'Noto Color Emoji';
 }
+
+/*
+ * Credits. The named themes adapt colour palettes published under the MIT
+ * licence:
+ *   GitHub Light and GitHub Dark: Primer Primitives, Copyright (c) 2018 GitHub Inc.
+ *   One Dark: Atom One Dark, Copyright (c) 2016 GitHub Inc.
+ *   Dracula: Copyright (c) 2023 Dracula Theme.
+ *   Nord: Copyright (c) 2016-present Sven Greb.
+ *   Tokyo Night: Copyright (c) 2018-present Enkia.
+ *   Catppuccin Mocha and Latte: Copyright (c) 2021 Catppuccin.
+ *   Gruvbox: Copyright (c) 2018 Pavel Pertsev.
+ *   Solarized: Copyright (c) 2011 Ethan Schoonover.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ */

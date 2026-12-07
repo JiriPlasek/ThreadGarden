@@ -58,6 +58,18 @@ type FakeClient = ReturnType<typeof fakeClient>;
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
+/** Holds the machine's answer to `update.start` until `release` is called. */
+const holdStart = (client: FakeClient) => {
+  const answer = client.request.getMockImplementation()!;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  client.request.mockImplementation(async (method: string, params: never) => {
+    if (method === 'update.start') await gate;
+    return answer(method, params);
+  });
+  return () => release();
+};
+
 let state: MachineUpdatesState;
 
 /** One paired machine and what it answers. */
@@ -77,7 +89,7 @@ const rig = async (
 ) => {
   const service: {
     status: UpdateStatus;
-    start: { started: true } | { started: false; busy: number } | Error;
+    start: { started: true } | { started: false; busy: number; loops?: number } | Error;
   } = { status: o.service ?? { state: 'idle' }, start: { started: true } };
   const starts: { version: string; force: boolean }[] = [];
   const methods: Record<string, Method> = {
@@ -255,11 +267,17 @@ describe('MachineUpdatesState: starting an update', () => {
     const { state, service, starts } = await rig();
     service.start = { started: false, busy: 2 };
 
-    await expect(state.prepare(ID)).resolves.toEqual({ busy: 2 });
+    await expect(state.prepare(ID)).resolves.toEqual({ busy: 2, loops: 0 });
 
     expect(starts).toEqual([{ version: LATEST, force: false }]);
     expect(state.stage(ID)).toBeNull();
     expect(state.outcome(ID)).toBeNull();
+  });
+
+  it('prepare passes on how many /loops stop (none from an older service)', async () => {
+    const { state, service } = await rig();
+    service.start = { started: false, busy: 2, loops: 1 };
+    await expect(state.prepare(ID)).resolves.toEqual({ busy: 2, loops: 1 });
   });
 
   it('prepare with nothing busy has already started: null, and the first stage shows', async () => {
@@ -299,6 +317,40 @@ describe('MachineUpdatesState: starting an update', () => {
     await state.update(ID);
 
     expect(starts).toEqual([]);
+  });
+
+  it('shows Starting from the press until the machine answers', async () => {
+    const r = await rig();
+    const release = holdStart(r.client);
+    const pressed = state.prepare(ID);
+    await flush();
+    expect(state.stage(ID)).toBe('starting');
+
+    release();
+    await pressed;
+    expect(state.stage(ID)).toBe('downloading');
+  });
+
+  it('Starting goes away when the machine asks first, or refuses', async () => {
+    const r = await rig();
+    r.service.start = { started: false, busy: 2 };
+    let release = holdStart(r.client);
+    let pressed = state.prepare(ID);
+    await flush();
+    expect(state.stage(ID)).toBe('starting');
+    release();
+    await expect(pressed).resolves.toEqual({ busy: 2, loops: 0 });
+    expect(state.stage(ID)).toBeNull();
+
+    r.service.start = new RequestError(UPDATE_ERRORS.NOT_SUPPORTED, 'No');
+    release = holdStart(r.client);
+    pressed = state.prepare(ID);
+    await flush();
+    expect(state.stage(ID)).toBe('starting');
+    release();
+    await pressed;
+    expect(state.stage(ID)).toBeNull();
+    expect(state.outcome(ID)).toMatchObject({ state: 'failed', detail: 'No' });
   });
 
   it('a second press while one is starting or running does nothing', async () => {
@@ -405,7 +457,7 @@ describe('MachineUpdatesState: an Off machine', () => {
     comesUp(r);
     await vi.advanceTimersByTimeAsync(1_000);
 
-    await expect(running).resolves.toEqual({ busy: 3 });
+    await expect(running).resolves.toEqual({ busy: 3, loops: 0 });
     expect(state.stage(ID)).toBeNull();
   });
 
@@ -440,6 +492,26 @@ describe('MachineUpdatesState: an Off machine', () => {
       reason: 'start',
       detail: "Ubuntu PC didn't come up in 10 minutes",
     });
+  });
+
+  it('removing the machine while it is turned on stops waiting for it at once', async () => {
+    const r = await rig(off);
+    const timers = vi.getTimerCount();
+    let settled = false;
+    const pressed = state.prepare(ID).then((v) => {
+      settled = true;
+      return v;
+    });
+    await flush();
+    expect(state.stage(ID)).toBe('turningOn');
+
+    r.machines.removed(ID);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(settled).toBe(true);
+    await expect(pressed).resolves.toBeNull();
+    expect(state.stage(ID)).toBeNull();
+    expect(r.starts).toEqual([]);
+    expect(vi.getTimerCount()).toBe(timers);
   });
 
   it('a machine whose fresh hello says it is up to date is left alone', async () => {
@@ -589,6 +661,72 @@ describe('MachineUpdatesState: following an update', () => {
     await vi.advanceTimersByTimeAsync(RECONNECT_WAIT_MS);
     expect(state.stage(ID)).toBe('downloading');
     expect(state.outcome(ID)).toBeNull();
+  });
+
+  it('removing the machine while its update starts follows nothing', async () => {
+    const r = await rig();
+    const timers = vi.getTimerCount();
+    const release = holdStart(r.client);
+    const pressed = state.prepare(ID);
+    await flush();
+    r.machines.removed(ID);
+    release();
+    await expect(pressed).resolves.toBeNull();
+    expect(state.stage(ID)).toBeNull();
+    expect(state.target(ID)).toBeNull();
+    expect(vi.getTimerCount()).toBe(timers);
+  });
+
+  it('removing the machine mid-update stops following it at once', async () => {
+    const r = await started('installing');
+    const timers = vi.getTimerCount();
+    r.client.request.mockClear();
+    r.machines.removed(ID);
+    await flush();
+    expect(state.stage(ID)).toBeNull();
+    expect(vi.getTimerCount()).toBe(timers - 1);
+    await vi.advanceTimersByTimeAsync(RECONNECT_WAIT_MS + 90_000);
+    expect(r.client.request).not.toHaveBeenCalled();
+  });
+
+  it('a followed update the machine no longer knows (its service restarted mid-download) is a failure', async () => {
+    const r = await started('downloading');
+    r.service.status = { state: 'idle' };
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state.stage(ID)).toBeNull();
+    expect(state.outcome(ID)).toEqual({
+      state: 'failed',
+      version: LATEST,
+      from: FROM,
+      reason: 'start',
+      detail: `The update to ${LATEST} stopped before it finished; Ubuntu PC is still on ${FROM}`,
+    });
+  });
+
+  it('restarting is the install until the machine goes away for its restart', async () => {
+    const r = await started('restarting');
+    expect(state.stage(ID)).toBe('restarting');
+    expect(state.wentDown(ID)).toBe(false);
+
+    drop(r);
+    expect(state.wentDown(ID)).toBe(true);
+    // Back on the new version, still finishing its start: it stays the restart.
+    back(r);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state.stage(ID)).toBe('restarting');
+    expect(state.wentDown(ID)).toBe(true);
+
+    r.service.status = done;
+    r.m.version = LATEST;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state.wentDown(ID)).toBe(false);
+  });
+
+  it('a machine that stops answering while restarting has gone down too', async () => {
+    const r = await started('restarting');
+    r.client.request.mockRejectedValue(new RequestError('DISCONNECTED', 'Connection dropped'));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(state.wentDown(ID)).toBe(true);
   });
 
   it('UPDATE_RUNNING follows the running update', async () => {
@@ -805,7 +943,7 @@ describe('MachineUpdatesState: following an update', () => {
       const r = await outOfRange();
       r.service.start = { started: false, busy: 1 };
 
-      await expect(state.prepare(ID)).resolves.toEqual({ busy: 1 });
+      await expect(state.prepare(ID)).resolves.toEqual({ busy: 1, loops: 0 });
       expect(r.sides[0]!.close).toHaveBeenCalled();
 
       r.service.start = { started: true };
@@ -881,6 +1019,26 @@ describe('MachineUpdatesState: following an update', () => {
       await vi.advanceTimersByTimeAsync(RECONNECT_WAIT_MS + 90_000);
       expect(state.stage(ID)).toBeNull();
       expect(state.outcome(ID)).toMatchObject({ state: 'failed', reason: 'start' });
+    });
+
+    it('giving up on it connects the entry again, so a later answer is heard', async () => {
+      const r = await outOfRange();
+      await state.prepare(ID);
+      r.service.status = running('restarting');
+      await vi.advanceTimersByTimeAsync(2_000);
+      r.reach.side = false;
+      r.sides[0]!.link('closed');
+      await vi.advanceTimersByTimeAsync(RECONNECT_WAIT_MS + 90_000);
+      expect(state.outcome(ID)).toMatchObject({ state: 'failed', reason: 'start' });
+      expect(r.machines.reconnect).toHaveBeenCalledWith(ID);
+
+      // The entry's new connection finds the machine updated, and in range.
+      r.service.status = done;
+      r.m.version = LATEST;
+      r.m.status = 'on';
+      r.client.link('open');
+      await flush();
+      expect(state.outcome(ID)).toEqual(done);
     });
 
     it('a failed update leaves the entry as it is', async () => {

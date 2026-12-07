@@ -16,6 +16,7 @@
     moveDraft,
     noteMissingClaude,
     notStartedText,
+    removedText,
     sendOf,
     startInMade,
     type MadeFolder,
@@ -272,6 +273,8 @@
   let error = $state<string | null>(null);
   /** Set once a chat was created: focus goes to its composer, not back to the trigger. */
   let created = false;
+  /** The message box takes the focus when it appears: when the dialog opens, not on a tab or machine change. */
+  let focusMessage = $state(true);
 
   /** The folder the dialog was opened with, when it is on the chosen machine. */
   const given = $derived(
@@ -312,6 +315,7 @@
       error = null;
       made = null;
       created = false;
+      focusMessage = true;
       pendingNew = null;
     }
     wasOpen = open;
@@ -340,7 +344,13 @@
   // phone, the first machine that can take a chat), with its folder.
   $effect(() => {
     if (!interaction.newChat.open || scopes.get(machineId)) return;
-    untrack(() => chooseMachine(isPhone ? startMachine() : local.machineId));
+    untrack(() => {
+      // A folder made there whose chat did not start: say it can't be started now.
+      const left = made;
+      const gone = machineId;
+      chooseMachine(isPhone ? startMachine() : local.machineId);
+      if (left?.machineId === gone) error = removedText(left);
+    });
   });
 
   /** The folder the models are asked for: the chosen one, else where a new project goes. */
@@ -475,10 +485,16 @@
   const startThere = (): void => {
     const left = made;
     const target = left && scopes.get(left.machineId);
-    if (!left || !target) return;
+    if (!left) return;
+    if (!target) {
+      made = null;
+      error = removedText(left);
+      return;
+    }
     moveDraft(target.interaction, left);
     if (left.machineId !== scope.machineId) chooseMachine(left.machineId);
     pickFolder(left.path, left.machineId);
+    focusMessage = true;
     tab = 'existing';
     made = null;
     error = null;
@@ -549,7 +565,10 @@
             disabled={cloning}
             class={selectClass}
             value={scope.machineId}
-            onchange={(e) => chooseMachine(e.currentTarget.value)}
+            onchange={(e) => {
+              focusMessage = false;
+              chooseMachine(e.currentTarget.value);
+            }}
           >
             {#if !choices.some((m) => m.id === scope.machineId)}
               <option value={scope.machineId}>{machineNameOf(machines, scope.machineId)}</option>
@@ -574,7 +593,10 @@
             class="-mb-px border-b-2 px-2.5 py-1.5 disabled:opacity-50 {tab === t.id
               ? 'border-primary text-foreground'
               : 'text-muted-foreground hover:text-foreground border-transparent'}"
-            onclick={() => (tab = t.id)}>{t.label}</button
+            onclick={() => {
+              focusMessage = false;
+              tab = t.id;
+            }}>{t.label}</button
           >
         {/each}
       </div>
@@ -696,7 +718,10 @@
           <button
             type="button"
             class="underline underline-offset-2"
-            onclick={() => (interaction.settingsOpen = true)}>Open settings</button
+            onclick={() => {
+              interaction.settingsSection = 'agents';
+              interaction.settingsOpen = true;
+            }}>Open settings</button
           >
         </p>
       {/if}
@@ -721,7 +746,8 @@
             agentName={agent}
             label="First message"
             placeholder={`What should ${agent} do?`}
-            autofocus
+            autofocus={focusMessage}
+            sendBlocked={tab === 'new' && !!name && !!nameProblem(name)}
             onSubmit={create}
             {onControl}
           />

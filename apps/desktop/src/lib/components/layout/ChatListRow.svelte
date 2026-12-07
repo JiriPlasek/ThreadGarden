@@ -180,8 +180,9 @@
             >
           {:else if yourTurn}
             <!-- The status icon already says it to assistive technology. -->
-            <span class="shrink-0 font-medium text-blue-600 dark:text-blue-400" aria-hidden="true"
-              >Your turn</span
+            <span
+              class="shrink-0 font-medium text-your-turn-600 dark:text-your-turn-400"
+              aria-hidden="true">Your turn</span
             >
           {/if}
           {#if onHold}
@@ -201,8 +202,11 @@
               <span class="min-w-0 truncate">{line}</span>
             {/if}
           {:else}
-            <span class={cn('min-w-0 truncate', waiting && 'text-amber-700 dark:text-amber-400')}
-              >{line}</span
+            <span
+              class={cn(
+                'min-w-0 truncate',
+                waiting && 'text-needs-you-700 dark:text-needs-you-400',
+              )}>{line}</span
             >
           {/if}
           {#if chat.external}

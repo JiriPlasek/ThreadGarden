@@ -116,6 +116,9 @@ export type SessionHostDeps = {
   onAccount?: LiveSessionDeps['onAccount'];
   /** Handed to every session (see `LiveSessionDeps.onLimitError`). */
   onLimitError?: LiveSessionDeps['onLimitError'];
+  onAssistantMessage?: LiveSessionDeps['onAssistantMessage'];
+  /** Handed to every session (see `LiveSessionDeps.onMessage`). */
+  onMessage?: LiveSessionDeps['onMessage'];
   /** Handed to every session (see `LiveSessionDeps.onTurnResult`). */
   onTurnResult?: LiveSessionDeps['onTurnResult'];
   /** Handed to every session (see `LiveSessionDeps.onContextWindow`). */
@@ -124,6 +127,10 @@ export type SessionHostDeps = {
   sentImages?: LiveSessionDeps['sentImages'];
   /** Handed to every session (see `LiveSessionDeps.onReturned`). */
   onReturned?: LiveSessionDeps['onReturned'];
+  /** Handed to every session (see `LiveSessionDeps.readableDirs`). */
+  readableDirs?: LiveSessionDeps['readableDirs'];
+  /** Handed to every session (see `LiveSessionDeps.openTabs`). */
+  openTabs?: LiveSessionDeps['openTabs'];
   /** Handed to every session (see `LiveSessionDeps.onMcpChange`). */
   onMcpChange?: LiveSessionDeps['onMcpChange'];
   /** Handed to every session (see `LiveSessionDeps.machineName`). */
@@ -602,11 +609,15 @@ export class SessionHost {
       onRateLimit,
       onAccount,
       onLimitError,
+      onAssistantMessage,
+      onMessage,
       onTurnResult,
       onContextWindow,
       onPermissionMode,
       sentImages,
       onReturned,
+      readableDirs,
+      openTabs,
       onMcpChange,
       machineName,
       onLogin,
@@ -623,9 +634,9 @@ export class SessionHost {
       timers: this.timers,
       ...(describe ? { describe } : {}),
       ...(onError ? { onError } : {}),
-      onTurnEnded: (id, at) => {
+      onTurnEnded: (id, at, ok) => {
         try {
-          onTurnEnded?.(id, at);
+          onTurnEnded?.(id, at, ok);
         } finally {
           this.retryRestart(id, false);
         }
@@ -637,11 +648,15 @@ export class SessionHost {
       ...(onRateLimit ? { onRateLimit } : {}),
       ...(onAccount ? { onAccount } : {}),
       ...(onLimitError ? { onLimitError } : {}),
+      ...(onAssistantMessage ? { onAssistantMessage } : {}),
+      ...(onMessage ? { onMessage } : {}),
       ...(onTurnResult ? { onTurnResult } : {}),
       ...(onContextWindow ? { onContextWindow } : {}),
       ...(onPermissionMode ? { onPermissionMode } : {}),
       ...(sentImages ? { sentImages } : {}),
       ...(onReturned ? { onReturned } : {}),
+      ...(readableDirs ? { readableDirs } : {}),
+      ...(openTabs ? { openTabs } : {}),
       ...(onMcpChange ? { onMcpChange } : {}),
       ...(machineName ? { machineName } : {}),
       ...(onLogin ? { onLogin } : {}),

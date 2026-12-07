@@ -7,12 +7,14 @@ import {
   PowerConfigSchema,
   type ChatStatus,
   type EventMsg,
+  type UpdateStatus,
 } from '@threadgarden/protocol';
 import { IdleMonitor } from '../../src/power/idle.js';
 import { PowerStore } from '../../src/power/store.js';
 import { registerPowerMachineHandlers } from '../../src/server/handlers/power.js';
 import { Router } from '../../src/server/router.js';
 import { startService } from '../../src/main.js';
+import type { Updater } from '../../src/update/updater.js';
 import { generateCorpus } from '../../src/testing/corpus.js';
 
 type S = {
@@ -30,12 +32,14 @@ const rig = (o: { minutes?: number | null } = {}) => {
   const s = {
     sessions: [] as S[],
     external: [] as E[],
+    updating: false,
     now: 1_000_000,
     minutes: o.minutes === undefined ? 60 : o.minutes,
   };
   const m = new IdleMonitor({
     sessions: () => s.sessions,
     external: () => s.external,
+    updating: () => s.updating,
     minutes: () => s.minutes,
     now: () => s.now,
   });
@@ -84,6 +88,21 @@ describe('idle: what is busy', () => {
     s.external = [{ status: 'busy' }];
     m.tick();
     expect(m.busy).toBe(true);
+  });
+
+  it('an update in progress is busy, so idle shutdown never powers off in the middle of it', () => {
+    const { s, m } = rig();
+    s.updating = true;
+    m.tick();
+    expect(m.busy).toBe(true);
+    expect(m.idleSince).toBeNull();
+    s.now += 120 * MIN;
+    m.tick();
+    expect(m.due()).toBe(false);
+    s.updating = false;
+    m.tick();
+    expect(m.busy).toBe(false);
+    expect(m.idleSince).toBe(s.now);
   });
 
   it('keeps idleSince while idle and restarts it after a busy spell', () => {
@@ -338,7 +357,7 @@ describe('power on a service', () => {
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   });
-  const start = (headless: boolean, platform: NodeJS.Platform = 'linux') =>
+  const start = (headless: boolean, platform: NodeJS.Platform = 'linux', updater?: Updater) =>
     startService({
       platform,
       dataDir: join(dir, 'data'),
@@ -348,6 +367,8 @@ describe('power on a service', () => {
       headless,
       host: null,
       shell: { pty: null }, // the capability list below doesn't depend on the PTY module
+      // An empty install folder, so a real headless install on this machine can't add `update`.
+      update: { installBase: join(dir, 'install'), ...(updater ? { updater } : {}) },
       ...(headless ? { remote: { addresses: ['127.0.0.1'], port: 0 } } : {}),
       logger: { debug() {}, info() {}, warn() {}, error() {}, flush: async () => {} },
     });
@@ -389,9 +410,19 @@ describe('power on a service', () => {
       'projects',
       'move',
       'away',
+      'codex-fork',
       'mcp',
       'mcp-config',
+      'continuation',
       'claude-login',
+      'title-suggest',
+      'files',
+      'files-format',
+      'files-resolve',
+      'files-definition',
+      'files-blame',
+      'files-manage',
+      'git',
       'power',
     ]);
     await h.close();
@@ -402,11 +433,48 @@ describe('power on a service', () => {
       'projects',
       'move',
       'away',
+      'codex-fork',
       'mcp',
       'mcp-config',
+      'continuation',
       'claude-login',
+      'title-suggest',
+      'files',
+      'files-format',
+      'files-resolve',
+      'files-definition',
+      'files-blame',
+      'files-manage',
+      'git',
     ]);
     await d.close();
+  });
+
+  it('a running update keeps the machine busy for idle shutdown', async () => {
+    let status: UpdateStatus = { state: 'idle' };
+    const updater: Updater = {
+      supported: () => true,
+      status: () => status,
+      start: () => Promise.resolve({ started: true }),
+      reconcile: () => Promise.resolve(),
+    };
+    const svc = await start(true, 'linux', updater);
+    try {
+      const power = async () =>
+        (
+          (await svc.router.dispatch({ id: 1, method: 'power.status', params: {} } as never, {
+            clientId: 't',
+            origin: 'local',
+          })) as { result: { busy: boolean; shutsDownAt: number | null } }
+        ).result;
+      expect((await power()).busy).toBe(false);
+      status = { state: 'running', version: '9.9.9', from: '0.1.0', stage: 'downloading' };
+      expect(await power()).toMatchObject({ busy: true, shutsDownAt: null });
+      status = { state: 'done', version: '9.9.9', from: '0.1.0', skipped: [] };
+      expect((await power()).busy).toBe(false);
+    } finally {
+      await svc.close();
+    }
   });
 
   it('a headless win32 service advertises no power', async () => {
@@ -422,9 +490,19 @@ describe('power on a service', () => {
         'projects',
         'move',
         'away',
+        'codex-fork',
         'mcp',
         'mcp-config',
+        'continuation',
         'claude-login',
+        'title-suggest',
+        'files',
+        'files-format',
+        'files-resolve',
+        'files-definition',
+        'files-blame',
+        'files-manage',
+        'git',
       ]);
       const power = await svc.router.dispatch(
         { id: 2, method: 'power.status', params: {} },

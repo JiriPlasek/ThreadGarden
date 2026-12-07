@@ -16,12 +16,18 @@ import {
   methods,
 } from '../src/index.js';
 
-const SHELL_METHODS = ['shell.start', 'shell.input', 'shell.resize', 'shell.stop', 'shell.get'] as const;
+const SHELL_METHODS = [
+  'shell.start',
+  'shell.input',
+  'shell.resize',
+  'shell.stop',
+  'shell.get',
+] as const;
 
 describe('protocol 13', () => {
-  it('PROTOCOL_VERSION is 14 and the remote range is 13..15', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
+  it('PROTOCOL_VERSION is 17 and the remote range is 16..18', () => {
+    expect(PROTOCOL_VERSION).toBe(17);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 16, max: 18 });
   });
 
   it("SHELL_CAPABILITY is 'shell' and not in CAPABILITIES", () => {
@@ -33,7 +39,9 @@ describe('protocol 13', () => {
       'SHELL_NOT_RUNNING',
       'SHELL_FAILED',
     ]);
-    expect([SHELL_COMMAND_MAX, SHELL_INPUT_MAX, SHELL_SCROLLBACK_CHARS]).toEqual([16_384, 65_536, 262_144]);
+    expect([SHELL_COMMAND_MAX, SHELL_INPUT_MAX, SHELL_SCROLLBACK_CHARS]).toEqual([
+      16_384, 65_536, 262_144,
+    ]);
     expect(SHELL_DEFAULT_SIZE).toEqual({ cols: 100, rows: 24 });
   });
 
@@ -56,13 +64,22 @@ describe('protocol 13', () => {
     };
     expect(ShellRunSchema.safeParse(run).success).toBe(true);
     expect(
-      ShellRunSchema.safeParse({ ...run, state: 'ended', endedAt: 2, exitCode: null, endReason: 'session', entryId: 'e' })
-        .success,
+      ShellRunSchema.safeParse({
+        ...run,
+        state: 'ended',
+        endedAt: 2,
+        exitCode: null,
+        endReason: 'session',
+        entryId: 'e',
+      }).success,
     ).toBe(true);
     expect(ShellRunSchema.safeParse({ ...run, state: 'paused' }).success).toBe(false);
     expect(ShellViewSchema.safeParse({ run, output: 'x', offset: 0 }).success).toBe(true);
     expect(methods['shell.get'].result.safeParse({ view: null }).success).toBe(true);
-    expect(events['shell.output'].safeParse({ runId: 'r', sessionId: 's', offset: 3, data: 'a' }).success).toBe(true);
+    expect(
+      events['shell.output'].safeParse({ runId: 'r', sessionId: 's', offset: 3, data: 'a' })
+        .success,
+    ).toBe(true);
   });
 
   it('shell.start refuses an empty or whitespace command and one over SHELL_COMMAND_MAX', () => {
@@ -71,7 +88,9 @@ describe('protocol 13', () => {
     expect(p.safeParse({ ...base, command: '' }).success).toBe(false);
     expect(p.safeParse({ ...base, command: '   \n ' }).success).toBe(false);
     expect(p.safeParse({ ...base, command: 'a'.repeat(SHELL_COMMAND_MAX) }).success).toBe(true);
-    expect(p.safeParse({ ...base, command: 'a'.repeat(SHELL_COMMAND_MAX + 1) }).success).toBe(false);
+    expect(p.safeParse({ ...base, command: 'a'.repeat(SHELL_COMMAND_MAX + 1) }).success).toBe(
+      false,
+    );
   });
 
   it("shell.input refuses data over SHELL_INPUT_MAX, and the error message doesn't contain the data", () => {
@@ -102,9 +121,22 @@ describe('protocol 13', () => {
     const withoutShell = result.safeParse({});
     // The base shape is large; check the shell field alone through its schema instead.
     expect(withoutShell.success).toBe(false);
-    const shape = (result as unknown as { shape: Record<string, { safeParse: (v: unknown) => { success: boolean } }> }).shape;
+    const shape = (
+      result as unknown as {
+        shape: Record<string, { safeParse: (v: unknown) => { success: boolean } }>;
+      }
+    ).shape;
     expect(shape.shell?.safeParse(undefined).success).toBe(true);
-    const run = { runId: 'r', sessionId: 's', command: 'ls', cwd: '/x', cols: 2, rows: 2, startedAt: 1, state: 'running' };
+    const run = {
+      runId: 'r',
+      sessionId: 's',
+      command: 'ls',
+      cwd: '/x',
+      cols: 2,
+      rows: 2,
+      startedAt: 1,
+      state: 'running',
+    };
     expect(shape.shell?.safeParse({ run, output: '', offset: 0 }).success).toBe(true);
     expect(shape.shell?.safeParse({ run }).success).toBe(false);
   });

@@ -12,6 +12,7 @@ import {
   type ChatSummary,
   type ChatTask,
   type ChatTasksEvent,
+  type ContinuationLinks,
   type MovePeer,
   type QueuedMessage,
   type Result,
@@ -116,6 +117,7 @@ export class ChatState {
   /** True while `chat.since` is in flight: live events are buffered until it is merged. */
   resyncing = false;
   loadingOlder = $state(false);
+  olderRequest: Promise<void> | null = null;
   error = $state<string | null>(null);
   /** `chat.models` for this chat; null until loaded. */
   models = $state.raw<ModelInfo[] | null>(null);
@@ -205,6 +207,11 @@ export class ChatState {
   /** `chat.items` events received but not yet applied (applied once per frame). */
   queued: ChatItemsEvent[] = [];
 
+  /** The chats this one continued from and in, on its machine (protocol 16). */
+  continuationLinks = $state<ContinuationLinks>({ to: [] });
+  /** The chat a Continue in … not yet confirmed as done goes to (reused by a retry); null when none. */
+  continuationTarget: string | null = null;
+
   constructor(readonly sessionId: string) {}
 }
 
@@ -268,6 +275,11 @@ export class ChatsState {
     api.on('chat.tasks', (e) => this.onTasks(e));
     api.on('shell.run', (e) => this.onShellRun(e));
     api.on('shell.output', (e) => this.onShellOutput(e));
+    // Protocol 16: a continuation started from or into an open chat (here or on another device).
+    api.on('chat.continuation', (e) => {
+      const chat = this.byId.get(e.sessionId);
+      if (chat) chat.continuationLinks = e.links;
+    });
     // v1.2: the bucket (and hold) of an open chat shows in its header.
     api.on('sessions.changed', (e) => this.refreshSummaries(e.sessionIds));
     api.onReconnect(() => this.resync());
@@ -316,24 +328,26 @@ export class ChatsState {
   get = (sessionId: string): ChatState | undefined => this.byId.get(sessionId);
 
   /**
-   * Follows the open tabs: the active chat is opened (and stays resident while
-   * its tab is open, so switching back is instant); background tabs that were
-   * never shown are not read at all, only summarised; closed tabs are dropped.
-   * Restoring ten big chats at launch must not mean ten full transcript reads.
+   * Follows the open tabs: the chats on screen (the active one, or those side
+   * by side) are opened (and stay resident while their tabs are open, so
+   * switching back is instant); background tabs that were never shown are not
+   * read at all, only summarised; closed tabs are dropped. Restoring ten big
+   * chats at launch must not mean ten full transcript reads.
    */
-  sync = (sessionIds: readonly string[], active: string | null): void => {
+  sync = (sessionIds: readonly string[], shown: readonly string[]): void => {
     const wanted = new Set(sessionIds);
     this.wanted = wanted;
     for (const id of [...this.byId.keys()]) if (!wanted.has(id)) this.drop(id);
     for (const id of [...this.peeks.keys()]) if (!wanted.has(id)) this.peeks.delete(id);
     for (const id of [...this.offline]) if (!wanted.has(id)) this.offline.delete(id);
-    if (
-      active !== null &&
-      wanted.has(active) &&
-      (!this.byId.has(active) ||
-        ((this.offline.has(active) || this.copiedLinkOpen(active)) && !this.opening.has(active)))
-    ) {
-      quietly(this.open(active));
+    for (const id of shown) {
+      if (
+        wanted.has(id) &&
+        (!this.byId.has(id) ||
+          ((this.offline.has(id) || this.copiedLinkOpen(id)) && !this.opening.has(id)))
+      ) {
+        quietly(this.open(id));
+      }
     }
     const unseen = [...wanted].filter(
       (id) => !this.byId.has(id) && !this.peeks.has(id) && !this.peeking.has(id),
@@ -411,6 +425,7 @@ export class ChatsState {
       // One that predates the queue list shows a queued message in the transcript at once.
       chat.queuedMessages = r.queued ?? [];
       chat.movedTo = r.movedTo ?? null;
+      chat.continuationLinks = r.continuationLinks ?? { to: [] };
       this.applyShellView(chat, r.shell ?? null);
       chat.seq = r.seq;
       chat.loaded = true;
@@ -479,23 +494,31 @@ export class ChatsState {
 
   loadOlder = async (sessionId: string): Promise<void> => {
     const chat = this.byId.get(sessionId);
+    if (chat?.olderRequest) return chat.olderRequest;
+    const api = this.api;
     const first = chat?.items[0];
-    if (!this.api || !chat || !first || !chat.hasMore || chat.loadingOlder) return;
+    if (!api || !chat || !first || !chat.hasMore) return;
     chat.loadingOlder = true;
-    try {
-      const r = await this.api.request('chat.older', {
-        sessionId,
-        beforeItemId: first.id,
-        limit: OLDER_PAGE,
-      });
-      const known = new Set(chat.items.map((i) => i.id));
-      chat.items = [...r.items.filter((i) => !known.has(i.id)), ...chat.items];
-      chat.hasMore = r.hasMore;
-    } catch (err) {
-      chat.error = err instanceof Error ? err.message : String(err);
-    } finally {
-      chat.loadingOlder = false;
-    }
+    // List pagination and composer recall may need the same page concurrently.
+    chat.olderRequest = Promise.resolve().then(async () => {
+      try {
+        const r = await api.request('chat.older', {
+          sessionId,
+          beforeItemId: first.id,
+          limit: OLDER_PAGE,
+        });
+        if (this.byId.get(sessionId) !== chat) return;
+        const known = new Set(chat.items.map((i) => i.id));
+        chat.items = [...r.items.filter((i) => !known.has(i.id)), ...chat.items];
+        chat.hasMore = r.hasMore;
+      } catch (err) {
+        chat.error = err instanceof Error ? err.message : String(err);
+      } finally {
+        chat.loadingOlder = false;
+        chat.olderRequest = null;
+      }
+    });
+    return chat.olderRequest;
   };
 
   /** Loads the models a chat can switch to (once per chat; retried after a failure). */
@@ -583,6 +606,25 @@ export class ChatsState {
   withdraw = async (sessionId: string, messageId: string): Promise<ReturnedMessage> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     return this.api.request('chat.withdraw', { sessionId, messageId });
+  };
+
+  /** A confirmed, same-machine handoff; never queue it while the service is offline. */
+  continueWith = async (sessionId: string, targetSessionId: string): Promise<string> => {
+    if (!this.api || this.api.status !== 'open')
+      throw new Error("Connect to this chat's machine before continuing with another agent");
+    const result = await this.api.request('chat.continue', {
+      sessionId,
+      targetSessionId,
+      stopSource: true,
+    });
+    const source = this.byId.get(sessionId);
+    if (source?.continuationTarget === targetSessionId) source.continuationTarget = null;
+    if (source && !source.continuationLinks.to.includes(result.sessionId))
+      source.continuationLinks = {
+        ...source.continuationLinks,
+        to: [...source.continuationLinks.to, result.sessionId],
+      };
+    return result.sessionId;
   };
 
   /** Starts a chat in `cwd` with its first message; resolves to the new chat's id. */
@@ -687,6 +729,18 @@ export class ChatsState {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     const r = await this.api.request('chat.fork', { sessionId, upToItemId });
     return r.sessionId;
+  };
+
+  /** Uses this chat scope's service; summary events refresh the title after success. */
+  regenerateTitle = async (
+    sessionId: string,
+    apply?: boolean,
+  ): Promise<{ title: string; changed: boolean }> => {
+    if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    return this.api.request('chat.regenerateTitle', {
+      sessionId,
+      ...(apply === undefined ? {} : { apply }),
+    });
   };
 
   /** The terminal command that continues this chat (`claude --resume <id>` or `claude attach`). */
@@ -851,6 +905,10 @@ export class ChatsState {
     const peek = this.peeks.get(e.sessionId);
     if (peek) {
       const next: ChatSummary = { ...peek, status: e.status };
+      if (LIVE_STATUSES.includes(e.status)) {
+        next.external = null;
+        next.live = true;
+      }
       if (e.waitingFor === undefined) delete next.waitingFor;
       else next.waitingFor = e.waitingFor;
       this.peeks.set(e.sessionId, next);
@@ -876,6 +934,11 @@ export class ChatsState {
       chat.tasks = e.tasks;
     } else {
       chat.status = e.status;
+      // These events come from the service's owned LiveSession. A pre-takeover
+      // summary may still call it external until the next history refresh.
+      if (LIVE_STATUSES.includes(e.status) && chat.summary?.external) {
+        chat.summary = { ...chat.summary, external: null, live: true, status: e.status };
+      }
       chat.promptSuggestion =
         e.status === 'idle' && e.promptSuggestion?.id !== chat.dismissedSuggestionId
           ? (e.promptSuggestion ?? null)

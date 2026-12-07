@@ -17,6 +17,7 @@ import {
   PAIRING_SOCKET_TTL_MS,
   REMOTE_HANDSHAKE_TIMEOUT_MS,
   REMOTE_MAX_CONNECTIONS,
+  REMOTE_MAX_CONNECTIONS_PER_IP,
   REMOTE_PORT,
   startRemoteServer,
 } from '../../src/server/remote-server.js';
@@ -59,11 +60,11 @@ beforeEach(async () => {
   devices = new DeviceRegistry(db.raw);
   machineId = 'm-1';
   router = new Router();
-  router.register('hello', async (_p, ctx) => ({
-    serviceVersion: 't',
-    protocolVersion: 5,
-    machine: machineFor(ctx, machine()),
-  }));
+  // As main.ts's: a device socket's hello may name the events it wants.
+  router.register('hello', async (p, ctx) => {
+    ctx.setEvents?.(p.events);
+    return { serviceVersion: 't', protocolVersion: 5, machine: machineFor(ctx, machine()) };
+  });
   registerMachineHandlers(router, { db, devices, identity: machine, tls });
   counts = [];
   s = await startRemoteServer({
@@ -391,22 +392,54 @@ describe('remote server', () => {
 
   it(`accepts at most ${REMOTE_MAX_CONNECTIONS} connections per address`, async () => {
     expect(REMOTE_MAX_CONNECTIONS).toBe(64);
+    // All from one test address: the per-IP cap is lifted to see the address's own.
+    const all = await startAnother({ maxConnectionsPerIp: REMOTE_MAX_CONNECTIONS + 1 });
     const sockets: Socket[] = [];
     try {
       for (let i = 0; i < REMOTE_MAX_CONNECTIONS; i++) {
         sockets.push(
           await new Promise<Socket>((resolve, reject) => {
-            const sock = connect(s.port, '127.0.0.1', () => resolve(sock));
+            const sock = connect(all.port, '127.0.0.1', () => resolve(sock));
             sock.once('error', reject);
           }),
         );
       }
-      await expect(openTls(s, `threadgarden-device.${token}`)).rejects.toThrow();
+      await expect(openTls(all, `threadgarden-device.${token}`)).rejects.toThrow();
       for (const sock of sockets.splice(0)) sock.destroy();
       await expect
         .poll(async () => {
           try {
-            (await openTls(s, `threadgarden-device.${token}`)).close();
+            (await openTls(all, `threadgarden-device.${token}`)).close();
+            return true;
+          } catch {
+            return false;
+          }
+        })
+        .toBe(true);
+    } finally {
+      for (const sock of sockets) sock.destroy();
+    }
+  });
+
+  it(`accepts at most ${REMOTE_MAX_CONNECTIONS_PER_IP} connections from one IP address`, async () => {
+    expect(REMOTE_MAX_CONNECTIONS_PER_IP).toBe(32);
+    const capped = await startAnother({ maxConnectionsPerIp: 3 });
+    const tcp = () =>
+      new Promise<Socket>((resolve, reject) => {
+        const sock = connect(capped.port, '127.0.0.1', () => resolve(sock));
+        sock.once('error', reject);
+      });
+    const sockets: Socket[] = [];
+    try {
+      for (let i = 0; i < 3; i++) sockets.push(await tcp());
+      // The fourth from the same address is cut; nothing is sent to it.
+      await expect(openTls(capped, `threadgarden-device.${token}`)).rejects.toThrow();
+      // A slot comes back when one of the three closes.
+      sockets.shift()!.destroy();
+      await expect
+        .poll(async () => {
+          try {
+            (await openTls(capped, `threadgarden-device.${token}`)).close();
             return true;
           } catch {
             return false;
@@ -503,6 +536,40 @@ describe('remote server', () => {
     expect(onPairing).toEqual([]);
     device.close();
     pairing.close();
+  });
+
+  it('sends a device socket only the events its hello named, and every answer', async () => {
+    const alerts = await openTls(s, `threadgarden-device.${token}`);
+    const screen = await openTls(s, `threadgarden-device.${token}`);
+    const onAlerts = events(alerts);
+    const onScreen = events(screen);
+    await call(alerts, 'hello', { protocolVersion: 5, client: 'a', events: ['needsYou'] });
+    await call(screen, 'hello', { protocolVersion: 5, client: 's' });
+    const items = { event: 'chat.items', data: { sessionId: 's1', seq: 1, items: [] } } as const;
+    const needsYou = {
+      event: 'needsYou',
+      data: { sessionId: 's1', title: 'T', projectName: 'p', what: 'needs permission' },
+    } as const;
+    s.broadcast(items);
+    s.broadcast(needsYou);
+    s.broadcast({ event: 'sessions.changed', data: { sessionIds: ['s1'] } });
+    // Answers are not events: they still come.
+    expect((await call(alerts, 'machine.get', {})).result).toMatchObject({ id: machineId });
+    await call(screen, 'machine.get', {});
+    expect(onAlerts).toEqual([needsYou]);
+    expect(onScreen.map((e) => (e as { event: string }).event)).toEqual([
+      'chat.items',
+      'needsYou',
+      'sessions.changed',
+    ]);
+
+    // A later hello without the list: everything again.
+    await call(alerts, 'hello', { protocolVersion: 5, client: 'a' });
+    s.broadcast(items);
+    await call(alerts, 'machine.get', {});
+    expect(onAlerts).toEqual([needsYou, items]);
+    alerts.close();
+    screen.close();
   });
 
   it('counts paired devices only', async () => {

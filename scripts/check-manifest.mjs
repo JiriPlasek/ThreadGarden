@@ -9,8 +9,14 @@ import { resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-/** The platforms a release must update (Tauri's `<os>-<arch>` keys). */
-export const PLATFORMS = ['windows-x86_64', 'darwin-aarch64', 'linux-x86_64'];
+/** The platforms a release must update (Tauri's `<os>-<arch>` keys, and Windows' per installer). */
+export const PLATFORMS = [
+  'windows-x86_64',
+  'windows-x86_64-nsis',
+  'windows-x86_64-msi',
+  'darwin-aarch64',
+  'linux-x86_64',
+];
 
 /**
  * @param {unknown} manifest the parsed latest.json

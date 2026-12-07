@@ -9,7 +9,7 @@
   import { Button } from '#lib/components/ui/button/index.js';
   import { isCodexChat } from '#lib/runtime.js';
   import { rowPx } from '#lib/interface-scale.js';
-  import { supportsMove } from '#lib/projects.js';
+  import { supportsMove, supportsTitleSuggest } from '#lib/projects.js';
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
   import { ARCHIVE_OLDER_DAYS } from '#lib/state/buckets.svelte.js';
@@ -539,7 +539,7 @@
   };
 </script>
 
-<section class="relative flex h-full min-w-0 flex-col" aria-label="Chat list">
+<section class="bg-list relative flex h-full min-w-0 flex-col" aria-label="Chat list">
   <header class="flex h-9 shrink-0 items-center gap-1 pr-1.5 pl-3">
     <h2 class="min-w-0 flex-1 truncate text-xs font-semibold">{placeTitle}</h2>
     {#if isProject}
@@ -633,7 +633,7 @@
       aria-hidden="true"
       data-section-header={h.section}
       data-sticky={pinned || undefined}
-      class="bg-background text-muted-foreground flex h-full items-end gap-1.5 px-3.5 pb-1 text-[0.6875rem] leading-4 font-medium tracking-wide uppercase select-none"
+      class="bg-list text-muted-foreground flex h-full items-end gap-1.5 px-3.5 pb-1 text-[0.6875rem] leading-4 font-medium tracking-wide uppercase select-none"
     >
       <span class="min-w-0 truncate">{h.label}</span>
       <span class="shrink-0 font-normal tabular-nums">{h.count}{h.more ? '+' : ''}</span>
@@ -732,4 +732,14 @@
   {/if}
 </section>
 
-<RenameDialog chat={renaming} onSubmit={renameRenaming} onClose={() => (renaming = null)} />
+<RenameDialog
+  chat={renaming}
+  onSubmit={renameRenaming}
+  onSuggest={renaming && supportsTitleSuggest(machines.get(renaming.machineId))
+    ? async (id) => {
+        if (!renaming || renaming.sessionId !== id) throw new Error('Chat is no longer selected');
+        return (await scopeOf(renaming.machineId).chats.regenerateTitle(id, false)).title;
+      }
+    : undefined}
+  onClose={() => (renaming = null)}
+/>

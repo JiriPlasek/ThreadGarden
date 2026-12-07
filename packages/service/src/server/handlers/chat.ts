@@ -3,7 +3,8 @@
  * create / send / resume, controls, permission answers, fork, stopping a
  * task (v1.1 §2), the command and model lists, the seen state behind
  * "Your turn" (v1.1 `chat.markSeen`) and "Back from hold" (v1.2), and the
- * names of the chats Threadgarden starts (v1.2 C1, `chat/titles.ts`).
+ * names of the chats Threadgarden starts (v1.2 C1, `chat/titles.ts`), and
+ * continuing a chat with the other agent (protocol 16, `chat.continue`).
  *
  * Validation that the protocol schema leaves open happens here: permission
  * modes are limited to what Threadgarden offers (full access requires an explicit
@@ -12,20 +13,32 @@
  * Errors the UI acts on carry a code: `NOT_FOUND`, `NOT_LIVE`, `GAP` (the
  * client's seq is not replayable → `chat.open` again), `CLAUDE_MISSING`,
  * `RESUME_BLOCKED` (§4.4, with the reason to show), `FORK_FAILED`,
- * `UNKNOWN_TASK`, `STOP_FAILED`, `INVALID_PARAMS`.
+ * `UNKNOWN_TASK`, `STOP_FAILED`, `INVALID_PARAMS`; for `chat.continue` also
+ * `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT` (`CONTINUATION_ERRORS`).
  */
+import { stat } from 'node:fs/promises';
+import { continuationPrompt, continuationTranscript } from '../../chat/continuation.js';
+import type { Handoffs } from '../../chat/handoffs.js';
+import type { MoveLocks } from './move.js';
+import { CODEX_COMMANDS } from '../../sdk/codex-commands.js';
 import type {
   ChatHeaderInfo,
   ChatItem,
   ChatStatus,
   ChatTask,
+  ContinuationLinks,
   EventMsg,
   ImageRef,
   MovePeer,
   PromptSuggestion,
   QueuedMessage,
 } from '@threadgarden/protocol';
-import { MOVE_ERRORS, PERMISSION_MODES } from '@threadgarden/protocol';
+import {
+  CONTINUATION_ERRORS,
+  MOVE_ERRORS,
+  PERMISSION_MODES,
+  TITLE_ERRORS,
+} from '@threadgarden/protocol';
 import {
   realTimers,
   type LiveSession,
@@ -37,7 +50,8 @@ import { projectTimeline, type TimelineProjection } from '../../chat/timeline.js
 import { observationChars, type TimelineObservation } from '../../chat/timeline-activity.js';
 import { createTimelineReads } from '../../chat/timeline-reads.js';
 import type { SessionHost } from '../../chat/session-host.js';
-import type { ChatTitles } from '../../chat/titles.js';
+import { TitleTooSoonError, type ChatTitles, type TitleMessage } from '../../chat/titles.js';
+import { titleMessages } from '../../chat/title-context.js';
 import type { ResumeCheck } from '../../external/resume-safety.js';
 import type { Catalog } from '../../history/catalog.js';
 import type { Db } from '../../history/db.js';
@@ -48,6 +62,7 @@ import type {
   ModelInfo,
   PermissionMode,
   SlashCommand,
+  SessionMessage,
 } from '../../sdk/adapter.js';
 import type { ClaudeFound, ClaudeProblem } from '../../sdk/claude-path.js';
 import { ServiceError, type Router } from '../router.js';
@@ -72,8 +87,25 @@ export const HISTORY_CACHE_CHARS = 32 * 1024 * 1024;
  */
 export const END_INDEX_WAIT_MS = 5_000;
 
+/** A continuation link whose target this machine has not known for this long is dropped. */
+export const ORPHAN_LINK_MS = 24 * 60 * 60_000;
+
 export type ChatHandlerDeps = {
+  /** Reconciles runtime state from the history already fetched for the chat. */
+  onHistoryRead?: (sessionId: string, messages: readonly SessionMessage[]) => void;
+  /** A chat was let go of (`chat.end`, a move): what else is held for it can go too. */
+  onReleased?: (sessionId: string) => void;
   host: SessionHost;
+  /** The history files `chat.continue` hands to its targets (`<dataDir>/handoffs`). */
+  handoffs: Handoffs;
+  /**
+   * Why a runtime can't run a chat now although it is installed (not signed in),
+   * when the service knows; undefined otherwise. `chat.continue` asks before it
+   * stops the source.
+   */
+  signInProblem?: (runtime: 'claude' | 'codex') => string | undefined;
+  /** The move locks: a continuation holds its source's, so sends, moves and wake-ups wait. */
+  transferLocks: Pick<MoveLocks, 'lock' | 'unlock'>;
   adapter: AgentAdapter;
   db: Db;
   catalog: Catalog;
@@ -291,6 +323,8 @@ const storedCommands = (value: unknown): Command[] | undefined => {
 };
 
 export type ChatHandlers = {
+  /** Main user/assistant text from the same merged view the chat displays. */
+  conversation: (sessionId: string) => Promise<TitleMessage[]>;
   /** What `chat.send` does (scheduled sends go out through it). */
   send: (p: {
     sessionId: string;
@@ -435,6 +469,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       return hit;
     }
     const messages = await adapter.getSessionMessages(sessionId, historyOf(sessionId));
+    deps.onHistoryRead?.(sessionId, messages);
     const normalizer = new Normalizer({
       turnEnds: true,
       imageNumbers: (u) => db.imageNumbers(u),
@@ -511,6 +546,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   const view = async (
     sessionId: string,
     timeline = false,
+    requireHistory = false,
   ): Promise<{
     items: ChatItem[];
     seq: number;
@@ -528,7 +564,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       ({ items: history, lastReply, observations } = await historyItems(sessionId, timeline));
     } catch (err) {
       // A chat Threadgarden runs may not have a transcript yet; a history-only chat needs one.
-      if (!host.get(sessionId)) throw err;
+      if (requireHistory || !host.get(sessionId)) throw err;
       deps.onError(err, `history of ${sessionId}`);
       history = [];
     }
@@ -573,6 +609,31 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         : {}),
     };
   };
+
+  const conversation = async (sessionId: string): Promise<TitleMessage[]> =>
+    titleMessages((await view(sessionId)).items);
+
+  router.register('chat.regenerateTitle', async (p) => {
+    if (deps.isMoving?.(p.sessionId))
+      throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being moved to another machine');
+    const away = deps.awayTo?.(p.sessionId);
+    if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
+    const summary = catalog.summary(p.sessionId);
+    if (!summary?.cwd) throw new ServiceError('NOT_FOUND', `Unknown chat ${p.sessionId}`);
+    if (!deps.titles) throw new ServiceError(TITLE_ERRORS.failed, 'Chat naming is unavailable');
+    try {
+      // A suggestion unless the client asks to save it.
+      return await deps.titles.regenerate(p.sessionId, summary.cwd, p.apply === true);
+    } catch (err) {
+      // A paired device can ask at will, and each request is a paid call.
+      if (err instanceof TitleTooSoonError)
+        throw new ServiceError(TITLE_ERRORS.tooSoon, err.message);
+      throw new ServiceError(
+        TITLE_ERRORS.failed,
+        'Could not generate a chat name. Your current name was kept. Try again.',
+      );
+    }
+  });
 
   // ── Timeline: all of it runs only for Timeline reads (`chat.timeline*`) ──
   const clock = deps.now ?? Date.now;
@@ -699,6 +760,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       queued: v.queued,
       movedTo: deps.awayTo?.(p.sessionId) ?? null,
       ...(shell ? { shell } : {}),
+      continuationLinks: linksOf(p.sessionId),
     };
   });
 
@@ -729,6 +791,235 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     if (!live && !row && !moved && !catalog.summary(sessionId)) return undefined;
     return live?.cwd ?? row?.cwd ?? moved?.cwd ?? null;
   };
+
+  /** Waits for `p` at most `ms`; false when the time ran out first. */
+  const within = async (p: Promise<unknown>, ms: number): Promise<boolean> => {
+    const timers = deps.timers ?? realTimers;
+    let timer: unknown;
+    const expired = new Promise<false>((resolve) => {
+      timer = timers.setTimeout(() => resolve(false), ms);
+    });
+    try {
+      return await Promise.race([p.then(() => true as const), expired]);
+    } finally {
+      timers.clearTimeout(timer);
+    }
+  };
+
+  /**
+   * What `chat.end` does: the host lets the session go (its process closes, its
+   * cached view is dropped), then the chat is indexed, for at most
+   * `END_INDEX_WAIT_MS`, so it stays listed.
+   */
+  const endChat = async (sessionId: string): Promise<void> => {
+    if (!host.get(sessionId)) return;
+    // Its automatic name check goes with the process; a name the user asked for doesn't.
+    deps.titles?.forget(sessionId);
+    release(sessionId);
+    const indexed = deps.indexNow([sessionId]).catch((err: unknown) => {
+      deps.onError(err, `index ended chat ${sessionId}`);
+    });
+    await within(indexed, END_INDEX_WAIT_MS);
+  };
+
+  /**
+   * A chat's continuation links, without chats this machine doesn't know (any
+   * more): a target that failed to start and was gone after a restart, or a chat
+   * moved away whose copy here was cleaned up. Links stay on their machine; a move
+   * doesn't carry them. A target unknown for a day is forgotten (the index has
+   * long caught up with any it had not read yet).
+   */
+  const linksOf = (sessionId: string): ContinuationLinks => {
+    const raw = db.continuationLinks(sessionId);
+    const from = raw.from !== undefined && knownCwd(raw.from) !== undefined ? raw.from : undefined;
+    const to = raw.to.filter((t) => {
+      if (knownCwd(t) !== undefined) return true;
+      const at = db.continuationAt(t);
+      if (at !== undefined && clock() - at > ORPHAN_LINK_MS) db.forgetContinuation(t);
+      return false;
+    });
+    return { ...(from === undefined ? {} : { from }), to };
+  };
+
+  /**
+   * Ending the source would kill its background tasks and drop a `/loop` wake-up
+   * or scheduled prompt the process holds, so either refuses the continuation.
+   */
+  const refuseBusy = (source: LiveSession): void => {
+    if (source.runningTasks > 0)
+      throw new ServiceError(
+        CONTINUATION_ERRORS.busy,
+        "Stop the source chat's background tasks before continuing with another agent.",
+      );
+    if (source.scheduled)
+      throw new ServiceError(
+        CONTINUATION_ERRORS.busy,
+        'The source chat has a scheduled wake-up (/loop). Cancel it before continuing with another agent.',
+      );
+  };
+
+  /** The items of `before`, updated and extended by `after` (read once the turn stopped). */
+  const withTail = (before: readonly ChatItem[], after: readonly ChatItem[]): ChatItem[] => {
+    const byId = new Map(before.map((i) => [i.id, i] as const));
+    for (const i of after) byId.set(i.id, i);
+    return [...byId.values()];
+  };
+
+  const readable = (items: readonly ChatItem[]): boolean =>
+    items.some((i) => i.kind === 'user' || i.kind === 'assistantText');
+
+  /** How long the source may take to stop its turn, and its process to end. */
+  const STOP_WAIT_MS = 10_000;
+
+  /**
+   * `chat.continue`. Everything that can refuse runs while the source still runs:
+   * the target's runtime and sign-in, the folder, other processes, background work
+   * and the strict history read. Only then is the turn stopped, what it added read,
+   * and the source ended the way `chat.end` does it. Retries with the same target
+   * id share one run; the move lock keeps sends and moves out meanwhile.
+   */
+  const continuing = new Map<string, { source: string; job: Promise<{ sessionId: string }> }>();
+  router.register('chat.continue', async (p) => {
+    const pending = continuing.get(p.targetSessionId);
+    if (pending) {
+      if (pending.source !== p.sessionId)
+        throw new ServiceError('INVALID_PARAMS', 'This continuation belongs to another chat');
+      return pending.job;
+    }
+    const run = async (): Promise<{ sessionId: string }> => {
+      const id = p.sessionId;
+      const target = p.targetSessionId;
+      const toCodex = isCodexSession(target);
+      if (isCodexSession(id) === toCodex)
+        throw new ServiceError('INVALID_PARAMS', 'Choose the other agent for a continuation');
+      const prior = db.continuationSource(target);
+      if (prior !== undefined && prior !== id)
+        throw new ServiceError('INVALID_PARAMS', 'This continuation belongs to another chat');
+      // A retry after it worked. (A recorded target this machine no longer knows,
+      // one that failed to start before a restart, is started again below.)
+      if (prior === id && knownCwd(target) !== undefined) return { sessionId: target };
+      const summary = catalog.summary(id);
+      const cwd = knownCwd(id);
+      if (!summary || !cwd)
+        throw new ServiceError('NOT_FOUND', 'The source chat or its working folder is unavailable');
+      if (knownCwd(target) !== undefined)
+        throw new ServiceError('INVALID_PARAMS', 'The target chat already exists');
+      if (deps.awayTo?.(id))
+        throw new ServiceError(
+          MOVE_ERRORS.moved,
+          'Open the source chat on the machine it moved to',
+        );
+      if (deps.isMoving?.(id))
+        throw new ServiceError(MOVE_ERRORS.moving, 'This chat is already being transferred');
+      deps.transferLocks.lock(id, target);
+      let wrote = false;
+      let recorded = false;
+      let created = false;
+      try {
+        await requireRunnable(toCodex ? 'codex:default' : undefined);
+        const signedOut = deps.signInProblem?.(toCodex ? 'codex' : 'claude');
+        if (signedOut) throw new ServiceError(CONTINUATION_ERRORS.signedOut, signedOut);
+        if (!(await stat(cwd).catch(() => null))?.isDirectory())
+          throw new ServiceError('NOT_FOUND', 'The source working folder is no longer available');
+        const source = host.get(id);
+        if (source?.live) refuseBusy(source);
+        else {
+          const safety = await deps.resumeCheck(id);
+          if (safety.status === 'blocked')
+            throw new ServiceError(
+              'RESUME_BLOCKED',
+              'Stop the source chat in its other process before continuing with another agent.',
+            );
+        }
+        // The history is read (strictly, for a chat that has one) before anything
+        // stops: a chat that can't be read keeps running.
+        const strict = db.getSession(id) !== undefined || historyOf(id).sessionStore !== undefined;
+        const before = await view(id, false, strict);
+        if (!readable(before.items))
+          throw new ServiceError(
+            CONTINUATION_ERRORS.noHistory,
+            'This chat has no readable conversation history to continue',
+          );
+        const agent = isCodexSession(id) ? 'Codex' : 'Claude';
+        // Messages the source never read go to the target as pending instructions
+        // (and, as with any stop, back to the source's message box). One the stopping
+        // turn took up after all is in the turn, so not among them.
+        const exported = (items: readonly ChatItem[]) => {
+          const ids = new Set(items.map((i) => i.id));
+          const queued = before.queued.filter((q) => !ids.has(q.id));
+          return continuationTranscript({ ...summary, cwd, agent }, items, { queued });
+        };
+        // Written now, so a disk that refuses it refuses before the source stops.
+        await deps.handoffs.write(target, exported(before.items));
+        wrote = true;
+
+        // The awaits above leave room for a chat.create with this id: the last refusal.
+        if (knownCwd(target) !== undefined)
+          throw new ServiceError('INVALID_PARAMS', 'The target chat already exists');
+        let items = before.items;
+        if (source?.live) {
+          // Nothing refuses past this point: every check ran above.
+          if (!(await within(source.interrupt(), STOP_WAIT_MS)))
+            throw new ServiceError(
+              'STOP_FAILED',
+              "Threadgarden couldn't confirm that the source chat's turn stopped; it may still stop shortly. Nothing was continued.",
+            );
+          try {
+            // What the stopped turn added: the same reads, so the same item ids.
+            items = withTail(items, (await view(id)).items);
+          } catch (err) {
+            deps.onError(err, `history tail of ${id}`);
+          }
+        }
+        await endChat(id);
+        if (source && !(await within(source.whenEnded(), STOP_WAIT_MS)))
+          deps.onError(new Error('the source process is still ending'), `continue ${id}`);
+        const file = await deps.handoffs.write(target, exported(items));
+        if (knownCwd(target) !== undefined)
+          // Only a chat.create racing with this very id gets here (ids are random).
+          throw new ServiceError(
+            'INVALID_PARAMS',
+            'Another chat with this id started meanwhile. This chat has ended; nothing was continued.',
+          );
+        // Recorded first, so a retry after anything below finds its target; `linksOf`
+        // shows the link only once the target exists, and a failed start forgets it.
+        db.recordContinuation(id, target, clock());
+        recorded = true;
+        host.create(
+          cwd,
+          { text: continuationPrompt(agent, file) },
+          toCodex ? { model: 'codex:default' } : {},
+          // A Claude target reads its history's folder without asking (`Handoffs.readableDirs`).
+          target,
+        );
+        created = true;
+        // The target runs: nothing after this may fail the request.
+        try {
+          nameChat(target, cwd, summary.title, false);
+          markSeen(target);
+          changed([id, target]);
+          for (const s of [id, target])
+            deps.emit({ event: 'chat.continuation', data: { sessionId: s, links: linksOf(s) } });
+        } catch (err) {
+          deps.onError(err, `after continuing ${id} in ${target}`);
+        }
+        return { sessionId: target };
+      } catch (error) {
+        if (recorded && !created) db.forgetContinuation(target);
+        if (wrote && !created) await deps.handoffs.remove(target);
+        throw error;
+      } finally {
+        deps.transferLocks.unlock(id);
+      }
+    };
+    const job = run();
+    continuing.set(p.targetSessionId, { source: p.sessionId, job });
+    try {
+      return await job;
+    } finally {
+      continuing.delete(p.targetSessionId);
+    }
+  });
 
   router.register('chat.create', async (p) => {
     if (
@@ -788,6 +1079,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
     const input = toInput(p);
     const s = await resumedOrLive(p.sessionId);
+    // The resume above awaits: a move or continuation may have taken the chat meanwhile.
+    if (deps.isMoving?.(p.sessionId))
+      throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
     // Nothing gets lost in the archive or on hold: a chat being sent a message
     // (and perhaps running now) is active, even if the send itself then fails.
     activate(p.sessionId);
@@ -830,6 +1124,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       const check = await deps.resumeCheck(p.sessionId);
       if (check.status === 'blocked') throw new ServiceError('RESUME_BLOCKED', check.reason);
       forget(p.sessionId); // the resumed process's view starts from a fresh read
+      if (deps.isMoving?.(p.sessionId))
+        throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
       s = host.ensureLive(
         p.sessionId,
         cwd,
@@ -864,13 +1160,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.withdraw', async (p) => {
     const s = host.get(p.sessionId);
-    if (!s) throw new ServiceError('NOT_QUEUED', 'Claude has already read this message');
+    if (!s) throw new ServiceError('NOT_QUEUED', 'The agent has already received this message');
     return s.withdraw(p.messageId);
   });
 
   const release = (sessionId: string): void => {
     forget(sessionId); // the next read sees the live turns, or the chat's new history
     timelineReads.forget(sessionId);
+    deps.onReleased?.(sessionId);
     if (!host.get(sessionId)) return;
     host.end(sessionId);
     changed([sessionId]);
@@ -884,23 +1181,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    * right after may then skip the chat as `NOT_FOUND`, which the UI reports.
    */
   router.register('chat.end', async (p) => {
-    if (host.get(p.sessionId)) {
-      deps.titles?.forget(p.sessionId); // a first turn cut short gets no generated title
-      release(p.sessionId);
-      const timers = deps.timers ?? realTimers;
-      let timer: unknown;
-      const capped = new Promise<void>((resolve) => {
-        timer = timers.setTimeout(resolve, END_INDEX_WAIT_MS);
-      });
-      const indexed = deps.indexNow([p.sessionId]).catch((err: unknown) => {
-        deps.onError(err, `index ended chat ${p.sessionId}`);
-      });
-      try {
-        await Promise.race([indexed, capped]);
-      } finally {
-        timers.clearTimeout(timer);
-      }
-    }
+    await endChat(p.sessionId);
     return {};
   });
 
@@ -981,14 +1262,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    * (and overall) is remembered for chats without one (new or history chats).
    */
   router.register('chat.commands', async (p) => {
-    if (p.sessionId && isCodexSession(p.sessionId)) return [];
     const cwd =
       p.cwd ??
       (p.sessionId === undefined
         ? undefined
         : (host.get(p.sessionId)?.cwd ?? db.getSession(p.sessionId)?.cwd ?? undefined));
     const s = liveFor(p.sessionId, cwd);
-    if (s && isCodexSession(s.sessionId)) return [];
+    if (s && isCodexSession(s.sessionId)) return (await s.supportedCommands()).map(toCommand);
+    if (p.sessionId && isCodexSession(p.sessionId)) return CODEX_COMMANDS.map(toCommand);
     if (s) {
       try {
         const list = (await s.supportedCommands()).map(toCommand);
@@ -1037,5 +1318,5 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return [...(lastModels ?? []), ...codex];
   });
 
-  return { send, requireRunnable, release, resumedOrLive, activate };
+  return { send, requireRunnable, release, resumedOrLive, activate, conversation };
 };

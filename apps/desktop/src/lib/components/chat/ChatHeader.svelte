@@ -6,9 +6,13 @@
   import CheckIcon from '@lucide/svelte/icons/check';
   import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
+  import FolderTreeIcon from '@lucide/svelte/icons/folder-tree';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import InboxIcon from '@lucide/svelte/icons/inbox';
+  import InfoIcon from '@lucide/svelte/icons/info';
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PencilIcon from '@lucide/svelte/icons/pencil';
+  import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import PowerIcon from '@lucide/svelte/icons/power';
   import ServerIcon from '@lucide/svelte/icons/server';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
@@ -22,15 +26,22 @@
   import { fullTime } from '#lib/format/time.js';
   import { baseName, rawStatus, shownStatus } from '#lib/components/layout/chat-info.js';
   import { modelLabel } from '#lib/format/model.js';
-  import { LEGACY_DEFAULT, agentNameOf, isCodexModel, runtimeOfChat } from '#lib/runtime.js';
+  import {
+    LEGACY_DEFAULT,
+    agentNameOf,
+    isCodexModel,
+    modelsByRuntime,
+    runtimeOfChat,
+  } from '#lib/runtime.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import ProjectIcon from '#lib/components/layout/ProjectIcon.svelte';
   import StatusIcon from '#lib/components/layout/StatusIcon.svelte';
   import { copyText, isPhone } from '#lib/native.js';
-  import { supportsMove } from '#lib/projects.js';
+  import { supportsContinuation, supportsMove, supportsTitleSuggest } from '#lib/projects.js';
   import { ariaKeyShortcuts, isChatRenameKey, shortcut } from '#lib/shortcuts.js';
   import { taskRunning, type ChatState, type ChatViewMode } from '#lib/state/chats.svelte.js';
   import { useApp, useScope } from '#lib/state/context.js';
+  import { newChatSessionId } from '#lib/state/refs.js';
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { endSessionWarning } from './end-session';
@@ -51,12 +62,23 @@
    * on-hold chat shows until when and its note (v1.2 §3). With more than one
    * machine it also offers Move to… (move-chat §3), except on a moved-away copy
    * or when the chat's own machine's service can't move chats.
+   *
+   * On the desktop the rows never overflow: the title truncates first, the
+   * machine and project at a share of the row, beside the fixed buttons; the controls row
+   * wraps onto a second line when the pane is narrow, where it also drops the
+   * auth label and the version (a container query on the header's width),
+   * whose text an info icon then carries.
    */
   let {
     chat,
     readOnly = false,
     activityOpen = false,
     onToggleActivity,
+    filesOpen = false,
+    onToggleFiles,
+    gitOpen = false,
+    onToggleGit,
+    gitNote,
     viewMode = 'conversation',
     onViewModeChange,
     onOpenMcp,
@@ -70,6 +92,14 @@
     /** The Activity panel is shown. */
     activityOpen?: boolean;
     onToggleActivity?: () => void;
+    /** The Files panel is shown (in the Activity panel's place). */
+    filesOpen?: boolean;
+    onToggleFiles?: () => void;
+    /** The Git panel is shown (in their place). */
+    gitOpen?: boolean;
+    onToggleGit?: () => void;
+    /** Why Git is off on the chat's machine ("Update Threadgarden on ‹machine› for Git."). */
+    gitNote?: string;
     viewMode?: ChatViewMode;
     onViewModeChange?: (mode: ChatViewMode) => void;
     /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
@@ -77,9 +107,16 @@
   } = $props();
 
   const VIEW_MODES: readonly ChatViewMode[] = ['conversation', 'concise', 'timeline'];
-  const { machines, interaction, agents } = useApp();
+  const { machines, interaction, agents, tabs } = useApp();
   /** The chat's machine: its chat, project and bucket stores. */
-  const { chats, places, buckets, sessions, machineId } = useScope();
+  const {
+    chats,
+    places,
+    buckets,
+    sessions,
+    machineId,
+    interaction: machineInteraction,
+  } = useScope();
   /** With more than one machine, the header names the chat's machine. */
   const machineName = $derived(machines.several ? machineNameOf(machines, machineId) : null);
 
@@ -102,9 +139,13 @@
     await sessions.rename(id, title);
     void agents.refresh().catch(() => {});
   };
-  /** F2 renames the open chat, unless the chat list's cursor took it first (or a popup is open). */
+  /**
+   * F2 renames the open chat, unless the chat list's cursor took it first (or a popup is open).
+   * In groups, the focused group's chat (the active one).
+   */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!summary || !isChatRenameKey(e)) return;
+    if (tabs.inUnfocusedPane({ machineId, sessionId })) return;
     e.preventDefault();
     renaming = true;
   };
@@ -190,6 +231,34 @@
   );
 
   let error = $state<string | null>(null);
+  /** Names on request: the chat's machine has a service that answers them (protocol 15). */
+  const titleSuggest = $derived(
+    !readOnly && !chat.movedTo && supportsTitleSuggest(machines.get(machineId)),
+  );
+  let regenerating = $state(false);
+  /** Said for a few seconds when Regenerate name found no new name, so the click is seen. */
+  let notice = $state<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const say = (text: string | null): void => {
+    clearTimeout(noticeTimer);
+    notice = text;
+    if (text) noticeTimer = setTimeout(() => (notice = null), 5000);
+  };
+  $effect(() => () => clearTimeout(noticeTimer));
+  const regenerateName = async (): Promise<void> => {
+    if (regenerating || !titleSuggest) return;
+    regenerating = true;
+    error = null;
+    say(null);
+    try {
+      const { changed } = await chats.regenerateTitle(sessionId, true);
+      if (!changed) say('No new name came up; the name stays.');
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      regenerating = false;
+    }
+  };
   let confirmBypass = $state(false);
   let bypassSession: string | null = null;
   const changePermissionMode = (event: Event & { currentTarget: HTMLSelectElement }): void => {
@@ -233,6 +302,48 @@
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
+  };
+
+  const nextAgent = $derived(codex ? 'Claude' : 'Codex');
+  /**
+   * Continue in Codex / Claude: the chat's own machine must offer it (protocol
+   * 16); a chat that already continued shows its link instead (one agent per folder).
+   */
+  const canContinue = $derived(
+    !readOnly &&
+      !chat.movedTo &&
+      chat.continuationLinks.to.length === 0 &&
+      supportsContinuation(machines.get(machineId)),
+  );
+  const CODEX_MISSING = 'Install the Codex CLI and run codex login to use Codex here';
+  /** Whether the chat's machine offers Codex in its folder, asked when the menu first opens. */
+  let codexCheck = $state<{ cwd: string; offered: boolean } | null>(null);
+  const codexMissing = $derived(
+    !codex && !!summary && codexCheck?.cwd === summary.cwd && !codexCheck.offered,
+  );
+  const checkCodex = (open: boolean): void => {
+    const cwd = summary?.cwd;
+    if (!open || codex || !canContinue || !cwd || codexCheck?.cwd === cwd) return;
+    machineInteraction
+      .models(cwd)
+      .then((list) => {
+        codexCheck = { cwd, offered: modelsByRuntime(list).codex.length > 0 };
+      })
+      .catch(() => {});
+  };
+  let confirmContinue = $state(false);
+  let continuation = $state<{ source: string; target: string; agent: string } | null>(null);
+  const prepareContinuation = (): void => {
+    if (readOnly || chat.movedTo) return;
+    // Kept until it worked: a retry after a lost answer reaches the same target, never a second one.
+    chat.continuationTarget ??= newChatSessionId(codex ? undefined : 'codex:default');
+    continuation = { source: sessionId, target: chat.continuationTarget, agent: nextAgent };
+    confirmContinue = true;
+  };
+  const continueNow = async (): Promise<void> => {
+    if (!continuation) return;
+    const id = await chats.continueWith(continuation.source, continuation.target);
+    tabs.openTab({ machineId, sessionId: id });
   };
 
   let confirmEnd = $state(false);
@@ -298,17 +409,30 @@
    */
   const labelled = (what: string, label: string): string => (isPhone ? `${what}: ${label}` : label);
 
+  /** The auth label and the versions, for a header too narrow to show them. */
+  const narrowDetails = $derived(
+    [
+      header.auth?.label,
+      header.claudeVersion ? `claude ${header.claudeVersion}` : undefined,
+      header.runtimeVersion && header.runtime === 'codex'
+        ? `codex ${header.runtimeVersion}`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  );
+
   const selectClass = isPhone
     ? // Readable on the phone: a share of the row each, never squeezed to a letter.
       'bg-background hover:bg-muted min-w-[5.5rem] max-w-[9rem] flex-1 truncate rounded border px-1 text-xs disabled:cursor-not-allowed disabled:opacity-60'
-    : 'bg-background hover:bg-muted h-6 max-w-40 truncate rounded border px-1 text-xs disabled:cursor-not-allowed disabled:opacity-60';
+    : 'bg-background hover:bg-muted h-6 max-w-40 min-w-0 truncate rounded border px-1 text-xs disabled:cursor-not-allowed disabled:opacity-60';
 </script>
 
 <svelte:window onkeydown={onWindowKey} />
 
 {#snippet stateMenu()}
   {#if summary}
-    <DropdownMenu.Root>
+    <DropdownMenu.Root onOpenChange={checkCodex}>
       <DropdownMenu.Trigger>
         {#snippet child({ props })}
           <Button
@@ -332,6 +456,17 @@
           <PencilIcon /> Rename…
           {#if !isPhone}<ShortcutHint combos={shortcut('chat-rename').combos} />{/if}
         </DropdownMenu.Item>
+        {#if titleSuggest}
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            disabled={regenerating}
+            aria-busy={regenerating}
+            onSelect={() => void regenerateName()}
+          >
+            <RefreshCwIcon class={regenerating ? 'animate-spin' : undefined} />
+            {regenerating ? 'Regenerating name...' : 'Regenerate name'}
+          </DropdownMenu.Item>
+        {/if}
         <DropdownMenu.Separator />
         <!-- The list's keys act on the chat list's cursor, so their hints say so; the phone has none. -->
         {#if bucket !== 'active'}
@@ -359,6 +494,22 @@
               />{/if}
           </DropdownMenu.Item>
         {/if}
+        {#if canContinue}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            disabled={codexMissing}
+            aria-describedby={codexMissing ? 'continue-codex-missing' : undefined}
+            onSelect={prepareContinuation}
+          >
+            <ArrowRightLeftIcon /> Continue in {nextAgent}…
+          </DropdownMenu.Item>
+          {#if codexMissing}
+            <p id="continue-codex-missing" class="text-muted-foreground max-w-56 px-2 pb-1 text-xs">
+              {CODEX_MISSING}
+            </p>
+          {/if}
+        {/if}
         {#if machines.several && !chat.movedTo && !codex && supportsMove(machines.get(machineId))}
           <DropdownMenu.Separator />
           <DropdownMenu.Item
@@ -372,6 +523,35 @@
           <DropdownMenu.Separator />
           <DropdownMenu.Item class="py-1 text-xs" onSelect={onOpenMcp}>
             <ServerIcon /> MCP servers…
+          </DropdownMenu.Item>
+        {/if}
+        {#if onToggleFiles}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            aria-keyshortcuts={isPhone
+              ? undefined
+              : ariaKeyShortcuts(shortcut('files-toggle').combos)}
+            onSelect={onToggleFiles}
+          >
+            <FolderTreeIcon />
+            {filesOpen ? 'Hide files' : 'Show files'}
+            {#if !isPhone}<ShortcutHint combos={shortcut('files-toggle').combos} />{/if}
+          </DropdownMenu.Item>
+        {/if}
+        {#if onToggleGit}
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            disabled={!!gitNote && !gitOpen}
+            title={gitNote}
+            aria-keyshortcuts={isPhone
+              ? undefined
+              : ariaKeyShortcuts(shortcut('git-toggle').combos)}
+            onSelect={onToggleGit}
+          >
+            <GitBranchIcon />
+            {gitOpen ? 'Hide Git' : 'Show Git'}
+            {#if !isPhone}<ShortcutHint combos={shortcut('git-toggle').combos} />{/if}
           </DropdownMenu.Item>
         {/if}
         {#if isPhone}
@@ -402,6 +582,33 @@
         {/if}
       </DropdownMenu.Content>
     </DropdownMenu.Root>
+  {/if}
+{/snippet}
+
+<!-- The chats this one continued from and in (Continue in Codex / Claude), on its machine. -->
+{#snippet continuationLinks()}
+  {@const from = chat.continuationLinks.from}
+  {#if from || chat.continuationLinks.to.length > 0}
+    <div
+      class="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-1.5 text-xs"
+    >
+      {#if from}
+        <button
+          class="hover:text-foreground underline underline-offset-2"
+          onclick={() => tabs.openTab({ machineId, sessionId: from })}
+        >
+          Continued from {agentNameOf(runtimeOfChat(from))}
+        </button>
+      {/if}
+      {#each chat.continuationLinks.to as id (id)}
+        <button
+          class="hover:text-foreground underline underline-offset-2"
+          onclick={() => tabs.openTab({ machineId, sessionId: id })}
+        >
+          Continued in {agentNameOf(runtimeOfChat(id))}
+        </button>
+      {/each}
+    </div>
   {/if}
 {/snippet}
 
@@ -501,34 +708,43 @@
       </div>{/if}
     {#if error}
       <p class="text-destructive px-3 pb-1 text-xs" role="alert">{error}</p>
+    {:else if notice}
+      <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">{notice}</p>
     {/if}
+    {@render continuationLinks()}
   </header>
 {:else}
-  <header class="shrink-0 border-b">
+  <header class="@container shrink-0 border-b">
     <div class="flex h-10 items-center gap-2 px-4">
       {#if chat.loaded}
         <StatusIcon {status} raw={rawStatus(summary)} />
       {/if}
-      <h1 class="min-w-0 truncate text-sm font-semibold">{summary?.title ?? 'Loading…'}</h1>
+      <!-- The title gives way first; the machine and project keep up to a share of the row. -->
+      <h1 class="min-w-0 truncate text-sm font-semibold">
+        {summary?.title ?? 'Loading…'}
+      </h1>
       {#if machineName}
         <span
-          class="bg-muted text-muted-foreground max-w-40 shrink-0 truncate rounded px-1.5 text-xs leading-5"
+          class="bg-muted text-muted-foreground max-w-[min(10rem,20%)] shrink-0 truncate rounded px-1.5 text-xs leading-5"
           title="Runs on {machineName}">{machineName}</span
         >
       {/if}
       {#if project && summary}
-        <span class="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs">
+        <span
+          class="text-muted-foreground flex max-w-[min(12rem,25%)] shrink-0 items-center gap-1.5 text-xs"
+          title={project}
+        >
           <ProjectIcon projectId={summary.projectId} name={project} icons={places.icons} />
-          {project}
+          <span class="truncate">{project}</span>
         </span>
       {/if}
       {#if bucket === 'onHold'}
         <span
-          class="bg-muted text-muted-foreground flex min-w-0 shrink items-center gap-1 rounded px-1.5 text-xs leading-5"
+          class="bg-muted text-muted-foreground flex min-w-0 shrink items-center gap-1 overflow-hidden rounded px-1.5 text-xs leading-5"
         >
           <PauseIcon class="size-3.5 shrink-0" aria-hidden="true" />
           <span
-            class="shrink-0"
+            class="min-w-0 truncate"
             title={summary?.holdUntil ? fullTime(summary.holdUntil) : undefined}
             >On hold{summary?.holdUntil !== undefined
               ? ` until ${formatHoldUntil(summary.holdUntil, now)}`
@@ -561,10 +777,31 @@
             {#if !activityOpen && !readOnly && chat.running > 0}
               <!-- Running tasks while the panel is hidden: the tab badge says how many. -->
               <span
-                class="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                class="absolute top-0.5 right-0.5 size-1.5 bg-working-600 dark:bg-working-400 rounded-full"
                 aria-hidden="true"
               ></span>
             {/if}
+          </IconButton>
+        {/if}
+        {#if onToggleFiles}
+          <IconButton
+            label="Files panel"
+            shortcut={shortcut('files-toggle').combos[0]}
+            pressed={filesOpen}
+            onclick={onToggleFiles}
+          >
+            <FolderTreeIcon />
+          </IconButton>
+        {/if}
+        {#if onToggleGit}
+          <IconButton
+            label={gitNote ? `Git panel. ${gitNote}` : 'Git panel'}
+            shortcut={gitNote ? undefined : shortcut('git-toggle').combos[0]}
+            pressed={gitOpen}
+            unavailable={!!gitNote && !gitOpen}
+            onclick={onToggleGit}
+          >
+            <GitBranchIcon />
           </IconButton>
         {/if}
         <IconButton label="Copy resume command" onclick={copyResume}>
@@ -583,7 +820,7 @@
     </div>
 
     <div
-      class="text-muted-foreground flex h-8 items-center gap-2 overflow-hidden px-4 text-xs"
+      class="text-muted-foreground flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 px-4 py-1 text-xs"
       title={live
         ? undefined
         : external
@@ -609,9 +846,13 @@
 
       {#if error}
         <span class="text-destructive min-w-0 truncate" role="alert" title={error}>{error}</span>
+      {:else if notice}
+        <span class="text-muted-foreground min-w-0 truncate" role="status" title={notice}
+          >{notice}</span
+        >
       {/if}
 
-      <div class="ml-auto flex shrink-0 items-center gap-3">
+      <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
         {@render viewSwitcher()}
         {#if usage}
           <span class="flex items-center gap-1.5" title="Context: {usage.text}">
@@ -626,7 +867,7 @@
             >
               <span
                 class="absolute inset-y-0 left-0 rounded-full {usage.pct >= 80
-                  ? 'bg-amber-500'
+                  ? 'bg-needs-you-500'
                   : 'bg-foreground/50'}"
                 style:width="{usage.pct}%"
               ></span>
@@ -652,6 +893,7 @@
         {/if}
         {#if header.auth}
           <span
+            class="@max-xl:hidden"
             title={header.auth.kind === 'apiKey'
               ? 'API billing'
               : header.auth.kind === 'subscription'
@@ -660,19 +902,38 @@
           >
         {/if}
         {#if header.claudeVersion}
-          <span title="Claude Code version">claude {header.claudeVersion}</span>
+          <span class="@max-xl:hidden" title="Claude Code version"
+            >claude {header.claudeVersion}</span
+          >
         {/if}
         {#if header.runtimeVersion && header.runtime === 'codex'}
-          <span title="Codex version recorded for this chat">codex {header.runtimeVersion}</span>
+          <span class="@max-xl:hidden" title="Codex version recorded for this chat"
+            >codex {header.runtimeVersion}</span
+          >
+        {/if}
+        {#if narrowDetails}
+          <!-- A narrow header hides the three above: their text is here, on hover and to screen readers. -->
+          <span
+            role="img"
+            class="inline-flex @xl:hidden"
+            aria-label="Account and version: {narrowDetails}"
+            title={narrowDetails}
+          >
+            <InfoIcon class="size-3.5" aria-hidden="true" />
+          </span>
         {/if}
       </div>
     </div>
+    {@render continuationLinks()}
   </header>
 {/if}
 
 <RenameDialog
   chat={renaming ? summary : null}
   onSubmit={rename}
+  onSuggest={titleSuggest
+    ? async (id) => (await chats.regenerateTitle(id, false)).title
+    : undefined}
   onClose={() => (renaming = false)}
 />
 
@@ -711,3 +972,26 @@
   confirmLabel="End process"
   onConfirm={stopNow}
 />
+
+<ConfirmDialog
+  bind:open={confirmContinue}
+  title="Continue in {continuation?.agent ?? nextAgent}?"
+  description="This chat's session ends, and {continuation?.agent ??
+    nextAgent} starts a new chat in the same folder from a copy of this conversation, sent to {continuation?.agent ??
+    nextAgent}'s provider:"
+  confirmLabel="Continue in {continuation?.agent ?? nextAgent}"
+  onConfirm={continueNow}
+>
+  <ul class="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
+    <li>The chat's title and folder path</li>
+    <li>Messages and replies, subagents' too (very long ones shortened)</li>
+    <li>Tool calls, task lists and notes, trimmed to their first and last lines</li>
+    <li>Messages still waiting to be sent, as pending instructions</li>
+    <li>Newest first; in a long chat the oldest turns are left out</li>
+  </ul>
+  <p class="text-muted-foreground text-sm">
+    Images and thinking are not copied. The copy's file is deleted after {continuation?.agent ??
+      nextAgent}'s first good turn; what it read stays in its own chat, and this chat stays in your
+    history. Stop background tasks, /loop wake-ups and copies running outside Threadgarden first.
+  </p>
+</ConfirmDialog>

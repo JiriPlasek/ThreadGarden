@@ -13,9 +13,9 @@ import {
 } from '../src/index.js';
 
 describe('protocol 12', () => {
-  it('PROTOCOL_VERSION is 14 and the remote range is 13..15', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
+  it('PROTOCOL_VERSION is 17 and the remote range is 16..18', () => {
+    expect(PROTOCOL_VERSION).toBe(17);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 16, max: 18 });
   });
 
   it("MCP_CAPABILITY is 'mcp' and not in CAPABILITIES", () => {
@@ -132,8 +132,12 @@ describe('mcp.add and mcp.remove', () => {
   it('mcp.add refuses over-limit input', () => {
     expect(add.safeParse({ ...base, name: 'a'.repeat(101), config: http }).success).toBe(false);
     const args = Array.from({ length: 101 }, () => 'x');
-    expect(add.safeParse({ ...base, config: { type: 'stdio', command: 'c', args } }).success).toBe(false);
+    expect(add.safeParse({ ...base, config: { type: 'stdio', command: 'c', args } }).success).toBe(
+      false,
+    );
     const env = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`K${i}`, 'v']));
-    expect(add.safeParse({ ...base, config: { type: 'stdio', command: 'c', env } }).success).toBe(false);
+    expect(add.safeParse({ ...base, config: { type: 'stdio', command: 'c', env } }).success).toBe(
+      false,
+    );
   });
 });

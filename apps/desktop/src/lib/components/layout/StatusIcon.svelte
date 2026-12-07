@@ -79,9 +79,9 @@
     data-status={kind}
     class={cn(
       'inline-flex size-3.5 shrink-0 items-center justify-center',
-      kind === 'needsYou' && 'text-amber-500 dark:text-amber-400',
-      kind === 'working' && 'text-emerald-500 dark:text-emerald-400',
-      kind === 'yourTurn' && 'text-blue-500 dark:text-blue-400',
+      kind === 'needsYou' && 'text-needs-you-500 dark:text-needs-you-400',
+      kind === 'working' && 'text-working-500 dark:text-working-400',
+      kind === 'yourTurn' && 'text-your-turn-500 dark:text-your-turn-400',
       (kind === 'idle' || kind === 'paused' || kind === 'unknown') && 'text-muted-foreground',
       kind === 'idle' && 'opacity-70',
       kind === 'failed' && 'text-destructive',

@@ -10,18 +10,28 @@ import {
   methods,
 } from '../src/index.js';
 
-const CLAUDE_METHODS = ['claude.account', 'claude.signIn', 'claude.signInCode', 'claude.signInCancel', 'claude.signOut'] as const;
+const CLAUDE_METHODS = [
+  'claude.account',
+  'claude.signIn',
+  'claude.signInCode',
+  'claude.signInCancel',
+  'claude.signOut',
+] as const;
 
 describe('protocol 14', () => {
-  it('PROTOCOL_VERSION is 14 and the remote range is 13..15', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 13, max: 15 });
+  it('PROTOCOL_VERSION is 17 and the remote range is 16..18', () => {
+    expect(PROTOCOL_VERSION).toBe(17);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 16, max: 18 });
   });
 
   it("CLAUDE_LOGIN_CAPABILITY is 'claude-login' and not in CAPABILITIES", () => {
     expect(CLAUDE_LOGIN_CAPABILITY).toBe('claude-login');
     expect(CAPABILITIES).not.toContain('claude-login');
-    expect(Object.values(CLAUDE_LOGIN_ERRORS)).toEqual(['LOGIN_FAILED', 'LOGIN_NOT_STARTED', 'LOGIN_UNSUPPORTED']);
+    expect(Object.values(CLAUDE_LOGIN_ERRORS)).toEqual([
+      'LOGIN_FAILED',
+      'LOGIN_NOT_STARTED',
+      'LOGIN_UNSUPPORTED',
+    ]);
   });
 
   it('claude.* methods and the claude.account event are listed', () => {
@@ -30,7 +40,9 @@ describe('protocol 14', () => {
       expect((methods as Record<string, { localOnly?: boolean }>)[m]?.localOnly, m).toBeFalsy();
     }
     expect(Object.keys(events)).toContain('claude.account');
-    expect(ClaudeAccountSchema.safeParse({ account: null, expired: false, signingIn: false }).success).toBe(true);
+    expect(
+      ClaudeAccountSchema.safeParse({ account: null, expired: false, signingIn: false }).success,
+    ).toBe(true);
     expect(ClaudeAccountSchema.safeParse({ expired: false, signingIn: false }).success).toBe(false);
   });
 

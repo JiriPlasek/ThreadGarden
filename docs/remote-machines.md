@@ -383,9 +383,10 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
 1. **The chat isn't busy.** A chat in the middle of a turn, waiting for your
    answer to a permission prompt or a question, or with background agents
    running can't move: moving would cut them off. **Stop the chat** stops it
-   (for background agents it ends the chat's process, like End session), or
-   wait; then **Check again**. A chat open in Claude Code in a terminal says
-   "This chat is running in a terminal": exit it there, then Check again.
+   (for background agents the button is **End session**: it ends the chat's
+   process, and the agents with it), or wait; then **Check again**. A chat
+   open in Claude Code outside Threadgarden, in a terminal or as a background
+   session, says so: end it there, then Check again.
 2. **The project is clean** on the machine the chat is on: no uncommitted
    changes (untracked files count, unless git ignores them) and no commits
    that aren't pushed. If it isn't, the dialog lists what would stay behind,
@@ -404,15 +405,19 @@ header, in the chat row's right-click menu, or with Ctrl+K. The dialog shows:
 3. **The other machine is on.** If it is Off and has [power
    control](#4-power-control), the move turns it on first and shows
    "Starting ‹machine›…" (for up to 10 minutes; Cancel gives up). Without
-   power control an Off machine can't be chosen. If it can't be reached, the
-   move fails and nothing changes.
+   power control an Off machine is listed as "‹machine› (off)" and can't be
+   chosen; one that goes off after you chose it says "‹machine› is off". If
+   it can't be reached, the move fails and nothing changes.
 
 If the chosen folder there is on another branch while other chats run in it,
 the dialog says so, for example "wobbletron's threadgarden is on main; 1
 chat is running there". Pick another folder with Browse…, or move anyway:
-Claude is then told to stop and ask you instead of switching branches. If you
-want a worktree for the chat, make it first (in any chat) and pick it with
-Browse…; Claude never makes one for a move.
+Claude is then told to stop and ask you instead of switching branches. If the
+machine was off, this is only known once it has started: the move stops
+there, before anything moves ("Nothing moved: the folder on ‹machine› is in
+use."), and shows the warning. If you want a worktree for the chat, make it
+first (in any chat) and pick it with Browse…; Claude never makes one for a
+move.
 
 Threadgarden only reads git for these checks (`git status`, `git rev-list`
 and the like). It never clones, fetches, checks out, pushes, stashes or makes
@@ -451,7 +456,9 @@ If something goes wrong:
   and usable, with the reason in the dialog.
 - "The old copy on ‹machine› is still shown": the move is done, but the first
   machine didn't hide its copy yet. Click **Retry**, in the dialog or, once it
-  is closed, in the chat on its new machine.
+  is closed, in the chat on its new machine. If the first machine had just
+  dropped off, the dialog adds "it is hidden once ‹machine› is back" and
+  Threadgarden tries again by itself when it is (for up to 2 minutes).
 - "This chat is already on ‹machine›": that machine has the chat already (it
   lives there, or is a chat of its own there), so the move stored nothing.
 - "The move took too long and ‹machine› went on with this chat, so it stays
@@ -530,16 +537,17 @@ The plug powers the PC, so the PC has to boot by itself whenever power returns
 
 ### 4.1 Choose a switch
 
-- **A ZB Bridge-P with a Zigbee plug**: a SONOFF ZBBridge-P running Tasmota,
-  and a Zigbee plug that reports watts, such as the SONOFF S60ZBTPF. This is
-  the route that has been tried on real hardware. The bridge can keep serving
-  other Zigbee devices; Threadgarden leaves them alone (4.5). Prepare it as in
-  4.2.
-- **A Tasmota Wi-Fi plug with power metering**, several makers sell them
-  pre-flashed. Join it to your Wi-Fi with its own setup page, set a web
-  password and reserve its address on the router (as in 4.2, steps 5 and 6).
-  This route is **Experimental**: it is covered by tests against a fake
-  Tasmota but has not been tried on a real plug.
+- **The easiest: a Tasmota Wi-Fi plug with power metering.** Several makers
+  sell them with Tasmota already on, so there's nothing to flash and no bridge.
+  Join it to your Wi-Fi with its own setup page, set a web password and reserve
+  its address on the router (as in 4.2, steps 5 and 6). This route is
+  **Experimental**: it is covered by tests against a fake Tasmota but has not
+  been tried on a real plug yet.
+- **For tinkerers: a ZB Bridge-P with a Zigbee plug**: a SONOFF ZBBridge-P
+  flashed with Tasmota over a serial adapter, and a Zigbee plug that reports
+  watts, such as the SONOFF S60ZBTPF. This is the route that has been tried on
+  real hardware. The bridge can keep serving other Zigbee devices;
+  Threadgarden leaves them alone (4.5). Prepare it as in 4.2.
 
 ### 4.2 Prepare a ZB Bridge-P
 
@@ -643,7 +651,17 @@ up power control…**:
    machine's heading now has a **⏻** menu, and Settings shows the plug, its
    watts and the settings. After the first shutdown Threadgarden measured,
    Settings suggests an off line between the lowest running draw and the
-   shut-down reading.
+   shut-down reading. That reading counts once two in a row are under the off
+   line (the lower one is kept), so one dip on the way down doesn't set it.
+
+**Changing it later** (Settings → Power). **Off below** and **Wait before
+switching on** are changed in place: type the new values and press **Save**
+(the same limits as in setup). **Change switch…** goes through the setup steps
+again, starting from what is set up, for a new address, password or plug. The
+password is never shown; leave it empty to keep the stored one. Connect checks
+the switch again, and nothing changes until Save. A new switch gets
+Threadgarden's rule first, and only then is it taken off the old one. With
+another switch or plug, the measured draws start over.
 
 **The ⏻ menu.** **Turn on** switches the plug on (if the PC is standing by with
 the plug already on, it cuts power, waits, and switches it on again; it does
@@ -660,7 +678,8 @@ down** and **Unreachable**; hover over the state to see "Shuts down in 42 min".
 window closed. You can change it only while the machine is On. A machine is busy while a chat on it is mid-turn, while a
 background agent a chat started is still running, or while a Claude Code
 session Threadgarden did not start is working (the last one is only seen while
-the "external sessions" polling setting is on). A chat waiting for your answer
+the "external sessions" polling setting is on). It is also busy while it
+updates itself from Settings → Machines. A chat waiting for your answer
 counts as idle, and a dev server or file watcher left running by a chat does not
 keep the machine awake.
 
@@ -943,8 +962,8 @@ under the heading's **Open settings** and in Settings → Machines.
 | **Needs attention:** Pair again | This PC no longer has the machine's device token (for example the Windows credential store entry was deleted). | **Remove** it, then pair again. |
 | **Starting…** then **Unreachable** | The plug came on but the service did not answer within 5 minutes. | Check the BIOS setting and the wait (see "Stays Off after Turn on" below), that Wi-Fi connects at boot without a login, and that the service starts (`systemctl --user status threadgarden`). A first headless boot can take a few minutes. Press **Turn on** again once it is up or has been reset. |
 | **Shutdown paused: unpushed work** | Needs you shows "Unpushed work on ‹machine›": a repository there has changes, commits or stashes that are on no remote branch, or it could not be checked. | **Ask Claude to push it**, or push over SSH, then shut down again. **Shut down anyway** leaves the work on the machine's disk. |
-| **The power switch refused the password** | The switch rejected `admin` with the saved password, so the machine stays on. | Set the password again in Settings → Power (remove power control and set it up again). On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console. |
-| **Stays Off after Turn on** | The plug is on but the PC does not boot. | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, start the PC by hand (its power button) and wait until it shows On, then remove power control and set it up again with a longer wait (90 s is proven). |
+| **The power switch refused the password** | The switch rejected `admin` with the saved password, so the machine stays on. | Set the password again in Settings → Power → **Change switch…**. On Tasmota 16, if requests are refused even with the right password, enter `SetOption128 1` on the switch's console. |
+| **Stays Off after Turn on** | The plug is on but the PC does not boot. | Check the BIOS "Restore on AC power loss" = On (4.3), and that **Wait before switching on** is long enough: a PC cut for less than about 10 s may not notice the power return. To change it, set a longer wait in Settings → Power and press Save (90 s is proven); this works while the machine is off. |
 | **Needs attention:** Different Threadgarden version | The two versions are too far apart (more than one protocol version). | If the machine runs 0.8.0 or newer, press **Update to ‹version›** on its card in Settings → Machines. Older ones need the manual steps in [Upgrading](#upgrading). Or update the desktop app. |
 
 ### When pairing fails
@@ -999,8 +1018,10 @@ machine updates itself:
 1. It downloads the release from GitHub and checks it against the published
    checksum.
 2. It installs it next to the old version and restarts. The card shows
-   Downloading, Installing and Restarting while it goes, and ends with
-   "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Starting, Downloading, Installing and Restarting while it goes, and ends
+   with "Threadgarden ‹version› ✓". The desktop reconnects by itself.
+   Restarting shows once the service has gone down; until then the install
+   is still at work.
 3. If the new version does not answer within about 90 seconds, the machine
    goes back to the previous one and the card says what failed.
 
@@ -1008,7 +1029,9 @@ If chats are working on the machine, Threadgarden asks first: the restart
 stops them (they become resumable afterwards, as after any restart).
 **Update anyway** goes ahead. A machine that is Off can be updated too: the
 button turns it on first, if it has power control. Without power control the
-button is disabled, and the card says "Turn it on to update".
+button is disabled, and the card says "Turn it on to update". A machine that
+needs pairing again says "Pair it again to update", and one whose address
+answers as a different machine says "Check its address to update".
 
 Two steps of the install need `sudo`: lingering (so the service starts at
 boot) and the rule that lets idle shutdown power the machine off. An update
@@ -1018,7 +1041,8 @@ power off). The update still counts as done, and the card says which step was
 skipped and what to run: `~/.local/share/threadgarden-headless/current/install.sh`
 once over SSH. The card says so only when the step is known to be missing: on
 a system with no polkit rules directory, or where neither the rule nor polkit
-can tell, the only word is in `install.log`.
+can tell, the only word is in `install.log`. Once the step is in place (running
+`install.sh` restarts the service), the note goes away.
 
 If an update fails, the card says why (the download, the checksum, the
 unpacking, the install or the start) and the machine is on, or back on, its
@@ -1046,6 +1070,14 @@ ls ~/.local/share/threadgarden-headless/
 
 The desktop accepts a machine whose service is one protocol version older
 or newer than its own.
+
+### An arm64 machine
+
+Releases include an x64 package only, so Settings can't update an arm64 PC
+(its card says so). Build the package yourself from a checkout of the new
+version with `pnpm build:headless -- --arch arm64`, copy the `.tar.gz` and its
+`.sha256` over, and install it as in [By hand](#by-hand). The first install
+is the same, see [the install step](#the-threadgarden-headless-service).
 
 ## Uninstalling
 

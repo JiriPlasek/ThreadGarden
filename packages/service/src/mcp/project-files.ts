@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { replaceFile } from '../replace-file.js';
 import path from 'node:path';
 import { ServiceError } from '../server/router';
 
@@ -80,7 +81,7 @@ const approveNow = async (cwd: string, name: string): Promise<void> => {
   const tmp = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(tmp, JSON.stringify(obj, null, 2) + '\n');
-    await rename(tmp, file);
+    await replaceFile(tmp, file);
   } catch (e) {
     await rm(tmp, { force: true });
     throw e;

@@ -4,14 +4,20 @@ import { createServer, type Server } from 'node:https';
 import { BlockList, isIP, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { MAX_REQUEST_BYTES, type EventMsg } from '@threadgarden/protocol';
+import {
+  DEVICE_PROTOCOL_PREFIX,
+  MAX_REQUEST_BYTES,
+  PAIR_PROTOCOL,
+  REMOTE_PORT,
+  type EventMsg,
+} from '@threadgarden/protocol';
 import type { DeviceRegistry } from '../machine/devices.js';
 import type { TlsIdentity } from '../machine/tls.js';
 import { dropOnError, sendFrame, serveFrames } from './frames.js';
 import type { Router } from './router.js';
 
-/** The remote listener's port unless told otherwise. */
-export const REMOTE_PORT = 47380;
+/** The remote listener's port unless told otherwise (the protocol's). */
+export { REMOTE_PORT };
 /** Largest frame a socket that is not a verified device may send (pairing requests are tiny). */
 export const PAIRING_MAX_PAYLOAD = 4096;
 /** Pairing sockets open at once; more are refused with HTTP 503. */
@@ -20,6 +26,12 @@ export const PAIRING_MAX_SOCKETS = 4;
 export const PAIRING_SOCKET_TTL_MS = 60_000;
 /** TCP connections each address's server holds at once (TLS handshakes included); more are dropped. */
 export const REMOTE_MAX_CONNECTIONS = 64;
+/**
+ * Of those, how many one remote IP address may hold: one host can't take every
+ * slot. Generous, because devices behind one router (a Tailscale subnet
+ * router, say) all arrive from its address.
+ */
+export const REMOTE_MAX_CONNECTIONS_PER_IP = 32;
 /**
  * A TLS handshake not finished by then closes its connection, so idle TCP
  * connections cannot hold the `REMOTE_MAX_CONNECTIONS` slots (Node's default: 120 s).
@@ -32,13 +44,12 @@ const PAIRING_TIMEOUT = 4408;
 const INTERNAL_ERROR = 1011;
 /** 1012: the standard "service restart" close code. */
 const SERVICE_RESTART = 1012;
-/** A paired device: `threadgarden-device.<token>`, the full protocol. */
-const DEVICE_PREFIX = 'threadgarden-device.';
-/** A device being paired: only the methods below, no events. */
-const PAIR_PROTOCOL = 'threadgarden-pair';
 const PAIR_METHODS: ReadonlySet<string> = new Set(['hello', 'pair.proof', 'pair.claim']);
 
-const isOurs = (p: string): boolean => p === PAIR_PROTOCOL || p.startsWith(DEVICE_PREFIX);
+/** A paired device's socket: whose, and the events its `hello` named (none: every event). */
+type DeviceSocket = { deviceId: string; events?: ReadonlySet<string> };
+
+const isOurs = (p: string): boolean => p === PAIR_PROTOCOL || p.startsWith(DEVICE_PROTOCOL_PREFIX);
 /** The first subprotocol of ours the client offers, if any. */
 const offeredProtocol = (req: IncomingMessage): string | undefined =>
   req.headers['sec-websocket-protocol']
@@ -70,12 +81,29 @@ const listen = (server: Server, port: number, host: string): Promise<number> =>
 
 /** Each server's TCP connections from accept on, TLS handshakes included. */
 const accepted = new WeakMap<Server, Set<Socket>>();
-const trackConnections = (https: Server): void => {
+/** An IPv4 peer on a dual-stack socket shows as `::ffff:a.b.c.d`: one address either way. */
+const peerKey = (socket: Socket): string =>
+  (socket.remoteAddress ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+
+const trackConnections = (https: Server, perIp: number): void => {
   const sockets = new Set<Socket>();
+  const fromIp = new Map<string, number>();
   accepted.set(https, sockets);
   https.on('connection', (socket: Socket) => {
+    const ip = peerKey(socket);
+    const held = fromIp.get(ip) ?? 0;
+    if (held >= perIp) {
+      socket.destroy();
+      return;
+    }
+    fromIp.set(ip, held + 1);
     sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
+    socket.once('close', () => {
+      sockets.delete(socket);
+      const left = (fromIp.get(ip) ?? 1) - 1;
+      if (left > 0) fromIp.set(ip, left);
+      else fromIp.delete(ip);
+    });
   });
 };
 
@@ -133,12 +161,17 @@ export const startRemoteServer = async (opts: {
   pairingTtlMs?: number;
   /** Tests: the TLS handshake timeout (default `REMOTE_HANDSHAKE_TIMEOUT_MS`). */
   handshakeTimeoutMs?: number;
+  /**
+   * The mock service only: gets the function that closes the paired devices'
+   * sockets without revoking anything (a pretend restart), once listening.
+   */
+  exposeDrop?(drop: () => void): void;
+  /** Tests: connections one IP address may hold (default `REMOTE_MAX_CONNECTIONS_PER_IP`). */
+  maxConnectionsPerIp?: number;
 }): Promise<{
   addresses: string[];
   port: number;
   broadcast(e: EventMsg): void;
-  /** Closes the paired devices' sockets without revoking anything (a pretend restart). */
-  dropDevices(): void;
   close(): Promise<void>;
 }> => {
   for (const address of opts.addresses) {
@@ -155,8 +188,11 @@ export const startRemoteServer = async (opts: {
   const report = (err: unknown): void => tell(err, 'service');
   const reportPeer = (err: unknown): void => tell(err, 'peer');
   const pairingTtlMs = opts.pairingTtlMs ?? PAIRING_SOCKET_TTL_MS;
-  /** Each paired device's open sockets (event targets; closed on revoke). */
-  const deviceSockets = new Map<WebSocket, string>();
+  /**
+   * Each paired device's open sockets (event targets; closed on revoke), with
+   * the events its `hello` asked for (none named: every event).
+   */
+  const deviceSockets = new Map<WebSocket, DeviceSocket>();
   const pairingSockets = new Set<WebSocket>();
 
   const handleProtocols = (protocols: Set<string>): string | false =>
@@ -191,11 +227,19 @@ export const startRemoteServer = async (opts: {
       ws.close(INTERNAL_ERROR, 'internal error');
       return;
     }
-    deviceSockets.set(ws, deviceId);
+    const socket: DeviceSocket = { deviceId };
+    deviceSockets.set(ws, socket);
     opts.onClientCountChange(deviceSockets.size);
     serveFrames(ws, {
       router: opts.router,
-      ctx: { clientId: randomUUID(), origin: 'remote', deviceId },
+      ctx: {
+        clientId: randomUUID(),
+        origin: 'remote',
+        deviceId,
+        setEvents: (events) => {
+          socket.events = events && new Set(events);
+        },
+      },
       report,
     });
     ws.on('close', () => {
@@ -238,8 +282,8 @@ export const startRemoteServer = async (opts: {
       return;
     }
     const protocol = offeredProtocol(req);
-    if (protocol?.startsWith(DEVICE_PREFIX)) {
-      const token = protocol.slice(DEVICE_PREFIX.length);
+    if (protocol?.startsWith(DEVICE_PROTOCOL_PREFIX)) {
+      const token = protocol.slice(DEVICE_PROTOCOL_PREFIX.length);
       let deviceId: string | undefined;
       try {
         deviceId = opts.devices.verify(token)?.id;
@@ -287,7 +331,7 @@ export const startRemoteServer = async (opts: {
         },
       );
       https.maxConnections = REMOTE_MAX_CONNECTIONS;
-      trackConnections(https);
+      trackConnections(https, opts.maxConnectionsPerIp ?? REMOTE_MAX_CONNECTIONS_PER_IP);
       https.on('upgrade', onUpgrade);
       servers.push(https);
       // The first address picks the port (0 = any free one); the others share it.
@@ -301,17 +345,19 @@ export const startRemoteServer = async (opts: {
   }
 
   const unsubscribe = opts.devices.onRevoke((deviceId) => {
-    for (const [ws, id] of deviceSockets) if (id === deviceId) ws.close(REVOKED, 'revoked');
+    for (const [ws, s] of deviceSockets) if (s.deviceId === deviceId) ws.close(REVOKED, 'revoked');
+  });
+
+  opts.exposeDrop?.(() => {
+    for (const ws of deviceSockets.keys()) ws.close(SERVICE_RESTART, 'restarting');
   });
 
   return {
     addresses: [...opts.addresses],
     port,
     broadcast: (e) => {
-      for (const ws of deviceSockets.keys()) sendFrame(ws, e);
-    },
-    dropDevices: () => {
-      for (const ws of deviceSockets.keys()) ws.close(SERVICE_RESTART, 'restarting');
+      for (const [ws, { events }] of deviceSockets)
+        if (!events || events.has(e.event)) sendFrame(ws, e);
     },
     close: async () => {
       unsubscribe();

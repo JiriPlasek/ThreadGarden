@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contrastRatio, gamutExcess, luminance, parseColor } from '../../src/lib/color';
+import { contrastRatio, gamutExcess, luminance, oklab, parseColor } from '../../src/lib/color';
 
 const ratio = (a: string, b: string, vars: Record<string, string> = {}): number =>
   contrastRatio(
@@ -47,6 +47,23 @@ describe('colour maths', () => {
     expect(quarter.g).toBeCloseTo(parseColor('oklch(0.25 0 0)').g, 4);
     expect(() => parseColor('var(--nope)')).toThrow();
     expect(() => parseColor('rebeccapurple')).toThrow();
+  });
+
+  it('mixes with transparent as CSS does (the colour stays, its alpha scales)', () => {
+    // What Tailwind's `bg-muted/40` and an alpha mix like it compute to.
+    const faded = parseColor('color-mix(in oklab, #ff0000 40%, transparent)');
+    expect(faded.r).toBeCloseTo(1, 4);
+    expect(faded.g).toBeCloseTo(0, 4);
+    expect(faded.alpha).toBeCloseTo(0.4, 6);
+    expect(parseColor('color-mix(in oklab, transparent, #000 25%)').alpha).toBeCloseTo(0.25, 6);
+    expect(parseColor('transparent').alpha).toBe(0);
+  });
+
+  it('converts sRGB back to OKLab', () => {
+    const [L, a, b] = oklab(parseColor('oklch(0.6 0.1 30)'));
+    expect(L).toBeCloseTo(0.6, 4);
+    expect(Math.hypot(a, b)).toBeCloseTo(0.1, 4);
+    expect(oklab(parseColor('#fff'))[0]).toBeCloseTo(1, 4);
   });
 
   it('measures how far a colour is outside sRGB', () => {

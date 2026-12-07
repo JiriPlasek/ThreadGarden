@@ -23,6 +23,8 @@ export class FakeServer {
   };
   /** While true new connections fail instead of opening. */
   refuse = false;
+  /** While set, new connections close with this code instead of opening (as the relay's 4404). */
+  refuseWith: number | null = null;
   /** Methods that never get an answer. */
   silent = new Set<string>();
 
@@ -71,9 +73,9 @@ export class FakeSocket {
   ) {
     server.sockets.push(this);
     queueMicrotask(() => {
-      if (server.refuse) {
-        this.onerror?.();
-        this.onclose?.({ code: 1006 });
+      if (server.refuse || server.refuseWith !== null) {
+        if (server.refuse) this.onerror?.();
+        this.onclose?.({ code: server.refuseWith ?? 1006 });
         return;
       }
       this.open = true;

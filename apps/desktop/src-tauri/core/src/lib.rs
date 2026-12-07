@@ -17,6 +17,11 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, watch};
 
+/// Where and how a machine is dialled: the protocol package's `REMOTE_PORT`,
+/// `PAIR_PROTOCOL` and `DEVICE_PROTOCOL_PREFIX` (the contract test checks them).
+pub use machines::REMOTE_PORT;
+pub use pairing::{DEVICE_PROTOCOL_PREFIX, PAIR_PROTOCOL};
+
 mod alerts;
 mod machines;
 mod methods;
@@ -31,18 +36,21 @@ mod tasmota;
 mod update;
 
 pub use methods::{PLATFORM, REFUSED};
+/// The dial to a paired machine, for its tests.
+#[doc(hidden)]
+pub use pairing::{Link, LinkError, Peer, open_first_link};
 
 use methods::{LocalEvents, Router};
 use secrets::Secrets;
 use store::Store;
 
 /// The protocol version the core speaks (`PROTOCOL_VERSION` in `packages/protocol`, pinned by the contract test).
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 17;
 /// Largest request frame accepted, in bytes (`MAX_REQUEST_BYTES` in `packages/protocol`).
 pub const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 /// The protocol versions a machine may speak to this phone (`REMOTE_PROTOCOL_RANGE`):
 /// its own, one older and one newer.
-pub const REMOTE_PROTOCOL_RANGE: (u64, u64) = (13, 15);
+pub const REMOTE_PROTOCOL_RANGE: (u64, u64) = (16, 18);
 
 /// `acceptsRemoteProtocol` of `packages/protocol`: a whole number in
 /// `REMOTE_PROTOCOL_RANGE` (pinned by `test/fixtures/protocol-range.json`).
@@ -115,6 +123,9 @@ pub struct Timing {
     pub network_check: Duration,
     /// Between asking a plug to report and reading what it says (`readWaitMs`).
     pub plug_read_wait: Duration,
+    /// How long a machine's address gets before its next one is dialled too
+    /// (`ADDRESS_STAGGER_MS`).
+    pub address_stagger: Duration,
 }
 
 impl Default for Timing {
@@ -127,6 +138,7 @@ impl Default for Timing {
             backoff_max: Duration::from_secs(60),
             network_check: Duration::from_secs(4),
             plug_read_wait: Duration::from_millis(1500),
+            address_stagger: pairing::ADDRESS_STAGGER,
         }
     }
 }

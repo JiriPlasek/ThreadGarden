@@ -1,6 +1,8 @@
-import { execFile, spawn as spawnProcess, type ChildProcess } from 'node:child_process';
+import { spawn as spawnProcess, type ChildProcess } from 'node:child_process';
 import type { GithubStatus, Repo } from '@threadgarden/protocol';
 import { cleanEnv } from '../power/push-check.js';
+import { gitPath, killTree } from '../files/git.js';
+import { findOnPath } from '../which.js';
 import { ServiceError } from '../server/router.js';
 
 export type RunResult = { code: number; stdout: string; stderr: string };
@@ -34,29 +36,6 @@ export const toolEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
 };
 
 const NOT_FOUND: RunResult = { code: 127, stdout: '', stderr: 'command not found' };
-
-/**
- * Kills a process and everything it started. On Windows git.exe is a launcher and the real work
- * runs in children, so killing the launcher alone leaves them running (and holding the pipes).
- */
-const killTree = (child: ChildProcess): Promise<void> =>
-  new Promise((resolve) => {
-    const pid = child.pid;
-    if (pid === undefined) return resolve();
-    if (process.platform === 'win32') {
-      // The callback fires once taskkill is done, so files git held are released by then.
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () =>
-        resolve(),
-      );
-      return;
-    }
-    try {
-      process.kill(-pid, 'SIGTERM');
-    } catch {
-      child.kill('SIGTERM');
-    }
-    resolve();
-  });
 
 /**
  * Starts a program. `done` never rejects. `cancel` kills the process tree and settles `done`
@@ -130,10 +109,37 @@ export const runTool = (
   return job.done.finally(() => clearTimeout(timer));
 };
 
-export const systemTools: Tools = {
-  run: (cmd, args, opts) => runTool(cmd, args, { ...opts, env: toolEnv() }),
-  spawn: (cmd, args, opts) => spawnTool(cmd, args, { cwd: opts.cwd, env: toolEnv() }),
+let ghFound: { path: string | undefined; at: number } | undefined;
+
+/** gh's full path on PATH; looked up once (a miss again after a minute). */
+const ghPath = (): string | undefined => {
+  const now = Date.now();
+  if (ghFound && (ghFound.path !== undefined || now - ghFound.at < 60_000)) return ghFound.path;
+  ghFound = { path: findOnPath('gh', { exts: ['.exe'] }), at: now };
+  return ghFound.path;
 };
+
+/**
+ * gh and git by their full paths on PATH, never by bare name: these run with a
+ * project folder as cwd, and Windows would run a `git.exe` or `gh.exe` from
+ * that folder first. Not found: `NOT_FOUND`, as a missing program.
+ */
+export const toolsFrom = (find: (cmd: 'gh' | 'git') => string | undefined): Tools => ({
+  run: (cmd, args, opts) => {
+    const exe = find(cmd);
+    return exe === undefined
+      ? Promise.resolve(NOT_FOUND)
+      : runTool(exe, args, { ...opts, env: toolEnv() });
+  },
+  spawn: (cmd, args, opts) => {
+    const exe = find(cmd);
+    return exe === undefined
+      ? { done: Promise.resolve(NOT_FOUND), cancel: () => {} }
+      : spawnTool(exe, args, { cwd: opts.cwd, env: toolEnv() });
+  },
+});
+
+export const systemTools: Tools = toolsFrom((cmd) => (cmd === 'git' ? gitPath() : ghPath()));
 
 export const firstLine = (s: string): string =>
   s
@@ -156,11 +162,13 @@ export const githubStatus = async (
   const problem =
     r.code === 127
       ? 'GitHub CLI (gh) is not installed on this machine.'
-      : platform === 'win32'
-        ? 'Run gh auth login on this machine (over Remote Desktop).'
-        : /keyring/i.test(r.stderr)
-          ? 'gh cannot read its keyring. Run gh auth login --insecure-storage on this machine (over SSH).'
-          : 'Run gh auth login on this machine (over SSH).';
+      : r.code === -1 && r.stderr === 'timed out'
+        ? "gh did not answer in time. Check this machine's network and try again."
+        : platform === 'win32'
+          ? 'Run gh auth login on this machine (over Remote Desktop).'
+          : /keyring/i.test(r.stderr)
+            ? 'gh cannot read its keyring. Run gh auth login --insecure-storage on this machine (over SSH).'
+            : 'Run gh auth login on this machine (over SSH).';
   return { ready: false, login: null, problem };
 };
 

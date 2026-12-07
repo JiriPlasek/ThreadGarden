@@ -1,8 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
+  DEVICE_PROTOCOL_PREFIX,
   MAX_REQUEST_BYTES,
+  PAIR_PROTOCOL,
   PROTOCOL_VERSION,
+  REMOTE_PORT,
   methods,
   settingsDefaults,
   type MethodName,
@@ -24,6 +27,9 @@ type Fixture = { method: string; cases: Case[] };
 type Table = {
   protocolVersion: number;
   maxRequestBytes: number;
+  remotePort: number;
+  pairProtocol: string;
+  deviceProtocolPrefix: string;
   answered: string[];
   refused: string[];
 };
@@ -38,6 +44,17 @@ describe('the phone core', () => {
   it('speaks this protocol version, with its frame limit', () => {
     expect(table.protocolVersion).toBe(PROTOCOL_VERSION);
     expect(table.maxRequestBytes).toBe(MAX_REQUEST_BYTES);
+  });
+
+  it("dials machines on the service's port, with its subprotocols", () => {
+    expect([REMOTE_PORT, PAIR_PROTOCOL, DEVICE_PROTOCOL_PREFIX]).toEqual([
+      47380,
+      'threadgarden-pair',
+      'threadgarden-device.',
+    ]);
+    expect(table.remotePort).toBe(REMOTE_PORT);
+    expect(table.pairProtocol).toBe(PAIR_PROTOCOL);
+    expect(table.deviceProtocolPrefix).toBe(DEVICE_PROTOCOL_PREFIX);
   });
 
   it('answers or deliberately refuses every protocol method, and only those', () => {

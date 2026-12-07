@@ -5,14 +5,17 @@
   import { isThreadgardenNote } from '#lib/move/note.js';
   import { chatActions } from '../context';
   import UserText from './UserText.svelte';
-  import { restoreMessage, untaggedImages } from '../../composer/tags';
+  import Attachments from '../../composer/Attachments.svelte';
+  import { activePastes, restoreMessage, taggedImages, untaggedImages } from '../../composer/tags';
 
   /**
    * A user message. Top-level messages offer "Fork from this message" (spec §6.4);
    * very long pastes are clamped until expanded. Threadgarden's own note in a
    * moved chat (ruling R4) is labelled, so it doesn't read as the owner's words.
    * A message read from an away machine's copy has no images, only how many
-   * it had (`imageCount`), which is said instead.
+   * it had (`imageCount`), which is said instead. Attachments a tag in the text
+   * stands for get tiles; images without one (sent from a terminal, say) have nothing
+   * else showing them, so they stay large.
    */
   let {
     item,
@@ -27,11 +30,23 @@
   const actions = chatActions();
   const LONG = 3000;
   let expanded = $state(false);
-  const display = $derived(restoreMessage(item.text).text);
-  const long = $derived(display.length > LONG);
-  /** Images no tag in the text stands for: shown below it. */
+  const message = $derived(restoreMessage(item.text));
+  const display = $derived(message.text);
+  const pastes = $derived(activePastes(message.text, message.attachments));
+  const tagged = $derived(
+    Object.entries(taggedImages(display, item.images ?? [])).map(([n, image]) => ({
+      number: Number(n),
+      image,
+    })),
+  );
   const untagged = $derived(untaggedImages(display, item.images ?? []));
+  const long = $derived(display.length > LONG);
   const fromThreadgarden = $derived(isThreadgardenNote(item.text));
+  const forkLabel = $derived(
+    actions.agentName === 'Codex'
+      ? 'Fork through this completed turn (includes its reply)'
+      : 'Fork from this message',
+  );
 </script>
 
 <div class="group bg-muted/70 relative rounded-lg px-3 py-2 text-sm">
@@ -54,25 +69,38 @@
       >{expanded ? 'Show less' : `Show all ${display.length.toLocaleString()} characters`}</button
     >
   {/if}
+  {#if tagged.length || pastes.length}
+    <div class="mt-1.5">
+      <Attachments
+        images={tagged.map((t) => t.image)}
+        numbers={tagged.map((t) => t.number)}
+        {pastes}
+        tabbable={false}
+      />
+    </div>
+  {/if}
   {#if untagged.length > 0}
     <div class="mt-1.5 flex flex-wrap gap-1.5">
       {#each untagged as img, i (i)}
         <img
           src="data:{img.mediaType};base64,{img.data}"
-          alt="Attached image {i + 1}"
+          alt={img.number === undefined ? 'Attached image' : `Attached image ${img.number}`}
+          decoding="async"
+          loading="lazy"
           class="max-h-32 max-w-48 rounded border object-contain"
         />
       {/each}
     </div>
-  {:else if item.imageCount}
+  {/if}
+  {#if !item.images?.length && item.imageCount}
     <div class="text-muted-foreground mt-1 text-xs">{imageCountText(item.imageCount)}</div>
   {/if}
-  {#if !nested && actions.fork && !fromThreadgarden}
+  {#if !nested && actions.fork && !fromThreadgarden && (actions.canFork?.(item.id) ?? true)}
     <button
       type="button"
       class="text-muted-foreground hover:text-foreground hover:bg-background absolute top-1.5 right-1.5 rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-      aria-label="Fork from this message"
-      title="Fork from this message"
+      aria-label={forkLabel}
+      title={forkLabel}
       onclick={() => actions.fork?.(item.id)}
     >
       <GitForkIcon class="size-4" aria-hidden="true" />

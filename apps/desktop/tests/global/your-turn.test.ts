@@ -106,6 +106,31 @@ describe('"Your turn": marking chats seen (v1.1 §3)', () => {
     expect(env.seen().at(-1)).toBe('u2');
   });
 
+  it('chats in groups are all on screen: each is marked seen', async () => {
+    const env = await start({ unread: ['u1', 'u2'] });
+    blur();
+    env.app.tabs.openTab('u1');
+    env.app.tabs.openTab('u2');
+    env.app.tabs.splitTab('u2', 'right');
+    focus();
+    await vi.waitFor(() => expect([...env.seen()].sort()).toEqual(['u1', 'u2']));
+  });
+
+  it('too small for the groups: only the focused chat counts, the other once there is room', async () => {
+    const env = await start({ unread: ['u1', 'u2'] });
+    blur();
+    env.app.tabs.openTab('u1');
+    env.app.tabs.openTab('u2');
+    env.app.tabs.layout.setFits(false);
+    env.app.tabs.splitTab('u2', 'right');
+    focus();
+    await vi.waitFor(() => expect(env.seen()).toEqual(['u2']));
+    await flush();
+    expect(env.seen()).toEqual(['u2']);
+    env.app.tabs.layout.setFits(true);
+    await vi.waitFor(() => expect(env.seen()).toEqual(['u2', 'u1']));
+  });
+
   it('switching through tabs quickly does not mark the ones only passed through', async () => {
     const env = await start({ unread: ['u1', 'u2'], debounceMs: 100 });
     focus();

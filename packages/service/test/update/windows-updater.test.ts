@@ -62,7 +62,7 @@ describe('native Windows updates', () => {
       detach,
       busyCount: async () => 0,
       emit: (s) => stages.push(s),
-      log: { warn() {}, error() {} },
+      log: { info() {}, warn() {}, error() {} },
     });
     return { updater, urls, calls, detach, stages };
   };
@@ -101,6 +101,7 @@ describe('native Windows updates', () => {
       installBase,
       join(dataDir, 'update'),
       '90',
+      '300',
     ]);
     expect(r.stages.map((s) => s.state === 'running' && s.stage)).toEqual([
       'downloading',

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { FILE_TABLES } from '../files/store.js';
 
 /** How far ahead of the clock a `sortAt` source may be; later times are ignored (`Db.raiseSortAt`). */
 export const SORT_AT_AHEAD_MS = 60_000;
@@ -60,6 +61,61 @@ const EXTERNAL_ARCHIVES = `
   );
   `;
 
+/** Which chat continued which with the other agent (`chat.continue`); safe to run again. */
+const CHAT_CONTINUATIONS = `
+  CREATE TABLE IF NOT EXISTS chat_continuations (
+    session_id TEXT PRIMARY KEY,
+    source_session_id TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS chat_continuations_source ON chat_continuations (source_session_id, at);
+`;
+
+/**
+ * Automatic chat names: the last time each chat was checked for a better name,
+ * with the user message it was checked at and how many user messages it had
+ * then (`chat/titles.ts`), so the next check waits for enough new messages.
+ */
+const TITLE_CHECKS = `
+  CREATE TABLE IF NOT EXISTS title_checks (
+    session_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    user_count INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL
+  );
+  `;
+
+/**
+ * Automatic chat names: a counter raised whenever a chat's `meta` row is
+ * written or its custom title changes, so a name generated in the background
+ * is dropped when the user renamed the chat meanwhile (`chat/titles.ts`).
+ */
+const TITLE_REVISIONS = `
+  CREATE TABLE IF NOT EXISTS title_revisions (session_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS title_revision_insert AFTER INSERT ON meta BEGIN
+    INSERT INTO title_revisions VALUES (NEW.session_id, 1)
+    ON CONFLICT(session_id) DO UPDATE SET revision = revision + 1;
+  END;
+  CREATE TRIGGER IF NOT EXISTS title_revision_update AFTER UPDATE OF custom_title ON meta BEGIN
+    INSERT INTO title_revisions VALUES (NEW.session_id, 1)
+    ON CONFLICT(session_id) DO UPDATE SET revision = revision + 1;
+  END;
+  `;
+
+/**
+ * Automatic chat names: how many attempts in a row failed (a malformed
+ * answer, a timeout, a provider error) and when the next may run, so a chat
+ * whose naming keeps failing doesn't pay for a call at every turn end
+ * (`chat/titles.ts`). A success removes the row.
+ */
+const TITLE_FAILURES = `
+  CREATE TABLE IF NOT EXISTS title_failures (
+    session_id TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL,
+    retry_at INTEGER NOT NULL
+  );
+  `;
+
 /**
  * Each session's token total (input, output, cache reads and writes) on its
  * `stats_sessions` row, so a chat list joins one row per chat instead of
@@ -89,6 +145,19 @@ export const ensureStatsTotals = (db: DatabaseSync): void => {
     throw e;
   }
 };
+
+/**
+ * Moving a chat: the imports this machine committed, so a commit asked again
+ * after a lost answer and a restart is answered as committed (`MoveImports`).
+ * Rows go after an hour (`MOVE_RECENT_MS`).
+ */
+const MOVE_COMMITS = `
+  CREATE TABLE IF NOT EXISTS move_commits (
+    import_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+`;
 
 /**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
@@ -454,6 +523,20 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   ensureStatsTotals,
   // What the sidebar sorts by (`Db.raiseSortAt`); `ensureSidebarOrder` runs it at every open too.
   SIDEBAR_ORDER,
+  // Automatic chat names: when each chat was last checked (see `ensured`).
+  TITLE_CHECKS,
+  // Automatic chat names: each chat's title revision (see `ensured`).
+  TITLE_REVISIONS,
+  // Automatic chat names: failed attempts and when to try again (see `ensured`).
+  TITLE_FAILURES,
+  // Links between a chat and the one continuing it with the other agent (see `ensured`).
+  CHAT_CONTINUATIONS,
+  // Moving a chat: the imports committed here (see `ensured`).
+  MOVE_COMMITS,
+  // A paired machine's addresses after the first (`ensureMachineAddresses`; also run at every open).
+  ensureMachineAddresses,
+  // Files in a chat: each chat's start commit and its files' baselines (see `ensured`).
+  FILE_TABLES,
 ];
 
 /**
@@ -462,7 +545,15 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
  * one build already has that `user_version` and the other build's step never
  * runs. A table the service reads on every poll must not depend on that.
  */
-const ensured: string[] = [EXTERNAL_ARCHIVES];
+const ensured: string[] = [
+  EXTERNAL_ARCHIVES,
+  TITLE_CHECKS,
+  TITLE_REVISIONS,
+  TITLE_FAILURES,
+  CHAT_CONTINUATIONS,
+  MOVE_COMMITS,
+  FILE_TABLES,
+];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
 export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
@@ -528,3 +619,14 @@ export const ensureSidebarOrder = (db: DatabaseSync): void => {
   db.exec(SIDEBAR_ORDER);
   db.exec(SIDEBAR_CATCH_UP);
 };
+
+/**
+ * Adds the column holding a paired machine's addresses after the first (a JSON
+ * list), when it is missing. Run as a step and at every open, for the reason
+ * given at `ensured`.
+ */
+export function ensureMachineAddresses(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info('machines')").all();
+  if (columns.length === 0 || columns.some((c) => c.name === 'extra_addresses')) return;
+  db.exec("ALTER TABLE machines ADD COLUMN extra_addresses TEXT NOT NULL DEFAULT '[]'");
+}

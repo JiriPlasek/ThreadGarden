@@ -11,7 +11,7 @@
     wholeChips,
     type EditorSnapshot,
   } from './editor';
-  import type { AttachmentsState } from './tags';
+  import { snippetOf, type AttachmentsState } from './tags';
   let {
     text,
     attachments,
@@ -28,6 +28,7 @@
     oncopy,
     onCaret,
     onblur,
+    onAttachments,
   }: {
     text: string;
     attachments: AttachmentsState;
@@ -45,6 +46,8 @@
     oncopy: (e: ClipboardEvent, text: string) => void;
     onCaret: () => void;
     onblur: () => void;
+    /** Undo, redo or `load` put another attachment registry back with the text. */
+    onAttachments?: (state: AttachmentsState) => void;
   } = $props();
   const history = new EditorHistory();
   let previous: EditorSnapshot = { text: untrack(() => text), start: 0, end: 0 };
@@ -54,15 +57,17 @@
   const snapshot = (): EditorSnapshot => ({
     text: element ? editorText(element) : text,
     ...(element ? editorSelection(element) : { start: 0, end: 0 }),
+    attachments,
   });
   const apply = (value: EditorSnapshot, record = true): void => {
     if (!element) return;
     if (record) history.record(before ?? snapshot(), value);
     before = undefined;
+    if (value.attachments && value.attachments !== attachments) onAttachments?.(value.attachments);
     renderEditor(element, value.text, attachments);
     renderedAttachments = attachments;
     setEditorSelection(element, value.start, value.end);
-    previous = value;
+    previous = { ...value, attachments };
     onChange(value.text, false);
   };
   export const selection = () =>
@@ -77,6 +82,42 @@
     const range = wholeChips(text, attachments, { start, end });
     const next = text.slice(0, range.start) + insert + text.slice(range.end);
     apply({ text: next, start: range.start + insert.length, end: range.start + insert.length });
+  };
+  /**
+   * Replaces the whole text and the registry its tags mean, caret at the end.
+   * `record`: one undo step back to what the box held (otherwise the history
+   * is left as it is, never cleared).
+   */
+  export const load = (value: string, state: AttachmentsState, record: boolean): void => {
+    if (!element || disabled) return;
+    element.focus();
+    const prior = snapshot();
+    onAttachments?.(state);
+    if (record) before = prior;
+    apply({ text: value, start: value.length, end: value.length, attachments: state }, record);
+  };
+  /** The caret (collapsed) is on the box's first or last line, counting wrapped lines. */
+  export const caretLine = (): { first: boolean; last: boolean } => {
+    const { start, end } = selection();
+    const logical = {
+      first: start === end && !text.slice(0, start).includes('\n'),
+      last: start === end && !text.slice(end).includes('\n'),
+    };
+    if (!element || (!logical.first && !logical.last)) return logical;
+    const range = document.getSelection()?.rangeCount
+      ? document.getSelection()!.getRangeAt(0)
+      : null;
+    const caret = range?.getBoundingClientRect?.();
+    const whole = document.createRange();
+    whole.selectNodeContents(element);
+    const lines = whole.getClientRects?.();
+    // No geometry (jsdom, or a caret between chips): logical lines decide.
+    if (!caret || caret.height === 0 || !lines?.length) return logical;
+    const half = caret.height / 2;
+    return {
+      first: logical.first && caret.top - lines[0]!.top < half,
+      last: logical.last && lines[lines.length - 1]!.bottom - caret.bottom < half,
+    };
   };
   export const caretTop = (): number => {
     if (!element) return 0;
@@ -100,7 +141,7 @@
       if (external) history.clear();
       else if (document.activeElement === el)
         setEditorSelection(el, selection.start, selection.end);
-      previous = { text: value, ...selection };
+      previous = { text: value, ...selection, attachments: state };
     }
   });
   const input = (): void => {
@@ -341,7 +382,7 @@
   }}
   onwheel={(e) => {
     const chip = chipOf(e);
-    if (chip?.dataset.kind !== 'paste') return;
+    if (chip?.dataset.kind !== 'paste' && chip?.dataset.kind !== 'snippet') return;
     if (!hovered) preview(chip);
     if (previewScroll) {
       e.preventDefault();
@@ -353,7 +394,11 @@
   <AttachmentPreview
     label={hovered.label}
     image={hovered.kind === 'image' ? attachments.images[hovered.number] : undefined}
-    text={hovered.kind === 'paste' ? attachments.pastes[hovered.number]?.text : undefined}
+    text={hovered.kind === 'paste'
+      ? attachments.pastes[hovered.number]?.text
+      : hovered.kind === 'snippet'
+        ? snippetOf(attachments, hovered.label)?.text
+        : undefined}
     missing={hovered.kind === 'image' && !attachments.images[hovered.number]}
     left={hovered.left}
     top={hovered.top}

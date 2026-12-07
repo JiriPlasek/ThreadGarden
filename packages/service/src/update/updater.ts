@@ -15,7 +15,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { replaceFile } from '../replace-file.js';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -47,6 +48,24 @@ const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const RUN_TIMEOUT_MS = 5 * 60_000;
 /** The status carries a reason for the card; the service log has the rest. */
 const DETAIL_MAX_CHARS = 200;
+/** How often this service looks whether the apply script it launched still runs. */
+const APPLY_CHECK_MS = 10_000;
+/** Where install.sh writes the power-off rule (its `POLKIT_RULES_DIR` default). */
+const POLKIT_RULES_DIR = '/etc/polkit-1/rules.d';
+const POLKIT_RULE = '49-threadgarden-power.rules';
+
+/** The rule install.sh writes for `user`, as its `polkit_rule_text` (a test holds them together). */
+export const polkitRuleText = (user: string): string =>
+  [
+    `// Lets the Threadgarden service of ${user} power the machine off (idle shutdown).`,
+    'polkit.addRule(function (action, subject) {',
+    '  if ((action.id == "org.freedesktop.login1.power-off" ||',
+    '       action.id == "org.freedesktop.login1.power-off-multiple-sessions") &&',
+    `      subject.user == "${user}") {`,
+    '    return polkit.Result.YES;',
+    '  }',
+    '});',
+  ].join('\n');
 
 export type Run = (
   cmd: string,
@@ -77,6 +96,24 @@ const PendingSchema = z.object({
 });
 type Pending = z.infer<typeof PendingSchema>;
 
+/** How much of `install.log` the service log gets. */
+const INSTALL_LOG_LINES = 200;
+const INSTALL_LOG_BYTES = 64 * 1024;
+
+/** The last `bytes` of a file, as text. */
+const readTail = async (file: string, bytes: number): Promise<string> => {
+  const fh = await open(file, 'r');
+  try {
+    const { size } = await fh.stat();
+    const start = Math.max(0, size - bytes);
+    const buf = Buffer.alloc(size - start);
+    await fh.read(buf, 0, buf.length, start);
+    return buf.toString('utf8');
+  } finally {
+    await fh.close();
+  }
+};
+
 /** Only an update's end is ever written to `last.json`. */
 const LastSchema = UpdateStatusSchema.refine((s) => s.state === 'done' || s.state === 'failed');
 
@@ -96,8 +133,16 @@ export type UpdaterDeps = {
   detach?: typeof startDetached;
   /** How many chats an update would stop. */
   busyCount: () => Promise<number>;
+  /** How many of them hold a `/loop` wake-up or a scheduled prompt (default none). */
+  loopCount?: () => number;
   emit: (s: UpdateStatus) => void;
-  log: Pick<Logger, 'warn' | 'error'>;
+  log: Pick<Logger, 'info' | 'warn' | 'error'>;
+  /** Whose lingering a skipped step was about (default the user running this service). */
+  user?: string;
+  /** Default `APPLY_CHECK_MS`. */
+  applyCheckMs?: number;
+  /** Default `POLKIT_RULES_DIR`. */
+  polkitRulesDir?: string;
 };
 
 export class MachineUpdater {
@@ -166,7 +211,10 @@ export class MachineUpdater {
       await this.reconciling;
       if (!force) {
         const busy = await this.deps.busyCount();
-        if (busy > 0) return { started: false, busy };
+        if (busy > 0) {
+          const loops = this.deps.loopCount?.() ?? 0;
+          return loops > 0 ? { started: false, busy, loops } : { started: false, busy };
+        }
       }
       this.stage(version, 'downloading');
       void this.perform(version);
@@ -201,11 +249,30 @@ export class MachineUpdater {
       if (last?.state !== 'failed' || last.version !== pending.version) {
         await this.finish(pending, here);
       }
+      await this.logInstallTail(pending.version);
       await rm(this.file('pending.json'), { force: true });
       await rm(this.file('apply.pid'), { force: true });
     }
     await rm(this.file('skipped'), { force: true });
     await this.removeDownloads();
+    if (!pending) await this.dropFixedSteps();
+  }
+
+  /** The installer's output stays in the update folder; its end goes in the service log, once per update. */
+  private async logInstallTail(version: string): Promise<void> {
+    try {
+      const text = await readTail(this.file('install.log'), INSTALL_LOG_BYTES);
+      const lines = text.split('\n');
+      if (lines.at(-1) === '') lines.pop();
+      if (lines.length === 0) return;
+      const tail = lines.slice(-INSTALL_LOG_LINES);
+      this.deps.log.info(
+        `update: install.log of the update to ${version} (last lines):\n${tail.join('\n')}`,
+      );
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.deps.log.warn(`update: reading install.log: ${errorText(err)}`);
+    }
   }
 
   private async finish(pending: Pending, here: boolean): Promise<void> {
@@ -224,6 +291,66 @@ export class MachineUpdater {
     }
     await this.writeFileAtomic('last.json', JSON.stringify(outcome));
     this.tell(outcome);
+  }
+
+  /**
+   * A step the last update skipped that the owner has put in place by hand since
+   * (running install.sh over SSH, which also restarts this service) stops showing.
+   * Only a check that says so drops a step: one that can't tell keeps the note.
+   */
+  private async dropFixedSteps(): Promise<void> {
+    if (this.memory || (this.deps.platform ?? process.platform) === 'win32') return;
+    const last = this.readLast();
+    if (last?.state !== 'done' || last.skipped.length === 0) return;
+    const still: SkippedStep[] = [];
+    for (const step of last.skipped) {
+      if (!(await this.inPlace(step))) still.push(step);
+    }
+    if (still.length === last.skipped.length) return;
+    const now: UpdateStatus = { ...last, skipped: still };
+    await this.writeFileAtomic('last.json', JSON.stringify(now));
+    this.tell(now);
+  }
+
+  /** The same questions install.sh asks, unattended. */
+  private async inPlace(step: SkippedStep): Promise<boolean> {
+    try {
+      const user = this.deps.user ?? os.userInfo().username;
+      if (step === 'linger') {
+        const r = await this.run('loginctl', ['show-user', user, '-p', 'Linger']);
+        return r.code === 0 && r.stdout.trim() === 'Linger=yes';
+      }
+      // The rule itself, where it can be read. polkit says yes to a user at the
+      // console even without it, and may count this service as that user's session.
+      const dir = this.deps.polkitRulesDir ?? POLKIT_RULES_DIR;
+      try {
+        const text = await readFile(path.join(dir, POLKIT_RULE), 'utf8');
+        // `$(cat …)` in install.sh drops trailing newlines too.
+        return text.replace(/\n+$/, '') === polkitRuleText(user);
+      } catch (err) {
+        const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+        if (
+          missing &&
+          (await access(dir, constants.X_OK).then(
+            () => true,
+            () => false,
+          ))
+        ) {
+          return false;
+        }
+      }
+      // A rule that can't be read: polkit's own answer for this service.
+      const r = await this.run('pkcheck', [
+        '--action-id',
+        'org.freedesktop.login1.power-off',
+        '--process',
+        String(process.pid),
+      ]);
+      return r.code === 0;
+    } catch (err) {
+      this.deps.log.warn(`update: checking the skipped step ${step}: ${errorText(err)}`);
+      return false;
+    }
   }
 
   private async unitActive(version: string): Promise<boolean> {
@@ -282,8 +409,57 @@ export class MachineUpdater {
         path.join(download, folder, windows ? 'install.ps1' : 'install.sh'),
       );
       this.stage(version, 'restarting');
+      this.watchApply(version);
     } catch (err) {
       await this.fail(version, reason, errorText(err));
+    }
+  }
+
+  /**
+   * The apply script restarts this service, so while this service still runs the
+   * script should too. One that is gone (killed, or its unit stopped before it got
+   * to the install's restart) would leave the update reading running for good.
+   */
+  private watchApply(version: string): void {
+    const timer = setTimeout(() => {
+      this.checkApply(version).catch((err: unknown) =>
+        this.deps.log.error(`update: following the apply script: ${errorText(err)}`),
+      );
+    }, this.deps.applyCheckMs ?? APPLY_CHECK_MS);
+    timer.unref();
+  }
+
+  private async checkApply(version: string): Promise<void> {
+    const s = this.memory;
+    if (s?.state !== 'running' || s.version !== version) return;
+    if (this.readPending()?.version !== version) {
+      // The script ended the update itself (a rollback that couldn't stop this
+      // service): its outcome is in last.json.
+      this.memory = undefined;
+      this.tell(this.status());
+      return;
+    }
+    if (!(await this.applyGone(version))) return this.watchApply(version);
+    this.deps.log.error(
+      `update: the apply script for ${version} ended, and this service still runs`,
+    );
+    this.memory = undefined;
+    await this.settle();
+    // An outcome the script wrote itself is the status now; `finish` told its own.
+    if (!this.memory) this.tell(this.status());
+  }
+
+  /** The apply script is known to have ended; anything unclear counts as still at work. */
+  private async applyGone(version: string): Promise<boolean> {
+    try {
+      if ((this.deps.platform ?? process.platform) === 'win32') {
+        const pid = Number(await readFile(this.file('apply.pid'), 'utf8'));
+        return Number.isSafeInteger(pid) && pid > 0 && !isAlive(pid);
+      }
+      const r = await this.run('systemctl', ['--user', 'is-active', unitName(version)]);
+      return r.code !== 0 && ['inactive', 'failed'].includes(r.stdout.trim());
+    } catch {
+      return false;
     }
   }
 
@@ -414,7 +590,7 @@ export class MachineUpdater {
     const tmp = `${target}.${process.pid}.tmp`;
     try {
       await writeFile(tmp, text);
-      await rename(tmp, target);
+      await replaceFile(tmp, target);
     } catch (err) {
       await rm(tmp, { force: true });
       throw err;

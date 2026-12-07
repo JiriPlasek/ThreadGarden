@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -37,7 +38,7 @@ describe('applyArgs', () => {
     updateDir: '/data/update',
   };
 
-  it('passes the script its arguments in order, waiting 90 seconds by default', () => {
+  it('passes the script its arguments in order, waiting 90 seconds for the start and 5 minutes for the install by default', () => {
     expect(applyArgs(given)).toEqual([
       given.installSh,
       '0.7.1',
@@ -45,11 +46,12 @@ describe('applyArgs', () => {
       given.installBase,
       given.updateDir,
       '90',
+      '300',
     ]);
   });
 
-  it('takes another timeout', () => {
-    expect(applyArgs({ ...given, timeoutS: 2 }).at(-1)).toBe('2');
+  it('takes other timeouts', () => {
+    expect(applyArgs({ ...given, timeoutS: 2, installTimeoutS: 3 }).slice(-2)).toEqual(['2', '3']);
   });
 });
 
@@ -118,22 +120,45 @@ describe.skipIf(process.platform === 'win32' || isRoot)('the apply script', () =
 
   afterEach(() => rm(root, { recursive: true, force: true }));
 
-  /** Runs the script with a stub install.sh of the given body. */
-  const apply = async (installBody: string, timeoutS = 2, env: Record<string, string> = {}) => {
+  type Options = { installTimeoutS?: number; from?: string };
+  /** The script's arguments and environment, with a stub install.sh of the given body. */
+  const prepare = async (
+    installBody: string,
+    timeoutS: number,
+    env: Record<string, string>,
+    o: Options,
+  ) => {
     const installSh = join(work, 'install.sh');
     await writeFile(installSh, `#!/bin/sh\n${installBody}\n`);
-    return sh(
-      join(work, 'apply.sh'),
-      applyArgs({
-        installSh,
-        version: '0.7.1',
-        from: '0.7.0',
-        installBase: base,
-        updateDir,
-        timeoutS,
-      }),
-      { HOME: home, BASE: base, UPDATE_DIR: updateDir, LOG: log, SYSTEMCTL: systemctl, ...env },
-    );
+    const args = applyArgs({
+      installSh,
+      version: '0.7.1',
+      from: o.from ?? '0.7.0',
+      installBase: base,
+      updateDir,
+      timeoutS,
+      ...(o.installTimeoutS === undefined ? {} : { installTimeoutS: o.installTimeoutS }),
+    });
+    const vars = {
+      HOME: home,
+      BASE: base,
+      UPDATE_DIR: updateDir,
+      LOG: log,
+      SYSTEMCTL: systemctl,
+      ...env,
+    };
+    return { args, vars };
+  };
+
+  /** Runs the script with a stub install.sh of the given body. */
+  const apply = async (
+    installBody: string,
+    timeoutS = 2,
+    env: Record<string, string> = {},
+    o: Options = {},
+  ) => {
+    const { args, vars } = await prepare(installBody, timeoutS, env, o);
+    return sh(join(work, 'apply.sh'), args, vars);
   };
 
   const calls = async () => (await readFile(log, 'utf8')).split('\n').filter(Boolean);
@@ -210,9 +235,101 @@ describe.skipIf(process.platform === 'win32' || isRoot)('the apply script', () =
     const { code } = await apply(`${SWITCH}\nexit 1`, 2, { SYSTEMCTL_EXIT: '1' });
     expect(code).toBe(1);
     expect(await current()).toBe(join(base, '0.7.0'));
-    expect(await calls()).toEqual(ROLLBACK);
+    // The restart is tried once more.
+    expect(await calls()).toEqual([...ROLLBACK, ROLLBACK.at(-1)]);
     expect(await last()).toEqual(failed('install'));
   });
+
+  it('a restart that fails once is tried again, and one that works is not', async () => {
+    // Fails the first restart only.
+    const flaky = join(root, 'flaky-systemctl');
+    await writeFile(
+      flaky,
+      [
+        '#!/bin/sh',
+        '"$REAL_SYSTEMCTL" "$@"',
+        'case $* in *restart*) ;; *) exit 0 ;; esac',
+        '[ -f "$UPDATE_DIR/restarted" ] && exit 0',
+        ': > "$UPDATE_DIR/restarted"',
+        'exit 1',
+        '',
+      ].join('\n'),
+    );
+    await chmod(flaky, 0o755);
+    const { code } = await apply(`${SWITCH}\nexit 1`, 2, {
+      SYSTEMCTL: flaky,
+      REAL_SYSTEMCTL: systemctl,
+    });
+    expect(code).toBe(1);
+    expect(await calls()).toEqual([...ROLLBACK, ROLLBACK.at(-1)]);
+  });
+
+  it('an install.sh that hangs is stopped after its time limit, and rolled back', async () => {
+    const started = Date.now();
+    const { code } = await apply(`${SWITCH}\nsleep 60`, 2, {}, { installTimeoutS: 1 });
+    expect(code).toBe(1);
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(await current()).toBe(join(base, '0.7.0'));
+    expect(await calls()).toEqual(ROLLBACK);
+    expect(await last()).toEqual(failed('install'));
+  }, 30_000);
+
+  it('a SIGTERM to the unit rolls back rather than leave the install half done', async () => {
+    const { args, vars } = await prepare(
+      `${SWITCH}\n: > "$UPDATE_DIR/installing"\nsleep 60`,
+      2,
+      {},
+      {},
+    );
+    const child = spawn('sh', [join(work, 'apply.sh'), ...args], {
+      env: { PATH: process.env.PATH ?? '', ...vars },
+      stdio: 'ignore',
+    });
+    const exited = new Promise<number | null>((done) => child.on('exit', (c) => done(c)));
+    const marker = join(updateDir, 'installing');
+    const deadline = Date.now() + 20_000;
+    while (!existsSync(marker) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(existsSync(marker)).toBe(true);
+    child.kill('SIGTERM');
+    expect(await exited).toBe(1);
+    expect(await current()).toBe(join(base, '0.7.0'));
+    expect(await calls()).toEqual(ROLLBACK);
+    expect(await last()).toEqual(failed('install'));
+  }, 30_000);
+
+  it('a SIGTERM while it waits for the start rolls back with start', async () => {
+    // install.sh returns at once and leaves a helper that stops the script well after
+    // that: the script notices an install that ended within a second.
+    const body = `${SWITCH}\n(sleep 5; kill -TERM $PPID) > /dev/null 2>&1 &`;
+    const { code } = await apply(body, 60);
+    expect(code).toBe(1);
+    expect(await current()).toBe(join(base, '0.7.0'));
+    expect(await calls()).toEqual(ROLLBACK);
+    expect(await last()).toEqual(failed('start'));
+  }, 30_000);
+
+  it('a SIGTERM just after the new version said it started keeps the update', async () => {
+    // The machine shuts down a moment after the new service wrote done, before the
+    // script's once-a-second look saw it.
+    const body = `${SWITCH}\n(sleep 3; ${finished(DONE)}; kill -TERM $PPID) > /dev/null 2>&1 &`;
+    const { code } = await apply(body, 60);
+    expect(code).toBe(0);
+    expect(await current()).toBe(join(base, '0.7.1'));
+    expect(await calls()).toEqual([]);
+    expect((await last()).state).toBe('done');
+  }, 30_000);
+
+  it.each(['', '.', '..', 'current'])(
+    'a from of %j is never linked to: current stays at the new version',
+    async (from) => {
+      const { code } = await apply(`${SWITCH}\nexit 1`, 2, {}, { from });
+      expect(code).toBe(1);
+      expect(await current()).toBe(join(base, '0.7.1'));
+      expect(await readFile(unitFile, 'utf8')).toBe('new\n');
+    },
+  );
 
   it('a done left by an earlier update does not count as this one starting', async () => {
     await writeFile(join(updateDir, 'last.json'), `${DONE}\n`);

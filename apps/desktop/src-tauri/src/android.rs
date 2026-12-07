@@ -208,6 +208,7 @@ mod tests {
                 id: "m1".into(),
                 name: "Desk".into(),
                 address: "127.0.0.1".into(),
+                extra_addresses: Vec::new(),
                 port: 9,
                 fingerprint: "00".into(),
                 cert_der: String::new(),

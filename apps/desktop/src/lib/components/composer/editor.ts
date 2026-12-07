@@ -1,7 +1,11 @@
-import { labelForPaste, tagsIn, type AttachmentsState } from './tags';
+import { labelForPaste, snippetTagsIn, tagsIn, type AttachmentsState, type Tag } from './tags';
 
 export type EditorSelection = { start: number; end: number };
-export type EditorSnapshot = EditorSelection & { text: string };
+/**
+ * What undo returns to. `attachments`: the registry the text's tags meant then, so
+ * undoing a recalled message brings back the draft's own images and pastes.
+ */
+export type EditorSnapshot = EditorSelection & { text: string; attachments?: AttachmentsState };
 
 /** No HTML from the clipboard is ever inserted into the editor. */
 export const editorText = (node: Node): string => {
@@ -52,13 +56,16 @@ export const setEditorSelection = (el: HTMLElement, start: number, end = start):
   selection?.addRange(range);
 };
 
-export const attachedTags = (text: string, attachments: AttachmentsState) =>
-  tagsIn(text).filter(
+export const attachedTags = (text: string, attachments: AttachmentsState): Tag[] => {
+  const tags = tagsIn(text).filter(
     (tag) =>
       tag.kind === 'image' ||
       (attachments.pastes[tag.number] &&
         tag.label === labelForPaste(tag.number, attachments.pastes[tag.number]!)),
   );
+  const snippets = snippetTagsIn(text, attachments);
+  return snippets.length === 0 ? tags : [...tags, ...snippets].sort((a, b) => a.start - b.start);
+};
 
 export const wholeChips = (
   text: string,
@@ -119,7 +126,17 @@ export class EditorHistory {
     this.redoStack = [];
   };
   undo = (current: EditorSnapshot): EditorSnapshot | undefined => {
-    const previous = this.undoStack.pop();
+    let previous = this.undoStack.pop();
+    // A step that changes nothing (a recall browsed back to where it began) is skipped; it
+    // leaves no redo either, as redoing it would change nothing.
+    while (
+      previous &&
+      previous.text === current.text &&
+      previous.attachments === current.attachments &&
+      this.undoStack.length > 0
+    ) {
+      previous = this.undoStack.pop();
+    }
     if (previous) this.redoStack.push(current);
     return previous;
   };

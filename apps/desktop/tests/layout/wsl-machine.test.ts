@@ -12,6 +12,7 @@ import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import type { AppState } from '../../src/lib/state/context';
 import type { FakeServer } from '../service/fake-ws';
 import { M1, setupTwoMachines } from './harness';
+import { showCategory } from '../settings/category';
 
 vi.setConfig({ testTimeout: 15_000 });
 
@@ -75,6 +76,7 @@ const card = async (env: Awaited<ReturnType<typeof start>>) => {
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
   const settings = await screen.findByRole('dialog', { name: /^settings$/i });
+  await showCategory(settings, 'Machines');
   return within(settings).getByRole('group', { name: 'Ubuntu PC' });
 };
 

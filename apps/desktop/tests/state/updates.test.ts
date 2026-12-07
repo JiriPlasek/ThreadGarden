@@ -25,6 +25,9 @@ const handle = (
     calls.push('install');
     if (opts.failInstall) throw new Error('installer refused');
   },
+  close: async () => {
+    calls.push(`close ${version}`);
+  },
 });
 
 /** A fake updater: `next` is what the next check finds (a version, null, or an error). */
@@ -43,6 +46,7 @@ const fakeUpdater = (calls: Calls, kind: InstallKind = 'windows') => {
   const updater: Updater = {
     check: async () => {
       state.checks++;
+      await (state as { gate?: Promise<void> }).gate;
       if (state.next instanceof Error) throw state.next;
       return state.next === null
         ? null
@@ -82,7 +86,13 @@ afterEach(() => {
 });
 
 const start = async (
-  opts: { kind?: InstallKind; stored?: Record<string, unknown>; failStop?: boolean } = {},
+  opts: {
+    kind?: InstallKind;
+    stored?: Record<string, unknown>;
+    failStop?: boolean;
+    /** Unsaved files: the answer to "Update with unsaved files?". */
+    confirmQuit?: () => true | Promise<boolean>;
+  } = {},
 ) => {
   const calls: Calls = [];
   const { updater, state } = fakeUpdater(calls, opts.kind);
@@ -99,10 +109,94 @@ const start = async (
     restoreLocalService: async () => {
       calls.push('restoreLocalService');
     },
+    confirmQuit: opts.confirmQuit,
   });
   await flush();
   return { calls, state, api };
 };
+
+describe('UpdatesState: the update found by a check', () => {
+  it('is closed when a later check replaces it, or finds nothing, and on dispose', async () => {
+    const { calls, state } = await start();
+    state.next = '0.4.0';
+    await updates.check();
+    state.next = '0.4.1';
+    await updates.check();
+    expect(calls).toEqual(['close 0.4.0']);
+    state.next = null;
+    await updates.check();
+    expect(calls).toEqual(['close 0.4.0', 'close 0.4.1']);
+    state.next = '0.4.2';
+    await updates.check();
+    updates.dispose();
+    await flush();
+    expect(calls).toEqual(['close 0.4.0', 'close 0.4.1', 'close 0.4.2']);
+  });
+
+  it('a check that answers mid-install leaves the update being installed alone', async () => {
+    const { calls, state } = await start();
+    state.next = '0.4.0';
+    await updates.check();
+    // A check by hand goes out while 0.4.0 is on show…
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    const check = state as unknown as { gate?: Promise<void> };
+    check.gate = slow;
+    state.next = '0.4.1';
+    const checking = updates.check({ manual: true });
+    // …and Restart to update is pressed before it answers.
+    const installing = updates.install();
+    answer();
+    await checking;
+    await installing;
+    expect(calls).toContain('install');
+    expect(calls).not.toContain('close 0.4.0');
+    // What the late check found is not kept: it's closed at once.
+    expect(calls).toContain('close 0.4.1');
+  });
+
+  it('a check that fails mid-download leaves the download going', async () => {
+    const { state } = await start();
+    state.next = '0.4.0';
+    await updates.check();
+    let answer!: () => void;
+    (state as unknown as { gate?: Promise<void> }).gate = new Promise<void>(
+      (resolve) => (answer = resolve),
+    );
+    state.next = new Error('offline');
+    const checking = updates.check({ manual: true });
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => (release = resolve));
+    const realStop = updates as unknown as { deps: { stopLocalService: () => Promise<void> } };
+    const stop = realStop.deps.stopLocalService;
+    realStop.deps.stopLocalService = async () => {
+      await holding;
+      await stop();
+    };
+    const installing = updates.install();
+    await flush();
+    answer();
+    await checking;
+    expect(updates.phase).toBe('ready');
+    expect(updates.lastError).toBeNull();
+    release();
+    await installing;
+  });
+
+  it('is kept when a check fails, and while it downloads or installs', async () => {
+    const { calls, state } = await start();
+    state.next = '0.4.0';
+    await updates.check();
+    state.next = new Error('offline');
+    await updates.check();
+    expect(calls).toEqual([]);
+    const installing = updates.install();
+    state.next = '0.4.1';
+    await updates.check();
+    await installing;
+    expect(calls.filter((c) => c.startsWith('close'))).toEqual([]);
+  });
+});
 
 describe('UpdatesState', () => {
   it('checks 10 s after start, then every 6 hours', async () => {
@@ -192,6 +286,17 @@ describe('UpdatesState', () => {
     await updates.install();
     expect(calls).toEqual(['download', 'stopLocalService', 'restoreLocalService']);
     expect(updates.lastError).toBe("The update couldn't be installed. Threadgarden is unchanged.");
+    expect(updates.phase).toBe('available');
+  });
+
+  it('asks first when files are unsaved: No leaves everything as it was', async () => {
+    const confirmQuit = vi.fn(async () => false);
+    const { calls, state } = await start({ confirmQuit });
+    state.next = '0.4.0';
+    await updates.check();
+    await updates.install();
+    expect(confirmQuit).toHaveBeenCalledOnce();
+    expect(calls.some((c) => c.startsWith('download') || c === 'stopLocalService')).toBe(false);
     expect(updates.phase).toBe('available');
   });
 

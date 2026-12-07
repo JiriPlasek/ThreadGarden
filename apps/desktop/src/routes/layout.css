@@ -41,6 +41,7 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
+  --link: oklch(48.8% 0.243 264.376);
 }
 
 [data-theme='dark'] {
@@ -75,11 +76,97 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+  --link: oklch(70.7% 0.165 254.624);
+}
+
+/*
+ * Tokens every look has, the same in the light and the dark theme. The
+ * built-in styles keep what the components drew before these tokens: the
+ * bars were `bg-muted/40` on the page's tokens, the chat list the page
+ * background, and status and diff colours Tailwind's amber (needs you),
+ * emerald (working, success), blue (your turn) and red (danger), in the
+ * shades the components use. Named themes set their own (themes.css).
+ */
+:root,
+[data-theme] {
+  --bar: color-mix(in oklab, var(--muted) 40%, transparent);
+  --bar-foreground: var(--foreground);
+  --bar-muted-foreground: var(--muted-foreground);
+  --bar-border: var(--border);
+  --bar-accent: var(--accent);
+  --bar-accent-foreground: var(--accent-foreground);
+  --list: var(--background);
+  --needs-you-200: oklch(92.4% 0.12 95.746);
+  --needs-you-300: oklch(87.9% 0.169 91.605);
+  --needs-you-400: oklch(82.8% 0.189 84.429);
+  --needs-you-500: oklch(76.9% 0.188 70.08);
+  --needs-you-600: oklch(66.6% 0.179 58.318);
+  --needs-you-700: oklch(55.5% 0.163 48.998);
+  --needs-you-800: oklch(47.3% 0.137 46.201);
+  --needs-you-900: oklch(41.4% 0.112 45.904);
+  --needs-you-950: oklch(27.9% 0.077 45.635);
+  --working-300: oklch(84.5% 0.143 164.978);
+  --working-400: oklch(76.5% 0.177 163.223);
+  --working-500: oklch(69.6% 0.17 162.48);
+  --working-600: oklch(59.6% 0.145 163.225);
+  --working-700: oklch(50.8% 0.118 165.612);
+  --working-800: oklch(43.2% 0.095 166.913);
+  --success-100: oklch(95% 0.052 163.051);
+  --success-400: oklch(76.5% 0.177 163.223);
+  --success-500: oklch(69.6% 0.17 162.48);
+  --success-600: oklch(59.6% 0.145 163.225);
+  --success-700: oklch(50.8% 0.118 165.612);
+  --success-950: oklch(26.2% 0.051 172.552);
+  --your-turn-400: oklch(70.7% 0.165 254.624);
+  --your-turn-500: oklch(62.3% 0.214 259.815);
+  --your-turn-600: oklch(54.6% 0.245 262.881);
+  --danger-100: oklch(93.6% 0.032 17.717);
+  --danger-400: oklch(70.4% 0.191 22.216);
+  --danger-500: oklch(63.7% 0.237 25.331);
+  --danger-700: oklch(50.5% 0.213 27.518);
+  --danger-950: oklch(25.8% 0.092 26.042);
 }
 
 @theme inline {
   /* --font-ui is set by the interface font setting (themes.css); Inter otherwise. */
   --font-sans: var(--font-ui, 'Inter Variable', sans-serif);
+  --color-bar: var(--bar);
+  --color-bar-foreground: var(--bar-foreground);
+  --color-bar-muted-foreground: var(--bar-muted-foreground);
+  --color-bar-border: var(--bar-border);
+  --color-bar-accent: var(--bar-accent);
+  --color-bar-accent-foreground: var(--bar-accent-foreground);
+  --color-list: var(--list);
+  --color-link: var(--link);
+  --color-needs-you-200: var(--needs-you-200);
+  --color-needs-you-300: var(--needs-you-300);
+  --color-needs-you-400: var(--needs-you-400);
+  --color-needs-you-500: var(--needs-you-500);
+  --color-needs-you-600: var(--needs-you-600);
+  --color-needs-you-700: var(--needs-you-700);
+  --color-needs-you-800: var(--needs-you-800);
+  --color-needs-you-900: var(--needs-you-900);
+  --color-needs-you-950: var(--needs-you-950);
+  --color-working-300: var(--working-300);
+  --color-working-400: var(--working-400);
+  --color-working-500: var(--working-500);
+  --color-working-600: var(--working-600);
+  --color-working-700: var(--working-700);
+  --color-working-800: var(--working-800);
+  --color-success-100: var(--success-100);
+  --color-success-400: var(--success-400);
+  --color-success-500: var(--success-500);
+  --color-success-600: var(--success-600);
+  --color-success-700: var(--success-700);
+  --color-success-950: var(--success-950);
+  --color-your-turn-400: var(--your-turn-400);
+  --color-your-turn-500: var(--your-turn-500);
+  --color-your-turn-600: var(--your-turn-600);
+  --color-danger-100: var(--danger-100);
+  --color-danger-400: var(--danger-400);
+  --color-danger-500: var(--danger-500);
+  --color-danger-700: var(--danger-700);
+  --color-danger-950: var(--danger-950);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -155,6 +242,68 @@
   }
 }
 
+/*
+ * The tab bar and the running agents bar: their own colours, and inside them
+ * muted text, borders and the hover and selection tint follow the bar's (the
+ * open tab sets the chat's background and text itself).
+ */
+@layer components {
+  .bar {
+    background-color: var(--bar);
+    color: var(--bar-foreground);
+    border-color: var(--bar-border);
+    --muted-foreground: var(--bar-muted-foreground);
+    --border: var(--bar-border);
+    --accent: var(--bar-accent);
+    --accent-foreground: var(--bar-accent-foreground);
+  }
+}
+
+/*
+ * A sideways strip with more to scroll (the tabs, the running agents): that side
+ * fades out. `dragScroll` sets the data attributes; a drag shows the grabbing hand,
+ * and a tab or chip being moved is marked `data-moving`.
+ */
+@layer components {
+  .scroll-fade[data-scroll-start] {
+    mask-image: linear-gradient(to right, transparent, #000 1rem);
+  }
+  .scroll-fade[data-scroll-end] {
+    mask-image: linear-gradient(to left, transparent, #000 1rem);
+  }
+  .scroll-fade[data-scroll-start][data-scroll-end] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 1rem,
+      #000 calc(100% - 1rem),
+      transparent
+    );
+  }
+  .scroll-fade[data-dragging],
+  .scroll-fade[data-dragging] * {
+    cursor: grabbing;
+    user-select: none;
+  }
+  /* A tab or chip being dragged to a new place looks lifted (inset: the strip clips outside). */
+  .scroll-fade [data-moving] {
+    position: relative;
+    z-index: 1;
+    background-color: var(--background);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    opacity: 0.85;
+  }
+  .scroll-fade li[data-moving] {
+    border-radius: 0.25rem;
+  }
+  /* A tab dragged between editor groups (`TabDrag`): the grabbing hand everywhere, no text picked. */
+  [data-tab-dragging],
+  [data-tab-dragging] * {
+    cursor: grabbing !important;
+    user-select: none;
+  }
+}
+
 /* Chat markdown (rendered by src/lib/markdown.ts): dense, readable, theme-aware. */
 @layer components {
   .md {
@@ -194,7 +343,15 @@
     @apply my-0.5;
   }
   .md a {
-    @apply text-blue-700 underline underline-offset-2 dark:text-blue-400;
+    @apply text-link underline underline-offset-2;
+  }
+  /* Paths of the chat's files (Claude in Threadgarden): a quieter dotted underline. */
+  .md a.file-link,
+  a.file-link {
+    @apply text-link decoration-dotted underline underline-offset-2;
+  }
+  .md a.file-link code {
+    @apply text-link;
   }
   .md blockquote {
     @apply text-muted-foreground border-l-2 pl-3;
@@ -241,6 +398,34 @@
 }
 
 /*
+ * The file editor's syntax colours: src/lib/editor/palette.ts sets both
+ * themes' on the editor (`--code-light-*`, `--code-dark-*`); the theme shown
+ * picks one, so a change of look or theme carries through at once.
+ */
+@layer components {
+  .code-colors {
+    --code-foreground: var(--code-light-foreground);
+    --code-comment: var(--code-light-comment);
+    --code-keyword: var(--code-light-keyword);
+    --code-string: var(--code-light-string);
+    --code-number: var(--code-light-number);
+    --code-function: var(--code-light-function);
+    --code-type: var(--code-light-type);
+    --code-property: var(--code-light-property);
+  }
+  [data-theme='dark'] .code-colors {
+    --code-foreground: var(--code-dark-foreground);
+    --code-comment: var(--code-dark-comment);
+    --code-keyword: var(--code-dark-keyword);
+    --code-string: var(--code-dark-string);
+    --code-number: var(--code-dark-number);
+    --code-function: var(--code-dark-function);
+    --code-type: var(--code-dark-type);
+    --code-property: var(--code-dark-property);
+  }
+}
+
+/*
  * The phone (`data-phone`, set by PhoneShell): every control is a touch target
  * of at least 44 px. Unlayered, so it wins over the utilities' fixed sizes.
  */
@@ -263,4 +448,9 @@
 :root[data-phone] label:has(> input:is([type='checkbox'], [type='radio'])) {
   min-height: 44px;
   align-items: center;
+}
+
+/* The Files panel's tree rows are touch targets on the phone too. */
+:root[data-phone] [data-files-panel] [role='treeitem']:not([aria-disabled='true']) {
+  min-height: 44px;
 }

@@ -14,6 +14,7 @@ import { pairWithMachine } from '../../src/machine/pairing-client.js';
 import { createSwitch } from '../../src/power/switch.js';
 import {
   MOCK_FORGET_MOVES,
+  MOCK_SAMPLE_PROJECT,
   PHONE_NAME,
   REMOTE_MACHINE_NAME,
   refusedByThePhone,
@@ -145,7 +146,7 @@ describe('mock service', () => {
       3,
     );
   }, 30_000);
-  it('"agent" runs a subagent task to completion; "server" keeps a shell task until stopped', async () => {
+  it('"agent" runs a subagent task to completion; "server" keeps a shell task until stopped; "showcase" shows code and an edit', async () => {
     mock = await startMockService({
       sessions: 2,
       projects: 1,
@@ -226,7 +227,28 @@ describe('mock service', () => {
     expect(tasksOf(server.sessionId)?.[0]?.status).toBe('running');
     await c.call('chat.stopTask', { sessionId: server.sessionId, taskId: opened.tasks[0]!.taskId });
     await eventually(() => tasksOf(server.sessionId)?.[0]?.status === 'stopped', 5_000);
-  }, 30_000);
+
+    // "showcase": a reply with a code block, then a file edit (the theme screenshots use it).
+    const showcase = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: '/work',
+      text: 'showcase the colours',
+    });
+    await c.waitFor(chatStatus(showcase.sessionId, 'idle'), 15_000);
+    const shown = itemsOf(c.events, showcase.sessionId);
+    const texts = shown
+      .filter((i) => i.kind === 'assistantText')
+      .map((i) => (i as { markdown: string }).markdown);
+    expect(texts.some((t) => /```ts\n[\s\S]+\n```/.test(t))).toBe(true);
+    expect(shown.find((i) => i.kind === 'toolCall')).toMatchObject({
+      name: 'Edit',
+      status: 'ok',
+      input: {
+        file_path: expect.stringMatching(/\.ts$/),
+        old_string: expect.any(String),
+        new_string: expect.any(String),
+      },
+    });
+  }, 45_000);
 
   it('v1.3 B: shows usage from the start; "limit" refuses turns until the reset', async () => {
     mock = await startMockService({
@@ -522,6 +544,83 @@ describe('mock service --remote (v1.4)', () => {
   });
 });
 
+describe("mock service --remote: a device socket's hello names its events", () => {
+  it('an alert link gets the alerts of a busy turn, not its streamed output', async () => {
+    mock = await startMockService({
+      remote: { port: 0, pairingCode: 'TEST-TEST-TEST' },
+      sessions: 3,
+      installSignalHandlers: false,
+    });
+    const c = (client = await TestClient.connect(mock.svc.port, mock.svc.token));
+    const { token } = await pairWithMachine({
+      address: '127.0.0.1',
+      port: mock.svc.remote!.port,
+      code: 'TEST-TEST-TEST',
+      deviceName: 'Phone',
+    });
+    /** A device socket that said hello (with `events`, or without), and what it received. */
+    const device = async (events?: string[]) => {
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const s = new WebSocket(
+          `wss://127.0.0.1:${mock!.svc.remote!.port}`,
+          [`threadgarden-device.${token}`],
+          { rejectUnauthorized: false },
+        );
+        s.once('open', () => resolve(s));
+        s.once('error', reject);
+      });
+      const got = { bytes: 0, events: [] as string[], answers: new Map<number, unknown>() };
+      ws.on('message', (d) => {
+        const text = String(d);
+        const m = JSON.parse(text) as { id?: number; event?: string };
+        if (m.event === undefined) got.answers.set(m.id!, m);
+        else {
+          got.bytes += Buffer.byteLength(text);
+          got.events.push(m.event);
+        }
+      });
+      ws.send(JSON.stringify({ id: 1, method: 'hello', params: { ...HELLO, events } }));
+      await eventually(async () => got.answers.has(1));
+      return { ws, got };
+    };
+    const alerts = await device(['needsYou', 'chatFinished']);
+    const screen = await device();
+
+    // A busy turn: streamed text, a permission request, a tool call, more text.
+    const chat = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: REMOTE_PROJECT_PATH,
+      text: 'check perm please',
+    });
+    await c.waitFor(chatStatus(chat.sessionId, 'needsYou'), 10_000);
+    const req = itemsOf(c.events, chat.sessionId).find((i) => i.kind === 'permissionRequest') as {
+      requestId: string;
+    };
+    await c.call('chat.respond', {
+      sessionId: chat.sessionId,
+      requestId: req.requestId,
+      decision: 'allow',
+    });
+    await c.waitFor(chatStatus(chat.sessionId, 'idle'), 10_000);
+    await eventually(async () => alerts.got.events.includes('chatFinished'), 5_000);
+    // A round trip on each: whatever was sent before it has arrived.
+    for (const d of [alerts, screen]) {
+      d.ws.send(JSON.stringify({ id: 2, method: 'machine.get', params: {} }));
+      await eventually(async () => d.got.answers.has(2));
+    }
+
+    expect(alerts.got.events).toEqual(['needsYou', 'chatFinished']);
+    expect(screen.got.events).toEqual(expect.arrayContaining(['chat.items', 'chat.status']));
+    expect(screen.got.events).toEqual(expect.arrayContaining(['needsYou', 'chatFinished']));
+    // Most of a busy turn is streamed output the alert link no longer gets.
+    expect(alerts.got.bytes * 10).toBeLessThan(screen.got.bytes);
+    console.info(
+      `busy mock turn: ${screen.got.bytes} bytes of events without the list, ${alerts.got.bytes} with it`,
+    );
+    alerts.ws.close();
+    screen.ws.close();
+  }, 30_000);
+});
+
 describe('mock service: updating a machine (protocol 10)', () => {
   type Progress = {
     state: string;
@@ -719,6 +818,7 @@ describe('mock service: a machine that is away', () => {
       id: paired.machine.id,
       name: paired.machine.name,
       address: '127.0.0.1',
+      addresses: ['127.0.0.1'],
       port: mock.svc.remote!.port,
       certPem: paired.certPem,
       fingerprint: paired.fingerprint,
@@ -1218,4 +1318,65 @@ describe('mock service: signing in to Claude (protocol 14)', () => {
     );
     expect(lines()).toHaveLength(1);
   }, 30_000);
+});
+
+describe('mock service: files in a chat', () => {
+  it('gives the chats of proj-47 a real sample project with edits and a git change', async () => {
+    mock = await startMockService({
+      sessions: 100,
+      projects: 50,
+      bigSessionMessages: 0,
+      port: await freePort(),
+      token: 'mock-token',
+      installSignalHandlers: false,
+    });
+    const root = mock.sampleProject;
+    expect(root).toBeDefined();
+    expect(root!.replace(/\\/g, '/')).toMatch(/\/proj-47$/);
+    const c = (client = await TestClient.connect(mock.svc.port, 'mock-token'));
+    await c.call('hello', HELLO);
+    type Listing = { entries: { name: string; kind: string; ignored: boolean }[] };
+    const top = await c.call<Listing>('files.list', { sessionId: 'session-47', path: '' });
+    const ignored = Object.fromEntries(top.entries.map((e) => [e.name, e.ignored]));
+    expect(ignored).toMatchObject({
+      src: false,
+      assets: false,
+      notes: false,
+      dist: true,
+      'debug.log': true,
+      'package.json': false,
+    });
+    expect(
+      await c.call('files.read', { sessionId: 'session-47', path: 'notes/windows.txt' }),
+    ).toMatchObject({ kind: 'text', eol: 'crlf' });
+    expect(
+      await c.call('files.read', { sessionId: 'session-47', path: 'assets/logo.png' }),
+    ).toMatchObject({ kind: 'image', mime: 'image/png' });
+
+    type Changes = {
+      edited: { path: string }[];
+      sinceStart: { files: { path: string; change: string }[] } | null;
+    };
+    const changes = await c.call<Changes>('files.changes', { sessionId: 'session-47' });
+    // Only greet.ts's edit is on disk: math.ts is as it was, not listed.
+    expect(changes.edited.map((f) => f.path)).toEqual(['src/greet.ts']);
+    expect(changes.sinceStart?.files).toEqual([
+      expect.objectContaining({ path: 'src/greet.ts', change: 'modified' }),
+    ]);
+    const other = await c.call<Changes>('files.changes', { sessionId: 'session-97' });
+    // Its README.md edit isn't on disk: the file is as it was, not listed.
+    expect(other.edited).toEqual([]);
+    expect(
+      await c.call('files.baseline', {
+        sessionId: 'session-47',
+        path: 'src/greet.ts',
+        source: 'edited',
+      }),
+    ).toMatchObject({ kind: 'text', content: expect.stringContaining('(name: string): string') });
+    // How the desktop's e2e finds it.
+    expect(await c.call(MOCK_SAMPLE_PROJECT, {})).toEqual({
+      path: root,
+      sessionIds: ['session-47', 'session-97'],
+    });
+  }, 60_000);
 });

@@ -1,6 +1,15 @@
 <script lang="ts">
   import * as Dialog from '#lib/components/ui/dialog/index.js';
-  import { SHORTCUT_GROUPS, formatCombos, shortcutsFor } from '#lib/shortcuts.js';
+  import {
+    SHORTCUT_GROUPS,
+    cachedLayout,
+    combosFor,
+    formatCombos,
+    onLayout,
+    readLayout,
+    shortcutsFor,
+    type Shortcut,
+  } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
 
   /**
@@ -8,8 +17,24 @@
    * Ctrl/Cmd+/ anywhere, `?` outside text fields, the quick switcher's
    * "Keyboard shortcuts" command and the settings dialog; never over another
    * dialog. The composer rows follow the "Enter sends the message" setting.
+   * The editor's keys are physical keys: named as the keyboard layout types
+   * them where the webview can tell (Ctrl+- for Ctrl+/ on a Czech layout).
+   * On Windows punctuation keys go by virtual-key code, as in VS Code there,
+   * and are named the way VS Code names them (Ctrl+´ on Czech; `onLayout`).
    */
   const { interaction, settings } = useApp();
+
+  // The last layout read names the keys until the webview reads it again.
+  let layout = $state.raw<ReadonlyMap<string, string> | null>(cachedLayout());
+  $effect(() => {
+    if (!interaction.shortcutsOpen) return;
+    void readLayout().then((m) => {
+      if (m) layout = m;
+    });
+  });
+
+  const keysOf = (s: Shortcut): string[] =>
+    formatCombos(combosFor(s).map((c) => (s.group === 'Editor' ? onLayout(c, layout) : c)));
 
   const groups = $derived.by(() => {
     const list = shortcutsFor({ enterToSend: settings.value.enterToSend });
@@ -76,7 +101,7 @@
                 <tr class="border-b last:border-b-0">
                   <td class="py-1.5 pr-3 align-top">{s.description}</td>
                   <td class="py-1 text-right align-top whitespace-nowrap">
-                    {#each formatCombos(s.combos) as keys, i (keys)}
+                    {#each keysOf(s) as keys, i (keys)}
                       {#if i > 0}<span class="text-muted-foreground mx-1 text-xs">or</span>{/if}
                       <kbd
                         class="bg-muted text-foreground inline-block min-w-6 rounded border border-b-2 px-1.5 text-center font-sans text-xs leading-5"

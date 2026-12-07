@@ -3,9 +3,11 @@
   import type { UsageWindow } from '@threadgarden/protocol';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
   import { agoText, clockTime, percentText, resetText } from '#lib/format/usage.js';
+  import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import { sortWindows, windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
   import { cn } from '#lib/utils.js';
+  import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
 
   /**
    * v1.3 B "Usage" (spec §3): one bar per known window — 5-hour, weekly,
@@ -46,6 +48,7 @@
       const detail = noLimits ? (kindText ? kindText : null) : plan;
       return {
         key: e.key,
+        codex: a?.runtime === 'codex',
         title: showRuntime ? `${a?.runtime === 'codex' ? 'Codex' : 'Claude'} · ${title}` : title,
         heading: `${showRuntime ? `${a?.runtime === 'codex' ? 'Codex' : 'Claude'} · ` : ''}${detail ? `${title} · ${detail}` : title}`,
         // An email names the account; its machines then sit beside it.
@@ -102,8 +105,14 @@
       <!-- min-w-0: the dialog is a grid, whose column would otherwise grow to a long name. -->
       <section class="flex min-w-0 flex-col gap-3" aria-label={section.title}>
         <div class="flex flex-col gap-0.5">
-          <div class="flex items-baseline gap-2 text-sm">
-            <h3 class="min-w-0 flex-1 truncate font-semibold" title={section.heading}>
+          <div class="flex items-center gap-2 text-sm">
+            <!-- The logo the account's chip in the bottom strip shows. -->
+            <ProviderIcon codex={section.codex} decorative />
+            <!-- A phone has no hover for the title, in either orientation: there it wraps. -->
+            <h3
+              class={cn('min-w-0 flex-1 font-semibold', isPhone ? 'wrap-anywhere' : 'truncate')}
+              title={section.heading}
+            >
               {section.heading}
             </h3>
             {#if section.asOf !== undefined}
@@ -141,8 +150,8 @@
                       class={cn(
                         'text-xs font-medium',
                         status === 'rejected'
-                          ? 'text-red-700 dark:text-red-400'
-                          : 'text-amber-700 dark:text-amber-400',
+                          ? 'text-danger-700 dark:text-danger-400'
+                          : 'text-needs-you-700 dark:text-needs-you-400',
                       )}>{STATUS_TEXT[status]}</span
                     >
                   {/if}
@@ -164,9 +173,9 @@
                     class={cn(
                       'h-full rounded-full',
                       status === 'rejected'
-                        ? 'bg-red-500'
+                        ? 'bg-danger-500'
                         : status === 'allowed_warning' || pct >= 80
-                          ? 'bg-amber-500'
+                          ? 'bg-needs-you-500'
                           : 'bg-primary',
                     )}
                     style:width="{pct}%"

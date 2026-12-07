@@ -10,10 +10,18 @@ import { openDb } from '../src/history/db.js';
 import { PairedMachines } from '../src/machine/paired-machines.js';
 import { createLogger } from '../src/logger.js';
 import { SessionHost } from '../src/chat/session-host.js';
-import { startService, type ServiceHandle } from '../src/main.js';
+import { AlreadyRunningError, startService, type ServiceHandle } from '../src/main.js';
 import type { ClaudeFound } from '../src/sdk/claude-path.js';
 import { generateCorpus } from '../src/testing/corpus.js';
 import { fakePtyFactory } from '../src/testing/fake-pty.js';
+
+/**
+ * Waits for a condition the service reaches on its own (a listener starting, a file
+ * rewritten). The listener start needs a TLS handshake and disk writes, which on a loaded
+ * machine take far longer than `expect.poll`'s 1 s default; the wait ends as soon as the
+ * condition holds, so the long limit only matters when something is really wrong.
+ */
+const poll = <T>(fn: () => T | Promise<T>) => expect.poll(fn, { timeout: 20_000 });
 
 let dir: string;
 beforeEach(async () => {
@@ -98,10 +106,20 @@ describe('startService', () => {
         'projects',
         'move',
         'away',
+        'codex-fork',
         'mcp',
         'mcp-config',
+        'continuation',
         'claude-login',
         'shell',
+        'title-suggest',
+        'files',
+        'files-format',
+        'files-resolve',
+        'files-definition',
+        'files-blame',
+        'files-manage',
+        'git',
       ],
     });
     const renamed = (await rpc(svc.port, svc.token, 'machine.rename', { name: ' Den ' })) as {
@@ -360,26 +378,48 @@ describe('startService', () => {
 
   it('refuses a second instance on the same data dir', async () => {
     const svc = await startService({ dataDir: dir, installSignalHandlers: false });
-    await expect(startService({ dataDir: dir, installSignalHandlers: false })).rejects.toThrow(
-      /already running/,
-    );
+    const second = startService({ dataDir: dir, installSignalHandlers: false });
+    await expect(second).rejects.toThrow(/already running/);
+    await expect(second).rejects.toBeInstanceOf(AlreadyRunningError);
     await svc.close();
   });
 
-  it('service.shutdown stops the service', async () => {
-    const svc = await startService({ dataDir: dir, installSignalHandlers: false });
+  it('logs its port and pid when it has started', async () => {
+    const infos: string[] = [];
+    const svc = await startService({
+      dataDir: dir,
+      installSignalHandlers: false,
+      logger: { ...quietLogger(), info: (m) => void infos.push(m) },
+    });
+    expect(infos).toContain(`service started on 127.0.0.1:${svc.port} (pid ${process.pid})`);
+    await svc.close();
+  });
+
+  it('service.shutdown stops the service and logs why', async () => {
+    const infos: string[] = [];
+    const svc = await startService({
+      dataDir: dir,
+      installSignalHandlers: false,
+      logger: { ...quietLogger(), info: (m) => void infos.push(m) },
+    });
     const done = new Promise<void>((r) => svc.onClosed(r));
     await rpc(svc.port, svc.token, 'service.shutdown', { stopAll: true });
     await done;
     expect(await readDiscovery(dir)).toBeNull();
+    expect(infos.slice(-2)).toEqual([
+      'stopping: a local client asked it to shut down (service.shutdown)',
+      'stopped',
+    ]);
   });
 
   it('idle-exit timer fires after 30 min with no clients or live sessions', async () => {
     let now = 0;
     const timers: { fn: () => void; at: number }[] = [];
+    const infos: string[] = [];
     const svc = await startService({
       dataDir: dir,
       installSignalHandlers: false,
+      logger: { ...quietLogger(), info: (m) => void infos.push(m) },
       liveCount: () => 0,
       clock: () => now,
       setInterval: (fn) => {
@@ -395,6 +435,7 @@ describe('startService', () => {
     timers[0]!.fn();
     await done;
     expect(await readDiscovery(dir)).toBeNull();
+    expect(infos.slice(-2)).toEqual(['stopping: idle for 30 minutes', 'stopped']);
   });
 
   it('live sessions keep the service alive', async () => {
@@ -602,9 +643,9 @@ describe('startService', () => {
     // An address appears: the listener starts there.
     addresses = ['127.0.0.1'];
     tick();
-    await expect.poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
+    await poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
     const first = svc.remote!.port;
-    await expect.poll(async () => (await discovered())?.remoteAddresses).toEqual(['127.0.0.1']);
+    await poll(async () => (await discovered())?.remoteAddresses).toEqual(['127.0.0.1']);
     expect((await discovered())?.remotePort).toBe(first);
     const ws = await openTlsAt('127.0.0.1', first, device);
     expect(await tlsCall(ws, 'machine.get', {})).toMatchObject({ result: { headless: true } });
@@ -613,13 +654,13 @@ describe('startService', () => {
     const dropped = new Promise((r) => ws.once('close', r));
     addresses = ['::1'];
     tick();
-    await expect.poll(() => svc.remote?.addresses).toEqual(['::1']);
+    await poll(() => svc.remote?.addresses).toEqual(['::1']);
     await dropped;
     await expect(openTlsAt('127.0.0.1', first, device)).rejects.toThrow();
     const moved = await openTlsAt('::1', svc.remote!.port, device);
     expect(await tlsCall(moved, 'machine.get', {})).toMatchObject({ result: { headless: true } });
     moved.close();
-    await expect.poll(async () => (await discovered())?.remoteAddresses).toEqual(['::1']);
+    await poll(async () => (await discovered())?.remoteAddresses).toEqual(['::1']);
 
     // The same set again: nothing moves.
     const port = svc.remote!.port;
@@ -630,12 +671,131 @@ describe('startService', () => {
     // The addresses vanish: the listener stops and service.json says so.
     addresses = [];
     tick();
-    await expect.poll(() => svc.remote).toBeUndefined();
-    await expect.poll(async () => 'remotePort' in ((await discovered()) ?? {})).toBe(false);
+    await poll(() => svc.remote).toBeUndefined();
+    await poll(async () => 'remotePort' in ((await discovered()) ?? {})).toBe(false);
     expect(await discovered()).toMatchObject({ port: svc.port, token: svc.token });
     await expect(openTlsAt('::1', port, device)).rejects.toThrow();
     await svc.close();
     expect(await discovered()).toBeNull();
+  });
+
+  it('picks up an address that comes seconds after start within seconds, not a minute', async () => {
+    // At boot the service can start before the Wi-Fi has its address.
+    let addresses: string[] = [];
+    let now = 1_000_000;
+    const timers: { fn: () => void; ms: number; handle: NodeJS.Timeout }[] = [];
+    const cleared: unknown[] = [];
+    const svc = await startService({
+      ...headless(),
+      remote: { port: 0, addressSource: () => addresses },
+      clock: () => now,
+      setInterval: (fn, ms) => {
+        const handle = (timers.length + 1) as unknown as NodeJS.Timeout;
+        timers.push({ fn, ms, handle });
+        return handle;
+      },
+      clearInterval: (t) => void cleared.push(t),
+    });
+    expect(svc.remote).toBeUndefined();
+    // The idle tick keeps its minute; a faster one reads the addresses meanwhile.
+    expect(timers.map((t) => t.ms)).toContain(60_000);
+    const fast = timers.find((t) => t.ms <= 5_000)!;
+    expect(fast).toBeDefined();
+
+    // The Wi-Fi gets its address 3 s later: the next fast tick starts the listener.
+    addresses = ['127.0.0.1'];
+    now += 3_000;
+    fast.fn();
+    await poll(() => svc.remote?.addresses).toEqual(['127.0.0.1']);
+    await poll(async () => (await readDiscovery(join(dir, 'data')))?.remoteAddresses).toEqual([
+      '127.0.0.1',
+    ]);
+
+    // Minutes later the fast tick stops itself; the idle tick alone follows from then on.
+    addresses = ['::1'];
+    now += 10 * 60_000;
+    fast.fn();
+    expect(cleared).toContain(fast.handle);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(svc.remote?.addresses).toEqual(['127.0.0.1']);
+    timers.find((t) => t.ms === 60_000)!.fn();
+    await poll(() => svc.remote?.addresses).toEqual(['::1']);
+    await svc.close();
+  });
+
+  it('checks the addresses every few seconds again after a resume from sleep', async () => {
+    let addresses = ['127.0.0.1'];
+    let now = 1_000_000;
+    const timers: { fn: () => void; ms: number; handle: NodeJS.Timeout }[] = [];
+    const cleared: unknown[] = [];
+    const svc = await startService({
+      ...headless(),
+      remote: { port: 0, addressSource: () => addresses },
+      clock: () => now,
+      setInterval: (fn, ms) => {
+        const handle = (timers.length + 1) as unknown as NodeJS.Timeout;
+        timers.push({ fn, ms, handle });
+        return handle;
+      },
+      clearInterval: (t) => void cleared.push(t),
+    });
+    const idle = timers.find((t) => t.ms === 60_000)!;
+    const fastTimers = () => timers.filter((t) => t.ms <= 5_000);
+    expect(fastTimers()).toHaveLength(1);
+    // The first minutes pass (idle ticks every minute); the start's fast check ends.
+    for (let i = 0; i < 4; i++) {
+      now += 60_000;
+      idle.fn();
+    }
+    fastTimers()[0]!.fn();
+    expect(cleared).toContain(fastTimers()[0]!.handle);
+    // Ordinary idle ticks, a minute apart, start nothing.
+    for (let i = 0; i < 5; i++) {
+      now += 60_000;
+      idle.fn();
+    }
+    expect(fastTimers()).toHaveLength(1);
+
+    // The machine sleeps for an hour; the first tick after it is an hour late.
+    addresses = ['::1'];
+    now += 60 * 60_000;
+    idle.fn();
+    expect(fastTimers()).toHaveLength(2);
+    const again = fastTimers()[1]!;
+    // A check already running skips a tick, so the fast ticks go on until it has followed.
+    const followed = () => {
+      again.fn();
+      return svc.remote?.addresses;
+    };
+    await expect.poll(followed).toEqual(['::1']);
+
+    // The Wi-Fi gets its address a few seconds after the resume: the fast check sees it.
+    addresses = ['127.0.0.1'];
+    now += 3_000;
+    await expect.poll(followed).toEqual(['127.0.0.1']);
+
+    // It ends by itself after its minutes.
+    now += 4 * 60_000;
+    again.fn();
+    expect(cleared).toContain(again.handle);
+    await svc.close();
+  });
+
+  it('stops the fast address check when it closes early', async () => {
+    const timers: { ms: number; handle: NodeJS.Timeout }[] = [];
+    const cleared: unknown[] = [];
+    const svc = await startService({
+      ...headless(),
+      remote: { port: 0, addressSource: () => [] },
+      setInterval: (_fn, ms) => {
+        const handle = (timers.length + 1) as unknown as NodeJS.Timeout;
+        timers.push({ ms, handle });
+        return handle;
+      },
+      clearInterval: (t) => void cleared.push(t),
+    });
+    await svc.close();
+    expect(cleared).toEqual(expect.arrayContaining(timers.map((t) => t.handle)));
   });
 
   it('retries a failed listener start on the next tick', async () => {
@@ -659,12 +819,12 @@ describe('startService', () => {
     expect(svc.remote).toBeUndefined();
     expect(errors).toEqual([expect.stringMatching(/listening for devices on 127\.0\.0\.1 failed/)]);
     timers[0]!();
-    await expect.poll(() => errors.length).toBe(2);
+    await poll(() => errors.length).toBe(2);
     expect(svc.remote).toBeUndefined();
     await new Promise<void>((resolve) => blocker.close(() => resolve()));
     timers[0]!();
-    await expect.poll(() => svc.remote?.port).toBe(port);
-    await expect.poll(async () => (await readDiscovery(join(dir, 'data')))?.remotePort).toBe(port);
+    await poll(() => svc.remote?.port).toBe(port);
+    await poll(async () => (await readDiscovery(join(dir, 'data')))?.remotePort).toBe(port);
     await svc.close();
   });
 

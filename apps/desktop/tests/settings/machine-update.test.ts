@@ -14,11 +14,15 @@ import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import * as native from '../../src/lib/native';
 import type { AppState } from '../../src/lib/state/context';
 import { M1, machineInfo, setupTwoMachines } from '../layout/harness';
+import { showCategory } from './category';
 
 vi.setConfig({ testTimeout: 20_000 });
 
 const GUIDE =
   'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#upgrading';
+
+const ARM64_GUIDE =
+  'https://github.com/JiriPlasek/ThreadGarden/blob/main/docs/remote-machines.md#an-arm64-machine';
 
 let apps: AppState[] = [];
 afterEach(() => {
@@ -34,6 +38,7 @@ const start = async (
     canUpdate?: boolean;
     status?: UpdateStatus;
     busy?: number;
+    loops?: number;
   } = {},
 ) => {
   const version = o.version ?? '0.7.0';
@@ -58,7 +63,10 @@ const start = async (
       s.handlers['update.start'] = (p: unknown) => {
         calls.start.push(p);
         const force = (p as { force: boolean }).force;
-        return o.busy && !force ? { started: false, busy: o.busy } : { started: true };
+        if (!o.busy || force) return { started: true };
+        return o.loops === undefined
+          ? { started: false, busy: o.busy }
+          : { started: false, busy: o.busy, loops: o.loops };
       };
     },
   });
@@ -75,6 +83,7 @@ const openSettings = async (env: Pick<Env, 'app' | 'context'>) => {
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
   const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+  await showCategory(dialog, 'Machines');
   return within(within(dialog).getByRole('group', { name: 'Ubuntu PC' }));
 };
 
@@ -154,6 +163,30 @@ describe('Settings → Machines → updating', () => {
     expect(within(prompt).getByText(/working in 1 chat on Ubuntu PC\./)).toBeTruthy();
   });
 
+  it('names the /loops that stop besides the chats Claude is working in', async () => {
+    const env = await start({ busy: 3, loops: 1 });
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    const prompt = await screen.findByRole('alertdialog', { name: 'Update Ubuntu PC now?' });
+    expect(
+      within(prompt).getByText(
+        'Claude is working in 2 chats on Ubuntu PC. Updating restarts Threadgarden there and stops them. 1 /loop will stop too.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('only /loops running: says how many stop', async () => {
+    const env = await start({ busy: 2, loops: 2 });
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    const prompt = await screen.findByRole('alertdialog', { name: 'Update Ubuntu PC now?' });
+    expect(
+      within(prompt).getByText('Updating restarts Threadgarden on Ubuntu PC. 2 /loops will stop.'),
+    ).toBeTruthy();
+    await userEvent.click(within(prompt).getByRole('button', { name: 'Update anyway' }));
+    await waitFor(() => expect(env.calls.start).toHaveLength(2));
+  });
+
   it("This PC's own update adds its line to the prompt", async () => {
     const env = await start({ busy: 2 });
     env.app.updates.available = { version: '9.9.9', notes: null };
@@ -165,6 +198,50 @@ describe('Settings → Machines → updating', () => {
         'This PC has an update too; install it as well so they keep talking.',
       ),
     ).toBeTruthy();
+  });
+
+  it("This PC's own update is named on the card too, pointing to Restart to update", async () => {
+    const env = await start();
+    vi.spyOn(env.app.updates, 'canSelfUpdate', 'get').mockReturnValue(true);
+    const card = await openSettings(env);
+    expect(card.queryByText(/This PC has/)).toBeNull();
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    await waitFor(() =>
+      expect(
+        card.getByText('This PC has 9.9.9 too. Restart to update in the bar at the bottom.'),
+      ).toBeTruthy(),
+    );
+    // One button only: This PC's own is the notice's.
+    expect(card.queryByRole('button', { name: /Restart/ })).toBeNull();
+  });
+
+  it('says Download from the bottom bar when This PC cannot update itself', async () => {
+    const env = await start();
+    vi.spyOn(env.app.updates, 'canSelfUpdate', 'get').mockReturnValue(false);
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    const card = await openSettings(env);
+    expect(
+      card.getByText('This PC has 9.9.9 too. Download it from the bar at the bottom.'),
+    ).toBeTruthy();
+  });
+
+  it('names This PC without a pointer once its notice is dismissed', async () => {
+    const env = await start();
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    vi.spyOn(env.app.updates, 'dismissed', 'get').mockReturnValue(true);
+    const card = await openSettings(env);
+    expect(card.getByText('This PC has 9.9.9 too.')).toBeTruthy();
+  });
+
+  it('has no This PC line when the machine is not offered an update', async () => {
+    const env = await start({ version: '0.7.1' });
+    env.app.updates.available = { version: '9.9.9', notes: null };
+    env.app.updates.phase = 'available';
+    const card = await openSettings(env);
+    expect(card.queryByText(/This PC has/)).toBeNull();
   });
 
   it('stages show in order, then Threadgarden 0.7.1 ✓', async () => {
@@ -186,11 +263,35 @@ describe('Settings → Machines → updating', () => {
     });
     say(running('installing'));
     await card.findByText('Installing…');
+    // The install itself runs until the service goes down for its restart.
     say(running('restarting'));
+    await waitFor(() => expect(env.app.machineUpdates.stage(M1)).toBe('restarting'));
+    expect(card.getByRole('status').textContent).toBe('Installing…');
+    env.remote.drop();
     await card.findByText('Restarting…');
+    // Back, and (as its hello would say) on the new version.
+    await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('on'), { timeout: 10_000 });
     env.app.machines.get(M1)!.version = '0.7.1';
     say({ state: 'done', version: '0.7.1', from: '0.7.0', skipped: [] });
     await card.findByText('Threadgarden 0.7.1 ✓');
+  });
+
+  it('shows Starting… from the press until the machine answers', async () => {
+    const env = await start();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const answer = env.remote.handlers['update.start']!;
+    env.remote.handlers['update.start'] = async (p: unknown) => {
+      await gate;
+      return answer(p);
+    };
+    env.say.status = { state: 'running', version: '0.7.1', from: '0.7.0', stage: 'downloading' };
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    expect((await card.findByRole('status')).textContent).toBe('Starting…');
+    expect(card.queryByRole('button', { name: /Update to/ })).toBeNull();
+    release();
+    await card.findByText('Downloading 0.7.1…');
   });
 
   it('Downloading names the running update, not the latest release', async () => {
@@ -279,6 +380,21 @@ describe('Settings → Machines → updating', () => {
     expect(card.getByText('Turn it on to update')).toBeTruthy();
   });
 
+  it.each([
+    ['locked', 'Pair it again to update'],
+    ['refused', 'Pair it again to update'],
+    ['mismatch', 'Check its address to update'],
+  ] as const)('%s: disabled, with a hint of its own', async (status, hint) => {
+    const env = await start();
+    env.app.machines.get(M1)!.status = status;
+    const card = await openSettings(env);
+    expect((card.getByRole('button', { name: updateButton }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(card.getByText(hint)).toBeTruthy();
+    expect(card.queryByText('Turn it on to update')).toBeNull();
+  });
+
   it('an Off machine with power control shows an enabled Update', async () => {
     const env = await start();
     env.app.machines.get(M1)!.status = 'unreachable';
@@ -324,6 +440,23 @@ describe('Settings → Machines → updating', () => {
     expect(link.getAttribute('href')).toBe(GUIDE);
     await userEvent.click(link);
     expect(open).toHaveBeenCalledWith(GUIDE);
+  });
+
+  it('a self-built arm64 machine says releases have no arm64 build, not "this once"', async () => {
+    const env = await start({ canUpdate: false });
+    const open = vi.spyOn(native, 'openExternal').mockResolvedValue(true);
+    const machine = env.app.machines.get(M1)!;
+    machine.info = { ...machine.info!, arch: 'arm64' };
+    const card = await openSettings(env);
+    expect(card.queryByText(/this once/)).toBeNull();
+    expect(card.queryByRole('button', { name: /Update to/ })).toBeNull();
+    expect(
+      card.getByText("Releases have no arm64 build, so Settings can't update this machine."),
+    ).toBeTruthy();
+    const link = card.getByRole('link', { name: 'How to build it for arm64' });
+    expect(link.getAttribute('href')).toBe(ARM64_GUIDE);
+    await userEvent.click(link);
+    expect(open).toHaveBeenCalledWith(ARM64_GUIDE);
   });
 
   it('a native Windows machine links to its own update instructions', async () => {

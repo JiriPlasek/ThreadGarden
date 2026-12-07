@@ -8,6 +8,7 @@ import {
   type Project,
 } from '@threadgarden/protocol';
 import { expect, vi } from 'vitest';
+import { gitStatuses, wireGit } from '../../src/lib/git/git-status.svelte';
 import { ServiceClient } from '../../src/lib/service/client';
 import { AgentsState } from '../../src/lib/state/agents.svelte';
 import { AnalyticsState } from '../../src/lib/state/analytics.svelte';
@@ -33,6 +34,7 @@ import { UpdatesState } from '../../src/lib/state/updates.svelte';
 import { UsageAccounts } from '../../src/lib/state/usage-accounts.svelte';
 import { UsageStore } from '../../src/lib/state/usage.svelte';
 import { YourTurnState } from '../../src/lib/state/your-turn.svelte';
+import { WorkspacesState, wireWorkspaces } from '../../src/lib/state/workspaces.svelte';
 import { FakeServer, routedImpl } from '../service/fake-ws';
 
 /** This PC's machine id, as the harness's local fake service says in `hello`. */
@@ -196,6 +198,7 @@ const wire = (
     claudeAccounts: new ClaudeAccounts(machines),
     power: new PowerState(),
     away: new AwayState(),
+    workspaces: new WorkspacesState(),
     scopes,
   };
   const chatOptions = { schedule: (cb: () => void) => cb() };
@@ -204,6 +207,10 @@ const wire = (
   wireScope(local, { tabs, agents: app.agents, chats: chatOptions, scopes });
   app.tabs.init(client, { localMachineId: () => local.machineId });
   app.settings.init(client);
+  wireWorkspaces(app.workspaces, { local: client, tabs, scopes, machines, settings });
+  // The app's git status stores (a module's): an earlier test's chats are dropped first.
+  gitStatuses.keep([]);
+  wireGit(gitStatuses, { scopes, machines, tabs });
   app.agents.init(client, { machineId: () => local.machineId });
   // "Restart service" reconnects to whatever the (fake) service connection reports.
   app.lifecycle.init(client, app.agents, app.connection, async (conn) => {
@@ -312,6 +319,8 @@ export const setupTwoMachines = async (
     await vi.waitFor(() => expect(app.machines.get(M1)?.status).toBe('on'));
   const status = o.m1Status ?? 'on';
   if (status !== 'on') {
+    // Locked for good: a 4404 is tried once more with the token handed over again.
+    if (status === 'locked') remote.refuseWith = RELAY_CLOSE.locked;
     remote.drop(RELAY_CLOSE[status]);
     await vi.waitFor(() => expect(app.machines.get(M1)?.status).toBe(status));
   }

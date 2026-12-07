@@ -196,6 +196,35 @@ describe('shortcuts and scrolling', () => {
     expect(app.tabs.open).toEqual([here('s1')]);
   });
 
+  it('Ctrl+Shift+Left and Right move the focused tab, which keeps the focus', async () => {
+    const { app, context } = await setup();
+    for (const id of ['s1', 's2', 's3']) app.tabs.openTab(id);
+    render(TabsBar, { context });
+    const tab = () =>
+      screen.getAllByRole('tab').find((t) => t.getAttribute('data-chat-key') === here('s3'))!;
+    const move = async (key: 'ArrowLeft' | 'ArrowRight') => {
+      await fireEvent.keyDown(tab(), { key, ctrlKey: true, shiftKey: true });
+      await waitFor(() => expect(document.activeElement).toBe(tab()));
+    };
+    tab().focus();
+    await move('ArrowLeft');
+    expect(app.tabs.open).toEqual([here('s1'), here('s3'), here('s2')]);
+    await move('ArrowLeft');
+    expect(app.tabs.open).toEqual([here('s3'), here('s1'), here('s2')]);
+    // The first place is as far as it goes.
+    await move('ArrowLeft');
+    expect(app.tabs.open).toEqual([here('s3'), here('s1'), here('s2')]);
+    await move('ArrowRight');
+    expect(app.tabs.open).toEqual([here('s1'), here('s3'), here('s2')]);
+    expect(app.tabs.active).toBe(here('s3'));
+    // Tabs and their order are draggable: each carries its key.
+    expect(
+      [...document.querySelectorAll('[role="tablist"] [data-drag-tab]')].map((el) =>
+        el.getAttribute('data-drag-tab'),
+      ),
+    ).toEqual([here('s1'), here('s3'), here('s2')]);
+  });
+
   it('resets the scroll position when the place changes', async () => {
     const many = Array.from({ length: 300 }, (_, i) => summary(`s${i}`, { title: `chat ${i}` }));
     const { app, context } = await setup((server) => {

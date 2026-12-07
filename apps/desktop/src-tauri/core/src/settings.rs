@@ -19,8 +19,37 @@ const THEMES: &[&str] = &["system", "light", "dark"];
 const ACCENTS: &[&str] = &[
     "graphite", "blue", "teal", "green", "violet", "rose", "amber",
 ];
-const DARK_STYLES: &[&str] = &["default", "dim", "midnight"];
-const LIGHT_STYLES: &[&str] = &["default", "warm"];
+/// Built-in styles, then the named themes and our own palettes (`DARK_STYLES`/`LIGHT_STYLES` in the protocol).
+const DARK_STYLES: &[&str] = &[
+    "default",
+    "dim",
+    "midnight",
+    "github-dark",
+    "one-dark",
+    "dracula",
+    "nord",
+    "tokyo-night",
+    "catppuccin-mocha",
+    "gruvbox-dark",
+    "synthwave",
+    "cyberpunk",
+    "retro-terminal",
+    "forest",
+    "ocean",
+    "autumn",
+];
+const LIGHT_STYLES: &[&str] = &[
+    "default",
+    "warm",
+    "github-light",
+    "solarized-light",
+    "catppuccin-latte",
+    "desert",
+    "sakura",
+    "matcha",
+    "lavender",
+    "peach",
+];
 const UI_FONTS: &[&str] = &["inter", "system"];
 /// Longest code font value a patch may carry, in UTF-16 units (as JavaScript counts).
 const CODE_FONT_MAX: usize = 256;
@@ -222,6 +251,49 @@ mod tests {
         assert_eq!(s["notifications"], true);
         assert_eq!(s["codeFont"], "Mono x");
         assert!(s.get("unknown").is_none());
+    }
+
+    #[test]
+    fn named_themes_are_styles_and_unknown_ones_read_as_the_default() {
+        let patch =
+            check_patch(&json!({ "darkStyle": "dracula", "lightStyle": "solarized-light" }))
+                .unwrap();
+        assert_eq!(patch["darkStyle"], "dracula");
+        assert_eq!(patch["lightStyle"], "solarized-light");
+        assert!(check_patch(&json!({ "darkStyle": "github-light" })).is_err());
+        let stored: Map<String, Value> = serde_json::from_value(json!({
+            "darkStyle": "catppuccin-mocha",
+            "lightStyle": "rose-pine-dawn",
+        }))
+        .unwrap();
+        let s = read(&stored);
+        assert_eq!(s["darkStyle"], "catppuccin-mocha");
+        assert_eq!(s["lightStyle"], "default");
+    }
+
+    #[test]
+    fn threadgardens_own_palettes_are_styles_too() {
+        for dark in [
+            "synthwave",
+            "cyberpunk",
+            "retro-terminal",
+            "forest",
+            "ocean",
+            "autumn",
+        ] {
+            assert_eq!(
+                check_patch(&json!({ "darkStyle": dark })).unwrap()["darkStyle"],
+                dark
+            );
+            assert!(check_patch(&json!({ "lightStyle": dark })).is_err());
+        }
+        for light in ["desert", "sakura", "matcha", "lavender", "peach"] {
+            assert_eq!(
+                check_patch(&json!({ "lightStyle": light })).unwrap()["lightStyle"],
+                light
+            );
+            assert!(check_patch(&json!({ "darkStyle": light })).is_err());
+        }
     }
 
     #[test]

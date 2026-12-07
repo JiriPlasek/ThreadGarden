@@ -224,3 +224,18 @@ describe('the environment git runs in', () => {
     expect(env.PATH).toBe('/usr/bin');
   });
 });
+
+describe('the git the push check runs', () => {
+  it('is never a bare git: without one on PATH it says git is not installed', async () => {
+    const { gitWith } = await import('../../src/power/push-check.js');
+    await expect(gitWith(() => undefined)(['--version'], tmpdir())).rejects.toThrow(
+      'git is not installed',
+    );
+  });
+
+  it('runs the program found on PATH, by its full path', async () => {
+    const { gitWith } = await import('../../src/power/push-check.js');
+    // node stands in for git: `-p` prints what it evaluates.
+    expect(await gitWith(() => process.execPath)(['-p', '"found"'], tmpdir())).toBe('found\n');
+  });
+});

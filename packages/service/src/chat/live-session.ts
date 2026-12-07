@@ -160,9 +160,10 @@ export type LiveSessionDeps = {
    * A turn ended (a `result` that is not a startup failure and leaves no
    * queued user input, Ruling R28), at `at`; called
    * after the status changed and before `chatFinished` is emitted. A throw is
-   * reported through `onError`.
+   * reported through `onError`. `ok`: the `result` was a success (not an error,
+   * a limit or a failed sign-in).
    */
-  onTurnEnded?: (sessionId: string, at: number) => void;
+  onTurnEnded?: (sessionId: string, at: number, ok: boolean) => void;
   /**
    * The user sent a message (queued or not), at `at`: the chat moves up the
    * sidebar. Streamed output never calls it. A throw is reported.
@@ -193,6 +194,14 @@ export type LiveSessionDeps = {
   onAccount?: (info: AccountInfo, sessionId?: string) => void;
   /** An assistant message carried the API error `rate_limit` (the turn was refused). */
   onLimitError?: (sessionId: string) => void;
+  /** Assistant output, including streaming response starts, for reconciling a previous API refusal. */
+  onAssistantMessage?: (sessionId: string, message: unknown) => void;
+  /**
+   * Every SDK message of the process, with the chat's folder, before anything
+   * else looks at it (files in a chat snapshot a file an edit call is about
+   * to change). Must be cheap; a throw is reported.
+   */
+  onMessage?: (sessionId: string, cwd: string, m: SDKMessage) => void;
   /** A `result` arrived (every turn end, before `onTurnEnded`). A throw is reported. */
   onTurnResult?: (sessionId: string) => void;
   /**
@@ -218,6 +227,17 @@ export type LiveSessionDeps = {
    * emitted, so they are in the saved draft first. A throw is reported.
    */
   onReturned?: (sessionId: string, messages: ReturnedMessage[]) => void;
+  /**
+   * Folders beyond its own a Claude chat's process may read without asking
+   * (`additionalDirectories`), asked each time a process starts: a continuation
+   * target keeps its history's folder until the history is gone.
+   */
+  readableDirs?: (sessionId: string) => string[] | undefined;
+  /**
+   * The paths of the chat's files open in Threadgarden (its connections'
+   * `files.watch` sets), for the `threadgarden` tools' `open_tabs`.
+   */
+  openTabs?: (sessionId: string) => readonly string[];
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -425,7 +445,7 @@ export class LiveSession {
    * uuid they were sent under, oldest first (Ruling R28 counts these): the
    * `user` items they become.
    */
-  private readonly waiting = new Map<string, UserItem & { ts: number }>();
+  private readonly waiting = new Map<string, UserItem & { ts: number; delivering?: boolean }>();
   /**
    * A turn ended while a message waited, so the chat stayed working (R28).
    * Ends at the next `result`, or once every message taken up since then has
@@ -724,6 +744,7 @@ export class LiveSession {
       text: m.text,
       ...(m.images?.length ? { imageCount: m.images.length } : {}),
       ts: m.ts,
+      ...(m.delivering ? { delivering: true } : {}),
     }));
   }
 
@@ -790,7 +811,7 @@ export class LiveSession {
   async withdraw(id: string): Promise<ReturnedMessage> {
     const session = this.session;
     const message = this.waiting.get(id);
-    if (!session || !message) throw notQueued();
+    if (!session || !message || message.delivering) throw notQueued();
     this.withdrawing.add(id);
     let cancelled: boolean;
     try {
@@ -1066,12 +1087,16 @@ export class LiveSession {
 
   private startProcess(extra: Pick<StartOptions, 'sessionId' | 'resume' | 'sessionStore'>): void {
     const { adapter, claudePath, env, promptSuggestions } = this.deps;
+    // Asked at every start (a create, a resume, a restart), so a grant ends with its reason.
+    const dirs = isCodexSession(this.id) ? undefined : this.deps.readableDirs?.(this.id);
     const session = adapter.start({
       cwd: this.dir,
       env,
       claudePath,
       canUseTool: this.canUseTool,
+      threadgarden: { openTabs: () => this.deps.openTabs?.(this.id) ?? [] },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
+      ...(dirs?.length ? { additionalDirectories: dirs } : {}),
       ...this.chosen,
       ...extra,
     });
@@ -1145,6 +1170,8 @@ export class LiveSession {
 
   private handle(m: SDKMessage): void {
     if (this.isAppendEcho(m)) return;
+    if (this.deps.onMessage)
+      this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
     // cannot handle still updates the task list.
     this.guard('task tracking', () => {
@@ -1173,6 +1200,8 @@ export class LiveSession {
       } else {
         this.setStatus(this.nextStatus(m));
         if ((m as { type?: unknown }).type === 'result') {
+          const res = m as { is_error?: unknown; subtype?: unknown };
+          this.resultOk = res.is_error !== true && (res.subtype ?? 'success') === 'success';
           this.noteLoginRecovered(m);
           this.resultArrived();
         }
@@ -1226,7 +1255,10 @@ export class LiveSession {
     const x: unknown = m;
     if (!isRec(x)) return;
     if (x.type === 'rate_limit_event') this.deps.onRateLimit?.(this.id, x.rate_limit_info);
-    else if (x.type === 'assistant' && x.error === 'rate_limit') this.deps.onLimitError?.(this.id);
+    else if (x.type === 'assistant' || x.type === 'stream_event') {
+      if (x.error === 'rate_limit') this.deps.onLimitError?.(this.id);
+      this.deps.onAssistantMessage?.(this.id, m);
+    }
   }
 
   /** The sign-in line for a login failure; the raw error is not shown. */
@@ -1282,7 +1314,12 @@ export class LiveSession {
     if (type === 'result' && this.lifecycleFrames && this.waiting.size > 0) return 'working';
     // Output while idle means a turn started (e.g. a background task's notification).
     if (next === 'idle' && this.statusValue === 'idle') {
-      if (type === 'assistant' || type === 'stream_event') return 'working';
+      if (
+        (type === 'assistant' || type === 'stream_event') &&
+        !(m as { parent_tool_use_id?: unknown }).parent_tool_use_id &&
+        (m as { codex_activity_only?: unknown }).codex_activity_only !== true
+      )
+        return 'working';
     }
     return next;
   }
@@ -1712,6 +1749,18 @@ export class LiveSession {
       this.lifecycleFrames = true;
       const id = str(x.command_uuid);
       if (id === undefined) return;
+      // Not Claude Code's: an adapter handing the message to the running turn (Codex),
+      // or putting it back in the queue when that turn could not take it.
+      if (x.state === 'delivering' || x.state === 'queued') {
+        const waiting = this.waiting.get(id);
+        const delivering = x.state === 'delivering';
+        if (waiting && waiting.delivering !== delivering) {
+          if (delivering) waiting.delivering = true;
+          else delete waiting.delivering;
+          this.publishStatus();
+        }
+        return;
+      }
       if (x.state === 'started' && this.holding && this.waiting.has(id)) this.heldOpen.add(id);
       if (x.state === 'started' || x.state === 'completed') this.takeUp([id]);
       else if (x.state === 'cancelled') this.cancelQueued(id);
@@ -1796,11 +1845,14 @@ export class LiveSession {
     this.out({ event: 'messagesReturned', data: { sessionId: this.id, messages: back } });
   }
 
+  /** The last `result` was a success (`onTurnEnded`). */
+  private resultOk = true;
+
   /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
   private turnEnded(): void {
     const at = this.deps.now();
     // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.
-    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at));
+    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at, this.resultOk));
     this.out({ event: 'chatFinished', data: this.describeChat() });
   }
 
@@ -2051,7 +2103,7 @@ const returned = (m: UserItem): ReturnedMessage => ({
 });
 
 const notQueued = (): ServiceError =>
-  new ServiceError('NOT_QUEUED', 'Claude has already read this message');
+  new ServiceError('NOT_QUEUED', 'The agent has already received this message');
 
 const describeRequest = (
   variant: PermissionItem['variant'],

@@ -151,7 +151,7 @@ export const wireScope = (
   interaction.init(api);
   buckets.init(api, chats);
   scheduled.init(api);
-  const sync = (): void => chats.sync(scope.tabs.open, scope.tabs.active);
+  const sync = (): void => chats.sync(scope.tabs.open, scope.tabs.shown);
   const offTabs = deps.tabs.subscribe(sync);
   // Tabs restored before the machine was known, or before its client opened,
   // are waiting for it: every open (the first one too) syncs again.

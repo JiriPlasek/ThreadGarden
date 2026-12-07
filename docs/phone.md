@@ -31,9 +31,9 @@ network: install Tailscale on the phone and on each machine, and sign in to
 the same account. Each device then has a `100.x.y.z` address that works from
 anywhere.
 
-Pair with each machine's Tailscale address, and it works both at home and
-away. A machine paired by its home address can be given its Tailscale address
-later in Settings → Machines (the pairing stays).
+Pair with either address of a machine, then add the other in Settings →
+Machines, under **Also reachable at…** (the pairing stays). The phone tries the
+addresses in order, so it works both at home and away.
 
 ## Pairing
 
@@ -94,10 +94,12 @@ alerts arrive with the app closed: `‹machine›: ‹chat› needs you` and
   and similar phones, also open the app's settings (long-press the icon → App
   info → Battery) and allow background activity, or set it to Unrestricted.
 
-**Data use.** In the background the phone receives every chat's streamed
-output from each machine, not only the alerts: around 180 MB in a busy hour.
-Mind it on mobile data, or Disconnect when you don't need alerts. This is a
-known limitation for now.
+**Data use.** In the background the phone asks each machine for the alerts
+only: a few hundred bytes per alert, not the chats' streamed output. With the
+app open, the screens get everything as they need it. A machine on a
+Threadgarden version from before this still sends the background link every
+chat's streamed output, around 180 MB in a busy hour: update it, or Disconnect
+on mobile data when you don't need alerts.
 
 ## Updates
 
@@ -110,8 +112,21 @@ itself.
 
 A paired phone has the same control as the desktop over each machine's chats:
 read every chat, send messages, answer permission requests, start, stop and
-move chats. On a machine with power control it can also shut it down or keep
+move chats, and read and edit the files in a chat's folder (protocol 17). On a machine with power control it can also shut it down or keep
 it awake, and with plug details it can turn it on.
+
+In a chat, the files Claude suggests and the paths it writes open in the file
+sheet when you tap them. **Add to chat** in a file's or diff's header puts the
+selected lines (or the cursor's line) in your message. Saving a file formats
+it first, as on the desktop.
+Press and hold a file or folder in Files to rename it, delete it or make a new one next to it.
+
+**Usage** in the menu, below Running, shows each account's plan usage (the
+5-hour figure, red at the limit). Tap it for the details.
+
+**Settings** is a list: General, Notifications, Appearance, Machines and This
+phone. Tap one to open it. Back returns to the list, and from the list closes
+Settings. One Save keeps the changes from every page.
 
 On the **main PC** it can do what any paired device can: everything with its
 chats, and also change Threadgarden's settings and **Stop all work**. It

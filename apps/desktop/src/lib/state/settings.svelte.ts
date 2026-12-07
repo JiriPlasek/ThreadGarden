@@ -1,5 +1,10 @@
 import { settingsDefaults, type Settings, type SettingsPatch } from '@threadgarden/protocol';
-import { cacheAppearance, readCachedAppearance } from '../appearance';
+import {
+  appearanceOf,
+  cacheAppearance,
+  readCachedAppearance,
+  type Appearance,
+} from '../appearance';
 import {
   SCALE_KEY,
   SCALE_STEP,
@@ -8,13 +13,31 @@ import {
   clampScale,
   readCachedScale,
 } from '../interface-scale';
-import { apiKey } from '../native';
+import { apiKey, isPhone } from '../native';
 import { quietly, type Api } from './api';
 
 export const COLUMNS_KEY = 'columns';
 export const COLLAPSED_KEY = 'columns.collapsed';
 /** `uiState` key of the Activity panel's visibility (spec v1.1 §2). */
 export const ACTIVITY_KEY = 'activity.open';
+/** `uiState` key of the Files panel's visibility (it shares the right side with Activity). */
+export const FILES_KEY = 'files.open';
+/** `uiState` key of the Git panel's visibility (it shares the right side with Activity and Files). */
+export const GIT_KEY = 'git.open';
+/** `uiState` key of the Git panel's History section being open. */
+export const GIT_HISTORY_KEY = 'git.historyOpen';
+/** `uiState` key of the Files panel's "Show hidden" (gitignored entries, `.git`, `node_modules`). */
+export const HIDDEN_FILES_KEY = 'files.showHidden';
+/** `uiState` key of the file editor's "Wrap lines". */
+export const WRAP_KEY = 'files.wrap';
+/** `uiState` key of the side panel's width (Files and Activity share it). */
+export const SIDE_PANEL_KEY = 'sidePanel.width';
+/** `uiState` key of "Format files on save". */
+export const FORMAT_ON_SAVE_KEY = 'files.formatOnSave';
+/** `uiState` key of "Show blame on the current line". */
+export const BLAME_INLINE_KEY = 'files.blameInline';
+/** `uiState` key of the file tab's Blame toggle (the gutter), for the whole app. */
+export const BLAME_GUTTER_KEY = 'files.blameGutter';
 /** Column widths are written this long after the last change (dragging fires many). */
 export const COLUMNS_SAVE_DELAY_MS = 300;
 export type ColumnWidths = Record<string, number>;
@@ -33,6 +56,14 @@ export class SettingsState {
    */
   value = $state<Settings>({ ...settingsDefaults, ...readCachedAppearance() });
   loaded = $state(false);
+  /**
+   * The appearance being tried in the Settings dialog: the whole app shows it
+   * until Save (which saves it as usual) or the dialog closes (which clears
+   * it). Never sent to the service and never cached.
+   */
+  preview = $state<Appearance | null>(null);
+  /** The appearance the app shows: the preview while there is one, else the saved settings. */
+  appearance: Appearance = $derived(this.preview ?? appearanceOf(this.value));
   /** Persisted column widths in px by column name. */
   columnWidths = $state<ColumnWidths>({});
   /** Persisted collapsed flags by column name. */
@@ -44,10 +75,41 @@ export class SettingsState {
   scale = $state(readCachedScale());
 
   /**
-   * Whether the chat view shows the Activity panel, on every chat (v1.3 §2;
-   * narrow panes open it as a drawer on request instead). Remembered in `uiState`.
+   * Whether the side panel chosen last, in any chat, is Activity. Each chat
+   * keeps its own panel once it has one (`WorkspacesState.panelOf`); a chat
+   * with none yet shows the last choice (editor follow-ups §1). Remembered in `uiState`.
    */
   activityOpen = $state(true);
+
+  /**
+   * Whether the side panel chosen last is Files, in Activity's place: the
+   * right side shows one of them at a time. Remembered in `uiState`.
+   */
+  filesOpen = $state(false);
+
+  /** Whether the side panel chosen last is Git, in their place. Remembered in `uiState`. */
+  gitOpen = $state(false);
+
+  /** The Git panel's History is open (it starts collapsed). Remembered in `uiState`. */
+  gitHistoryOpen = $state(false);
+
+  /** The Files panel shows gitignored entries, `.git` and `node_modules` too. */
+  showHiddenFiles = $state(false);
+
+  /** The file editor wraps long lines (at first on the phone, whose screen is narrow). */
+  wrapLines = $state(isPhone);
+
+  /** The side panel's width in px, as dragged (null: the default, 18rem). See `side-panel.ts`. */
+  sidePanelWidth = $state<number | null>(null);
+  /**
+   * Saving a file formats it first with the project's formatter and ESLint
+   * (spec "Format on save"); on until turned off. Remembered in `uiState`.
+   */
+  formatOnSave = $state(true);
+  /** Blame at the end of the cursor's line in the file editor; on until turned off. */
+  blameInline = $state(true);
+  /** The file editor's blame gutter (the Blame toggle), in every file tab. */
+  blameGutter = $state(false);
 
   /** An API key is stored (spec §5.5); the key itself never leaves the credential store and the service. */
   hasApiKey = $state(false);
@@ -55,6 +117,7 @@ export class SettingsState {
   private api: Api | null = null;
   private keys: KeyStore = apiKey;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private sidePanelTimer: ReturnType<typeof setTimeout> | undefined;
 
   init = (api: Api, keys: KeyStore = apiKey): void => {
     this.api = api;
@@ -146,7 +209,10 @@ export class SettingsState {
     }
   };
 
-  /** Loads the remembered Activity panel visibility (open when there is none). */
+  /**
+   * Loads the remembered Activity panel visibility (open when there is none),
+   * then the Files panel's, which shares its place.
+   */
   restoreActivity = async (): Promise<void> => {
     if (!this.api) return;
     try {
@@ -155,13 +221,141 @@ export class SettingsState {
     } catch {
       // Open is fine.
     }
+    await Promise.all([this.restoreFiles(), this.restoreSidePanel()]);
   };
 
-  /** Shows or hides the Activity panel and remembers it. */
+  /** Loads the side panel's width (the default when none). */
+  private restoreSidePanel = async (): Promise<void> => {
+    if (!this.api) return;
+    try {
+      const { value } = await this.api.request('uiState.get', { key: SIDE_PANEL_KEY });
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        this.sidePanelWidth = Math.round(value);
+      }
+    } catch {
+      // The default is fine.
+    }
+  };
+
+  /** Loads the remembered Files panel visibility and its "Show hidden" (both off when none). */
+  private restoreFiles = async (): Promise<void> => {
+    if (!this.api) return;
+    try {
+      const [open, hidden, wrap, format, blameInline, blameGutter, git, history] =
+        await Promise.all([
+          this.api.request('uiState.get', { key: FILES_KEY }),
+          this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
+          this.api.request('uiState.get', { key: WRAP_KEY }),
+          this.api.request('uiState.get', { key: FORMAT_ON_SAVE_KEY }),
+          this.api.request('uiState.get', { key: BLAME_INLINE_KEY }),
+          this.api.request('uiState.get', { key: BLAME_GUTTER_KEY }),
+          this.api.request('uiState.get', { key: GIT_KEY }),
+          this.api.request('uiState.get', { key: GIT_HISTORY_KEY }),
+        ]);
+      // One panel at a time: Activity wins a tie (it was there first), then Files.
+      if (open.value === true && !this.activityOpen) this.filesOpen = true;
+      if (git.value === true && !this.activityOpen && !this.filesOpen) this.gitOpen = true;
+      if (typeof history.value === 'boolean') this.gitHistoryOpen = history.value;
+      if (typeof hidden.value === 'boolean') this.showHiddenFiles = hidden.value;
+      if (typeof wrap.value === 'boolean') this.wrapLines = wrap.value;
+      if (typeof format.value === 'boolean') this.formatOnSave = format.value;
+      if (typeof blameInline.value === 'boolean') this.blameInline = blameInline.value;
+      if (typeof blameGutter.value === 'boolean') this.blameGutter = blameGutter.value;
+    } catch {
+      // Closed and hiding is fine.
+    }
+  };
+
+  /** The side panel chosen last (none: null). */
+  get lastPanel(): 'activity' | 'files' | 'git' | null {
+    return this.activityOpen ? 'activity' : this.filesOpen ? 'files' : this.gitOpen ? 'git' : null;
+  }
+
+  /** A chat's side panel was chosen: remembered as the last choice. */
+  setLastPanel = (panel: 'activity' | 'files' | 'git' | null): void => {
+    if (panel === 'files') this.setFilesOpen(true);
+    else if (panel === 'activity') this.setActivityOpen(true);
+    else if (panel === 'git') this.setGitOpen(true);
+    else {
+      this.setActivityOpen(false);
+      this.setFilesOpen(false);
+      this.setGitOpen(false);
+    }
+  };
+
+  /** Shows or hides the Activity panel and remembers it; showing it hides Files and Git. */
   setActivityOpen = (open: boolean): void => {
+    if (open) {
+      this.setFilesOpen(false);
+      this.setGitOpen(false);
+    }
     if (open === this.activityOpen) return;
     this.activityOpen = open;
     if (this.api) quietly(this.api.request('uiState.set', { key: ACTIVITY_KEY, value: open }));
+  };
+
+  /** Shows or hides the Files panel and remembers it; showing it hides Activity and Git. */
+  setFilesOpen = (open: boolean): void => {
+    if (open) {
+      this.setActivityOpen(false);
+      this.setGitOpen(false);
+    }
+    if (open === this.filesOpen) return;
+    this.filesOpen = open;
+    if (this.api) quietly(this.api.request('uiState.set', { key: FILES_KEY, value: open }));
+  };
+
+  /** Shows or hides the Git panel and remembers it; showing it hides Activity and Files. */
+  setGitOpen = (open: boolean): void => {
+    if (open) {
+      this.setActivityOpen(false);
+      this.setFilesOpen(false);
+    }
+    if (open === this.gitOpen) return;
+    this.gitOpen = open;
+    if (this.api) quietly(this.api.request('uiState.set', { key: GIT_KEY, value: open }));
+  };
+
+  /** Opens or collapses the Git panel's History, and remembers it. */
+  setGitHistoryOpen = (open: boolean): void => {
+    if (open === this.gitHistoryOpen) return;
+    this.gitHistoryOpen = open;
+    if (this.api) quietly(this.api.request('uiState.set', { key: GIT_HISTORY_KEY, value: open }));
+  };
+
+  /** Wraps long lines in the file editor, or not, and remembers it. */
+  setWrapLines = (wrap: boolean): void => {
+    if (wrap === this.wrapLines) return;
+    this.wrapLines = wrap;
+    if (this.api) quietly(this.api.request('uiState.set', { key: WRAP_KEY, value: wrap }));
+  };
+
+  /** Formats files on save, or not, and remembers it. */
+  setFormatOnSave = (on: boolean): void => {
+    if (on === this.formatOnSave) return;
+    this.formatOnSave = on;
+    if (this.api) quietly(this.api.request('uiState.set', { key: FORMAT_ON_SAVE_KEY, value: on }));
+  };
+
+  /** Shows blame on the cursor's line in the file editor, or not, and remembers it. */
+  setBlameInline = (on: boolean): void => {
+    if (on === this.blameInline) return;
+    this.blameInline = on;
+    if (this.api) quietly(this.api.request('uiState.set', { key: BLAME_INLINE_KEY, value: on }));
+  };
+
+  /** Shows the blame gutter in file tabs, or not, and remembers it. */
+  setBlameGutter = (on: boolean): void => {
+    if (on === this.blameGutter) return;
+    this.blameGutter = on;
+    if (this.api) quietly(this.api.request('uiState.set', { key: BLAME_GUTTER_KEY, value: on }));
+  };
+
+  /** Shows or hides the ignored entries in the Files panel and remembers it. */
+  setShowHiddenFiles = (show: boolean): void => {
+    if (show === this.showHiddenFiles) return;
+    this.showHiddenFiles = show;
+    if (this.api) quietly(this.api.request('uiState.set', { key: HIDDEN_FILES_KEY, value: show }));
   };
 
   /** Sets the interface size (clamped to 80 %–150 %), applies it and persists it. */
@@ -186,6 +380,21 @@ export class SettingsState {
       quietly(
         this.api.request('uiState.set', { key: COLUMNS_KEY, value: { ...this.columnWidths } }),
       );
+    }, COLUMNS_SAVE_DELAY_MS);
+  };
+
+  /** Sets the side panel's width (null: back to the default); the write is debounced. */
+  setSidePanelWidth = (px: number | null): void => {
+    const next = px === null ? null : Math.round(px);
+    if (next === this.sidePanelWidth) return;
+    this.sidePanelWidth = next;
+    clearTimeout(this.sidePanelTimer);
+    this.sidePanelTimer = setTimeout(() => {
+      if (this.api) {
+        quietly(
+          this.api.request('uiState.set', { key: SIDE_PANEL_KEY, value: this.sidePanelWidth }),
+        );
+      }
     }, COLUMNS_SAVE_DELAY_MS);
   };
 

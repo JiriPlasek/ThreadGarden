@@ -79,7 +79,8 @@ window never stops a running agent.
 checks that its pid is alive and that `hello` answers on the advertised port,
 and otherwise starts the service detached (Windows: a new process group with
 no console, breaking away from the app's job object when allowed; Unix: a new
-session via `setsid`; stdio to the null device) and waits up to 15 s for a
+session via `setsid`; stdin and stdout to the null device, stderr appended to
+`logs/service-stderr.log`) and waits up to 15 s for a
 live `service.json` whose service answers (up to 10 minutes while the
 service copies pahub's database, which it does before it listens: about 4 s
 per 160 MB). The service takes a lock file in
@@ -126,6 +127,31 @@ exception and keeps running (one stray error must not end every agent); only
 a burst of more than 10 uncaught exceptions in a minute ends the process.
 Shutdown runs every step even if one fails, and always releases the lock.
 
+**Why a service stopped.** `logs/service.log` in the data dir has a
+`service started on 127.0.0.1:<port> (pid <pid>)` line at every start and,
+for every shutdown, `stopping: <reason>` (idle, `service.shutdown`, a signal)
+and then `stopped`. A death without those lines was not a shutdown: a fatal
+error in Node itself (out of memory, a failed assertion) or a kill. For a
+service the app started, the app appends `the service (pid <pid>) exited:
+<exit code>` to `service.log` when that happens while it runs (as `info`
+when another service holds the data dir's lock and answers: two starts raced
+and the extra one exited, which the service also logs as `not started`; as
+`warn` when the lock names a live process that never answers as a service,
+which may have taken a dead service's pid), and the
+service's stderr, where Node prints a fatal error, is kept in
+`logs/service-stderr.log` (each start marked before the spawn and again with
+its pid). Past 1 MB that file's last 1 MB is copied to `service-stderr.1.log`
+(after a line saying how much was cut) and the file emptied, at a start, at
+every connect and every 10 minutes while the app that started the service
+runs, so the two stay near 2 MB in all.
+A headless machine's service is not started by the app, so the app keeps
+neither for it. On Linux, a WSL worker included, it runs as the systemd user
+unit `threadgarden`, whose journal keeps both its stderr and its exit status
+(`journalctl --user -u threadgarden`). A native Windows worker, started by
+`threadgarden start` (and by the startup entry at sign-in) as a hidden
+detached process, keeps neither: only its own lines in `service.log`
+(`%APPDATA%\threadgarden\logs`) tell why it stopped.
+
 **Versions.** `hello` exchanges the protocol version and the service version.
 The local service must speak exactly the app's protocol (13); any other
 version is incompatible: the UI shows a blocking screen that offers to
@@ -143,7 +169,12 @@ to post notifications. A second launch focuses the existing window. The tray
 offers "Open Threadgarden", "Stop all work…", "Quit Threadgarden (keep agents running)" and
 "Quit Threadgarden completely…" (confirms, stops all work, shuts the service down,
 exits). Quitting the app alone leaves the service and its agents running; the
-next launch reconnects to them.
+next launch reconnects to them. The tray's Quit asks first when files have
+unsaved edits (`tray://quit`; with no answer from the window in 2 seconds it
+quits anyway). On macOS the app menu's Quit (Cmd+Q) is the app's own item
+(`tray::app_menu`) and asks the same way: Tauri's default one sends
+`terminate:`, which ends the app before any run event can stop it. The Dock's
+Quit and logging out still end it at once.
 
 **Service.** With no live session, no connected client and no pending
 scheduled send (v1.3) for 30 minutes the service exits; a headless service
@@ -361,8 +392,14 @@ messages (`parent_tool_use_id`), remembered per tool use id because they
 arrive around the task frames in either order. The prompt, spawn depth and
 workflow name come from `task_started`. The UI orders each section (not
 ended first, then by end time), nests tasks under their `parentTaskId` and
-shows the panel on every chat while the one global `activity.open` setting
-is on; a narrow chat pane opens it as a drawer on request instead. A
+shows the panel, or the Files panel in its place, as each chat chose
+(editor follow-ups §1). The choice is stored per chat with its tabs (the
+`workspaces` uiState entry, so it follows a moved chat and goes with its
+tab). A chat with none yet shows the last choice anywhere (`activity.open` /
+`files.open`). When a chat changes its panel, the other chats on screen with
+no choice keep what they showed (they take a copy of the old one); chats
+behind a tab keep following the last choice, so a user who never splits sees
+one setting, as before. A narrow chat pane opens it as a drawer on request instead. A
 subagent's row in the messages takes its status from the same list, by the
 task's `toolUseId`: a background agent's Agent call returns as soon as the
 agent starts, so the row reads Running (with the elapsed time) until the task
@@ -396,23 +433,33 @@ service and the UI; the service validates every request.
   `chat.since`); **1001** when the local service stops. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
-- **Versions across machines.** The protocol is 14 (v1.4 was 5; 6 added power
+- **Versions across machines.** The protocol is 16 (v1.4 was 5; 6 added power
   control, 7 projects, 8 the usage state's account, 9 moving a chat, 10
   updating a machine, 11 a machine that's away, 12 MCP servers in the chat, 13
-  `!` commands in the chat, 14 signing in to Claude). The desktop and its local
+  `!` commands in the chat, 14 signing in to Claude, 15 chat names on request,
+  16 continuing a chat with the other agent). The desktop and its local
   service still need the exact version; a remote service is accepted one version
-  either way (13, 14 or 15 for a desktop on 14, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
+  either way (15, 16 or 17 for a desktop on 16, `REMOTE_PROTOCOL_RANGE`; the Rust shell keeps its
   own copy of the version in `src-tauri/src/service.rs`). What a machine can do
   is read from the capabilities in its `hello`, not from its version: the
   desktop offers power control only with `power`, New project, Clone and Browse…
   only with `projects`, a machine as a target of Move to… only with `move`, and
   a waiting message for a machine only with `away`, and the MCP servers banner,
   dialog and menu item only with `mcp`, Add server and Remove only with
-  `mcp-config`, `!` only with `shell`, and Sign in, `/login` and `/logout` only
-  with `claude-login`. A worker in
+  `mcp-config`, `!` only with `shell`, Sign in, `/login` and `/logout` only
+  with `claude-login`, Fork in a Codex chat only with `codex-fork`, Continue
+  in Codex / Claude only with `continuation`, and Rename, Delete, New file and
+  New folder in the Files tree only with `files-manage` (0.15.2, no protocol
+  bump; an older machine shows them disabled with "Update Threadgarden on
+  ‹machine› to rename and delete files."), and the Git panel and the Files
+  tree's git markers only with `git` (0.16.0, no protocol bump; an older
+  machine shows the panel's icon disabled with "Update Threadgarden on
+  ‹machine› for Git."). A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
-  as Windows (WSL). On an older machine the New project and Clone tabs and
+  as Windows (WSL). `machine.arch` (optional too) says `x64` or `arm64`: the
+  card of a machine without `update` says releases have no arm64 build when
+  it is arm64. On an older machine the New project and Clone tabs and
   Browse… show disabled with "Update ‹machine› to use this", and Move to… lists
   it disabled with "Update ‹machine› to move chats there"; power control without
   `power` isn't offered at all. A method a service lacks still answers
@@ -458,7 +505,13 @@ service and the UI; the service validates every request.
   `claude.account`, `.signIn`, `.signInCode`, `.signInCancel` and `.signOut`,
   the event `claude.account`, `signIn` on a system item, the errors `LOGIN_FAILED`,
   `LOGIN_NOT_STARTED` and `LOGIN_UNSUPPORTED`, and the capability
-  `claude-login` ("Signing in to Claude" under Lifecycle).
+  `claude-login` ("Signing in to Claude" under Lifecycle). Protocol 15 adds
+  `chat.regenerateTitle`, the errors `TITLE_GENERATION_FAILED` and `TITLE_TOO_SOON`, and the
+  capability `title-suggest` (the Rename dialog's wand and Regenerate name,
+  shown only for a machine with it; see Chat titles). Protocol 16 adds `chat.continue`,
+  `continuationLinks` on `chat.open`, the event `chat.continuation`, the errors
+  `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT`, and the capability
+  `continuation` ("Continue with another agent" under Data flows).
   The Timeline adds `chat.timeline`, `chat.timelineDetail` and
   `chat.timelineClose` (no protocol bump: a desktop facing a machine without
   them gets `METHOD_NOT_FOUND`, shows "Timeline needs a newer service" and
@@ -469,6 +522,13 @@ service and the UI; the service validates every request.
   a service that predates it ignores the param and sends no `sortAt`, and a
   caller that does not ask gets the status-first order; "Sidebar order"
   under Data flows).
+  The alert links add an optional `events` list to `hello` (no protocol
+  bump: a service that predates it ignores the param and sends every event,
+  which the link drops unread; see Alert links under the phone).
+
+  under Data flows). Moving a chat adds an optional `begunAt` to the answer
+  of `move.exportBegin` (no protocol bump: a desktop facing an older source
+  uses its own clock, as before; [Moving a chat](#moving-a-chat)).
 - **Local-only methods** (v1.4). Every request is dispatched with its
   origin, `local` (the loopback server) or `remote` (the TLS listener), and
   a method registered `localOnly` answers `FORBIDDEN` to a remote caller
@@ -479,7 +539,8 @@ service and the UI; the service validates every request.
   `auth.setApiKey` and `service.shutdown`. `devices.revoke` runs remotely only for the caller's
   own device. Everything else (chats, lists, `work.stopAll`, …) is open to a
   paired device: every paired device has full control.
-- **Events** `{event, data}` are pushed to every client: `chat.items` and
+- **Events** `{event, data}` are pushed to every client (a paired device's
+  socket whose `hello` named `events` gets only those): `chat.items` and
   `chat.status` per chat, plus list-level events (`sessions.changed`,
   `projects.changed`, `external.changed`, `index.progress`). `needsYou` and
   `chatFinished` (a Threadgarden chat ended a turn) tell the UI when to notify.
@@ -728,6 +789,73 @@ search ranks archived matches after all others and flags them, keeping up to
 3 places for them (at most half the results), and the UI lists them in their
 own group.
 
+**Continue with another agent** (protocol 16, capability `continuation`). A
+chat's state menu offers **Continue in Codex** or **Continue in Claude**, on its
+own connected machine and only when that machine's `hello` lists `continuation`;
+Continue in Codex shows disabled, with the reason, where `chat.models` lists no
+Codex model for the chat's folder. Confirmation (`chat.continue`) ends the source
+session and starts a distinct native session of the other agent in the same
+folder; the source stays readable. No inference is asked of the source agent, and
+no native session, credentials, permissions or prompt cache is converted.
+
+Everything that can refuse runs while the source still runs: the target's runtime
+(`CODEX_MISSING`, `CLAUDE_MISSING`, `API_KEY_REQUIRED`) and, for a Claude target,
+a sign-in this machine knows has expired (`SIGNED_OUT`; Codex's sign-in can only
+be known by starting Codex), the folder, another process holding the chat
+(`RESUME_BLOCKED`), background tasks or a `/loop` wake-up the source holds
+(`TASKS_RUNNING`: ending would kill or drop them), and the strict history read of
+an established chat (`NO_HISTORY` when nothing is readable). The export is written
+once before anything stops, so a disk that refuses it refuses early. Only then is
+an owned source's turn stopped, and nothing refuses after that: if the turn has
+not stopped within ten seconds, `STOP_FAILED` says the stop couldn't be
+confirmed (it may still land) and nothing was continued. A queued message the
+stopping turn took up after all shows in that turn, not among the pending
+instructions. What the stopped turn added is read from the same session
+(same item ids, so nothing twice), and the source is ended exactly as `chat.end`
+ends it: the host lets it go, its cached history is dropped and it is indexed. The
+move lock is held throughout, so sends, wake-ups and moves wait (`MOVING`).
+
+The export is `<dataDir>/handoffs/<target>/history.md` (folder 0700, file 0600),
+a folder per target so a Claude target gets exactly that folder as an additional
+directory (`additionalDirectories`) and reads it without a permission prompt. Every
+process the target starts (a resume, a restart after a failed turn) gets it while
+the history waits, and none once it is gone. What it holds, as the
+confirmation says: the chat's title and folder path; user and assistant messages,
+subagents' too (one over 12,000 characters or 400 lines keeps its start and end;
+lines over 1,000 characters are wrapped); each tool call's input and output, task
+lists and notes trimmed to their first and last 15 lines (each line and the whole
+capped); messages still queued as "Pending instructions", newest kept first within
+12,000 characters (they also return to the source's message box, as with any
+stop); then turns newest first, rendered only while they fit. The whole file is
+capped at 60,000 characters and 1,800 lines (more than three images of a message
+are counted, not named, and backtick runs over 50 are shown by their length so no
+line passes 1,000 characters), so it fits one call of Claude Code's
+Read tool (2,000 lines, 25,000 tokens); the file says how many turns and queued
+messages were left out. Thinking, images and opaque provider records are not
+copied, and terminal escapes and control characters are removed. Section headings
+carry a random marker, and every message, tool input and output sits in a code
+fence longer than any backtick run inside it, so text from a tool or a file can't
+pass for a turn and a trimmed message leaves no fence open. The target's first
+message names the file's path as it is. The file is deleted once the target ends
+a turn that succeeded; a failed one (a limit, a sign-in, an overloaded API) leaves
+it for the retry. A sweep at start and then hourly removes a file whose target
+this machine doesn't know after an hour, any file after a week, and the single
+`<target>.md` files of the first build.
+
+A local `chat_continuations` row links source and target. It is written just
+before the target starts (a failed start forgets it), so a retry finds a target
+that started even if a later step failed, and nothing after the start fails the
+request. `chat.open` returns `continuationLinks` only for chats this machine knows
+(a target that failed to start and is gone after a restart is hidden, and its row
+forgotten after a day), and `chat.continuation` sends both chats' links when a
+target starts, so every open view updates. A chat that already continued is not
+offered Continue again; it shows its link. Links stay on their machine: a moved
+chat's links are not carried, and the moved-away copy left here still opens (it
+names where the chat went). Client-chosen target ids make retries idempotent (the
+desktop keeps a chat's target id until a continuation succeeds); a recorded target
+this machine no longer knows is started again. The phone core refuses local
+`chat.continue` (it runs no agents); a remote machine's scope handles it normally.
+
 **Chat titles** (v1.2). Claude Code titles only its terminal sessions, so a
 chat Threadgarden starts gets a provisional title at once: the first sentence of the
 first line of its first message (also set when Threadgarden continues a chat that
@@ -752,6 +880,75 @@ generated title is cleared when Claude Code's own title of the chat changes
 later (a rename in the terminal). While the query's process runs it is listed
 by `claude agents`: the poller counts its session id as Threadgarden's own while it
 runs and for 15 s after it ends, so it never shows as an external chat.
+**Chat titles.** A new chat gets a provisional title from its first message.
+With "Name chats automatically" (`autoTitles`, on by default) enabled,
+Threadgarden considers the first and recent substantive main-thread user and
+assistant messages (at most 12,000 characters). Tools, child transcripts,
+internal handoff notes, queued messages and unfinished output are excluded.
+The model returns a short title, or an explicit keep/defer decision if the
+current name is adequate or the task is still unclear.
+
+An initial check runs after the first substantive user message receives a reply.
+The next check requires three additional substantive user messages; subsequent
+checks require five additional messages and at least 30 minutes since the last valid check. Checkpoints survive service restarts;
+opening a chat alone never generates a title. The answer is read as JSON even
+inside a Markdown code fence or a sentence. A failed check (a malformed
+answer, a timeout, a provider error) keeps the old name and does not consume
+the refinement interval, but the next automatic check waits 5 minutes,
+doubling with each failure in a row up to 6 hours (`title_failures`), so a
+chat whose naming keeps failing does not pay for a call at every turn end; a
+valid answer starts over. Existing native names are not automatically taken
+over. A native rename relinquishes automatic naming, and names set in
+Threadgarden are protected by an atomic revision even when renamed away and
+back while a request is running. A name no one chose is no rename: one of
+Threadgarden's own, or the interim name Codex's TUI makes of a thread's first
+message until its generated title comes (whitespace collapsed, past 60
+characters its first 59 and `…`); a rename to anything else, the message's
+opening words included, counts as the user's, and so does Codex's generated
+title, which can't be told from a `/rename`. The naming schedule
+(`title_checks`, `title_failures`) goes with a deleted chat and with one moved
+to another machine; like the rest of Threadgarden's metadata, the name stays
+with the old copy, so a moved chat is not named automatically on the target.
+
+The magic wand beside the **Rename chat** field (also opened with F2) suggests
+a name into the draft only. Saving remains explicit; cancelling keeps the
+saved name and suggestion requests do not advance automatic checkpoints.
+`chat.regenerateTitle` suggests unless the client asks to save (`apply`).
+
+**Regenerate name** in the chat header asks for a new name and saves it,
+including for old and paused chats, without resuming them. Both use a prompt
+without the automatic check's "keep the current name" answer, so a click
+always asks for a name; when the answer is the current name the header says
+so. It works when automatic naming is off. A chat the user named keeps the
+new name as their own (automatic naming stays off until they clear the name
+in Rename); a chat named automatically gets it as its generated name. A newer
+message or intervening rename prevents stale work from overwriting it.
+Requests are serialized per chat, with at most two running globally and a
+timeout covering preparation as well as model work (20 seconds for Claude,
+30 for Codex, which starts an app-server per request). A request takes the
+place of the chat's automatic check still waiting, takes a new name a running
+one saves, and is shared by a repeat while it runs, so a click is not billed
+twice (a save while the wand's suggestion runs saves that answer). A new
+request for a chat comes at least 2 seconds after the last, and at most 20
+start in a minute over all chats (`TITLE_TOO_SOON` otherwise): each is a paid
+call a paired device could send at will. Ending the chat cancels its automatic
+check but not a request the user made. Answers lose terminal escapes and
+control and format characters (zero-width, bidi overrides) before they are
+checked. Names remain Threadgarden metadata; no native transcript or title is
+written.
+
+Claude title requests use one tool-less, nonpersistent Agent SDK query through
+`haiku`, with the user's authentication. Settings that could route the query
+elsewhere still skip it (Ruling R33). Codex uses the original conversation's
+provider and login (the configuration's when the chat recorded none), on the
+model its catalog describes as fast and cheap or whose id says `mini` (when
+the provider is OpenAI's own; else the chat's model) at the lowest reasoning
+effort the catalog lists for it (none named when it lists none), in an ephemeral native thread with tools, extensions,
+MCP servers and project instructions disabled, and verified read-only
+permissions. Title query processes are hidden from external chat listings
+while running and for 15 seconds afterwards. Naming never sends a message to
+or resumes the source conversation, so it does not change that conversation's
+prompt cache. The isolated request has its own inference cost and may be uncached.
 
 **Analytics** (v1.3). Statistics come from the same `getSessionMessages`
 walk that indexes a session's text (`src/history/stats.ts`), so they cost
@@ -798,11 +995,13 @@ numbers, words under three letters and a word every one of five or more
 titles shares are left out. `pending` counts the chats still waiting for
 the backfill; the UI refreshes while it is not zero.
 
-The UI shows Analytics in the main pane as a pseudo-tab next to the chat
-tabs (`TabsState.analyticsOpen`/`analyticsShown`): it is not in the list
-of open chats, so loading, "Your turn" and notifications never see it, and
-while it shows no chat is active (the covered chat returns when it closes,
-and is what the saved layout remembers).
+The UI shows Analytics as a tab among the chat tabs
+(`TabsState.analyticsOpen`/`analyticsShown`). It opens first in the focused
+group and can move to any group like a chat ([Editor groups](#editor-groups)),
+but it is not in the list of open chats, so loading, "Your turn" and
+notifications never see it. While it is in front of the focused group no chat
+is active; the chat it covered comes back when it closes, and is what the saved
+layout remembers.
 
 **Chat view.** `chat.open` returns the last N items of the SDK history merged
 with the live session's items (the live version wins for anything both have),
@@ -932,6 +1131,68 @@ WCAG AA (4.5:1) for text pairs and the primary button in all of them. (The
 default light muted text is 0.54, darkened in v1.3 from shadcn's 0.556, which
 was 4.34:1 on the muted grey.)
 
+**Named themes.** The style lists also hold 21 named looks. Ten follow
+popular editor colour schemes: dark `github-dark`, `one-dark`, `dracula`,
+`nord`, `tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`; light
+`github-light`, `solarized-light`, `catppuccin-latte`. Each sets every
+colour token from its published palette (MIT; credits in `themes.css`),
+mixing muted text and an error red from its own colours where the palette
+has none that meets AA. Eleven are our own palettes: dark `synthwave`,
+`cyberpunk`, `retro-terminal`, `forest`, `ocean`, `autumn`; light `desert`,
+`sakura`, `matcha`, `lavender`, `peach`. System still switches between the
+chosen light and dark look. With the default accent (graphite) a named theme
+shows its own primary, and the ring and selection tint follow it; any other
+accent replaces the primary (and so the ring and tint), and the theme's
+surfaces, bars and text stay. Settings shows the looks as two galleries of
+small cards (radio buttons), each card painted by its look's own tokens.
+
+**Trying a look.** While Settings is open, the whole app shows the theme,
+look, accent and fonts being edited. They are a preview on top of the saved
+settings (`SettingsState.preview`; the app applies `settings.appearance`).
+Code blocks and the terminal follow it too. Save saves it as before. Cancel,
+the close button, Escape or a click outside clears it, and the saved look
+comes back. A preview is never sent to the service and never cached. The
+overlay behind Settings is lighter than other dialogs', so the app can be
+judged. The dialog's title row and its buttons stay put; only the middle
+scrolls.
+
+An older local service refuses a look it doesn't know with INVALID_PARAMS and
+only the schema's words, no field name. So when a patch the app's own schema
+accepts and that sets an appearance choice is refused that way
+(`isOlderServiceRefusal`), Settings says the service is older and needs a
+restart, instead of the raw message. The dialog stays open with the preview.
+While the "older version" bar shows, the Appearance section says so up front.
+
+Named looks are two-tone: the sidebar, the chat list and the bars have their
+own colour around the chat. The tokens: `--sidebar` (places), `--list` (the
+chat list), and for the tab bar and the running agents bar `--bar`,
+`--bar-foreground`, `--bar-muted-foreground`, `--bar-border`, `--bar-accent`
+and `--bar-accent-foreground` (a hovered or open running agent). The `.bar`
+class (layout.css) paints a bar and points muted text, borders and the
+accent inside it at the bar tokens. Status and diff colours are five token
+families in Tailwind's shade numbering: `needs-you` (was amber), `working`
+and `success` (emerald), `your-turn` (blue) and `danger` (red), plus
+`--link`. A named theme sets one colour per family and the shades the
+components use are mixed from it (themes.css). The built-in styles keep
+their look: the bar is `muted` at 40% as before, the list the page
+background, the families Tailwind's own values, which a test checks.
+
+Code blocks follow the look (`src/lib/code-themes.ts`): the built-in styles
+keep shiki's `github-light` and `github-dark`; a theme after an editor scheme
+uses shiki's theme of that scheme (`github-light-default`,
+`github-dark-default`, `one-dark-pro`, `dracula`, `nord`, `tokyo-night`,
+`catppuccin-latte`, `catppuccin-mocha`, `gruvbox-dark-medium`,
+`solarized-light`); our palettes get a theme made from a few syntax colours
+(`paletteTheme`), each AA on that look's code blocks. The highlighter loads a
+theme the first time a look needs it, and a change of look highlights the
+open messages again.
+
+No protocol bump: they are new values of `darkStyle` and `lightStyle`, which
+read an unknown value as `default` (service, phone core and the UI's cache).
+A patch with one is rejected by an older local service, which only happens
+while an app update waits for **Restart service** (the "older version" bar);
+remote machines never get appearance settings.
+
 **Usage limits** (v1.3, `src/usage/usage.ts`). Every live session streams
 `rate_limit_event`s (`rate_limit_info`: `status`, `resetsAt`,
 `rateLimitType`, `utilization`, overage fields); the normalizer renders none
@@ -952,7 +1213,9 @@ per account: the same claude.ai email is one entry with the newest reading per
 window, while a machine with no known account, an API key or a provider is an
 entry of its own (never guessed onto an account). The meter shows a chip per
 entry and the Usage dialog a section per entry; a machine that is off shows
-its last state "as of" the time it was seen. A chat reads its refusal and the
+its last state "as of" the time it was seen. A chip shows its provider's logo
+(Claude or Codex) and the figures, never the account or machine names: those
+are in its hover, its accessible name and the Usage dialog. A chat reads its refusal and the
 reset behind "When the limit resets" from its own machine's store, never
 This PC's. Accepted limitations of an account switch: a usage reading or
 `rate_limit_event` from a process still on the old login can arrive after
@@ -998,7 +1261,758 @@ gone out): it becomes `failed` for the user to check.
 session file next to the original and leaves the original untouched; the
 fork is indexed at once so it can be opened. `forkSession` reads a local
 transcript, which a chat moved here does not have, so forking one answers
-`FORK_FAILED` "Not available for a moved chat yet".
+`FORK_FAILED` "Not available for a moved chat yet". A Codex chat forks with
+Codex's `thread/fork` through the chosen message's whole turn, reply
+included, so only messages of turns that ended without an error (a stopped
+turn too) offer it;
+a fork of the whole chat while a turn runs stops at the newest finished turn.
+
+## Files in a chat
+
+A chat's project files, in the chat (protocol 17, `files` capability). Design:
+`docs/superpowers/specs/2026-12-04-files-in-chat-design.md`.
+
+- **Service** (`packages/service/src/files/`, handlers in
+  `server/handlers/files.ts`): `files.list`, `.read`, `.write`, `.changes`,
+  `.baseline`, `.watch`, `.format` ([Format on save](#format-on-save)) and
+  the `files.changed` event, answered by the machine the chat runs on (the
+  phone's core refuses them; it asks that
+  machine through the relay). Every path is relative to the chat's working
+  folder, `/`-separated; `project-path.ts` resolves it with realpath and
+  refuses anything outside (`OUTSIDE_PROJECT`), symlinks and junctions
+  included. Paired devices already run agents there, so this guards against
+  mistakes, not a new trust boundary.
+- **Reading and saving** (`content.ts`): text (with its line ending, and
+  `lossy` when it isn't UTF-8: read-only), an image, or a binary note; text
+  up to 5 MB, images up to 10 MB. A version is `<mtime>:<size>:<sha1>`. A save
+  sends the version it read; a file that changed since is refused with
+  `CHANGED_ON_DISK` (checked again just before the rename), and the save goes
+  through a temp file and `replaceFile` (#89), keeping CRLF.
+- **Listing** (`listing.ts`): folders first, cut at 5000 entries;
+  gitignore through `git check-ignore --stdin`, given at most 0.5 s (a busy
+  git leaves entries unmarked; `.git` and `node_modules` are always hidden).
+  git runs by its full path from PATH (`which.ts`), never from the project.
+- **Changes** (`changes.ts`, `store.ts`): "Edited in this chat" comes from the
+  transcript's edit tool calls, sub-agents and Codex patches included,
+  worktree paths left out. "Changed since this chat started" is `git diff`
+  plus untracked files against the commit checked out when the service first
+  saw the chat (kept in `file_starts`). A diff's baseline: the original the
+  agent reported, else the service's snapshot taken when it saw the first
+  live edit start (`file_baselines`, at most 200 MB per chat), else the
+  start commit. Edits made while the service wasn't watching only have git.
+  A file back to its baseline is not "edited", nor is a new file deleted
+  again. Against the start commit that is git's own test, so both lists
+  agree: the file, cleaned as `git add` would (line endings, filters), is
+  the commit's blob (one `git hash-object --stdin-paths` for every file).
+  Against a snapshot it takes the same bytes. Against the agent's record
+  (`originalFile`, which may have lost the file's CRs) it takes the same
+  bytes, or, both valid UTF-8, the same text once CRLF is read as LF; a file
+  that isn't UTF-8 is compared byte for byte. A file with no known baseline,
+  or past 5 MB, stays listed. Recorded baselines are compared by size before
+  their content is read from the database, and an answer is kept while the
+  file's size and times stay. "Since start" is `git diff`, which leaves out
+  a file put back. (A diff tab reads CRLF as LF, so a file only converted
+  shows "No changes" there while the lists still name it.)
+- **Watching** (`watch.ts`): each connection names the files it has open per
+  chat, and (`changed`, optional) the files its Files panel lists: these are
+  watched alike, but aren't open tabs (`open_tabs`), a path not allowed is
+  skipped, and they get at most half of the connection's folders, and of
+  the service's. While the
+  panel shows, a change notice for its chat asks for `files.changes` again
+  (once the notices settle, 300 ms); it also asks when the panel opens, when
+  a turn ends, and on Refresh. Linux watches each file's folder; Windows and macOS watch the chat's
+  folder once, recursively (a watched folder can't be renamed on Windows, so
+  only that one is held). Watches are dropped on disconnect, and when the
+  chat ends, moves or is archived; the UI sends its set again. When a
+  machine connects (again), its chats' tabs read what they couldn't read
+  while it was away, and check the rest (a newer file reloads a clean tab,
+  or shows the bar over unsaved edits).
+- **File actions** (`manage.ts`, `trash.ts`; the `files-manage` capability,
+  0.15.2, no protocol bump; design
+  `docs/superpowers/specs/2026-12-06-file-actions-design.md`): `files.rename`,
+  `files.delete` (with `dryRun`, which only says whether the item would go to
+  the bin, and `trash`, what the confirm promised) and `files.mkdir`. The item
+  is the link itself for a link: its folder is resolved and must be inside the
+  chat's, and the chat's folder itself is never a target (`OUTSIDE_PROJECT`).
+  A rename never overwrites (`EXISTS`; a change of case only is allowed): a
+  file moves by a hard link, which fails when the name is taken. On a Windows
+  disk (Windows, or WSL for `/mnt/<letter>/…`) a new name Windows wouldn't keep
+  as typed (a trailing dot or space, a colon, a device name) is
+  `INVALID_NAME` (`names.ts`), and so is a delete through one: the shell would
+  act on another item (`...` is its folder). The dry run says whether the bin
+  would take the item: the Recycle Bin through Windows PowerShell by its full
+  path, the path passed as an encoded argument (not a network drive, not off
+  by its setting or the `NoRecycleFiles` policy, the item within its size; a
+  drive whose bin can't be told is tried, the sink keeping it a recycle);
+  `~/.Trash` or a volume's `.Trashes/<uid>` on macOS;
+  the freedesktop trash on Linux only when it already exists on the item's
+  filesystem. The delete then does what the confirm said. `trash: true` goes
+  to the bin or fails with `TRASH_FAILED`: on Windows `IFileOperation` with
+  recycling asked and no UI, a progress sink aborting any delete that isn't a
+  recycle, and a path `GetFullPath` would change refused; on macOS
+  `NSFileManager trashItemAtURL` in a JXA script through `/usr/bin/osascript`
+  (Put Back works, no Full Disk Access needed; whether it's a folder is passed,
+  never read from the disk). A link never goes to a bin, on any system (the
+  Trash or the shell may follow one to a folder outside): the dry run says
+  "for good", `trash: true` is `TRASH_FAILED`, and `rm` removes the link
+  only. `trash: false` deletes for good. The app answers a `TRASH_FAILED` with a second question ("The bin
+  refused: … Delete … for good?") before it sends `trash: false`. After each action the
+  watched files at those paths are told at once (`FileWatches.touch`) and the
+  file index forgets the folder. In the app, the tree's menu
+  (`FileTreeMenu.svelte`) and in-place name fields; this chat's tabs follow a
+  rename (unsaved edits too; a clean tab at the new place gives way only after
+  the machine renamed, and not if it got edits meanwhile) and close on a
+  delete, after a confirm that names
+  any unsaved file (`files/file-actions.ts`). On the phone, a long press opens
+  the same items as a sheet.
+- **UI**: a Files button next to Activity (Ctrl+Shift+E, Cmd+Shift+E on macOS) opens the Files
+  panel (`components/files/FilesPanel.svelte`): the tree, a filter, Show
+  hidden, and the two Changed sections. Each chat has its own tabs
+  (`ChatTabRow.svelte`): the Chat tab, then file and diff tabs, in editor
+  groups ([below](#editor-groups)), kept per chat in `uiState` `workspaces`
+  (`state/workspaces.svelte.ts`). A file tab is
+  CodeMirror 6, loaded on first use (`lib/editor/load.ts`; the chat view's
+  bundle never holds it), coloured from the look's tokens. A clean tab reloads
+  quietly on `files.changed`; one with unsaved edits shows "Changed on disk"
+  with Reload and Keep mine. Closing a tab or chat, moving the chat and
+  quitting ask first when edits are unsaved. A moved chat's tabs follow it,
+  its files with their unsaved edits (Move without saving keeps them too):
+  they are read and saved on the new machine from then on, checked against
+  the copy there (the same text saves over it; another text, or none, shows
+  the bar, saying the chat moved). A diff tab is
+  `@codemirror/merge`, unified or side by side. "Open in editor" (This PC
+  only, `src-tauri/src/project_files.rs`) opens known document types and
+  shows anything else in its folder.
+- **The phone**: the same panel as a sheet, one tab at a time.
+
+## Editor groups
+
+The chat tabs and each chat's own tabs (Chat, files, diffs) are split the same
+way, as VS Code's editor groups
+([`2026-12-04-editor-groups-design.md`](superpowers/specs/2026-12-04-editor-groups-design.md)).
+They replace #116's and #119's side by side, where Ctrl/Cmd+click picked the
+tabs. Both levels can be split at once; tabs never cross levels. The phone has
+no groups: one tab at a time.
+
+- **The model** (`state/layout.svelte.ts`): one `LayoutState<T>` for both
+  levels. Its tree has groups as leaves (their tabs and the active one) and
+  row or column splits inside, with each child's share. At most 4 groups per
+  level (`GROUPS_MAX`), one of them focused. A tab is in one group and moves,
+  never copied, so there is one editor per file. The tree is immutable: every
+  change makes a new root and tidies it (`normalized`). A group left with no
+  tabs closes and its room goes to its neighbour, a split left with one child
+  becomes that child, and a split inside one of the same direction joins its
+  parent. `TabsState.layout` holds the chats and the Analytics tab;
+  `Workspace.layout` holds a chat's tabs, its Chat tab among them (never
+  closed, in any group).
+- **Splitting** (`split`): a tab dropped on a group's edge makes a new group
+  on that side. Next to a neighbour in the same direction it joins the parent
+  split and takes half of that group's room. Otherwise the group and the new
+  one make a split in its place, so rows and columns nest. A group's only tab
+  can't split off onto its own group, and a fifth group is never made, unless
+  the move empties the tab's own group.
+- **Dragging** (`layout/tab-drag.svelte.ts`, one `TabDrag` per level):
+  pointer events, not HTML5 drag and drop, which WebView2 and WebKitGTK handle
+  unreliably and Tauri's file drop takes over. A press on a tab that moves
+  past 4 px starts a drag: the pointer is captured and a ghost follows it.
+  Over a group of the same level, the outer quarter of each side
+  (`EDGE_ZONE`) previews a new group there, shaded over the half it would
+  take. The middle shades the whole group (the tab moves into it). Over a tab
+  row, a mark shows the place between two tabs (a reorder, or a move into
+  that group), and a row held near its side scrolls. Releasing anywhere else,
+  Esc, a cancelled pointer, a lost capture, the window losing focus or the
+  tab leaving the page cancel it and change nothing. Esc goes no further, so
+  it never stops a turn, and the click after a drag is swallowed. A tab's
+  right-click menu also has Split right, Split down and Move to group.
+- **On screen** (`components/layout/LayoutView.svelte`, `GroupView.svelte`,
+  `layout/geometry.ts`): each group is placed absolutely in its level's box,
+  from the tree, rather than nested in elements per split. The groups'
+  elements stay in the page in the order they were first seen, whatever their
+  place on screen. A split, a move or a collapse only restyles a group's
+  element and never mounts it again: a chat keeps its scroll, draft and
+  focus, a streaming chat isn't torn down, an editor keeps its undo. The
+  catch: after a split to the left or top, Tab and a screen reader follow the
+  page, not the screen. Everything numbered ("group N", Ctrl+1–4) follows the
+  screen, and each group's `aria-flowto` names the next one on screen. Inside
+  a chat, the chat itself is still made once and its element moved into
+  whichever group shows the Chat tab. Each group has its own tab row
+  (`TabsBar`, or `ChatTabRow` inside a chat) above its active tab.
+- **Sizes:** dividers drag (the sizes are kept on release), take the arrow
+  keys (Shift for bigger steps), Home and End, and equalise their split on a
+  double-click. No group gets smaller than 280 × 160 px (`GROUP_MIN_PX`,
+  nested splits adding up, `minSize`). When the box can't hold them all, only
+  the focused group shows, filling it; the others stay mounted and hidden,
+  with a note, and come back once there is room. A chat's composer fits a
+  group at its minimum: its footer is a container query, so the cache notice
+  truncates, and below 20rem Stop and "Send when the limit resets" show as
+  icons only.
+- **Keys** (`components/layout/TabKeys.svelte`, one window listener for both
+  levels) act on the focused chat's own groups, with VS Code's bindings.
+  Ctrl/Cmd+\ moves the active tab into a new group on the right; on a group's
+  only tab it does nothing, since a tab is never copied. Ctrl/Cmd+Alt+Left and
+  Right move it to the previous or next group in reading order; past the
+  last, into a new group on the right. Ctrl/Cmd+1 to 4 focus a group. The
+  group then takes the keyboard focus (its editor, else its text box). Top-level
+  groups are split by dragging or from a tab's menu. Ctrl/Cmd+W, Ctrl+Tab and
+  Ctrl/Cmd+S act on the focused group's active tab, or on the focused chat's
+  file or diff tab when one is in front. Esc in a file group never stops the
+  turn. The focused group's chat is "the chat" for shortcuts, the window
+  title and "your turn".
+- **Saving** (`storedLayout`): the tree by tab ids, with its sizes and the
+  focused group. The chat tabs are saved in `uiState` `tabs` on This PC's
+  service as `{open, active, layout, focused}`. `open` and `active` (the
+  focused group's chat) are still written so that builds before editor groups
+  can read the tabs. The Analytics tab isn't saved; a group showing it saves
+  the chat it covers. A chat's tabs are saved per chat in `uiState`
+  `workspaces` as `{tabs, active, split: null, layout, focused}`, and not at
+  all while only the Chat tab is open.
+- **Restoring** (`checkedLayout`): a saved tree is made valid before use.
+  Unknown tabs (a key that doesn't parse, a file tab not in the list) and
+  repeated ones go, empty groups go, nesting is mended, sizes that aren't one
+  positive number per child become equal, and missing or repeated ids are
+  made. A tree deeper than 12 is refused. Groups past the fourth give their
+  tabs to the fourth, so no tab is lost. A listed tab in no group (an older
+  build changed the list) joins the focused group. A layout that can't be
+  read becomes one group of the listed tabs.
+- **Older layouts** (`migrateSplit`, in `tabs.svelte.ts` and
+  `workspaces.svelte.ts`): a layout saved before editor groups has no
+  `layout`. #116's `split` (`keys`, `sizes`, `focused`) and #119's (`tabs`,
+  `sizes`, `focused`) become a row of groups, one per tab of the split (at
+  most 4), with their sizes. The focused tab's group also takes every other
+  open tab, in tab order. Without a split, one group holds every tab.
+- **Where a file opened from the chat goes** (`Workspace.openFromChat`): a
+  suggestion card, a path link, the Files panel and quick open all open
+  through it. It picks `lastEditorGroup`: the most recently focused group that
+  isn't the one holding the Chat tab (the layout keeps its groups in order of
+  focus). With none, the file becomes a new tab in the chat's group, in front.
+  A tab already open comes forward where it is. Lines given are selected and
+  scrolled into view once (`revealLines`). If the side panel is a drawer
+  showing Files, it closes so it doesn't cover the file.
+- **The side panel:** Files or Activity stays at the right of all of a chat's
+  groups. It docks where the chat keeps its floor beside the panel at its
+  narrowest (240 px); the floor is the groups' `minSize`, at least 360 px to
+  read. Each chat view decides on its own (`sidePanelOverlay`), so only a
+  crowded one gets the drawer: two plain chats side by side dock from about
+  1760 px, and a chat with its tabs in two groups from an 800 px pane.
+
+## Format on save
+
+Save formats the file with the project's own tools first (protocol 17,
+`files-format` capability; the design's "Format on save"). The chat's machine
+formats; the editor decides when.
+
+- **Which tools** (`packages/service/src/files/format.ts`): they are looked
+  for from the file's folder up to the chat's folder, and the nearest config
+  wins.
+  - JS, TS, JSON, CSS, HTML, Markdown, YAML, Svelte, Vue and similar: Biome
+    (`biome.json(c)`, for the types Biome formats), else dprint
+    (`dprint.json` and its variants), else Prettier (a Prettier config file,
+    or a `prettier` key in `package.json`).
+  - Then `eslint --fix`, when an ESLint config is found (flat, legacy, or
+    `eslintConfig` in `package.json`) and ESLint lints the file type (JS, TS,
+    Vue, Svelte, Astro). It runs also when no formatter is set up. ESLint
+    reads stdin with `--fix-dry-run --format json`, so it writes nothing;
+    `ESLINT_USE_FLAT_CONFIG` is set where ESLint 8 or 9 wouldn't read the
+    config by itself.
+  - Python: Ruff (`ruff.toml`, or `[tool.ruff]` in `pyproject.toml`), else
+    Black (`[tool.black]`).
+  - Rust: rustfmt, with the nearest `Cargo.toml`'s edition. Go: gofmt.
+
+  Prettier's "No parser could be inferred" and dprint's "No plugin found"
+  mean "not for this file": skipped, not a failure. When no tool applies, the
+  answer's `content` is null.
+- **Installed copies only.** Node tools come from `node_modules` and run with
+  the service's own node and the package's own `bin` script (checked to be
+  inside the package). Never a `.bin` shim (a `.cmd` on Windows, which needs
+  a shell), never `npx`. Ruff and Black come from the project's `.venv`, else
+  PATH. rustfmt and gofmt come from PATH, with `RUSTUP_AUTO_INSTALL=0` so
+  rustup never installs a toolchain. Every program runs by its full path: on
+  Windows, a bare name with a project folder as the working folder would run
+  a program from that folder. The one download: dprint fetches the plugins
+  its config lists the first time (its cache can't be checked reliably from
+  outside); the time limit still holds.
+- **`node_modules` only inside the project.** It is looked for from the
+  config's folder up to the top of the git work tree the chat's folder is in
+  (a monorepo's hoisted packages), else in the chat's folder alone. Never in
+  a disk's root or a folder the home folder is inside (`/`, `/home`,
+  `C:\Users`). Anyone can create those (`C:\node_modules`,
+  `/tmp/node_modules`), and a package planted there would otherwise run as
+  "the project's Prettier" on every save. Running the project's own tools
+  runs project code on the chat's machine; the chat's agent can already do
+  that, so this adds no reach.
+- **Running** (`formatContent`): the text goes in on stdin and comes back on
+  stdout. Each tool gets 10 s (`FORMAT_TIMEOUT_MS`), then its whole process
+  tree is killed (its process group, or `taskkill /T` on Windows). Output may
+  be up to `FILE_TEXT_MAX`. The file's line endings and BOM are put back. An
+  empty answer for a non-empty file is a failure, never an emptied file.
+  ESLint's exit 1 (problems left) still applies its fixes.
+- **The protocol:** `files.format {sessionId, path, content, eol}` answers
+  `{content: string | null, tools, note?}`, behind `FILES_FORMAT_CAPABILITY`
+  (`files-format`), which a service lists with `files`. The phone's core
+  refuses it; the chat's machine answers. `tools` names what ran
+  (`["prettier", "eslint"]`). A failure is `FORMAT_FAILED` with the tool's
+  first error line (no colours, paths relative). A later tool failing keeps
+  the earlier ones' text: when ESLint fails after Prettier (a slow type-aware
+  config, or ESLint set up but not installed), the answer is Prettier's text
+  with `note` saying why. `note` is optional, an addition to protocol 17.
+- **Saving** (`lib/files/file-doc.svelte.ts`): Save sends `files.format`,
+  puts the answer in the editor as one undo step (as a diff, so the cursor
+  stays put), then sends `files.write` with the version it read, as any save
+  does. A failure, or no answer within 25 s (`FORMAT_WAIT_MS`), saves the
+  text unformatted with a quiet note ("Saved without formatting: …"). An
+  answer with a `note` saves the formatted text and says "Saved, partly
+  formatted: …". Typing while it formats wins: the text from when Save was
+  pressed is written, and the typing stays.
+- **Format document** (Shift+Alt+F) formats without saving. Save pressed
+  while it runs waits for it, so what is written is what the editor shows.
+- **Ctrl/Cmd+K then S** saves once without formatting
+  (`lib/editor/save-keys.ts`). Inside an editor Ctrl+K waits up to 1 s for S.
+  Any other key, or the wait running out, opens the quick switcher as before,
+  with a letter typed meanwhile in its search; Esc, or the editor losing
+  focus, just ends the wait.
+- **The setting:** "Format files on save" in Settings (`formatOnSave`, on by
+  default), kept per device in `uiState` `files.formatOnSave`. The phone saves
+  through the same `FileDoc`, so it formats too.
+- **An older machine** (no `files-format`) is never sent `files.format`:
+  Save writes the text as it is and says nothing. Format document says
+  "formatting needs a newer Threadgarden on this chat's machine".
+
+## Blame in the editor
+
+Who last changed each line, when, and why, as GitLens shows it (protocol 17,
+`files-blame` capability; design `docs/superpowers/specs/2026-12-05-git-blame-design.md`).
+Desktop only: the phone shows no blame.
+
+- **The service** (`packages/service/src/files/blame.ts`): `files.blame
+  {sessionId, path}` runs `git blame --porcelain` on the file as it is on
+  disk, by git's full path (`gitWith`) with `cleanEnv`, `-c safe.directory=`
+  (as format on save) and `--literal-pathspecs`, in the file's own folder (a
+  repo nested in the chat's folder counts). 5 s per git call
+  (`BLAME_TIMEOUT_MS`); a failure or timeout is `BLAME_FAILED` with git's own
+  words (`gitDetail`: the first line of its stderr). A `blame.ignoreRevsFile`
+  the repo lacks (a global `.git-blame-ignore-revs`) makes git stop with
+  "could not open object name list": blame runs again with
+  `--no-ignore-revs-file`, which drops the list. One `git show
+  --no-show-signature` per 100 commits adds their full messages.
+- **The answer:** `version` (the file's version as `files.read` gives it; a
+  file saved while it is blamed is blamed once more), `lines` (one `{commit}`
+  per line, `null` for a line not
+  committed yet) and `commits` (each commit's author, email, time in ms,
+  summary and message once). No blame is an answer, not an error: `noBlame`
+  is `not-repo`, `untracked` (git doesn't track it, or the repo has no commit
+  yet), `binary` (a NUL in the first 8 KB) or `too-large` (over
+  `FILE_BLAME_MAX`, 2 MB).
+- **Cached** by file (its real path, size and mtime) and HEAD, 64 files: the
+  same file at the same commit is answered without running blame. No-blame
+  answers and failures aren't kept.
+- **The app** (`lib/files/file-doc.svelte.ts`): a file tab asks when it
+  shows and for each new version (a save), keeping the saved text the answer
+  describes; an answer about another version than the one read is dropped.
+  A commit changes blame, not the file, so it asks again when the window gets
+  the focus back, when a turn ends (`ChatView`), and when the Files panel
+  asks for the chat's changes again (`FilesBrowser`'s `onChanges`: a turn's
+  end, a watched file changing on disk, Refresh); the service's cache keeps
+  that cheap.
+- **Unsaved edits** (`lib/editor/blame.ts`, in the lazy editor chunk): the
+  editor keeps the changes from the saved text to its own (a diff when blame
+  comes, then each edit composed on). The stretch of lines they touch is
+  matched to the saved lines by a line diff, so a line moved by edits keeps
+  its commit, a deleted line takes nothing from its neighbours, and a line
+  that matches none (typed, changed, a duplicated line's second copy) reads
+  "You · not committed yet".
+- **Inline:** faint text at the end of the cursor's line, "‹author›, ‹age›
+  ago · ‹title›", once the cursor rests there 150 ms. Setting "Show blame on
+  the current line" (`files.blameInline` in `uiState`, on by default).
+- **The gutter:** the file tab's Blame toggle (`files.blameGutter` in
+  `uiState`, for every tab), left of the line numbers: author and age on the
+  first line of each run of a commit, every line shaded by its commit's age
+  (rank in the file, newest strongest). A `gutter` with `lineMarker`, so only
+  the lines on screen are drawn, and each line's blame is memoised.
+- **The card:** hovering the inline text or a gutter entry shows the short
+  hash with Copy, the author and email, the date and the full message. From
+  the keyboard, Alt+B (⌥⌘B on macOS; `file-blame-card`) opens it for the
+  cursor's line with Copy focused, and Esc goes back to the editor. B for
+  blame, the same shape as Add to chat's Alt+K: never Ctrl+Alt+B, which is
+  AltGr+B on Windows and types `{` on Czech, and Option+B alone types on
+  macOS.
+- **No blame:** a machine without `files-blame` is never asked, and the
+  toggle says "Update Threadgarden on ‹machine› for blame"; a file with
+  `noBlame` (or a failure) says why there. The phone's core refuses
+  `files.blame`.
+
+## Git in a chat
+
+A Fork-like Git panel per chat, and git status markers in the Files tree
+(0.16.0; the `git` capability, no protocol bump; design
+`docs/superpowers/specs/2026-12-07-git-panel-design.md`, plan
+`docs/superpowers/plans/2026-12-07-git-panel.md`). The protocol
+(`packages/protocol/src/git.ts`) has `git.status`, `.stage`, `.unstage`,
+`.discard`, `.diff`, `.applyHunk`, `.commit`, `.branches`, `.checkout`,
+`.createBranch`, `.deleteBranch`, `.fetch`, `.pull`, `.push`, `.log`,
+`.show`, `.stash`, `.stashList`, `.stashApply`, `.stashDrop`, `.continue` and
+`.abort`, all on the repository that holds the chat's folder, with paths
+relative to its top (`GitStatus.chatPrefix` is where the chat's folder is; a
+change outside it is "Elsewhere in the repository"; every path is a
+`GitPathSchema` path). Errors: `GIT_ERRORS` (`NOT_A_REPO`, `STALE`,
+`HOOK_FAILED`, `DIRTY`, `AUTH`, `DIVERGED`, `CONFLICT`, `REJECTED`, `LOCKED`,
+`GIT_FAILED` with git's own words), and `OUTSIDE_PROJECT` and `TRASH_FAILED`
+as `files.*` has them. A hunk is named by its ranges (always at git's default
+3 lines of context) and the sha1 of its lines, and a stash by its index and
+sha, so a hunk of a file that changed since, or a stash list that moved, is
+`STALE`, never applied somewhere else. The service's binding rules are in
+`git.ts`'s comments. The service sends `git.changed` when HEAD, the index or the
+refs change, and after its own writes. The phone's core refuses every
+`git.*` method (the phone asks the chat's machine). In the app,
+`lib/git/git-client.ts` makes the calls for one chat (`gitClient(conn,
+sessionId)`), and `lib/git/git-status.svelte.ts` keeps each chat's status,
+shared by the Git panel and the Files tree (`gitStatusFor(chatKey)`, dropped
+once the chat's tab is closed and no panel shows it): one request at a time
+(one more after it, however many were asked), asked again while a panel
+shows it (`markVisible(chatKey)`, which returns the function that undoes it) on `git.changed`, on `files.changed`
+once the notices settle (300 ms), when one of the agent's tool calls that
+can write ends, when a turn ends, on the window's focus, and every 10 s
+(skipped while a request runs); its `generation` counts `git.changed`, for the
+views that read more than status. No recursive watch of the worktree. The
+app's tests run against an in-memory repository, `tests/git/stub.ts`.
+
+### Git in a chat (service)
+
+`packages/service/src/vcs/` (a folder named for what it does, so its paths
+don't read as git commands), registered by `server/handlers/vcs.ts`; the
+service adds `git` to `hello` wherever it serves `files`.
+
+- **The repository** (`repo.ts`) is the work tree git names for the chat's
+  folder (`rev-parse --show-toplevel`, `safe.directory=` reset), with its git
+  folder and its shared one, so a linked worktree (a `.git` file) and a top
+  above the chat's folder both work. git runs by its full path through its
+  own runner from `files/git.ts` (4 at once), in the top, with
+  `core.askPass=` emptied, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+  no askpass variables, and `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`.
+  Commands given paths get `GIT_LITERAL_PATHSPECS=1`; commands that run hooks
+  (commit, switch, pull, push, stash, continue) take no paths and leave it
+  unset, so a hook's own globs still work. Fetch, pull and push run SSH with
+  `BatchMode=yes`, added to the user's own `core.sshCommand` or
+  `GIT_SSH_COMMAND` when there is one.
+- **The write lane** (`GitLanes` in `files/git.ts`): one repository's writes
+  (keyed by its shared git folder) run one at a time, in order; a read waits
+  for the writes asked before it. Reads keep the 15 s limit, local writes get
+  60 s, and commits (hooks), continue, abort, fetch, pull and push 2 minutes.
+  At the limit the call fails at once and git is stopped with everything it
+  started (a hook's own children too): its own process group on Linux and
+  macOS, `taskkill /T /F` on Windows.
+- **Push** names what it pushes: the current branch to its upstream
+  (`refs/heads/<b>:<branch.<b>.merge>` on `branch.<b>.remote`), or to the same
+  name on the default remote when publishing, never with a `+`, and with
+  `remote.<r>.mirror=false`. So `push.default`, a remote's push refspecs and
+  a mirror remote never push more than that one branch, or force it.
+- **Errors:** a leftover `index.lock` is `LOCKED`; a commit that failed with
+  no refusal of git's own while a commit hook is there is `HOOK_FAILED` (git
+  prints nothing when a hook refuses); a missing login is `AUTH` at once; a
+  pull with no strategy set runs `--ff-only` (`DIVERGED`); a pull that left
+  a merge or rebase is `CONFLICT`; `[rejected]` is `REJECTED`. Everything
+  else is `GIT_FAILED` with git's own words (the last 64 KB, stdout too).
+- **Paths:** stage (`add -A`), unstage (`reset -q`) and discard
+  (`restore --worktree`) take theirs on stdin
+  (`--pathspec-from-file=- --pathspec-file-nul`). Discard sends untracked
+  files through `files.delete`'s own code (`deletePath`: the bin,
+  `TRASH_FAILED`, for good only when told), before it restores any tracked
+  file. A path status gives that the protocol can't carry (a `\` in a name on
+  Linux) is left out.
+- **Hunks** (`diff.ts`): the patch is parsed as bytes, so a CRLF line keeps
+  its `\r` and a hunk is applied (`git apply`, `--cached` and `-R` as the
+  action needs) from the service's own fresh diff; no hunk with the id, or a
+  patch that no longer applies, is `STALE`. An untracked file's diff is made
+  by the service (one hunk adding every line), never with `--no-index`;
+  staging that hunk checks its id and then runs `git add` on the file, so
+  `core.autocrlf` and eol attributes apply as they would to any add.
+- **`git.changed`** (`watch.ts`): a repository is watched while its chats
+  call `git.*` (five minutes after the last call). Each work tree's git
+  folder (HEAD, the index, the sequence files) is watched on its own, so a
+  second linked worktree is seen too; the shared folder (packed-refs) and the
+  refs are watched once per repository and tell every work tree on it.
+  Changes are gathered for 200 ms, then each chat on it is told; the
+  service's own writes tell every chat on the repository at once, whether
+  they worked or not.
+- **Tests:** `test/vcs/` on real temp repositories, a bare `origin`, a
+  login-wall HTTP server for `AUTH`, and an isolated git config (no system
+  config, a global one of the test's own).
+
+## Claude in Threadgarden
+
+Chats that Threadgarden runs know where they run: Claude can point the user at
+files, and the user can send it lines from an editor (the design's "Claude in
+Threadgarden"). Nothing opens, and nothing from the editor reaches Claude,
+unless the user does it. No protocol change: the cards are drawn from the tool
+call, and links and Add to chat are UI only.
+
+- **The tools** (`packages/service/src/chat/tg-tools.ts`): every Claude chat
+  the service runs gets an in-process SDK MCP server, `threadgarden_app`
+  (`mcpServers`, `sdk/real-adapter.ts`), with three tools:
+  - `suggest_open(path, line?, endLine?, reason?)` and
+    `suggest_diff(path, source?)` check the path as `files.*` do (inside the
+    chat's folder, symlinks resolved) and answer that a button is shown,
+    which opens only if the user clicks it. A path outside the folder, a
+    folder, a line past the end, an empty path or a NUL is refused with a
+    plain message Claude can act on, and so is a missing file, except for
+    `suggest_diff` (a deleted file still has changes to show).
+  - `open_tabs()` lists the chat's files open in Threadgarden: the paths in
+    the connections' `files.watch` sets, never their text, unsaved edits or
+    selection.
+- **No permission prompt:** the tools change nothing. `allowedTools` lists
+  exactly the three names (`mcp__threadgarden_app__suggest_open` and so on),
+  and `canUseTool` allows them too, in case Claude Code asks anyway (a managed
+  setting can drop allow rules). Only those exact names: a project server
+  named `threadgarden_app__x` makes names that start the same, and is asked
+  about as usual. The server isn't called `threadgarden`, so a project's own
+  `threadgarden` server in `.mcp.json` isn't hidden. Ours is left out of the
+  chat's MCP list (`mcp/state.ts`). A project server named `threadgarden_app`,
+  which ours hides, isn't shown as waiting for approval.
+- **The prompt:** `systemPrompt` is the `claude_code` preset with an `append`
+  (`CLAUDE_APPEND`). It says that Claude runs in Threadgarden with the chat's
+  files in tabs beside it, what the tools do and that nothing opens unless
+  clicked, to write paths as `src/app.ts:42` or `src/app.ts:42-50` (they
+  become links), and that the user may send lines as a quoted block headed by
+  their path and lines.
+- **Codex** chats get the same text without the tool sentences
+  (`CODEX_INSTRUCTIONS`) as the thread's `developerInstructions`, after the
+  user's own `developer_instructions` from `config/read` (a thread's would
+  replace them). An older Codex without `config/read` keeps the user's, and
+  Threadgarden adds nothing. Codex gets no tools: its app-server takes
+  per-thread MCP servers only as processes or URLs it starts itself, not as an
+  in-process server.
+- **Cards** (`components/chat/items/SuggestionCard.svelte`, from
+  `ToolCallRow`): a `suggest_open` call shows as a card, "Open
+  src/greet.ts:12", with Claude's reason under it. It is drawn from the tool
+  call's input, with no transcript item of its own, so it survives a reload as
+  the call does. A refused call shows why, with nothing to click. A click
+  opens the file through `openFromChat`, the lines selected and scrolled into
+  view (with only `endLine`, at that line); a `suggest_diff` card opens the
+  diff. Nothing opens until the click. A missing file is looked up by its
+  path ending, as a path link is (below).
+- **Path links** (`lib/files/links.ts`): in Claude's text and in tool output,
+  a path to a file inside the chat's folder is a link that opens it the same
+  way: `src/greet.ts`, `src/greet.ts:12`, `src/greet.ts:5-9`,
+  `src/greet.ts#L5-9`, and absolute paths inside the folder (a Windows folder
+  in any case, with either separator). In prose a path needs a folder or a
+  line, so "Node.js" and "e.g." stay text; a whole inline code span or a
+  markdown link's target may be a bare name (`package.json`). URLs, e-mail
+  addresses, domains and version numbers never are, and nothing in a code
+  block is. Whether the file is there is asked on click.
+- **A path that isn't there** (`components/X.tsx:54-63` written right after
+  naming `libs/pay/`) is looked up by its ending: `files.resolve {sessionId,
+  path}` answers up to 20 of the project's files that end with it by whole
+  parts (`a/components/X.tsx`, never `a/bcomponents/X.tsx`), and `more`, how
+  many past those. It searches the list quick open searches
+  (`FileIndex.endingWith`: `git ls-files`, or the folder walk outside git),
+  ignoring case on Windows and macOS. A file Claude has just made is found:
+  a `Write` (or a Codex add or move) seen live drops the folder's list, and
+  finding nothing in a list over a second old lists again. One opens at the
+  lines; several open a picker (`components/files/FilePicker.svelte`, styled
+  like quick open, "N more: use Ctrl+P" under it); none says "Can't find X in
+  this chat's folder.", as a machine without `files-resolve` does without
+  being asked. "X isn't in this chat's folder" is kept for a path that really
+  leads outside it (`OUTSIDE_PROJECT`). Only the latest click's answer opens
+  anything: one from an earlier click, or from before the view showed another
+  chat, is dropped. The phone's core refuses `files.resolve` like the other
+  `files.*` methods. The system prompt asks Claude (and Codex) for the full
+  path from the working folder every time.
+- **Paths with brackets**, as SvelteKit's `src/routes/[slug]/+page.svelte`,
+  are links as a whole inline code span or a link's target. In plain prose
+  the brackets end the path, so they are not.
+- **Add to chat:** Alt+K (⌥⌘K on macOS, `editor/add-to-chat-key.ts`), or Add
+  to chat in the right-click menu of a file or diff tab. It takes the
+  selection, or the cursor's line when nothing is selected, as the editor
+  shows it: unsaved edits, either side of a diff. Up to 200 lines; the badge
+  shows which were kept. It goes into that chat's composer as a badge
+  (`[src/greet.ts:5-9]`), and the focus moves there. Not Ctrl+Alt+K: on
+  Windows that is AltGr, which types `ł` on a Czech layout.
+- **Snippets on the wire** (`packages/protocol/src/snippets.ts`): on send, a
+  badge becomes a fenced block headed by `path:lines` ("(before the changes)"
+  for a diff's old side), inside a `<file_lines id="…">` marker, like a
+  paste's. Drafts, Up recall, a returned message, the history and the phone
+  read it back as its badge; previews show `[path:lines]`. Snippets are kept
+  by id, so the same lines added twice with different text stay apart
+  (`[a.ts:5-9 #2]`), and paths with brackets work. Codex chats take them too.
+- **The phone:** cards and links open the file in the file sheet. The file
+  and diff sheets' header has an Add to chat button, as there are no keys or
+  right-click.
+- **What Claude sees:** editor content only when the user sends it, as a
+  snippet or an @ mention. `open_tabs` gives paths only. No selection, cursor
+  or unsaved text is shared on its own; the design chose this over Claude
+  Code's IDE protocol, which shares the selection automatically.
+
+## Editor keys, quick open, side panel, icons
+
+#125. Keys are given as on Windows and Linux; macOS's are listed where they
+differ.
+
+- **VS Code's keys** (`lib/editor/vscode-keys.ts`, in the lazily loaded
+  editor chunk; the Editor group of `shortcuts.ts`): line comment Ctrl+/,
+  block comment Shift+Alt+A, move line Alt+↑/↓, copy line Shift+Alt+↑/↓,
+  delete line Ctrl+Shift+K, a new line below or above Ctrl+Enter /
+  Ctrl+Shift+Enter, next match Ctrl+D, all matches Ctrl+Shift+L, add a cursor
+  with Alt+click or Ctrl+Alt+↑/↓, box select Shift+Alt+drag, indent and
+  outdent Ctrl+] / Ctrl+[, find Ctrl+F, replace Ctrl+H, go to line Ctrl+G,
+  fold and unfold Ctrl+Shift+[ / ]. macOS uses VS Code's own: ⌘ for Ctrl, and
+  ⌥⌘F (replace), ⌃G (go to line), ⌥⌘↑/↓ (add a cursor), ⌥⌘[ / ] (fold).
+  Diff tabs get the same keys.
+- **Physical keys:** the keys match `event.code`, the key's place, as VS Code
+  does, not the character it types. Comment is the key right of the full stop
+  on every layout: `/` on a US layout, `-` on a Czech one. Matching the
+  character would put a key in a different place per layout, or nowhere where
+  the character needs Shift. The shortcuts help names each editor key by what
+  the layout types, where the webview can read the layout: Ctrl+- on Czech
+  Linux. (Windows differs, below.) CodeMirror's own bindings for the same commands are removed, so
+  another key that types the same character doesn't run them too.
+- **Windows: virtual-key codes for punctuation:** VS Code on Windows matches
+  keys by their virtual-key code, so Threadgarden does too there, for the
+  punctuation keys (`keyCode` in WebView2: `/` is 191, `[` 219, `]` 221).
+  On Czech, 191 is the ´ key, so comment is Ctrl+´, and the key that types
+  `-` is the interface's Ctrl+-, in the editor too. On German, comment is
+  Ctrl+#. These keys never match with Alt, so AltGr still types. Letters
+  and digits keep their place. The help names the key from a table of known
+  layouts (Czech, Slovak, German, French, Swiss, Spanish, Italian, taken
+  from Windows' layout tables), told apart by `getLayoutMap()`. On another
+  layout: where the key was pressed, kept per layout so a switch between
+  layouts doesn't carry it over; else what the layout types on the key's US
+  place; else the US name. The last layout read names the keys while the
+  help reads it again.
+- **German split key:** on German, Ctrl+# (the US Ctrl+\ place) is comment,
+  so split right has no key while an editor has the focus. VS Code is the
+  same.
+- **No key does two things:** a listed key pressed in an editor is the
+  editor's, even when its command can't apply (a read-only file, no line
+  above), and never reaches the window's keys. Ctrl+/ in a file comments and
+  doesn't open the shortcuts help. The interface size keys (Ctrl+= / Ctrl+-)
+  ignore a key a handler already took, so on Czech or German Linux and
+  macOS, where the comment key types `-`, Ctrl+/ doesn't also shrink the
+  interface.
+- **No Ctrl+Alt+character off macOS:** Windows sends AltGr as Ctrl+Alt, and
+  Czech and many other layouts type characters with it (AltGr+Q `\`, AltGr+F
+  `[`, AltGr+K `ł`). A Ctrl+Alt+character binding would eat the character.
+  So none of Threadgarden's is one, and CodeMirror's own (`Mod-Alt-\` indent
+  selection, `Ctrl-Alt-[` / `]` fold all, `Mod-Alt-g` go to line) stay on
+  macOS only, where ⌥⌘ is no AltGr. That is why go to line is Ctrl+G and Add
+  to chat is Alt+K. Ctrl+Alt with an arrow is fine: arrows type nothing.
+- **Ctrl+K stays the quick switcher,** matched by its letter as before. Inside
+  an editor it is the Ctrl+K S chord from `save-keys.ts`, which waits up to
+  1 s for S ([above](#format-on-save)); Shift+Alt+F comes from there too. The
+  switcher never opens over another modal dialog, quick open included: that
+  one keeps the keys.
+
+- **Quick open** (Ctrl/Cmd+P, `components/files/QuickOpen.svelte`, desktop
+  only) finds a file of the chat in front by name through `files.suggest`
+  (the @ picker's ranking). Ctrl+P is read by its letter (`event.key`), as the
+  window's other keys are; only the editor's keys go by their place. With
+  nothing typed it lists the chat's open files first. Arrows, or Ctrl+P
+  again, move; Enter or a click opens the file through `openFromChat`, and
+  its editor takes the focus. Enter pressed while a search is still out opens
+  the first file of the latest answer. It says so when the machine has no
+  files support or isn't connected.
+
+- **The side panel's width** (`lib/side-panel.ts`): the left edge of the
+  Files and Activity panel drags from 240 px to half the window. Beside the
+  chat it never gets so wide that the chat, or its groups' `minSize`, drops
+  below its minimum; as the drawer over a narrow chat, it covers at most 90 %
+  of the chat. Arrow keys move it (Shift for bigger steps), Home and End go
+  to the limits, and a double-click resets it to 18rem. The width is kept per
+  device in `uiState` `sidePanel.width`; docked, the panel shows narrower
+  when the chat needs the room.
+
+- **File icons** (`lib/files/icons.ts`, `components/files/FileTypeIcon.svelte`):
+  195 SVGs from Material Icon Theme 5.41.0, unchanged, in
+  `apps/desktop/static/file-icons/`. They are static assets shown with
+  `<img>`, never inlined into the app's code. An icon is picked by a
+  well-known name (`package.json`, `Dockerfile`, `.gitignore`, `CLAUDE.md`,
+  `tsconfig.*.json`, `.env.*`), then by the longest known extension
+  (`a.test.ts` before `a.ts`), else a generic file icon. Folders have open and
+  closed icons, and some well-known folders their own. Light looks use the
+  theme's `_light` variant where it has one. The icons show in the Files tree,
+  the Changed lists, each group's tab row and quick open. The theme's MIT
+  notice is in `static/file-icons/LICENSE` and the README's License section;
+  `icons.test.ts` checks that the folder holds exactly the icons in use.
+
+## Go to definition
+
+Design: `docs/superpowers/specs/2026-12-05-editor-followups-design.md`, item 3.
+Exact for TypeScript and JavaScript through the project's own TypeScript;
+found by search for every other language. Desktop only.
+
+- **The protocol:** `files.definition {sessionId, path, line, column,
+  content?}` (1-based; `content` is the file's unsaved text, sent only while
+  it has edits) answers `{targets: {path, line, column, preview}[], via:
+  'typescript' | 'search', outside?}`, at most 20. Additive in protocol 17,
+  behind `files-definition`. The phone's core refuses it like the other
+  `files.*` methods. A machine without the capability is never asked: F12
+  says "Update Threadgarden on ‹machine› to go to definitions."
+- **TypeScript** (`packages/service/src/files/definition.ts`): for `.ts .tsx
+  .mts .cts .js .jsx .mjs .cjs`, when a `typescript` package is in the
+  project's `node_modules`. It is looked for by format on save's rules, from
+  `format.ts` (`projectCodeFolders`): from the file's folder up to the top of
+  the git work tree as git says, with `safe.directory=` reset (else the chat's
+  folder), only in the user's own folders, never a disk's root or above home.
+  So a repo git doesn't trust never has its TypeScript loaded. The language
+  service is built for the nearest `tsconfig.json` or `jsconfig.json` up to
+  that top; a solution-style config (`files: []` with `references`) is
+  followed to the referenced project that holds the file. tsconfig `plugins`
+  are dropped. As in tsserver, a referenced project (`references`) is read
+  from its source (`useSourceOfProjectReferenceRedirect`): F12 lands in
+  `lib/src`, built or not, never `lib/dist/*.d.ts`.
+- **The worker** (`ts-worker.ts`): the services run in a worker thread, so
+  building one for a big project never blocks the service. Its code is a
+  string run with `eval`, since the service ships as one bundled file. One
+  service per config, at most 2: the least recently used goes before a new
+  one is built, so no more than two programs are ever held. None is kept past
+  10 minutes unused. A service is built again when its tsconfig, or one it
+  extends by a path, has a new modification time; the open file keeps its
+  version while its text is the same, so asking again rebuilds nothing. The
+  worker's heap is a quarter of the machine's memory, from 512 MB to 1536 MB
+  (two big programs fit; running out stops only the worker). The worker goes
+  after 10 minutes idle, and is stopped when a request goes 2 minutes
+  unanswered. When it hangs, runs out of memory or crashes, the next request
+  starts a new one, and the projects it was working on use search for 10
+  minutes (logged), rather than being built again on every F12. TypeScript
+  gets 5 s, finding it included, and search runs alongside: on a timeout, an error or no
+  answer, search's answer comes within those 5 s. The worker keeps building,
+  so the next F12 is exact. A `typescript` without
+  `createLanguageService` (TypeScript 7, native) means search.
+- **Only the chat's folder:** targets outside it (a hoisted package, a
+  sibling folder, TypeScript's `lib.*.d.ts`) are dropped. When only those
+  remain the answer names the package or file (`outside`), and F12 says
+  "‹name› is defined outside this chat's folder (‹package or file›)." Targets
+  in the folder's own `node_modules` open like any file.
+- **Search** (`search-definition.ts`): the name at the position, and
+  definition patterns for the file's language family: JS/TS/Svelte/Vue,
+  Python, Rust, Go, Java/Kotlin/C#, C/C++, Ruby, PHP, else generic ones. It
+  runs `git -c safe.directory= grep -n -z -I -E` over the tracked files of
+  the chat's folder with those extensions, with the user's `grep.fullName`,
+  `grep.column` and `grep.fallbackToNoIndex` turned off (patterns are
+  written once, with `[:blank:]` for git and ` \t` for JavaScript). Outside git (not a repo, or
+  one git refuses) it reads the file index's list (its walk and caps). The
+  open file is searched in its unsaved text. Ranking: the open file, then the
+  files it imports (relative imports, Python modules, `#include`, `mod`), then
+  by folder distance. At most 20, within 3 s. Lines end as TypeScript's do
+  (CRLF, CR, LF, U+2028, U+2029), and a name is read by code point, so
+  astral-plane letters count.
+- **The app:** F12 (`lib/editor/definition.ts`, keys in `definition-keys.ts`
+  from the `file-definition` and `file-back` shortcuts) asks for the name at
+  the cursor. Ctrl+click (⌘-click on macOS) moves the cursor there and asks;
+  the name is underlined while the key is held over it. Alt+click still adds
+  a cursor. One target opens through `openFromChat` with the cursor at its
+  line and column (`revealAt`); several open the `FilePicker` ("Definitions of
+  ‹name›", each `path:line` with its line's text); none says "No definition
+  found for ‹name›." After 300 ms without an answer the tab's details bar
+  says "Finding definition…". As with path links, only the latest ask's (or
+  link click's) answer opens anything. The logic is in `ChatView` and
+  `lib/files/definition-ask.ts`; the note shows in `FileTab`.
+- **Back and forward** (`lib/files/jump-history.ts`): each chat keeps where
+  its last 20 jumps started, on its `Workspace`, so the way back outlives the
+  chat view (made again on each chat-tab switch). Alt+←/→ go back and forward
+  (AltGr+← is not back). On macOS it is Ctrl+- and Ctrl+Shift+-, as VS Code,
+  matched by the character typed ("-"), not the physical key: the label holds
+  on any layout (on a Czech one the US Minus key types "="), and macOS's
+  WebKit gives no layout map to name the key by instead. A new jump drops the
+  way forward.
 
 ## Machines
 
@@ -1116,8 +2130,20 @@ reached, revokes this device there (`devices.revoke` with its own device id).
 same session id or project path on two machines never collide. A machine's
 status is **On**, **Connecting…** or **Unreachable** (retrying), or **Needs
 attention** with a reason: "This address answers as a different machine"
-(4409), "This device was removed on ‹machine›" (4403), "Pair again" (4404:
-no token on this PC) or "Different Threadgarden version". With a paired
+(4409), "This device was removed on ‹machine›" (4403), "Pair again" (no
+usable token: none in this PC's keychain, the keychain failed three reads in
+a row, `machines.unlock` refused it with `INVALID_PARAMS` or `NOT_FOUND`, or
+the relay still closes 4404 after the token was handed over again) or
+"Different Threadgarden version". A relay closed 4404 or 4401 (e.g. the local
+service restarted and lost the token) is Connecting… while the UI hands the
+token over again and reconnects, once per start of the local service; a
+`machines.unlock` that times out or fails inside the service is Connecting…
+too, tried again after 1 s, doubling up to 30 s (when the local link is down,
+at its next open; never while the relay is open). On the phone the core reads
+the token itself, so a 4404 there is Pair again at once.
+A request for a method a machine's older service lacks (`METHOD_NOT_FOUND`)
+fails with "Not supported on ‹machine›. Update Threadgarden there." (its
+client knows the name; This PC's keeps the raw error). With a paired
 machine the places column shows one group per machine (This PC first: name,
 state, its projects; collapsible); Needs you, Running, the agents strip,
 buckets and Ctrl/Cmd+K cover every connected machine, and their rows carry
@@ -1311,17 +2337,32 @@ The machine updates itself: `update.start {version, force}` makes its service
 download the release from GitHub, check the checksum and unpack it
 (`update/updater.ts`), then hand the install to a script in a transient
 systemd unit of its own (`update/apply-script.ts`), because the install
-restarts the service. The script runs with `sudo -n`, so a step that needs a
-password (lingering, the polkit rule) is skipped and recorded, not waited on,
-and it puts the previous version back if the new one does not answer within
-about 90 seconds. What must outlive the restart (the pending update, the
+restarts the service. The script runs install.sh with `sudo -n`, so a step
+that needs a password (lingering, the polkit rule) fails at once rather than
+wait. Such a step is recorded as skipped (for the card's note) only when it is
+known to be missing: lingering is off, or the rule is missing or not the
+release's, or, where the rules directory can't be read, `pkcheck` says no. A
+system with no rules directory, a rule nobody can tell about, and WSL (which
+needs no rule) are not recorded; `install.log` has the word. install.sh gets 5
+minutes; a stop signal (the unit stopped, the machine shutting down) rolls back
+too. The script puts the previous version back if the new one does not answer
+within about 90 seconds, and tries the restart once more if it fails. What must outlive the restart (the pending update, the
 skipped steps, how the last update ended, `install.log`) is in
-`<data dir>/update/`. Progress reaches the desktop as `update.progress`
+`<data dir>/update/`. While the script runs, the old service checks every 10
+seconds that its unit (on Windows, its process) is still there: one that ended
+without restarting the service ends the update as failed. At each start, a
+skipped step from the last update that is in place by now (`loginctl`
+says Linger=yes; the polkit rule is the release's, or, only where it can't
+be read, `pkcheck` allows power-off) is dropped from its note.
+Progress reaches the desktop as `update.progress`
 events and `update.status`. `update.latest` (local only) asks GitHub, on This
 PC, for the newest release; the desktop compares it with each machine's
 version from `hello`, shows the button and puts a dot on Settings while one
 is behind. With chats working, `update.start` answers `{started: false,
-busy}` unless `force` is set. The mock service pretends all of it
+busy}` unless `force` is set. A chat holding a `/loop` counts as busy, and
+`loops` (protocol 17, absent when none) says how many of them do, so the
+confirm can say "1 /loop will stop". While an update runs (until the new version's
+start ends it), idle shutdown counts the machine as busy. The mock service pretends all of it
 (`mock.failNextUpdate`, `mock.setBusy`, `mock.resetUpdate`; local callers
 only), so the Playwright spec needs no systemd or GitHub.
 
@@ -1374,14 +2415,22 @@ target, both read-only):
 - **Busy:** a live chat mid-turn (`turn`), waiting on a permission prompt or a
   question (`prompt`), or with background tasks running (`subagents`) can't
   move. The dialog offers Stop the chat: the turn's stop, or for background
-  agents `chat.end`, which ends the chat's process. A chat Threadgarden does
-  not run that resume safety finds running in another Claude Code process
-  (`terminal`) can't move either: "This chat is running in a terminal".
+  agents End session (`chat.end`), which ends the chat's process. A chat
+  Threadgarden does not run that resume safety finds running in another
+  Claude Code process, a terminal's or a background session (`terminal`),
+  can't move either: "This chat is running in Claude Code outside
+  Threadgarden". A live chat whose process holds a `/loop` wake-up or a
+  scheduled prompt (`loop`, protocol 17; after the other reasons) can't move
+  either, since moving would drop it: the dialog says so and offers End
+  session, which stops the loop with the chat's process. A reason the desktop
+  doesn't know (a newer machine's) shows as "The chat is busy on ‹machine›."
+  with End session; the desktop never parses `move.check` with the schema, so
+  a new reason needs no protocol bump to be shown.
 - **Git** (`move/git-state.ts`) runs only `rev-parse`, `symbolic-ref`,
   `config --get remote.origin.url`, `status --porcelain`, `rev-list` and
   `for-each-ref`. A missing folder or one outside a work tree is `notRepo`;
-  otherwise `clean` or `dirty` with the branch (null when detached), the
-  origin URL, the changed files (untracked, non-ignored ones included) and the
+  otherwise `clean` or `dirty` with the branch (null when detached; then
+  `sha`, the commit, optional with no protocol bump), the origin URL, the changed files (untracked, non-ignored ones included) and the
   commits not pushed: those the upstream lacks, or with no upstream those on
   no remote branch. A git failure is an error, never "clean".
 - **The folder there:** a recent folder (or `<Create in>/<repo name>`) whose
@@ -1392,7 +2441,12 @@ target, both read-only):
 - **The target is on.** An Off target with power control is turned on
   (`power.turnOn`) and the move waits until its link is On, at most 10
   minutes ("Starting ‹target›…"; Cancel gives up). One without power control
-  that is not On is refused: "‹target› is off".
+  that is not On can't be chosen ("‹target› (off)" in the list), and one that
+  goes off after it was chosen is refused: "‹target› is off". `move.target`
+  is asked once the target is on; when the target was off for the checks and
+  its folder is `inUse`, the move stops there, before `move.exportBegin`
+  ("Nothing moved: the folder on ‹target› is in use."), so the dialog shows
+  the warning and Move anyway first.
 
 A dirty project, a folder that isn't a git repo or a folder in use moves only
 with **Move anyway**; **Ask Claude to commit and push** sends that request in
@@ -1413,10 +2467,12 @@ which talks to both services; neither service calls the other.
    chat only if the target has no copy of it or holds it `away`; one that
    lives here, or a local chat here that never moved away, answers
    `ALREADY_HERE` ("This chat is already on ‹target›") and nothing is stored,
-   so a duplicate import can never delete newer history. It creates the
-   chat's folder, empty, when it is missing (Claude Code starts in it; Claude
-   then clones the repo into it), never touches an existing one and never
-   makes one inside Claude Code's config dir. It ends any process it had for
+   so a duplicate import can never delete newer history. A folder that isn't
+   a full path or is inside Claude Code's config dir is refused first, before
+   the parts are looked at. It creates the chat's folder, empty, when it is
+   missing (Claude Code starts in it; Claude then clones the repo into it),
+   never touches an existing one, and refuses a file at that path
+   (`NOT_A_FOLDER`). It ends any process it had for
    the chat, stores the entries as the chat's whole history, marks it `here`
    and answers its summary once indexed (waiting at most 5 seconds for a busy
    index queue; `summary` is null past that, and the chat is listed once it
@@ -1424,24 +2480,37 @@ which talks to both services; neither service calls the other.
    failure before it leaves the chat where it was, and the desktop sends
    `move.abort` to unlock it. The transfer calls are idempotent: the desktop
    asks again with the same ids after a lost answer (three tries, waiting up
-   to 2 minutes each for the machine to be On again). If the commit's answer
-   never comes, the dialog says "The move may have reached ‹target›; check
-   there before moving again."
+   to 2 minutes each for the machine to be On again). The target keeps the
+   ids of the imports it committed for an hour in its db (`move_commits`), so
+   a commit asked again answers as committed, after a restart too. If the
+   commit's answer never comes, the dialog says "The move may have reached
+   ‹target›; check there before moving again."
 4. `move.markMoved {exportId, sessionId, begunAt, to}` on the source marks
    the chat `away`, ends its process there and unlocks it. `begunAt` is when
-   the desktop began the move, so it works without the source's memory of the
+   the move began by the source's own clock: `move.exportBegin` answers it
+   (optional, no protocol bump; with an older source the desktop sends its
+   own clock's time). So markMoved works without the source's memory of the
    export: after the 10-minute lock ran out, past the hour, or after a
    restart. A chat that came back to the source since (its last commit there
    is after `begunAt`) is left as it is (`{}`). One that went on on the source
    after the lock ran out answers `EXPIRED`: the chat stays on the source (its
    tab goes back there) and the desktop says "The move took too long and
    ‹source› went on with this chat, so it stays there. The copy on ‹target› is
-   left as it was." A lost answer is asked again once the source is back (as
-   in step 3). A markMoved that still fails is kept in the app (by the chat on
+   left as it was." A lost answer is asked again at once while the source is
+   on. A source that is not on doesn't hold the tab and the first note: they
+   go on, the dialog says "The old copy on ‹source› is still shown; it is
+   hidden once ‹source› is back" (no Retry meanwhile), and markMoved is asked
+   again once the source is back (waiting up to 2 minutes, as in step 3). The
+   scheduled sends and the draft follow once markMoved is done, by that
+   retry or by any later Retry (`carry` on the pending mark; a draft written
+   on the target meanwhile stays). The source's draft is asked for before
+   the tab moves, so an `EXPIRED` answer can tell it from one written there
+   since. A markMoved that still fails is kept in the app (by the chat on
    the target): the dialog and the chat there both say "The old copy on
    ‹source› is still shown" with Retry, so closing the dialog loses nothing.
    A Retry that answers `EXPIRED` also brings the scheduled sends and the
-   draft back to the source. A lock nobody ends lets go after 10 minutes.
+   draft back to the source; a draft written on the source since the move
+   stays there. A lock nobody ends lets go after 10 minutes.
 5. The chat's pending **scheduled sends** are re-created on the target with
    the same id (`scheduled.create` with that `id` again returns it unchanged,
    or makes a failed one pending again with the new text and time), then
@@ -1449,14 +2518,35 @@ which talks to both services; neither service calls the other.
    target's own reset, a timed one keeps its time. While a chat is locked or
    away, its sends stay pending on the source rather than fire into it. The
    **draft** follows too.
-   Threadgarden's other metadata (custom title, bucket, pin, hold) stays with
-   the old copy.
+   The chat's **name, pin and bucket** (with its hold) follow it as well, set
+   on the target with `meta.update` and `chat.setBucket` (no protocol
+   change): read from the source's `sessions.summaries` while the chat is
+   locked, just before the commit, and set once markMoved is done or has
+   failed (not after `EXPIRED`: the copy on the target is left as it was),
+   before the first note. Only what the target lists otherwise is set, every
+   value explicitly, so nothing left from an earlier stay there remains. The
+   name: a custom name the target had goes first; only a name the target
+   doesn't then show on its own is set as the chat's custom name (and, should
+   that go wrong part way, the carried name all the same). A target that
+   hasn't listed the chat yet (its commit answered `summary: null`) is asked
+   again, three times in all; one that still doesn't gets the pin only, since
+   it can't say which name it would show and refuses the bucket of a chat it
+   can't list (`NOT_FOUND`). A name the
+   target shows too (the first message, Claude Code's own title, the name
+   Threadgarden gave it when it lived there) stays automatic, so naming goes
+   on after a move back; Threadgarden's generated name on a machine the chat
+   never lived on becomes its custom name there (no method sets a generated
+   one). The first note is a message, so it brings an archived or on-hold
+   chat back to Active (R36). Other metadata (unread, the naming schedule)
+   stays with the old copy.
 6. The **tab** follows the chat to the target.
 7. **Claude's first note:** one user message sent in the chat on the target,
    whose first line is `[Threadgarden] This chat moved from ‹source› to
    ‹target›.` (`move/note.ts`). It names the folder, the repo and the branch,
    asks Claude to clone the repo into the folder if it is empty (`git clone
-   ‹origin› .`), else fetch, and then check out the branch, never to stash, reset, overwrite or switch a working
+   ‹origin› .`), else fetch, and then check out the branch (a detached
+   HEAD: its commit; one not pushed, moved anyway, is only on the source, so
+   the note says so and asks Claude to stop and ask), never to stash, reset, overwrite or switch a working
    copy with changes or one other chats use (stop and ask instead), and says
    what Move anyway left behind. The chat shows it with a small **Sent by
    Threadgarden** label and no Fork. If it fails to send, the chat on the
@@ -1473,7 +2563,9 @@ folder in step 3. Tests and the mock service inject the git reads (`moveGit` in
 The Android app ([phone.md](phone.md)) is the same SvelteKit UI in Tauri's
 Android webview, with a one-column layout (`components/phone/`) picked by
 platform (`native.isPhone`), never by width. It has no local machine and runs
-no Claude Code, and the app contains no Node.
+no Claude Code, and the app contains no Node. Its menu (`PlacesColumn`) has no
+Analytics (This PC's history): a Usage row (`PhoneUsageRow`) sits there, with
+the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
 
 - **The core** (`apps/desktop/src-tauri/core`, a plain Rust crate) takes the
   local service's place. It listens on `127.0.0.1` on a random port with a
@@ -1492,9 +2584,16 @@ no Claude Code, and the app contains no Node.
   "finished") unless that chat is on screen (`alerts.setActive`). It never sends
   `ui.visibility` or `power.adopt`, which would change state for the machine's
   other clients. It pings every 15 s, and a dropped link retries from 2 s,
-  doubling to 60 s, sooner on a network change. These links receive every
-  chat's streamed output and drop what isn't an alert: about 180 MB in a busy
-  hour.
+  doubling to 60 s, sooner on a network change. Its `hello` carries
+  `events: ["needsYou", "chatFinished"]`, and the machine sends that socket
+  only those (a Set check per socket in the remote server's `broadcast`;
+  answers are never filtered). One table in `alerts.rs`, `ALERT_EVENTS`,
+  is both that list and what the link reads, so they can't drift. Without the
+  list a machine sends every chat's streamed output (about 180 MB in a busy
+  hour); a busy mock turn is about 12.8 kB of events without it, 0.3 kB with.
+  A machine from before the list sends everything anyway, and the link drops
+  what isn't an alert unread. The screens' relays never send the list: they
+  need every event.
 - **The plug:** the core talks to the Tasmota switch itself, with the hub's
   rules: a fresh reading, the minimum off time, one operation at a time, a
   standby cycle only through the desktop's own rule for that plug. It never
@@ -1542,6 +2641,12 @@ no Claude Code, and the app contains no Node.
   live, at most 4 at once, each closed after 60 s, frames up to 4 KiB, and
   only `hello`, `pair.proof` and `pair.claim` run on them. Before pairing,
   `hello` and `pair.proof` leave the machine's home folder out.
+- **Connection limits.** Each listening address holds at most 64 TCP
+  connections, and one remote IP address at most 32 of them, so a single host
+  can't take every slot (generous, because devices behind one router, such as
+  a Tailscale subnet router, share its address). A connection over either
+  limit is cut before its TLS handshake; one that doesn't finish its handshake
+  within 10 s is closed.
 - **Device tokens.** 32 random bytes, sent only in the WebSocket subprotocol,
   never in a URL. The machine stores only their sha256; the desktop keeps the
   token in the OS credential store and its local service holds it in memory
@@ -1580,18 +2685,25 @@ no Claude Code, and the app contains no Node.
   (Windows Credential Manager, macOS Keychain, Secret Service), sent to the
   service after each `hello`, and held there in memory only, never stored or
   logged.
-- **Title requests** (v1.2). With "Name new chats automatically" on, the
-  first message of each chat Threadgarden starts and the start of its first reply
-  (2,000 characters at most) are sent once more, to Claude Code's `haiku`,
-  through the user's own `claude` and authentication, with no tools, no
-  settings and no transcript; never when settings route requests elsewhere
-  (Ruling R33).
+- **Title requests.** With "Name chats automatically" on, bounded excerpts of
+  the main user/assistant conversation (12,000 characters at most) are sent to
+  the chat's provider for initial naming and occasional refinements. An
+  explicit **Regenerate name** does the same when the setting is off. Codex
+  uses the conversation's model, provider and original login in an ephemeral,
+  tool-less, read-only thread; Claude uses a tool-less, nonpersistent `haiku`
+  query through the user's Claude authentication, respecting Ruling R33.
 - **Folders and git** ([Projects](#projects)). Threadgarden makes new folders
   and runs `git init` or `git clone` in them (New project, Clone), and never
   changes or removes a folder it did not make. `gh` and git never prompt, and
   no GitHub token is stored. A move ([Moving a chat](#moving-a-chat)) only
   reads git, and makes at most the chat's new folder, empty, when it is
   missing.
+- **Formatting and Claude's tools.** Format on save runs only the project's
+  installed tools, by full path, and looks for `node_modules` only inside the
+  project, never in a disk's root or above the home folder
+  ([Format on save](#format-on-save)). The `threadgarden_app` tools only check
+  paths inside the chat's folder and show a card; Claude sees editor content
+  only when the user sends it ([Claude in Threadgarden](#claude-in-threadgarden)).
 - **`!` input is forwarded, never recorded.** `shell.input` data goes to the PTY
   and nowhere else: not into an event, the database, the event log, the service
   log, an error message, the scrollback or the transcript text, and never to
@@ -1948,6 +3060,17 @@ Decisions made during the build that change behaviour described in the design:
   Pasted and dropped images in the composer work as designed.
 - **Links** open in the system browser through the opener plugin
   (http/https only), never inside the app.
+- **Copying from a chat.** A selection that includes a reply's Markdown is
+  copied as Markdown (`markdown-copy.ts`, Turndown with Joplin's maintained GFM
+  plugin): headings, lists (numbered ones keep their numbers), links, tables
+  and fenced code with its language, never a code block's label or Copy
+  button. Text is not escaped, since Claude's own Markdown wasn't. Paths made
+  file links copy as their text. The same cleaned selection goes along as
+  HTML for rich editors. Part of one code block copies as just that code; a
+  user's message, a tool row or a diff in the selection keeps its lines as
+  written, without what the browser's copy leaves out (line numbers, diff
+  marks, screen-reader text). A selection without Markdown copies as the
+  browser copies it.
 - **Dropped files** (§6.4). Dropped PNG, JPEG, GIF and WebP files up to 5 MB
   are attached as images; any other dropped file becomes an `@` mention
   (relative to the chat's folder when inside it, else the quoted absolute
@@ -1998,6 +3121,18 @@ Decisions made during the build that change behaviour described in the design:
 - **Running agents strip** lists every live Threadgarden chat (needs-you, working and
   idle, since an idle live chat still holds a process; idle ones that are
   archived are left out) plus external sessions that need you or are working.
+  It is sorted needs-you → working → idle until you drag a chip. Then your
+  order wins: the strip as shown is saved on drop (`uiState` key
+  `agents.order` on This PC's service, chat keys), and a chip not in it, such
+  as a chat that newly needs you, joins at the end in the usual order.
+- **Moving tabs and chips.** A drag on a running agent's chip moves it, like
+  browser tabs; held near a side, it scrolls the strip, and Escape ends the
+  move where it is. A drag on a chat tab goes through the editor groups' drag
+  ([Editor groups](#editor-groups)): into its row or another group's, or onto
+  a group's edge, and Escape cancels it. A drag on the empty space between
+  them, or the mouse wheel, scrolls. Ctrl+Shift+Left/Right moves the focused
+  tab in its row. The tab order is saved with the tab layout (`uiState` key
+  `tabs`). Touch keeps its own scrolling and moves nothing.
 - **Messages that produce no item.** SDK messages that carry no content for
   the reader (progress, status, rate-limit and init events, the CLI's
   `command_lifecycle` frames, which only move queued messages into the

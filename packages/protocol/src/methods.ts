@@ -34,6 +34,23 @@ import {
 } from './mcp.js';
 import { ClaudeAccountSchema } from './claude-login.js';
 import {
+  BaselineSourceSchema,
+  FILE_TEXT_MAX,
+  FILE_WATCH_MAX,
+  FileBaselineSchema,
+  FileChangesSchema,
+  FileContentSchema,
+  FileListingSchema,
+  FilePathSchema,
+  FileVersionSchema,
+  FileBlameSchema,
+  FileFormatResultSchema,
+  FileResolveResultSchema,
+  FileDefinitionResultSchema,
+} from './files.js';
+import { ContinuationLinksSchema } from './continuation.js';
+import { gitMethods } from './git.js';
+import {
   ShellRunSchema,
   ShellSizeSchema,
   ShellViewSchema,
@@ -44,6 +61,7 @@ import {
   DeviceSchema,
   DeviceTokenSchema,
   MachineAddressSchema,
+  MachineAddressesSchema,
   MachineInfoSchema,
   MachinePortSchema,
   PairedMachineSchema,
@@ -66,11 +84,20 @@ import {
   RepoSchema,
 } from './projects.js';
 import { ChatTaskSchema } from './tasks.js';
+import { RegenerateTitleResultSchema } from './titles.js';
 import { TimelineBlockSchema } from './timeline.js';
 import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
 import { ScheduledSendSchema, UsageAccountSchema, UsageStateSchema } from './usage.js';
 
 const empty = z.object({});
+const NewChatSessionIdSchema = z.union([
+  z.string().uuid(),
+  z
+    .string()
+    .startsWith('codex-')
+    .refine((value) => z.string().uuid().safeParse(value.slice(6)).success),
+]);
+
 const sessionIdOnly = z.object({ sessionId: z.string() });
 const setValue = z.object({ sessionId: z.string(), value: z.string() });
 const lookupScope = z.object({ sessionId: z.string().optional(), cwd: z.string().optional() });
@@ -92,7 +119,16 @@ const def = <P extends z.ZodType, R extends z.ZodType>(params: P, result: R) => 
 
 export const methods = {
   hello: def(
-    z.object({ protocolVersion: z.number(), client: z.string() }),
+    z.object({
+      protocolVersion: z.number(),
+      client: z.string(),
+      /**
+       * A paired device's socket only: the events it wants (the phone's alert
+       * links: `needsYou`, `chatFinished`). Absent: every event, as before.
+       * Answers come either way. An older service ignores it and sends all.
+       */
+      events: z.array(z.string().max(64)).max(64).optional(),
+    }),
     z.object({
       serviceVersion: z.string(),
       protocolVersion: z.number(),
@@ -158,6 +194,7 @@ export const methods = {
       machineId: z.string(),
       name: z.string().trim().min(1).max(40).optional(),
       address: MachineAddressSchema.optional(),
+      addresses: MachineAddressesSchema.optional(),
       port: MachinePortSchema.optional(),
     }),
     PairedMachineSchema,
@@ -270,6 +307,8 @@ export const methods = {
       movedTo: MovePeerSchema.nullable().optional(),
       /** Protocol 13: the chat's `!` command, running or the last one that ended; absent when none. */
       shell: ShellViewSchema.optional(),
+      /** Protocol 16: the chats this one continued from and in (`chat.continue`); absent from older services. */
+      continuationLinks: ContinuationLinksSchema.optional(),
     }),
   ),
   'chat.older': def(
@@ -317,15 +356,20 @@ export const methods = {
       permissionMode: z.string().optional(),
       effort: z.string().optional(),
       /** Protocol 11: the chat's id (uuid), made by the desktop that wrote it while the machine was away. */
-      sessionId: z
-        .union([
-          z.string().uuid(),
-          z
-            .string()
-            .startsWith('codex-')
-            .refine((value) => z.string().uuid().safeParse(value.slice(6)).success),
-        ])
-        .optional(),
+      sessionId: NewChatSessionIdSchema.optional(),
+    }),
+    z.object({ sessionId: z.string() }),
+  ),
+  /**
+   * Protocol 16, behind the `continuation` capability: ends the source chat and
+   * starts the other agent in the same folder on a readable, trimmed export of it.
+   * `targetSessionId` is the client's, so a retry returns the same chat.
+   */
+  'chat.continue': def(
+    z.object({
+      sessionId: z.string(),
+      targetSessionId: NewChatSessionIdSchema,
+      stopSource: z.literal(true),
     }),
     z.object({ sessionId: z.string() }),
   ),
@@ -702,11 +746,18 @@ export const methods = {
   /**
    * Source: starts an export and locks the chat (`chat.send` answers `MOVING`).
    * The desktop makes `exportId` (uuid): the same one again (a lost answer)
-   * gives the same answer.
+   * gives the same answer. `begunAt` (optional, no protocol bump; an older
+   * service leaves it out) is when the export locked the chat, by the source's
+   * own clock: the desktop sends it back in `move.markMoved`.
    */
   'move.exportBegin': def(
     z.object({ sessionId: z.string(), exportId: z.string() }),
-    z.object({ exportId: z.string(), parts: z.number().int(), bytes: z.number() }),
+    z.object({
+      exportId: z.string(),
+      parts: z.number().int(),
+      bytes: z.number(),
+      begunAt: z.number().optional(),
+    }),
   ),
   'move.exportPart': def(
     z.object({ exportId: z.string(), index: z.number().int() }),
@@ -880,6 +931,123 @@ export const methods = {
   'shell.stop': def(z.object({ runId: z.string() }), empty),
   /** The chat's command (running or the last one that ended) with its scrollback; null when none. */
   'shell.get': def(sessionIdOnly, z.object({ view: ShellViewSchema.nullable() })),
+  // ── files in a chat (protocol 17) ──────────────────────────────────────────
+  // Behind the `files` capability; open to paired devices. Paths are relative to
+  // the chat's working folder (`/` separators, `''` the folder). Errors: `FILES_ERRORS`.
+  /** A folder's entries, folders first. */
+  'files.list': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileListingSchema),
+  /** A file's content: text (up to `FILE_TEXT_MAX`), an image, or a binary note. */
+  'files.read': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileContentSchema),
+  /**
+   * Saves text (in the read's line ending). Refused with `CHANGED_ON_DISK` unless the
+   * file is still at `version` (null: the file must not exist). Atomic.
+   */
+  'files.write': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      content: z.string().max(FILE_TEXT_MAX),
+      version: FileVersionSchema.nullable(),
+    }),
+    z.object({ version: FileVersionSchema }),
+  ),
+  /** The files the chat changed, and (in a git repo) everything changed since it started. */
+  'files.changes': def(sessionIdOnly, FileChangesSchema),
+  /** The earlier version a diff compares with. */
+  'files.baseline': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema, source: BaselineSourceSchema }),
+    FileBaselineSchema,
+  ),
+  /**
+   * The files this connection has open in the chat: replaces the set (empty clears it).
+   * Each change on disk to one of them sends `files.changed`. `changed`: the
+   * files the Files panel lists as changed, watched the same way so the list
+   * can catch up, but not open (not the agent's `open_tabs`); one that isn't
+   * allowed is skipped.
+   */
+  'files.watch': def(
+    z.object({
+      sessionId: z.string(),
+      paths: z.array(FilePathSchema).max(FILE_WATCH_MAX),
+      changed: z.array(FilePathSchema).max(FILE_WATCH_MAX).optional(),
+    }),
+    empty,
+  ),
+  /**
+   * Formats `content` (not yet saved) with the project's own formatter and
+   * ESLint, without writing it; behind `files-format`. Errors: `FORMAT_FAILED`.
+   */
+  'files.format': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      content: z.string().max(FILE_TEXT_MAX),
+      eol: z.enum(['lf', 'crlf']),
+    }),
+    FileFormatResultSchema,
+  ),
+  /**
+   * Finds the files whose path ends with `path`, by whole parts: a link that
+   * named a file from a subfolder. Behind `files-resolve`.
+   */
+  'files.resolve': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema }),
+    FileResolveResultSchema,
+  ),
+  /**
+   * Where the name at `line`/`column` (1-based) of `path` is defined; `content`
+   * is the file's unsaved text. Behind `files-definition`.
+   */
+  'files.definition': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      line: z.number().int().positive(),
+      column: z.number().int().positive(),
+      content: z.string().max(FILE_TEXT_MAX).optional(),
+    }),
+    FileDefinitionResultSchema,
+  ),
+  /**
+   * Who last changed each line of the file on disk (`git blame`); behind
+   * `files-blame`. Errors: `BLAME_FAILED`.
+   */
+  'files.blame': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileBlameSchema),
+  // Behind `files-manage` (0.15.2, no protocol bump). Nothing outside the chat's
+  // folder is touched, and the folder itself is never renamed or deleted
+  // (`OUTSIDE_PROJECT`); a symlink is renamed or deleted as the link itself.
+  /**
+   * Renames or moves `from` to `to` (into another folder inside the chat's, its
+   * missing folders made). Never overwrites: `EXISTS` when `to` is taken. Only a
+   * change of case is allowed onto the same item (Windows, macOS).
+   */
+  'files.rename': def(
+    z.object({ sessionId: z.string(), from: FilePathSchema, to: FilePathSchema }),
+    empty,
+  ),
+  /**
+   * Deletes a file or a folder with its contents. `dryRun`: only says where
+   * it would go (`trashed`), deleting nothing. `trash`: what the confirm
+   * promised. `true`: into the system's bin, or `TRASH_FAILED` when the bin
+   * can't take it now. `false`: for good. Not given: the bin where the
+   * machine has one there, else for good. A bin that refuses is
+   * `TRASH_FAILED`, never a permanent delete.
+   */
+  'files.delete': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      dryRun: z.boolean().optional(),
+      trash: z.boolean().optional(),
+    }),
+    z.object({ trashed: z.boolean() }),
+  ),
+  /** Makes a folder, and its missing parents. `EXISTS` when anything is at `path`. */
+  'files.mkdir': def(z.object({ sessionId: z.string(), path: FilePathSchema }), empty),
+  // ── git in a chat (0.16.0, no protocol bump) ───────────────────────────────
+  // Behind the `git` capability; open to paired devices. Paths are relative to
+  // the repository's top. Errors: `GIT_ERRORS` (see `git.ts`).
+  ...gitMethods,
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),
@@ -893,6 +1061,20 @@ export const methods = {
     z.object({ account: UsageAccountSchema.nullable() }),
   ),
   'claude.signInCancel': def(empty, empty),
+  // ── chat names (protocol 15) ───────────────────────────────────────────────
+  // Behind the `title-suggest` capability. Errors: `TITLE_ERRORS`, plus
+  // `NOT_FOUND` and `MOVE_ERRORS.moving` / `.moved`.
+  /**
+   * Asks the chat's own provider for a fresh name (a small model), on request
+   * only. Suggests by default; `apply: true` also saves it: as the generated
+   * name of a chat named automatically, or as the custom name of one the user
+   * named (so automatic naming stays off for it). Answers the current name with
+   * `changed: false` when nothing new came.
+   */
+  'chat.regenerateTitle': def(
+    sessionIdOnly.extend({ apply: z.boolean().optional() }),
+    RegenerateTitleResultSchema,
+  ),
   /** Claude Code's `/logout`: signs it out on the machine (and ends a sign-in in progress). */
   'claude.signOut': def(empty, empty),
   // ── the phone (no protocol bump: local to the phone's core only) ──────────

@@ -19,6 +19,8 @@
   import SettingsDialog from '#lib/components/SettingsDialog.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
   import UsageDialog from '#lib/components/UsageDialog.svelte';
+  import QuickOpen from '#lib/components/files/QuickOpen.svelte';
+  import WorkspaceAsk from '#lib/components/files/WorkspaceAsk.svelte';
   import { scaleKeyAction } from '#lib/interface-scale.js';
   import { isPhone } from '#lib/native.js';
   import PhoneShell from '#lib/components/phone/PhoneShell.svelte';
@@ -29,14 +31,14 @@
   import IconButton from './IconButton.svelte';
   import PlacesColumn from './PlacesColumn.svelte';
   import Resizable from './Resizable.svelte';
-  import TabsBar from './TabsBar.svelte';
 
   /**
    * Main window (spec §6.1): places | chat list | open chat with tabs, and the
    * running-agents strip along the bottom. The first two columns resize and collapse.
    * Without a usable Claude Code the setup screen comes first (spec §6.4); the
    * user can still browse history without it. Ctrl/Cmd+K opens the quick
-   * switcher from anywhere, Ctrl/Cmd+/ the keyboard shortcuts, and Ctrl/Cmd
+   * switcher from anywhere, Ctrl/Cmd+P quick open (a file of the chat in
+   * front), Ctrl/Cmd+/ the keyboard shortcuts, and Ctrl/Cmd
    * with = + - 0 changes the interface size; an older service shows the
    * restart banner. The phone never runs Claude Code, so it never asks for it,
    * and shows one column at a time (`PhoneShell`) with the same dialogs.
@@ -136,7 +138,7 @@
             {#if needsYouCount > 0}
               <button
                 type="button"
-                class="rounded-full bg-amber-500/20 px-1.5 text-[0.6875rem] leading-4 font-medium text-amber-800 tabular-nums dark:text-amber-300"
+                class="bg-needs-you-500/20 text-needs-you-800 dark:text-needs-you-300 rounded-full px-1.5 text-[0.6875rem] leading-4 font-medium tabular-nums"
                 title="Needs you"
                 aria-label="Needs you: {needsYouCount}"
                 onclick={() => places.select({ kind: 'needsYou' })}>{needsYouCount}</button
@@ -159,7 +161,7 @@
         {/if}
 
         {#if collapsed('list')}
-          <div class="flex w-9 shrink-0 flex-col items-center border-r py-1.5">
+          <div class="bg-list flex w-9 shrink-0 flex-col items-center border-r py-1.5">
             <IconButton
               label="Show chat list"
               side="right"
@@ -181,7 +183,6 @@
         {/if}
 
         <main class="flex min-w-0 flex-1 flex-col">
-          <TabsBar />
           <ChatPane />
         </main>
       </div>
@@ -194,7 +195,11 @@
 <NewChatDialog />
 <MoveChatDialog />
 <QuickSwitcher />
+{#if !isPhone}
+  <QuickOpen />
+{/if}
 <SettingsDialog />
 <KeyboardShortcutsDialog />
 <BucketDialogs />
 <UsageDialog />
+<WorkspaceAsk />

@@ -1,5 +1,5 @@
 import type { ChatItem } from '@threadgarden/protocol';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
@@ -14,6 +14,38 @@ import { manyItems, text, tool, unknownItem, user } from './fixtures';
 const rows = (root: HTMLElement) => root.querySelectorAll('[data-row]');
 
 describe('message list', () => {
+  it('explains that a Codex fork includes the selected turn reply', async () => {
+    const fork = vi.fn();
+    render(MessageList, {
+      items: [user('u1'), text('a1', 'answer')],
+      agentName: 'Codex',
+      onFork: fork,
+    });
+    await userEvent.click(
+      await screen.findByRole('button', {
+        name: 'Fork through this completed turn (includes its reply)',
+      }),
+    );
+    expect(fork).toHaveBeenCalledWith('u1');
+    expect(screen.queryByRole('button', { name: 'Fork from this message' })).toBeNull();
+  });
+
+  it('offers no Remove for a queued message already being handed to the agent', async () => {
+    render(MessageList, {
+      items: [user('u1')],
+      agentName: 'Codex',
+      queued: [
+        { id: 'q1', text: 'waiting', ts: 1 },
+        { id: 'q2', text: 'on its way', ts: 2, delivering: true },
+      ],
+      onWithdraw: vi.fn(),
+    });
+    const rows = await screen.findAllByRole('group', { name: 'Queued message' });
+    expect(within(rows[0]!).getByRole('button', { name: /Remove/ })).toBeTruthy();
+    expect(within(rows[1]!).queryByRole('button', { name: /Remove/ })).toBeNull();
+    expect(within(rows[1]!).getByText('Sending to Codex…')).toBeTruthy();
+  });
+
   it('renders 5,000 items with fewer than 120 DOM rows', async () => {
     const { container } = render(MessageList, { items: manyItems(5000) });
     await waitFor(() => expect(rows(container).length).toBeGreaterThan(0));
@@ -165,6 +197,24 @@ describe('message list', () => {
     expect(viewport.scrollTop).toBe(1000);
   });
 
+  it('keeps following when the list grows taller before its new height is measured', async () => {
+    const items = manyItems(300);
+    const { container, rerender } = render(MessageList, { items, fallbackHeight: 600 });
+    const viewport = container.querySelector<HTMLElement>('[data-viewport]')!;
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    const bottom = viewport.scrollTop;
+
+    // A line under the list goes away: the list is 23px taller and the browser pulls
+    // the scroll back by as much. Its ResizeObserver reports the new height only later.
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 623 });
+    viewport.scrollTop = bottom - 23;
+    await fireEvent.scroll(viewport);
+    expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull();
+
+    await rerender({ items: [...items, text('new1', 'brand new')], fallbackHeight: 600 });
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(bottom));
+  });
+
   it('asks for older items near the top', async () => {
     const onLoadOlder = vi.fn();
     const { container } = render(MessageList, {
@@ -312,6 +362,19 @@ describe('tool rows', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /side by side/i }));
     expect(container.querySelector('[data-diff-mode="split"]')).toBeTruthy();
+  });
+
+  it('a long Grep or Glob path ends in an ellipsis and says the whole of it on hover', () => {
+    const long = `${'/home/jiri/projects/threadgarden/'.repeat(4)}src/**/*.ts`;
+    render(ToolCallRow, { item: tool('g1', 'Grep', { pattern: 'needle', path: long }) });
+    const detail = screen.getByText(`· in ${long}`);
+    expect(detail.className).toContain('truncate');
+    expect(detail.getAttribute('title')).toBe(`in ${long}`);
+    cleanup();
+    render(ToolCallRow, { item: tool('g2', 'Glob', { pattern: long }) });
+    const target = screen.getByText(long);
+    expect(target.className).toContain('truncate');
+    expect(target.getAttribute('title')).toBe(long);
   });
 
   it('Bash shows the command and exit status; truncated output is flagged', async () => {
@@ -481,6 +544,35 @@ describe('chat view', () => {
     render(ChatView, { context, props: { ref: { machineId: LOCAL, sessionId: 'keyed' } } });
     const cost = await screen.findByText('$0.4200');
     expect(cost.getAttribute('title')).toBe('Session cost (API billing)');
+  });
+
+  it('the auth label and the version stay reachable when a narrow header hides them', async () => {
+    const { app, context } = await setup((server) => {
+      server.handlers['chat.open'] = (p) => ({
+        summary: summary((p as { sessionId: string }).sessionId, { status: 'idle', live: true }),
+        header: {
+          model: 'opus',
+          auth: { kind: 'subscription', label: 'Claude Max subscription' },
+          claudeVersion: '2.1.9',
+        },
+        items: [user('u1', 'hi'), text('a1', 'hello')],
+        hasMore: false,
+        seq: 1,
+      });
+      server.handlers['chat.models'] = () => [];
+    });
+    await app.chats.open('narrow');
+    render(ChatView, { context, props: { ref: { machineId: LOCAL, sessionId: 'narrow' } } });
+    // Shown in full on a wide header; below 36rem a details icon carries both.
+    const details = await screen.findByRole('img', { name: /^Account and version: / });
+    expect(details.getAttribute('aria-label')).toBe(
+      'Account and version: Claude Max subscription · claude 2.1.9',
+    );
+    expect(details.getAttribute('title')).toBe('Claude Max subscription · claude 2.1.9');
+    expect(details.getAttribute('class')).toContain('@xl:hidden');
+    expect(screen.getByText('Claude Max subscription').getAttribute('class')).toContain(
+      '@max-xl:hidden',
+    );
   });
 
   it('copy resume command copies claude --resume <id>', async () => {

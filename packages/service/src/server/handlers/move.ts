@@ -19,7 +19,7 @@ import type { ResumeCheck } from '../../external/resume-safety.js';
 import type { Db } from '../../history/db.js';
 import { gitState } from '../../move/git-state.js';
 import type { ChatStore } from '../../move/store.js';
-import { makeChatFolder } from '../../projects/folders.js';
+import { makeChatFolder, refuseChatFolder } from '../../projects/folders.js';
 import { originUrlOf, repoOfUrl, type Tools } from '../../projects/github.js';
 import type { AgentAdapter, SessionStore, SessionStoreEntry } from '../../sdk/adapter.js';
 import { ServiceError, type Router } from '../router.js';
@@ -74,12 +74,15 @@ export const busyOf = (s: {
   status: ChatStatus;
   runningTasks: number;
   runningCommand: boolean;
+  /** Its process holds a `/loop` wake-up or a scheduled prompt (only while live). */
+  scheduled: boolean;
   pendingRequests(): unknown[];
 }): MoveBusy | null => {
   if (s.live && (s.status === 'working' || s.status === 'unknown')) return 'turn';
   if (s.pendingRequests().length > 0 || s.status === 'needsYou') return 'prompt';
   if (s.runningCommand) return 'command';
   if (s.runningTasks > 0) return 'subagents';
+  if (s.scheduled) return 'loop';
   return null;
 };
 
@@ -150,17 +153,38 @@ type Import = {
 };
 
 /**
+ * Where the committed imports are kept for `MOVE_RECENT_MS`: the service's db
+ * (so a restart forgets none), else memory.
+ */
+export type MoveCommits = {
+  get(importId: string): { sessionId: string; at: number } | undefined;
+  set(importId: string, sessionId: string, at: number): void;
+  forgetBefore(at: number): void;
+};
+
+const commitsInMemory = (): MoveCommits => {
+  const done = new Map<string, { sessionId: string; at: number }>();
+  return {
+    get: (id) => done.get(id),
+    set: (id, sessionId, at) => void done.set(id, { sessionId, at }),
+    forgetBefore: (at) => {
+      for (const [id, d] of done) if (d.at < at) done.delete(id);
+    },
+  };
+};
+
+/**
  * The parts of the imports on their way here (target side), until they are
  * committed. All open imports together hold at most `maxBytes`.
  */
 export class MoveImports {
   private readonly open = new Map<string, Import>();
-  /** Committed imports: a retried commit (its answer was lost) succeeds again. */
-  private readonly done = new Map<string, { sessionId: string; at: number }>();
 
   constructor(
     private readonly now: () => number = Date.now,
     private readonly maxBytes: number = MOVE_IMPORT_MAX_BYTES,
+    /** Committed imports: a retried commit (its answer was lost) succeeds again. */
+    private readonly done: MoveCommits = commitsInMemory(),
   ) {}
 
   /** The bytes of JSON the open imports hold. */
@@ -215,7 +239,7 @@ export class MoveImports {
   /** The import is in the store: its parts go. */
   committed(importId: string, sessionId: string): void {
     this.open.delete(importId);
-    this.done.set(importId, { sessionId, at: this.now() });
+    this.done.set(importId, sessionId, this.now());
   }
 
   wasCommitted(importId: string, sessionId: string): boolean {
@@ -227,7 +251,8 @@ export class MoveImports {
   sweep(): void {
     const now = this.now();
     for (const [id, imp] of this.open) if (now - imp.at >= MOVE_IMPORT_MS) this.open.delete(id);
-    for (const [id, d] of this.done) if (now - d.at >= MOVE_RECENT_MS) this.done.delete(id);
+    // Kept while `now - at < MOVE_RECENT_MS`.
+    this.done.forgetBefore(now - MOVE_RECENT_MS + 1);
   }
 }
 
@@ -320,9 +345,15 @@ export class MoveTransfers {
   private readonly timer: unknown;
 
   constructor(
-    private readonly o: { locks: MoveLocks; now: () => number; timers: Timers; maxBytes?: number },
+    private readonly o: {
+      locks: MoveLocks;
+      now: () => number;
+      timers: Timers;
+      maxBytes?: number;
+      commits?: MoveCommits;
+    },
   ) {
-    this.imports = new MoveImports(o.now, o.maxBytes ?? MOVE_IMPORT_MAX_BYTES);
+    this.imports = new MoveImports(o.now, o.maxBytes ?? MOVE_IMPORT_MAX_BYTES, o.commits);
     this.exports = new MoveExports(o.locks, o.now);
     this.timer = o.timers.setInterval(() => {
       this.imports.sweep();
@@ -438,14 +469,16 @@ export type MoveHandlerDeps = {
   folderExists?: (p: string) => Promise<boolean>;
 };
 
-type Begun = { exportId: string; parts: number; bytes: number };
+/** `begunAt`: when the export locked the chat, by this service's clock (for `move.markMoved`). */
+type Begun = { exportId: string; parts: number; bytes: number; begunAt: number };
 
 const BUSY_TEXT: Record<MoveBusy, string> = {
   turn: 'This chat is in the middle of a turn',
   prompt: 'This chat is waiting for an answer',
   subagents: 'This chat has background tasks running',
-  terminal: 'This chat is running in a terminal',
+  terminal: 'This chat is running in Claude Code outside Threadgarden',
   command: 'This chat is running a ! command',
+  loop: 'This chat is running a /loop',
 };
 
 /**
@@ -465,6 +498,12 @@ export const registerMoveHandlers = (
     now,
     timers: deps.timers ?? realTimers,
     maxBytes,
+    // In the db: a commit asked again after a restart is still answered as committed.
+    commits: {
+      get: (id) => db.getMoveCommit(id),
+      set: (id, sessionId, at) => db.setMoveCommit(id, sessionId, at),
+      forgetBefore: (at) => db.forgetMoveCommitsBefore(at),
+    },
   });
   const { exports, imports } = transfers;
   /** Exports still gathering their keys: the same exportId again waits for the same answer. */
@@ -517,7 +556,8 @@ export const registerMoveHandlers = (
 
   /**
    * What keeps the chat from moving now: Threadgarden's own process of it, or
-   * (when Threadgarden runs none) a Claude Code process in a terminal.
+   * (when Threadgarden runs none) a Claude Code process outside it: in a
+   * terminal, or a background session.
    */
   const busyNow = async (sessionId: string): Promise<MoveBusy | null> => {
     const s = host.get(sessionId);
@@ -562,7 +602,7 @@ export const registerMoveHandlers = (
     // Aborted (or the lock ran out) while the keys were gathered: nothing to hand out.
     if (locks.exportIdOf(id) !== exportId) throw expired('This export');
     exports.begin(exportId, id, parts, bytes, at);
-    return { exportId, parts: parts.length, bytes };
+    return { exportId, parts: parts.length, bytes, begunAt: at };
   };
 
   router.register('move.exportBegin', async (p) => {
@@ -578,7 +618,10 @@ export const registerMoveHandlers = (
       const running = pending.get(exportId);
       if (running) return running;
       const e = exports.get(exportId);
-      if (e) return { exportId, parts: e.parts.length, bytes: e.bytes };
+      const at = exports.begunOf(exportId)?.at;
+      if (e && at !== undefined) {
+        return { exportId, parts: e.parts.length, bytes: e.bytes, begunAt: at };
+      }
     }
     if (store.isAway(id)) {
       const to = store.awayTo(id)?.name ?? 'another machine';
@@ -662,6 +705,8 @@ export const registerMoveHandlers = (
     release(id);
     // Its mode doesn't follow it, and isn't kept here for a chat that is gone.
     db.forgetPermissionMode(id);
+    // Nor its naming schedule: a chat that comes back is checked afresh.
+    db.forgetTitleSchedule(id);
     if (locks.exportIdOf(id) === p.exportId) locks.unlock(id);
     exports.drop(p.exportId);
     catalog.invalidate();
@@ -717,6 +762,8 @@ export const registerMoveHandlers = (
           `This chat is already on ${deps.machineName()}`,
         );
       }
+      // A folder the chat can never live in is refused before its parts are looked at.
+      refuseChatFolder(p.cwd, deps.claudeConfigDir);
       const keys = imports.complete(p.importId, id);
       await makeChatFolder(p.cwd, deps.claudeConfigDir, deps.folderExists);
       // A process started from an older copy here must not keep writing it.

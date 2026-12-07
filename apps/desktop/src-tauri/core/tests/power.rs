@@ -335,7 +335,9 @@ fn a_wait_for_details_cleared_meanwhile_sends_nothing() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    plug.with_desktop_rule(now - (MIN_OFF - 2));
+    // A wait of 5-6 s: with only 1-2 s, a slow runner's set-up used it all up
+    // and turn_on answered waitMs 0.
+    plug.with_desktop_rule(now - (MIN_OFF - 6));
     let (core, _, _desk) = set_up(dir.path(), &plug);
     let answer = block_on(turn_on(&core));
     assert!(
@@ -352,7 +354,8 @@ fn a_wait_for_details_cleared_meanwhile_sends_nothing() {
         )
         .await;
     });
-    std::thread::sleep(Duration::from_millis(3_500));
+    // Past the end of the wait, when the cleared details would have sent On.
+    std::thread::sleep(Duration::from_millis(7_000));
     assert!(!plug.plug().on);
     assert!(!plug.commands().contains(&on_command(true)));
     core.stop();

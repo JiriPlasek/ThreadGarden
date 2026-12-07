@@ -6,8 +6,11 @@
 //! with a `hello` over its token-authenticated WebSocket.
 
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::discovery::{self, DataDirs, Discovery};
 
 /// Must equal `PROTOCOL_VERSION` in `packages/protocol/src/version.ts` (checked by a test).
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 17;
 /// How long a freshly spawned service may take to write `service.json` and answer `hello`.
 /// The service writes `service.json` as soon as it listens — it looks for Claude Code
 /// (`claude --version`, seconds on some machines) only afterwards — so this covers a
@@ -29,8 +32,28 @@ pub const MIGRATION_TIMEOUT: Duration = Duration::from_secs(600);
 const MIGRATING_PREFIX: &str = "threadgarden.db.migrating-";
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// Node prints an ExperimentalWarning for `node:sqlite`; nobody reads the service's stderr anyway.
+/// Node prints an ExperimentalWarning for `node:sqlite`, which would fill the stderr log at every start.
 pub const NODE_WARNING_FLAG: &str = "--disable-warning=ExperimentalWarning";
+/// The service's stderr, appended to in its log dir. A fatal error in Node (out of
+/// memory, a failed assertion) ends the process at once, without a line in
+/// `service.log`: only stderr hears why.
+const STDERR_LOG: &str = "service-stderr.log";
+/// Where the last `STDERR_LOG_MAX_BYTES` of the stderr log go when it outgrows
+/// that (replacing what was there), so the two together stay near twice that.
+const STDERR_LOG_KEPT: &str = "service-stderr.1.log";
+const STDERR_LOG_MAX_BYTES: u64 = 1024 * 1024;
+/// How often the stderr log of a service this app started is checked against its
+/// bound while it runs: a service can run for weeks without a new start.
+const STDERR_LOG_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// One bounding at a time (the check thread and a connect may meet): a second
+/// one would recreate the kept file and lose the copy the first just made.
+static BOUNDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The service's instance lock in its data dir, holding the holder's pid
+/// (`acquireInstanceLock` in `packages/service/src/discovery.ts`).
+const LOCK_FILE: &str = "service.lock";
+/// How long the app waits for the lock's holder to prove it is a service (see
+/// `confirmed_service`): one that is still starting records itself once it listens.
+const HOLDER_CONFIRM_WAIT: Duration = START_TIMEOUT;
 
 /// Windows creation flags for the service: no console, own process group, no window.
 #[cfg(windows)]
@@ -114,10 +137,10 @@ pub fn release_target(exe_dir: &Path, resource_dir: &Path) -> Result<LaunchTarge
     Ok(LaunchTarget::node(node, &script))
 }
 
-/// The service command: detached, stdio to the null device, the data dirs set
-/// (`THREADGARDEN_DATA_DIR`, and `THREADGARDEN_LEGACY_DATA_DIR` for the one-time
-/// migration from pahub's, spec v1.3 §9).
-pub fn build_detached_command(target: &LaunchTarget, dirs: &DataDirs) -> Command {
+/// The service command: detached, stdin and stdout to the null device, stderr to
+/// `stderr`, the data dirs set (`THREADGARDEN_DATA_DIR`, and
+/// `THREADGARDEN_LEGACY_DATA_DIR` for the one-time migration from pahub's, spec v1.3 §9).
+pub fn build_detached_command(target: &LaunchTarget, dirs: &DataDirs, stderr: Stdio) -> Command {
     let mut cmd = Command::new(&target.program);
     cmd.args(&target.args)
         .env("THREADGARDEN_DATA_DIR", &dirs.dir)
@@ -126,7 +149,7 @@ pub fn build_detached_command(target: &LaunchTarget, dirs: &DataDirs) -> Command
         .current_dir(&dirs.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -188,20 +211,154 @@ fn spawn(cmd: &mut Command) -> std::io::Result<std::process::Child> {
     cmd.spawn()
 }
 
-/// Starts the service detached and returns its pid.
+/// Starts the service detached and returns its pid. Its stderr goes to
+/// `logs/service-stderr.log`, and if it exits while this app runs, how it
+/// ended goes to `logs/service.log`: a service that dies of a crash or a kill
+/// writes nothing there itself.
 pub fn spawn_detached(target: &LaunchTarget, dirs: &DataDirs) -> Result<u32, String> {
     std::fs::create_dir_all(&dirs.dir)
         .map_err(|e| format!("service-start-failed: {}: {e}", dirs.dir.display()))?;
-    let mut cmd = build_detached_command(target, dirs);
+    let logs = dirs.dir.join("logs");
+    // Without its log file the service still starts, its stderr going nowhere.
+    let mut stderr_log = open_stderr_log(&logs).ok();
+    // Before the spawn, so nothing the service prints comes before its start's
+    // marker; its pid is known only after, so a second line names it.
+    if let Some(f) = stderr_log.as_mut() {
+        let _ = writeln!(f, "--- {} starting the service", log_time());
+    }
+    let stderr = stderr_log
+        .as_ref()
+        .and_then(|f| f.try_clone().ok())
+        .map_or_else(Stdio::null, Stdio::from);
+    let mut cmd = build_detached_command(target, dirs, stderr);
     let mut child = spawn(&mut cmd)
         .map_err(|e| format!("service-start-failed: {}: {e}", target.program.display()))?;
     let pid = child.id();
-    // Reap the child if it exits while the app runs (no zombie on Unix); the
-    // service outlives the app otherwise, and this thread simply ends with it.
+    if let Some(mut f) = stderr_log {
+        let _ = writeln!(f, "--- {} the service started (pid {pid})", log_time());
+    }
+    let (exited, until_exit) = std::sync::mpsc::channel::<()>();
+    let bounded = logs.clone();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        // Every interval until the thread below drops its sender: the service exited.
+        while let Err(RecvTimeoutError::Timeout) =
+            until_exit.recv_timeout(STDERR_LOG_CHECK_INTERVAL)
+        {
+            let _ = bound_stderr_log(&bounded);
+        }
+    });
+    let data_dir = dirs.dir.clone();
+    // Reap the child if it exits while the app runs (no zombie on Unix); the
+    // service outlives the app otherwise, and these threads simply end with it.
+    std::thread::spawn(move || {
+        let status = child.wait();
+        drop(exited);
+        if let Ok(status) = status {
+            log_exit(&data_dir, pid, status, HOLDER_CONFIRM_WAIT);
+        }
     });
     Ok(pid)
+}
+
+/// `2026-11-30T15:37:44.133Z`: the service's logger writes its times this way.
+fn log_time() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The stderr log, opened for appending (the handle the service inherits); a
+/// large one is bounded first.
+fn open_stderr_log(logs: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(logs)?;
+    let _ = bound_stderr_log(logs);
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join(STDERR_LOG))
+}
+
+/// Keeps the stderr log near `STDERR_LOG_MAX_BYTES`: past it, its last
+/// `STDERR_LOG_MAX_BYTES` are copied to `STDERR_LOG_KEPT` (a runaway service may
+/// have written far more since the last check) and the log is emptied. Copied
+/// and truncated, not renamed: a running service writes through its own handle,
+/// which a rename would carry along to the kept file, growing that one without
+/// bound instead. That handle appends (`O_APPEND`, `FILE_APPEND_DATA`), so after
+/// the truncation its writes land at the new end, not at their old offset. A
+/// line written between the copy and the truncation is lost.
+fn bound_stderr_log(logs: &Path) -> std::io::Result<()> {
+    let _one_at_a_time = BOUNDING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = logs.join(STDERR_LOG);
+    let len = std::fs::metadata(&path)?.len();
+    if len <= STDERR_LOG_MAX_BYTES {
+        return Ok(());
+    }
+    // Opened by hand, not `fs::copy`: std's open shares read, write and delete
+    // on Windows, so it works while the service holds the file open.
+    let mut from = File::open(&path)?;
+    let cut = len - STDERR_LOG_MAX_BYTES;
+    from.seek(SeekFrom::Start(cut))?;
+    let mut to = File::create(logs.join(STDERR_LOG_KEPT))?;
+    writeln!(to, "--- {} earlier output cut ({cut} bytes)", log_time())?;
+    std::io::copy(&mut from.take(STDERR_LOG_MAX_BYTES), &mut to)?;
+    OpenOptions::new().write(true).open(&path)?.set_len(0)
+}
+
+/// The live process holding the data dir's instance lock, unless it is `pid`.
+fn other_lock_holder(data_dir: &Path, pid: u32) -> Option<u32> {
+    let text = std::fs::read_to_string(data_dir.join(LOCK_FILE)).ok()?;
+    let holder: u32 = text.trim().parse().ok()?;
+    (holder != pid && discovery::pid_alive(holder)).then_some(holder)
+}
+
+/// Whether `holder` proves to be a Threadgarden service within `wait`: the data
+/// dir's `service.json` names it and its service answers `hello`. A live pid in
+/// the lock alone proves nothing: after a crash it may belong to another process
+/// (the service then wrongly takes the lock as held), and the dead service's
+/// `service.json` may still name that pid, so only an answer counts.
+fn confirmed_service(data_dir: &Path, holder: u32, wait: Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(d) = discovery::read_discovery(data_dir).filter(|d| d.pid == holder)
+            && tauri::async_runtime::block_on(hello(d.port, &d.token, HELLO_TIMEOUT)).is_ok()
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline || !discovery::pid_alive(holder) {
+            return false;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Appends how the service ended to `service.log`, in its logger's format
+/// (`<time> <level> <message>`). A clean stop has the service's own `stopping:`
+/// line before this one; a crash or a kill has none. `confirm_wait` is how long
+/// a lock holder may take to prove it is a service.
+fn log_exit(data_dir: &Path, pid: u32, status: ExitStatus, confirm_wait: Duration) {
+    let time = log_time();
+    let line = if status.success() {
+        format!("{time} info the service (pid {pid}) exited: {status}\n")
+    } else if let Some(holder) = other_lock_holder(data_dir, pid) {
+        if confirmed_service(data_dir, holder, confirm_wait) {
+            // Two starts raced (or the app met a service too busy to answer): the
+            // extra one found the data dir locked and exited, the other runs on.
+            format!(
+                "{time} info the service (pid {pid}) exited: {status}; another service (pid {holder}) already runs for this data dir\n"
+            )
+        } else {
+            format!(
+                "{time} warn the service (pid {pid}) exited: {status}; {LOCK_FILE} names pid {holder}, which is alive but did not answer as a Threadgarden service: if none runs, that process may have taken a dead service's pid, and deleting {LOCK_FILE} lets the next start through\n"
+            )
+        }
+    } else {
+        format!(
+            "{time} error the service (pid {pid}) exited: {status}; what it printed is in {STDERR_LOG}\n"
+        )
+    };
+    let _ = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("logs").join("service.log"))
+        .and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
 /// `service-version-mismatch` unless the service speaks this app's protocol.
@@ -371,6 +528,13 @@ pub async fn connect(
     start_timeout: Duration,
     launch: impl FnOnce() -> Result<(), String>,
 ) -> Result<Connection, String> {
+    // A service an earlier run of the app started has no thread here bounding
+    // its stderr log: this keeps it bounded at least at every connect. File
+    // work, so off the async path, and nothing here needs it done.
+    let logs = dirs.dir.join("logs");
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        bound_stderr_log(&logs)
+    }));
     if let Some((d, h)) = answering(dirs).await {
         check_protocol(&h)?;
         return Ok(connection(&d, &h, app_version));
@@ -589,7 +753,7 @@ mod tests {
             legacy: PathBuf::from("old-dir"),
             deprecated_env: false,
         };
-        let cmd = build_detached_command(&target, &dirs);
+        let cmd = build_detached_command(&target, &dirs, Stdio::null());
         assert_eq!(cmd.get_program(), "node");
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(
@@ -644,6 +808,241 @@ mod tests {
             .collect();
         assert_eq!(ids, [pid, pid], "child pid and process group");
         assert_ne!(unsafe { libc::getpgrp() } as u32, pid);
+    }
+
+    /// `node -e <script>`: the runtime the service runs on, started the way the service is.
+    fn node_running(script: &str) -> LaunchTarget {
+        LaunchTarget {
+            program: PathBuf::from("node"),
+            args: vec!["-e".into(), script.into()],
+        }
+    }
+
+    /// Polls `path` until it holds `needle`; its text then.
+    fn wait_for_text(path: &Path, needle: &str) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} never got {needle:?}: {text:?}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A service that dies of a fatal error in Node leaves no `service.log` line of its
+    /// own: what it printed and how it ended must be kept for whoever investigates.
+    #[test]
+    fn the_service_stderr_and_its_exit_are_kept_in_its_log_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = node_running("process.stderr.write('FATAL ERROR: boom\\n'); process.exit(3)");
+        let pid = spawn_detached(&target, &only(dir.path())).unwrap();
+        let logs = dir.path().join("logs");
+
+        let log = wait_for_text(&logs.join("service.log"), "exited");
+        let line = log.lines().last().unwrap();
+        let (time, rest) = line.split_once(' ').unwrap();
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(time).is_ok() && time.ends_with('Z'),
+            "{line}"
+        );
+        assert!(
+            rest.starts_with(&format!("error the service (pid {pid}) exited: exit ")),
+            "{line}"
+        );
+        assert!(rest.contains(": 3;"), "the exit code is in {line}");
+        assert!(rest.contains("service-stderr.log"), "{line}");
+
+        let stderr = wait_for_text(&logs.join("service-stderr.log"), "FATAL ERROR: boom");
+        assert!(
+            stderr.contains(&format!("the service started (pid {pid})")),
+            "{stderr}"
+        );
+        let marker = stderr
+            .find("starting the service")
+            .expect("a marker before the spawn");
+        assert!(
+            marker < stderr.find("FATAL ERROR").unwrap(),
+            "the start's marker comes before what it printed: {stderr}"
+        );
+    }
+
+    /// Two starts that race: the extra service finds the data dir locked and exits
+    /// 1 while the other runs on, which is no error of the service.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_service_that_finds_another_holding_the_lock_is_logged_as_info() {
+        let dir = tempfile::tempdir().unwrap();
+        // This test process, recorded with a service that answers, stands in for
+        // the live service that holds the lock.
+        let holder = std::process::id();
+        let port = fake_service("tok", "9.9.9", PROTOCOL_VERSION).await;
+        write_discovery(dir.path(), port, "tok", 1);
+        std::fs::write(dir.path().join(LOCK_FILE), holder.to_string()).unwrap();
+        let pid = spawn_detached(&node_running("process.exit(1)"), &only(dir.path())).unwrap();
+        let path = dir.path().join("logs").join("service.log");
+        let log = tokio::task::spawn_blocking(move || wait_for_text(&path, "exited"))
+            .await
+            .unwrap();
+        assert!(
+            log.contains(&format!(" info the service (pid {pid}) exited: exit ")),
+            "{log}"
+        );
+        assert!(
+            log.contains(&format!("another service (pid {holder}) already runs")),
+            "{log}"
+        );
+        assert!(!log.contains(" error "), "{log}");
+    }
+
+    /// A live pid in the lock that never answers as a service may be another
+    /// process that took a dead service's pid: the start did fail, and the log
+    /// says so without claiming a service runs.
+    #[test]
+    fn a_lock_holder_that_does_not_answer_as_a_service_is_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("logs")).unwrap();
+        let holder = std::process::id();
+        std::fs::write(dir.path().join(LOCK_FILE), holder.to_string()).unwrap();
+        // A stale record naming the pid, whose port nobody answers on.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        write_discovery(dir.path(), port, "tok", 1);
+        let status = Command::new("node")
+            .args(["-e", "process.exit(1)"])
+            .status()
+            .unwrap();
+
+        log_exit(dir.path(), 4242, status, Duration::ZERO);
+        let log = std::fs::read_to_string(dir.path().join("logs").join("service.log")).unwrap();
+        assert!(
+            log.contains(" warn the service (pid 4242) exited: "),
+            "{log}"
+        );
+        assert!(
+            log.contains(&format!("service.lock names pid {holder}")),
+            "{log}"
+        );
+        assert!(!log.contains("already runs"), "{log}");
+    }
+
+    #[test]
+    fn only_another_pid_in_the_lock_is_another_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(other_lock_holder(dir.path(), 1), None, "no lock");
+        let me = std::process::id();
+        std::fs::write(dir.path().join(LOCK_FILE), me.to_string()).unwrap();
+        assert_eq!(other_lock_holder(dir.path(), me), None, "its own lock");
+        assert_eq!(other_lock_holder(dir.path(), me + 1), Some(me));
+        std::fs::write(dir.path().join(LOCK_FILE), "not a pid").unwrap();
+        assert_eq!(other_lock_holder(dir.path(), 1), None);
+    }
+
+    /// A service that runs for weeks never starts again: its stderr log is bounded
+    /// while it holds it open, and it goes on appending to the emptied file.
+    #[test]
+    fn a_large_stderr_log_is_bounded_while_the_service_holds_it_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        // The same kind of handle the service inherits.
+        let mut held = open_stderr_log(&logs).unwrap();
+        let big = oversized_log();
+        held.write_all(&big).unwrap();
+
+        bound_stderr_log(&logs).unwrap();
+        held.write_all(b"after\n").unwrap();
+        drop(held);
+
+        assert_kept_tail(&logs, &big);
+        assert_eq!(
+            std::fs::read(logs.join(STDERR_LOG)).unwrap(),
+            b"after\n",
+            "appended at the new end, with no hole where the old text was"
+        );
+        // Under the bound, nothing moves.
+        bound_stderr_log(&logs).unwrap();
+        assert_eq!(std::fs::read(logs.join(STDERR_LOG)).unwrap(), b"after\n");
+    }
+
+    #[test]
+    fn a_service_that_ends_cleanly_is_logged_as_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = spawn_detached(&node_running(""), &only(dir.path())).unwrap();
+        let log = wait_for_text(&dir.path().join("logs").join("service.log"), "exited");
+        assert!(
+            log.contains(&format!(" info the service (pid {pid}) exited: exit ")),
+            "{log}"
+        );
+        assert!(!log.contains("service-stderr.log"), "{log}");
+    }
+
+    #[test]
+    fn a_large_stderr_log_is_moved_aside_when_the_next_service_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let big = oversized_log();
+        std::fs::write(logs.join("service-stderr.log"), &big).unwrap();
+
+        spawn_detached(&node_running(""), &only(dir.path())).unwrap();
+        wait_for_text(&logs.join("service.log"), "exited");
+        assert_kept_tail(&logs, &big);
+        let fresh = std::fs::read_to_string(logs.join("service-stderr.log")).unwrap();
+        assert!(fresh.contains("the service started"), "{fresh}");
+        assert!(!fresh.contains('x'), "a fresh file: {fresh}");
+    }
+
+    /// Three times the bound: a runaway service between two checks. Its start
+    /// differs from the rest, so a copy of the whole log would show.
+    fn oversized_log() -> Vec<u8> {
+        let mut big = vec![b'x'; 3 * STDERR_LOG_MAX_BYTES as usize];
+        big[..5].copy_from_slice(b"first");
+        big
+    }
+
+    /// The kept file holds a note of the cut and only the log's last
+    /// `STDERR_LOG_MAX_BYTES`, so it never outgrows the bound.
+    fn assert_kept_tail(logs: &Path, log: &[u8]) {
+        let kept = std::fs::read(logs.join(STDERR_LOG_KEPT)).unwrap();
+        let newline = kept.iter().position(|&b| b == b'\n').unwrap();
+        let note = String::from_utf8_lossy(&kept[..newline]);
+        let cut = log.len() - STDERR_LOG_MAX_BYTES as usize;
+        assert!(
+            note.starts_with("--- ")
+                && note.ends_with(&format!("earlier output cut ({cut} bytes)")),
+            "{note}"
+        );
+        assert!(
+            kept[newline + 1..] == log[cut..],
+            "only the last part is kept"
+        );
+    }
+
+    /// The check thread and a connect may bound at once: each must leave the kept
+    /// copy whole, not recreate it under the other.
+    #[test]
+    fn bounding_from_several_threads_at_once_keeps_one_whole_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let big = oversized_log();
+        std::fs::write(logs.join(STDERR_LOG), &big).unwrap();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let logs = logs.clone();
+                std::thread::spawn(move || bound_stderr_log(&logs).unwrap())
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_kept_tail(&logs, &big);
+        assert!(std::fs::read(logs.join(STDERR_LOG)).unwrap().is_empty());
     }
 
     #[test]

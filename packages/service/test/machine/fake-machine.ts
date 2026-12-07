@@ -18,6 +18,8 @@ export type FakeMachine = {
   upgradeRequests(): IncomingHttpHeaders[];
   /** TCP connections accepted. */
   connections(): number;
+  /** TCP connections that have closed since (by either side). */
+  disconnections(): number;
   /** TLS handshakes clients completed. */
   handshakes(): number;
   /** Every frame received, as sent. */
@@ -32,14 +34,18 @@ export type FakeMachine = {
 export const startFakeMachine = async (
   dir: string,
   onSocket: (ws: WebSocket, protocol: string) => void = () => {},
-  /** `autoPong: false`: pings go unanswered, like a machine whose network dropped. */
-  opts: { autoPong?: boolean; tls?: TlsIdentity } = {},
+  /**
+   * `autoPong: false`: pings go unanswered, like a machine whose network dropped.
+   * `host` and `port` (default loopback and a free port): where it listens.
+   */
+  opts: { autoPong?: boolean; tls?: TlsIdentity; host?: string; port?: number } = {},
 ): Promise<FakeMachine> => {
   const tls =
     opts.tls ?? (await loadOrCreateTlsIdentity(await mkdtemp(join(dir, 'fake-')), 'impostor'));
   const upgrades: IncomingHttpHeaders[] = [];
   const frames: { data: string; binary: boolean }[] = [];
   let connections = 0;
+  let disconnections = 0;
   let handshakes = 0;
   let closed = 0;
   const wss = new WebSocketServer({
@@ -48,7 +54,10 @@ export const startFakeMachine = async (
     autoPong: opts.autoPong ?? true,
   });
   const https = createServer({ key: tls.keyPem, cert: tls.certPem });
-  https.on('connection', () => connections++);
+  https.on('connection', (socket) => {
+    connections++;
+    socket.on('close', () => disconnections++);
+  });
   https.on('secureConnection', () => handshakes++);
   // A client that aborts its handshake (a pin mismatch) resets the connection.
   https.on('tlsClientError', () => {});
@@ -62,7 +71,9 @@ export const startFakeMachine = async (
     });
   });
   const port = await new Promise<number>((resolve) =>
-    https.listen(0, '127.0.0.1', () => resolve((https.address() as AddressInfo).port)),
+    https.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', () =>
+      resolve((https.address() as AddressInfo).port),
+    ),
   );
   const calls = (method: string): unknown[] =>
     frames.flatMap((f) => {
@@ -78,6 +89,7 @@ export const startFakeMachine = async (
     tls,
     upgradeRequests: () => [...upgrades],
     connections: () => connections,
+    disconnections: () => disconnections,
     handshakes: () => handshakes,
     received: () => [...frames],
     calls,

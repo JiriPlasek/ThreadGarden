@@ -6,6 +6,7 @@ import UpdateNotice from '../../src/lib/components/UpdateNotice.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import * as native from '../../src/lib/native';
 import type { MachineChat } from '../../src/lib/state/merged-list.svelte';
+import { showCategory } from '../settings/category';
 import { LOCAL, setup, summary } from './harness';
 
 const chat = (sessionId: string, title: string, machineId = LOCAL): MachineChat =>
@@ -136,6 +137,7 @@ describe('Settings → Updates', () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    await showCategory(dialog, 'Updates');
     return within(dialog).getByRole('region', { name: 'Updates' });
   };
 

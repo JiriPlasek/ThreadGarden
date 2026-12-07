@@ -2,8 +2,17 @@
  * Wires the service client to every state module. The UI calls `startApp` once;
  * tests build their own instances and call `init` with a fake client instead.
  */
-import { appVersion, isPhone, serviceConnection, updater, type ServiceConnection } from '../native';
+import {
+  appVersion,
+  isPhone,
+  serviceConnection,
+  setWindowTitle,
+  updater,
+  type ServiceConnection,
+} from '../native';
+import { gitStatuses, wireGit } from '../git/git-status.svelte';
 import { startAttention } from '../notifications';
+import { followWindowTitle } from '../window-title.svelte';
 import { agents } from './agents.svelte';
 import { analytics } from './analytics.svelte';
 import { away } from './away.svelte';
@@ -19,6 +28,7 @@ import { settings } from './settings.svelte';
 import { tabs } from './tabs.svelte';
 import { updates } from './updates.svelte';
 import { usage } from './usage.svelte';
+import { wireWorkspaces, workspaces } from './workspaces.svelte';
 
 export { client, scopes };
 
@@ -51,6 +61,10 @@ const wire = (): void => {
   wireScope(localScope, { tabs, agents, scopes });
   tabs.init(client, { localMachineId: () => localScope.machineId });
   settings.init(client);
+  // Each chat's own tabs: its files, on the chat's machine.
+  wireWorkspaces(workspaces, { local: client, tabs, scopes, machines, settings });
+  // Each chat's git status (the Git panel, the Files tree's markers), on the chat's machine.
+  wireGit(gitStatuses, { scopes, machines, tabs, window });
   agents.init(client, { machineId: () => localScope.machineId });
   lifecycle.init(client, agents, connection, connectTo);
   usage.init(client);
@@ -58,6 +72,8 @@ const wire = (): void => {
   if (!isPhone) analytics.init(client);
   // Notifications: a watcher per machine (the scopes below), one tray badge (the sum).
   startAttention({ scopes, machines, settings, tabs, places, power });
+  // The window's title names the chat in front (the phone has no window title).
+  if (!isPhone) followWindowTitle({ tabs, scopes, set: setWindowTitle });
   // Paired machines: a scope each, on its relay client through the local service.
   // Needs you, Running, the bucket counts and the agents strip add up every machine's.
   places.follow(scopes);
@@ -116,7 +132,10 @@ const connectTo = async (conn: ServiceConnection): Promise<void> => {
     machines.restoreCollapsed(),
     machines.restoreMissingOpen(),
     tabs.restore(),
+    workspaces.restore(),
+    agents.restoreOrder(),
   ]);
+  workspaces.keep(tabs.open);
   loaded = true;
 };
 
@@ -133,6 +152,7 @@ const run = async (): Promise<void> => {
       appVersion,
       stopLocalService: lifecycle.stopLocalService,
       restoreLocalService: lifecycle.startLocalService,
+      confirmQuit: () => workspaces.confirmQuit('update'),
     });
   }
   await connectTo(await serviceConnection());

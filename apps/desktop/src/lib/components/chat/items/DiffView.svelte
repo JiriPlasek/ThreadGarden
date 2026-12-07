@@ -18,9 +18,9 @@
 
   const tone = (type: string): string =>
     type === 'add'
-      ? 'bg-emerald-500/12 text-emerald-950 dark:text-emerald-100'
+      ? 'bg-success-500/12 text-success-950 dark:text-success-100'
       : type === 'del'
-        ? 'bg-red-500/12 text-red-950 dark:text-red-100'
+        ? 'bg-danger-500/12 text-danger-950 dark:text-danger-100'
         : '';
   const mark = (type: string): string => (type === 'add' ? '+' : type === 'del' ? '-' : ' ');
 </script>
@@ -28,8 +28,8 @@
 <div class="overflow-hidden rounded-md border text-xs">
   <div class="bg-muted/50 flex items-center gap-2 border-b px-2 py-1">
     <span class="text-muted-foreground">
-      <span class="text-emerald-700 dark:text-emerald-400">+{diff.added}</span>
-      <span class="text-red-700 dark:text-red-400">−{diff.removed}</span>
+      <span class="text-success-700 dark:text-success-400">+{diff.added}</span>
+      <span class="text-danger-700 dark:text-danger-400">−{diff.removed}</span>
     </span>
     <div class="ml-auto flex gap-0.5" role="group" aria-label="Diff layout">
       <button

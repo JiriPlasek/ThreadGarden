@@ -96,6 +96,26 @@ describe('projects methods', () => {
     });
   });
 
+  it('path parameters take 4096 characters and refuse 4097 before touching the disk', async () => {
+    await start([]);
+    const at = (n: number): string => join(code, 'x'.repeat(n - code.length - 1));
+    for (const [method, key] of [
+      ['folders.list', 'path'],
+      ['folders.complete', 'partial'],
+    ] as const) {
+      // Passes validation; the folder is missing, or the name too long for the file system.
+      expect((await call(method, { [key]: at(4096) })).error?.code).not.toBe('INVALID_PARAMS');
+      expect((await call(method, { [key]: at(4097) })).error?.code).toBe('INVALID_PARAMS');
+    }
+    expect((await call('folders.list', { path: '' })).error?.code).toBe('INVALID_PARAMS');
+    expect((await call('folders.create', { parent: at(4097), name: 'ok' })).error?.code).toBe(
+      'INVALID_PARAMS',
+    );
+    expect(
+      (await call('folders.create', { parent: code, name: 'a'.repeat(101) })).error?.code,
+    ).toBe('INVALID_PARAMS');
+  });
+
   it('projects.create then chat.create starts a chat in the new folder', async () => {
     await start([gitInit]);
     const made = await ok<{ path: string; repo: string | null }>('projects.create', {

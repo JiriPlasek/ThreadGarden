@@ -39,8 +39,12 @@ export const shellLine = (command: string, o: ShellLineEnv): ShellLine => {
   const bash = gitBash(o);
   if (bash) return { file: bash, args: ['-lic', command] };
   const encoded = Buffer.from(command, 'utf16le').toString('base64');
+  // By full path: a bare name runs a `pwsh.exe` from the project folder first.
+  const windows = o.env.SystemRoot ?? o.env.windir ?? 'C:\\Windows';
   return {
-    file: o.which('pwsh') ? 'pwsh.exe' : 'powershell.exe',
+    file:
+      o.which('pwsh') ??
+      win32.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     args: ['-NoLogo', '-NoProfile', '-EncodedCommand', encoded],
   };
 };

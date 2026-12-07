@@ -145,19 +145,19 @@
   };
 
   const btn =
-    'inline-flex h-7 items-center rounded-md border px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-50';
+    'inline-flex h-7 items-center rounded-md border px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-needs-you-500/60 disabled:opacity-50';
 </script>
 
 {#if item.state !== 'pending'}
   <RequestSettled {item} decision={requests?.decision(item.requestId)} />
 {:else}
   <form
-    class="rounded-lg border border-amber-500/60 bg-amber-500/5 p-3 text-sm shadow-xs"
+    class="rounded-lg border border-needs-you-500/60 bg-needs-you-500/5 p-3 text-sm shadow-xs"
     aria-label="Question from {agentName}"
     data-request-id={item.requestId}
     onsubmit={submit}
   >
-    <div class="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+    <div class="flex items-center gap-2 text-needs-you-900 dark:text-needs-you-200">
       <MessageCircleQuestionIcon class="size-4 shrink-0" aria-hidden="true" />
       <span class="font-medium"
         >{agentName} has {questions && questions.length > 1 ? 'questions' : 'a question'}</span
@@ -172,7 +172,7 @@
           <legend class="flex items-baseline gap-2">
             {#if q.header}
               <span
-                class="rounded bg-amber-500/15 px-1.5 text-[0.6875rem] font-medium text-amber-900 dark:text-amber-200"
+                class="rounded bg-needs-you-500/15 px-1.5 text-[0.6875rem] font-medium text-needs-you-900 dark:text-needs-you-200"
                 >{q.header}</span
               >
             {/if}
@@ -260,7 +260,7 @@
       <div class="mt-3 flex items-center gap-1.5">
         <button
           type="submit"
-          class="{btn} border-amber-600 bg-amber-500 text-amber-950 hover:bg-amber-400"
+          class="{btn} border-needs-you-600 bg-needs-you-500 text-needs-you-950 hover:bg-needs-you-400"
           disabled={busy || !complete}>Answer</button
         >
         {#if questions}

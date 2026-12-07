@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   completeFolder,
+  fsError,
   listFolders,
   makeChatFolder,
   makeFolder,
@@ -115,6 +116,33 @@ describe('completeFolder', () => {
   });
 });
 
+describe('completeFolder cap', () => {
+  const many = (n: number): string => {
+    const dir = path.join(tmp, 'many');
+    for (let i = 0; i < n; i++)
+      mkdirSync(path.join(dir, `d${String(i).padStart(3, '0')}`), { recursive: true });
+    return dir + path.sep;
+  };
+
+  it('returns all of exactly 50 matches', async () => {
+    expect(await completeFolder(many(50))).toHaveLength(50);
+  });
+
+  it('cuts 51 matches to the first 50 by name', async () => {
+    const dir = many(51);
+    const found = await completeFolder(dir);
+    expect(found).toHaveLength(50);
+    expect(found[0]).toBe(path.join(dir, 'd000'));
+    expect(found.at(-1)).toBe(path.join(dir, 'd049'));
+  });
+
+  it('counts only the matches of the prefix toward the cap', async () => {
+    const dir = many(60);
+    mkdirSync(path.join(dir, 'other'));
+    expect(await completeFolder(path.join(dir, 'd05'))).toHaveLength(10);
+  });
+});
+
 describe('makeFolder', () => {
   it('refuses bad names and existing folders, and makes one level', async () => {
     for (const bad of ['../x', 'a/b', '..', '']) {
@@ -124,6 +152,18 @@ describe('makeFolder', () => {
     expect(await makeFolder(code, 'gamma')).toBe(path.join(code, 'gamma'));
     expect(existsSync(path.join(code, 'gamma'))).toBe(true);
     expect(await codeOf(() => makeFolder(path.join(tmp, 'nope'), 'x'))).toBe('NOT_FOUND');
+  });
+});
+
+describe('name length', () => {
+  it('accepts a 100-character name and refuses a 101-character one', () => {
+    expect(validName('a'.repeat(100))).toBe(true);
+    expect(validName('a'.repeat(101))).toBe(false);
+  });
+
+  it('makeFolder makes the 100-character name and refuses 101 as INVALID_NAME', async () => {
+    expect(await makeFolder(code, 'a'.repeat(100))).toBe(path.join(code, 'a'.repeat(100)));
+    expect(await codeOf(() => makeFolder(code, 'b'.repeat(101)))).toBe('INVALID_NAME');
   });
 });
 
@@ -159,5 +199,49 @@ describe('validName', () => {
       code: 'INVALID_NAME',
       message: 'com1 is reserved on Windows',
     });
+  });
+});
+
+describe('symlinked folders', () => {
+  it('lists a link to a folder (marked git when the target is), and skips broken and file links', async () => {
+    symlinkSync(path.join(code, 'alpha'), path.join(code, 'to-alpha'), 'junction');
+    symlinkSync(path.join(tmp, 'file.txt'), path.join(code, 'to-file'));
+    symlinkSync(path.join(tmp, 'gone'), path.join(code, 'to-gone'), 'junction');
+    // A link to its own parent must not loop: each listing is one level.
+    symlinkSync(code, path.join(code, 'beta', 'up'), 'junction');
+    const listing = await listFolders(code);
+    expect(listing.folders.map((f) => f.name)).toEqual(['alpha', 'beta', 'to-alpha']);
+    expect(listing.folders[2]).toEqual({
+      name: 'to-alpha',
+      path: path.join(code, 'to-alpha'),
+      git: true,
+    });
+    expect((await listFolders(path.join(code, 'beta'))).folders.map((f) => f.name)).toEqual(['up']);
+    expect(await completeFolder(path.join(code, 'to-'))).toEqual([path.join(code, 'to-alpha')]);
+  });
+
+  it('a link that loops on itself is skipped, and opening it says so', async () => {
+    if (process.platform === 'win32') return;
+    const loop = path.join(code, 'loop');
+    symlinkSync(loop, loop);
+    expect((await listFolders(code)).folders.map((f) => f.name)).toEqual(['alpha', 'beta']);
+    await expect(listFolders(loop)).rejects.toMatchObject({
+      message: 'That path links back to itself',
+    });
+  });
+});
+
+describe('fsError', () => {
+  const say = (code: string) => fsError(Object.assign(new Error('x'), { code })).message;
+  it('says unusual disk errors in short plain sentences', () => {
+    expect(say('ENOENT')).toBe('No such folder');
+    expect(say('EACCES')).toBe('Permission denied');
+    expect(say('ELOOP')).toBe('That path links back to itself');
+    expect(say('ENAMETOOLONG')).toBe('That path is too long');
+    expect(say('ENOSPC')).toBe('The disk is full');
+    expect(say('EROFS')).toBe('The disk is read-only');
+    expect(say('EIO')).toBe('The disk could not be read');
+    expect(say('EMFILE')).toBe('Too many files are open on that machine');
+    expect(say('EWHATEVER')).toBe('That folder could not be opened');
   });
 });

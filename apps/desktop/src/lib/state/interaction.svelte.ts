@@ -42,6 +42,16 @@ export type PendingMark = {
   begunAt: number;
   to: MovePeer;
   problem: string | null;
+  /**
+   * The source's draft as the move left it: carried to the new machine, or
+   * read before the tab moved (none: no draft, or unknown).
+   */
+  draft?: SavedDraft;
+  /**
+   * The scheduled sends and the draft still have to follow the chat once the
+   * old copy is hidden (the source was not on when the chat moved).
+   */
+  carry?: boolean;
 };
 
 /**
@@ -85,6 +95,8 @@ export class InteractionState {
   moveNotices = $state<Record<string, string>>({});
   /** The Ctrl/Cmd+K quick switcher (spec §6.1). */
   switcherOpen = $state(false);
+  /** What the switcher opens with in its search (a letter typed after Ctrl+K in the file editor). */
+  switcherSeed = $state('');
   /** Threadgarden's settings dialog (spec §6.5). */
   settingsOpen = $state(false);
   /** The Add machine dialog (Settings → Machines). */
@@ -92,7 +104,7 @@ export class InteractionState {
   /** The phone: the machine whose plug details are being entered (null: none). */
   plugFor = $state<string | null>(null);
   /** A section of the settings dialog to scroll to and focus when it opens (cleared once shown). */
-  settingsSection = $state<'machines' | null>(null);
+  settingsSection = $state<'machines' | 'agents' | null>(null);
   /** The keyboard shortcuts dialog (Ctrl/Cmd+/ or ?). */
   shortcutsOpen = $state(false);
   /** The user chose to browse history although Claude Code is missing. */

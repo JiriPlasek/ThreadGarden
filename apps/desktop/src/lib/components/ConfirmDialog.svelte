@@ -8,6 +8,8 @@
    * `children` adds content below the description (e.g. the agents an action stops).
    * `focusAfterConfirm` names where focus goes once a confirmed dialog closes,
    * for when the control that opened it is gone (default: back to that control).
+   * `alternativeLabel` adds a third answer between Cancel and the action
+   * (`onAlternative`, e.g. "Move without saving"); it closes the dialog.
    */
   let {
     open = $bindable(false),
@@ -18,6 +20,8 @@
     destructive = false,
     onConfirm,
     focusAfterConfirm,
+    alternativeLabel,
+    onAlternative,
     children,
   }: {
     open?: boolean;
@@ -28,6 +32,8 @@
     destructive?: boolean;
     onConfirm: () => void | Promise<void>;
     focusAfterConfirm?: () => HTMLElement | null | undefined;
+    alternativeLabel?: string;
+    onAlternative?: () => void;
     children?: Snippet;
   } = $props();
 
@@ -86,7 +92,13 @@
     <AlertDialog.Footer
       class="flex-wrap group-data-[size=sm]/alert-dialog-content:flex sm:justify-between"
     >
-      <AlertDialog.Cancel size="sm" class="flex-1" disabled={busy}>{cancelLabel}</AlertDialog.Cancel>
+      <AlertDialog.Cancel size="sm" class="flex-1" disabled={busy}>{cancelLabel}</AlertDialog.Cancel
+      >
+      {#if alternativeLabel}
+        <AlertDialog.Cancel size="sm" disabled={busy} onclick={() => onAlternative?.()}
+          >{alternativeLabel}</AlertDialog.Cancel
+        >
+      {/if}
       <AlertDialog.Action
         size="sm"
         variant={destructive ? 'destructive' : 'default'}

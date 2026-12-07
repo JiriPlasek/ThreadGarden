@@ -20,7 +20,13 @@ import {
 import { z, type ZodType } from 'zod';
 import type { LiveRegistry } from '../chat/live-session.js';
 import type { SDKSessionInfo } from '../sdk/adapter.js';
-import { ensureSidebarOrder, ensureStatsTotals, migrate, SORT_AT_AHEAD_MS } from './migrations.js';
+import {
+  ensureMachineAddresses,
+  ensureSidebarOrder,
+  ensureStatsTotals,
+  migrate,
+  SORT_AT_AHEAD_MS,
+} from './migrations.js';
 import { localDay, type SessionStats } from './stats.js';
 
 const DraftImagesSchema = z.array(ImageRefSchema);
@@ -292,6 +298,42 @@ export class Db implements LiveRegistry {
 
   close(): void {
     this.raw.close();
+  }
+
+  /** Local links between distinct native sessions continued with another agent. */
+  continuationSource(sessionId: string): string | undefined {
+    return this.raw
+      .prepare('SELECT source_session_id FROM chat_continuations WHERE session_id = ?')
+      .get(sessionId)?.source_session_id as string | undefined;
+  }
+
+  continuationLinks(sessionId: string): { from?: string; to: string[] } {
+    const from = this.continuationSource(sessionId);
+    const rows = this.raw
+      .prepare(
+        'SELECT session_id FROM chat_continuations WHERE source_session_id = ? ORDER BY at, session_id',
+      )
+      .all(sessionId);
+    return { ...(from === undefined ? {} : { from }), to: rows.map((r) => r.session_id as string) };
+  }
+
+  /** Records that `target` continues `source`; a target started again keeps one row. */
+  recordContinuation(source: string, target: string, at: number): void {
+    this.raw
+      .prepare(
+        'INSERT OR REPLACE INTO chat_continuations (session_id, source_session_id, at) VALUES (?, ?, ?)',
+      )
+      .run(target, source, at);
+  }
+
+  /** When `target` was recorded as a continuation; undefined when it is not one. */
+  continuationAt(target: string): number | undefined {
+    return this.raw.prepare('SELECT at FROM chat_continuations WHERE session_id = ?').get(target)
+      ?.at as number | undefined;
+  }
+
+  forgetContinuation(target: string): void {
+    this.raw.prepare('DELETE FROM chat_continuations WHERE session_id = ?').run(target);
   }
 
   // --- sessions -----------------------------------------------------------
@@ -807,8 +849,8 @@ export class Db implements LiveRegistry {
   }
 
   /**
-   * Removes a session's row, index text, "Your turn" state and permission
-   * mode. `meta`, `drafts` and `sent_images` are kept on purpose (cheap, and a
+   * Removes a session's row, index text, "Your turn" state, permission mode,
+   * naming schedule and files-in-a-chat records. `meta`, `drafts` and `sent_images` are kept on purpose (cheap, and a
    * Threadgarden title or image tag survives a transcript that reappears).
    */
   deleteSession(sessionId: string): void {
@@ -819,10 +861,14 @@ export class Db implements LiveRegistry {
       this.raw.prepare('DELETE FROM sidebar_order WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM sidebar_seen WHERE session_id = ?').run(sessionId);
       this.forgetPermissionMode(sessionId);
+      this.forgetTitleSchedule(sessionId);
       this.raw.prepare('DELETE FROM fts_gen WHERE session_id = ?').run(sessionId);
       this.deleteFtsRowids(this.ftsRows(sessionId).map((r) => r.rowid));
       this.deleteStatsRows(sessionId);
       this.raw.prepare('DELETE FROM stats_sessions WHERE session_id = ?').run(sessionId);
+      // Files in a chat: its start commit and its files' baselines.
+      this.raw.prepare('DELETE FROM file_starts WHERE session_id = ?').run(sessionId);
+      this.raw.prepare('DELETE FROM file_baselines WHERE session_id = ?').run(sessionId);
       this.raw.exec('COMMIT');
     } catch (e) {
       this.raw.exec('ROLLBACK');
@@ -891,6 +937,14 @@ export class Db implements LiveRegistry {
       .run(sessionId, t);
   }
 
+  /** Internal optimistic concurrency token; every manual rename advances it. */
+  titleRevision(sessionId: string): number {
+    return (
+      (this.raw.prepare('SELECT revision FROM title_revisions WHERE session_id = ?').get(sessionId)
+        ?.revision as number | undefined) ?? 0
+    );
+  }
+
   setSessionPinned(sessionId: string, pinned: boolean): void {
     this.raw
       .prepare(
@@ -919,6 +973,62 @@ export class Db implements LiveRegistry {
          ON CONFLICT(session_id) DO UPDATE SET auto_title = excluded.auto_title`,
       )
       .run(sessionId, title?.trim() || null);
+  }
+
+  titleCheck(
+    sessionId: string,
+  ): { userId: string; userCount: number; checkedAt: number } | undefined {
+    const row = this.raw
+      .prepare('SELECT user_id, user_count, checked_at FROM title_checks WHERE session_id = ?')
+      .get(sessionId);
+    return row
+      ? {
+          userId: row.user_id as string,
+          userCount: row.user_count as number,
+          checkedAt: row.checked_at as number,
+        }
+      : undefined;
+  }
+
+  setTitleCheck(
+    sessionId: string,
+    check: { userId: string; userCount: number; checkedAt: number },
+  ): void {
+    this.raw
+      .prepare(
+        `INSERT INTO title_checks VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET user_id=excluded.user_id, user_count=excluded.user_count, checked_at=excluded.checked_at`,
+      )
+      .run(sessionId, check.userId, check.userCount, check.checkedAt);
+  }
+
+  /** Failed automatic naming attempts in a row, and when the next may run. */
+  titleFailure(sessionId: string): { failures: number; retryAt: number } | undefined {
+    const row = this.raw
+      .prepare('SELECT failures, retry_at FROM title_failures WHERE session_id = ?')
+      .get(sessionId);
+    return row ? { failures: row.failures as number, retryAt: row.retry_at as number } : undefined;
+  }
+
+  setTitleFailure(sessionId: string, failure: { failures: number; retryAt: number }): void {
+    this.raw
+      .prepare(
+        `INSERT INTO title_failures VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET failures=excluded.failures, retry_at=excluded.retry_at`,
+      )
+      .run(sessionId, failure.failures, failure.retryAt);
+  }
+
+  clearTitleFailure(sessionId: string): void {
+    this.raw.prepare('DELETE FROM title_failures WHERE session_id = ?').run(sessionId);
+  }
+
+  /**
+   * The chat's naming schedule (last check, failed attempts) is gone with it:
+   * deleted, or moved to another machine. Its title revision stays with `meta`,
+   * which is kept on purpose (`deleteSession`).
+   */
+  forgetTitleSchedule(sessionId: string): void {
+    this.raw.prepare('DELETE FROM title_checks WHERE session_id = ?').run(sessionId);
+    this.clearTitleFailure(sessionId);
   }
 
   /** The small model's title; `null` clears it. */
@@ -1518,6 +1628,26 @@ export class Db implements LiveRegistry {
       .run(at, sessionId);
   }
 
+  /** An import committed here (`move.commit`), so a commit asked again finds it after a restart. */
+  setMoveCommit(importId: string, sessionId: string, at: number): void {
+    this.raw
+      .prepare('INSERT OR REPLACE INTO move_commits (import_id, session_id, at) VALUES (?, ?, ?)')
+      .run(importId, sessionId, at);
+  }
+
+  /** The chat of a committed import, and when it was committed. */
+  getMoveCommit(importId: string): { sessionId: string; at: number } | undefined {
+    const r = this.raw
+      .prepare('SELECT session_id, at FROM move_commits WHERE import_id = ?')
+      .get(importId);
+    return r ? { sessionId: r.session_id as string, at: r.at as number } : undefined;
+  }
+
+  /** Forgets the imports committed before `at`. */
+  forgetMoveCommitsBefore(at: number): void {
+    this.raw.prepare('DELETE FROM move_commits WHERE at < ?').run(at);
+  }
+
   // --- received messages (a client that retries) ------------------------------------
 
   /**
@@ -1576,5 +1706,6 @@ export const openDb = (path: string): Db => {
   migrate(raw);
   ensureStatsTotals(raw);
   ensureSidebarOrder(raw);
+  ensureMachineAddresses(raw);
   return new Db(raw);
 };

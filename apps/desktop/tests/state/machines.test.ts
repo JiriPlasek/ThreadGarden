@@ -194,50 +194,290 @@ describe('MachinesState', () => {
   });
 
   it('accepts a hello without a machine (an older service) and the right id', async () => {
-    remote(M1).handlers.hello = () => ({ serviceVersion: 'x', protocolVersion: 13 });
+    remote(M1).handlers.hello = () => ({ serviceVersion: 'x', protocolVersion: 16 });
     await setup([paired(M1, 'A'), paired(M2, 'B')], { [M1]: 't1', [M2]: 't2' });
     await vi.advanceTimersByTimeAsync(0);
     expect(machines.get(M1)?.status).toBe('on');
     expect(machines.get(M2)?.status).toBe('on');
   });
 
-  it('stops when the machine refuses the device and when the relay is locked', async () => {
-    await setup([paired(M1, 'A'), paired(M2, 'B')], { [M1]: 't1', [M2]: 't2' });
+  it('stops when the machine refuses the device', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 't1' });
     await vi.advanceTimersByTimeAsync(0);
     remote(M1).drop(4403);
-    remote(M2).drop(4404);
     expect(machines.get(M1)?.status).toBe('refused');
-    expect(machines.get(M2)?.status).toBe('locked');
     await vi.advanceTimersByTimeAsync(20_000);
     expect(remote(M1).sockets).toHaveLength(1);
-    expect(remote(M2).sockets).toHaveLength(1);
   });
 
-  it('accepts a remote on protocol 13 or 15 but not 12 or 16', async () => {
+  /** The local service as after a restart: it no longer holds M1's token until it is unlocked again. */
+  const forgetToken = (id: string): void => {
+    remote(id).refuseWith = 4404;
+    local.handlers['machines.unlock'] = (p) => {
+      remote((p as { machineId: string }).machineId).refuseWith = null;
+      return {};
+    };
+  };
+
+  it.each([4404, 4401])(
+    'a relay closed %i hands the token over again and reconnects, never Pair again',
+    async (code) => {
+      await setup([paired(M1, 'A')], { [M1]: 'tok' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local.calls('machines.unlock')).toHaveLength(1);
+      forgetToken(M1);
+      const seen: string[] = [];
+      remote(M1).drop(code);
+      seen.push(machines.get(M1)!.status);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).not.toContain('locked');
+      expect(local.calls('machines.unlock')).toHaveLength(2);
+      expect(local.calls('machines.unlock')[1]?.params).toEqual({ machineId: M1, token: 'tok' });
+      expect(machines.get(M1)?.status).toBe('on');
+    },
+  );
+
+  it('the token handed over again after a lost one heals a relay retrying on its own', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    forgetToken(M1);
+    // The link dropped; the client's own retry meets a relay without the token.
+    remote(M1).drop(1006);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(machines.get(M1)?.status).toBe('on');
+  });
+
+  it('a relay still closed 4404 after the token was handed over again says Pair again and stops', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    // The service takes the token but still has no such machine for the relay.
+    remote(M1).refuseWith = 4404;
+    remote(M1).drop(4404);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    expect(machines.get(M1)?.status).toBe('locked');
+    const sockets = remote(M1).sockets.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(remote(M1).sockets).toHaveLength(sockets);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    expect(machines.get(M1)?.status).toBe('locked');
+  });
+
+  it('a 4404 after the link was on again gets one more hand-over', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const n of [2, 3]) {
+      forgetToken(M1);
+      remote(M1).drop(4404);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local.calls('machines.unlock')).toHaveLength(n);
+      expect(machines.get(M1)?.status).toBe('on');
+    }
+  });
+
+  it('a 4404 when the keychain no longer has the token says Pair again', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    await tokens.clear(M1);
+    remote(M1).drop(4404);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(machines.get(M1)?.status).toBe('locked');
+    expect(local.calls('machines.unlock')).toHaveLength(1);
+  });
+
+  it('a failed unlock shows Connecting… and is tried again with backoff, not Pair again', async () => {
+    let failures = 3;
+    local.handlers['machines.unlock'] = () => {
+      if (failures-- > 0) throw new RpcFail('INTERNAL', 'busy');
+      return {};
+    };
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(machines.get(M1)?.status).toBe('connecting');
+    expect(local.calls('machines.unlock')).toHaveLength(1);
+    // Never a tight loop: the waits double from a second.
+    await vi.advanceTimersByTimeAsync(900);
+    expect(local.calls('machines.unlock')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    expect(machines.get(M1)?.status).toBe('connecting');
+    // Then 2 s (at 3 s), then 4 s (at 7 s).
+    await vi.advanceTimersByTimeAsync(1_700);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(local.calls('machines.unlock')).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(3_600);
+    expect(local.calls('machines.unlock')).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(local.calls('machines.unlock')).toHaveLength(4);
+    expect(machines.get(M1)?.status).toBe('on');
+  });
+
+  it('a failed unlock is not tried again once the machine is removed', async () => {
+    local.handlers['machines.unlock'] = () => {
+      throw new RpcFail('INTERNAL', 'busy');
+    };
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(machines.get(M1)?.status).toBe('connecting');
+    pairedList = [];
+    local.push('machines.changed', pairedList);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(machines.get(M1)).toBeUndefined();
+    expect(local.calls('machines.unlock')).toHaveLength(1);
+  });
+
+  it('an unlock cut off by the local service going down waits for its next open', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    local.silent.add('machines.unlock');
+    machines.reconnect(M1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    const reads = tokens.get.mock.calls.length;
+    // Down for longer than the first backoff: no timer reads the keychain meanwhile.
+    local.refuse = true;
+    local.drop(1006);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(tokens.get.mock.calls.length).toBe(reads);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    local.silent.delete('machines.unlock');
+    local.refuse = false;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(local.calls('machines.unlock')).toHaveLength(3);
+    expect(machines.get(M1)?.status).toBe('on');
+  });
+
+  it.each(['INVALID_PARAMS', 'NOT_FOUND'])(
+    'an unlock refused with %s, which no retry passes, says Pair again',
+    async (code) => {
+      local.handlers['machines.unlock'] = () => {
+        throw new RpcFail(code, code);
+      };
+      await setup([paired(M1, 'A')], { [M1]: 'tok' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(machines.get(M1)?.status).toBe('locked');
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(local.calls('machines.unlock')).toHaveLength(1);
+      expect(remote(M1).sockets).toHaveLength(0);
+    },
+  );
+
+  it('a keychain that fails is read a few more times, then says Pair again', async () => {
+    await setup([], { [M1]: 'tok' });
+    tokens.get.mockRejectedValue(new Error('secret service unavailable'));
+    pairedList = [paired(M1, 'A')];
+    local.push('machines.changed', pairedList);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tokens.get).toHaveBeenCalledTimes(1);
+    expect(machines.get(M1)?.status).toBe('connecting');
+    // Read again after 1 s and 2 s; the third failure is the last.
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(tokens.get).toHaveBeenCalledTimes(2);
+    expect(machines.get(M1)?.status).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(tokens.get).toHaveBeenCalledTimes(3);
+    expect(machines.get(M1)?.status).toBe('locked');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(tokens.get).toHaveBeenCalledTimes(3);
+    expect(local.calls('machines.unlock')).toHaveLength(0);
+  });
+
+  it('a hand-over that times out while the relay is open leaves the working link alone', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(remote(M1).sockets).toHaveLength(1);
+    local.silent.add('machines.unlock');
+    machines.reconnect(M1);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(machines.get(M1)?.status).toBe('on');
+    local.silent.delete('machines.unlock');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    expect(remote(M1).sockets).toHaveLength(1);
+    expect(machines.get(M1)?.status).toBe('on');
+  });
+
+  it('each local service start gives a machine whose relay never opened a fresh hand-over', async () => {
+    await setup([paired(M1, 'A')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    // The service lost the token, and the machine is off: unlocked, it is unreachable.
+    remote(M1).refuseWith = 4404;
+    local.handlers['machines.unlock'] = () => {
+      remote(M1).refuseWith = 4502;
+      return {};
+    };
+    remote(M1).drop(4404);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(local.calls('machines.unlock')).toHaveLength(2);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    // The local service restarts.
+    local.drop(1006);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(local.calls('machines.unlock')).toHaveLength(3);
+    // ...and again: the relay's retry meets it before the token does.
+    local.refuse = true;
+    local.drop(1006);
+    remote(M1).refuseWith = 4404;
+    const sockets = remote(M1).sockets.length;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(remote(M1).sockets.length).toBeGreaterThan(sockets);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    local.refuse = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(machines.get(M1)?.status).not.toBe('locked');
+    expect(local.calls('machines.unlock').length).toBeGreaterThan(3);
+  });
+
+  it('a named paired machine says a method it lacks is not supported there', async () => {
+    await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    const ask = (c: ServiceClient) =>
+      c.request('chat.timeline', { sessionId: 's' } as never).catch((e: unknown) => e);
+    const p = ask(machines.get(M1)!.client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await p).toMatchObject({
+      code: 'METHOD_NOT_FOUND',
+      message: 'Not supported on Ubuntu PC. Update Threadgarden there.',
+    });
+    // Renamed: the new name.
+    pairedList = [{ ...paired(M1, 'wobble') }];
+    local.push('machines.changed', pairedList);
+    await vi.advanceTimersByTimeAsync(0);
+    const q = ask(machines.get(M1)!.client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await q).toMatchObject({
+      message: 'Not supported on wobble. Update Threadgarden there.',
+    });
+  });
+
+  it('accepts a remote on protocol 16 or 18 but not 15 or 19', async () => {
     const proto = (id: string, v: number) => {
       remote(id).handlers.hello = () => ({ serviceVersion: 'x', protocolVersion: v });
     };
-    proto('m13', 13);
-    proto('m15', 15);
-    proto('m12', 12);
     proto('m16', 16);
-    await setup([paired('m13', 'a'), paired('m15', 'b'), paired('m12', 'c'), paired('m16', 'd')], {
-      m13: 't',
-      m15: 't',
-      m12: 't',
+    proto('m18', 18);
+    proto('m15', 15);
+    proto('m19', 19);
+    await setup([paired('m16', 'a'), paired('m18', 'b'), paired('m15', 'c'), paired('m19', 'd')], {
       m16: 't',
+      m18: 't',
+      m15: 't',
+      m19: 't',
     });
     await vi.advanceTimersByTimeAsync(0);
-    expect(machines.get('m13')?.status).toBe('on');
-    expect(machines.get('m15')?.status).toBe('on');
-    expect(machines.get('m12')?.status).toBe('incompatible');
-    expect(machines.get('m16')?.status).toBe('incompatible');
+    expect(machines.get('m16')?.status).toBe('on');
+    expect(machines.get('m18')?.status).toBe('on');
+    expect(machines.get('m15')?.status).toBe('incompatible');
+    expect(machines.get('m19')?.status).toBe('incompatible');
   });
 
   it('an incompatible hello still records version and updatability', async () => {
     remote(M1).handlers.hello = () => ({
       serviceVersion: '0.9.0',
-      protocolVersion: 16,
+      protocolVersion: 19,
       machine: { ...info(M1, M1), capabilities: ['remote', UPDATE_CAPABILITY] },
     });
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
@@ -285,7 +525,7 @@ describe('MachinesState', () => {
   it('openForUpdate connects despite an out-of-range protocol, apart from the entry', async () => {
     remote(M1).handlers.hello = () => ({
       serviceVersion: '0.9.0',
-      protocolVersion: 16,
+      protocolVersion: 19,
       machine: info(M1, M1),
     });
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
@@ -319,7 +559,7 @@ describe('MachinesState', () => {
       protocolVersion,
       machine: { ...info(M1, M1), capabilities: ['remote', UPDATE_CAPABILITY] },
     });
-    remote(M1).handlers.hello = hello(16, '0.9.0');
+    remote(M1).handlers.hello = hello(19, '0.9.0');
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
     await vi.advanceTimersByTimeAsync(0);
     expect(machines.get(M1)?.status).toBe('incompatible');

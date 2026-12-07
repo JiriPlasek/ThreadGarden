@@ -2,8 +2,12 @@
   import type { ChatItem } from '@threadgarden/protocol';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import { SUBAGENT_TOOLS, type ToolCallItem } from '../rows';
-  import { editDiffs, prettyJson, str, summarize } from '../tools';
+  import { projectPath } from '#lib/files/links.js';
+  import { chatFiles } from '../files-context';
+  import { editDiffs, prettyJson, str, suggestionOf, summarize } from '../tools';
   import DiffView from './DiffView.svelte';
+  import LinkedText from './LinkedText.svelte';
+  import SuggestionCard from './SuggestionCard.svelte';
   import SubagentGroup from './SubagentGroup.svelte';
   import ToolStatus from './ToolStatus.svelte';
 
@@ -13,6 +17,10 @@
    * the subagent's items under them.
    */
   let { item, children = [] }: { item: ToolCallItem; children?: ChatItem[] } = $props();
+
+  const files = chatFiles();
+  /** Claude in Threadgarden: `suggest_open` / `suggest_diff` show as a card. */
+  const suggestion = $derived(suggestionOf(item, (raw) => projectPath(raw, files?.cwd ?? '')));
 
   let open = $state(false);
   const summary = $derived(summarize(item));
@@ -28,7 +36,9 @@
   );
 </script>
 
-{#if SUBAGENT_TOOLS.has(item.name)}
+{#if suggestion}
+  <SuggestionCard {item} {suggestion} />
+{:else if SUBAGENT_TOOLS.has(item.name)}
   <SubagentGroup {item} {children} />
 {:else}
   <div class="text-xs">
@@ -45,18 +55,22 @@
       <ToolStatus status={item.status} />
       <span class="shrink-0 font-medium">{summary.verb}</span>
       {#if summary.target}
-        <span class="text-muted-foreground min-w-0 truncate font-mono">{summary.target}</span>
+        <span class="text-muted-foreground min-w-0 truncate font-mono" title={summary.target}
+          >{summary.target}</span
+        >
       {/if}
       {#if summary.stats}
         <span class="shrink-0 font-mono">
-          <span class="text-emerald-700 dark:text-emerald-400">+{summary.stats.added}</span>
-          <span class="text-red-700 dark:text-red-400">−{summary.stats.removed}</span>
+          <span class="text-success-700 dark:text-success-400">+{summary.stats.added}</span>
+          <span class="text-danger-700 dark:text-danger-400">−{summary.stats.removed}</span>
         </span>
       {/if}
       {#if summary.detail}
         <span
-          class="shrink-0 {item.status === 'error' ? 'text-destructive' : 'text-muted-foreground'}"
-          >· {summary.detail}</span
+          class="max-w-[50%] shrink-0 truncate {item.status === 'error'
+            ? 'text-destructive'
+            : 'text-muted-foreground'}"
+          title={summary.detail}>· {summary.detail}</span
         >
       {/if}
       {#if item.checkingPermission && item.status === 'running'}
@@ -97,7 +111,7 @@
               class="bg-muted max-h-80 overflow-auto rounded p-2 font-mono text-[0.6875rem] leading-snug whitespace-pre-wrap {item.status ===
               'error'
                 ? 'text-destructive'
-                : ''}">{item.resultText}</pre>
+                : ''}"><LinkedText text={item.resultText ?? ''} /></pre>
             {#if item.resultTruncated}
               <p class="text-muted-foreground mt-0.5 italic">Output truncated</p>
             {/if}

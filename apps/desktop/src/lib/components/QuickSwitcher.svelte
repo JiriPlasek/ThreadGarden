@@ -14,7 +14,7 @@
   import PlusIcon from '@lucide/svelte/icons/plus';
   import SearchIcon from '@lucide/svelte/icons/search';
   import SettingsIcon from '@lucide/svelte/icons/settings';
-  import type { Component } from 'svelte';
+  import { untrack, type Component } from 'svelte';
   import ProjectIcon from '#lib/components/layout/ProjectIcon.svelte';
   import { isCodexChat } from '#lib/runtime.js';
   import ShortcutHint from '#lib/components/ShortcutHint.svelte';
@@ -230,6 +230,18 @@
     interaction.switcherOpen = open;
   };
 
+  // Opened with a letter already typed (Ctrl+K, then a key, in the file editor): searched at once.
+  $effect(() => {
+    const seed = interaction.switcherSeed;
+    if (!interaction.switcherOpen || !seed) return;
+    untrack(() => {
+      interaction.switcherSeed = '';
+      reset();
+      query = seed;
+      search(seed);
+    });
+  });
+
   const choose = (row: Row | undefined): void => {
     if (!row) return;
     setOpen(false);
@@ -261,12 +273,22 @@
     e.preventDefault();
   };
 
-  /** Ctrl/Cmd+K toggles the switcher from anywhere in the window. */
+  /**
+   * Ctrl/Cmd+K toggles the switcher from anywhere in the window, but never
+   * opens it over another modal dialog (quick open, say): that one has the keys.
+   */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return;
     e.preventDefault();
+    if (!interaction.switcherOpen && otherModalOpen()) return;
     setOpen(!interaction.switcherOpen);
   };
+
+  /** A modal dialog other than the switcher is open (one closing doesn't count). */
+  const otherModalOpen = (): boolean =>
+    document.querySelector(
+      '[role="dialog"][aria-modal="true"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"])',
+    ) !== null;
 </script>
 
 <svelte:window onkeydown={onWindowKey} />
@@ -278,6 +300,8 @@
     onOpenAutoFocus={(e) => {
       e.preventDefault();
       input?.focus();
+      // After a letter typed before it opened: the caret after it, for the next.
+      input?.setSelectionRange(input.value.length, input.value.length);
     }}
   >
     <Dialog.Title class="sr-only">Quick switcher</Dialog.Title>

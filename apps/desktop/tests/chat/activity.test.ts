@@ -408,8 +408,9 @@ describe('activity panel', () => {
     expect(viewport.scrollTop).toBe(before);
   });
 
-  it('v1.3: the toggle is one global state, also in a chat without tasks', async () => {
+  it("the toggle is this chat's own, and is remembered as the last choice", async () => {
     const { server, app, view, panel, context } = await renderChat();
+    await app.settings.restoreActivity();
     const toggle = screen.getByRole('button', { name: 'Activity panel' });
     await userEvent.click(toggle);
     expect(panel()).toBeNull();
@@ -420,12 +421,14 @@ describe('activity panel', () => {
         value: false,
       }),
     );
-    // Another chat view (a chat with tasks, a chat switch) follows the same setting.
+    // The same chat shown again (a chat switch) keeps its own choice.
     view.unmount();
     render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: SID } }, context });
     expect(panel()).toBeNull();
+    // The last choice moving on (another chat's) leaves it.
     app.settings.setActivityOpen(true);
-    await waitFor(() => expect(panel()).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(panel()).toBeNull();
   });
 
   it('Ctrl+. ignores key repeat and Shift', async () => {
@@ -635,7 +638,7 @@ describe('activity panel in a narrow chat pane (ruling R30)', () => {
   });
 
   it('is an overlay drawer, opened on request only; Esc closes it and refocuses the toggle', async () => {
-    paneWidth(600);
+    paneWidth(590);
     const { server, view, panel } = await renderChat({ tasks: [shell()] });
     // Tasks alone do not cover a narrow chat.
     expect(panel()).toBeNull();
@@ -676,6 +679,10 @@ describe('running badge', () => {
     render(TabsBar, { context });
     const tab = screen.getByRole('tab');
     await waitFor(() => expect(tab.textContent).toContain('2 running'));
+    // Compact in a tab: the count on show, "running" for screen readers, the title keeps its room.
+    const badge = within(tab).getByTitle('2 agents or processes running');
+    expect(badge.querySelector('.sr-only')?.textContent).toBe(' running');
+    expect(badge.firstChild?.textContent).toBe('2');
     pushTasks(server, 2, [shell({ status: 'stopped', endedAt: Date.now() }), agent()]);
     await waitFor(() => expect(tab.textContent).toContain('1 running'));
     pushTasks(server, 3, []);
@@ -728,6 +735,11 @@ describe('running badge', () => {
     const [first, second] = within(strip).getAllByRole('listitem');
     expect(first!.textContent).toContain('dev one');
     expect(first!.textContent).toContain('1 running');
+    expect(
+      within(first!)
+        .getByTitle(/running/)
+        .querySelector('.sr-only'),
+    ).not.toBeNull();
     expect(second!.textContent).not.toContain('running');
   });
 });

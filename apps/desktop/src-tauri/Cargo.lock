@@ -4761,9 +4761,10 @@ dependencies = [
 
 [[package]]
 name = "threadgarden"
-version = "0.12.1"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "dunce",
  "futures-util",
  "jni 0.21.1",
@@ -4790,7 +4791,7 @@ dependencies = [
 
 [[package]]
 name = "threadgarden-core"
-version = "0.12.1"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",

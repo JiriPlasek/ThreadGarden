@@ -29,6 +29,7 @@ fn timing() -> Timing {
         backoff_start: BACKOFF_START,
         backoff_max: BACKOFF_MAX,
         network_check: Duration::from_millis(300),
+        address_stagger: Duration::from_millis(50),
         ..Timing::default()
     }
 }
@@ -200,6 +201,43 @@ fn an_event_alerts_once() {
     core.stop();
 }
 
+/// The `hello` params the machine received, in order.
+fn hellos(machine: &FakeMachine) -> Vec<Value> {
+    machine
+        .frames()
+        .iter()
+        .filter_map(|f| serde_json::from_str::<Value>(f).ok())
+        .filter(|v| v["method"] == "hello")
+        .map(|v| v["params"].clone())
+        .collect()
+}
+
+#[test]
+fn the_link_asks_only_for_the_events_it_alerts_on_and_a_screen_for_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let desk = FakeMachine::start(Behaviour::default());
+    block_on(async {
+        pair(&core, &desk).await;
+        linked(&core, &desk).await;
+        // The machine sends this link nothing else: no streamed output on mobile data.
+        assert_eq!(
+            hellos(&desk)[0],
+            json!({ "protocolVersion": 17, "client": "threadgarden-phone-core",
+                    "events": ["needsYou", "chatFinished"] })
+        );
+        // A screen's hello goes to the machine as the screen wrote it: every event.
+        let protocols = [format!("threadgarden.{}", core.token())];
+        let mut screen = support::open_with(core.port(), "/relay?machine=machine-desk", &protocols)
+            .await
+            .unwrap();
+        let params = json!({ "protocolVersion": 17, "client": "threadgarden-desktop" });
+        call(&mut screen, 7, "hello", params.clone()).await;
+        assert_eq!(hellos(&desk)[1..], [params]);
+    });
+    core.stop();
+}
+
 #[test]
 fn an_alert_names_the_machine_as_it_is_called_now() {
     let dir = tempfile::tempdir().unwrap();
@@ -229,6 +267,39 @@ fn an_alert_names_the_machine_as_it_is_called_now() {
             }
         };
         assert_eq!(name, "Study");
+    });
+    core.stop();
+}
+
+#[test]
+fn the_alert_link_reaches_the_machine_at_its_next_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let desk = FakeMachine::start(Behaviour::default());
+    let mut events = core.events();
+    block_on(async {
+        pair(&core, &desk).await;
+        linked(&core, &desk).await;
+        let before = desk.device_times().len();
+        let mut ws = open(&core).await;
+        // First an address nothing answers at (TEST-NET-1), then the machine's.
+        let moved = call(
+            &mut ws,
+            1,
+            "machines.update",
+            json!({ "machineId": "machine-desk", "addresses": ["192.0.2.1", "127.0.0.1"] }),
+        )
+        .await;
+        assert!(moved.get("result").is_some(), "{moved}");
+        // The link starts over on the new list and gets through.
+        until("a new alert link", || desk.device_times().len() > before).await;
+        until("the link counts as connected", || {
+            core.link_status().connected >= 1
+        })
+        .await;
+        desk.emit("needsYou", needs_you("s1", "A"));
+        let got = alerts_within(&mut events, Duration::from_secs(2)).await;
+        assert_eq!(got, [("s1".into(), "A".into(), AlertKind::NeedsYou)]);
     });
     core.stop();
 }
@@ -603,7 +674,7 @@ fn a_machine_on_another_protocol_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let core = core(dir.path());
     let newer = FakeMachine::start(Behaviour {
-        protocol: 16,
+        protocol: 19,
         ..Behaviour::default()
     });
     let mut events = core.events();
@@ -611,7 +682,7 @@ fn a_machine_on_another_protocol_is_left_alone() {
         pair(&core, &newer).await;
         let failed = failures_within(&mut events, Duration::from_secs(1)).await;
         assert!(
-            failed.iter().any(|r| r.contains("protocol 16")),
+            failed.iter().any(|r| r.contains("protocol 19")),
             "{failed:?}"
         );
         until("its link closed", || newer.devices_open() == 0).await;

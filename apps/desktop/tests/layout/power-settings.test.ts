@@ -10,15 +10,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import {
   isZigbeeName,
+  keptMeasured,
+  offWattsFrom,
   plugNameFor,
   powerFailure,
   suggestedName,
   suggestOffWatts,
+  waitSecondsFrom,
 } from '../../src/lib/power-setup';
 import { RequestError } from '../../src/lib/service/client';
 import type { AppState } from '../../src/lib/state/context';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
 import { M1, setupTwoMachines } from './harness';
+import { showCategory } from '../settings/category';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -123,6 +127,7 @@ const start = async (
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
   const settings = await screen.findByRole('dialog', { name: /^settings$/i });
+  await showCategory(settings, 'Machines');
   const card = within(settings).getByRole('group', { name: 'Ubuntu PC' });
   return { ...env, calls, card };
 };
@@ -512,6 +517,234 @@ describe('power setup, fixes', () => {
   });
 });
 
+describe('changing power control after setup', () => {
+  const lineFields = (card: HTMLElement) => {
+    const power = within(within(card).getByRole('group', { name: 'Power control' }));
+    return {
+      off: power.getByLabelText('Off below (W)') as HTMLInputElement,
+      wait: power.getByLabelText('Wait before switching on (s)') as HTMLInputElement,
+      save: power.getByRole('button', { name: 'Save' }) as HTMLButtonElement,
+    };
+  };
+
+  const openChange = async (card: HTMLElement) => {
+    await userEvent.click(await within(card).findByRole('button', { name: 'Change switch…' }));
+    return screen.findByRole('dialog', { name: 'Change power control' });
+  };
+
+  /** The local service's `power.probe`, remembering what it was asked with. */
+  const probing =
+    (asked: unknown[], result: () => ProbeResult = () => ZIGBEE) =>
+    (s: FakeServer) => {
+      s.handlers['power.probe'] = (p) => {
+        asked.push(p);
+        return result();
+      };
+    };
+
+  it('changes the off line and the wait in place, without asking for the password', async () => {
+    const { card, calls } = await start({ stored: CONFIG });
+    await within(card).findByText('192.168.1.9');
+    const f = lineFields(card);
+    expect(f.off.value).toBe('5');
+    expect(f.wait.value).toBe('90');
+    // Nothing changed yet: nothing to save.
+    expect(f.save.disabled).toBe(true);
+    await userEvent.clear(f.off);
+    await userEvent.type(f.off, '8');
+    await userEvent.clear(f.wait);
+    await userEvent.type(f.wait, '120');
+    await userEvent.click(f.save);
+    await waitFor(() => expect(calls.configure.length).toBe(1));
+    // No password: the service rewrites the rule with the one it has. The plug's
+    // reading (47 W) was noted as the running draw meanwhile, and stays.
+    expect(calls.configure[0]).toEqual({
+      machineId: M1,
+      config: {
+        ...CONFIG,
+        offWatts: 8,
+        minOffSeconds: 120,
+        measured: { running: 47, standby: null },
+      },
+    });
+    await waitFor(() => expect(calls.adopt.at(-1)).toMatchObject({ config: { offWatts: 8 } }));
+    await waitFor(() => expect(lineFields(card).save.disabled).toBe(true));
+    expect(lineFields(card).off.value).toBe('8');
+  });
+
+  it('changes the wait while the machine is off', async () => {
+    const { card, calls } = await start({ stored: CONFIG, down: true });
+    await within(card).findByText('192.168.1.9');
+    const f = lineFields(card);
+    await userEvent.clear(f.wait);
+    await userEvent.type(f.wait, '150');
+    await userEvent.click(f.save);
+    await waitFor(() => expect(calls.configure.length).toBe(1));
+    expect(calls.configure[0]).toMatchObject({ config: { minOffSeconds: 150 } });
+    expect(within(card).getByRole('button', { name: 'Change switch…' })).toBeTruthy();
+  });
+
+  it('keeps Save off for values setup would refuse', async () => {
+    const { card } = await start({ stored: CONFIG });
+    await within(card).findByText('192.168.1.9');
+    const f = lineFields(card);
+    await userEvent.clear(f.off);
+    await userEvent.type(f.off, '200');
+    expect(f.save.disabled).toBe(true);
+    expect(f.off.getAttribute('aria-invalid')).toBe('true');
+    await userEvent.clear(f.off);
+    await userEvent.type(f.off, '8');
+    await userEvent.clear(f.wait);
+    await userEvent.type(f.wait, '5');
+    expect(f.save.disabled).toBe(true);
+    expect(f.wait.getAttribute('aria-invalid')).toBe('true');
+    expect(
+      within(card).getByText(/Off is 0\.5 to 100 W; the wait is 10 to 600 seconds\./),
+    ).toBeTruthy();
+  });
+
+  it('says a failed change in plain words and keeps what was typed', async () => {
+    const { card } = await start({
+      stored: CONFIG,
+      configure: () => {
+        throw new RpcFail(POWER_ERRORS.unreachable, 'raw');
+      },
+    });
+    await within(card).findByText('192.168.1.9');
+    const f = lineFields(card);
+    await userEvent.clear(f.off);
+    await userEvent.type(f.off, '8');
+    await userEvent.click(f.save);
+    expect((await within(card).findByRole('alert')).textContent).toBe(
+      "Threadgarden couldn't reach the switch at 192.168.1.9. Check the address and that it's on.",
+    );
+    expect(lineFields(card).off.value).toBe('8');
+  });
+
+  it('Use puts the new line in the field as it saves it', async () => {
+    const { card } = await start({
+      stored: { ...CONFIG, measured: { running: 47, standby: 0 } },
+    });
+    await userEvent.click(await within(card).findByRole('button', { name: 'Use' }));
+    await waitFor(() => expect(lineFields(card).off.value).toBe('12'));
+  });
+
+  it('Change switch… starts from what is set up and keeps the stored password when left empty', async () => {
+    const asked: unknown[] = [];
+    const stored = {
+      ...CONFIG,
+      offWatts: 8,
+      minOffSeconds: 120,
+      measured: { running: 47, standby: 1 },
+    };
+    const { card, calls, passwords } = await start({ stored, local: probing(asked) });
+    await passwords.set(M1, 'secret');
+    const dialog = await openChange(card);
+    expect((within(dialog).getByLabelText('Address') as HTMLInputElement).value).toBe(
+      '192.168.1.9',
+    );
+    const password = within(dialog).getByLabelText('Password') as HTMLInputElement;
+    // Never shown back.
+    expect(password.value).toBe('');
+    expect(password.placeholder).toBe('Stored — enter a new one to change it');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    // The connection is checked again, with the stored password.
+    await waitFor(() => expect(asked).toEqual([{ address: '192.168.1.9', password: 'secret' }]));
+    // The plug in use is already chosen.
+    const radio = (await within(dialog).findByRole('radio', {
+      name: /PC_plug/,
+    })) as HTMLInputElement;
+    expect(radio.checked).toBe(true);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Next' }));
+    const off = (await within(dialog).findByLabelText('Off below (W)')) as HTMLInputElement;
+    expect(off.value).toBe('8');
+    const wait = within(dialog).getByLabelText('Wait before switching on (s)') as HTMLInputElement;
+    expect(wait.value).toBe('120');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls.configure.length).toBe(1));
+    // Same switch and plug: what was measured still holds.
+    expect(calls.configure[0]).toEqual({ machineId: M1, password: 'secret', config: stored });
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Change power control' })).toBeNull(),
+    );
+  });
+
+  it('a new address and password are checked first, and the old measurements go', async () => {
+    const asked: unknown[] = [];
+    const { card, calls, passwords } = await start({
+      stored: { ...CONFIG, measured: { running: 47, standby: 1 } },
+      local: probing(asked, () => WIFI),
+    });
+    await passwords.set(M1, 'secret');
+    const dialog = await openChange(card);
+    const address = within(dialog).getByLabelText('Address');
+    await userEvent.clear(address);
+    await userEvent.type(address, '192.168.1.20');
+    await userEvent.type(within(dialog).getByLabelText('Password'), 'fresh');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    expect(await within(dialog).findByText('Experimental')).toBeTruthy();
+    expect(asked).toEqual([{ address: '192.168.1.20', password: 'fresh' }]);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls.configure.length).toBe(1));
+    expect(calls.configure[0]).toEqual({
+      machineId: M1,
+      password: 'fresh',
+      config: {
+        kind: 'tasmota-plug',
+        address: '192.168.1.20',
+        device: null,
+        offWatts: 5,
+        minOffSeconds: 90,
+        measured: { running: null, standby: null },
+      },
+    });
+    expect(await passwords.get(M1)).toBe('fresh');
+  });
+
+  it('another plug on the same bridge can be chosen', async () => {
+    const desk = { id: '0xEF56', name: 'Desk_plug', on: true, watts: 30, metering: true };
+    const two: ProbeResult = { ...ZIGBEE, devices: [...ZIGBEE.devices, desk] };
+    const { card, calls, passwords } = await start({ stored: CONFIG, probe: () => two });
+    await passwords.set(M1, 'secret');
+    const dialog = await openChange(card);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await userEvent.click(await within(dialog).findByRole('radio', { name: /Desk_plug/ }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Next' }));
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls.configure.length).toBe(1));
+    expect(calls.configure[0]).toMatchObject({ config: { device: 'Desk_plug' } });
+  });
+
+  it('a switch that refuses the stored password changes nothing', async () => {
+    const { card, calls, passwords } = await start({
+      stored: CONFIG,
+      local: (s) => {
+        s.handlers['power.probe'] = () => {
+          throw new RpcFail(POWER_ERRORS.auth, 'nope');
+        };
+      },
+    });
+    await passwords.set(M1, 'secret');
+    const dialog = await openChange(card);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain(
+      "The switch didn't accept that password.",
+    );
+    expect(calls.configure).toEqual([]);
+    expect(await passwords.get(M1)).toBe('secret');
+  });
+
+  it('asks for the password when none is stored', async () => {
+    const { card, calls } = await start({ stored: CONFIG });
+    const dialog = await openChange(card);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain(
+      "Enter the switch's password.",
+    );
+    expect(calls.log).not.toContain('probe');
+  });
+});
+
 describe('power setup words', () => {
   const fail = (code: string, message = code) => new RequestError(code, message);
 
@@ -558,6 +791,27 @@ describe('power setup words', () => {
     expect(suggestedName('Desk lamp plug')).toBe('Desk_lamp_plug');
     expect(isZigbeeName('Desk lamp plug')).toBe(false);
     expect(isZigbeeName('PC_plug')).toBe(true);
+  });
+
+  it('reads the off line and the wait as setup accepts them', () => {
+    expect(offWattsFrom('5')).toBe(5);
+    expect(offWattsFrom(' 0.5 ')).toBe(0.5);
+    expect(offWattsFrom('100')).toBe(100);
+    for (const bad of ['', ' ', '0.4', '101', 'abc', '-3']) expect(offWattsFrom(bad)).toBeNull();
+    expect(waitSecondsFrom('90')).toBe(90);
+    expect(waitSecondsFrom('10')).toBe(10);
+    expect(waitSecondsFrom('600')).toBe(600);
+    for (const bad of ['', '9', '601', '90.5', 'x']) expect(waitSecondsFrom(bad)).toBeNull();
+  });
+
+  it('keeps the measurements only for the same switch and plug', () => {
+    const measured = { running: 47, standby: 1 };
+    const none = { running: null, standby: null };
+    const old = { ...CONFIG, measured };
+    expect(keptMeasured(old, ' 192.168.1.9 ', 'PC_plug')).toEqual(measured);
+    expect(keptMeasured(old, '192.168.1.20', 'PC_plug')).toEqual(none);
+    expect(keptMeasured(old, '192.168.1.9', 'Desk_plug')).toEqual(none);
+    expect(keptMeasured(null, '192.168.1.9', 'PC_plug')).toEqual(none);
   });
 
   it('suggests a line a quarter of the way up', () => {

@@ -29,18 +29,26 @@
   import { pasteLabel } from '@threadgarden/protocol';
   import {
     activeImages,
+    addSnippet as addSnippetTo,
+    type ChatSnippet,
+    activePastes,
+    labelForPaste,
     commandText,
+    dropMissingImages,
     emptyAttachments,
-    expandPastes,
+    expandAttachments,
     imageLabel,
     importMessage,
     isCommand,
+    keepNumbers,
     longPaste,
     nextNumber,
     outgoing,
     pasteId,
     restoreMessage,
     type AttachmentsState,
+    type ComposerDraft,
+    type SentMessage,
   } from './tags';
   import {
     localCommand,
@@ -99,6 +107,13 @@
    * as in the terminal: those Stop cancelled (or the process ended with), and,
    * with `onRecall`, the last one Up takes back in an empty box to edit it.
    *
+   * Sent messages (`onRecallPrevious`): Up in an empty box browses them, as a
+   * shell's history does; while browsing, Up on the first line goes older and
+   * Down on the last line newer (elsewhere the arrows move the caret), and
+   * Down past the newest puts back what the box held. Editing ends browsing.
+   * The whole browse is one undo step, so a draft cleared just before stays
+   * one Ctrl+Z away.
+   *
    * `!` commands: with `onCommand`, a box whose text starts with `!` is in
    * command mode (tinted, a leading `!` chip, no slash menu) and sends the
    * command (`commandText`) to `onCommand` instead of a message; its images are
@@ -117,6 +132,7 @@
     onSubmit,
     onInterrupt,
     onRecall,
+    onRecallPrevious,
     onControl,
     onCommand,
     commandLabel,
@@ -124,6 +140,7 @@
     resetAt,
     limited = false,
     disabled = false,
+    sendBlocked = false,
     cacheNotice = null,
     editing,
     suggestion = null,
@@ -150,6 +167,8 @@
     onInterrupt?: () => void;
     /** Up in an empty box while messages are queued: takes the last one back (null: none). */
     onRecall?: () => Promise<ReturnedMessage | null>;
+    /** Previous sent message, before this id; omitting the id starts at the newest. */
+    onRecallPrevious?: (beforeId?: string) => Promise<SentMessage | null>;
     /** Opens a Threadgarden control for `/model`, `/effort`, `/permissions`; returns a notice when it cannot. */
     onControl?: (control: Control) => string | null;
     /** Runs a `!` command; resolves true when it started (the box clears), throws to say why not. */
@@ -164,6 +183,8 @@
     limited?: boolean;
     /** Nothing can be sent now (the chat view says why). */
     disabled?: boolean;
+    /** The message can't be sent as it stands (the host says why): Send is dimmed, the box still takes text. */
+    sendBlocked?: boolean;
     /** The next message re-reads the whole context uncached ("Cache expired · re-reads 180k tokens"). */
     cacheNotice?: string | null;
     /** Editing a scheduled message: what it is, how to save it and how to stop. */
@@ -204,11 +225,12 @@
   );
   let text = $state(initial.text);
   let attachments = $state.raw<AttachmentsState>(initial.attachments);
+  const pastes = $derived(activePastes(text, attachments));
   const numberedImages = $derived(activeImages(text, attachments));
   const images = $derived(numberedImages.map(([, image]) => image));
   const saveDraft = (): void => {
-    const value = text;
-    const state = attachments;
+    // While browsing, the box only borrows a sent message: the draft stays what it held before.
+    const { text: value, attachments: state } = browseStart ?? { text, attachments };
     interaction.saveAttachments(draftKey, { text: value, attachments: state });
     interaction.saveDraft(draftKey, () => outgoing(value, state));
   };
@@ -230,6 +252,12 @@
     const label = imageLabel(number);
     await replaceSelection(0, text.length, text.split(label).join(''));
   };
+  const removePaste = async (number: number): Promise<void> => {
+    const paste = attachments.pastes[number];
+    if (!paste) return;
+    const label = labelForPaste(number, paste);
+    await replaceSelection(0, text.length, text.split(label).join(''));
+  };
   let imageError = $state<string | null>(null);
   let sending = $state(false);
   let dragging = $state(false);
@@ -237,6 +265,29 @@
   let root = $state<HTMLDivElement | null>(null);
   /** Why the last command was not sent (terminal-only, or no matching control). */
   let notice = $state<string | null>(null);
+  /** Sent messages recalled so far, newest first; `recallIndex` is the one shown (-1: none). */
+  let recalled: SentMessage[] = [];
+  let recallIndex = $state(-1);
+  let recallEpoch = 0;
+  let recalling = false;
+  /** The saved draft fetched when the box mounted, once it is in the box (or failed). */
+  let draftLoaded: Promise<void> = Promise.resolve();
+  /** The oldest sent message asked for (skipped ones too): the next Up asks before it. */
+  let oldestRecalled: string | undefined;
+  /** What the box held when browsing began: Down past the newest puts it back. */
+  let browseStart: { text: string; attachments: AttachmentsState } | null = null;
+  /** The editor is showing a recalled message: that change is not the user editing. */
+  let showingRecalled = false;
+  /** Read out to screen readers: which sent message the box shows now. */
+  let recallStatus = $state('');
+  const stopRecalling = (): void => {
+    recalled = [];
+    recallIndex = -1;
+    browseStart = null;
+    oldestRecalled = undefined;
+    recallStatus = '';
+    recallEpoch++;
+  };
   /** The box holds a `!` command (only where commands can run). */
   const commandMode = $derived(!!onCommand && !editing && isCommand(text));
   let picker = $state.raw<{ kind: 'mention' | 'slash'; token: Token } | null>(null);
@@ -247,8 +298,9 @@
   );
 
   // Predictions are never drafts until accepted; typing or attaching anything dismisses them.
+  // A recalled message only borrows the box: browsing back to empty shows the prediction again.
   $effect(() => {
-    if (suggestion && (text || images.length > 0)) onDismissSuggestion?.();
+    if (suggestion && (text || images.length > 0) && recallIndex < 0) onDismissSuggestion?.();
   });
 
   /** The prediction becomes the draft, through the editor (one undo step, saved as typed). */
@@ -343,6 +395,7 @@
 
   /** Re-reads which picker the caret is in (after typing, clicking or picking). */
   const updatePicker = (): void => {
+    if (recallIndex >= 0) return closePicker();
     const el = editorElement;
     if (!el) return;
     const selection = editor?.selection();
@@ -403,6 +456,11 @@
   // ── typing ──────────────────────────────────────────────────────────────
 
   const oninput = (value: string, typed: boolean): void => {
+    if (!showingRecalled) {
+      // Undo took the recalled message away: a note about its images went with it.
+      if (recallIndex >= 0) notice = null;
+      stopRecalling();
+    }
     text = value;
     if (typed) {
       notice = null;
@@ -412,16 +470,37 @@
     updatePicker();
   };
 
+  /**
+   * Add to chat: lines of a file become a badge at the caret (or the end), and
+   * the box takes the focus. False when the box takes nothing now.
+   */
+  export const addSnippet = async (snippet: ChatSnippet): Promise<boolean> => {
+    if (disabled || !editor) return false;
+    const added = addSnippetTo(attachments, snippet);
+    attachments = added.state;
+    await tick();
+    await insertText(`${added.label} `);
+    editorElement?.focus();
+    return true;
+  };
+
   /** Shows `text` as the command notice (a control that finished later, e.g. `/logout`). */
   export const say = (text: string): void => {
     notice = text;
   };
 
-  /** What the box holds now (kept while a scheduled message is edited in it). */
-  export const current = (): { text: string; images: ImageRef[] } => outgoing(text, attachments);
+  /**
+   * What the box holds now (kept while a scheduled message is edited in it);
+   * while browsing sent messages, what it held before.
+   */
+  export const current = (): { text: string; images: ImageRef[] } => {
+    const held = browseStart ?? { text, attachments };
+    return outgoing(held.text, held.attachments);
+  };
 
   /** Puts a message back into the box (Edit of a scheduled message), replacing what is there. */
   export const load = async (value: string, imgs: ImageRef[]): Promise<void> => {
+    stopRecalling();
     editor?.resetHistory();
     const restored = restoreMessage(value, imgs);
     text = restored.text;
@@ -435,6 +514,134 @@
   };
 
   /**
+   * Shows `value` with `state` through the editor, so undo can go back past
+   * it. `record`: the first recall of a browse is the one undo step.
+   */
+  const showRecalled = async (
+    value: string,
+    state: AttachmentsState,
+    record: boolean,
+  ): Promise<void> => {
+    showingRecalled = true;
+    try {
+      if (editor) editor.load(value, state, record);
+      else {
+        attachments = state;
+        text = value;
+        saveDraft();
+      }
+    } finally {
+      showingRecalled = false;
+    }
+    imageError = null;
+    await tick();
+    editorElement?.focus();
+    editor?.select(text.length);
+  };
+
+  /**
+   * A sent message as the box shows it, or null when nothing of it is left
+   * (only images, none of them kept): such a message is skipped.
+   */
+  const recalledDraft = (
+    message: SentMessage,
+  ): (ComposerDraft & { missingImages: boolean }) | null => {
+    const restored = restoreMessage(message.text, message.images ?? []);
+    // An away or moved copy keeps only how many images a message had.
+    const shown = dropMissingImages(restored.text, restored.attachments);
+    if (!shown.text.trim()) return null;
+    return {
+      text: shown.text,
+      attachments: restored.attachments,
+      missingImages: shown.dropped > 0 || (message.imageCount ?? 0) > (message.images?.length ?? 0),
+    };
+  };
+
+  /** Sets the live region; the same words again are still read out (a zero-width change). */
+  const announce = (words: string): void => {
+    recallStatus = recallStatus === words ? `${words}\u200b` : words;
+  };
+
+  const browseHistory = async (step: 1 | -1): Promise<void> => {
+    if (!onRecallPrevious || recalling || sending || disabled || editing) return;
+    const epoch = recallEpoch;
+    const key = draftKey;
+    recalling = true;
+    try {
+      if (interaction.cachedDraft(key) === undefined) {
+        // Until the saved draft has come, the box only looks empty: a recall now would
+        // be saved over it. Up browses once it is here, if it left the box empty.
+        await draftLoaded;
+        if (
+          interaction.cachedDraft(key) === undefined ||
+          epoch !== recallEpoch ||
+          key !== draftKey ||
+          text ||
+          images.length > 0
+        )
+          return;
+      }
+      const next = recallIndex + step;
+      if (next < 0) {
+        const start = browseStart;
+        // The phone's registry only grows (its undo is the platform's): it stays.
+        if (start) await showRecalled(start.text, isPhone ? attachments : start.attachments, false);
+        stopRecalling();
+        notice = null;
+        announce('Back to your message');
+        return;
+      }
+      let message = recalled[next];
+      while (!message) {
+        const previous = await onRecallPrevious(oldestRecalled);
+        // Typing while an older page loads must win over the recall result.
+        if (
+          epoch !== recallEpoch ||
+          key !== draftKey ||
+          disabled ||
+          editing ||
+          document.activeElement !== editorElement
+        )
+          return;
+        if (!previous) {
+          announce('No older sent messages');
+          return;
+        }
+        oldestRecalled = previous.id;
+        if (recalledDraft(previous)) {
+          message = previous;
+          recalled.push(message);
+        }
+      }
+      const shown = recalledDraft(message)!;
+      const first = recallIndex < 0;
+      if (first) browseStart = { text, attachments };
+      recallIndex = next;
+      closePicker();
+      // On the phone, native undo can bring back any earlier text: its tags must keep
+      // meaning what they meant, so the recalled ones are numbered around them.
+      const draft = isPhone ? keepNumbers(shown, attachments) : shown;
+      await showRecalled(draft.text, draft.attachments, first);
+      notice = shown.missingImages ? "Images from this message aren't available." : null;
+      const which =
+        next === 0 ? 'Your last sent message' : `Sent message ${next + 1} from the latest`;
+      // History reads a shell command and text sent with a leading `!` alike (`! …`):
+      // where commands run, both come back as commands, as a shell's history would.
+      const kind =
+        onCommand && isCommand(draft.text)
+          ? ', a ! command: Enter runs it'
+          : draft.text.trimStart().startsWith('/')
+            ? ', a / command: Enter runs it'
+            : '';
+      announce(which + kind);
+    } catch (err) {
+      if (epoch === recallEpoch) notice = err instanceof Error ? err.message : String(err);
+    } finally {
+      recalling = false;
+    }
+  };
+
+  /**
    * Puts messages Claude never read back in front of what the box holds, as
    * `withReturned` does: their images and pastes come back as tags, numbered
    * past the box's own. `saved`: the service has put them in front of the
@@ -442,6 +649,14 @@
    */
   const takeBack = async (messages: ReturnedMessage[], saved: boolean): Promise<void> => {
     if (saved && interaction.cachedDraft(draftKey) === undefined) return;
+    // A recalled message only borrowed the box: what it held comes back, then the merge.
+    const start = browseStart;
+    stopRecalling();
+    if (start) {
+      text = start.text;
+      // The phone's registry only grows: see `keepNumbers`.
+      if (!isPhone) attachments = start.attachments;
+    }
     const fit = fitImages(
       images,
       messages.flatMap((m) => m.images ?? []),
@@ -501,9 +716,11 @@
     const value = prepared.text.trim();
     if ((!value && images.length === 0) || sending || disabled) return;
     sending = true;
+    // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
+    const recalledMessage = recallIndex >= 0;
     try {
       if (commandMode && onCommand) {
-        await runCommand(onCommand);
+        if ((await runCommand(onCommand)) && recalledMessage) onDismissSuggestion?.();
         return;
       }
       if (value.startsWith('/')) {
@@ -522,6 +739,8 @@
           return;
         }
       }
+      // Only a real send is blocked: a / command above still runs.
+      if (sendBlocked) return;
       const sentText = text;
       const sentImages = prepared.images;
       const sentAttachments = attachments;
@@ -534,6 +753,8 @@
         return;
       }
       if (sent) {
+        stopRecalling();
+        if (recalledMessage) onDismissSuggestion?.();
         // Text typed while the message was on its way stays in the box.
         if (text === sentText) {
           text = '';
@@ -564,11 +785,11 @@
   };
 
   /** Sends the box's `!` command; the box clears once it started (images go with it, unsent). */
-  const runCommand = async (run: (command: string) => Promise<boolean>): Promise<void> => {
+  const runCommand = async (run: (command: string) => Promise<boolean>): Promise<boolean> => {
     const command = commandText(text, attachments);
     if (!command) {
       notice = 'Type a command after !';
-      return;
+      return false;
     }
     const sentText = text;
     let started: boolean;
@@ -576,9 +797,10 @@
       started = await run(command);
     } catch (err) {
       notice = err instanceof Error ? err.message : String(err);
-      return;
+      return false;
     }
-    if (!started) return;
+    if (!started) return false;
+    stopRecalling();
     // Text typed while the command was starting stays in the box.
     if (text === sentText) {
       text = '';
@@ -591,17 +813,19 @@
     notice = null;
     closePicker();
     await tick();
+    return true;
   };
 
   const onkeydown = (e: KeyboardEvent): void => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (picker && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePicker();
+      return;
+    }
+    if (disabled) return;
     if (picker) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closePicker();
-        return;
-      }
       if (optionCount > 0) {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
@@ -636,6 +860,22 @@
       void recall();
       return;
     }
+    if (
+      plainKey &&
+      onRecallPrevious &&
+      !editing &&
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+    ) {
+      const up = e.key === 'ArrowUp';
+      // As in a shell: the arrows leave the line only from the edge; inside a
+      // recalled message's lines they move the caret.
+      const line = recallIndex >= 0 ? editor?.caretLine() : undefined;
+      if ((up && !text && images.length === 0) || (line && (up ? line.first : line.last))) {
+        e.preventDefault();
+        void browseHistory(up ? 1 : -1);
+        return;
+      }
+    }
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     const mod = e.ctrlKey || e.metaKey;
     const sends = settings.value.enterToSend ? !e.shiftKey && !e.altKey : mod;
@@ -648,6 +888,7 @@
   // ── images ──────────────────────────────────────────────────────────────
 
   const attach = async (list: File[]): Promise<void> => {
+    stopRecalling();
     const problems: string[] = [];
     const ok: File[] = [];
     for (const f of list) {
@@ -667,6 +908,7 @@
   };
 
   const onpaste = (e: ClipboardEvent): void => {
+    stopRecalling();
     const list = imageFiles(e.clipboardData);
     if (list.length > 0) {
       e.preventDefault();
@@ -727,7 +969,7 @@
   const oncopy = (e: ClipboardEvent, selected: string): void => {
     if (!e.clipboardData) return;
     e.preventDefault();
-    e.clipboardData.setData('text/plain', expandPastes(selected, attachments));
+    e.clipboardData.setData('text/plain', expandAttachments(selected, attachments));
     e.clipboardData.setData(
       'application/x-threadgarden-message',
       JSON.stringify({ version: 1, ...outgoing(selected, attachments) }),
@@ -762,6 +1004,7 @@
    * mentioned (in This PC's chats; another machine's cannot reach them).
    */
   const dropPaths = async (paths: string[]): Promise<void> => {
+    stopRecalling();
     const others = paths.filter((p) => !imageTypeOfPath(p));
     if (others.length > 0 && elsewhere) {
       notice = filesElsewhere();
@@ -801,7 +1044,7 @@
       void takeBack(messages, true);
     });
     if (interaction.cachedDraft(key) === undefined) {
-      interaction
+      draftLoaded = interaction
         .loadDraft(key)
         .then((saved) => {
           if (!text && (saved.text || saved.images.length > 0)) {
@@ -822,6 +1065,7 @@
   });
 
   onDestroy(() => {
+    stopRecalling();
     clearTimeout(suggestTimer);
     interaction.flushDraft(draftKey);
   });
@@ -847,6 +1091,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={root}
+  data-composer
   class="relative rounded-lg border shadow-xs {commandMode
     ? 'border-pink-500/60 bg-pink-500/5'
     : 'bg-background'} {dragging
@@ -871,11 +1116,15 @@
       >
     </div>
   {/if}
-  <Attachments
-    {images}
-    numbers={numberedImages.map(([n]) => n)}
-    onRemove={(i) => void removeImage(i)}
-  />
+  {#if images.length || pastes.length}<div class="px-2 pt-2">
+      <Attachments
+        {images}
+        {pastes}
+        onRemovePaste={(number) => void removePaste(number)}
+        numbers={numberedImages.map(([n]) => n)}
+        onRemove={(i) => void removeImage(i)}
+      />
+    </div>{/if}
 
   <div class="flex items-start">
     {#if commandMode}
@@ -942,6 +1191,7 @@
             {oncopy}
             onCaret={updatePicker}
             onblur={() => setTimeout(closePicker, 0)}
+            onAttachments={(state) => (attachments = state)}
           />
         {:else}
           <ChipEditor
@@ -961,6 +1211,7 @@
             {oncopy}
             onCaret={updatePicker}
             onblur={() => setTimeout(closePicker, 0)}
+            onAttachments={(state) => (attachments = state)}
           />
         {/if}
       </div>
@@ -970,6 +1221,8 @@
   {#if imageError}
     <p class="text-destructive px-3 pb-1 text-xs" role="alert">{imageError}</p>
   {/if}
+  <!-- Which sent message Up/Down brought back; seeing the box says it already. -->
+  <p class="sr-only" aria-live="polite">{recallStatus}</p>
   {#if notice}
     <p
       class="px-3 pb-1 text-xs text-amber-900 dark:text-amber-200"
@@ -980,7 +1233,8 @@
     </p>
   {/if}
 
-  <div class="flex items-center gap-1 px-2 pb-1.5">
+  <!-- Narrow (a group at its 280 px minimum): labels give way to icons, Send stays in. -->
+  <div class="@container flex items-center gap-1 px-2 pb-1.5">
     <ActionTooltip
       label="Attach images (or paste / drop them)"
       combos={shortcut('composer-paste').combos}
@@ -989,7 +1243,7 @@
         <button
           {...props}
           type="button"
-          class="text-muted-foreground hover:text-foreground hover:bg-muted flex size-7 items-center justify-center rounded-md"
+          class="text-muted-foreground hover:text-foreground hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
           aria-label="Attach images"
           onclick={() => fileInput?.click()}
         >
@@ -1036,11 +1290,12 @@
           <button
             {...props}
             type="button"
-            class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs"
+            class="hover:bg-muted flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs"
             aria-keyshortcuts={ariaKeyShortcuts(stopKeys)}
             onclick={onInterrupt}
           >
-            <SquareIcon class="size-3.5 fill-current" aria-hidden="true" /> Stop
+            <SquareIcon class="size-3.5 fill-current" aria-hidden="true" />
+            <span class="@max-[20rem]:sr-only">Stop</span>
           </button>
         {/snippet}
       </ActionTooltip>
@@ -1048,7 +1303,7 @@
     {#if limited && onSchedule && resetAt !== undefined && !editing && !commandMode}
       <button
         type="button"
-        class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs disabled:opacity-40"
+        class="hover:bg-muted flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs disabled:opacity-40"
         title="Send this message once the usage limit resets ({clockTime(resetAt)})"
         disabled={sending || empty}
         onclick={() =>
@@ -1056,18 +1311,19 @@
             async (v, imgs) => (await onSchedule?.(v, imgs, { whenLimitResets: true })) ?? false,
           )}
       >
-        <ClockIcon class="size-3.5" aria-hidden="true" /> Send when the limit resets
+        <ClockIcon class="size-3.5" aria-hidden="true" />
+        <span class="@max-[20rem]:sr-only">Send when the limit resets</span>
       </button>
     {/if}
     {#if cacheNotice && !editing}
       <span
-        class="shrink-0 text-[0.6875rem] font-medium text-amber-900 dark:text-amber-200"
+        class="min-w-0 truncate text-[0.6875rem] font-medium text-amber-900 dark:text-amber-200"
         role="status"
-        title="The prompt cache has expired: the next message sends the whole conversation again, uncached"
+        title="{cacheNotice}: the prompt cache has expired, so the next message sends the whole conversation again, uncached"
         >{cacheNotice}</span
       >
     {/if}
-    <div class="flex items-center">
+    <div class="flex shrink-0 items-center">
       <ActionTooltip label={sendLabel} combos={sendKeys}>
         {#snippet children({ props })}
           <button
@@ -1079,7 +1335,7 @@
               : 'rounded-md'}"
             aria-label={sendLabel}
             aria-keyshortcuts={ariaKeyShortcuts(sendKeys)}
-            disabled={sending || empty || disabled}
+            disabled={sending || empty || disabled || sendBlocked}
             onclick={() => void submit()}
           >
             <ArrowUpIcon class="size-4" aria-hidden="true" />

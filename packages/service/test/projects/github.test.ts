@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  toolsFrom,
   createRepo,
   githubStatus,
   listRepos,
@@ -169,6 +170,18 @@ describe('githubStatus', () => {
       login: null,
       problem: 'GitHub CLI (gh) is not installed on this machine.',
     });
+  });
+});
+
+describe('githubStatus on a timeout', () => {
+  it('says gh did not answer, not that the sign-in is missing', async () => {
+    const t = fakeTools([{ cmd: 'gh', match: AUTH, result: { code: -1, stderr: 'timed out' } }]);
+    for (const platform of ['linux', 'win32'] as const) {
+      const status = await githubStatus(t, platform);
+      expect(status.ready).toBe(false);
+      expect(status.problem).toMatch(/did not answer in time/);
+      expect(status.problem).not.toMatch(/auth login/);
+    }
   });
 });
 
@@ -357,5 +370,28 @@ describe('originOf', () => {
       bigOrigin,
     ]);
     expect(await originOf(plain, '/plain')).toBeNull();
+  });
+});
+
+describe('the gh and git the projects run', () => {
+  it('a program not found on PATH is NOT_FOUND, never a bare name run in the folder', async () => {
+    const tools = toolsFrom(() => undefined);
+    expect(await tools.run('git', ['--version'], { cwd: tmpdir(), timeoutMs: 5000 })).toEqual({
+      code: 127,
+      stdout: '',
+      stderr: 'command not found',
+    });
+    expect((await tools.spawn('gh', ['--version'], { cwd: tmpdir() }).done).code).toBe(127);
+  });
+
+  it('runs the full path it was given', async () => {
+    const seen: string[] = [];
+    const tools = toolsFrom((cmd) => {
+      seen.push(cmd);
+      return process.execPath;
+    });
+    const r = await tools.run('git', ['-p', '"ran"'], { cwd: tmpdir(), timeoutMs: 10000 });
+    expect(r).toMatchObject({ code: 0, stdout: 'ran\n' });
+    expect(seen).toEqual(['git']);
   });
 });

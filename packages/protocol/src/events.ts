@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { ClaudeAccountSchema } from './claude-login.js';
+import { ContinuationLinksSchema } from './continuation.js';
+import { FileChangedEventSchema } from './files.js';
+import { GitChangedEventSchema } from './git.js';
 import { McpStateSchema } from './mcp.js';
 import { ShellRunSchema } from './shell.js';
 import { AwayItemSchema, AwayStateSchema } from './away.js';
@@ -135,6 +138,12 @@ export const events = {
   }),
   /** Protocol 14: the Claude account or its sign-in changed (as `claude.account`). */
   'claude.account': ClaudeAccountSchema,
+  /** Protocol 17: a file a client watches (`files.watch`) changed on disk; `version` null: deleted. */
+  'files.changed': FileChangedEventSchema,
+  /** `git` capability: the chat's repository changed; ask `git.status` again. */
+  'git.changed': GitChangedEventSchema,
+  /** Protocol 16: a chat's continuation links changed (`chat.continue` started its target). */
+  'chat.continuation': z.object({ sessionId: z.string(), links: ContinuationLinksSchema }),
 } as const;
 
 export type EventName = keyof typeof events;

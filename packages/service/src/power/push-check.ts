@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { gitPath } from '../files/git.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Unpushed } from '@threadgarden/protocol';
@@ -10,10 +11,25 @@ class GitFailure extends Error {
   constructor(
     readonly reason: string,
     readonly notRepo: boolean,
+    /** git's own first line of complaint (`fatal: ` left out), when it said one. */
+    readonly detail?: string,
   ) {
     super(reason);
   }
 }
+
+/** git's own words for a failure from `gitWith` (its first stderr line); undefined when none. */
+export const gitDetail = (e: unknown): string | undefined =>
+  e instanceof GitFailure ? e.detail : undefined;
+
+/** The first line of git's stderr that says something, without its `fatal:` / `error:`. */
+const firstComplaint = (stderr: string): string | undefined => {
+  const line = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  return line?.replace(/^(fatal|error):\s*/i, '').slice(0, 300) || undefined;
+};
 
 const reasonOf = (e: unknown): string => (e instanceof GitFailure ? e.reason : 'git failed');
 
@@ -27,35 +43,46 @@ export const cleanEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
   return env;
 };
 
-export const defaultGit: Git = (args, cwd) =>
-  new Promise((res, rej) => {
-    execFile(
-      'git',
-      args,
-      {
-        cwd,
-        timeout: 10000,
-        windowsHide: true,
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-        env: cleanEnv(),
-      },
-      (err, stdout, stderr) => {
-        if (!err) return res(stdout);
-        const e = err as NodeJS.ErrnoException & { killed?: boolean; code?: string | number };
-        const text = String(stderr ?? '');
-        if (/not a git repository/i.test(text))
-          return rej(new GitFailure('not a git repository', true));
-        if (/dubious ownership/i.test(text))
-          return rej(new GitFailure('git refused: dubious ownership', false));
-        if (e.killed) return rej(new GitFailure('git timed out', false));
-        if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
-          return rej(new GitFailure('git output too large', false));
-        if (e.code === 'ENOENT') return rej(new GitFailure('git is not installed', false));
-        rej(new GitFailure('git failed', false));
-      },
-    );
-  });
+/**
+ * Runs git by its full path on PATH (`gitPath`): a bare `git` with a chat's
+ * folder as cwd would run a `git.exe` from that folder on Windows.
+ */
+export const gitWith =
+  // Looked up at call time: `files/git.ts` imports this module too (`cleanEnv`).
+  (find: () => string | undefined = () => gitPath(), timeoutMs = 10000): Git =>
+    (args, cwd) =>
+      new Promise((res, rej) => {
+        const git = find();
+        if (git === undefined) return rej(new GitFailure('git is not installed', false));
+        execFile(
+          git,
+          args,
+          {
+            cwd,
+            timeout: timeoutMs,
+            windowsHide: true,
+            encoding: 'utf8',
+            maxBuffer: 32 * 1024 * 1024,
+            env: cleanEnv(),
+          },
+          (err, stdout, stderr) => {
+            if (!err) return res(stdout);
+            const e = err as NodeJS.ErrnoException & { killed?: boolean; code?: string | number };
+            const text = String(stderr ?? '');
+            if (/not a git repository/i.test(text))
+              return rej(new GitFailure('not a git repository', true));
+            if (/dubious ownership/i.test(text))
+              return rej(new GitFailure('git refused: dubious ownership', false));
+            if (e.killed) return rej(new GitFailure('git timed out', false));
+            if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+              return rej(new GitFailure('git output too large', false));
+            if (e.code === 'ENOENT') return rej(new GitFailure('git is not installed', false));
+            rej(new GitFailure('git failed', false, firstComplaint(text)));
+          },
+        );
+      });
+
+export const defaultGit: Git = gitWith();
 
 /** Entries in `status --porcelain=v1 -z`; a rename or copy carries its original path as an extra field. */
 export const countStatusEntries = (out: string): number => {

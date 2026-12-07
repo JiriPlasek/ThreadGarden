@@ -5,12 +5,22 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AWAY_CAPABILITY,
+  CODEX_FORK_CAPABILITY,
   CAPABILITIES,
   CLAUDE_LOGIN_CAPABILITY,
+  CONTINUATION_CAPABILITY,
+  FILES_BLAME_CAPABILITY,
+  FILES_CAPABILITY,
+  FILES_FORMAT_CAPABILITY,
+  FILES_RESOLVE_CAPABILITY,
+  FILES_DEFINITION_CAPABILITY,
+  FILES_MANAGE_CAPABILITY,
+  GIT_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
   SHELL_CAPABILITY,
+  TITLE_SUGGEST_CAPABILITY,
   PROTOCOL_VERSION,
   UPDATE_CAPABILITY,
   draftWithReturned,
@@ -24,11 +34,18 @@ import { nextSeqEpoch, seqBaseForEpoch } from './chat/event-log.js';
 import { realTimers, type Timers } from './chat/live-session.js';
 import { SessionHost } from './chat/session-host.js';
 import { ClaudeLogin, envRefusal, removeTranscript } from './claude-login/login.js';
+import { Handoffs } from './chat/handoffs.js';
 import { RoutingSettingsCheck, routingSettingsPaths } from './chat/title-routing.js';
 import { ChatTitles } from './chat/titles.js';
 import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
+import { ChatFiles } from './files/changes.js';
+import { Definitions } from './files/definition.js';
 import { FileIndex } from './files/file-index.js';
+import { isInside, resolveInProject } from './files/project-path.js';
+import { FilesStore } from './files/store.js';
+import { FileWatches } from './files/watch.js';
+import { findOnPath } from './which.js';
 import { ExternalPoller, makeClaudeRunner, type ExternalSession } from './external/poller.js';
 import { externalSortTimes } from './external/sort-times.js';
 import { externalStatus } from './external/resume-safety.js';
@@ -49,7 +66,7 @@ import { createLogger, type Logger } from './logger.js';
 import { serialRunner } from './serial.js';
 import { DB_FILE, migrateDataDir } from './migrate-data-dir.js';
 import { ChatStore } from './move/store.js';
-import type { AgentAdapter, AgentSession } from './sdk/adapter.js';
+import type { AgentAdapter, AgentSession, HistoryOptions } from './sdk/adapter.js';
 import type { ClaudeFound, ClaudeProblem } from './sdk/claude-path.js';
 import {
   buildSessionEnv,
@@ -61,7 +78,7 @@ import { AwayDeliverer, connectToMachine } from './away/deliverer.js';
 import { AwayQueue } from './away/queue.js';
 import { registerAwayHandlers } from './server/handlers/away.js';
 import { registerCopyHandlers } from './server/handlers/copies.js';
-import { registerChatHandlers } from './server/handlers/chat.js';
+import { registerChatHandlers, type ChatHandlers } from './server/handlers/chat.js';
 import { registerClaudeLoginHandlers } from './server/handlers/claude-login.js';
 import { registerMcpHandlers } from './server/handlers/mcp.js';
 import { claudeCliRunner, cliMcpConfig, type McpConfig } from './mcp/config.js';
@@ -72,7 +89,9 @@ import { diskProjectFiles, type McpProjectFiles } from './mcp/project-files.js';
 import { isCodexSession } from './sdk/providers.js';
 import { busyOf, MoveLocks, registerMoveHandlers, type MoveGit } from './server/handlers/move.js';
 import { makeResumeChecker, registerExternalHandlers } from './server/handlers/external.js';
-import { registerFileHandlers } from './server/handlers/files.js';
+import { registerFileHandlers, type FilesDeps } from './server/handlers/files.js';
+import { registerVcsHandlers } from './server/handlers/vcs.js';
+import type { TrashEnv } from './files/trash.js';
 import { registerProjectHandlers } from './server/handlers/projects.js';
 import { systemTools, type Tools } from './projects/github.js';
 import { ProjectMaker } from './projects/maker.js';
@@ -105,6 +124,20 @@ export const IDLE_EXIT_MS = 30 * 60_000;
  * the precise one).
  */
 const IDLE_CHECK_MS = 60_000;
+/**
+ * Right after a start the network may not be up yet: at boot the service can
+ * start seconds before the Wi-Fi has its address, and a device waiting to
+ * reach it (Turn on) should not wait for the next idle tick. So the listener
+ * follows the addresses this often for the first `FAST_FOLLOW_FOR_MS`, then
+ * only on the idle tick.
+ */
+const FAST_FOLLOW_MS = 3_000;
+const FAST_FOLLOW_FOR_MS = 3 * 60_000;
+/**
+ * An idle tick this much later than its minute means the machine was asleep (or
+ * stalled): the network may have changed, so the fast follow starts again.
+ */
+const RESUME_GAP_MS = 90_000;
 /** How long a received message id is remembered; a retry comes within hours, not weeks. */
 const RECEIVED_MESSAGE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** UI-state key of this machine's keep awake setting (it outlives a restart). */
@@ -121,6 +154,8 @@ const SEQ_EPOCH_KEY = 'service:seqEpoch';
  * may still list it while it exits) before its leftovers are cleaned up.
  */
 const LOGIN_HELPER_LINGER_MS = 5_000;
+/** A live chat's "edited" list is read again at most this often (an edit seen live: at once). */
+const LIVE_EDITED_MS = 10_000;
 
 type ClaudeStatus = ClaudeFound | ClaudeProblem;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -236,11 +271,17 @@ export type StartOptions = {
    */
   host?: 'wsl' | null;
   /**
+   * Tests and the mock: the bin `files.delete` uses (default: the machine's
+   * own), so a run never fills a developer's real bin.
+   */
+  filesTrash?: Partial<TrashEnv>;
+  /**
    * Headless only: the remote listener's port (default `REMOTE_PORT`; 0 = any
    * free one) and where it listens. `addresses` fixes the addresses (tests:
    * loopback; never re-read); otherwise `addressSource` (default this
-   * machine's private IPv4 addresses) is read at start and on every idle tick,
-   * and the listener follows it (Ruling R12). Without any address there is no
+   * machine's private IPv4 addresses) is read at start, every few seconds for
+   * the first minutes and then on every idle tick, and the listener follows it
+   * (Ruling R12). Without any address there is no
    * remote listener. `reachable` is the mock service's own (`mock.goAway`):
    * while it says no, no device gets in; `bin.ts` never sets it.
    */
@@ -249,6 +290,11 @@ export type StartOptions = {
     addresses?: string[];
     addressSource?: () => string[];
     reachable?: () => boolean;
+    /**
+     * The mock service's pretend restart: gets the function that closes every
+     * paired device's sockets (they stay paired), each time the listener starts.
+     */
+    exposeDrop?: (drop: () => void) => void;
     /**
      * Tests only: awaited in every move of the listener, once the old one is
      * taken off and before anything is closed or started (a race's window).
@@ -302,11 +348,6 @@ export type ServiceHandle = {
    * the locks). For the mock service's test reset only: no method calls it.
    */
   forgetMoves(): Promise<void>;
-  /**
-   * Closes every paired device's sockets, as a restart would; the devices stay
-   * paired. For the mock service's pretend update restart only: no method calls it.
-   */
-  dropDevices(): void;
   /** v1.4: where paired devices reach this service (headless, with a private address only). */
   remote?: { addresses: string[]; port: number };
   /** Sends an event to every local client and paired device. */
@@ -315,21 +356,16 @@ export type ServiceHandle = {
   onClosed(cb: () => void): void;
 };
 
-/** The first `name` on PATH (with the PATHEXT suffixes on Windows), or undefined. */
-const whichOnPath = (name: string): string | undefined => {
-  const win = process.platform === 'win32';
-  const dirs = (process.env.PATH ?? process.env.Path ?? '').split(path.delimiter).filter((d) => d);
-  const exts = win
-    ? ['', ...(process.env.PATHEXT ?? '.EXE;.CMD').split(';').filter((e) => e)]
-    : [''];
-  for (const d of dirs) {
-    for (const e of exts) {
-      const candidate = path.join(d, name + e);
-      if (existsSync(candidate)) return candidate;
-    }
+/**
+ * `startService`'s refusal when another service holds the data dir's lock: that
+ * one runs on, so this is no failure of the service (two starts raced, say).
+ */
+export class AlreadyRunningError extends Error {
+  constructor() {
+    super('Threadgarden service is already running for this data directory');
+    this.name = 'AlreadyRunningError';
   }
-  return undefined;
-};
+}
 
 export const startService = async (opts: StartOptions): Promise<ServiceHandle> => {
   const { dataDir } = opts;
@@ -345,6 +381,22 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   // API-key-only build never offers a claude.ai sign-in.
   const claudeLoginCapability =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
+  // Names on request (`chat.regenerateTitle`) need history to name chats from.
+  const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
+  // Files in a chat (protocol 17) need chats to find the folders of; formatting,
+  // finding them by their path ending, going to definitions, blame, the
+  // Files tree's rename, delete and new folder, and Git in a chat too.
+  const filesCapability = opts.adapter
+    ? [
+        FILES_CAPABILITY,
+        FILES_FORMAT_CAPABILITY,
+        FILES_RESOLVE_CAPABILITY,
+        FILES_DEFINITION_CAPABILITY,
+        FILES_BLAME_CAPABILITY,
+        FILES_MANAGE_CAPABILITY,
+        GIT_CAPABILITY,
+      ]
+    : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
   if (headless && !opts.adapter) throw new Error('A headless service needs history (an adapter)');
   /** A worker in WSL: only a headless machine is ever one. */
@@ -355,7 +407,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     await migrateDataDir({ dataDir, legacyDir: opts.legacyDataDir, log: (m) => log.info(m) });
   }
   const lock = await acquireInstanceLock(dataDir);
-  if (!lock) throw new Error('Threadgarden service is already running for this data directory');
+  if (!lock) throw new AlreadyRunningError();
 
   const token = opts.token ?? randomBytes(32).toString('hex');
   const router = new Router(log);
@@ -396,6 +448,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         );
         return chats.length + external.length;
       },
+      loopCount: () => (host?.list() ?? []).filter((c) => c.scheduled === true).length,
       emit: (s) => broadcastRef.fn({ event: 'update.progress', data: s }),
       log,
     });
@@ -408,29 +461,39 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       id,
       name,
       platform,
+      arch: opts.update?.arch ?? process.arch,
       headless,
       home: os.homedir(),
       // `away` is every service's (This PC too): it takes message and chat ids. It is added
       // here, not to `CAPABILITIES`, since a service of this build answers for it, like `power`.
+      // `codex-fork` likewise: older services refuse to fork a Codex chat.
       // Native Windows has no power controller; WSL keeps the Linux power path.
       capabilities: headless
         ? [
             ...CAPABILITIES,
             AWAY_CAPABILITY,
+            CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
+            CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...titleCapability,
+            ...filesCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
           ]
         : [
             ...CAPABILITIES,
             AWAY_CAPABILITY,
+            CODEX_FORK_CAPABILITY,
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
+            CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...titleCapability,
+            ...filesCapability,
           ],
       // The platform stays linux, as its paths are; the app shows it as Windows (WSL).
       ...(wsl ? { host: 'wsl' as const } : {}),
@@ -442,11 +505,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     updater,
     supported: canUpdate,
   });
-  router.register('hello', async (_p, ctx) => ({
-    serviceVersion: (opts.serviceVersion ?? (() => pkg.version))(),
-    protocolVersion: PROTOCOL_VERSION,
-    ...(db ? { machine: machineFor(ctx, machineOf(db)) } : {}),
-  }));
+  router.register('hello', async (p, ctx) => {
+    // A device socket may want only some events (the phone's alert links).
+    ctx.setEvents?.(p.events);
+    return {
+      serviceVersion: (opts.serviceVersion ?? (() => pkg.version))(),
+      protocolVersion: PROTOCOL_VERSION,
+      ...(db ? { machine: machineFor(ctx, machineOf(db)) } : {}),
+    };
+  });
 
   const broadcastRef: { fn: (e: EventMsg) => void } = { fn: () => {} };
   /** v1.2: runs once the catalog exists (the poller is created before it). */
@@ -471,6 +538,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         : { keepInheritedKey: headless },
     );
   let db: Db | undefined;
+  /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
+  let closeFiles: (() => Promise<void>) | undefined;
+  /** Git in a chat: stops watching the chats' repositories. */
+  let closeVcs: (() => void) | undefined;
+  /** The project file lists behind `@` mentions, quick open, links and search. */
+  const fileIndex = new FileIndex();
   let power: PowerHub | undefined;
   /** Messages waiting for paired machines that are away (protocol 11; with a database). */
   let away: AwayDeliverer | undefined;
@@ -504,6 +577,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       ? new IdleMonitor({
           sessions: () => host?.list() ?? [],
           external: () => (opts.externals ?? (() => poller?.snapshot() ?? []))(),
+          updating: () => updater.status().state === 'running',
           // null is "never"; 60 until the database is open.
           minutes: () => (db ? db.getSettings().idleShutdownMinutes : 60),
           now: clock,
@@ -633,6 +707,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // Pairing sockets only while the owner has a code out (`threadgarden pair`).
         pairingOpen: () => devices.hasLiveCode(),
         ...(opts.remote?.reachable ? { reachable: opts.remote.reachable } : {}),
+        ...(opts.remote?.exposeDrop ? { exposeDrop: opts.remote.exposeDrop } : {}),
         onClientCountChange: (n) => {
           if (generation !== remoteGeneration) return;
           remoteClients = n;
@@ -655,7 +730,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   };
   /** The move in progress, if any (one at a time; `close()` waits for it). */
   let following: Promise<void> | undefined;
-  /** On every idle tick: the listener follows the machine's addresses (Ruling R12). */
+  /** On every idle tick (and often soon after start): the listener follows the machine's addresses (Ruling R12). */
   const followAddresses = (): void => {
     const local = server;
     if (!listen || !local || following || closing) return;
@@ -833,7 +908,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         shutdown = new ShutdownSequence({
           store,
           idle,
-          dirs: () => opened.recentCwds(),
+          // A chat started moments ago is not in the index until its transcript is read.
+          dirs: () => {
+            const live = (host?.list() ?? [])
+              .filter((c) => c.live && c.cwd !== '')
+              .map((c) => ({ cwd: c.cwd, sessionId: c.sessionId }));
+            return [...live, ...opened.recentCwds()];
+          },
           scheduled: () => scheduled?.list() ?? [],
           stopAll: async () => {
             host?.stopAll();
@@ -918,6 +999,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       now: clock,
     });
 
+    /** Files in a chat: set with the chats (they need a chat's folder). */
+    let filesDeps: FilesDeps | undefined;
     if (opts.adapter && db) {
       const adapter = opts.adapter;
       const opened = db;
@@ -994,11 +1077,73 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           shellLine(command, {
             platform: process.platform,
             env: process.env,
-            which: whichOnPath,
+            // Programs only (`.exe` on Windows): a `.cmd` needs a shell around it.
+            which: (name) => findOnPath(name, { exts: ['.exe'] }),
             exists: existsSync,
           }));
-      const sessionHost = new SessionHost({
+      // Protocol 16: the history files `chat.continue` hands over, gone after their first good turn.
+      const handoffs = new Handoffs({
+        dir: path.join(dataDir, 'handoffs'),
+        now: clock,
+        onError,
+        exists: (id) => sessionHost.get(id) !== undefined || opened.getSession(id) !== undefined,
+      });
+      // Files in a chat (protocol 17). History reads go through the chat store once it exists.
+      const historyRef: { of: (id: string) => HistoryOptions } = { of: () => ({}) };
+      const chatFiles = new ChatFiles({
+        store: new FilesStore(opened.raw),
+        transcripts: {
+          main: (id) => adapter.getSessionMessages(id, historyRef.of(id)),
+          ...(adapter.getSubagentMessages
+            ? {
+                agent: (id: string, agentId: string) =>
+                  adapter.getSubagentMessages!(id, agentId, historyRef.of(id)),
+              }
+            : {}),
+          ...(adapter.listSubagents
+            ? { listAgents: (id: string) => adapter.listSubagents!(id, historyRef.of(id)) }
+            : {}),
+          recordedCwd: async (id) => (await adapter.getSessionInfo(id, historyRef.of(id)))?.cwd,
+        },
+        now: clock,
+        // "Edited" is read again when the transcript may have changed: indexed again, or
+        // (a live chat) every few seconds at most. An edit seen live reads it at once.
+        revision: (id) => {
+          const live = sessionHost.get(id)?.live === true;
+          const slot = live ? Math.floor(clock() / LIVE_EDITED_MS) : '';
+          return `${opened.getSession(id)?.lastModified ?? ''}:${slot}`;
+        },
+        // A file a live turn made is found by a link to it at once.
+        onFileWritten: (cwd) => fileIndex.invalidate(cwd),
+        onError,
+      });
+      const definitions = new Definitions({ index: fileIndex, log: (m) => log.warn(m) });
+      closeFiles = async () => {
+        await chatFiles.close();
+        await definitions.close();
+      };
+      const fileWatches = new FileWatches({
+        resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
+        // A chat archived, moved away, deleted or now in another folder: its watches go.
+        keep: async (id, cwd) => {
+          if (opened.metaOf(id).bucket === 'archived') return false;
+          if (opened.getMovedChat(id)?.state === 'away') return false;
+          const now = await filesDeps?.cwdOf(id).catch(() => undefined);
+          return !!now && isInside(now, cwd) && isInside(cwd, now);
+        },
+        onError,
+      });
+      /** The chat is gone from here, or stopped (ended, moved, archived): its files' state goes. */
+      const releaseFiles = (id: string): void => {
+        fileWatches.dropChat(id);
+        chatFiles.forget(id);
+      };
+      const sessionHost: SessionHost = new SessionHost({
         adapter,
+        // A continuation target may read its history's folder, on every start, while it waits.
+        readableDirs: (id) => handoffs.readableDirs(id),
+        // The `threadgarden` tools' `open_tabs`: what the chat's connections have open.
+        openTabs: (id) => fileWatches.openPaths(id),
         registry: opened,
         claudePath: () => {
           const c = claude.current;
@@ -1025,18 +1170,30 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         ...(pty ? { shell: { pty, line: shellLineOf } } : {}),
         seqBase: seqBaseForEpoch(epoch),
         // v1.1 "Your turn": Threadgarden's own record of the turn end; lists show the chat unread.
-        onTurnEnded: (id, at) => {
+        onTurnEnded: (id, at, ok) => {
           opened.setTurnEnded(id, at);
+          // A target that failed (a limit, a sign-in) keeps its history for the retry.
+          if (ok) handoffs.turnEnded(id);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
-          // v1.2 C1: a new chat's first turn is over: it gets its generated title.
-          if (isCodexSession(id)) titlesRef.current?.forget(id);
-          else titlesRef.current?.turnEnded(id);
+          const cwd = sessionHost.get(id)?.cwd;
+          if (cwd) titlesRef.current?.turnEnded(id, cwd);
         },
         // The sidebar moves a chat on the user's messages and on handoffs (the
         // turn's end above, a request or question here), never on streamed
         // output. The `chat.status` that follows carries the new `sortAt`, so
         // lists move the chat without asking for their pages again.
-        onUserMessage: (id, at) => opened.raiseSortAt(id, at),
+        onUserMessage: (id, at) => {
+          opened.raiseSortAt(id, at);
+          // Files in a chat: the commit this chat starts from, on its first turn here.
+          const cwd = sessionHost.get(id)?.cwd;
+          if (cwd) {
+            void chatFiles
+              .noteStart(id, cwd)
+              .catch((err: unknown) => onError(err, `files: start of ${id}`));
+          }
+        },
+        // Files in a chat: a file an edit call is about to change is snapshotted first.
+        onMessage: (id, cwd, m) => chatFiles.noteLive(id, cwd, m),
         onNeedsYou: (id, at) => opened.raiseSortAt(id, at),
         // Ruling R29: running background tasks put a chat under Running, idle or not.
         onRunningTasks: (id) => emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } }),
@@ -1048,6 +1205,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...(id && isCodexSession(id) ? { runtime: 'codex' as const } : {}),
           }),
         onLimitError: (id) => trackerFor(id).noteRefusal(id),
+        onAssistantMessage: (id, message) => trackerFor(id).observeReply(id, message),
         onTurnResult: (id) => {
           const refused = trackerFor(id).turnEnded(id);
           // After the session has finished handling this result.
@@ -1154,6 +1312,27 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         void index.refresh([id]).catch((err: unknown) => log.error(`refresh: ${String(err)}`));
       });
       const historyOf = (id: string) => chatStore.historyOf(id);
+      historyRef.of = historyOf;
+      filesDeps = {
+        // The folder of a chat this machine knows by any route.
+        cwdOf: async (id) => {
+          const live = sessionHost.get(id)?.cwd;
+          if (live) return live;
+          const history = historyOf(id);
+          if (history.dir) return history.dir;
+          const row = opened.getSession(id);
+          if (row) return row.cwd;
+          const moved = opened.getMovedChat(id);
+          if (moved) return moved.cwd;
+          const info = await adapter.getSessionInfo(id, history).catch(() => undefined);
+          return info ? (info.cwd ?? null) : undefined;
+        },
+        chatFiles,
+        watches: fileWatches,
+        definitions,
+        ...(wsl ? { host: 'wsl' as const } : {}),
+        ...(opts.filesTrash ? { trash: opts.filesTrash } : {}),
+      };
       const index = new Indexer(
         adapter,
         opened,
@@ -1173,6 +1352,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         },
         {
           onError: (err, ctx) => log.error(`indexer ${JSON.stringify(ctx)}: ${String(err)}`),
+          onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
           // A turn in progress appends to its transcript all the time: index it
           // once the turn is over, not on every watcher event (the chat view
           // reads the SDK, never the index).
@@ -1242,12 +1422,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       catalogRef.current = cat;
       const routing = new RoutingSettingsCheck();
-      const chatTitles = new ChatTitles({
+      const chatTitles: ChatTitles = new ChatTitles({
         db: opened,
         adapter,
         enabled: () => opened.getSettings().autoTitles,
         // Exactly when a chat could start (`API_KEY_REQUIRED`, `CLAUDE_MISSING`).
-        run: () => {
+        run: (id) => {
+          if (isCodexSession(id)) return { claudePath: '', env: sessionEnvOf() };
           const c = claude.current;
           if ((opts.apiKeyOnly === true && apiKey === null) || !c || !('path' in c)) {
             return undefined;
@@ -1257,7 +1438,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             env: sessionEnvOf(),
           };
         },
-        firstReply: (id) => sessionHost.get(id)?.firstReplyText() ?? '',
+        conversation: (id) => chatHandlers.conversation(id),
         // Ruling R33: never around the provider the user's settings choose.
         routedElsewhere: (cwd) => routing.check(routingSettingsPaths(claudeDir, cwd)),
         titleChanged: (id) => cat.titleChanged(id),
@@ -1272,6 +1453,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         catalog: cat,
         emit: (e) => broadcastRef.fn(e),
         now: clock,
+        onChanged: (ids, bucket) => {
+          if (bucket === 'archived') for (const id of ids) releaseFiles(id);
+        },
       });
       buckets = bucketList;
       const externalsNow = opts.externals ?? (() => poller?.snapshot() ?? []);
@@ -1309,7 +1493,18 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
         },
       });
-      const chatHandlers = registerChatHandlers(router, {
+      handoffs.start();
+      const chatHandlers: ChatHandlers = registerChatHandlers(router, {
+        onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
+        // Ended or moved: no files of it stay watched.
+        onReleased: (id) => releaseFiles(id),
+        handoffs,
+        // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
+        signInProblem: (runtime) =>
+          runtime === 'claude' && loginRef.current?.state().expired
+            ? `Claude Code isn't signed in on ${machineOf(opened).name}. Sign in, then continue.`
+            : undefined,
+        transferLocks: moveLocks,
         host: sessionHost,
         adapter,
         db: opened,
@@ -1425,7 +1620,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         path.join(claudeDir, 'projects'),
         (ids) =>
           void index.refresh(ids).catch((err: unknown) => log.error(`refresh: ${String(err)}`)),
-        { onError: (err) => log.error(`watcher: ${String(err)}`) },
+        {
+          onError: (err) => log.error(`watcher: ${String(err)}`),
+          onFolder: () =>
+            void index
+              .pruneVanished((id) => !isCodexSession(id))
+              .catch((err: unknown) => log.error(`prune: ${String(err)}`)),
+        },
       );
       const claudeWatcher = watcher;
       let pollingHistory = false;
@@ -1444,8 +1645,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       codexTimer?.unref();
       watcher = {
         close: () => {
+          fileWatches.close();
           claudeWatcher?.close();
           claudeLogin.dispose();
+          handoffs.dispose();
           clearInterval(codexTimer);
           codexUsageTracker.dispose();
           adapter.dispose?.();
@@ -1465,7 +1668,20 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
     }
 
-    registerFileHandlers(router, { index: new FileIndex() });
+    registerFileHandlers(router, {
+      index: fileIndex,
+      ...(filesDeps ? { files: filesDeps } : {}),
+    });
+    if (filesDeps) {
+      const chatFolders = filesDeps;
+      closeVcs = registerVcsHandlers(router, {
+        cwdOf: (id) => chatFolders.cwdOf(id),
+        emit: (e) => broadcastRef.fn(e),
+        ...(chatFolders.host ? { host: chatFolders.host } : {}),
+        ...(chatFolders.trash ? { trash: chatFolders.trash } : {}),
+        onError: (err) => log.warn(`git watch: ${errorText(err)}`),
+      }).close;
+    }
     registerExternalHandlers(router, {
       canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
       onError: (err, context) => log.error(`${context}: ${errorText(err)}`),
@@ -1532,6 +1748,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       power?.close();
     });
     await step('server', () => server?.close());
+    await step('files', () => closeFiles?.());
+    await step('git', () => closeVcs?.());
     await step('database', () => db?.close());
     await step('lock', () => lock.release());
     throw err;
@@ -1581,15 +1799,38 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     clearTimeout(timeout);
   };
 
+  /** The address check soon after start (see `FAST_FOLLOW_MS`); none once it has ended. */
+  let fastFollow: NodeJS.Timeout | undefined;
+  const stopFastFollow = (): void => {
+    if (fastFollow === undefined) return;
+    clearTimer(fastFollow);
+    fastFollow = undefined;
+  };
+  /** (Re)starts the address check every `FAST_FOLLOW_MS` for `FAST_FOLLOW_FOR_MS`. */
+  function startFastFollow(): void {
+    if (!listen) return;
+    stopFastFollow();
+    const until = clock() + FAST_FOLLOW_FOR_MS;
+    fastFollow = setTimer(() => {
+      if (clock() >= until) stopFastFollow();
+      else followAddresses();
+    }, FAST_FOLLOW_MS);
+    fastFollow.unref?.();
+  }
+
   /**
    * Stops everything. Every step runs even if an earlier one throws, and the
    * lock release, the log flush and the closed callbacks (the process exit)
    * always follow: a half-closed service must never keep the data dir locked.
+   * Why it stops, and that it got to the end, go in the log: a death that
+   * leaves neither line was not a shutdown.
    */
-  const close = (): Promise<void> => {
+  const close = (reason: string): Promise<void> => {
     closing ??= (async () => {
+      log.info(`stopping: ${reason}`);
       try {
         clearTimer(timer);
+        stopFastFollow();
         await step('scheduled sends', () => scheduled?.dispose());
         // Its links close, and the rows going out wait for the next run.
         await step('away', () => away?.close());
@@ -1615,12 +1856,16 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           power?.close();
         });
         await step('server', () => wsServer.close());
+        // Before the database: a git run left going would hold a chat's folder (Windows).
+        await step('files', () => closeFiles?.());
+        await step('git', () => closeVcs?.());
         // No request can start one now; a clone left running would outlive the service.
         await step('clone jobs', () => maker?.close());
         await step('discovery', () => removeDiscovery(dataDir));
         await step('database', () => db?.close());
       } finally {
         await step('lock', () => lock.release());
+        log.info('stopped');
         await step('log', () => log.flush());
         for (const cb of closedCallbacks) await step('closed callback', cb);
       }
@@ -1648,10 +1893,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   };
   // A headless service belongs to its machine: it never exits on its own. Nor
   // does a desktop's while Let my phone connect is on (the phone may come any time).
+  let lastIdleTick = clock();
   const timer = setTimer(() => {
+    const at = clock();
+    const resumed = at - lastIdleTick > RESUME_GAP_MS;
+    lastIdleTick = at;
     sweepHolds();
     checkScheduled();
     followAddresses();
+    if (resumed && !closing) startFastFollow();
     try {
       powerMachine?.notify();
     } catch (err) {
@@ -1664,18 +1914,19 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     if (liveCount() > 0 || localClients + remoteClients > 0 || sendsPending() || awayWaiting()) {
       lastActive = clock();
     } else if (!headless && !phoneAccessOn && clock() - lastActive >= IDLE_EXIT_MS) {
-      log.info('idle for 30 minutes, exiting');
-      void close();
+      void close('idle for 30 minutes');
     }
   }, IDLE_CHECK_MS);
   timer.unref?.();
+  // Soon after start, and after a resume from sleep, the addresses are read every few seconds.
+  startFastFollow();
 
   // Quit Threadgarden completely (§4.2): stop all work, then the service.
   router.register(
     'service.shutdown',
     async () => {
       host?.stopAll();
-      setImmediate(() => void close());
+      setImmediate(() => void close('a local client asked it to shut down (service.shutdown)'));
       return {};
     },
     { localOnly: true },
@@ -1692,20 +1943,21 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   );
 
   if (opts.installSignalHandlers ?? true) {
-    for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void close());
+    for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+      process.once(sig, () => void close(`received ${sig}`));
+    }
   }
 
   // Last: nothing may be left that could fail once an update has been called done.
   startupFinished = true;
   reconcileOnce();
-  log.info(`service started on 127.0.0.1:${wsServer.port}`);
+  log.info(`service started on 127.0.0.1:${wsServer.port} (pid ${process.pid})`);
   return {
     port: wsServer.port,
     token,
     router,
     moveLocks,
     forgetMoves: async () => moveHandlers?.forgetAll(),
-    dropDevices: () => remote?.dropDevices(),
     ...(host ? { host } : {}),
     ...(usage ? { usage } : {}),
     ...(scheduled ? { scheduled } : {}),
@@ -1713,7 +1965,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       return remote ? { addresses: [...remote.addresses], port: remote.port } : undefined;
     },
     broadcast: (e) => broadcastRef.fn(e),
-    close,
+    close: () => close('closed by its host'),
     onClosed: (cb) => void closedCallbacks.push(cb),
   };
 };

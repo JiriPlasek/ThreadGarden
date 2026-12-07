@@ -16,7 +16,7 @@ import { parseArgs, runCli, type Command } from './cli.js';
 import { resolveClaudeConfigDir, resolveDataDirs } from './config.js';
 import { installCrashGuards } from './crash-guard.js';
 import { createLogger } from './logger.js';
-import { startService } from './main.js';
+import { AlreadyRunningError, startService } from './main.js';
 import { findInstalledClaude } from './sdk/claude-path.js';
 import { RealAdapter } from './sdk/real-adapter.js';
 import { CodexAdapter } from './sdk/codex-adapter.js';
@@ -56,8 +56,9 @@ const serve = (command: Extract<Command, { kind: 'serve' }>): void => {
     .then((svc) => svc.onClosed(() => process.exit(0)))
     .catch(async (err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
-      // Nobody reads a detached service's stderr: the log is where this shows.
-      logger.error(`start failed: ${message}`);
+      // The log is where this shows; a service already running is no failure.
+      if (err instanceof AlreadyRunningError) logger.info(`not started: ${message}`);
+      else logger.error(`start failed: ${message}`);
       await logger.flush();
       process.stderr.write(`${message}\n`);
       process.exit(1);

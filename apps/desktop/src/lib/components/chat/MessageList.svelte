@@ -4,6 +4,7 @@
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
+  import { copyMarkdownSelection } from '#lib/markdown-copy.js';
   import type { ListMemory } from '#lib/state/chats.svelte.js';
   import type { ShellOutput } from '#lib/state/shell-output.js';
   import { setChatActions, type RequestActions } from './context';
@@ -67,6 +68,7 @@
     loadingOlder = false,
     onLoadOlder,
     onFork,
+    canFork,
     onSignIn,
     onWithdraw,
     requests,
@@ -88,6 +90,8 @@
     loadingOlder?: boolean;
     onLoadOlder?: () => void;
     onFork?: (itemId: string) => void;
+    /** Whether a user message offers fork; absent, every one with `onFork` does. */
+    canFork?: (itemId: string) => boolean;
     /** Opens the sign-in for the chat's machine (the sign-in line's button). */
     onSignIn?: () => void;
     /** Removes a queued message before Claude reads it (by its id). */
@@ -126,6 +130,9 @@
     },
     get fork() {
       return onFork;
+    },
+    get canFork() {
+      return canFork;
     },
     get signIn() {
       return onSignIn;
@@ -309,13 +316,51 @@
     if (hasMore && !loadingOlder && scrollTop < LOAD_OLDER_PX) onLoadOlder?.();
   };
 
+  /**
+   * Within STICK_PX of the bottom, with the view at `top`. The viewport's own
+   * height, not `height`: when the list grows taller (a line under it goes
+   * away), the browser pulls the scroll back at once, and its scroll event comes
+   * before the ResizeObserver behind `height` reports it. Judged by the old
+   * height, that pull reads as the user scrolling up and following would stop.
+   */
+  const nearBottom = (top: number): boolean =>
+    total - (top + (viewport?.clientHeight || height)) <= STICK_PX;
+
+  /** Where the anchored row puts the view now; null if there is none. */
+  const anchored = (): number | null =>
+    mem.anchor ? restoreAnchor(mem.anchor, (id) => rowOfItem.get(id) ?? -1, offsets) : null;
+
+  /**
+   * How far the user scrolled since the last scroll event. The browser sends
+   * that event with the next frame, and an update can come first (a message
+   * leaving the queue). 0 for a hidden list, which reads 0.
+   */
+  const unreported = (): number => {
+    if (!viewport || viewport.clientHeight === 0) return 0;
+    const moved = viewport.scrollTop - scrollTop;
+    return Math.abs(moved) >= 1 ? moved : 0;
+  };
+
+  /** The view is at the end of what is drawn, where the browser pulls it when that shrinks. */
+  const atEnd = (): boolean =>
+    viewport !== null && viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1;
+
   /** Puts the view back where it belongs after rows or heights changed. */
   const reposition = (): void => {
-    if (mem.stick) {
+    const moved = unreported();
+    // A scroll not reported yet is kept, not undone, counted from where the view
+    // belongs now. At the bottom while following, it's the browser pulling the
+    // scroll back (the list got shorter), or the user staying there.
+    if (moved !== 0 && !(mem.stick && (atEnd() || nearBottom(scrollTop + moved)))) {
+      setScroll((anchored() ?? scrollTop) + moved);
+      mem.stick = nearBottom(scrollTop);
+      stuck = mem.stick;
+      remember();
+    } else if (mem.stick) {
       setScroll(maxScroll());
       remember();
     } else if (mem.anchor) {
-      const y = restoreAnchor(mem.anchor, (id) => rowOfItem.get(id) ?? -1, offsets);
+      const y = anchored();
       if (y === null) remember();
       else setScroll(y);
     }
@@ -328,7 +373,7 @@
     if (Math.abs(top - expected) < 1) return;
     expected = -1;
     scrollTop = top;
-    mem.stick = total - (top + height) <= STICK_PX;
+    mem.stick = nearBottom(top);
     stuck = mem.stick;
     remember();
     maybeLoadOlder();
@@ -492,6 +537,7 @@
     data-viewport
     role="region"
     aria-label="Messages"
+    oncopy={copyMarkdownSelection}
     tabindex="-1"
     class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none [overflow-anchor:none]"
   >
@@ -572,8 +618,10 @@
                 <div
                   class="text-muted-foreground mt-0.5 flex items-center justify-end gap-2 text-[0.6875rem]"
                 >
-                  <span class="opacity-50">Queued</span>
-                  {#if onWithdraw}
+                  <span class="opacity-50"
+                    >{row.message.delivering ? `Sending to ${agentName}…` : 'Queued'}</span
+                  >
+                  {#if onWithdraw && !row.message.delivering}
                     {@const id = row.message.id}
                     <button
                       type="button"

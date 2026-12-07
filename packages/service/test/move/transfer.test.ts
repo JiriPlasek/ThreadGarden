@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import type { ChatItem, ChatSummary, MoveKey, MovePeer } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -399,6 +400,27 @@ describe('a move between two services', () => {
     await laptop.ok('move.markMoved', marked);
   });
 
+  it('markMoved drops the naming schedule of the chat that left', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    const file = join(dir, 'laptop', 'data', 'threadgarden.db');
+    const rows = (sql: string) => {
+      const raw = new DatabaseSync(file);
+      try {
+        raw.exec('PRAGMA busy_timeout = 5000');
+        return raw.prepare(sql).all();
+      } finally {
+        raw.close();
+      }
+    };
+    rows("INSERT INTO title_checks VALUES ('s1', 'u', 1, 1) RETURNING session_id");
+    rows("INSERT INTO title_failures VALUES ('s1', 1, 1) RETURNING session_id");
+    await move(laptop, ubuntu, 's1', ubuntu.folder);
+    // A chat that comes back is checked afresh, not on the old copy's counts.
+    expect(rows("SELECT * FROM title_checks WHERE session_id = 's1'")).toEqual([]);
+    expect(rows("SELECT * FROM title_failures WHERE session_id = 's1'")).toEqual([]);
+  });
+
   it('markMoved still works after the export expired', async () => {
     const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
     const ubuntu = await machine('ubuntu', UBUNTU);
@@ -716,7 +738,7 @@ describe('final review fixes', () => {
   });
 
   // ── I2 ──
-  it('a chat running in a terminal is busy for move.check and exportBegin', async () => {
+  it('a chat running in Claude Code outside Threadgarden (a terminal) is busy for move.check and exportBegin', async () => {
     const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f), {
       externalRun: async () =>
         JSON.stringify([
@@ -726,7 +748,10 @@ describe('final review fixes', () => {
     const check = await laptop.ok<{ busy: string | null }>('move.check', { sessionId: 's1' });
     expect(check.busy).toBe('terminal');
     const r = await laptop.call('move.exportBegin', { exportId: randomUUID(), sessionId: 's1' });
-    expect(r.error).toEqual({ code: 'BUSY', message: 'This chat is running in a terminal' });
+    expect(r.error).toEqual({
+      code: 'BUSY',
+      message: 'This chat is running in Claude Code outside Threadgarden',
+    });
     expect(laptop.svc.moveLocks.isLocked('s1')).toBe(false);
   });
 
@@ -889,6 +914,179 @@ describe('final review fixes', () => {
     });
     const all = await ubuntu.ok<{ items: unknown[] }>('scheduled.list', { sessionId: 's1' });
     expect(all.items).toHaveLength(1);
+  });
+});
+
+describe('move follow-ups', () => {
+  it('a commit retried after its answer was lost and the target restarted answers as committed', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    let ubuntu = await machine('ubuntu', UBUNTU);
+    const begin = await laptop.ok<Begin>('move.exportBegin', {
+      exportId: randomUUID(),
+      sessionId: 's1',
+    });
+    const { importId } = await copyParts(laptop, ubuntu, 's1', begin);
+    const commit = { importId, sessionId: 's1', cwd: ubuntu.folder, from: LAPTOP };
+    await ubuntu.ok('move.commit', commit);
+
+    ubuntu = await restart(ubuntu, 'ubuntu');
+    const r = await ubuntu.call('move.commit', commit);
+    expect(r.error).toBeUndefined();
+    expect((r.result as { summary: ChatSummary | null }).summary?.sessionId).toBe('s1');
+    // Another import of the chat is still refused.
+    const other = randomUUID();
+    await ubuntu.ok('move.importPart', {
+      importId: other,
+      sessionId: 's1',
+      index: 0,
+      parts: 1,
+      keys: [],
+    });
+    expect((await ubuntu.call('move.commit', { ...commit, importId: other })).error?.code).toBe(
+      'ALREADY_HERE',
+    );
+  });
+
+  it("a file at the chat's path is not a folder: refused, nothing stored", async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    const begin = await laptop.ok<Begin>('move.exportBegin', {
+      exportId: randomUUID(),
+      sessionId: 's1',
+    });
+    const { importId } = await copyParts(laptop, ubuntu, 's1', begin);
+    const cwd = join(ubuntu.folder, 'notes.txt');
+    await writeFile(cwd, 'mine');
+    const r = await ubuntu.call('move.commit', { importId, sessionId: 's1', cwd, from: LAPTOP });
+    expect(r.error?.code).toBe('NOT_A_FOLDER');
+    expect(await list(ubuntu)).toEqual([]);
+  });
+
+  it("a commit into Claude Code's own folder is refused before its parts are looked at", async () => {
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    await ubuntu.ok('move.importPart', {
+      importId: 'i1',
+      sessionId: 's1',
+      index: 0,
+      parts: 2,
+      keys: [],
+    });
+    const cwd = join(dir, 'ubuntu', 'claude', 'projects', 'repo');
+    const r = await ubuntu.call('move.commit', {
+      importId: 'i1',
+      sessionId: 's1',
+      cwd,
+      from: LAPTOP,
+    });
+    expect(r.error?.code).toBe('INVALID_PARAMS');
+  });
+
+  it("exportBegin answers when the move began by the source's own clock, the same when asked again", async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    skew = 3_600_000;
+    const before = Date.now() + skew;
+    const p = { exportId: randomUUID(), sessionId: 's1' };
+    const begin = await laptop.ok<Begin & { begunAt?: number }>('move.exportBegin', p);
+    expect(begin.begunAt).toBeGreaterThanOrEqual(before);
+    expect(begin.begunAt).toBeLessThanOrEqual(Date.now() + skew);
+    expect(await laptop.ok('move.exportBegin', p)).toEqual(begin);
+  });
+});
+
+/** The raw db of a machine's service (what no method sets: Threadgarden's generated name). */
+const rawDb = (m: Machine): DatabaseSync =>
+  (m.svc.scheduled as unknown as { deps: { raw: DatabaseSync } }).deps.raw;
+
+const summaryOf = async (m: Machine, sessionId: string): Promise<ChatSummary | undefined> =>
+  (await m.ok<{ items: ChatSummary[] }>('sessions.summaries', { sessionIds: [sessionId] }))
+    .items[0];
+
+/**
+ * The desktop carries a moved chat's name, pin and bucket with the methods
+ * every service has (`meta.update`, `chat.setBucket`): what it relies on.
+ */
+describe("a moved chat's name, pin and bucket", () => {
+  it('the source lists them while the chat is locked for the move, and not once it moved', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    await laptop.ok('meta.update', {
+      sessionId: 's1',
+      customTitle: 'Fix the usage bar',
+      pinned: true,
+    });
+    const until = Date.now() + 86_400_000;
+    await laptop.ok('chat.setBucket', {
+      sessionIds: ['s1'],
+      bucket: 'onHold',
+      holdUntil: until,
+      holdNote: 'waiting for Petr',
+    });
+    const begin = await laptop.ok<Begin>('move.exportBegin', {
+      exportId: randomUUID(),
+      sessionId: 's1',
+    });
+    expect(await summaryOf(laptop, 's1')).toMatchObject({
+      title: 'Fix the usage bar',
+      pinned: true,
+      bucket: 'onHold',
+      holdUntil: until,
+      holdNote: 'waiting for Petr',
+    });
+    const { importId } = await copyParts(laptop, ubuntu, 's1', begin);
+    await ubuntu.ok('move.commit', { importId, sessionId: 's1', cwd: ubuntu.folder, from: LAPTOP });
+    await laptop.ok('move.markMoved', {
+      exportId: begin.exportId,
+      sessionId: 's1',
+      begunAt: Date.now() - 1_000,
+      to: UBUNTU,
+    });
+    expect(await summaryOf(laptop, 's1')).toBeUndefined();
+  });
+
+  it('the target takes them for the chat it just committed', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    const { summary } = await move(laptop, ubuntu, 's1', ubuntu.folder);
+    expect(summary).toMatchObject({ pinned: false, bucket: 'active' });
+
+    await ubuntu.ok('meta.update', { sessionId: 's1', pinned: true, customTitle: null });
+    await ubuntu.ok('meta.update', { sessionId: 's1', customTitle: 'Fix the usage bar' });
+    const set = await ubuntu.ok<{ updated: number }>('chat.setBucket', {
+      sessionIds: ['s1'],
+      bucket: 'archived',
+    });
+    expect(set.updated).toBe(1);
+    expect(await summaryOf(ubuntu, 's1')).toMatchObject({
+      title: 'Fix the usage bar',
+      pinned: true,
+      bucket: 'archived',
+    });
+  });
+
+  it('back on the source, its old custom name cleared, the name it had there is automatic again', async () => {
+    const laptop = await machine('laptop', LAPTOP, (a, f) => addLocal(a, 's1', f));
+    const ubuntu = await machine('ubuntu', UBUNTU);
+    // Threadgarden named it on the laptop; the user had renamed it there, too.
+    rawDb(laptop)
+      .prepare('INSERT INTO chat_titles (session_id, generated_title) VALUES (?, ?)')
+      .run('s1', 'Usage bar colours');
+    await laptop.ok('meta.update', { sessionId: 's1', customTitle: 'Old name', pinned: true });
+    await move(laptop, ubuntu, 's1', ubuntu.folder);
+    await idleLive(ubuntu, 's1');
+    await move(ubuntu, laptop, 's1', laptop.folder);
+
+    // The laptop still has the name and pin of then; the desktop sets each.
+    expect(await summaryOf(laptop, 's1')).toMatchObject({ title: 'Old name', pinned: true });
+    await laptop.ok('meta.update', { sessionId: 's1', pinned: false, customTitle: null });
+    expect(await summaryOf(laptop, 's1')).toMatchObject({
+      title: 'Usage bar colours',
+      pinned: false,
+    });
+    // Automatic again: a name Threadgarden makes after a turn replaces it.
+    const row = rawDb(laptop)
+      .prepare('SELECT custom_title FROM meta WHERE session_id = ?')
+      .get('s1') as { custom_title: string | null };
+    expect(row.custom_title).toBeNull();
   });
 });
 

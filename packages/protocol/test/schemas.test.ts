@@ -14,8 +14,12 @@ import {
   PROTOCOL_VERSION,
   acceptsRemoteProtocol,
   ACCENTS,
+  DARK_STYLES,
+  LIGHT_STYLES,
   sanitizeFontFamily,
   PairedMachineSchema,
+  MachineAddressesSchema,
+  MAX_MACHINE_ADDRESSES,
   RELAY_CLOSE,
 } from '../src/index.js';
 
@@ -51,8 +55,8 @@ const sampleItems = [
 
 describe('protocol schemas', () => {
   it('exposes the protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(14);
-    expect([12, 13, 14, 15, 16].map(acceptsRemoteProtocol)).toEqual([
+    expect(PROTOCOL_VERSION).toBe(17);
+    expect([15, 16, 17, 18, 19].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,
@@ -81,6 +85,20 @@ describe('protocol schemas', () => {
   it('rejects a request without id', () => {
     expect(RequestSchema.safeParse({ method: 'hello', params: {} }).success).toBe(false);
     expect(RequestSchema.safeParse({ id: 1, method: 'hello', params: {} }).success).toBe(true);
+  });
+
+  it('hello may name the events a device socket wants, and needs not', () => {
+    const base = { protocolVersion: PROTOCOL_VERSION, client: 'phone' };
+    expect(methods.hello.params.parse(base)).toEqual(base);
+    const wanted = { ...base, events: ['needsYou', 'chatFinished'] };
+    expect(methods.hello.params.parse(wanted)).toEqual(wanted);
+    // Bounded: a few short names, never a flood.
+    expect(methods.hello.params.safeParse({ ...base, events: ['x'.repeat(65)] }).success).toBe(
+      false,
+    );
+    expect(
+      methods.hello.params.safeParse({ ...base, events: Array(65).fill('needsYou') }).success,
+    ).toBe(false);
   });
 
   it("parses an unknown future ChatItem kind as invalid (service must map to kind 'unknown' instead)", () => {
@@ -127,6 +145,7 @@ describe('protocol schemas', () => {
       'chat.timelineClose',
       'chat.since',
       'chat.create',
+      'chat.continue',
       'chat.send',
       'chat.interrupt',
       'chat.withdraw',
@@ -136,6 +155,7 @@ describe('protocol schemas', () => {
       'chat.setEffort',
       'chat.respond',
       'chat.fork',
+      'chat.regenerateTitle',
       'chat.resumeCheck',
       'chat.commands',
       'chat.models',
@@ -219,6 +239,42 @@ describe('protocol schemas', () => {
       'shell.resize',
       'shell.stop',
       'shell.get',
+      'files.list',
+      'files.read',
+      'files.write',
+      'files.changes',
+      'files.baseline',
+      'files.watch',
+      'files.format',
+      'files.resolve',
+      'files.definition',
+      'files.blame',
+      'files.rename',
+      'files.delete',
+      'files.mkdir',
+      // Git in a chat (the git capability)
+      'git.status',
+      'git.stage',
+      'git.unstage',
+      'git.discard',
+      'git.diff',
+      'git.applyHunk',
+      'git.commit',
+      'git.branches',
+      'git.checkout',
+      'git.createBranch',
+      'git.deleteBranch',
+      'git.fetch',
+      'git.pull',
+      'git.push',
+      'git.log',
+      'git.show',
+      'git.stash',
+      'git.stashList',
+      'git.stashApply',
+      'git.stashDrop',
+      'git.continue',
+      'git.abort',
       'claude.account',
       'claude.signIn',
       'claude.signInCode',
@@ -266,6 +322,9 @@ describe('protocol schemas', () => {
         'shell.run',
         'shell.output',
         'claude.account',
+        'chat.continuation',
+        'files.changed',
+        'git.changed',
         // Let my phone connect
         'phoneAccess.changed',
       ].sort(),
@@ -559,6 +618,71 @@ describe('protocol schemas', () => {
       expect(ACCENTS).toEqual(['graphite', 'blue', 'teal', 'green', 'violet', 'rose', 'amber']);
     });
 
+    it('offers the built-in styles first, then the named themes', () => {
+      expect(DARK_STYLES).toEqual([
+        'default',
+        'dim',
+        'midnight',
+        'github-dark',
+        'one-dark',
+        'dracula',
+        'nord',
+        'tokyo-night',
+        'catppuccin-mocha',
+        'gruvbox-dark',
+        'synthwave',
+        'cyberpunk',
+        'retro-terminal',
+        'forest',
+        'ocean',
+        'autumn',
+      ]);
+      expect(LIGHT_STYLES).toEqual([
+        'default',
+        'warm',
+        'github-light',
+        'solarized-light',
+        'catppuccin-latte',
+        'desert',
+        'sakura',
+        'matcha',
+        'lavender',
+        'peach',
+      ]);
+    });
+
+    it('patches and reads a named theme, each in its own list', () => {
+      expect(
+        SettingsPatchSchema.parse({ darkStyle: 'dracula', lightStyle: 'solarized-light' }),
+      ).toEqual({
+        darkStyle: 'dracula',
+        lightStyle: 'solarized-light',
+      });
+      expect(
+        SettingsSchema.parse({ darkStyle: 'nord', lightStyle: 'catppuccin-latte' }),
+      ).toMatchObject({
+        darkStyle: 'nord',
+        lightStyle: 'catppuccin-latte',
+      });
+      // A light theme is not a dark style, nor the other way round.
+      expect(SettingsPatchSchema.safeParse({ darkStyle: 'github-light' }).success).toBe(false);
+      expect(SettingsPatchSchema.safeParse({ lightStyle: 'one-dark' }).success).toBe(false);
+      expect(
+        SettingsPatchSchema.parse({ darkStyle: 'retro-terminal', lightStyle: 'sakura' }),
+      ).toEqual({ darkStyle: 'retro-terminal', lightStyle: 'sakura' });
+      expect(SettingsPatchSchema.safeParse({ darkStyle: 'matcha' }).success).toBe(false);
+      expect(SettingsPatchSchema.safeParse({ lightStyle: 'synthwave' }).success).toBe(false);
+    });
+
+    it('reads a theme from a newer Threadgarden as the default style', () => {
+      expect(
+        SettingsSchema.parse({ darkStyle: 'vaporwave', lightStyle: 'rose-pine-dawn' }),
+      ).toMatchObject({
+        darkStyle: 'default',
+        lightStyle: 'default',
+      });
+    });
+
     it('reads an unknown stored value as its default instead of failing the whole object', () => {
       const parsed = SettingsSchema.parse({
         notifications: false,
@@ -802,6 +926,46 @@ describe('protocol schemas', () => {
         refused: 4403,
         unreachable: 4502,
       });
+    });
+  });
+
+  describe('machine addresses', () => {
+    const base = {
+      id: 'm1',
+      name: 'wobble',
+      address: '192.0.2.10',
+      port: 4000,
+      fingerprint: 'ab',
+      addedAt: 1,
+      unlocked: false,
+    };
+
+    it('accepts one to four distinct addresses', () => {
+      expect(MAX_MACHINE_ADDRESSES).toBe(4);
+      expect(MachineAddressesSchema.safeParse(['192.0.2.10', '100.64.0.7']).success).toBe(true);
+    });
+
+    it('rejects none, too many, and repeats', () => {
+      expect(MachineAddressesSchema.safeParse([]).success).toBe(false);
+      expect(
+        MachineAddressesSchema.safeParse(['a.local', 'b.local', 'c.local', 'd.local', 'e.local'])
+          .success,
+      ).toBe(false);
+      const r = MachineAddressesSchema.safeParse(['Desk.local', 'desk.local']);
+      expect(r.success).toBe(false);
+      expect(r.error?.issues[0]?.message).toBe('Each address only once.');
+    });
+
+    it('carries addresses on a paired machine, optionally', () => {
+      const list = ['192.0.2.10', '100.64.0.7'];
+      expect(PairedMachineSchema.parse({ ...base, addresses: list }).addresses).toEqual(list);
+      expect(PairedMachineSchema.parse(base).addresses).toBeUndefined();
+    });
+
+    it('takes addresses in machines.update', () => {
+      const p = methods['machines.update'].params;
+      expect(p.safeParse({ machineId: 'm1', addresses: ['192.0.2.10'] }).success).toBe(true);
+      expect(p.safeParse({ machineId: 'm1', addresses: [] }).success).toBe(false);
     });
   });
 });

@@ -208,6 +208,30 @@ export const openExternal = async (url: string): Promise<boolean> => {
   return true;
 };
 
+/**
+ * "Open in editor": a file of a chat on This PC (`path` relative to the
+ * chat's folder `cwd`) in the system's default app; one that could run as a
+ * program is shown in its folder instead (src-tauri/src/project_files.rs).
+ * Only in the desktop app.
+ */
+export const openProjectFile = async (
+  cwd: string,
+  path: string,
+): Promise<'opened' | 'revealed'> => {
+  if (!desktopTauri) throw new Error('Opening files needs the Threadgarden desktop app.');
+  return invoke<'opened' | 'revealed'>('open_project_file', { cwd, path });
+};
+
+/**
+ * "Reveal in Explorer" (Finder, the file manager): a file or folder of a chat
+ * on This PC shown selected in its folder, whatever its kind. Only in the
+ * desktop app.
+ */
+export const revealProjectItem = async (cwd: string, path: string): Promise<void> => {
+  if (!desktopTauri) throw new Error('Showing files needs the Threadgarden desktop app.');
+  await invoke('reveal_project_item', { cwd, path });
+};
+
 /** Asks the user for a folder; null when cancelled (always null in a browser). */
 export const pickFolder = async (): Promise<string | null> => {
   if (!isTauri) return null;
@@ -331,6 +355,17 @@ export const keepAlive = {
   },
 };
 
+/**
+ * The window's title: the page's (what a browser tab shows) and, in the
+ * desktop app, the native window's (Tauri doesn't follow `document.title`).
+ */
+export const setWindowTitle = async (title: string): Promise<void> => {
+  if (typeof document !== 'undefined') document.title = title;
+  if (!desktopTauri) return;
+  const { getCurrentWindow } = await import('@tauri-apps/api/window');
+  await getCurrentWindow().setTitle(title);
+};
+
 /** Number of chats waiting on the user, shown on the tray icon (the phone has none). */
 export const setTrayNeedsYou = async (n: number): Promise<void> => {
   if (desktopTauri) await invoke('set_tray_needs_you', { count: Math.max(0, Math.floor(n)) });
@@ -347,6 +382,32 @@ export const onTray = async (event: TrayEvent, cb: () => void): Promise<() => vo
 export const quitApp = async (): Promise<void> => {
   if (isTauri) await invoke('app_quit');
 };
+
+/**
+ * The tray's Quit, answered: says it was heard at once (`ask`: the window is
+ * shown for a question), then quits once `confirm` says so. The shell quits
+ * by itself when no answer comes.
+ */
+export const answerQuit = async (
+  confirm: () => true | Promise<boolean>,
+  heard: (ask: boolean) => Promise<void>,
+  quit: () => Promise<void>,
+): Promise<void> => {
+  const answer = confirm();
+  await heard(answer !== true).catch(() => {});
+  if (await answer) await quit();
+};
+
+/**
+ * The tray's "Quit Threadgarden (keep agents running)": `confirm` decides (it
+ * asks about unsaved files). Resolves to an unsubscribe function.
+ */
+export const onTrayQuit = async (confirm: () => true | Promise<boolean>): Promise<() => void> =>
+  desktopTauri
+    ? listen<number>('tray://quit', (e) =>
+        answerQuit(confirm, (ask) => invoke('app_quit_heard', { id: e.payload, ask }), quitApp),
+      )
+    : () => {};
 
 export const setAutostart = async (on: boolean): Promise<void> => {
   if (!desktopTauri) return;
@@ -366,6 +427,8 @@ export type UpdateHandle = {
   download(onProgress: (done: number, total: number | null) => void): Promise<void>;
   /** Installs a downloaded update (on Windows the installer then exits the app). */
   install(): Promise<void>;
+  /** Frees what the native side holds for it (the downloaded bytes too): call once it's no longer wanted. */
+  close(): Promise<void>;
 };
 
 export type Updater = {
@@ -397,6 +460,7 @@ export const updater: Updater = {
         });
       },
       install: () => update.install(),
+      close: () => update.close(),
     };
   },
   relaunch: async () => {
