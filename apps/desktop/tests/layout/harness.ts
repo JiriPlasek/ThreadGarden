@@ -8,6 +8,7 @@ import {
   type Project,
 } from '@threadgarden/protocol';
 import { expect, vi } from 'vitest';
+import { gitStatuses, wireGit } from '../../src/lib/git/git-status.svelte';
 import { ServiceClient } from '../../src/lib/service/client';
 import { AgentsState } from '../../src/lib/state/agents.svelte';
 import { AnalyticsState } from '../../src/lib/state/analytics.svelte';
@@ -207,6 +208,9 @@ const wire = (
   app.tabs.init(client, { localMachineId: () => local.machineId });
   app.settings.init(client);
   wireWorkspaces(app.workspaces, { local: client, tabs, scopes, machines, settings });
+  // The git stores are the app's one set: an earlier test's go first (none is on screen now).
+  gitStatuses.keep([]);
+  wireGit(gitStatuses, { scopes, machines, tabs });
   app.agents.init(client, { machineId: () => local.machineId });
   // "Restart service" reconnects to whatever the (fake) service connection reports.
   app.lifecycle.init(client, app.agents, app.connection, async (conn) => {

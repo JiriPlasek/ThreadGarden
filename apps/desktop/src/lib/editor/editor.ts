@@ -38,10 +38,12 @@ import {
   setBlameEffect,
 } from './blame';
 import { languageFor } from './languages';
+import { hunkActions } from './hunk-actions';
 import { createSaveKeys } from './save-keys';
 import { linesOf, type LineSelection } from './selection';
 import { editorHighlight, editorTheme } from './theme';
 import { vscodeKeys, withoutVsCodeKeys } from './vscode-keys';
+import type { HunkButtons } from '../git/hunks';
 
 export { Text };
 
@@ -424,6 +426,8 @@ export type DiffOptions = {
   layout: 'unified' | 'split';
   /** Add to chat (Alt+K, ⌥⌘K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
+  /** A git diff's hunk buttons, on the new side (`hunk-actions.ts`). */
+  hunks?: HunkButtons;
 };
 
 export type DiffHandle = {
@@ -445,6 +449,7 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
   const sideOf = (label: string, side: 'before' | 'after' = 'after'): Extension => [
     basics(),
     language ?? [],
+    side === 'after' && o.hunks ? hunkActions(o.hunks) : [],
     EditorState.readOnly.of(true),
     EditorView.contentAttributes.of({ 'aria-label': label }),
     EditorView.updateListener.of((u) => {

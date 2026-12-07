@@ -17,6 +17,7 @@ const LAZY = new Set([
   'lib/editor/add-to-chat-key.ts',
   'lib/editor/definition.ts',
   'lib/editor/blame.ts',
+  'lib/editor/hunk-actions.ts',
 ]);
 
 const files = (dir: string): string[] =>

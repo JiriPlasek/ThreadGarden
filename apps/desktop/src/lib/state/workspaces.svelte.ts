@@ -1,5 +1,13 @@
-import { FILE_WATCH_MAX, type BaselineSource } from '@threadgarden/protocol';
+import { FILE_WATCH_MAX } from '@threadgarden/protocol';
 import { DiffDoc } from '../files/diff-doc.svelte';
+import {
+  commitOfSource,
+  isDiffSource,
+  isGitSource,
+  type DiffSource,
+  type GitDiffSource,
+} from '../files/diff-source';
+import { GitDiffDoc } from '../git/git-diff-doc.svelte';
 import { FileDoc, type Ask, type Question } from '../files/file-doc.svelte';
 import { FilesBrowser } from '../files/browser.svelte';
 import { JumpHistory } from '../files/jump-history';
@@ -32,15 +40,47 @@ export const CHAT_TAB = 'chat';
 /** Saves wait this long after the last change (a drag moves a tab many times). */
 const SAVE_DELAY_MS = 300;
 
-/** A tab of a chat's own row: the chat itself, a file, or a diff of a file the chat changed. */
+/**
+ * A diff tab: a file the chat changed (`edited`, `sinceStart`; `path` in the
+ * chat's folder), or git's view of one (`git:*`; `path` relative to the
+ * repository's top, `orig` a commit's renamed file's earlier path).
+ */
+export type DiffTabSpec = { kind: 'diff'; path: string; source: DiffSource; orig?: string };
+
+/** A tab of a chat's own row: the chat itself, a file, or a diff of a file. */
 export type WorkspaceTab =
   | { id: typeof CHAT_TAB; kind: 'chat' }
   | { id: string; kind: 'file'; path: string }
-  | { id: string; kind: 'diff'; path: string; source: BaselineSource };
+  | ({ id: string } & DiffTabSpec);
 
 /** A tab to open (its id follows from what it shows). */
-export type NewTab =
-  { kind: 'file'; path: string } | { kind: 'diff'; path: string; source: BaselineSource };
+export type NewTab = { kind: 'file'; path: string } | DiffTabSpec;
+
+/** What the Git panel opens a diff with (`Workspace.openGitDiff`). */
+export type GitDiffTarget = { path: string; source: GitDiffSource; orig?: string };
+
+/** A git diff's tab (`orig` kept for a commit's diff only). */
+export const gitDiffTab = (o: GitDiffTarget): DiffTabSpec => ({
+  kind: 'diff',
+  path: o.path,
+  ...(o.orig !== undefined && commitOfSource(o.source) !== null ? { orig: o.orig } : {}),
+  source: o.source,
+});
+
+/** A git diff tab: its path is the repository's, not the chat folder's (no watch, no tree moves). */
+export const isGitTab = (t: WorkspaceTab | NewTab): boolean =>
+  t.kind === 'diff' && isGitSource(t.source);
+
+/** What a tab shows, without its id (what is stored). */
+const specOf = (t: WorkspaceTab & { kind: 'file' | 'diff' }): NewTab =>
+  t.kind === 'file'
+    ? { kind: 'file', path: t.path }
+    : {
+        kind: 'diff',
+        path: t.path,
+        ...(t.orig !== undefined ? { orig: t.orig } : {}),
+        source: t.source,
+      };
 
 /** The side panel a chat shows: Activity, Files or none (one at a time). */
 export type SidePanel = 'activity' | 'files' | null;
@@ -72,17 +112,21 @@ const CHAT: WorkspaceTab = { id: CHAT_TAB, kind: 'chat' };
 export const tabIdOf = (t: NewTab): string =>
   t.kind === 'file' ? `file:${t.path}` : `diff:${t.source}:${t.path}`;
 
-const isSource = (v: unknown): v is BaselineSource => v === 'edited' || v === 'sinceStart';
-
 /** A stored tab, or null when it isn't one (an older or damaged entry). */
 const storedTab = (v: unknown): NewTab | null => {
   if (!v || typeof v !== 'object') return null;
   const t = v as Record<string, unknown>;
   if (typeof t.path !== 'string' || t.path === '') return null;
   if (t.kind === 'file') return { kind: 'file', path: t.path };
-  if (t.kind === 'diff' && isSource(t.source))
-    return { kind: 'diff', path: t.path, source: t.source };
-  return null;
+  if (t.kind !== 'diff' || !isDiffSource(t.source)) return null;
+  if (isGitSource(t.source)) {
+    return gitDiffTab({
+      path: t.path,
+      source: t.source,
+      ...(typeof t.orig === 'string' && t.orig !== '' ? { orig: t.orig } : {}),
+    });
+  }
+  return { kind: 'diff', path: t.path, source: t.source };
 };
 
 /**
@@ -168,7 +212,7 @@ export class Workspace {
   readonly layout: LayoutState<WorkspaceTab>;
 
   private readonly docs = new Map<string, FileDoc>();
-  private readonly diffs = new Map<string, DiffDoc>();
+  private readonly diffs = new Map<string, DiffDoc | GitDiffDoc>();
   private browser: FilesBrowser | null = null;
   /** The paths last sent in `files.watch`. */
   watched: string[] = [];
@@ -312,15 +356,21 @@ export class Workspace {
   /** A file tab's file. */
   doc = (id: string): FileDoc | undefined => this.docs.get(id);
 
-  /** A diff tab's diff. */
-  diff = (id: string): DiffDoc | undefined => this.diffs.get(id);
+  /** A diff tab's diff (a git one for a `git:*` source). */
+  diff = (id: string): DiffDoc | GitDiffDoc | undefined => this.diffs.get(id);
+
+  /**
+   * Opens a git diff from the Git panel (`path` relative to the repository's
+   * top) as `openFromChat` opens a tab; returns its id.
+   */
+  openGitDiff = (o: GitDiffTarget): string => this.openFromChat(gitDiffTab(o));
 
   /** The open files with unsaved edits. */
   unsaved = (): FileDoc[] => [...this.docs.values()].filter((d) => d.dirty);
 
-  /** The paths the open tabs show, once each. */
+  /** The paths (in the chat's folder) the open tabs show, once each; git diffs' aren't. */
   paths = (): string[] => [
-    ...new Set(this.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [t.path]))),
+    ...new Set(this.tabs.flatMap((t) => (t.kind === 'chat' || isGitTab(t) ? [] : [t.path]))),
   ];
 
   /**
@@ -339,19 +389,11 @@ export class Workspace {
   movePaths = (from: string, to: string): TabMove | { blocked: string } => {
     const moves: { id: string; tab: NewTab; nextId: string; next: NewTab }[] = [];
     for (const t of this.tabs) {
-      if (t.kind === 'chat') continue;
+      if (t.kind === 'chat' || isGitTab(t)) continue;
       const path = movedPath(t.path, from, to);
       if (path === null || path === t.path) continue;
-      const [tab, next]: [NewTab, NewTab] =
-        t.kind === 'file'
-          ? [
-              { kind: 'file', path: t.path },
-              { kind: 'file', path },
-            ]
-          : [
-              { kind: 'diff', path: t.path, source: t.source },
-              { kind: 'diff', path, source: t.source },
-            ];
+      const tab = specOf(t);
+      const next: NewTab = { ...tab, path };
       moves.push({ id: t.id, tab, nextId: tabIdOf(next), next });
     }
     const moving = new Set(moves.map((m) => m.id));
@@ -406,7 +448,7 @@ export class Workspace {
   pathsUnder = (path: string): { path: string; dirty: boolean }[] => {
     const out = new Map<string, boolean>();
     for (const t of this.tabs) {
-      if (t.kind === 'chat' || !isUnder(t.path, path)) continue;
+      if (t.kind === 'chat' || isGitTab(t) || !isUnder(t.path, path)) continue;
       out.set(t.path, (out.get(t.path) ?? false) || this.dirty(t.id));
     }
     return [...out].map(([p, dirty]) => ({ path: p, dirty }));
@@ -415,7 +457,7 @@ export class Workspace {
   /** The tabs showing `path` or a file under it close, without asking (it was deleted). */
   closePaths = (path: string): void => {
     const gone = this.tabs
-      .filter((t) => t.kind !== 'chat' && isUnder(t.path, path))
+      .filter((t) => t.kind !== 'chat' && !isGitTab(t) && isUnder(t.path, path))
       .map((t) => t.id);
     if (gone.length === 0) return;
     this.layout.close(gone);
@@ -442,9 +484,13 @@ export class Workspace {
   /** The tabs whose file changed on disk. */
   diskChanged = (path: string, version: string | null): void => {
     for (const t of this.tabs) {
-      if (t.kind === 'chat' || t.path !== path) continue;
+      // A git diff follows the chat's git status instead (`GitDiffDoc`).
+      if (t.kind === 'chat' || isGitTab(t) || t.path !== path) continue;
       if (t.kind === 'file') this.docs.get(t.id)?.diskChanged(version);
-      else void this.diffs.get(t.id)?.reloadCurrent();
+      else {
+        const d = this.diffs.get(t.id);
+        if (d instanceof DiffDoc) void d.reloadCurrent();
+      }
     }
     // The file may be back as it was, or changed now: the Files panel's lists catch up.
     this.browser?.diskChanged();
@@ -519,13 +565,7 @@ export class Workspace {
         ? null
         : { tabs: [], active: CHAT_TAB, split: null, panel: this.panel }
       : {
-          tabs: this.tabs.flatMap((t): NewTab[] =>
-            t.kind === 'file'
-              ? [{ kind: 'file', path: t.path }]
-              : t.kind === 'diff'
-                ? [{ kind: 'diff', path: t.path, source: t.source }]
-                : [],
-          ),
+          tabs: this.tabs.flatMap((t): NewTab[] => (t.kind === 'chat' ? [] : [specOf(t)])),
           active: this.active,
           split: null,
           layout: storedLayout(this.layout.root),
@@ -562,6 +602,19 @@ export class Workspace {
           canFormat: () => this.owner.formats(this.machineId),
           canBlame: () => this.owner.blames(this.machineId),
           formatOnSave: this.owner.formatOnSave,
+        }),
+      );
+    } else if (isGitSource(t.source)) {
+      this.diffs.set(
+        id,
+        new GitDiffDoc({
+          api,
+          sessionId: this.sessionId,
+          chatKey: this.key,
+          path: t.path,
+          source: t.source,
+          ...(t.orig !== undefined ? { orig: t.orig } : {}),
+          ask: this.owner.ask,
         }),
       );
     } else {

@@ -1374,11 +1374,10 @@
     {:else if t.kind === 'diff'}
       {@const diff = workspace.diff(t.id)}
       {#if diff}
-        {@const path = t.path}
         <DiffTab
           doc={diff}
           {machineName}
-          onOpenFile={() => openTab({ kind: 'file', path })}
+          onOpenFile={(path) => openTab({ kind: 'file', path })}
           onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
         />
       {/if}
