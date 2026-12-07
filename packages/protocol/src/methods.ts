@@ -49,6 +49,7 @@ import {
   FileDefinitionResultSchema,
 } from './files.js';
 import { ContinuationLinksSchema } from './continuation.js';
+import { gitMethods } from './git.js';
 import {
   ShellRunSchema,
   ShellSizeSchema,
@@ -1043,6 +1044,10 @@ export const methods = {
   ),
   /** Makes a folder, and its missing parents. `EXISTS` when anything is at `path`. */
   'files.mkdir': def(z.object({ sessionId: z.string(), path: FilePathSchema }), empty),
+  // ── git in a chat (0.16.0, no protocol bump) ───────────────────────────────
+  // Behind the `git` capability; open to paired devices. Paths are relative to
+  // the repository's top. Errors: `GIT_ERRORS` (see `git.ts`).
+  ...gitMethods,
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),

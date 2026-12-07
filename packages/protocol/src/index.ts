@@ -19,6 +19,7 @@ export * from './away.js';
 export * from './mcp.js';
 export * from './shell.js';
 export * from './files.js';
+export * from './git.js';
 export * from './claude-login.js';
 export * from './continuation.js';
 export * from './titles.js';

@@ -12,6 +12,7 @@ import {
   FILES_RESOLVE_CAPABILITY,
   FILES_DEFINITION_CAPABILITY,
   FILES_MANAGE_CAPABILITY,
+  GIT_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
@@ -101,6 +102,10 @@ export const supportsFilesManage = (m: MachineEntry | undefined): boolean =>
 /** The machine's service finds where a name is defined (`files.definition`). */
 export const supportsFilesDefinition = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(FILES_DEFINITION_CAPABILITY);
+
+/** The machine's service serves git in a chat (`git.*`, the Git panel). */
+export const supportsGit = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(GIT_CAPABILITY);
 
 export const projectsApi = (api: Api) => ({
   list: (path: string): Promise<FolderListing> => api.request('folders.list', { path }),
