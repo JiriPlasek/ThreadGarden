@@ -432,15 +432,19 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Do:** if one times out at 15 s, read how long it took and look for a
   slower step rather than raising the limit again.
 
-## Windows: `vcs/remote.test.ts` 15 s test timeout
+## Windows: `vcs/*.test.ts` 15 s test timeout
 
 - **Test and job:** `packages/service/test/vcs/remote.test.ts` > fetch,
   pull and push > "follows pull.rebase=false: a conflict leaves the merge",
-  in `check (windows-latest)`.
+  then `vcs/branches.test.ts` > "lists local branches with their upstreams,
+  then remote-only ones", in `check (windows-latest)`.
 - **Symptom:** `Test timed out in 15000ms`. The test runs several real git
   commands against a local bare repository.
-- **Seen on:** `main` at 19c1f05b, run 47853687530 (2026-12-07).
-- **Status:** fixed by #149: the fetch, pull and push tests have 45 s.
+- **Seen on:** `main` at 19c1f05b, run 47853687530, then at 63ba1e00,
+  run 47916412568 (both 2026-12-07).
+- **Status:** fixed: #149 gave the fetch, pull and push tests 45 s; after
+  `branches.test.ts` hit the same limit, every test of a file that imports
+  `test/vcs/helpers.ts` gets 45 s on CI.
 - **Do:** if one times out at 45 s, read the log: git may be waiting on
   something (a prompt, a lock) rather than slow.
 
