@@ -158,8 +158,10 @@ export const projectTimeline = (
   }
   // Notifications persisted by Claude are authoritative for background agents.
   for (const item of items) {
-    if (item.kind !== 'system') continue;
-    const notification = parseTaskNotification(item.detail ?? item.text);
+    // Only `detail`: normalisation keeps a notification's whole envelope there. A
+    // label, or a command's output, that happens to read like one is not one.
+    if (item.kind !== 'system' || item.detail === undefined) continue;
+    const notification = parseTaskNotification(item.detail);
     if (!notification) continue;
     const toolId = notification.toolUseId;
     const block = toolId ? calls.get(toolId) : undefined;
