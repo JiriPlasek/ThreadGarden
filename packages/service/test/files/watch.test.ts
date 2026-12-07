@@ -5,6 +5,7 @@ import type { EventMsg } from '@threadgarden/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolveInProject } from '../../src/files/project-path.js';
 import { FileWatches, type FileWatchesDeps } from '../../src/files/watch.js';
+import { PROBE, probeBeside, untilWatchLive, writer } from '../watch-live.js';
 import { put, tmpProject } from './helpers.js';
 
 const until = async (check: () => boolean, ms = 10_000): Promise<void> => {
@@ -21,6 +22,24 @@ afterEach(() => {
   watches = undefined;
 });
 
+/**
+ * A connection's `send` for tests of real file events: the probe's notices go
+ * to `probes`, every other to `got`.
+ */
+const collect = () => {
+  const got: EventMsg[] = [];
+  const probes: EventMsg[] = [];
+  const send = (e: EventMsg): void => {
+    const probe = path.posix.basename((e.data as { path: string }).path) === PROBE;
+    (probe ? probes : got).push(e);
+  };
+  return { got, probes, send };
+};
+
+/** Waits until the watch of `rel`'s folder is live: its probe (watched too) is heard of. */
+const live = (root: string, rel: string, probes: EventMsg[]) =>
+  untilWatchLive(writer(path.join(root, ...probeBeside(rel).split('/'))), () => probes.length > 0);
+
 const newWatches = (o: Partial<FileWatchesDeps> = {}) => {
   watches = new FileWatches({
     resolve: (cwd, rel) => resolveInProject(cwd, rel, { allowMissing: true }),
@@ -36,10 +55,11 @@ describe('FileWatches', () => {
   it('tells the connection when a watched file changes, is deleted and comes back', async () => {
     const root = tmpProject();
     const file = put(root, 'src/a.ts', 'one\n');
-    const got: EventMsg[] = [];
+    const { got, probes, send } = collect();
     const w = newWatches();
-    await w.set('c1', (e) => got.push(e), 's1', root, ['src/a.ts']);
+    await w.set('c1', send, 's1', root, ['src/a.ts', probeBeside('src/a.ts')]);
     expect(w.watchedFolders()).toEqual([path.dirname(file)]);
+    await live(root, 'src/a.ts', probes);
 
     writeFileSync(file, 'two\n');
     await until(() => got.length >= 1);
@@ -74,9 +94,10 @@ describe('FileWatches', () => {
   it('watches a file that does not exist yet, but refuses a path outside the folder', async () => {
     const root = tmpProject();
     put(root, 'src/.keep');
-    const got: EventMsg[] = [];
+    const { got, probes, send } = collect();
     const w = newWatches();
-    await w.set('c1', (e) => got.push(e), 's1', root, ['src/new.ts']);
+    await w.set('c1', send, 's1', root, ['src/new.ts', probeBeside('src/new.ts')]);
+    await live(root, 'src/new.ts', probes);
     writeFileSync(path.join(root, 'src', 'new.ts'), 'x');
     await until(() => got.length === 1);
     await expect(w.set('c1', () => {}, 's1', root, ['../x'])).rejects.toMatchObject({
@@ -107,11 +128,12 @@ describe('FileWatches', () => {
     const root = tmpProject();
     const file = put(root, 'a.ts', '1');
     put(root, 'b.ts', '1');
-    const one: EventMsg[] = [];
+    const { got: one, probes, send } = collect();
     const two: EventMsg[] = [];
     const w = newWatches();
-    await w.set('c1', (e) => one.push(e), 's1', root, ['a.ts']);
+    await w.set('c1', send, 's1', root, ['a.ts', probeBeside('a.ts')]);
     await w.set('c2', (e) => two.push(e), 's1', root, ['b.ts']);
+    await live(root, 'a.ts', probes);
     writeFileSync(file, '22');
     await until(() => one.length === 1);
     // b.ts did not change: c2 heard nothing (the same folder's check ran for it).
@@ -173,14 +195,16 @@ describe('FileWatches: overlapping calls and limits', () => {
     const root = tmpProject();
     const listed = put(root, 'b/listed.ts', '1');
     put(root, 'a/tab.ts');
-    const got: EventMsg[] = [];
+    const { got, probes, send } = collect();
     const w = newWatches();
     // One outside the folder is skipped, not refused; one in both lists is a tab.
-    await w.set('c1', (e) => got.push(e), 's1', root, ['a/tab.ts'], {
-      listed: ['b/listed.ts', 'a/tab.ts', '../outside.ts', 'gone/x.ts'],
+    await w.set('c1', send, 's1', root, ['a/tab.ts'], {
+      listed: ['b/listed.ts', 'a/tab.ts', '../outside.ts', 'gone/x.ts', probeBeside('b/listed.ts')],
     });
     expect(w.openPaths('s1')).toEqual(['a/tab.ts']);
     expect(w.watchedFolders().sort()).toEqual([path.join(root, 'a'), path.join(root, 'b')]);
+    // b/ was watched last.
+    await live(root, 'b/listed.ts', probes);
     rmSync(listed);
     await until(() => got.length === 1);
     expect(got[0]?.data).toEqual({ sessionId: 's1', path: 'b/listed.ts', version: null });
@@ -250,9 +274,10 @@ describe('FileWatches: one recursive watch per chat folder (Windows, macOS)', ()
   it("sees a change through a real recursive watch, and lets a watched file's folder be renamed", async () => {
     const root = tmpProject();
     const file = put(root, 'src/deep/a.ts', 'one\n');
-    const got: EventMsg[] = [];
+    const { got, probes, send } = collect();
     const w = newWatches({ recursive: true });
-    await w.set('c1', (e) => got.push(e), 's1', root, ['src/deep/a.ts']);
+    await w.set('c1', send, 's1', root, ['src/deep/a.ts', probeBeside('src/deep/a.ts')]);
+    await live(root, 'src/deep/a.ts', probes);
     writeFileSync(file, 'two!\n');
     await until(() => got.length >= 1);
     // No handle on the file's folders: an agent can move them (Windows refuses otherwise).
