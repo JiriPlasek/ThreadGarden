@@ -41,6 +41,12 @@ describe('parseTaskNotification', () => {
         '<task-notification><summary>&#99999999999; &mystery;</summary></task-notification>',
       )?.summary,
     ).toBe('&#99999999999; &mystery;');
+    // XML entity names are case-sensitive, and no character is number 0.
+    expect(
+      parseTaskNotification(
+        '<task-notification><summary>&AMP; &Lt; &#0; &#x0; &#X41; &amp;</summary></task-notification>',
+      )?.summary,
+    ).toBe('&AMP; &Lt; &#0; &#x0; A &');
   });
 
   it('reads the fields of an envelope the caller has already opened', () => {

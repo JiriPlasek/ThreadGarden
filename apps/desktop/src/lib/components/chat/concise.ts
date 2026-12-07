@@ -50,8 +50,8 @@ const isUserRow = (row: ConciseRow | ShellRow): boolean =>
  * the next user message (a page that starts midway through a turn starts with
  * a box). The `!` command's live block stands on its own row.
  *
- * Box keys are stable: a box keeps the key it had (`previous`, row key → turn
- * key) as long as any of its rows was in it before, so neither an older page
+ * Box keys are stable: a box keeps the key its user message had (`previous`,
+ * row key → turn key), else the one most of its replies had, so neither an older page
  * that brings its prompt and earlier replies nor a reply streaming in changes
  * it; its height, inner scroll and the list's anchor stay put. `keys` maps the
  * rows there are now, nothing else, for the next call.
@@ -67,10 +67,26 @@ export const groupConciseTurns = (
   let box: ConciseRow[] = [];
   const close = (): void => {
     if (box.length > 0) {
-      const own = [...(user ? [user.key] : []), ...box.map((r) => r.key)];
-      const kept = own.map((k) => previous.get(k)).find((k) => k !== undefined && !used.has(k));
-      let key = kept ?? `concise-turn:${own[0]!}`;
-      for (let n = 2; used.has(key); n++) key = `concise-turn:${own[0]!}#${n}`;
+      // Task summaries never decide: one can move to another box (placed in the
+      // latest turn, its call then comes with an older page).
+      const own = [
+        ...(user ? [user.key] : []),
+        ...box.filter((r) => r.kind !== 'taskSummary').map((r) => r.key),
+      ];
+      let kept = user ? previous.get(user.key) : undefined;
+      if (kept === undefined || used.has(kept)) {
+        // Else the key most of its rows had (the first of them on a tie).
+        const votes = new Map<string, number>();
+        for (const k of own) {
+          const was = previous.get(k);
+          if (was !== undefined && !used.has(was)) votes.set(was, (votes.get(was) ?? 0) + 1);
+        }
+        kept = undefined;
+        for (const [k, n] of votes) if (kept === undefined || n > votes.get(kept)!) kept = k;
+      }
+      const first = own[0] ?? box[0]!.key;
+      let key = kept ?? `concise-turn:${first}`;
+      for (let n = 2; used.has(key); n++) key = `concise-turn:${first}#${n}`;
       used.add(key);
       for (const k of own) keys.set(k, key);
       out.push({
@@ -100,6 +116,8 @@ export const groupConciseTurns = (
 
 type Completion = {
   task: CompletedTaskSummary;
+  /** The call that started it, once known: its row's key stays the same when its task comes. */
+  toolUseId?: string;
   itemIds: string[];
   position?: number;
   notificationPosition?: number;
@@ -110,6 +128,10 @@ const rec = (value: unknown): Record<string, unknown> =>
 const string = (value: unknown): string => (typeof value === 'string' ? value : '');
 const TERMINAL = new Set(['completed', 'failed', 'stopped', 'unknown']);
 const terminal = (status: string): status is CompletedTaskSummary['status'] => TERMINAL.has(status);
+/** The line the service makes of a live `task_notification` (`system-items.ts`). */
+const LIVE_NOTE = /^Task (\S+)(?:: ([\s\S]*))?$/;
+/** How far apart a live line and its task's end may be, when only the outcome matches. */
+const LIVE_NOTE_MS = 5_000;
 const AGENT_TOOLS = new Set(['Agent', 'Task', 'collabAgentToolCall']);
 const main = (item: ChatItem): boolean => !('parentToolUseId' in item && item.parentToolUseId);
 const identity = (id: string): string => id.replace(/^codex-agent-/, '');
@@ -153,6 +175,7 @@ export const buildConciseRows = (
     for (const other of found.slice(1)) {
       if (other === entry) continue;
       entry.itemIds.push(...other.itemIds);
+      entry.toolUseId ??= other.toolUseId;
       entry.notificationPosition = other.notificationPosition ?? entry.notificationPosition;
       entry.position = entry.position ?? other.position;
       for (const [key, value] of aliases) if (value === other) aliases.set(key, entry);
@@ -162,6 +185,9 @@ export const buildConciseRows = (
     return entry;
   };
   const rootTasks = tasks.filter((t) => !t.parentTaskId);
+  /** Live notification lines by item id, and the tasks folded into summaries. */
+  const liveNotes = new Map<string, { status: string; summary?: string; at: number }>();
+  const folded: { task: ChatTask; entry: Completion }[] = [];
   const taskOfCall = new Map(rootTasks.map((t) => [t.toolUseId, t]));
   const taskOfAgent = new Map<string, ChatTask>();
   for (const t of rootTasks)
@@ -202,6 +228,7 @@ export const buildConciseRows = (
           ? { durationMs: item.endedAt - item.startedAt }
           : {}),
       });
+      entry.toolUseId ??= item.toolUseId;
       entry.itemIds.push(item.id);
       entry.position = index;
       entry.at = item.endedAt;
@@ -227,6 +254,7 @@ export const buildConciseRows = (
         // The persisted completion is authoritative over a launch acknowledgement.
         entry.task.status = status;
         entry.task.summary = notification.summary;
+        entry.toolUseId ??= notification.toolUseId;
         entry.itemIds.push(item.id);
         entry.notificationPosition = index;
         entry.at = item.ts;
@@ -243,6 +271,11 @@ export const buildConciseRows = (
       // Notes are noise here, except what a `! command` printed: that is its answer.
       const shellOutput = prev?.kind === 'user' && prev.text.startsWith('! ');
       if (item.level === 'info' && !shellOutput) continue;
+      // A live notification (no envelope, timed): a failed or stopped task's
+      // line, which its summary row says again once its task is known.
+      const live =
+        item.detail === undefined && item.ts !== undefined ? LIVE_NOTE.exec(item.text) : null;
+      if (live) liveNotes.set(item.id, { status: live[1]!, summary: live[2], at: item.ts! });
     }
     // Unrecognised items stay, as one compact row per run (as in Chat).
     if (item.kind === 'thinking' || item.kind === 'todo') continue;
@@ -274,10 +307,13 @@ export const buildConciseRows = (
       ...(task.durationMs === undefined ? {} : { durationMs: task.durationMs }),
     };
     entry.at = task.endedAt ?? entry.at;
+    entry.toolUseId ??= task.toolUseId;
+    folded.push({ task, entry });
     const source = task.toolUseId
       ? sources.get(task.toolUseId)
       : sourceOfAgent.get(identity(task.taskId));
     if (source) {
+      entry.toolUseId ??= source.toolUseId;
       entry.itemIds.unshift(source.id);
       entry.position ??= positions.get(source.id);
       const input = rec(source.input);
@@ -312,10 +348,8 @@ export const buildConciseRows = (
     }
     return lo < anchors.length ? anchors[lo]!.index - 0.5 : items.length;
   };
-  const output: { position: number; row: ConciseRow }[] = buildRows(visible).map((row) => ({
-    position: positions.get(row.itemIds[0]!)!,
-    row,
-  }));
+  const placed: { position: number; row: ConciseRow }[] = [];
+  const shown = new Set<Completion>();
   for (const entry of completions) {
     const timed = entry.at === undefined ? undefined : timePosition(entry.at);
     const position =
@@ -326,15 +360,41 @@ export const buildConciseRows = (
       // shows with its own turn, once that page is loaded.
       (timed === 'older' ? undefined : items.length);
     if (position === undefined) continue;
-    output.push({
+    shown.add(entry);
+    placed.push({
       position,
       row: {
         kind: 'taskSummary',
-        key: `task-summary:${entry.task.id}`,
+        key: `task-summary:${entry.toolUseId ?? entry.task.id}`,
         task: entry.task,
         itemIds: [...new Set(entry.itemIds)],
       },
     });
   }
+  /**
+   * A live line says what a shown summary says: the same summary, or with none,
+   * the same outcome within a few seconds. It carries no task id to match by.
+   */
+  const repeats = (note: { status: string; summary?: string; at: number }): boolean =>
+    folded.some(
+      ({ task, entry }) =>
+        shown.has(entry) &&
+        (note.summary !== undefined
+          ? note.summary === task.summary
+          : note.status === task.status &&
+            task.endedAt !== undefined &&
+            Math.abs(task.endedAt - note.at) <= LIVE_NOTE_MS),
+    );
+  const kept = liveNotes.size
+    ? visible.filter((item) => {
+        const note = liveNotes.get(item.id);
+        return !note || !repeats(note);
+      })
+    : visible;
+  const output: { position: number; row: ConciseRow }[] = buildRows(kept).map((row) => ({
+    position: positions.get(row.itemIds[0]!)!,
+    row,
+  }));
+  output.push(...placed);
   return output.sort((a, b) => a.position - b.position).map(({ row }) => row);
 };

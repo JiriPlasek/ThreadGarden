@@ -125,6 +125,41 @@ describe('buildConciseRows', () => {
     });
   });
 
+  it('shows a live failed or stopped line once: its task summary says it', () => {
+    const live = (id: string, level: 'error' | 'warning', text: string): ChatItem => ({
+      kind: 'system',
+      id,
+      level,
+      text,
+      ts: 20,
+    });
+    const items: ChatItem[] = [
+      user('u', 1),
+      call('agent', { input: { description: 'Research', run_in_background: true } }),
+      live('n1', 'error', 'Task failed: Tests broke'),
+      live('n2', 'warning', 'Task stopped'),
+      live('n3', 'error', 'Task failed: Another, untracked'),
+    ];
+    const tasks = [
+      task({ toolUseId: 'agent', status: 'failed', summary: 'Tests broke' }),
+      task({ taskId: 'other', status: 'stopped', endedAt: 21, summary: undefined }),
+    ];
+    expect(buildConciseRows(items, tasks).map((r) => r.key)).toEqual([
+      'u',
+      'n3',
+      'task-summary:agent',
+      'task-summary:other',
+    ]);
+  });
+
+  it("keys a task's row by its call, so the row stays when its task arrives", () => {
+    const items = [user('u', 1), call('agent', { endedAt: 15 })];
+    expect(buildConciseRows(items, []).at(-1)?.key).toBe('task-summary:agent');
+    expect(
+      buildConciseRows(items, [task({ taskId: 'agent-task-7', toolUseId: 'agent' })]).at(-1)?.key,
+    ).toBe('task-summary:agent');
+  });
+
   it('shows a finished task with nothing placing it in the latest turn, not nowhere', () => {
     const items: ChatItem[] = [
       { kind: 'user', id: 'u1', text: 'first' },
@@ -230,7 +265,7 @@ it('hides failed tool calls and does not duplicate task source IDs', () => {
     ],
     [task({ toolUseId: 'agent' })],
   );
-  expect(rows.map((row) => row.key)).toEqual(['u', 'task-summary:task']);
+  expect(rows.map((row) => row.key)).toEqual(['u', 'task-summary:agent']);
   const summaries = rows.filter((row) => row.kind === 'taskSummary');
   expect(summaries).toHaveLength(1);
   expect(summaries[0]?.itemIds).toEqual(['agent', 'done']);

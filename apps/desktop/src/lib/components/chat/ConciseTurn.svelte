@@ -1,4 +1,4 @@
-<script lang="ts" generics="R extends { key: string }">
+<script lang="ts" generics="R extends { key: string; itemIds: readonly string[] }">
   import type { Snippet } from 'svelte';
   import { onDestroy, untrack } from 'svelte';
   import type { TurnScroll } from '#lib/state/chats.svelte.js';
@@ -50,8 +50,20 @@
   /** Bumped whenever `heights` changes for these rows (the map itself is not reactive). */
   let version = $state(0);
 
-  const keys = $derived(rows.map((r) => r.key));
-  const indexOf = $derived(new Map(keys.map((k, i) => [k, i])));
+  /**
+   * A reply is anchored by its first item id, which stays when a run of
+   * unrecognised items grows (its row key is its first item's); found by any
+   * of its ids, or its key.
+   */
+  const anchorKeys = $derived(rows.map((r) => r.itemIds[0] ?? r.key));
+  const indexOf = $derived.by(() => {
+    const m = new Map<string, number>();
+    rows.forEach((r, i) => {
+      m.set(r.key, i);
+      for (const id of r.itemIds) m.set(id, i);
+    });
+    return m;
+  });
   const offsets = $derived.by(() => {
     void version;
     return computeOffsets(
@@ -99,7 +111,7 @@
     !viewport || viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= STICK_PX;
 
   const remember = (): void => {
-    memory.anchor = captureAnchor(keys, offsets, scrollTop);
+    memory.anchor = captureAnchor(anchorKeys, offsets, scrollTop);
   };
 
   /** The user moved the box: follow new output only from its bottom. */
@@ -109,9 +121,22 @@
     remember();
   };
 
+  /** The box is not laid out (its chat is behind a file tab, say): it reads all zeros. */
+  let hidden = false;
+
   /** Puts the box back where it belongs after replies or heights changed. */
   const reposition = (): void => {
     if (!viewport) return;
+    // Hidden, its zeros are neither a scroll of the user's nor its bottom: leave
+    // its memory alone, and once shown, put it back from that memory.
+    if (viewport.clientHeight === 0) {
+      hidden = true;
+      return;
+    }
+    if (hidden) {
+      hidden = false;
+      placed = false;
+    }
     // A scroll the browser has not reported yet is the user's: keep it.
     const now = viewport.scrollTop;
     if (placed && Math.abs(now - scrollTop) >= 1 && Math.abs(now - expected) >= 1)
@@ -135,7 +160,7 @@
   };
 
   const onscroll = (): void => {
-    if (!viewport) return;
+    if (!viewport || viewport.clientHeight === 0) return;
     const top = viewport.scrollTop;
     if (Math.abs(top - expected) < 1) return;
     expected = -1;

@@ -13,12 +13,16 @@ export type TaskNotification = {
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
-/** The XML entities the CLI writes inside envelope fields; anything else stays as written. */
+/**
+ * The XML entities the CLI writes inside envelope fields; anything else stays
+ * as written. Names are case-sensitive in XML (`&AMP;` is not one), and `&#0;`
+ * names no character.
+ */
 const decode = (value: string): string =>
-  value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, code: string) => {
-    if (!code.startsWith('#')) return NAMED[code.toLowerCase()] ?? entity;
+  value.replace(/&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (entity, code: string) => {
+    if (!code.startsWith('#')) return NAMED[code] ?? entity;
     const n = code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
-    return n >= 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
+    return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
       ? String.fromCodePoint(n)
       : entity;
   });

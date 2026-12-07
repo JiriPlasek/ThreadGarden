@@ -1,7 +1,7 @@
 import type { ChatItem } from '@threadgarden/protocol';
 import { createRawSnippet } from 'svelte';
 import { fireEvent, render, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import ConciseTurn from '../../src/lib/components/chat/ConciseTurn.svelte';
 import MessageList from '../../src/lib/components/chat/MessageList.svelte';
 import {
@@ -11,44 +11,45 @@ import {
 } from '../../src/lib/components/chat/concise';
 import type { ListMemory, TurnScroll } from '../../src/lib/state/chats.svelte';
 import { text, tool, user } from './fixtures';
+import { turnLayout } from './turn-layout';
 
-/**
- * jsdom lays nothing out: a Turns box reports what the browser would (its
- * content is its spacer's height, shown up to 320px, and its scrollTop stays
- * within that); every other element, 0 and jsdom's own scrollTop.
- */
-const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
-beforeEach(() => {
-  const spacer = (el: Element): number =>
-    parseFloat((el.firstElementChild as HTMLElement | null)?.style.height ?? '0') || 0;
-  const isBox = (el: Element): boolean => el.hasAttribute('data-turn-scroll');
-  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
-    return isBox(this) ? spacer(this) : 0;
-  });
-  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
-    return isBox(this) ? Math.min(spacer(this), 320) : 0;
-  });
-  const tops = new WeakMap<Element, number>();
-  Object.defineProperty(Element.prototype, 'scrollTop', {
-    configurable: true,
-    get(this: Element) {
-      return isBox(this) ? (tops.get(this) ?? 0) : scrollTop.get!.call(this);
-    },
-    set(this: Element, y: number) {
-      if (!isBox(this)) return scrollTop.set!.call(this, y);
-      tops.set(this, Math.max(0, Math.min(y, this.scrollHeight - this.clientHeight)));
-    },
-  });
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-  Object.defineProperty(Element.prototype, 'scrollTop', scrollTop);
-});
+const layout = turnLayout();
+beforeEach(layout.install);
+afterEach(layout.restore);
 
 const keysOf = (rows: TurnsRow[]): string[] =>
   rows.map((r) => (r.kind === 'turn' ? `${r.key}=[${r.rows.map((c) => c.key)}]` : r.key));
 
 describe('grouping', () => {
+  it('a task summary that moves to an older box takes neither its old box key nor its place', () => {
+    const summary = {
+      kind: 'taskSummary' as const,
+      key: 'task-summary:tu-x',
+      task: { id: 'x', description: 'Check', status: 'completed' as const, summary: '' },
+      itemIds: [],
+    };
+    const row = (it: ChatItem) => ({
+      kind: 'item' as const,
+      key: it.id,
+      item: it,
+      itemIds: [it.id],
+    });
+    // Placed in the latest turn (nothing else placed it)...
+    const first = groupConciseTurns([row(user('u1')), row(text('a1')), summary]);
+    expect(keysOf(first.rows)).toEqual(['u1', 'concise-turn:u1=[a1,task-summary:tu-x]']);
+    // ...then its call comes with an older page, in an earlier turn.
+    const second = groupConciseTurns(
+      [row(user('u0')), row(text('a0')), summary, row(user('u1')), row(text('a1'))],
+      first.keys,
+    );
+    expect(keysOf(second.rows)).toEqual([
+      'u0',
+      'concise-turn:u0=[a0,task-summary:tu-x]',
+      'u1',
+      'concise-turn:u1=[a1]',
+    ]);
+  });
+
   it('puts each user message on its own row, then one box with its replies', () => {
     const { rows } = groupConciseTurns(
       buildConciseRows(
@@ -105,16 +106,18 @@ describe('grouping', () => {
   });
 });
 
+const reply = (key: string, itemIds: readonly string[] = [key]) => ({ key, itemIds });
+
 /** A box of `n` replies 100px each (as estimated). */
 const box = (n: number, memory: TurnScroll) => {
-  const rows = Array.from({ length: n }, (_, i) => ({ key: `r${i}` }));
+  const rows = Array.from({ length: n }, (_, i) => reply(`r${i}`));
   return {
     rows,
     memory,
     label: 'Replies to “test”',
     heights: new Map<string, number>(),
     estimate: () => 100,
-    item: createRawSnippet((row: () => { key: string }) => ({
+    item: createRawSnippet((row: () => { key: string; itemIds: readonly string[] }) => ({
       render: () => `<p>${row().key}</p>`,
     })),
   };
@@ -151,6 +154,53 @@ describe('a Turns box', () => {
     await waitFor(() => expect(scroller.scrollTop).toBe(1180));
   });
 
+  it('leaves its memory alone while it has no layout (its chat behind a file tab)', async () => {
+    const memory: TurnScroll = { stick: false, anchor: null };
+    const props = box(10, memory);
+    const { container, rerender } = render(ConciseTurn, props);
+    const scroller = container.querySelector<HTMLElement>('[data-turn-scroll]')!;
+    scroller.scrollTop = 230;
+    await fireEvent.scroll(scroller);
+    const left = structuredClone(memory);
+    // Hidden, it reads all zeros, while replies keep streaming in.
+    layout.state.hidden = true;
+    await rerender({ ...props, rows: box(12, memory).rows });
+    await rerender({ ...props, rows: box(14, memory).rows });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(memory).toEqual(left);
+    // Shown again, it is where the user left it.
+    layout.state.hidden = false;
+    await rerender({ ...props, rows: box(15, memory).rows });
+    await waitFor(() => expect(scroller.scrollTop).toBe(230));
+    expect(memory.stick).toBe(false);
+  });
+
+  it('keeps its place when a run of unrecognised replies above grows at its start', async () => {
+    const memory: TurnScroll = { stick: false, anchor: null };
+    const rows = [
+      reply('r0'),
+      reply('r1'),
+      reply('unknown:g1', ['g1', 'g2']),
+      ...box(10, memory).rows.slice(3),
+    ];
+    const props = { ...box(10, memory), rows };
+    const { container, rerender } = render(ConciseTurn, props);
+    const scroller = container.querySelector<HTMLElement>('[data-turn-scroll]')!;
+    scroller.scrollTop = 230;
+    await fireEvent.scroll(scroller);
+    // An older page: a reply above, and an item at the start of the run (a new row key).
+    await rerender({
+      ...props,
+      rows: [
+        reply('old0'),
+        ...rows.slice(0, 2),
+        reply('unknown:g0', ['g0', 'g1', 'g2']),
+        ...rows.slice(3),
+      ],
+    });
+    await waitFor(() => expect(scroller.scrollTop).toBe(330));
+  });
+
   it('a wheel up while following stops it before the scroll event comes', async () => {
     const memory: TurnScroll = { stick: true, anchor: null };
     const { container } = render(ConciseTurn, box(8, memory));
@@ -177,7 +227,7 @@ describe('a Turns box', () => {
     scroller.scrollTop = 230;
     await fireEvent.scroll(scroller);
     expect(memory.anchor).toEqual({ key: 'r2', delta: 30 });
-    await rerender({ ...props, rows: [{ key: 'old0' }, { key: 'old1' }, ...props.rows] });
+    await rerender({ ...props, rows: [reply('old0'), reply('old1'), ...props.rows] });
     await waitFor(() => expect(scroller.scrollTop).toBe(430));
   });
 });

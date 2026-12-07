@@ -1,10 +1,11 @@
 import type { ChatItem, ChatTask } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import { LOCAL, setup, summary } from '../layout/harness';
 import { text, tool, user } from './fixtures';
+import { turnLayout } from './turn-layout';
 
 const mount = async (
   over: Partial<ChatTask> = {},
@@ -98,14 +99,19 @@ describe('Turns view integration', () => {
   });
 
   it("reveals a finished agent's summary where Turns shows it, without leaving Turns", async () => {
+    const layout = turnLayout();
+    layout.install();
+    onTestFinished(layout.restore);
     const replies = Array.from({ length: 30 }, (_, i) => text(`r${i}`, `Step ${i}`));
     const { app, container } = await mount(
-      { status: 'completed', endedAt: Date.now(), summary: 'The parser drops a token.' },
+      // It ended before the turn's later replies: its row is where its call is.
+      { status: 'completed', endedAt: 1_700_000_000_000, summary: 'The parser drops a token.' },
       [
         user('u1', 'Find the bug'),
         ...replies,
         tool('agent', 'Agent', { description: 'Explore the parser' }),
         text('a1', 'Found it'),
+        ...Array.from({ length: 20 }, (_, i) => text(`z${i}`, `Later ${i}`)),
       ],
     );
     await userEvent.click(screen.getByRole('button', { name: 'Turns' }));
@@ -114,7 +120,9 @@ describe('Turns view integration', () => {
     );
     // Still Turns: its box scrolled to the summary, which is highlighted.
     const summary = await waitFor(() => {
-      const el = container.querySelector<HTMLElement>('[data-concise-item="task-summary:agent"]');
+      const el = container.querySelector<HTMLElement>(
+        '[data-concise-item="task-summary:tu-agent"]',
+      );
       expect(el?.dataset.flash).toBe('true');
       return el!;
     });
