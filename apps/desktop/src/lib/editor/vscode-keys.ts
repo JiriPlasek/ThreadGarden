@@ -140,13 +140,22 @@ const isAltGrKey = (name: string | undefined): boolean => {
 };
 
 /**
+ * CodeMirror's keys whose Shift variant is the app's: `Mod-Shift-g` (find
+ * previous) is the Git panel's toggle. Find previous stays on Shift+F3 and
+ * Shift+Enter in the search field.
+ */
+const APP_SHIFTED = new Set(['Mod-g']);
+
+/**
  * A CodeMirror keymap without its bindings of the commands the layer moved to
  * VS Code's keys, and with no Ctrl+Alt+character off a Mac (`isAltGrKey`):
  * `Mod-Alt-\` (indent selection) and `Ctrl-Alt-[`/`]` (fold all) stay Mac only.
+ * The Shift variants of `APP_SHIFTED` go too, so those keys reach the app.
  */
 export const withoutVsCodeKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
   bindings.flatMap((b) => {
     if (b.run && REPLACED.has(b.run)) return [];
+    if (b.shift && b.key && APP_SHIFTED.has(b.key)) b = { ...b, shift: undefined };
     if (!isAltGrKey(b.key) && !isAltGrKey(b.win) && !isAltGrKey(b.linux)) return [b];
     const mac = b.mac ?? b.key;
     const win = isAltGrKey(b.win ?? b.key) ? undefined : (b.win ?? b.key);

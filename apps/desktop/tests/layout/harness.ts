@@ -208,7 +208,7 @@ const wire = (
   app.tabs.init(client, { localMachineId: () => local.machineId });
   app.settings.init(client);
   wireWorkspaces(app.workspaces, { local: client, tabs, scopes, machines, settings });
-  // The git stores are the app's one set: an earlier test's go first (none is on screen now).
+  // The app's git status stores (a module's): an earlier test's chats are dropped first.
   gitStatuses.keep([]);
   wireGit(gitStatuses, { scopes, machines, tabs });
   app.agents.init(client, { machineId: () => local.machineId });

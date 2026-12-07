@@ -7,6 +7,13 @@ import type { BaselineSource } from '@threadgarden/protocol';
  */
 export type GitDiffSource = 'git:unstaged' | 'git:staged' | `git:commit:${string}`;
 
+/**
+ * A diff the Git panel opens (`Workspace.openGitDiff`): `path` relative to
+ * the repository's top (`git.diff`'s), `orig` a renamed file's earlier path
+ * in a commit.
+ */
+export type GitDiffTarget = { path: string; orig?: string; source: GitDiffSource };
+
 /** What a diff tab compares: the files ones (`edited`, `sinceStart`) or a git one. */
 export type DiffSource = BaselineSource | GitDiffSource;
 

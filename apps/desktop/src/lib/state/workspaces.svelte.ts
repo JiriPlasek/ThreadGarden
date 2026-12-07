@@ -5,7 +5,7 @@ import {
   isDiffSource,
   isGitSource,
   type DiffSource,
-  type GitDiffSource,
+  type GitDiffTarget,
 } from '../files/diff-source';
 import { GitDiffDoc } from '../git/git-diff-doc.svelte';
 import { chatRelative, gitStatuses } from '../git/git-status.svelte';
@@ -57,8 +57,7 @@ export type WorkspaceTab =
 /** A tab to open (its id follows from what it shows). */
 export type NewTab = { kind: 'file'; path: string } | DiffTabSpec;
 
-/** What the Git panel opens a diff with (`Workspace.openGitDiff`). */
-export type GitDiffTarget = { path: string; source: GitDiffSource; orig?: string };
+export type { GitDiffTarget };
 
 /** A git diff's tab (`orig` kept for a commit's diff only). */
 export const gitDiffTab = (o: GitDiffTarget): DiffTabSpec => ({
@@ -83,13 +82,14 @@ const specOf = (t: WorkspaceTab & { kind: 'file' | 'diff' }): NewTab =>
         source: t.source,
       };
 
-/** The side panel a chat shows: Activity, Files or none (one at a time). */
-export type SidePanel = 'activity' | 'files' | null;
+/** The side panel a chat shows: Activity, Files, Git or none (one at a time). */
+export type SidePanel = 'activity' | 'files' | 'git' | null;
 
 /** A rename's tab moves (`Workspace.movePaths`): the rest after the machine renamed, or all put back. */
 export type TabMove = { commit: () => void; undo: () => void };
 
-const isPanel = (v: unknown): v is SidePanel => v === 'activity' || v === 'files' || v === null;
+const isPanel = (v: unknown): v is SidePanel =>
+  v === 'activity' || v === 'files' || v === 'git' || v === null;
 
 /** A moved chat's open files, by tab id (`Workspace.handOver`). */
 type Carried = ReadonlyMap<string, FileDoc>;
