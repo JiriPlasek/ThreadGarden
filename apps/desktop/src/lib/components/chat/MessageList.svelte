@@ -5,7 +5,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
   import { copyMarkdownSelection } from '#lib/markdown-copy.js';
-  import type { ListMemory } from '#lib/state/chats.svelte.js';
+  import type { ListMemory, TurnScroll } from '#lib/state/chats.svelte.js';
   import type { ShellOutput } from '#lib/state/shell-output.js';
   import { setChatActions, type RequestActions } from './context';
   import { elapsed } from './format';
@@ -15,7 +15,7 @@
   import ToolGroup from './items/ToolGroup.svelte';
   import UnknownItem from './items/UnknownItem.svelte';
   import UserItem from './items/UserItem.svelte';
-  import { buildRows, quietTail, withShell, type ShellRow } from './rows';
+  import { buildRows, quietTail, withShell, type Row, type ShellRow } from './rows';
   import {
     buildConciseRows,
     groupConciseTurns,
@@ -42,6 +42,9 @@
    * (last, at that moment) the same row just stops being greyed. With
    * `onWithdraw` each has a Remove button. They are not transcript items, so
    * they never decide whether Claude is being waited for.
+   *
+   * With `concise` it is Turns: each user message, then one bounded box with
+   * the replies up to the next (`ConciseTurn`, a virtual list of its own).
    */
   type QueuedRow = { kind: 'queued'; key: string; message: QueuedMessage; itemIds: string[] };
   type WaitingRow = { kind: 'waiting'; key: string; itemIds: string[] };
@@ -153,10 +156,45 @@
   };
 
   /** Chat's rows; Turns builds its own from the main thread (`buildConciseRows`). */
-  const chatRows = $derived(concise ? [] : buildRows(items));
+  const chatRows: Row[] = $derived(concise ? [] : buildRows(items));
   const contentRows: ConciseRow[] = $derived(
     concise ? buildConciseRows(items, tasks, hasMore) : chatRows,
   );
+
+  /**
+   * Turns' rows. Each box keeps its key, so its height, scroll and the list's
+   * anchor survive older pages and streaming; the memory of boxes and open task
+   * summaries that are gone is dropped. A new box follows its newest reply when
+   * it is the last one and the list follows new output.
+   */
+  const turnRows = $derived.by(() => {
+    if (!concise) return [];
+    const grouped = groupConciseTurns(
+      shell
+        ? withShell(
+            contentRows,
+            shell.run,
+            items.map((it) => it.id),
+          )
+        : contentRows,
+      mem.turnKeys,
+    );
+    mem.turnKeys = grouped.keys;
+    const scrolls = mem.turnScroll ?? new Map<string, TurnScroll>();
+    const boxes = grouped.rows.filter((r): r is TurnRow => r.kind === 'turn');
+    const last = boxes.at(-1)?.key;
+    mem.turnScroll = new Map(
+      boxes.map((b) => [
+        b.key,
+        scrolls.get(b.key) ?? { stick: b.key === last && mem.stick, anchor: null },
+      ]),
+    );
+    if (mem.openTasks?.size) {
+      const shown = new Set(boxes.flatMap((b) => b.rows.map((r) => r.key)));
+      for (const key of mem.openTasks) if (!shown.has(key)) mem.openTasks.delete(key);
+    }
+    return grouped.rows;
+  });
 
   let viewport = $state<HTMLDivElement | null>(null);
   let content = $state<HTMLDivElement | null>(null);
@@ -208,7 +246,7 @@
   // about the turn in progress, which they wait behind.
   const rows: ListRow[] = $derived([
     ...(concise
-      ? groupConciseTurns(contentRows)
+      ? turnRows
       : shell
         ? withShell(
             chatRows,
@@ -226,8 +264,13 @@
         itemIds: [message.id],
       })),
   ]);
-  /** Anchors name a row by its first item id: stable when runs grow or regroup. */
-  const anchorKeys = $derived(rows.map((r) => r.itemIds[0] ?? r.key));
+  /**
+   * Anchors name a row by its first item id: stable when runs grow or regroup.
+   * A Turns box by its key, which it keeps when an older page adds replies.
+   */
+  const anchorKeys = $derived(
+    rows.map((r) => (r.kind === 'turn' ? r.key : (r.itemIds[0] ?? r.key))),
+  );
   const rowOfItem = $derived.by(() => {
     const m = new Map<string, number>();
     rows.forEach((r, i) => {
@@ -249,16 +292,20 @@
   const userHeight = (text: string): number =>
     44 + 20 * Math.min(20, Math.floor(text.length / 110));
 
+  /** A reply in a Turns box, with its wrapper's padding (`ConciseTurn`). */
+  const replyEstimate = (row: ConciseRow): number => estimate(row) + 8;
+  const replyHeight = (row: ConciseRow): number =>
+    mem.heights.get(`in:${row.key}`) ?? replyEstimate(row);
+
   const estimate = (row: ListRow): number => {
     if (row.kind === 'queued') return userHeight(row.message.text) + 16;
     if (row.kind === 'turn')
+      // The box (at most 20rem) and the row's padding.
       return (
         Math.min(
-          340,
-          row.rows.reduce((height, child) => height + estimate(child), 0),
-        ) +
-        (row.user ? estimate(row.user) + 8 : 0) +
-        8
+          320,
+          row.rows.reduce((height, child) => height + replyHeight(child), 0),
+        ) + 8
       );
     if (row.kind === 'taskSummary') return 28;
     if (row.kind === 'shell')
@@ -380,6 +427,9 @@
   };
 
   const onwheel = (e: WheelEvent): void => {
+    // A Turns box that can still scroll up takes the wheel itself: the list stays put.
+    const box = e.target instanceof Element ? e.target.closest('[data-turn-scroll]') : null;
+    if (box && box.scrollTop > 0) return;
     // Scrolling up while output streams in must win over sticking to the bottom.
     if (e.deltaY < 0 && mem.stick && maxScroll() > 0) {
       mem.stick = false;
@@ -397,8 +447,18 @@
 
   /** The row key briefly highlighted after `scrollToItem`. */
   let flashed = $state<string | null>(null);
-  let revealedItem = $state<string | null>(null);
+  /** In Turns, the item `scrollToItem` showed: its box scrolls to it (a new `seq` asks again). */
+  let revealed = $state<{ itemId: string; seq: number } | null>(null);
+  let revealSeq = 0;
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The reply in `turn` that shows the revealed item, if it is there. */
+  const revealIn = (turn: TurnRow): { key: string; seq: number } | null => {
+    if (!revealed) return null;
+    const { itemId, seq } = revealed;
+    const reply = turn.rows.find((r) => r.key === itemId || r.itemIds.includes(itemId));
+    return reply ? { key: reply.key, seq } : null;
+  };
 
   /**
    * Scrolls so the row showing `itemId` (or the subagent call it is nested
@@ -414,11 +474,11 @@
     remember();
     maybeLoadOlder();
     flashed = rows[row]!.key;
-    revealedItem = itemId;
+    revealed = { itemId, seq: ++revealSeq };
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => {
       flashed = null;
-      revealedItem = null;
+      revealed = null;
     }, 1200);
     return true;
   };
@@ -515,9 +575,19 @@
 
 {#snippet conciseItem(row: ConciseRow)}
   {#if row.kind === 'taskSummary'}
-    <CompletedTask task={row.task} />
+    {@const key = row.key}
+    <!-- Its open state is kept while it is scrolled out of its box. -->
+    <CompletedTask
+      task={row.task}
+      open={mem.openTasks?.has(key) ?? false}
+      onToggle={(open) => {
+        mem.openTasks ??= new Set();
+        if (open) mem.openTasks.add(key);
+        else mem.openTasks.delete(key);
+      }}
+    />
   {:else if row.kind === 'item'}
-    <ItemView item={row.item} children={row.children} {concise} />
+    <ItemView item={row.item} children={row.children} />
   {:else if row.kind === 'unknownGroup'}
     <ItemBoundary item={row.items}><UnknownItem items={row.items} /></ItemBoundary>
   {:else}
@@ -556,30 +626,16 @@
             {@attach observe}
           >
             {#if row.kind === 'turn'}
-              <div data-concise-turn class="space-y-2">
-                {#if row.user}
-                  {@render conciseItem(row.user)}
-                {/if}
-                {#if row.rows.length}
-                  <ConciseTurn
-                    revealKey={row.rows.find(
-                      (child) =>
-                        child.key === revealedItem ||
-                        (revealedItem !== null && child.itemIds.includes(revealedItem)),
-                    )?.key}
-                    initialScroll={mem.turnScroll?.get(row.key) ?? 0}
-                    onScroll={(top) => {
-                      mem.turnScroll ??= new Map();
-                      mem.turnScroll.set(row.key, top);
-                    }}
-                  >
-                    {#each row.rows as child (child.key)}
-                      <div data-concise-item={child.key}>
-                        {@render conciseItem(child)}
-                      </div>
-                    {/each}
-                  </ConciseTurn>
-                {/if}
+              <div data-concise-turn>
+                <ConciseTurn
+                  rows={row.rows}
+                  item={conciseItem}
+                  label={row.label}
+                  memory={mem.turnScroll?.get(row.key) ?? { stick: false, anchor: null }}
+                  heights={mem.heights}
+                  estimate={replyEstimate}
+                  reveal={revealIn(row)}
+                />
               </div>
             {:else if row.kind === 'taskSummary' || row.kind === 'item'}
               {@render conciseItem(row)}

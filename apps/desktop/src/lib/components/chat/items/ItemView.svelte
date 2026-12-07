@@ -19,8 +19,7 @@
     item,
     children,
     nested = false,
-    concise = false,
-  }: { item: ChatItem; children?: ChatItem[]; nested?: boolean; concise?: boolean } = $props();
+  }: { item: ChatItem; children?: ChatItem[]; nested?: boolean } = $props();
 
   const raw = $derived(item as unknown as { id?: unknown; kind?: unknown });
 </script>
@@ -28,7 +27,7 @@
 <div data-item-id={item.id}>
   <ItemBoundary {item}>
     {#if item.kind === 'user'}
-      <UserItem {item} {nested} truncate={!concise} />
+      <UserItem {item} {nested} />
     {:else if item.kind === 'assistantText'}
       <AssistantText {item} />
     {:else if item.kind === 'thinking'}

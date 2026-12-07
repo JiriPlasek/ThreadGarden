@@ -134,17 +134,20 @@ export const buildRows = (items: readonly ChatItem[]): Row[] => {
  * block shows it. Until then, or when the run ended without being appended, the
  * block comes last.
  */
-export const withShell = (
-  rows: Row[],
+export const withShell = <R extends Row | { kind: 'taskSummary'; key: string; itemIds: string[] }>(
+  rows: readonly R[],
   run: ShellRun,
   itemIds: readonly string[],
-): (Row | ShellRow)[] => {
+): (R | ShellRow)[] => {
   const block: ShellRow = { kind: 'shell', key: `shell:${run.runId}`, run, itemIds: [] };
   const entry = run.entryId;
   if (entry === undefined || !itemIds.includes(entry)) return [...rows, block];
   const out = run.outputId ?? `${entry}:out`;
-  const shown = rows.filter((r) => !(r.kind === 'item' && r.item.id === out));
-  const i = shown.findIndex((r) => r.kind === 'item' && r.item.id === entry);
+  /** The row of item `id` (Turns' task summaries are never one). */
+  const isItem = (r: R, id: string): boolean =>
+    r.kind === 'item' && 'item' in r && r.item.id === id;
+  const shown = rows.filter((r) => !isItem(r, out));
+  const i = shown.findIndex((r) => isItem(r, entry));
   if (i < 0) return [...shown, block];
   return [...shown.slice(0, i + 1), block, ...shown.slice(i + 1)];
 };

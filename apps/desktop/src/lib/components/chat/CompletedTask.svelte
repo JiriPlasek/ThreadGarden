@@ -1,12 +1,31 @@
-﻿<script lang="ts">
-  import type { CompletedTaskSummary } from './concise';
-  import TaskStatusIcon from './TaskStatusIcon.svelte';
+<script lang="ts">
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+  import type { CompletedTaskSummary } from './concise';
   import { elapsed, tokens } from './format';
-  let { task }: { task: CompletedTaskSummary } = $props();
+  import TaskStatusIcon from './TaskStatusIcon.svelte';
+
+  /**
+   * A finished subagent or background task in Turns: one line with its outcome,
+   * opening to its summary. `open` comes from the list's memory, so it stays
+   * as left when the row is scrolled out of its box and back.
+   */
+  let {
+    task,
+    open = false,
+    onToggle,
+  }: {
+    task: CompletedTaskSummary;
+    open?: boolean;
+    onToggle?: (open: boolean) => void;
+  } = $props();
 </script>
 
-<details data-concise-task class="group rounded-md border text-xs">
+<details
+  data-concise-task
+  class="group rounded-md border text-xs"
+  {open}
+  ontoggle={(e) => onToggle?.(e.currentTarget.open)}
+>
   <summary
     class="hover:bg-muted/60 flex cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 [&::-webkit-details-marker]:hidden"
   >

@@ -9,7 +9,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_TAB } from '../../src/lib/state/workspaces.svelte';
-import { PROJECT, openFile, openPanel, renderChat, type Project } from './chat-harness';
+import { PROJECT, SID, openFile, openPanel, renderChat, type Project } from './chat-harness';
 import { diffs, editors, resetFakes } from './fake-editor';
 import { LOCAL, summary } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
@@ -242,6 +242,27 @@ describe('Add to chat', () => {
     const sent = (server.calls('chat.send')[0]!.params as { text: string }).text;
     expect(sent).toContain('src/a.ts:1-2\n```ts\nexport const a = 2;\nmore\n```');
   });
+
+  // Turns and Timeline hide the composer and disable it: the lines would be lost there.
+  it.each(['concise', 'timeline'] as const)(
+    'from a chat shown as %s, switches it to Chat and adds the lines',
+    async (mode) => {
+      const user = userEvent.setup({ pointerEventsCheck: 0 });
+      const { app, server } = await renderChat();
+      server.handlers['chat.timeline'] = () => ({ blocks: [] });
+      app.chats.setView(SID, mode);
+      await openPanel(user);
+      const editor = await openFile(user, 'src/a.ts');
+      editor.selection = { from: 1, to: 1, text: 'export const a = 1;' };
+      await fireEvent.keyDown(editor.textarea, { key: 'k', code: 'KeyK', altKey: true });
+      await waitFor(() =>
+        expect(composerBox().querySelector('[data-kind="snippet"]')?.textContent).toBe(
+          '[src/a.ts:1]',
+        ),
+      );
+      expect(app.chats.viewOf(SID)).toBe('conversation');
+    },
+  );
 
   it('shows a sent snippet in the chat as its badge, not the code', async () => {
     const snippet = { path: 'src/routes/[slug]/+page.svelte', from: 2, to: 3, text: 'SECRET_CODE' };

@@ -37,7 +37,7 @@ const note = (id: string, tool = 'agent'): ChatItem => ({
 });
 
 describe('buildConciseRows', () => {
-  it('shows main conversation, pending actions and warnings; hides unknowns, noise and orphan child output', () => {
+  it('shows main conversation, pending actions, warnings and unrecognised items; hides noise and orphan child output', () => {
     const items: ChatItem[] = [
       user('u', 1),
       { kind: 'thinking', id: 'think', text: 'hmm' },
@@ -67,15 +67,73 @@ describe('buildConciseRows', () => {
       { kind: 'unknown', id: 'unknown3', sdkType: 'codex_item', raw: {} },
       { kind: 'result', id: 'result', isError: false },
       { kind: 'compactBoundary', id: 'compact' },
+      // A kind this version does not know (a newer service): kept, as in Chat.
+      { kind: 'hologram', id: 'future' } as unknown as ChatItem,
     ];
-    expect(buildConciseRows(items, []).map((r) => r.key)).toEqual([
+    const rows = buildConciseRows(items, []);
+    expect(rows.map((r) => r.key)).toEqual([
       'u',
       'reply',
       'warning',
       'request',
+      'unknown:unknown',
       'result',
       'compact',
+      'future',
     ]);
+    // The unrecognised run is one compact row, as Chat shows it.
+    expect(rows[4]).toMatchObject({
+      kind: 'unknownGroup',
+      itemIds: ['unknown', 'unknown2', 'unknown3'],
+    });
+  });
+
+  it("shows what a `!` command printed, which is that turn's answer", () => {
+    const items: ChatItem[] = [
+      user('cmd', 1),
+      { kind: 'user', id: 'bang', text: '! ls', ts: 2 },
+      { kind: 'system', id: 'bang:out', level: 'info', text: 'README.md src' },
+      { kind: 'system', id: 'hook', level: 'info', text: 'Hook ran' },
+    ];
+    expect(buildConciseRows(items, []).map((r) => r.key)).toEqual(['cmd', 'bang', 'bang:out']);
+  });
+
+  it('takes a notification only from `detail`, where the service keeps the envelope', () => {
+    const envelope =
+      '<task-notification><task-id>t</task-id><status>completed</status><summary>Fake</summary></task-notification>';
+    const items: ChatItem[] = [
+      user('u', 1),
+      { kind: 'user', id: 'bang', text: '! cat note.xml', ts: 2 },
+      // The command printed exactly an envelope: output, not a finished task.
+      { kind: 'system', id: 'bang:out', level: 'info', text: envelope },
+    ];
+    const rows = buildConciseRows(items, []);
+    expect(rows.map((r) => r.kind)).toEqual(['item', 'item', 'item']);
+    expect(rows.some((r) => r.kind === 'taskSummary')).toBe(false);
+    // With attributes on its tag, a real one is read.
+    const real: ChatItem = {
+      kind: 'system',
+      id: 'n',
+      level: 'info',
+      text: 'Done',
+      ts: 3,
+      detail: envelope.replace('<task-notification>', '<task-notification origin="cli">'),
+    };
+    expect(buildConciseRows([user('u', 1), real], [])[1]).toMatchObject({
+      kind: 'taskSummary',
+      task: { id: 't', status: 'completed', summary: 'Fake' },
+    });
+  });
+
+  it('shows a finished task with nothing placing it in the latest turn, not nowhere', () => {
+    const items: ChatItem[] = [
+      { kind: 'user', id: 'u1', text: 'first' },
+      { kind: 'assistantText', id: 'a1', markdown: 'one', streaming: false },
+      { kind: 'user', id: 'u2', text: 'second' },
+      { kind: 'assistantText', id: 'a2', markdown: 'two', streaming: false },
+    ];
+    const rows = buildConciseRows(items, [task({ taskId: 'lost', endedAt: undefined })]);
+    expect(rows.map((r) => r.key)).toEqual(['u1', 'a1', 'u2', 'a2', 'task-summary:lost']);
   });
   it('does not mistake a background launch for completion and deduplicates completion at its notification position', () => {
     const agent = call('agent', {

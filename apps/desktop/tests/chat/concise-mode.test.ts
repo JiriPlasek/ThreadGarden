@@ -1,4 +1,4 @@
-import type { ChatTask } from '@threadgarden/protocol';
+import type { ChatItem, ChatTask } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
@@ -6,7 +6,14 @@ import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import { LOCAL, setup, summary } from '../layout/harness';
 import { text, tool, user } from './fixtures';
 
-const mount = async () => {
+const mount = async (
+  over: Partial<ChatTask> = {},
+  items: ChatItem[] = [
+    user('u1', 'Find the bug'),
+    tool('agent', 'Agent', { description: 'Explore the parser' }),
+    text('a1', 'Found it'),
+  ],
+) => {
   const task: ChatTask = {
     taskId: 'agent',
     toolUseId: 'tu-agent',
@@ -15,16 +22,13 @@ const mount = async () => {
     description: 'Explore the parser',
     status: 'running',
     startedAt: Date.now(),
+    ...over,
   };
   const env = await setup((server) => {
     server.handlers['chat.open'] = () => ({
       summary: summary('s', { live: true, status: 'idle' }),
       header: {},
-      items: [
-        user('u1', 'Find the bug'),
-        tool('agent', 'Agent', { description: 'Explore the parser' }),
-        text('a1', 'Found it'),
-      ],
+      items,
       tasks: [task],
       hasMore: false,
       seq: 1,
@@ -32,8 +36,6 @@ const mount = async () => {
     server.handlers['chat.timeline'] = () => ({ blocks: [] });
   });
   await env.app.chats.open('s');
-  env.app.chats.byId.get('s')!.view.turnScroll = new Map([['full-turn', 40]]);
-  env.app.chats.byId.get('s')!.conciseView.turnScroll = new Map([['concise-turn', 80]]);
   const rendered = render(ChatView, {
     context: env.context,
     props: { ref: { machineId: LOCAL, sessionId: 's' } },
@@ -67,8 +69,9 @@ describe('Turns view integration', () => {
     expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull();
     expect(composer.isConnected).toBe(true);
     expect(composer.textContent).toBe('Keep this draft');
-    expect(chat.conciseView.turnScroll).toEqual(new Map([['concise-turn', 80]]));
-    expect(chat.view.turnScroll).toEqual(new Map([['full-turn', 40]]));
+    // Turns' boxes are remembered in its own list memory; Chat's has none.
+    expect([...(chat.conciseView.turnScroll?.keys() ?? [])]).toEqual(['concise-turn:u1']);
+    expect(chat.view.turnScroll).toBeUndefined();
     await userEvent.click(within(switcher).getByRole('button', { name: 'Chat' }));
     expect(screen.getByRole('textbox', { name: 'Message' })).toBe(composer);
     expect(composer.getAttribute('aria-disabled')).toBe('false');
@@ -92,5 +95,36 @@ describe('Turns view integration', () => {
     );
     await waitFor(() => expect(app.chats.viewOf('s')).toBe('conversation'));
     await waitFor(() => expect(container.querySelector('[data-item-id="agent"]')).toBeTruthy());
+  });
+
+  it("reveals a finished agent's summary where Turns shows it, without leaving Turns", async () => {
+    const replies = Array.from({ length: 30 }, (_, i) => text(`r${i}`, `Step ${i}`));
+    const { app, container } = await mount(
+      { status: 'completed', endedAt: Date.now(), summary: 'The parser drops a token.' },
+      [
+        user('u1', 'Find the bug'),
+        ...replies,
+        tool('agent', 'Agent', { description: 'Explore the parser' }),
+        text('a1', 'Found it'),
+      ],
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Turns' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Show Explore the parser in the chat' }),
+    );
+    // Still Turns: its box scrolled to the summary, which is highlighted.
+    const summary = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('[data-concise-item="task-summary:agent"]');
+      expect(el?.dataset.flash).toBe('true');
+      return el!;
+    });
+    expect(app.chats.viewOf('s')).toBe('concise');
+    const box = summary.closest<HTMLElement>('[data-turn-scroll]')!;
+    expect(box.getAttribute('aria-label')).toBe('Replies to “Find the bug”');
+    expect(Number(summary.dataset.top)).toBeGreaterThan(0);
+    await waitFor(() => expect(box.scrollTop).toBe(Number(summary.dataset.top)));
+    expect(
+      container.querySelector('[data-row="concise-turn:u1"]')?.hasAttribute('data-flash'),
+    ).toBe(true);
   });
 });

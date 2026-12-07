@@ -52,10 +52,24 @@ export const LIVE_STATUSES: readonly ChatStatus[] = ['needsYou', 'working', 'idl
  */
 export type ListMemory = {
   heights: Map<string, number>;
-  turnScroll?: Map<string, number>;
   stick: boolean;
   anchor: { key: string; delta: number } | null;
+  /** Turns: each turn's own scroll box, by turn key (pruned to the turns there are). */
+  turnScroll?: Map<string, TurnScroll>;
+  /**
+   * Turns: the turn key each row key was last shown under. A turn keeps its key
+   * when an older page adds its prompt or earlier replies, or a reply streams in.
+   */
+  turnKeys?: Map<string, string>;
+  /** Turns: the finished tasks whose summary is open, by row key. */
+  openTasks?: Set<string>;
 };
+
+/**
+ * Where a Turns box is scrolled: following its newest reply (`stick`), or the
+ * reply at its top and how far past it (as the list's own anchor).
+ */
+export type TurnScroll = { stick: boolean; anchor: { key: string; delta: number } | null };
 type Schedule = (cb: () => void) => void;
 export type ChatsOptions = { schedule?: Schedule };
 
@@ -166,6 +180,7 @@ export class ChatState {
   );
   /** Message list geometry, kept while the chat is resident. */
   view: ListMemory = { heights: new Map(), stick: true, anchor: null };
+  /** The same for Turns, a list of its own. */
   conciseView: ListMemory = { heights: new Map(), stick: true, anchor: null };
   /** Bumped by `stickToBottom`: a shown message list jumps to the bottom (v1.1 §5). */
   stickRequests = $state(0);

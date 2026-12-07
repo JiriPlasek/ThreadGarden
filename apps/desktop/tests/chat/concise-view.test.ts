@@ -1,4 +1,4 @@
-﻿import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import MessageList from '../../src/lib/components/chat/MessageList.svelte';
 import { text, tool, user } from './fixtures';
@@ -34,8 +34,9 @@ describe('concise message list', () => {
     const items = Array.from({ length: 30 }, (_, i) =>
       user(`u${i}`, `Message ${i}`, { ts: at + i * 1000 }),
     );
+    // Each user message is a row of its own; the summary's box comes after u9.
     const memory = {
-      heights: new Map(items.map((item) => [`concise-turn:${item.id}`, 60])),
+      heights: new Map(items.map((item) => [item.id, 60])),
       stick: false,
       anchor: { key: 'task-summary:finished', delta: 0 },
     };
@@ -55,7 +56,7 @@ describe('concise message list', () => {
         },
       ],
     });
-    await waitFor(() => expect(container.querySelector('[data-viewport]')?.scrollTop).toBe(540));
+    await waitFor(() => expect(container.querySelector('[data-viewport]')?.scrollTop).toBe(600));
     expect(memory.anchor.key).toBe('task-summary:finished');
   });
 

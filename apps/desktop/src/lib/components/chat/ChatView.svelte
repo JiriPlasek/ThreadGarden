@@ -600,6 +600,8 @@
     sendError = null;
     try {
       const full = await scheduled.get(s.id);
+      // The message is edited in the composer, which only Chat shows.
+      await toConversation();
       if (!composer) return;
       beforeEdit ??= composer.current();
       await composer.load(full.text, full.images ?? []);
@@ -895,6 +897,15 @@
   const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
   /** This chat is shown as Turns: each turn condensed, nothing to send from. */
   const conciseShown = $derived(chats.viewOf(sessionId) === 'concise');
+  /**
+   * Shows the chat as Chat, then lets it render. What goes through the composer
+   * (Add to chat, editing a scheduled message) needs it: Turns and Timeline hide
+   * the composer and disable it, and a disabled composer takes nothing.
+   */
+  const toConversation = async (): Promise<void> => {
+    if (timelineShown || conciseShown) chats.setView(sessionId, 'conversation');
+    await tick();
+  };
   /** This chat's own panel; with none yet, the last choice. */
   const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), settings.lastPanel));
   const sidePanel = $derived<Side>(
@@ -1173,7 +1184,7 @@
    */
   const addToChat = async (snippet: ChatSnippet): Promise<void> => {
     if (chatHidden) workspace.activate(CHAT_TAB);
-    await tick();
+    await toConversation();
     await composer?.addSnippet(snippet);
   };
 
@@ -1181,10 +1192,10 @@
   const showAgent = async (toolUseId: string): Promise<void> => {
     const item = chat?.items.find((i) => i.kind === 'toolCall' && i.toolUseId === toolUseId);
     if (!item) return;
-    if (conciseShown) {
-      chats.setView(sessionId, 'conversation');
-      await tick();
-    }
+    // Turns shows a finished agent as its summary: that is revealed where it is.
+    // A running one, or any other call, is only in Chat.
+    if (conciseShown && list?.scrollToItem(item.id)) return;
+    if (conciseShown) await toConversation();
     list?.scrollToItem(item.id);
   };
 
