@@ -27,6 +27,7 @@ export const SHORTCUT_GROUPS = [
   'Composer',
   'Pickers',
   'Files',
+  'Git',
   'Editor',
   'Interface',
 ] as const;
@@ -585,7 +586,15 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Fold or unfold the block at the cursor',
   },
 
-  // Interface — ChatView (Activity and Files panels), AppShell (interface size), Resizable (column dividers).
+  // Git — the Git panel's commit box (CommitBox); its own keys act only where the focus is.
+  {
+    id: 'git-commit',
+    group: 'Git',
+    combos: [['Mod', 'Enter']],
+    description: "Commit the staged changes (in the Git panel's commit box)",
+  },
+
+  // Interface — ChatView (Activity, Files and Git panels), AppShell (interface size), Resizable (column dividers).
   {
     id: 'activity-toggle',
     group: 'Interface',
@@ -597,6 +606,12 @@ export const SHORTCUTS: readonly Shortcut[] = [
     group: 'Interface',
     combos: [['Mod', 'Shift', 'E']],
     description: "Show or hide the Files panel (the chat's folder and what it changed)",
+  },
+  {
+    id: 'git-toggle',
+    group: 'Interface',
+    combos: [['Mod', 'Shift', 'G']],
+    description: "Show or hide the Git panel (the chat's repository: changes, commits, branches)",
   },
   {
     id: 'scale-up',

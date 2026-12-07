@@ -7,6 +7,7 @@
   import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import FolderTreeIcon from '@lucide/svelte/icons/folder-tree';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import InboxIcon from '@lucide/svelte/icons/inbox';
   import InfoIcon from '@lucide/svelte/icons/info';
   import PauseIcon from '@lucide/svelte/icons/pause';
@@ -75,6 +76,9 @@
     onToggleActivity,
     filesOpen = false,
     onToggleFiles,
+    gitOpen = false,
+    onToggleGit,
+    gitNote,
     viewMode = 'conversation',
     onViewModeChange,
     onOpenMcp,
@@ -91,6 +95,11 @@
     /** The Files panel is shown (in the Activity panel's place). */
     filesOpen?: boolean;
     onToggleFiles?: () => void;
+    /** The Git panel is shown (in their place). */
+    gitOpen?: boolean;
+    onToggleGit?: () => void;
+    /** Why Git is off on the chat's machine ("Update Threadgarden on ‹machine› for Git."). */
+    gitNote?: string;
     viewMode?: 'conversation' | 'timeline';
     onViewModeChange?: (mode: 'conversation' | 'timeline') => void;
     /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
@@ -530,6 +539,21 @@
             {#if !isPhone}<ShortcutHint combos={shortcut('files-toggle').combos} />{/if}
           </DropdownMenu.Item>
         {/if}
+        {#if onToggleGit}
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            disabled={!!gitNote && !gitOpen}
+            title={gitNote}
+            aria-keyshortcuts={isPhone
+              ? undefined
+              : ariaKeyShortcuts(shortcut('git-toggle').combos)}
+            onSelect={onToggleGit}
+          >
+            <GitBranchIcon />
+            {gitOpen ? 'Hide Git' : 'Show Git'}
+            {#if !isPhone}<ShortcutHint combos={shortcut('git-toggle').combos} />{/if}
+          </DropdownMenu.Item>
+        {/if}
         {#if isPhone}
           <!-- The phone's header has room for one row: these live here. -->
           <DropdownMenu.Separator />
@@ -767,6 +791,17 @@
             onclick={onToggleFiles}
           >
             <FolderTreeIcon />
+          </IconButton>
+        {/if}
+        {#if onToggleGit}
+          <IconButton
+            label={gitNote ? `Git panel. ${gitNote}` : 'Git panel'}
+            shortcut={gitNote ? undefined : shortcut('git-toggle').combos[0]}
+            pressed={gitOpen}
+            unavailable={!!gitNote && !gitOpen}
+            onclick={onToggleGit}
+          >
+            <GitBranchIcon />
           </IconButton>
         {/if}
         <IconButton label="Copy resume command" onclick={copyResume}>

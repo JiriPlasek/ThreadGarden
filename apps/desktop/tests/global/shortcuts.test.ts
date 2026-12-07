@@ -68,6 +68,7 @@ describe('shortcut list', () => {
       'Composer',
       'Pickers',
       'Files',
+      'Git',
       'Editor',
       'Interface',
     ]);
