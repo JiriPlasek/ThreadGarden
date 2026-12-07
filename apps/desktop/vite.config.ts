@@ -70,5 +70,9 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['tests/**/*.test.ts'],
     setupFiles: ['tests/setup.ts'],
+    // Shared CI runners are several times slower than a desk PC, most of all at
+    // tests that import or render the whole app: 15 s there, as in the service.
+    // Locally the default 5 s still shows a test that got slow.
+    ...(process.env.CI ? { testTimeout: 15_000 } : {}),
   },
 });
