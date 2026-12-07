@@ -24,7 +24,8 @@ const loginWall = async (): Promise<string> => {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}/wobble/app.git`;
 };
 
-describe.skipIf(!hasGit)('fetch, pull and push', () => {
+// Each test runs git a dozen times or more; on a Windows runner that's 3–8 s, so 15 s is too tight.
+describe.skipIf(!hasGit)('fetch, pull and push', { timeout: 45_000 }, () => {
   it('fetches, then pulls a fast-forward', async () => {
     const { root, origin } = withOrigin();
     const other = cloneOf(origin);
