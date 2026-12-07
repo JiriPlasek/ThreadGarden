@@ -38,10 +38,12 @@ import {
   setBlameEffect,
 } from './blame';
 import { languageFor } from './languages';
+import { hunkActions } from './hunk-actions';
 import { createSaveKeys } from './save-keys';
 import { linesOf, type LineSelection } from './selection';
 import { editorHighlight, editorTheme } from './theme';
 import { vscodeKeys, withoutVsCodeKeys } from './vscode-keys';
+import type { HunkButtons } from '../git/hunks';
 
 export { Text };
 
@@ -424,6 +426,8 @@ export type DiffOptions = {
   layout: 'unified' | 'split';
   /** Add to chat (Alt+K, ⌥⌘K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
+  /** A git diff's hunk buttons, on the new side (`hunk-actions.ts`). */
+  hunks?: HunkButtons;
 };
 
 export type DiffHandle = {
@@ -445,6 +449,7 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
   const sideOf = (label: string, side: 'before' | 'after' = 'after'): Extension => [
     basics(),
     language ?? [],
+    side === 'after' && o.hunks ? hunkActions(o.hunks) : [],
     EditorState.readOnly.of(true),
     EditorView.contentAttributes.of({ 'aria-label': label }),
     EditorView.updateListener.of((u) => {
@@ -452,6 +457,12 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
     }),
     addToChatKeymap(() => onAddToChat),
   ];
+  /**
+   * Unchanged stretches fold away, except beside git's hunk buttons: the
+   * editor folds by its own diff, which can differ from git's (line endings,
+   * filters), and a button inside a fold would be gone.
+   */
+  const collapse = o.hunks && o.hunks.actions.length > 0 ? {} : { collapseUnchanged: COLLAPSE };
   if (o.layout === 'unified' || o.before === null) {
     const view = new EditorView({
       parent: o.parent,
@@ -467,7 +478,7 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
                 gutter: true,
                 syntaxHighlightDeletions: true,
                 highlightChanges: false,
-                collapseUnchanged: COLLAPSE,
+                ...collapse,
                 diffConfig: DIFF_CONFIG,
               }),
         ],
@@ -493,7 +504,7 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
     b: { doc: o.after, extensions: sideOf(`${o.name} now`, 'after') },
     gutter: true,
     highlightChanges: false,
-    collapseUnchanged: COLLAPSE,
+    ...collapse,
     diffConfig: DIFF_CONFIG,
   });
   // Merge views grow with their content; this one scrolls inside the tab.

@@ -8,6 +8,7 @@ import type { FileBlame } from '@threadgarden/protocol';
 import type { DiffOptions, EditorOptions } from '../../src/lib/editor/editor';
 import { definitionKeyOf } from '../../src/lib/editor/definition-keys';
 import { createSaveKeys } from '../../src/lib/editor/save-keys';
+import { hunkActionLabel } from '../../src/lib/git/hunks';
 
 export type FakeEditor = {
   options: EditorOptions;
@@ -164,6 +165,16 @@ const createDiff = async (o: DiffOptions) => {
   after.dataset.side = 'after';
   after.textContent = o.after;
   box.append(before, after);
+  // A git diff's hunk buttons, named as the real gutter names them (`hunk-actions.ts`).
+  for (const m of o.hunks?.marks ?? []) {
+    for (const a of o.hunks!.actions) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('aria-label', hunkActionLabel(a, m.line));
+      b.addEventListener('click', () => o.hunks!.onAction(m.index, a));
+      box.append(b);
+    }
+  }
   box.tabIndex = 0;
   box.addEventListener('keydown', (e) => {
     if (addToChatKey(e) && o.onAddToChat) {

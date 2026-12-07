@@ -9,6 +9,7 @@
   import FolderPlusIcon from '@lucide/svelte/icons/folder-plus';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import SearchIcon from '@lucide/svelte/icons/search';
+  import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
   import XIcon from '@lucide/svelte/icons/x';
   import { tick, untrack, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -37,6 +38,14 @@
   import { matchRows, type TreeRow } from '#lib/files/browser.svelte.js';
   import { UNREACHABLE, type FileProblem } from '#lib/files/file-doc.svelte.js';
   import { fileProblemText } from '#lib/files/messages.js';
+  import { gitStatusFor, markVisible } from '#lib/git/git-status.svelte.js';
+  import {
+    foldersWithChanges,
+    markTitle,
+    statusByPath,
+    TONE_CLASS,
+    type GitMarker,
+  } from '#lib/git/tree-status.js';
   import { baseName, joinPath, parentOf } from '#lib/files/paths.js';
   import { copyText } from '#lib/native.js';
   import { notSupportedText, RequestError } from '#lib/service/client.js';
@@ -116,6 +125,19 @@
     return () => f.stop();
   });
 
+  // Git status for the tree's marks (Git panel spec, "Files tree status"):
+  // the chat's shared store, kept fresh while the panel shows.
+  const gitStatus = $derived(gitStatusFor(workspace.key));
+  $effect(() => {
+    if (!live) return;
+    const key = workspace.key;
+    return untrack(() => markVisible(key));
+  });
+  /** Each changed file's mark, by its path in the chat's folder. */
+  const marks = $derived(statusByPath(gitStatus.status));
+  /** The folders with a change below them. */
+  const changedFolders = $derived(foldersWithChanges(gitStatus.status));
+
   // A turn ended: Claude may have changed files, so the lists catch up.
   let lastStatus: string | undefined;
   $effect(() => {
@@ -179,7 +201,9 @@
 
   const activePath = $derived.by(() => {
     const t = workspace.tabs.find((x) => x.id === workspace.active);
-    return t && t.kind !== 'chat' ? t.path : null;
+    // A git diff's path is the repository's: the tree's is the chat folder's.
+    void gitStatus.status;
+    return t && t.kind !== 'chat' ? workspace.chatPathOf(t) : null;
   });
 
   const focusRow = async (path: string): Promise<void> => {
@@ -684,7 +708,9 @@
   <ul aria-labelledby="files-{key}-{chat.sessionId}" class="pb-1">
     {#each shown as f (f.path)}
       {@const mark = MARKS[f.change]}
+      {@const git = marks.get(f.path)}
       {@const folder = parentOf(f.path)}
+      {@const gone = f.change === 'deleted' || git?.tone === 'deleted'}
       <li class="group flex items-center pr-1.5">
         <button
           type="button"
@@ -693,7 +719,9 @@
             activePath === f.path && 'bg-accent/40',
           )}
           title="{f.path} · {mark.label}"
-          aria-label="Changes to {f.path}, {mark.label.toLowerCase()}"
+          aria-label="Changes to {f.path}, {mark.label.toLowerCase()}{git?.letter
+            ? `, ${git.label.toLowerCase()} in git`
+            : ''}"
           onclick={() => onOpen({ kind: 'diff', path: f.path, source })}
         >
           <span
@@ -703,12 +731,13 @@
             )}
             aria-hidden="true">{mark.letter}</span
           >
-          <FileTypeIcon path={f.path} class={cn(f.change === 'deleted' && 'opacity-70')} />
-          <span class={cn('shrink-0', f.change === 'deleted' && 'line-through opacity-70')}
-            >{baseName(f.path)}</span
-          >
+          <FileTypeIcon path={f.path} class={cn(gone && 'opacity-70')} />
+          <span class={cn('shrink-0', gone && 'line-through opacity-70')}>{baseName(f.path)}</span>
           {#if folder}
             <span class="text-muted-foreground min-w-0 truncate text-[0.6875rem]">{folder}</span>
+          {/if}
+          {#if git?.letter}
+            {@render gitMark(git)}
           {/if}
         </button>
         {#if f.change !== 'deleted'}
@@ -733,6 +762,21 @@
       >{showAll.has(key) ? 'Show less' : `Show all ${list.length}`}</button
     >
   {/if}
+{/snippet}
+
+<!-- A file's git mark at the right of its row: its letter, or a warning for a conflict. -->
+{#snippet gitMark(m: GitMarker)}
+  <span
+    data-git-mark
+    class={cn(
+      'ml-auto flex min-w-3 shrink-0 justify-center pl-1 font-mono text-[0.6875rem] font-semibold',
+      TONE_CLASS[m.tone],
+    )}
+    title={markTitle(m)}
+    aria-hidden="true"
+  >
+    {#if m.conflicted}<TriangleAlertIcon class="size-3" />{:else}{m.letter}{/if}
+  </span>
 {/snippet}
 
 {#snippet section(
@@ -988,9 +1032,19 @@
           {#each shownRows as r (r.type === 'entry' ? r.path : r.key)}
             {#if r.type === 'entry'}
               {@const renaming = editing?.mode === 'rename' && editing.path === r.path}
+              {@const mark = marks.get(r.path)}
+              {@const dot = !mark && r.kind !== 'file' && changedFolders.has(r.path)}
               <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <!-- The git status is part of the row's name (its mark is only seen). -->
               <li
                 role="treeitem"
+                aria-label={renaming
+                  ? undefined
+                  : mark?.letter
+                    ? `${r.name}, ${mark.label.toLowerCase()}`
+                    : dot
+                      ? `${r.name}, has changes`
+                      : undefined}
                 aria-level={r.depth + 1}
                 aria-expanded={r.kind === 'file' ? undefined : r.expanded}
                 aria-selected={activePath === r.path}
@@ -1001,7 +1055,7 @@
                   'hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:ring-ring/50 flex h-6 cursor-default items-center gap-1 rounded-sm pr-2 text-xs outline-none select-none focus-visible:ring-2 focus-visible:ring-inset',
                   activePath === r.path && 'bg-accent text-accent-foreground',
                   menuRow === r.path && 'ring-ring ring-1 ring-inset',
-                  r.ignored && 'opacity-60',
+                  (r.ignored || mark?.dim) && 'opacity-60',
                 )}
                 style:padding-left="{0.25 + r.depth * 0.875}rem"
                 onclick={() => void activate(r)}
@@ -1021,7 +1075,19 @@
                 {#if renaming}
                   {@render nameField(`New name for ${r.name}`)}
                 {:else}
-                  <span class="min-w-0 truncate">{r.name}</span>
+                  <span class={cn('min-w-0 truncate', mark?.tone === 'deleted' && 'line-through')}
+                    >{r.name}</span
+                  >
+                  {#if mark?.letter}
+                    {@render gitMark(mark)}
+                  {:else if dot}
+                    <span
+                      data-git-dot
+                      class="ml-auto size-1.5 shrink-0 rounded-full bg-amber-600 dark:bg-amber-300"
+                      title="Has changes"
+                      aria-hidden="true"
+                    ></span>
+                  {/if}
                 {/if}
               </li>
               {#if renaming && editProblem}

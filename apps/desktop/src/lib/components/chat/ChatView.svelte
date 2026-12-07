@@ -40,9 +40,8 @@
     supportsShell,
   } from '#lib/projects.js';
   import GitPanel from '#lib/components/vcs/GitPanel.svelte';
-  import type { GitDiffTarget } from '#lib/components/vcs/changes.js';
+  import type { GitDiffTarget } from '#lib/files/diff-source.js';
   import { gitUnsupportedText } from '#lib/git/git-client.js';
-  import type { BaselineSource } from '@threadgarden/protocol';
   import { copyText, isPhone, openProjectFile, revealProjectItem } from '#lib/native.js';
   import { RequestError } from '#lib/service/client.js';
   import type { ResumeCheck } from '#lib/state/chats.svelte.js';
@@ -65,6 +64,7 @@
   import { minSize, type Group } from '#lib/state/layout.svelte.js';
   import {
     CHAT_TAB,
+    gitDiffTab,
     type LineRange,
     type NewTab,
     type WorkspaceTab,
@@ -1062,8 +1062,7 @@
    * the repository's top. The diff tabs read those sources from `git.diff`.
    */
   const openGitDiff = (d: GitDiffTarget): void => {
-    // The diff tabs' source type gains the git sources with the git diff tabs.
-    openTab({ kind: 'diff', path: d.path, source: d.source as unknown as BaselineSource });
+    openTab(gitDiffTab(d));
   };
 
   /**
@@ -1403,11 +1402,10 @@
     {:else if t.kind === 'diff'}
       {@const diff = workspace.diff(t.id)}
       {#if diff}
-        {@const path = t.path}
         <DiffTab
           doc={diff}
           {machineName}
-          onOpenFile={() => openTab({ kind: 'file', path })}
+          onOpenFile={(path) => openTab({ kind: 'file', path })}
           onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
         />
       {/if}

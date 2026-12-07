@@ -11,7 +11,9 @@
   import { dragScroll } from '#lib/actions/drag-scroll.js';
   import type { TabDrag } from '#lib/layout/tab-drag.svelte.js';
   import { isPhone } from '#lib/native.js';
+  import { diffSourceText, isGitSource } from '#lib/files/diff-source.js';
   import { tabLabels } from '#lib/files/paths.js';
+  import { gitStatusFor } from '#lib/git/git-status.svelte.js';
   import { shortcut } from '#lib/shortcuts.js';
   import type { Edge } from '#lib/state/layout.svelte.js';
   import { CHAT_TAB, type Workspace, type WorkspaceTab } from '#lib/state/workspaces.svelte.js';
@@ -55,13 +57,23 @@
   const groups = $derived(layout.groups);
   const grouped = $derived(groupId !== null && !isPhone);
 
-  const labels = $derived(
-    tabLabels(workspace.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [t.path]))),
-  );
+  /** The path a tab is named by: in the chat's folder (a git diff's too, when it is there). */
+  const shownPath = (t: Exclude<WorkspaceTab, { kind: 'chat' }>): string =>
+    workspace.chatPathOf(t) ?? t.path;
+  const gitStatus = $derived(gitStatusFor(workspace.key));
+  const labels = $derived.by(() => {
+    // A git diff's name follows where git says the chat's folder is.
+    void gitStatus.status;
+    return tabLabels(workspace.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [shownPath(t)])));
+  });
   const labelOf = (t: WorkspaceTab): string =>
-    t.kind === 'chat' ? 'Chat' : (labels.get(t.path) ?? t.path);
+    t.kind === 'chat' ? 'Chat' : (labels.get(shownPath(t)) ?? t.path);
   const nameOf = (t: WorkspaceTab): string =>
-    t.kind === 'diff' ? `Changes to ${labelOf(t)}` : labelOf(t);
+    t.kind !== 'diff'
+      ? labelOf(t)
+      : isGitSource(t.source)
+        ? `Changes to ${labelOf(t)}, ${diffSourceText(t.source).toLowerCase()}`
+        : `Changes to ${labelOf(t)}`;
 
   let tablist = $state<HTMLDivElement | null>(null);
 
@@ -233,7 +245,7 @@
                 title={t.kind === 'chat'
                   ? 'The chat'
                   : t.kind === 'diff'
-                    ? `${t.path} · ${t.source === 'sinceStart' ? 'since this chat started' : 'edited in this chat'}`
+                    ? `${t.path} · ${diffSourceText(t.source).toLowerCase()}`
                     : t.path}
                 class={cn(
                   'focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset',

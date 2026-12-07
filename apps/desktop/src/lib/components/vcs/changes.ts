@@ -6,19 +6,8 @@
 import type { GitEntry, GitFileState, GitStatus } from '@threadgarden/protocol';
 import type { Question } from '../../files/file-doc.svelte';
 
-/**
- * Where a diff tab opened from the Git panel reads from (the diff tabs' git
- * sources): the worktree against the index, the index against HEAD, or a
- * commit against its first parent.
- */
-export type GitDiffSource = 'git:unstaged' | 'git:staged' | `git:commit:${string}`;
-
-/**
- * A diff the Git panel opens (`openGitDiff`): `path` relative to the
- * repository's top (`git.diff`'s), `orig` a renamed file's earlier path in a
- * commit.
- */
-export type GitDiffTarget = { path: string; orig?: string; source: GitDiffSource };
+/** The diff tabs' git sources, and a diff the Git panel opens (`openGitDiff`). */
+export type { GitDiffSource, GitDiffTarget } from '../../files/diff-source';
 
 /** Which list a change is in: unstaged (the worktree) or staged (the index). */
 export type GitSide = 'unstaged' | 'staged';

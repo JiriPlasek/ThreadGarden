@@ -4,8 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GIT_KEY } from '../../src/lib/state/settings.svelte';
 import { renderChat } from '../files/chat-harness';
-import { resetFakes } from '../files/fake-editor';
+import { diffs, resetFakes } from '../files/fake-editor';
 import { GitStub } from '../git/stub';
+import { list } from './harness';
 
 vi.mock('../../src/lib/editor/load', () => import('../files/fake-editor'));
 vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
@@ -87,6 +88,53 @@ describe('the Git panel in a chat', () => {
     await ctrlShiftG();
     await new Promise((r) => setTimeout(r, 20));
     expect(gitPanel()).toBeNull();
+  });
+
+  it("a change, a conflict or a history file opens its git diff tab, by the repository's path, in a subfolder chat", async () => {
+    // The chat's folder is `app` in its repository.
+    const stub = new GitStub({
+      chatPrefix: 'app',
+      files: { 'app/a.ts': 'a\n', 'app/c.ts': 'c\n', 'app/h.ts': 'h\n' },
+    });
+    const sha = stub.commitFiles({ 'app/h.ts': 'h\nmore\n' }, 'Grow h');
+    stub.write('app/a.ts', 'a\nb\n');
+    stub.startMerge({ ref: 'feature', conflicts: ['app/c.ts'] });
+    const env = await renderChat({ capabilities: ['remote', FILES_CAPABILITY, GIT_CAPABILITY] });
+    stub.serve(env.server);
+    const { workspace } = env;
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const drawn = () => diffs.filter((d) => !d.destroyed).at(-1)?.options;
+    await user.click(screen.getByRole('button', { name: 'Git panel' }));
+
+    // A change: the unstaged diff, shown by its path in the chat's folder.
+    const unstaged = await waitFor(() =>
+      within(list('Unstaged')).getByRole('button', { name: /^a\.ts,/ }),
+    );
+    await user.click(unstaged);
+    await waitFor(() => expect(workspace.active).toBe('diff:git:unstaged:app/a.ts'));
+    expect(screen.getByRole('tab', { name: 'Changes to a.ts, unstaged' })).toBeTruthy();
+    await waitFor(() => expect(drawn()?.after).toBe('a\nb\n'));
+    expect(drawn()?.before).toBe('a\n');
+    expect(stub.calls('git.diff').at(-1)).toEqual({ sessionId: 's1', path: 'app/a.ts' });
+
+    // A conflict, from the bar of the merge in progress.
+    await user.click(within(gitPanel()!).getByRole('button', { name: 'c.ts' }));
+    await waitFor(() => expect(workspace.active).toBe('diff:git:unstaged:app/c.ts'));
+    expect(screen.getByRole('tab', { name: 'Changes to c.ts, unstaged' })).toBeTruthy();
+
+    // A file of a commit in History.
+    await user.click(within(gitPanel()!).getByRole('button', { name: /^History/ }));
+    await user.click(await within(gitPanel()!).findByRole('button', { name: /^Commit .*Grow h/ }));
+    const files = await within(gitPanel()!).findByRole('list', {
+      name: `Files in ${sha.slice(0, 7)}`,
+    });
+    await user.click(within(files).getByRole('button', { name: /^h\.ts,/ }));
+    await waitFor(() => expect(workspace.active).toBe(`diff:git:commit:${sha}:app/h.ts`));
+    expect(
+      screen.getByRole('tab', { name: `Changes to h.ts, commit ${sha.slice(0, 7)}` }),
+    ).toBeTruthy();
+    await waitFor(() => expect(drawn()?.after).toBe('h\nmore\n'));
+    expect(stub.calls('git.diff').at(-1)).toMatchObject({ path: 'app/h.ts', commit: sha });
   });
 
   it('the keyboard help lists the panel key and Ctrl+Enter to commit', async () => {

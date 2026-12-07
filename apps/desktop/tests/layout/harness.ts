@@ -8,6 +8,7 @@ import {
   type Project,
 } from '@threadgarden/protocol';
 import { expect, vi } from 'vitest';
+import { gitStatuses, wireGit } from '../../src/lib/git/git-status.svelte';
 import { ServiceClient } from '../../src/lib/service/client';
 import { AgentsState } from '../../src/lib/state/agents.svelte';
 import { AnalyticsState } from '../../src/lib/state/analytics.svelte';
@@ -34,7 +35,6 @@ import { UsageAccounts } from '../../src/lib/state/usage-accounts.svelte';
 import { UsageStore } from '../../src/lib/state/usage.svelte';
 import { YourTurnState } from '../../src/lib/state/your-turn.svelte';
 import { WorkspacesState, wireWorkspaces } from '../../src/lib/state/workspaces.svelte';
-import { gitStatuses, wireGit } from '../../src/lib/git/git-status.svelte';
 import { FakeServer, routedImpl } from '../service/fake-ws';
 
 /** This PC's machine id, as the harness's local fake service says in `hello`. */
