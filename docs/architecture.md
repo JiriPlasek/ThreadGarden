@@ -451,7 +451,10 @@ service and the UI; the service validates every request.
   in Codex / Claude only with `continuation`, and Rename, Delete, New file and
   New folder in the Files tree only with `files-manage` (0.15.2, no protocol
   bump; an older machine shows them disabled with "Update Threadgarden on
-  ‹machine› to rename and delete files."). A worker in
+  ‹machine› to rename and delete files."), and the Git panel and the Files
+  tree's git markers only with `git` (0.16.0, no protocol bump; an older
+  machine shows the panel's icon disabled with "Update Threadgarden on
+  ‹machine› for Git."). A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
   as Windows (WSL). `machine.arch` (optional too) says `x64` or `arm64`: the
@@ -1636,6 +1639,36 @@ Desktop only: the phone shows no blame.
   toggle says "Update Threadgarden on ‹machine› for blame"; a file with
   `noBlame` (or a failure) says why there. The phone's core refuses
   `files.blame`.
+
+## Git in a chat
+
+A Fork-like Git panel per chat, and git status markers in the Files tree
+(0.16.0; the `git` capability, no protocol bump; design
+`docs/superpowers/specs/2026-12-07-git-panel-design.md`, plan
+`docs/superpowers/plans/2026-12-07-git-panel.md`). The protocol
+(`packages/protocol/src/git.ts`) has `git.status`, `.stage`, `.unstage`,
+`.discard`, `.diff`, `.applyHunk`, `.commit`, `.branches`, `.checkout`,
+`.createBranch`, `.deleteBranch`, `.fetch`, `.pull`, `.push`, `.log`,
+`.show`, `.stash`, `.stashList`, `.stashApply`, `.stashDrop`, `.continue` and
+`.abort`, all on the repository that holds the chat's folder, with paths
+relative to its top (`GitStatus.chatPrefix` is where the chat's folder is; a
+change outside it is "Elsewhere in the repository"). Errors: `GIT_ERRORS`
+(`NOT_A_REPO`, `STALE`, `HOOK_FAILED`, `DIRTY`, `AUTH`, `DIVERGED`, `LOCKED`,
+`GIT_FAILED` with git's own words), and `OUTSIDE_PROJECT` and `TRASH_FAILED`
+as `files.*` has them. A hunk is named by its ranges and the sha1 of its
+lines, so a hunk of a file that changed since is `STALE`, never applied
+somewhere else. The service sends `git.changed` when HEAD, the index or the
+refs change, and after its own writes. The phone's core refuses every
+`git.*` method (the phone asks the chat's machine). In the app,
+`lib/git/git-client.ts` makes the calls for one chat (`gitClient(conn,
+sessionId)`), and `lib/git/git-status.svelte.ts` keeps each chat's status,
+shared by the Git panel and the Files tree (`gitStatusFor(chatKey)`): one
+request at a time (one more after it, however many were asked), asked again
+while a panel shows it (`markVisible`) on `git.changed`, on `files.changed`
+once the notices settle (300 ms), when one of the agent's tool calls that
+can write ends, when a turn ends, on the window's focus, and every 10 s
+(skipped while a request runs). No recursive watch of the worktree. The
+app's tests run against an in-memory repository, `tests/git/stub.ts`.
 
 ## Claude in Threadgarden
 
