@@ -1,7 +1,10 @@
 /** `git.changed`: the repositories the panels use are watched for HEAD, index and ref changes. */
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { Repo } from '../../src/vcs/repo.js';
 import { RepoWatches } from '../../src/vcs/watch.js';
+import { untilWatchLive } from '../watch-live.js';
 import { commitFiles, hasGit, makeRepo, open, put, sh, tmpProject } from './helpers.js';
 
 const made: RepoWatches[] = [];
@@ -29,6 +32,22 @@ const until = async (check: () => boolean, ms = 8000): Promise<void> => {
 /** Lets file events that are already on their way arrive and settle. */
 const settle = () => new Promise((r) => setTimeout(r, 300));
 
+/**
+ * Waits until the watches are live, then for the poke's own events to pass,
+ * and clears what was sent. It pokes the folder watched last: a main work
+ * tree's refs (its branch, rewritten as it is), or a linked one's own git
+ * folder (its HEAD, alike).
+ */
+const live = async (repo: Repo, sent: string[], heard: () => boolean): Promise<void> => {
+  const file =
+    repo.gitDir === repo.commonDir
+      ? path.join(repo.commonDir, 'refs', 'heads', 'main')
+      : path.join(repo.gitDir, 'HEAD');
+  await untilWatchLive(() => writeFileSync(file, readFileSync(file)), heard);
+  await settle();
+  sent.length = 0;
+};
+
 describe.skipIf(!hasGit)('RepoWatches', () => {
   it('tells every chat on the repository when a commit lands outside the service', async () => {
     const root = makeRepo({ 'a.txt': 'a\n' });
@@ -36,8 +55,7 @@ describe.skipIf(!hasGit)('RepoWatches', () => {
     const { w, sent } = watches();
     w.note('s1', repo);
     w.note('s2', repo);
-    await settle();
-    sent.length = 0;
+    await live(repo, sent, () => sent.includes('s1') && sent.includes('s2'));
     commitFiles(root, { 'a.txt': 'b\n' });
     await until(() => sent.includes('s1') && sent.includes('s2'));
   });
@@ -47,8 +65,7 @@ describe.skipIf(!hasGit)('RepoWatches', () => {
     const repo = await open(root);
     const { w, sent } = watches();
     w.note('s1', repo);
-    await settle();
-    sent.length = 0;
+    await live(repo, sent, () => sent.length > 0);
     put(root, 'a.txt', 'b\n');
     sh(root, 'add', 'a.txt');
     await until(() => sent.length > 0);
@@ -64,9 +81,9 @@ describe.skipIf(!hasGit)('RepoWatches', () => {
     sh(root, 'worktree', 'add', '-q', '-b', 'side', wt);
     const { w, sent } = watches();
     w.note('below', await open(path.join(root, 'sub')));
-    w.note('tree', await open(wt));
-    await settle();
-    sent.length = 0;
+    const tree = await open(wt);
+    w.note('tree', tree);
+    await live(tree, sent, () => sent.includes('tree'));
     commitFiles(root, { 'sub/a.txt': 'b\n' });
     await until(() => sent.includes('below'));
     await settle();
@@ -84,10 +101,10 @@ describe.skipIf(!hasGit)('RepoWatches', () => {
     sh(root, 'worktree', 'add', '-q', '-b', 'two', two);
     const { w, sent } = watches();
     w.note('one', await open(one));
-    w.note('two', await open(two));
+    const second = await open(two);
+    w.note('two', second);
     expect(w.size).toBe(2);
-    await settle();
-    sent.length = 0;
+    await live(second, sent, () => sent.includes('two'));
     put(two, 'a.txt', 'b\n');
     sh(two, 'add', 'a.txt');
     await until(() => sent.includes('two'));

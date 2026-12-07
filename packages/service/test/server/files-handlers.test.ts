@@ -31,6 +31,7 @@ import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { eventually, TestClient } from '../e2e/ws-client.js';
 import { commitAll, hasGit, initRepo, put, tmpProject } from '../files/helpers.js';
+import { PROBE, untilWatchLive, writer } from '../watch-live.js';
 import { DatabaseSync } from 'node:sqlite';
 
 let dir: string;
@@ -65,6 +66,19 @@ const start = async (adapter: FakeAdapter) => {
   });
   return svc;
 };
+
+/** The `files.changed` notice `c` got for `rel` (of chat `sessionId`), if any. */
+const noticeOf = (c: TestClient, rel: string, sessionId = 'chat-1') =>
+  c.events.find(
+    (e) =>
+      e.event === 'files.changed' &&
+      (e.data as { sessionId: string; path: string }).sessionId === sessionId &&
+      (e.data as { path: string }).path === rel,
+  );
+
+/** Waits until `c`'s watch of the chat folder `root` is live: it hears of `PROBE` there (watched too). */
+const live = (c: TestClient, root: string, sessionId = 'chat-1') =>
+  untilWatchLive(writer(join(root, PROBE)), () => !!noticeOf(c, PROBE, sessionId));
 
 const connect = async (s: ServiceHandle): Promise<TestClient> => {
   const c = await TestClient.connect(s.port, s.token);
@@ -320,13 +334,10 @@ describe('files.* in the service', () => {
     const s = await start(adapter);
     const watcher = await connect(s);
     const other = await connect(s);
-    await watcher.call('files.watch', { sessionId: 'chat-1', paths: ['a.ts'] });
+    await watcher.call('files.watch', { sessionId: 'chat-1', paths: ['a.ts', PROBE] });
+    await live(watcher, root);
     writeFileSync(file, '22');
-    const event = await eventually(
-      () => watcher.events.find((e) => e.event === 'files.changed'),
-      10_000,
-    );
-    expect(event?.data).toMatchObject({ sessionId: 'chat-1', path: 'a.ts' });
+    await eventually(() => noticeOf(watcher, 'a.ts'), 10_000);
     expect(other.events.filter((e) => e.event === 'files.changed')).toEqual([]);
   });
 
@@ -336,10 +347,10 @@ describe('files.* in the service', () => {
     const adapter = new FakeAdapter();
     withChat(adapter, 'chat-1', root);
     const c = await connect(await start(adapter));
-    await c.call('files.watch', { sessionId: 'chat-1', paths: [], changed: ['a.ts'] });
+    await c.call('files.watch', { sessionId: 'chat-1', paths: [], changed: ['a.ts', PROBE] });
+    await live(c, root);
     writeFileSync(file, '22');
-    const event = await eventually(() => c.events.find((e) => e.event === 'files.changed'), 10_000);
-    expect(event?.data).toMatchObject({ sessionId: 'chat-1', path: 'a.ts' });
+    await eventually(() => noticeOf(c, 'a.ts'), 10_000);
   });
 
   it('stops telling about an archived chat’s files', async () => {
@@ -351,7 +362,7 @@ describe('files.* in the service', () => {
     const c = await connect(await start(adapter));
     // Watched by chat-1 first: its notice would come first.
     await c.call('files.watch', { sessionId: 'chat-1', paths: ['a.ts'] });
-    await c.call('files.watch', { sessionId: 'chat-2', paths: ['a.ts'] });
+    await c.call('files.watch', { sessionId: 'chat-2', paths: ['a.ts', PROBE] });
     await eventually(async () => {
       const r = await c.call<{ updated: number }>('chat.setBucket', {
         sessionIds: ['chat-1'],
@@ -359,15 +370,9 @@ describe('files.* in the service', () => {
       });
       return r.updated === 1;
     }, 10_000);
+    await live(c, root, 'chat-2');
     writeFileSync(file, '22');
-    await eventually(
-      () =>
-        c.events.find(
-          (e) =>
-            e.event === 'files.changed' && (e.data as { sessionId: string }).sessionId === 'chat-2',
-        ),
-      10_000,
-    );
+    await eventually(() => noticeOf(c, 'a.ts', 'chat-2'), 10_000);
     expect(
       c.events.filter(
         (e) =>
