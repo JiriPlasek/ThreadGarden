@@ -37,10 +37,20 @@ const icon = (a: HunkAction): SVGElement => {
   return svg;
 };
 
+/** Whether a click's action is still running: every button of the view waits. */
+type Busy = { on: boolean };
+
+const setDisabled = (view: EditorView, on: boolean): void => {
+  for (const b of view.dom.querySelectorAll<HTMLButtonElement>('button.cm-hunk-button')) {
+    b.disabled = on;
+  }
+};
+
 class HunkMarker extends GutterMarker {
   constructor(
     readonly mark: HunkMark,
     readonly o: HunkButtons,
+    readonly busy: Busy,
   ) {
     super();
   }
@@ -67,15 +77,28 @@ class HunkMarker extends GutterMarker {
       b.title = hunkActionTitle(a);
       b.setAttribute('aria-label', hunkActionLabel(a, this.mark.line));
       b.append(icon(a));
+      // Drawn again while an action runs (scrolled into view): it waits too.
+      b.disabled = this.busy.on;
       // The view is read-only: the click mustn't move a cursor or take the focus away.
       b.addEventListener('mousedown', (e) => e.preventDefault());
       b.addEventListener('click', (e) => {
         e.preventDefault();
-        // Every hunk waits until the diff comes back (it draws the buttons again).
-        for (const other of view.dom.querySelectorAll<HTMLButtonElement>('.cm-hunk-button')) {
-          other.disabled = true;
+        if (this.busy.on) return;
+        // Every hunk waits until the action settles: done, refused, or a confirm cancelled.
+        this.busy.on = true;
+        setDisabled(view, true);
+        let done: void | Promise<void>;
+        try {
+          done = this.o.onAction(this.mark.index, a);
+        } catch {
+          done = undefined;
         }
-        this.o.onAction(this.mark.index, a);
+        void Promise.resolve(done)
+          .catch(() => {})
+          .finally(() => {
+            this.busy.on = false;
+            setDisabled(view, false);
+          });
       });
       box.append(b);
     }
@@ -178,6 +201,7 @@ const hearButtons = ViewPlugin.fromClass(
  */
 export const hunkActions = (o: HunkButtons): Extension => {
   if (o.actions.length === 0 || o.marks.length === 0) return [];
+  const busy: Busy = { on: false };
   return [
     gutter({
       class: 'cm-hunk-gutter',
@@ -186,7 +210,7 @@ export const hunkActions = (o: HunkButtons): Extension => {
         return RangeSet.of(
           o.marks
             .filter((m) => m.line >= 1 && m.line <= doc.lines)
-            .map((m) => new HunkMarker(m, o).range(doc.line(m.line).from)),
+            .map((m) => new HunkMarker(m, o, busy).range(doc.line(m.line).from)),
           true,
         );
       },

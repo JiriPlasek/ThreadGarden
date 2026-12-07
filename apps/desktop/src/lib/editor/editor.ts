@@ -457,6 +457,12 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
     }),
     addToChatKeymap(() => onAddToChat),
   ];
+  /**
+   * Unchanged stretches fold away, except beside git's hunk buttons: the
+   * editor folds by its own diff, which can differ from git's (line endings,
+   * filters), and a button inside a fold would be gone.
+   */
+  const collapse = o.hunks && o.hunks.actions.length > 0 ? {} : { collapseUnchanged: COLLAPSE };
   if (o.layout === 'unified' || o.before === null) {
     const view = new EditorView({
       parent: o.parent,
@@ -472,7 +478,7 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
                 gutter: true,
                 syntaxHighlightDeletions: true,
                 highlightChanges: false,
-                collapseUnchanged: COLLAPSE,
+                ...collapse,
                 diffConfig: DIFF_CONFIG,
               }),
         ],
@@ -498,7 +504,7 @@ export const createDiff = async (o: DiffOptions): Promise<DiffHandle> => {
     b: { doc: o.after, extensions: sideOf(`${o.name} now`, 'after') },
     gutter: true,
     highlightChanges: false,
-    collapseUnchanged: COLLAPSE,
+    ...collapse,
     diffConfig: DIFF_CONFIG,
   });
   // Merge views grow with their content; this one scrolls inside the tab.

@@ -17,6 +17,7 @@
   import { fileProblemText } from '#lib/files/messages.js';
   import { gitProblemText } from '#lib/git/git-client.js';
   import { GitDiffDoc } from '#lib/git/git-diff-doc.svelte.js';
+  import { GIT_UNSUPPORTED } from '#lib/git/git-status.svelte.js';
   import { hunkMarks, lineCount, type HunkButtons } from '#lib/git/hunks.js';
   import { parentOf } from '#lib/files/paths.js';
   import { copyText, isPhone } from '#lib/native.js';
@@ -115,6 +116,8 @@
       if (d?.binary) return "This file isn't text, so its changes can't be shown.";
       if (d?.tooLarge) return 'This file is too large to show its changes here.';
       if (same && modeChange) return `Only the file mode changed: ${modeChange}.`;
+      if (same && d && d.oldMode === null && d.newMode !== null) return 'Empty file added.';
+      if (same && d && d.newMode === null && d.oldMode !== null) return 'Empty file deleted.';
       return null;
     }
     const f = doc as DiffDoc;
@@ -304,7 +307,9 @@
         <p class="text-muted-foreground max-w-sm text-sm" role="alert">
           {problemText(doc.error)}
         </p>
-        <button type="button" class={barButton} onclick={() => void doc.load()}>Try again</button>
+        {#if doc.error.code !== GIT_UNSUPPORTED}
+          <button type="button" class={barButton} onclick={() => void doc.load()}>Try again</button>
+        {/if}
       </div>
     {:else if note}
       <div class="flex h-full items-center justify-center p-6 text-center">

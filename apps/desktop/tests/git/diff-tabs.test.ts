@@ -2,7 +2,7 @@ import { GIT_ERRORS } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { diffSourceText, isGitSource } from '../../src/lib/files/diff-source';
 import { GitDiffDoc } from '../../src/lib/git/git-diff-doc.svelte';
-import { GitStatuses } from '../../src/lib/git/git-status.svelte';
+import { GitStatuses, gitStatuses } from '../../src/lib/git/git-status.svelte';
 import { WORKSPACES_KEY, WorkspacesState, gitDiffTab } from '../../src/lib/state/workspaces.svelte';
 import { fakeApi } from '../files/fake-api';
 import { GitStub } from './stub';
@@ -137,7 +137,7 @@ describe('git diff tabs in a chat workspace', () => {
     ]);
   });
 
-  it("doesn't watch or move them with the tree: their paths are the repository's", async () => {
+  it("doesn't watch them, nor move them before git says where the chat's folder is", async () => {
     const { ws, calls } = make();
     const w = ws.of(CHAT);
     w.open({ kind: 'file', path: 'a.ts' });
@@ -150,6 +150,64 @@ describe('git diff tabs in a chat workspace', () => {
     const move = w.movePaths('app', 'pp');
     expect('blocked' in move).toBe(false);
     expect(w.tabs.some((t) => t.id === g)).toBe(true);
+  });
+
+  /** The chat `CHAT` in folder `app` of its repository, as `git.status` says. */
+  const inApp = async () => {
+    const stub = new GitStub({ chatPrefix: 'app', files: { 'app/src/a.ts': twenty } });
+    gitStatuses.of(CHAT).status = await stub.api.request('git.status', { sessionId: 's1' });
+    return () => gitStatuses.keep([]);
+  };
+
+  it('an unstaged diff follows a rename in the Files tree; staged and commit ones stay', async () => {
+    const done = await inApp();
+    const { ws } = make();
+    const w = ws.of(CHAT);
+    w.openGitDiff({ path: 'app/src/a.ts', source: 'git:unstaged' });
+    w.openGitDiff({ path: 'app/src/a.ts', source: 'git:staged' });
+    w.openGitDiff({ path: 'app/src/a.ts', source: 'git:commit:abc1234' });
+    w.openGitDiff({ path: 'lib/b.ts', source: 'git:unstaged' });
+    const move = w.movePaths('src', 'source');
+    expect('blocked' in move).toBe(false);
+    expect(w.tabs.map((t) => t.id)).toEqual([
+      'chat',
+      'diff:git:unstaged:app/source/a.ts',
+      'diff:git:staged:app/src/a.ts',
+      'diff:git:commit:abc1234:app/src/a.ts',
+      'diff:git:unstaged:lib/b.ts',
+    ]);
+    const moved = w.diff('diff:git:unstaged:app/source/a.ts') as GitDiffDoc;
+    expect(moved).toBeInstanceOf(GitDiffDoc);
+    expect(moved.path).toBe('app/source/a.ts');
+    done();
+  });
+
+  it('an unstaged diff closes when the Files tree deletes its file; staged and commit ones stay', async () => {
+    const done = await inApp();
+    const { ws } = make();
+    const w = ws.of(CHAT);
+    w.openGitDiff({ path: 'app/src/a.ts', source: 'git:unstaged' });
+    w.openGitDiff({ path: 'app/src/a.ts', source: 'git:staged' });
+    w.openGitDiff({ path: 'app/src/a.ts', source: 'git:commit:abc1234' });
+    w.closePaths('src');
+    expect(w.tabs.map((t) => t.id)).toEqual([
+      'chat',
+      'diff:git:staged:app/src/a.ts',
+      'diff:git:commit:abc1234:app/src/a.ts',
+    ]);
+    done();
+  });
+
+  it("names a git diff's file by its path in the chat's folder", async () => {
+    const done = await inApp();
+    const { ws } = make();
+    const w = ws.of(CHAT);
+    w.openGitDiff({ path: 'app/src/a.ts', source: 'git:staged' });
+    w.openGitDiff({ path: 'lib/b.ts', source: 'git:staged' });
+    w.open({ kind: 'file', path: 'src/a.ts' });
+    const paths = w.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [w.chatPathOf(t)]));
+    expect(paths).toEqual(['src/a.ts', null, 'src/a.ts']);
+    done();
   });
 });
 

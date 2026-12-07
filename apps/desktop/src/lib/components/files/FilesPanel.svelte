@@ -41,6 +41,7 @@
   import { gitStatusFor, markVisible } from '#lib/git/git-status.svelte.js';
   import {
     foldersWithChanges,
+    markTitle,
     statusByPath,
     TONE_CLASS,
     type GitMarker,
@@ -200,7 +201,9 @@
 
   const activePath = $derived.by(() => {
     const t = workspace.tabs.find((x) => x.id === workspace.active);
-    return t && t.kind !== 'chat' ? t.path : null;
+    // A git diff's path is the repository's: the tree's is the chat folder's.
+    void gitStatus.status;
+    return t && t.kind !== 'chat' ? workspace.chatPathOf(t) : null;
   });
 
   const focusRow = async (path: string): Promise<void> => {
@@ -769,7 +772,7 @@
       'ml-auto flex min-w-3 shrink-0 justify-center pl-1 font-mono text-[0.6875rem] font-semibold',
       TONE_CLASS[m.tone],
     )}
-    title={m.label}
+    title={markTitle(m)}
     aria-hidden="true"
   >
     {#if m.conflicted}<TriangleAlertIcon class="size-3" />{:else}{m.letter}{/if}

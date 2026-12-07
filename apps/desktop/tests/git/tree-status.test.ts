@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   TONE_CLASS,
   foldersWithChanges,
+  markTitle,
   markerOf,
   statusByPath,
 } from '../../src/lib/git/tree-status';
@@ -167,6 +168,24 @@ describe('statusByPath', () => {
       ),
     );
     expect([...byPath.keys()]).toEqual(['x.ts']);
+  });
+
+  it("a rename says where it came from: in the chat folder by its path there, else the repository's", () => {
+    const byPath = statusByPath(
+      statusOf(
+        [
+          entry('app/b.ts', 'renamed', 'unmodified', { orig: 'app/a.ts' }),
+          entry('app/c.ts', 'renamed', 'unmodified', { orig: 'lib/c.ts' }),
+          entry('app/d.ts', 'modified', 'unmodified'),
+        ],
+        'app',
+      ),
+    );
+    expect(byPath.get('b.ts')?.orig).toBe('a.ts');
+    expect(markTitle(byPath.get('b.ts')!)).toBe('Renamed from a.ts');
+    expect(markTitle(byPath.get('c.ts')!)).toBe('Renamed from lib/c.ts');
+    expect(byPath.get('d.ts')?.orig).toBeUndefined();
+    expect(markTitle(byPath.get('d.ts')!)).toBe(byPath.get('d.ts')!.label);
   });
 
   it('is empty without a status', () => {

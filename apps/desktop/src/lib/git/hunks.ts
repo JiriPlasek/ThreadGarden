@@ -16,7 +16,8 @@ export type HunkMark = { index: number; line: number };
 export type HunkButtons = {
   marks: HunkMark[];
   actions: HunkAction[];
-  onAction: (index: number, action: HunkAction) => void;
+  /** A click; the buttons wait until what it returns settles (a redraw may replace them first). */
+  onAction: (index: number, action: HunkAction) => void | Promise<void>;
 };
 
 export const HUNK_ACTION_TEXT: Record<HunkAction, string> = {

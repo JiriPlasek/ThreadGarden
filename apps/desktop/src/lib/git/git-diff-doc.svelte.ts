@@ -1,4 +1,4 @@
-import { GIT_ERRORS, type GitDiff } from '@threadgarden/protocol';
+import { FILES_ERRORS, GIT_ERRORS, type GitDiff, type GitEntry } from '@threadgarden/protocol';
 import { coalesced } from '../files/coalesce';
 import { commitOfSource, type GitDiffSource } from '../files/diff-source';
 import {
@@ -10,9 +10,10 @@ import {
 import { baseName } from '../files/paths';
 import { RequestError } from '../service/client';
 import type { Api } from '../state/api';
-import { gitProblemText } from './git-client';
+import { gitProblemText, gitUnsupportedText } from './git-client';
 import {
   chatRelative,
+  GIT_UNSUPPORTED,
   gitStatuses,
   isInsideChat,
   type GitStatuses,
@@ -136,13 +137,25 @@ export class GitDiffDoc {
     return s ? chatRelative(s.chatPrefix, this.path) || null : null;
   }
 
+  /** The file's entry in the chat's git status; none when it has no changes (or no status yet). */
+  get entry(): GitEntry | undefined {
+    return this.store.status?.entries.find((e) => e.path === this.path);
+  }
+
+  /** Not tracked on disk (new, or deleted in the index and back): its discard is a delete. */
+  get untracked(): boolean {
+    const e = this.entry;
+    return !!e && (e.index === 'untracked' || e.worktree === 'untracked');
+  }
+
   /**
    * Each hunk's buttons: Stage and Discard on the unstaged diff, Unstage on
-   * the staged one; none on a commit's, or outside the chat's folder (the
-   * service refuses those, `OUTSIDE_PROJECT`).
+   * the staged one; none on a commit's, outside the chat's folder (the
+   * service refuses those, `OUTSIDE_PROJECT`), or on a conflicted file (the
+   * user fixes it in the editor and stages it whole).
    */
   get actions(): HunkAction[] {
-    if (this.commit !== null || !this.inside) return [];
+    if (this.commit !== null || !this.inside || this.entry?.conflicted) return [];
     return this.source === 'git:staged' ? ['unstage'] : ['stage', 'discard'];
   }
 
@@ -166,7 +179,9 @@ export class GitDiffDoc {
   /** The chat's machine connected (again): read again. */
   reconnected = async (): Promise<void> => {
     if (this.status === 'error') {
-      if (this.error && CONNECTION_CODES.has(this.error.code)) await this.load();
+      const code = this.error?.code ?? '';
+      // A machine updated for git (or back) reads it now.
+      if (CONNECTION_CODES.has(code) || code === GIT_UNSUPPORTED) await this.load();
       return;
     }
     await this.refresh();
@@ -186,6 +201,10 @@ export class GitDiffDoc {
     if (this.busy || !hunk || !this.actions.includes(action)) return;
     this.busy = true;
     try {
+      if (action === 'discard' && this.untracked) {
+        await this.discardNewFile();
+        return;
+      }
       if (
         action === 'discard' &&
         !(await this.ask({
@@ -228,6 +247,59 @@ export class GitDiffDoc {
     }
   };
 
+  /**
+   * Discarding a new file's change deletes the file: as the Git panel's
+   * Discard does (`git.discard`), to the bin where the machine has one, after
+   * a confirm that says where; a bin that refuses asks again before for good.
+   */
+  private discardNewFile = async (): Promise<void> => {
+    const api = this.api();
+    if (!api) {
+      this.notice = { kind: 'error', text: "The chat's machine isn't connected." };
+      return;
+    }
+    const paths = [this.path];
+    const call = (o: { dryRun?: boolean; trash?: boolean }) =>
+      api.request('git.discard', { sessionId: this.sessionId, paths, ...o });
+    try {
+      const { trashed } = await call({ dryRun: true });
+      const ok = await this.ask({
+        title: `Discard changes to ${this.name}?`,
+        description: trashed
+          ? 'The file is new: it goes to the bin.'
+          : "The file is new and this machine has no bin: it's deleted for good.",
+        confirmLabel: 'Discard',
+        destructive: true,
+      });
+      if (!ok) return;
+      this.notice = null;
+      try {
+        await call({ trash: trashed });
+      } catch (err) {
+        const p = problemOf(err);
+        if (p.code !== FILES_ERRORS.trashFailed) throw err;
+        const reason =
+          p.message
+            .replace(/^It couldn't go to the bin:\s*/, '')
+            .replace(/[.\s]+$/, '')
+            .trim() || 'no reason given';
+        const forGood = await this.ask({
+          title: `The bin refused: ${reason}. Delete ${this.name} for good?`,
+          description: '',
+          confirmLabel: 'Delete for good',
+          destructive: true,
+        });
+        if (!forGood) return;
+        await call({ trash: false });
+      }
+    } catch (err) {
+      const p = problemOf(err);
+      this.notice = { kind: 'error', text: gitProblemText(p.code, p.message, '') };
+    }
+    await this.readDiff(true);
+    void this.store.refresh();
+  };
+
   private readonly refreshOnce = coalesced(() => this.readDiff(false));
 
   private request = (api: Api): Promise<GitDiff> =>
@@ -259,6 +331,17 @@ export class GitDiffDoc {
   };
 
   private read = async (): Promise<void> => {
+    const deps = this.statuses.deps;
+    const machineId = this.store.machineId;
+    if (deps.supports(machineId) === false) {
+      // A tab restored on a machine whose service has no `git`.
+      this.status = 'error';
+      this.error = {
+        code: GIT_UNSUPPORTED,
+        message: gitUnsupportedText(deps.machineName(machineId)),
+      };
+      return;
+    }
     const api = this.api();
     if (!api) {
       this.status = 'error';

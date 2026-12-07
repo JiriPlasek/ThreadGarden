@@ -1,7 +1,7 @@
 import type { GitHunk } from '@threadgarden/protocol';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DiffTab from '../../src/lib/components/files/DiffTab.svelte';
 import { createDiff } from '../../src/lib/editor/editor';
 import type { GitDiffSource } from '../../src/lib/files/diff-source';
@@ -57,15 +57,25 @@ describe("where a hunk's buttons go", () => {
   });
 });
 
+/** A place for a real diff view, gone after the test even when it fails. */
+const viewParent = (): HTMLElement => {
+  const parent = document.createElement('div');
+  parent.dataset.viewParent = '';
+  document.body.append(parent);
+  return parent;
+};
+
 describe('the hunk gutter in the real diff view', () => {
+  afterEach(() => document.querySelectorAll('[data-view-parent]').forEach((e) => e.remove()));
+
   const after = twenty.replace('line 2\n', 'two\n').replace('line 18\n', 'eighteen\n');
   const marks = hunkMarks(hunksOf(twenty, after), lineCount(after));
 
   for (const layout of ['unified', 'split'] as const) {
     it(`${layout}: a group of buttons per hunk on the new side; a click names the hunk`, async () => {
-      const parent = document.createElement('div');
-      document.body.append(parent);
+      const parent = viewParent();
       const clicked: [number, HunkAction][] = [];
+      let finish = () => {};
       const view = await createDiff({
         parent,
         path: 'src/a.ts',
@@ -76,7 +86,10 @@ describe('the hunk gutter in the real diff view', () => {
         hunks: {
           marks,
           actions: ['stage', 'discard'],
-          onAction: (i, a) => clicked.push([i, a]),
+          onAction: (i, a) => {
+            clicked.push([i, a]);
+            return new Promise<void>((r) => (finish = r));
+          },
         },
       });
       const groups = [...parent.querySelectorAll<HTMLElement>('.cm-hunk-actions[role=group]')];
@@ -98,16 +111,90 @@ describe('the hunk gutter in the real diff view', () => {
       }
       buttons[3]!.click();
       expect(clicked).toEqual([[1, 'discard']]);
-      // Every button waits for the diff to come back.
-      expect(buttons.every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+      // Every button waits for the action to end (the diff to come back)...
+      const enabled = () =>
+        within(parent)
+          .getAllByRole('button', { name: /the change at line/ })
+          .map((b) => !(b as HTMLButtonElement).disabled);
+      expect(enabled()).toEqual([false, false, false, false]);
+      buttons[0]!.click();
+      expect(clicked).toEqual([[1, 'discard']]);
+      // ...and works again once it has.
+      finish();
+      await waitFor(() => expect(enabled()).toEqual([true, true, true, true]));
+      view.destroy();
+      parent.remove();
+    });
+  }
+
+  it('a Discard cancelled at the confirm leaves every button working', async () => {
+    const stub = new GitStub({ chatPrefix: 'app', files: { 'app/src/a.ts': twenty } });
+    stub.write('app/src/a.ts', after);
+    const statuses = new GitStatuses();
+    statuses.init({ apiFor: () => stub.api, supports: () => true, machineName: () => 'wobble' });
+    await statuses.of(KEY).refresh();
+    const ask = vi.fn(async () => false);
+    const doc = new GitDiffDoc({
+      api: () => stub.api,
+      sessionId: 's1',
+      chatKey: KEY,
+      path: 'app/src/a.ts',
+      source: 'git:unstaged',
+      statuses,
+      ask,
+    });
+    await doc.load();
+    const parent = viewParent();
+    const view = await createDiff({
+      parent,
+      path: 'app/src/a.ts',
+      name: 'a.ts',
+      before: doc.before!,
+      after: doc.after!,
+      layout: 'unified',
+      hunks: {
+        marks: hunkMarks(doc.diff!.hunks, lineCount(doc.after!)),
+        actions: doc.actions,
+        onAction: (i, a) => doc.act(i, a),
+      },
+    });
+    const buttons = () => within(parent).getAllByRole('button', { name: /the change at line/ });
+    within(parent).getByRole('button', { name: 'Discard the change at line 2' }).click();
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(buttons().every((b) => !(b as HTMLButtonElement).disabled)).toBe(true),
+    );
+    expect(stub.calls('git.applyHunk')).toHaveLength(0);
+    // Still works: Stage goes through.
+    within(parent).getByRole('button', { name: 'Stage the change at line 18' }).click();
+    await waitFor(() => expect(stub.calls('git.applyHunk')).toHaveLength(1));
+    view.destroy();
+    parent.remove();
+  });
+
+  const forty = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
+  for (const layout of ['unified', 'split'] as const) {
+    it(`${layout}: a hunk's buttons show even far from any change (nothing folds away)`, async () => {
+      const parent = viewParent();
+      const view = await createDiff({
+        parent,
+        path: 'src/a.ts',
+        name: 'a.ts',
+        before: forty,
+        after: forty.replace('line 20\n', 'twenty\n'),
+        layout,
+        hunks: { marks: [{ index: 0, line: 1 }], actions: ['stage'], onAction: () => {} },
+      });
+      expect(
+        within(parent).getByRole('button', { name: 'Stage the change at line 1' }),
+      ).toBeTruthy();
       view.destroy();
       parent.remove();
     });
   }
 
   it('no gutter without actions (a commit)', async () => {
-    const parent = document.createElement('div');
-    document.body.append(parent);
+    const parent = viewParent();
     const view = await createDiff({
       parent,
       path: 'src/a.ts',
@@ -131,6 +218,7 @@ const tab = async (
     orig?: string;
     stub?: GitStub;
     ask?: (q: unknown) => Promise<boolean>;
+    supports?: boolean;
   } = {},
 ) => {
   const stub =
@@ -147,7 +235,11 @@ const tab = async (
       return s;
     })();
   const statuses = new GitStatuses();
-  statuses.init({ apiFor: () => stub.api, supports: () => true, machineName: () => 'wobble' });
+  statuses.init({
+    apiFor: () => stub.api,
+    supports: () => o.supports ?? true,
+    machineName: () => 'wobble',
+  });
   await statuses.of(KEY).refresh();
   const ask = vi.fn(o.ask ?? (async () => true));
   const doc = new GitDiffDoc({
@@ -236,6 +328,86 @@ describe('a git diff tab', () => {
     expect(stub.index.get('app/src/a.ts')).toBe(index);
     await waitFor(() => expect(shown()?.options.after).toContain('two, says Claude'));
     await waitFor(() => expect(hunkButtons()).toHaveLength(4));
+  });
+
+  it("Discard on a new file sends it to the bin, through git's discard, after saying so", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const stub = new GitStub({ chatPrefix: 'app', files: { 'app/src/a.ts': twenty } });
+    stub.write('app/src/new.ts', 'one\ntwo\n');
+    const { ask } = await tab({ stub, path: 'app/src/new.ts' });
+    await waitFor(() => expect(hunkButtons()).toHaveLength(2));
+    await user.click(screen.getByRole('button', { name: 'Discard the change at line 1' }));
+    await waitFor(() => expect(stub.worktree.has('app/src/new.ts')).toBe(false));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]![0]).toMatchObject({
+      title: 'Discard changes to new.ts?',
+      description: 'The file is new: it goes to the bin.',
+      destructive: true,
+    });
+    expect(stub.calls('git.applyHunk')).toHaveLength(0);
+    expect(stub.calls('git.discard')).toEqual([
+      { sessionId: 's1', paths: ['app/src/new.ts'], dryRun: true },
+      { sessionId: 's1', paths: ['app/src/new.ts'], trash: true },
+    ]);
+  });
+
+  it('a new file: cancelled, nothing goes; a bin that refuses asks again before deleting for good', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const stub = new GitStub({ chatPrefix: 'app', files: { 'app/src/a.ts': twenty } });
+    stub.write('app/src/new.ts', 'one\n');
+    stub.binRefuses = 'Permission denied';
+    let answer = false;
+    const { ask } = await tab({ stub, path: 'app/src/new.ts', ask: async () => answer });
+    await waitFor(() => expect(hunkButtons()).toHaveLength(2));
+    await user.click(screen.getByRole('button', { name: 'Discard the change at line 1' }));
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(hunkButtons()).toHaveLength(2));
+    expect(stub.worktree.has('app/src/new.ts')).toBe(true);
+    expect(stub.calls('git.discard')).toHaveLength(1);
+
+    answer = true;
+    await user.click(screen.getByRole('button', { name: 'Discard the change at line 1' }));
+    await waitFor(() => expect(stub.worktree.has('app/src/new.ts')).toBe(false));
+    expect(ask.mock.calls[2]![0]).toMatchObject({
+      title: 'The bin refused: Permission denied. Delete new.ts for good?',
+      confirmLabel: 'Delete for good',
+    });
+    expect(stub.calls('git.discard').at(-1)).toEqual({
+      sessionId: 's1',
+      paths: ['app/src/new.ts'],
+      trash: false,
+    });
+  });
+
+  it('a conflicted file has no hunk buttons: it is fixed in the editor', async () => {
+    const stub = new GitStub({ chatPrefix: 'app', files: { 'app/src/a.ts': twenty } });
+    stub.startMerge({ ref: 'feature', conflicts: ['app/src/a.ts'] });
+    const { doc } = await tab({ stub });
+    await waitFor(() => expect(doc.status).toBe('ready'));
+    expect(doc.entry?.conflicted).toBe(true);
+    expect(doc.actions).toEqual([]);
+    expect(hunkButtons()).toHaveLength(0);
+  });
+
+  it('a tab restored on a machine without git says to update, with no Try again', async () => {
+    const { stub } = await tab({ supports: false });
+    await waitFor(() =>
+      expect(screen.getByText('Update Threadgarden on wobble for Git.')).toBeTruthy(),
+    );
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(stub.calls('git.diff')).toHaveLength(0);
+  });
+
+  it('an empty file added or deleted says so, not "No changes."', async () => {
+    const stub = new GitStub({ chatPrefix: 'app', files: { 'app/old.txt': '' } });
+    stub.write('app/new.txt', '');
+    stub.write('app/old.txt', null);
+    await tab({ stub, path: 'app/new.txt' });
+    await waitFor(() => expect(screen.getByText('Empty file added.')).toBeTruthy());
+    cleanup();
+    await tab({ stub, path: 'app/old.txt' });
+    await waitFor(() => expect(screen.getByText('Empty file deleted.')).toBeTruthy());
+    expect(screen.queryByText('No changes.')).toBeNull();
   });
 
   it("a commit's diff is read-only: no buttons; a rename says where it came from", async () => {

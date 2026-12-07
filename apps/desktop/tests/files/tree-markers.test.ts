@@ -158,6 +158,23 @@ describe('git status in the Files tree', () => {
     expect(markOf(row('notes.md, modified'))?.textContent).toBe('M');
   });
 
+  it("a git diff tab is named, and its file picked in the tree, by its path in the chat's folder", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const { stub, workspace } = await withGit();
+    await openPanel(user);
+    await waitFor(() => expect(row('README.md, untracked')).toBeTruthy());
+    await waitFor(() => expect(stub.calls('git.status').length).toBeGreaterThan(0));
+    workspace.open({ kind: 'file', path: 'notes.md' });
+    workspace.openGitDiff({ path: 'app/README.md', source: 'git:unstaged' });
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Changes to README.md, unstaged' })).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(row('README.md, untracked').getAttribute('aria-selected')).toBe('true'),
+    );
+    expect(row('notes.md').getAttribute('aria-selected')).toBe('false');
+  });
+
   it('a machine without git shows no marks and asks for none', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const env = await renderChat({ project: PROJECT_WITH_NOTES });

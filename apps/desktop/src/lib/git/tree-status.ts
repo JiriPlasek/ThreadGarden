@@ -23,7 +23,13 @@ export type GitMarker = {
   conflicted: boolean;
   /** Ignored by git: the row is dimmed. */
   dim: boolean;
+  /** A renamed file's earlier path (in the chat's folder when it was there, else the repository's). */
+  orig?: string;
 };
+
+/** What a mark says on hover: its meaning, or where a renamed file came from. */
+export const markTitle = (m: GitMarker): string =>
+  m.orig !== undefined ? `Renamed from ${m.orig}` : m.label;
 
 /** Each tone in the theme's colours (Tailwind classes, light and dark). */
 export const TONE_CLASS: Record<GitTone, string> = {
@@ -84,7 +90,13 @@ const inChat = (status: GitStatus | null): [string, GitEntry][] => {
 
 /** Every changed (or ignored) file in the chat's folder, with its mark. */
 export const statusByPath = (status: GitStatus | null): Map<string, GitMarker> =>
-  new Map(inChat(status).map(([p, e]) => [p, markerOf(e)]));
+  new Map(
+    inChat(status).map(([p, e]) => {
+      const m = markerOf(e);
+      if (m.tone !== 'renamed' || e.orig === undefined) return [p, m];
+      return [p, { ...m, orig: chatRelative(status!.chatPrefix, e.orig) || e.orig }];
+    }),
+  );
 
 /**
  * The folders (relative to the chat's folder) that hold a change somewhere
