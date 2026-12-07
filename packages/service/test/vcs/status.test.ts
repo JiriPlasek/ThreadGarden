@@ -292,7 +292,8 @@ describe.skipIf(!hasGit)('readStatus', () => {
     sh(root, 'fetch', '-q', '--prune');
     s = await statusOf(root);
     expect(s).toMatchObject({ upstream: 'origin/topic', upstreamGone: true, ahead: 0, behind: 0 });
-  });
+    // Some 25 git runs, three pushes among them: 4 to 16 s on a busy Windows runner.
+  }, 45_000);
 
   it('takes the only remote as the default when there is no origin', async () => {
     const root = makeRepo({ 'a.txt': 'a\n' });
