@@ -15,6 +15,7 @@ import {
   FILES_RESOLVE_CAPABILITY,
   FILES_DEFINITION_CAPABILITY,
   FILES_MANAGE_CAPABILITY,
+  GIT_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -89,6 +90,7 @@ import { isCodexSession } from './sdk/providers.js';
 import { busyOf, MoveLocks, registerMoveHandlers, type MoveGit } from './server/handlers/move.js';
 import { makeResumeChecker, registerExternalHandlers } from './server/handlers/external.js';
 import { registerFileHandlers, type FilesDeps } from './server/handlers/files.js';
+import { registerVcsHandlers } from './server/handlers/vcs.js';
 import type { TrashEnv } from './files/trash.js';
 import { registerProjectHandlers } from './server/handlers/projects.js';
 import { systemTools, type Tools } from './projects/github.js';
@@ -382,8 +384,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   // Files in a chat (protocol 17) need chats to find the folders of; formatting,
-  // finding them by their path ending, going to definitions, blame, and the
-  // Files tree's rename, delete and new folder too.
+  // finding them by their path ending, going to definitions, blame, the
+  // Files tree's rename, delete and new folder, and Git in a chat too.
   const filesCapability = opts.adapter
     ? [
         FILES_CAPABILITY,
@@ -392,6 +394,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         FILES_DEFINITION_CAPABILITY,
         FILES_BLAME_CAPABILITY,
         FILES_MANAGE_CAPABILITY,
+        GIT_CAPABILITY,
       ]
     : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
@@ -537,6 +540,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let db: Db | undefined;
   /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
   let closeFiles: (() => Promise<void>) | undefined;
+  /** Git in a chat: stops watching the chats' repositories. */
+  let closeVcs: (() => void) | undefined;
   /** The project file lists behind `@` mentions, quick open, links and search. */
   const fileIndex = new FileIndex();
   let power: PowerHub | undefined;
@@ -1667,6 +1672,16 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       index: fileIndex,
       ...(filesDeps ? { files: filesDeps } : {}),
     });
+    if (filesDeps) {
+      const chatFolders = filesDeps;
+      closeVcs = registerVcsHandlers(router, {
+        cwdOf: (id) => chatFolders.cwdOf(id),
+        emit: (e) => broadcastRef.fn(e),
+        ...(chatFolders.host ? { host: chatFolders.host } : {}),
+        ...(chatFolders.trash ? { trash: chatFolders.trash } : {}),
+        onError: (err) => log.warn(`git watch: ${errorText(err)}`),
+      }).close;
+    }
     registerExternalHandlers(router, {
       canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
       onError: (err, context) => log.error(`${context}: ${errorText(err)}`),
@@ -1734,6 +1749,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     });
     await step('server', () => server?.close());
     await step('files', () => closeFiles?.());
+    await step('git', () => closeVcs?.());
     await step('database', () => db?.close());
     await step('lock', () => lock.release());
     throw err;
@@ -1842,6 +1858,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         await step('server', () => wsServer.close());
         // Before the database: a git run left going would hold a chat's folder (Windows).
         await step('files', () => closeFiles?.());
+        await step('git', () => closeVcs?.());
         // No request can start one now; a clone left running would outlive the service.
         await step('clone jobs', () => maker?.close());
         await step('discovery', () => removeDiscovery(dataDir));
