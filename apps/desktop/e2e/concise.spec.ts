@@ -75,13 +75,17 @@ test('Turns hides tool noise, bounds whole turns, preserves drafts and opens as 
   const turns = messages.locator('[data-concise-turn]');
   await expect(turns).toHaveCount(2);
   const first = turns.first();
-  await expect(first.locator('[data-item-id="long-user"]')).toHaveCount(1);
   await expect(first.locator('[data-item-id="long-reply"]')).toHaveCount(1);
   await expect(first.locator('[data-item-id="second-reply"]')).toHaveCount(1);
   await expect(messages.getByRole('button', { name: 'Show more', exact: true })).toHaveCount(0);
-  const scroll = first.locator('[data-turn-scroll]');
+  // Each box is named for its turn.
+  const scroll = messages.getByRole('region', {
+    name: /^Replies to “User request line 1 User request line 2/,
+  });
+  await expect(scroll).toHaveCount(1);
+  await expect(messages.getByRole('region', { name: 'Replies to “Next question”' })).toHaveCount(1);
   const cap = await scroll.evaluate((el) => parseFloat(getComputedStyle(el).maxHeight));
-  const prompt = first.locator('[data-item-id="long-user"]');
+  const prompt = messages.locator('[data-item-id="long-user"]');
   expect(await prompt.evaluate((el) => el.closest('[data-turn-scroll]') === null)).toBe(true);
   expect(await prompt.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(cap);
   await expect(prompt).toContainText('User request line 80');
@@ -142,4 +146,37 @@ test('Turns shows one finished live agent summary and keeps permission actions a
     page.getByText('There are three entries: README.md, package.json and src.'),
   ).toBeVisible();
   await expect(completed).toHaveCount(1);
+  // The newest box follows its replies: it ends at its bottom.
+  const newest = messages.locator('[data-turn-scroll]').last();
+  await expect
+    .poll(() => newest.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(8);
+});
+
+test("Turns shows the `!` command's block and what it printed", async ({ page }) => {
+  // A proj-0 chat no other spec opens (see shell.spec.ts).
+  const chat = 'session-500';
+  await openApp(page);
+  await (await chatRow(page, chat)).click();
+  const composer = page.getByRole('textbox', { name: 'Message' });
+  await composer.fill('Hello from the Turns test');
+  await composer.press('Enter');
+  const ask = page.getByRole('alertdialog', { name: 'Continue this chat here?' });
+  await expect(async () => {
+    if (await ask.isVisible()) {
+      await ask.getByRole('button', { name: 'Continue here' }).click({ timeout: 2_000 });
+    }
+    await expect(composer).toHaveText('', { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'End session', exact: true })).toBeEnabled();
+  await composer.fill('! ls');
+  await composer.press('Enter');
+  const block = page.locator('[data-shell-block]');
+  await expect(block).toContainText('✓ exit 0 ·');
+  const picker = page.getByRole('group', { name: 'Chat view', exact: true });
+  await picker.getByRole('button', { name: 'Turns', exact: true }).click();
+  const messages = page.getByLabel('Messages', { exact: true });
+  await expect(messages.getByText('! ls', { exact: true }).last()).toBeVisible();
+  await expect(messages.locator('[data-shell-block]')).toContainText('package.json');
+  await serviceCall('chat.end', { sessionId: chat }).catch(() => undefined);
 });
