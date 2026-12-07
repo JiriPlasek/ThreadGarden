@@ -17,7 +17,10 @@ export const hasGit = (() => {
 /** Temp folders made by `tmpProject`, removed after each test of the file that imports this. */
 const made: string[] = [];
 afterEach(() => {
-  for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  // Windows keeps a folder busy while a process just stopped still has it open.
+  for (const d of made.splice(0)) {
+    rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
 
 /** A new empty folder (its real path: macOS's /var is /private/var). */

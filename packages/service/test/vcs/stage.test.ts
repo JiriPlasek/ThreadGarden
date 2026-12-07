@@ -58,13 +58,14 @@ describe.skipIf(!hasGit)('stage and unstage', () => {
   });
 
   it('reads paths literally: a name like a glob is only that file', async () => {
+    // `[ab].txt` as a glob is b.txt too (and `*` can't be in a name on Windows).
     const root = makeRepo({ 'a.txt': 'a\n' });
-    put(root, '*.txt', 'star\n');
+    put(root, '[ab].txt', 'brackets\n');
     put(root, 'b.txt', 'b\n');
     const repo = await open(root);
-    await stage(repo, ['*.txt']);
+    await stage(repo, ['[ab].txt']);
     expect(await entries(root)).toEqual([
-      ['*.txt', 'added', 'unmodified'],
+      ['[ab].txt', 'added', 'unmodified'],
       ['b.txt', 'untracked', 'untracked'],
     ]);
   });
