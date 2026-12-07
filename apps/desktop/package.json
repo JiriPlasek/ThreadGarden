@@ -37,6 +37,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
+    "@joplin/turndown-plugin-gfm": "^1.0.71",
     "@lezer/highlight": "^1.2.5",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-autostart": "^2.7.0",
@@ -52,7 +53,8 @@
     "diff": "^9.0.0",
     "dompurify": "^3.4.17",
     "marked": "^18.1.2",
-    "shiki": "^4.5.0"
+    "shiki": "^4.5.0",
+    "turndown": "^7.2.5"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",
@@ -66,6 +68,7 @@
     "@tauri-apps/cli": "^2.12.4",
     "@testing-library/svelte": "^5.4.2",
     "@testing-library/user-event": "^14.6.8",
+    "@types/turndown": "^5.0.6",
     "bits-ui": "^2.20.2",
     "cn": "^0.5.0",
     "jsdom": "^30.1.3",
