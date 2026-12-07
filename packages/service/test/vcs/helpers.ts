@@ -9,11 +9,16 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll } from 'vitest';
+import { afterAll, beforeAll, vi } from 'vitest';
 import { Vcs, type Repo } from '../../src/vcs/repo.js';
 import { put, tmpProject } from '../files/helpers.js';
 
 export { hasGit, put, tmpProject } from '../files/helpers.js';
+
+// Every test here runs real git many times (clones, pushes, merges): 3–8 s each on a
+// Windows CI runner, so the suite's 15 s CI limit is too tight. 45 s for each test
+// of a file that imports this.
+if (process.env.CI) vi.setConfig({ testTimeout: 45_000 });
 
 const saved: Record<string, string | undefined> = {};
 const ISOLATED = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_SSH_COMMAND', 'GIT_SSH'];
