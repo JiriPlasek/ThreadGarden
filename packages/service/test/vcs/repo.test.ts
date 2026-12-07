@@ -34,6 +34,9 @@ describe.skipIf(!hasGit)('Repo', () => {
     expect(repo.prefix).toBe('packages/a');
     expect(repo.gitDir).toBe(path.join(top, '.git'));
     expect(repo.commonDir).toBe(path.join(top, '.git'));
+    // A folder whose name starts with two dots is still inside.
+    const dots = makeRepo({ '..odd/x.txt': 'x\n' });
+    expect((await new Vcs().open(path.join(dots, '..odd'))).prefix).toBe('..odd');
   });
 
   it('never lets git prompt, and reads paths literally where paths are given', async () => {

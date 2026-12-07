@@ -268,7 +268,7 @@ export class Vcs {
       .split(path.sep)
       .filter((s) => s !== '')
       .join('/');
-    if (prefix.startsWith('..')) throw notARepo();
+    if (prefix === '..' || prefix.startsWith('../')) throw notARepo();
     return new Repo(top, prefix, cwd, await resolved(gitDirOut), await resolved(commonOut), this);
   }
 }
