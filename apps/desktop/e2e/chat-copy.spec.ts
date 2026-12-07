@@ -18,6 +18,7 @@ test("copying a reply gives its Markdown, without the code block's label and Cop
   await page.evaluate(() => {
     document.addEventListener('copy', (e) => {
       document.body.dataset.copied = e.clipboardData?.getData('text/plain') ?? '';
+      document.body.dataset.copiedHtml = e.clipboardData?.getData('text/html') ?? '';
     });
     (document.activeElement as HTMLElement | null)?.blur();
   });
@@ -27,11 +28,14 @@ test("copying a reply gives its Markdown, without the code block's label and Cop
     getSelection()?.removeAllRanges();
     getSelection()?.addRange(range);
   });
-  await page.keyboard.press('Control+C');
+  await page.keyboard.press('ControlOrMeta+C');
 
   const copied = await page.evaluate(() => document.body.dataset.copied);
   expect(copied).toContain('Here is the **greeting** helper, with a `name` fallback:');
   expect(copied).toContain("```ts\nimport { log } from './log';\n");
   expect(copied).toContain('};\n```\n\nI will update the file now.');
   expect(copied).not.toContain('Copy');
+  const html = await page.evaluate(() => document.body.dataset.copiedHtml);
+  expect(html).toContain('<strong>greeting</strong>');
+  expect(html).not.toContain('Copy');
 });

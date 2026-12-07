@@ -37,6 +37,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
+    "@joplin/turndown-plugin-gfm": "^1.0.71",
     "@lezer/highlight": "^1.2.5",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-autostart": "^2.7.0",
@@ -53,8 +54,7 @@
     "dompurify": "^3.4.17",
     "marked": "^18.1.2",
     "shiki": "^4.5.0",
-    "turndown": "^7.2.5",
-    "turndown-plugin-gfm": "^1.0.2"
+    "turndown": "^7.2.5"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.0",
