@@ -1,7 +1,7 @@
-import { execFile, spawn as spawnProcess, type ChildProcess } from 'node:child_process';
+import { spawn as spawnProcess, type ChildProcess } from 'node:child_process';
 import type { GithubStatus, Repo } from '@threadgarden/protocol';
 import { cleanEnv } from '../power/push-check.js';
-import { gitPath } from '../files/git.js';
+import { gitPath, killTree } from '../files/git.js';
 import { findOnPath } from '../which.js';
 import { ServiceError } from '../server/router.js';
 
@@ -36,29 +36,6 @@ export const toolEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
 };
 
 const NOT_FOUND: RunResult = { code: 127, stdout: '', stderr: 'command not found' };
-
-/**
- * Kills a process and everything it started. On Windows git.exe is a launcher and the real work
- * runs in children, so killing the launcher alone leaves them running (and holding the pipes).
- */
-const killTree = (child: ChildProcess): Promise<void> =>
-  new Promise((resolve) => {
-    const pid = child.pid;
-    if (pid === undefined) return resolve();
-    if (process.platform === 'win32') {
-      // The callback fires once taskkill is done, so files git held are released by then.
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () =>
-        resolve(),
-      );
-      return;
-    }
-    try {
-      process.kill(-pid, 'SIGTERM');
-    } catch {
-      child.kill('SIGTERM');
-    }
-    resolve();
-  });
 
 /**
  * Starts a program. `done` never rejects. `cancel` kills the process tree and settles `done`

@@ -1,10 +1,10 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createGitRunner, GitError } from '../../src/files/git.js';
+import { createGitRunner, GitError, GitLanes } from '../../src/files/git.js';
 import { gitIgnored } from '../../src/files/listing.js';
 import { findOnPath } from '../../src/which.js';
-import { tmpProject } from './helpers.js';
+import { removeSoon, tmpProject } from './helpers.js';
 
 /** A runner whose "git" is node running `-e <script>`: a process that takes as long as asked. */
 const nodeRunner = (atOnce: number, maxWaiting = 16) =>
@@ -54,11 +54,131 @@ describe('createGitRunner', () => {
     expect((await failureOf(run(sleeper(5000), cwd, { timeoutMs: 100 }))).reason).toBe('timeout');
     const loud = ['-e', 'process.stdout.write("x".repeat(5000))'];
     expect((await failureOf(run(loud, cwd, { maxBytes: 100 }))).reason).toBe('tooLarge');
+    await removeSoon(cwd, 3000);
+  });
+
+  it('stops at the limit even when a child of git holds its output open', async () => {
+    const run = nodeRunner(1);
+    const cwd = tmpProject();
+    // A "hook" that outlives its parent, its output pipes inherited.
+    const script = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit' }); setTimeout(() => {}, 8000)`;
+    const started = Date.now();
+    const err = await failureOf(run(['-e', script], cwd, { timeoutMs: 500 }));
+    expect(err.reason).toBe('timeout');
+    expect(Date.now() - started).toBeLessThan(4000);
+    // The whole tree is gone soon after (Windows keeps a folder a process has open).
+    await removeSoon(cwd, 3000);
   });
 
   it('runs the found git, and says so when there is none', async () => {
     const run = createGitRunner({ command: () => undefined });
     expect((await failureOf(run(['--version'], tmpProject()))).reason).toBe('spawn');
+  });
+
+  it('sets and removes environment variables for one call', async () => {
+    const run = nodeRunner(1);
+    const cwd = tmpProject();
+    process.env.TG_RUNNER_DROP = 'here';
+    try {
+      const out = await run(
+        [
+          '-e',
+          'process.stdout.write(JSON.stringify([process.env.TG_A, process.env.TG_RUNNER_DROP]))',
+        ],
+        cwd,
+        { env: { TG_A: 'a', TG_RUNNER_DROP: undefined } },
+      );
+      expect(JSON.parse(out.toString())).toEqual(['a', null]);
+    } finally {
+      delete process.env.TG_RUNNER_DROP;
+    }
+  });
+
+  it('keeps the end of a long error output, and the output, when asked', async () => {
+    const run = nodeRunner(1);
+    const cwd = tmpProject();
+    const script =
+      'process.stdout.write("out:" + "o".repeat(10)); process.stderr.write("a".repeat(20000) + "THE END"); process.exitCode = 1';
+    const err = await failureOf(run(['-e', script], cwd, { stderrMax: 10_000 }));
+    expect(err.stderr.endsWith('THE END')).toBe(true);
+    expect(err.stderr.length).toBeLessThanOrEqual(10_000);
+    expect(err.stdout).toBe(`out:${'o'.repeat(10)}`);
+    // The default keeps the start, as before.
+    const short = await failureOf(run(['-e', script], cwd));
+    expect(short.stderr.startsWith('aaa')).toBe(true);
+  });
+});
+
+describe('GitLanes', () => {
+  /** A step that waits until `go` is called, noting when it starts and ends. */
+  const step = (log: string[], name: string) => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    return {
+      go: () => go(),
+      run: async () => {
+        log.push(`${name} start`);
+        await gate;
+        log.push(`${name} end`);
+        return name;
+      },
+    };
+  };
+
+  it('runs the writes of one key one at a time, in order', async () => {
+    const lanes = new GitLanes();
+    const log: string[] = [];
+    const a = step(log, 'a');
+    const b = step(log, 'b');
+    const pa = lanes.write('repo', a.run);
+    const pb = lanes.write('repo', b.run);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(log).toEqual(['a start']);
+    b.go();
+    a.go();
+    expect(await Promise.all([pa, pb])).toEqual(['a', 'b']);
+    expect(log).toEqual(['a start', 'a end', 'b start', 'b end']);
+  });
+
+  it('goes on after a write that failed', async () => {
+    const lanes = new GitLanes();
+    await expect(
+      lanes.write('repo', async () => {
+        throw new Error('no');
+      }),
+    ).rejects.toThrow('no');
+    expect(await lanes.write('repo', async () => 'next')).toBe('next');
+  });
+
+  it('makes a read wait for a running write, and lets reads run together', async () => {
+    const lanes = new GitLanes();
+    const log: string[] = [];
+    const w = step(log, 'w');
+    const r1 = step(log, 'r1');
+    const r2 = step(log, 'r2');
+    const pw = lanes.write('repo', w.run);
+    const p1 = lanes.read('repo', r1.run);
+    const p2 = lanes.read('repo', r2.run);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(log).toEqual(['w start']);
+    w.go();
+    await pw;
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(log).toEqual(['w start', 'w end', 'r1 start', 'r2 start']);
+    r2.go();
+    r1.go();
+    await Promise.all([p1, p2]);
+  });
+
+  it('keeps other keys apart', async () => {
+    const lanes = new GitLanes();
+    const log: string[] = [];
+    const a = step(log, 'a');
+    const pa = lanes.write('one', a.run);
+    expect(await lanes.write('two', async () => 'other')).toBe('other');
+    a.go();
+    await pa;
   });
 });
 

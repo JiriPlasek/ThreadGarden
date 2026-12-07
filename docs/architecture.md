@@ -1675,6 +1675,68 @@ can write ends, when a turn ends, on the window's focus, and every 10 s
 views that read more than status. No recursive watch of the worktree. The
 app's tests run against an in-memory repository, `tests/git/stub.ts`.
 
+### Git in a chat (service)
+
+`packages/service/src/vcs/` (a folder named for what it does, so its paths
+don't read as git commands), registered by `server/handlers/vcs.ts`; the
+service adds `git` to `hello` wherever it serves `files`.
+
+- **The repository** (`repo.ts`) is the work tree git names for the chat's
+  folder (`rev-parse --show-toplevel`, `safe.directory=` reset), with its git
+  folder and its shared one, so a linked worktree (a `.git` file) and a top
+  above the chat's folder both work. git runs by its full path through its
+  own runner from `files/git.ts` (4 at once), in the top, with
+  `core.askPass=` emptied, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+  no askpass variables, and `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`.
+  Commands given paths get `GIT_LITERAL_PATHSPECS=1`; commands that run hooks
+  (commit, switch, pull, push, stash, continue) take no paths and leave it
+  unset, so a hook's own globs still work. Fetch, pull and push run SSH with
+  `BatchMode=yes`, added to the user's own `core.sshCommand` or
+  `GIT_SSH_COMMAND` when there is one.
+- **The write lane** (`GitLanes` in `files/git.ts`): one repository's writes
+  (keyed by its shared git folder) run one at a time, in order; a read waits
+  for the writes asked before it. Reads keep the 15 s limit, local writes get
+  60 s, and commits (hooks), continue, abort, fetch, pull and push 2 minutes.
+  At the limit the call fails at once and git is stopped with everything it
+  started (a hook's own children too): its own process group on Linux and
+  macOS, `taskkill /T /F` on Windows.
+- **Push** names what it pushes: the current branch to its upstream
+  (`refs/heads/<b>:<branch.<b>.merge>` on `branch.<b>.remote`), or to the same
+  name on the default remote when publishing, never with a `+`, and with
+  `remote.<r>.mirror=false`. So `push.default`, a remote's push refspecs and
+  a mirror remote never push more than that one branch, or force it.
+- **Errors:** a leftover `index.lock` is `LOCKED`; a commit that failed with
+  no refusal of git's own while a commit hook is there is `HOOK_FAILED` (git
+  prints nothing when a hook refuses); a missing login is `AUTH` at once; a
+  pull with no strategy set runs `--ff-only` (`DIVERGED`); a pull that left
+  a merge or rebase is `CONFLICT`; `[rejected]` is `REJECTED`. Everything
+  else is `GIT_FAILED` with git's own words (the last 64 KB, stdout too).
+- **Paths:** stage (`add -A`), unstage (`reset -q`) and discard
+  (`restore --worktree`) take theirs on stdin
+  (`--pathspec-from-file=- --pathspec-file-nul`). Discard sends untracked
+  files through `files.delete`'s own code (`deletePath`: the bin,
+  `TRASH_FAILED`, for good only when told), before it restores any tracked
+  file. A path status gives that the protocol can't carry (a `\` in a name on
+  Linux) is left out.
+- **Hunks** (`diff.ts`): the patch is parsed as bytes, so a CRLF line keeps
+  its `\r` and a hunk is applied (`git apply`, `--cached` and `-R` as the
+  action needs) from the service's own fresh diff; no hunk with the id, or a
+  patch that no longer applies, is `STALE`. An untracked file's diff is made
+  by the service (one hunk adding every line), never with `--no-index`;
+  staging that hunk checks its id and then runs `git add` on the file, so
+  `core.autocrlf` and eol attributes apply as they would to any add.
+- **`git.changed`** (`watch.ts`): a repository is watched while its chats
+  call `git.*` (five minutes after the last call). Each work tree's git
+  folder (HEAD, the index, the sequence files) is watched on its own, so a
+  second linked worktree is seen too; the shared folder (packed-refs) and the
+  refs are watched once per repository and tell every work tree on it.
+  Changes are gathered for 200 ms, then each chat on it is told; the
+  service's own writes tell every chat on the repository at once, whether
+  they worked or not.
+- **Tests:** `test/vcs/` on real temp repositories, a bare `origin`, a
+  login-wall HTTP server for `AUTH`, and an isolated git config (no system
+  config, a global one of the test's own).
+
 ## Claude in Threadgarden
 
 Chats that Threadgarden runs know where they run: Claude can point the user at
