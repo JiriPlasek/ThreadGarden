@@ -75,6 +75,40 @@ describe.skipIf(!hasGit)('RepoWatches', () => {
     await until(() => sent.includes('tree'));
   });
 
+  it('notices staging and a switch in a second linked worktree', async () => {
+    const root = makeRepo({ 'a.txt': 'a\n' });
+    const base = tmpProject('tg-vcs-wt2-');
+    const one = path.join(base, 'one');
+    const two = path.join(base, 'two');
+    sh(root, 'worktree', 'add', '-q', '-b', 'one', one);
+    sh(root, 'worktree', 'add', '-q', '-b', 'two', two);
+    const { w, sent } = watches();
+    w.note('one', await open(one));
+    w.note('two', await open(two));
+    expect(w.size).toBe(2);
+    await settle();
+    sent.length = 0;
+    put(two, 'a.txt', 'b\n');
+    sh(two, 'add', 'a.txt');
+    await until(() => sent.includes('two'));
+    await settle();
+    sent.length = 0;
+    sh(two, 'switch', '-q', '--detach');
+    await until(() => sent.includes('two'));
+  });
+
+  it('tells the chats on every worktree of the repository after the service’s own write', async () => {
+    const root = makeRepo({ 'a.txt': 'a\n' });
+    const wt = path.join(tmpProject('tg-vcs-wt3-'), 'tree');
+    sh(root, 'worktree', 'add', '-q', '-b', 'side', wt);
+    const { w, sent } = watches();
+    w.note('main', await open(root));
+    const tree = await open(wt);
+    w.note('tree', tree);
+    w.changed('tree', tree);
+    expect(sent.sort()).toEqual(['main', 'tree']);
+  });
+
   it('tells the chats at once after the service’s own write', async () => {
     const root = makeRepo({ 'a.txt': 'a\n' });
     const repo = await open(root);

@@ -171,6 +171,64 @@ describe.skipIf(!hasGit)('readStatus', () => {
     expect(s.entries.find((e) => e.path === 'a.txt')?.conflicted).toBe(true);
   });
 
+  it('says how far a rebase is with the apply backend', async () => {
+    const root = makeRepo({ 'a.txt': 'base\n' });
+    sh(root, 'switch', '-q', '-c', 'feature');
+    commitFiles(root, { 'a.txt': 'feature\n' }, 'One');
+    commitFiles(root, { 'b.txt': 'two\n' }, 'Two');
+    sh(root, 'switch', '-q', 'main');
+    commitFiles(root, { 'a.txt': 'main\n' });
+    sh(root, 'switch', '-q', 'feature');
+    expect(() => sh(root, 'rebase', '--apply', 'main')).toThrow();
+    const s = await statusOf(root);
+    expect(s).toMatchObject({
+      state: 'rebasing',
+      rebaseStep: { done: 1, total: 2 },
+      stateRef: 'feature',
+    });
+  });
+
+  it('says a revert is in progress, with its prepared message', async () => {
+    const root = makeRepo({ 'a.txt': 'one\n' });
+    const target = commitFiles(root, { 'a.txt': 'two\n' }, 'Make it two');
+    commitFiles(root, { 'a.txt': 'three\n' });
+    expect(() => sh(root, 'revert', '--no-edit', target)).toThrow();
+    const s = await statusOf(root);
+    expect(s).toMatchObject({ state: 'reverting', stateRef: target.slice(0, 7) });
+    expect(s.mergeMessage).toMatch(/^Revert "Make it two"/);
+  });
+
+  it('says a mailbox is being applied (git am), and how far', async () => {
+    const root = makeRepo({ 'a.txt': 'base\n' });
+    sh(root, 'switch', '-q', '-c', 'feature');
+    commitFiles(root, { 'a.txt': 'feature\n' }, 'Patch one');
+    commitFiles(root, { 'b.txt': 'b\n' }, 'Patch two');
+    const mbox = path.join(tmpProject('tg-vcs-mbox-'), 'patches.mbox');
+    writeFileSync(mbox, sh(root, 'format-patch', '--stdout', 'main..feature'));
+    sh(root, 'switch', '-q', 'main');
+    commitFiles(root, { 'a.txt': 'main\n' });
+    expect(() => sh(root, 'am', mbox)).toThrow();
+    const s = await statusOf(root);
+    expect(s).toMatchObject({ state: 'applying', rebaseStep: { done: 1, total: 2 } });
+    expect(s.stateRef).toBeUndefined();
+  });
+
+  it('keeps a cherry-pick of several commits in progress once a step was committed by hand', async () => {
+    const root = makeRepo({ 'a.txt': 'base\n' });
+    sh(root, 'switch', '-q', '-c', 'feature');
+    const one = commitFiles(root, { 'a.txt': 'feature\n' }, 'One');
+    commitFiles(root, { 'b.txt': 'two\n' }, 'Two');
+    sh(root, 'switch', '-q', 'main');
+    commitFiles(root, { 'a.txt': 'main\n' });
+    expect(() => sh(root, 'cherry-pick', 'main..feature')).toThrow();
+    put(root, 'a.txt', 'both\n');
+    sh(root, 'add', 'a.txt');
+    sh(root, 'commit', '-q', '--no-edit');
+    const s = await statusOf(root);
+    // The step it stopped at, until it goes on.
+    expect(s).toMatchObject({ state: 'cherry-picking', stateRef: one.slice(0, 7) });
+  });
+
   it('cuts past 5,000 entries, the chat folder first', async () => {
     const root = makeRepo({ 'keep.txt': 'k\n' });
     // 5,001 files elsewhere, and a few in the chat's folder, which come first.

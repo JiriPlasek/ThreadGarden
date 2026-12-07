@@ -3,7 +3,9 @@ import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { GIT_ERRORS } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
-import { commit } from '../../src/vcs/commit.js';
+import { GitError } from '../../src/files/git.js';
+import { commit, commitFailure } from '../../src/vcs/commit.js';
+import { Vcs } from '../../src/vcs/repo.js';
 import { stage } from '../../src/vcs/stage.js';
 import { readStatus } from '../../src/vcs/status.js';
 import { commitFiles, hasGit, head, hook, makeRepo, open, put, sh, tmpProject } from './helpers.js';
@@ -81,6 +83,35 @@ describe.skipIf(!hasGit)('commit', () => {
     expect((err as Error).message).toContain('lint: a.txt has a problem');
     expect((err as Error).message).toContain('on stderr too');
     expect(head(root)).toBe(before);
+  });
+
+  it('keeps git’s own fatal or error failure GIT_FAILED, a hook there or not', async () => {
+    const root = makeRepo({ 'a.txt': 'a\n' });
+    hook(root, 'pre-commit', 'exit 0');
+    const repo = await open(root);
+    for (const last of ['fatal: unable to write new index file', 'error: something git said']) {
+      const err = new GitError('git exited 128', 128, `hook noise\n${last}\n`, 'exit');
+      expect(await commitFailure(repo, err), last).toMatchObject({ code: GIT_ERRORS.failed });
+    }
+    const hooked = new GitError('git exited 1', 1, 'lint: a.txt has a problem\n', 'exit');
+    expect(await commitFailure(repo, hooked)).toMatchObject({ code: GIT_ERRORS.hookFailed });
+  });
+
+  it('stops a hook that hangs at the limit, and the repository goes on', async () => {
+    const root = makeRepo({ 'a.txt': 'a\n' });
+    hook(root, 'pre-commit', 'sleep 8');
+    put(root, 'a.txt', 'b\n');
+    sh(root, 'add', 'a.txt');
+    const repo = await open(root, new Vcs({ limits: { longMs: 800 } }));
+    const started = Date.now();
+    await expect(commit(repo, { summary: 'Slow', amend: false })).rejects.toMatchObject({
+      code: GIT_ERRORS.failed,
+      message: expect.stringContaining('too long'),
+    });
+    expect(Date.now() - started).toBeLessThan(5000);
+    // The write lane is free again: a read goes through at once.
+    expect((await readStatus(repo)).branch).toBe('main');
+    expect(Date.now() - started).toBeLessThan(6000);
   });
 
   it('finds the hooks where core.hooksPath says, a commit-msg hook too', async () => {

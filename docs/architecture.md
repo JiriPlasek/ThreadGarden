@@ -1687,15 +1687,24 @@ service adds `git` to `hello` wherever it serves `files`.
   above the chat's folder both work. git runs by its full path through its
   own runner from `files/git.ts` (4 at once), in the top, with
   `core.askPass=` emptied, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
-  no askpass variables and `GIT_EDITOR=true`. Commands given paths get
-  `GIT_LITERAL_PATHSPECS=1`; commands that run hooks (commit, switch, pull,
-  push, stash, continue) take no paths and leave it unset, so a hook's own
-  globs still work. Fetch, pull and push run SSH with `BatchMode=yes`
-  (`GIT_SSH_COMMAND`) unless the user chose an SSH command.
+  no askpass variables, and `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`.
+  Commands given paths get `GIT_LITERAL_PATHSPECS=1`; commands that run hooks
+  (commit, switch, pull, push, stash, continue) take no paths and leave it
+  unset, so a hook's own globs still work. Fetch, pull and push run SSH with
+  `BatchMode=yes`, added to the user's own `core.sshCommand` or
+  `GIT_SSH_COMMAND` when there is one.
 - **The write lane** (`GitLanes` in `files/git.ts`): one repository's writes
   (keyed by its shared git folder) run one at a time, in order; a read waits
   for the writes asked before it. Reads keep the 15 s limit, local writes get
   60 s, and commits (hooks), continue, abort, fetch, pull and push 2 minutes.
+  At the limit the call fails at once and git is stopped with everything it
+  started (a hook's own children too): its own process group on Linux and
+  macOS, `taskkill /T /F` on Windows.
+- **Push** names what it pushes: the current branch to its upstream
+  (`refs/heads/<b>:<branch.<b>.merge>` on `branch.<b>.remote`), or to the same
+  name on the default remote when publishing, never with a `+`, and with
+  `remote.<r>.mirror=false`. So `push.default`, a remote's push refspecs and
+  a mirror remote never push more than that one branch, or force it.
 - **Errors:** a leftover `index.lock` is `LOCKED`; a commit that failed with
   no refusal of git's own while a commit hook is there is `HOOK_FAILED` (git
   prints nothing when a hook refuses); a missing login is `AUTH` at once; a
@@ -1713,12 +1722,17 @@ service adds `git` to `hello` wherever it serves `files`.
   its `\r` and a hunk is applied (`git apply`, `--cached` and `-R` as the
   action needs) from the service's own fresh diff; no hunk with the id, or a
   patch that no longer applies, is `STALE`. An untracked file's diff is made
-  by the service (one hunk adding every line), never with `--no-index`.
+  by the service (one hunk adding every line), never with `--no-index`;
+  staging that hunk checks its id and then runs `git add` on the file, so
+  `core.autocrlf` and eol attributes apply as they would to any add.
 - **`git.changed`** (`watch.ts`): a repository is watched while its chats
-  call `git.*` (five minutes after the last call): its git folder (HEAD, the
-  index, the sequence files), its shared folder (packed-refs) and its refs.
+  call `git.*` (five minutes after the last call). Each work tree's git
+  folder (HEAD, the index, the sequence files) is watched on its own, so a
+  second linked worktree is seen too; the shared folder (packed-refs) and the
+  refs are watched once per repository and tell every work tree on it.
   Changes are gathered for 200 ms, then each chat on it is told; the
-  service's own writes tell them at once, whether they worked or not.
+  service's own writes tell every chat on the repository at once, whether
+  they worked or not.
 - **Tests:** `test/vcs/` on real temp repositories, a bare `origin`, a
   login-wall HTTP server for `AUTH`, and an isolated git config (no system
   config, a global one of the test's own).

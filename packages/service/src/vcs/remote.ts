@@ -8,9 +8,13 @@
  *   `branch.<name>.rebase`); with none set, `--ff-only`, and a diverged
  *   branch is `DIVERGED`. Stopped on conflicts: `CONFLICT`, the merge or
  *   rebase left for the panel.
- * - Push: as the user's `push.default` says; never forced. `publish` with no
- *   upstream pushes the branch to the default remote and sets it as its
- *   upstream. The remote ahead is `REJECTED`.
+ * - Push: the current branch only, to its upstream, by an explicit refspec
+ *   with no `+` (`refs/heads/<b>:<branch.<b>.merge>` on `branch.<b>.remote`),
+ *   so neither `push.default`, a remote's `push` refspecs (a forced one, say)
+ *   nor `mirror` can push anything else or force it; `mirror` is turned off
+ *   for the call. `publish` with no upstream pushes the branch to the default
+ *   remote under its own name and sets it as its upstream. The remote ahead
+ *   is `REJECTED`.
  */
 import { GIT_ERRORS } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
@@ -92,23 +96,34 @@ export const pull = (repo: Repo): Promise<void> =>
     }
   });
 
+/** `-c remote.<r>.mirror=false push`: a mirror remote never pushes (or deletes) every ref. */
+const pushTo = (remote: string): string[] => ['-c', `remote.${remote}.mirror=false`, 'push'];
+
 /** `git.push`; `publish`: on the default remote, set as the upstream, when there is none. */
 export const push = (repo: Repo, p: { publish?: boolean }): Promise<void> =>
   repo.write(async () => {
-    let args = ['push'];
-    if (p.publish) {
-      const branch = await currentBranch(repo);
-      if (branch === null) {
-        throw new ServiceError(GIT_ERRORS.failed, 'fatal: You are not currently on a branch.');
+    const branch = await currentBranch(repo);
+    if (branch === null) {
+      throw new ServiceError(GIT_ERRORS.failed, 'fatal: You are not currently on a branch.');
+    }
+    const remote = await config(repo, `branch.${branch}.remote`);
+    const merge = await config(repo, `branch.${branch}.merge`);
+    // A full refspec, never with a `+`: a branch name never reads as an option or a forced push.
+    const local = `refs/heads/${branch}`;
+    let args: string[];
+    if (remote && merge.startsWith('refs/')) {
+      args = [...pushTo(remote), remote, `${local}:${merge}`];
+    } else if (p.publish) {
+      const to = defaultRemoteOf(await remotesOf(repo));
+      if (to === null) {
+        throw new ServiceError(GIT_ERRORS.failed, 'There is no remote to publish to.');
       }
-      if (!(await repo.ok(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']))) {
-        const remote = defaultRemoteOf(await remotesOf(repo));
-        if (remote === null) {
-          throw new ServiceError(GIT_ERRORS.failed, 'There is no remote to publish to.');
-        }
-        // A full refspec: a branch name never reads as an option or a forced push (`+`).
-        args = ['push', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`];
-      }
+      args = [...pushTo(to), '--set-upstream', to, `${local}:${local}`];
+    } else {
+      throw new ServiceError(
+        GIT_ERRORS.failed,
+        `fatal: The current branch ${branch} has no upstream branch.`,
+      );
     }
     try {
       await repo.git(args, { kind: 'network', wantOutput: true });

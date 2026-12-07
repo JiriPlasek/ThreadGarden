@@ -3,7 +3,8 @@
  * from `git status --porcelain=v2 -z --branch -uall` (every untracked file
  * its own entry), the remotes, whether HEAD is pushed
  * (`git branch -r --contains HEAD`), and the sequence in progress, read from
- * the git folder's own files as git's `status` reads them.
+ * the git folder's own files as git's `status` reads them (a cherry-pick or
+ * revert of several commits by its to-do list too, once its `*_HEAD` is gone).
  */
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -250,8 +251,27 @@ export const readSequence = async (repo: Repo): Promise<Sequence> => {
   return (
     (await prepared('merging', 'MERGE_HEAD', mergeRef)) ??
     (await prepared('cherry-picking', 'CHERRY_PICK_HEAD', (_m, sha) => short(sha))) ??
-    (await prepared('reverting', 'REVERT_HEAD', (_m, sha) => short(sha))) ?? { state: 'none' }
+    (await prepared('reverting', 'REVERT_HEAD', (_m, sha) => short(sha))) ??
+    (await sequencer(g('sequencer/todo'))) ?? { state: 'none' }
   );
+};
+
+/**
+ * A cherry-pick or revert of several commits whose stopped step was
+ * committed by hand: its `*_HEAD` is gone, but the sequencer's to-do list
+ * still holds the rest (`pick <sha> …` or `revert <sha> …`).
+ */
+const sequencer = async (todo: string): Promise<Sequence | null> => {
+  const first = (await readText(todo))
+    ?.split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l !== '' && !l.startsWith('#'));
+  if (!first) return null;
+  const [command, sha] = first.split(/\s+/);
+  const ref = short(sha ?? null);
+  const state: GitSequenceState =
+    command === 'revert' || command === 'r' ? 'reverting' : 'cherry-picking';
+  return { state, ...(ref ? { stateRef: ref } : {}) };
 };
 
 /** `git branch -r --contains HEAD` lists a ref: amending HEAD would need a force push. */

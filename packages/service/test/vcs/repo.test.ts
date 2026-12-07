@@ -51,6 +51,7 @@ describe.skipIf(!hasGit)('Repo', () => {
         GIT_TERMINAL_PROMPT: '0',
         GCM_INTERACTIVE: 'never',
         GIT_EDITOR: 'true',
+        GIT_SEQUENCE_EDITOR: 'true',
       });
       expect('GIT_ASKPASS' in c.env && c.env.GIT_ASKPASS === undefined).toBe(true);
       expect('SSH_ASKPASS' in c.env && c.env.SSH_ASKPASS === undefined).toBe(true);
@@ -61,7 +62,7 @@ describe.skipIf(!hasGit)('Repo', () => {
     expect(hooks!.timeoutMs).toBe(120_000);
   });
 
-  it('runs SSH in BatchMode for the network, unless the user chose a command', async () => {
+  it('runs SSH in BatchMode for the network, the user’s own command too', async () => {
     const root = makeRepo({ 'a.txt': 'a\n' });
     const { run, calls } = recording();
     const repo = await new Vcs({ run }).open(root);
@@ -71,6 +72,9 @@ describe.skipIf(!hasGit)('Repo', () => {
     expect(calls.at(-1)!.env.GIT_SSH_COMMAND).toBeUndefined();
     sh(root, 'config', 'core.sshCommand', 'ssh -i ~/.ssh/wobble');
     await repo.git(['remote'], { kind: 'network' });
-    expect(calls.at(-1)!.env.GIT_SSH_COMMAND).toBeUndefined();
+    expect(calls.at(-1)!.env.GIT_SSH_COMMAND).toBe('ssh -i ~/.ssh/wobble -o BatchMode=yes');
+    sh(root, 'config', 'core.sshCommand', 'ssh -o BatchMode=yes -i ~/.ssh/wobble');
+    await repo.git(['remote'], { kind: 'network' });
+    expect(calls.at(-1)!.env.GIT_SSH_COMMAND).toBe('ssh -o BatchMode=yes -i ~/.ssh/wobble');
   });
 });

@@ -67,6 +67,52 @@ describe.skipIf(!hasGit)('fetch, pull and push', () => {
     });
   });
 
+  it('never forces through a forced push refspec in the config', async () => {
+    const { root, origin } = withOrigin();
+    const other = cloneOf(origin);
+    const theirs = commitFiles(other, { 'theirs.txt': 't\n' });
+    sh(other, 'push', '-q');
+    commitFiles(root, { 'mine.txt': 'm\n' });
+    sh(root, 'config', 'remote.origin.push', '+refs/heads/main:refs/heads/main');
+    await expect(push(await open(root), {})).rejects.toMatchObject({ code: GIT_ERRORS.rejected });
+    expect(sh(origin, 'rev-parse', 'main').trim()).toBe(theirs);
+  });
+
+  it('never mirrors: other branches on the remote stay', async () => {
+    const { root, origin } = withOrigin();
+    const other = cloneOf(origin);
+    const kept = commitFiles(other, { 'k.txt': 'k\n' });
+    sh(other, 'push', '-q', 'origin', 'HEAD:refs/heads/keep-me');
+    sh(root, 'config', 'remote.origin.mirror', 'true');
+    const mine = commitFiles(root, { 'mine.txt': 'm\n' });
+    await push(await open(root), {});
+    expect(sh(origin, 'rev-parse', 'main').trim()).toBe(mine);
+    expect(sh(origin, 'rev-parse', 'keep-me').trim()).toBe(kept);
+  });
+
+  it('pushes only the current branch, whatever push.default says', async () => {
+    const { root, origin } = withOrigin();
+    sh(root, 'push', '-q', 'origin', 'main:side');
+    const before = sh(origin, 'rev-parse', 'side').trim();
+    sh(root, 'switch', '-q', '-c', 'side');
+    commitFiles(root, { 'side.txt': 's\n' });
+    sh(root, 'switch', '-q', 'main');
+    const mine = commitFiles(root, { 'mine.txt': 'm\n' });
+    sh(root, 'config', 'push.default', 'matching');
+    await push(await open(root), {});
+    expect(sh(origin, 'rev-parse', 'main').trim()).toBe(mine);
+    expect(sh(origin, 'rev-parse', 'side').trim()).toBe(before);
+  });
+
+  it('pushes to an upstream of another name', async () => {
+    const { root, origin } = withOrigin();
+    sh(root, 'switch', '-q', '-c', 'local-name');
+    sh(root, 'branch', '-q', '--set-upstream-to', 'origin/main');
+    const mine = commitFiles(root, { 'mine.txt': 'm\n' });
+    await push(await open(root), {});
+    expect(sh(origin, 'rev-parse', 'main').trim()).toBe(mine);
+  });
+
   it('answers REJECTED when the remote has commits the branch lacks', async () => {
     const { root, origin } = withOrigin();
     const other = cloneOf(origin);

@@ -11,14 +11,16 @@
  * in the repository's top, with:
  * - `-c safe.directory=` and `-c core.askPass=` (no askpass program at all),
  *   `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no `GIT_ASKPASS` or
- *   `SSH_ASKPASS`, and `GIT_EDITOR=true` (nothing ever waits for a person);
+ *   `SSH_ASKPASS`, `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`
+ *   (nothing ever waits for a person);
  * - `GIT_LITERAL_PATHSPECS=1` for every command that is given paths, and every
  *   path after `--` or on stdin. Commands that run hooks (commit, switch,
  *   pull, push, stash, continue) take no paths and leave it unset, so a
  *   hook's own git commands keep their globs;
- * - SSH in `BatchMode` for fetch, pull and push (`GIT_SSH_COMMAND`), unless
- *   the user already chose an SSH command (`GIT_SSH_COMMAND`, `GIT_SSH` or
- *   `core.sshCommand`), which is left as it is.
+ * - SSH in `BatchMode` for fetch, pull and push (`GIT_SSH_COMMAND`): the
+ *   user's own SSH command (`GIT_SSH_COMMAND`, `core.sshCommand`) gets
+ *   `-o BatchMode=yes` added; a `GIT_SSH` program is left as it is. git runs
+ *   in its own process group, with no terminal to ask on either.
  *
  * Writes to one repository (its common git folder, so a worktree's too) run
  * one at a time, in order, and a read waits for a running write (`GitLanes`).
@@ -116,6 +118,8 @@ export type VcsOptions = {
   /** Tests: how git runs (default: its own runner, 4 at once). */
   run?: GitRunner;
   lanes?: GitLanes;
+  /** Tests: the limits for local writes, and for commits and the network. */
+  limits?: { writeMs?: number; longMs?: number };
 };
 
 /** One chat's repository, and git on it. */
@@ -158,15 +162,19 @@ export class Repo {
       GIT_ASKPASS: undefined,
       SSH_ASKPASS: undefined,
       GIT_EDITOR: 'true',
+      GIT_SEQUENCE_EDITOR: 'true',
       GIT_LITERAL_PATHSPECS: kind === 'read' || kind === 'paths' ? '1' : undefined,
     };
-    if (kind === 'network' && !(await this.sshChosen())) env.GIT_SSH_COMMAND = BATCH_SSH;
+    if (kind === 'network') {
+      const ssh = await this.sshCommand();
+      if (ssh !== undefined) env.GIT_SSH_COMMAND = ssh;
+    }
     const timeoutMs =
       kind === 'network' || kind === 'commit'
-        ? GIT_NETWORK_TIMEOUT_MS
+        ? this.vcs.longMs
         : kind === 'read'
           ? undefined
-          : GIT_WRITE_TIMEOUT_MS;
+          : this.vcs.writeMs;
     return this.vcs.run(args, this.top, {
       env,
       ...(timeoutMs === undefined ? {} : { timeoutMs, waitMs: timeoutMs }),
@@ -204,14 +212,19 @@ export class Repo {
     }
   }
 
-  /** The user already chose how git runs SSH: it is left as it is. */
-  private async sshChosen(): Promise<boolean> {
-    if (process.env.GIT_SSH_COMMAND || process.env.GIT_SSH) return true;
-    try {
-      return (await this.text(['config', '--get', 'core.sshCommand'])).trim() !== '';
-    } catch {
-      return false;
-    }
+  /**
+   * The SSH command for the network, in `BatchMode`: `ssh -o BatchMode=yes`,
+   * or the user's own (`GIT_SSH_COMMAND`, `core.sshCommand`) with the option
+   * added. A `GIT_SSH` program takes no options: it is left as it is
+   * (undefined).
+   */
+  private async sshCommand(): Promise<string | undefined> {
+    const chosen =
+      process.env.GIT_SSH_COMMAND ||
+      (await this.text(['config', '--get', 'core.sshCommand']).catch(() => '')).trim();
+    if (chosen) return /BatchMode/i.test(chosen) ? chosen : `${chosen} -o BatchMode=yes`;
+    if (process.env.GIT_SSH) return undefined;
+    return BATCH_SSH;
   }
 }
 
@@ -219,8 +232,14 @@ export class Repo {
 export class Vcs {
   readonly run: GitRunner;
   readonly lanes: GitLanes;
+  /** A local write's limit. */
+  readonly writeMs: number;
+  /** A commit's (hooks), continue's, abort's, and the network's. */
+  readonly longMs: number;
 
   constructor(o: VcsOptions = {}) {
+    this.writeMs = o.limits?.writeMs ?? GIT_WRITE_TIMEOUT_MS;
+    this.longMs = o.limits?.longMs ?? GIT_NETWORK_TIMEOUT_MS;
     this.run =
       o.run ??
       createGitRunner({

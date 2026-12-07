@@ -13,9 +13,33 @@
  * running write; a call may set its own environment (no prompts) and longer
  * limits (`GIT_WRITE_TIMEOUT_MS`, `GIT_NETWORK_TIMEOUT_MS`).
  */
-import { spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { cleanEnv } from '../power/push-check.js';
 import { findOnPath } from '../which.js';
+
+/**
+ * Kills a process and everything it started: its process group on POSIX
+ * (spawned `detached`), `taskkill /T` on Windows, where git.exe is a launcher
+ * whose children (`git-remote-https`, `ssh`, hooks) would outlive it.
+ */
+export const killTree = (child: ChildProcess): Promise<void> =>
+  new Promise((resolve) => {
+    const pid = child.pid;
+    if (pid === undefined) return resolve();
+    if (process.platform === 'win32') {
+      // The callback fires once taskkill is done, so files git held are released by then.
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () =>
+        resolve(),
+      );
+      return;
+    }
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      child.kill('SIGTERM');
+    }
+    resolve();
+  });
 
 /** Most git processes the files methods run at once, service-wide. */
 const GIT_AT_ONCE = 4;
@@ -118,27 +142,43 @@ const runOnce = (
       else env[k] = v;
     }
     const tail = opts.stderrMax;
+    // Its own process group on POSIX (no terminal either): a time-out kills the
+    // whole tree, hooks and `ssh` included.
     const child = spawn(file, args, {
       cwd,
       env,
       windowsHide: true,
+      detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     const out: Buffer[] = [];
     let size = 0;
     let err = '';
-    let failed: GitError | undefined;
+    let settled = false;
     const max = opts.maxBytes ?? GIT_MAX_BYTES;
-    const timer = setTimeout(() => {
-      failed = new GitError('git timed out', null, err, 'timeout');
-      child.kill();
-    }, timeoutMs);
+    /**
+     * Stops it now: the tree killed, its pipes let go, the call failed at once
+     * (a grandchild holding a pipe never keeps it waiting).
+     */
+    const stop = (e: GitError): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.stdin.destroy();
+      reject(e);
+    };
+    const timer = setTimeout(
+      () => stop(new GitError('git timed out', null, err, 'timeout')),
+      timeoutMs,
+    );
     timer.unref();
     child.stdout.on('data', (d: Buffer) => {
       size += d.length;
       if (size > max) {
-        failed ??= new GitError('git output too large', null, err, 'tooLarge');
-        child.kill();
+        stop(new GitError('git output too large', null, err, 'tooLarge'));
         return;
       }
       out.push(d);
@@ -158,12 +198,15 @@ const runOnce = (
       return new GitError(message, code, err.slice(-tail), reason, stdout.slice(-tail));
     };
     child.on('error', (e) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       reject(new GitError(`git could not start: ${e.message}`, null, err, 'spawn'));
     });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      if (failed) return reject(failed);
       if (code === 0) return resolve(Buffer.concat(out));
       reject(failure(`git exited ${code}`, code, code === null ? 'spawn' : 'exit'));
     });

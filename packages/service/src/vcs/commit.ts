@@ -9,7 +9,9 @@
  * (`pre-commit`, `prepare-commit-msg`, `commit-msg`, `pre-merge-commit`,
  * where `core.hooksPath` says): git itself prints nothing when a hook
  * refuses. Otherwise git's words (`GIT_FAILED`): no identity, nothing to
- * commit, unmerged files.
+ * commit, unmerged files, and anything whose output ends in git's own
+ * `fatal:` or `error:` line (a hook whose last line looks like one is taken
+ * for git: the safer guess).
  */
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
@@ -48,7 +50,10 @@ export const hasCommitHook = async (repo: Repo): Promise<boolean> => {
 export const commitFailure = async (repo: Repo, err: unknown): Promise<ServiceError> => {
   if (err instanceof GitError && err.reason === 'exit') {
     const words = gitWords(err);
-    if (!GITS_OWN.test(words) && (await hasCommitHook(repo))) {
+    // git ends its own failures with a `fatal:` or `error:` line; a refusing hook leaves git silent.
+    const last = err.stderr.trimEnd().split('\n').at(-1) ?? '';
+    const gitsOwn = GITS_OWN.test(words) || /^(?:fatal|error): /.test(last);
+    if (!gitsOwn && (await hasCommitHook(repo))) {
       return new ServiceError(GIT_ERRORS.hookFailed, words);
     }
   }

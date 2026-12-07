@@ -56,6 +56,17 @@ describe('createGitRunner', () => {
     expect((await failureOf(run(loud, cwd, { maxBytes: 100 }))).reason).toBe('tooLarge');
   });
 
+  it('stops at the limit even when a child of git holds its output open', async () => {
+    const run = nodeRunner(1);
+    const cwd = tmpProject();
+    // A "hook" that outlives its parent, its output pipes inherited.
+    const script = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit' }); setTimeout(() => {}, 8000)`;
+    const started = Date.now();
+    const err = await failureOf(run(['-e', script], cwd, { timeoutMs: 500 }));
+    expect(err.reason).toBe('timeout');
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
   it('runs the found git, and says so when there is none', async () => {
     const run = createGitRunner({ command: () => undefined });
     expect((await failureOf(run(['--version'], tmpProject()))).reason).toBe('spawn');

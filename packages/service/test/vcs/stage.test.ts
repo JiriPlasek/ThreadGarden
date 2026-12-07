@@ -258,6 +258,17 @@ describe.skipIf(!hasGit)('applyHunk', () => {
     expect(readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe(text(l, '\r\n'));
   });
 
+  it('stages a new file’s hunk through git’s filters (autocrlf: LF in the index)', async () => {
+    const root = makeRepo({ 'a.txt': 'a\n' });
+    sh(root, 'config', 'core.autocrlf', 'true');
+    put(root, 'new.txt', 'x\r\ny\r\n');
+    const repo = await open(root);
+    const [h] = (await readDiff(repo, 'new.txt', {})).hunks;
+    await applyHunk(repo, 'new.txt', h!.id, 'stage');
+    expect(sh(root, 'show', ':new.txt')).toBe('x\ny\n');
+    expect(readFileSync(path.join(root, 'new.txt'), 'utf8')).toBe('x\r\ny\r\n');
+  });
+
   it('stages the hunk of an untracked file, and of a deleted one', async () => {
     const root = makeRepo({ 'gone.txt': 'g\n' });
     put(root, 'new.txt', 'x\ny\n');

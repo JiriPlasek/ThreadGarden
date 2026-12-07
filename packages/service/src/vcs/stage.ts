@@ -271,6 +271,16 @@ export const applyHunk = async (
         "A new file can't be discarded by hunk. Discard the file: it goes to the bin.",
       );
     }
+    // A new file's one hunk is the whole file: `git add` it, so its line endings
+    // go into the index as git's filters say (autocrlf, eol), not as on disk.
+    if (action === 'stage' && d.untracked) {
+      try {
+        await repo.git(['add', ...NUL_PATHS], { kind: 'paths', input: nulList([p]) });
+      } catch (err) {
+        throw failure(err);
+      }
+      return;
+    }
     const args =
       action === 'stage'
         ? ['apply', '--cached']
