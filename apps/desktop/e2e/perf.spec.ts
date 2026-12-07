@@ -3,6 +3,7 @@
  * click or key event to the DOM showing the result, plus a style and layout
  * pass. Budgets are multiplied by `THREADGARDEN_PERF_SLACK` (CI: 3, ruling R3).
  */
+import type { ChatItem } from '@threadgarden/protocol';
 import { expect, test, type Page } from '@playwright/test';
 import {
   chatRow,
@@ -50,6 +51,88 @@ test('tab switch ≤ 50 ms', async ({ page }) => {
   }
   const measured = times.slice(1); // the first switch warms up
   console.info(`tab switch: median ${median(measured).toFixed(1)} ms (${fmt(measured)})`);
+  expect(median(measured)).toBeLessThanOrEqual(50 * slack);
+});
+
+/**
+ * One prompt and hundreds of short replies, with finished agents among them: the
+ * worst case for Turns, which puts a turn's replies in one box.
+ */
+const pathologicalTurn = (sessionId: string): ChatItem[] => [
+  { kind: 'user', id: `${sessionId}-m0`, text: 'Work through the whole backlog', ts: 1 },
+  ...Array.from({ length: 600 }, (_, n): ChatItem => {
+    const id = `${sessionId}-m${n + 1}`;
+    return n % 50 === 49
+      ? {
+          kind: 'toolCall',
+          id,
+          toolUseId: `tu-${id}`,
+          name: 'Agent',
+          input: { description: `Check part ${n}` },
+          status: 'ok',
+          parentToolUseId: null,
+          resultText: `Part ${n} is fine.`,
+        }
+      : { kind: 'assistantText', id, markdown: `Done with item **${n}**.`, streaming: false };
+  }),
+];
+
+test('tab switch in Turns ≤ 50 ms, with a turn of hundreds of replies', async ({ page }) => {
+  // Chats no other spec opens.
+  const ids = ['session-975', 'session-976', 'session-977'];
+  // These chats' history is the pathological turn (the page's own copy; the mock is untouched).
+  await page.routeWebSocket(/127\.0\.0\.1/, (socket) => {
+    const server = socket.connectToServer();
+    const opens = new Map<number, string>();
+    socket.onMessage((data) => {
+      if (typeof data === 'string') {
+        const request = JSON.parse(data);
+        if (request.method === 'chat.open' && ids.includes(request.params?.sessionId))
+          opens.set(request.id, request.params.sessionId);
+      }
+      server.send(data);
+    });
+    server.onMessage((data) => {
+      if (typeof data === 'string') {
+        const response = JSON.parse(data);
+        const sessionId = opens.get(response.id);
+        if (sessionId && response.result) {
+          opens.delete(response.id);
+          const items = pathologicalTurn(sessionId);
+          response.result = { ...response.result, items, tasks: [], hasMore: false };
+          socket.send(JSON.stringify(response));
+          return;
+        }
+      }
+      socket.send(data);
+    });
+  });
+  await openApp(page);
+  /** The chat shows as Turns: its box has replies drawn. */
+  const turns = (id: string): DoneWhen => ({
+    selector: `#chat-panel[aria-labelledby$="/${id}"] [data-row="concise-turn:${id}-m0"] [data-concise-item]`,
+  });
+  for (const id of ids) {
+    await openFromList(page, id);
+    await page
+      .getByRole('group', { name: 'Chat view', exact: true })
+      .getByRole('button', { name: 'Turns', exact: true })
+      .click();
+    await expect(page.locator(turns(id).selector).first()).toBeVisible();
+  }
+  const times: number[] = [];
+  for (let i = 0; i < 10; i++) {
+    const id = ids[i % ids.length]!;
+    times.push(
+      await timeClick(
+        page,
+        () => page.locator(`[role="tab"][data-tab="${id}"]`).click(),
+        turns(id),
+      ),
+    );
+  }
+  const measured = times.slice(1); // the first switch warms up
+  console.info(`tab switch in Turns: median ${median(measured).toFixed(1)} ms (${fmt(measured)})`);
   expect(median(measured)).toBeLessThanOrEqual(50 * slack);
 });
 

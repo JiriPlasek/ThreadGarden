@@ -778,6 +778,26 @@ test('signs in a paired machine from the phone', async ({ page }) => {
   }
 });
 
+test('turns view fits the phone and hides the composer', async ({ page }) => {
+  await openPhone(page);
+  await openChat(page, 'session-3');
+  const picker = page.getByRole('group', { name: 'Chat view', exact: true });
+  await picker.getByRole('button', { name: 'Turns', exact: true }).tap();
+  await expect(composer(page)).toBeHidden();
+  await expect(
+    page
+      .getByRole('region', { name: 'Messages', exact: true })
+      .locator('[data-concise-turn]')
+      .first(),
+  ).toBeVisible();
+  const bounds = await picker.boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await page.screenshot({ path: 'test-results/concise-phone.png' });
+  await picker.getByRole('button', { name: 'Chat', exact: true }).tap();
+  await expect(composer(page)).toBeVisible();
+});
+
 test('the phone layout runs a command and stops it with the button', async ({ page }) => {
   await openPhone(page);
   await openChat(page, 'session-15');

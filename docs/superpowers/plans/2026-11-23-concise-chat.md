@@ -1,0 +1,15 @@
+# Turns (Concise Chat) Implementation Plan
+
+**Goal:** A third chat view, Turns, between Chat and Timeline: each user message in full, then one bounded box with the replies up to the next message.
+
+**Architecture:** A pure projection of the chat's items (`buildConciseRows` in `apps/desktop/src/lib/components/chat/concise.ts`) shown by the existing virtual `MessageList` as a separate keyed instance with its own list memory (`ChatState.conciseView`). Each turn's box is a small virtual list of its own (`ConciseTurn.svelte`). Task notifications are read with the protocol's shared `parseTaskNotification`, which the service's normalisation and Timeline use too. No new RPC, no protocol change, no saved setting: the view is chosen per chat for the app's run, like Timeline.
+
+**Spec:** docs/superpowers/specs/2026-11-23-concise-chat.md
+
+- [x] Project visible messages and finished task summaries: deduplicate live and history notifications, never take a background launch for a completion, read a notification only from a system item's `detail`, keep unrecognised items (compact, as in Chat) and what a `!` command printed, and place a summary that nothing else places in the latest turn. Lookups are maps, as the projection runs on every update.
+- [x] Group rows into turns (`groupConciseTurns`): the user message is a row of its own, its replies one box after it. A box keeps its key when an older page brings its prompt or earlier replies, or a reply streams in; the list anchors a box by that key.
+- [x] `ConciseTurn`: a virtual list in a box of at most 20rem that follows its newest reply while at its bottom (a scroll or wheel up stops that, back at the bottom resumes it), otherwise keeps the reply at its top in place, and reveals a reply on request. Its scroll is kept per turn in the list memory (`turnScroll`, pruned to the boxes there are), as are open task summaries (`openTasks`).
+- [x] The three-way switch in the header (`ChatViewMode`); the composer stays mounted, hidden and disabled in Turns and Timeline. Add to chat and editing a scheduled message switch to Chat first. "Show in the chat" from the Activity panel reveals a finished agent in Turns and switches to Chat only when Turns does not show the target.
+- [x] Tests: projection and grouping, box following and windowing, older-page stability, reveal, wheel, task open state, the composer paths; e2e in `concise.spec.ts` and `phone.spec.ts`; the tab-switch budget in Turns with a turn of 600 replies in `perf.spec.ts`.
+
+**Interfaces:** `buildConciseRows(items, tasks, hasMore = false)` returns `Row` or `taskSummary` rows; a summary carries `id`, `description`, `status` (`completed`, `failed`, `stopped`, `unknown`), `summary`, and optional `model`, `tokens`, `durationMs`. `groupConciseTurns(rows, previousKeys)` returns the list's rows (user messages, `turn` boxes, the `!` block) and the row-to-box keys to pass next time. `MessageList` takes `concise`; `ListMemory` has optional `turnScroll`, `turnKeys` and `openTasks`.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ChatItem } from '@threadgarden/protocol';
+import { parseTaskNotification, type ChatItem } from '@threadgarden/protocol';
 import {
   MAX_OBSERVATIONS,
   Normalizer,
@@ -1172,6 +1172,19 @@ describe('Normalizer: user messages the CLI writes itself', () => {
       '<task-notification>\n<task-id>b1</task-id>\n<status>killed</status>\n</task-notification>';
     const [item] = run(new Normalizer(), [special('t2', [{ type: 'text', text }])]);
     expect(item).toMatchObject({ kind: 'system', text: 'Background task killed', detail: text });
+  });
+
+  it('takes an envelope with attributes as a notification, which the shared parser reads too', () => {
+    const text =
+      '<task-notification origin="cli">\n<tool-use-id>t9</tool-use-id>\n<status>failed</status>\n<summary>Build &#39;x&#39; failed</summary>\n</task-notification>';
+    const [item] = run(new Normalizer(), [special('t4', text)]);
+    expect(item).toMatchObject({ kind: 'system', text: "Build 'x' failed", detail: text });
+    const detail = item?.kind === 'system' ? item.detail : undefined;
+    expect(parseTaskNotification(detail ?? '')).toEqual({
+      toolUseId: 't9',
+      status: 'failed',
+      summary: "Build 'x' failed",
+    });
   });
 
   it('renders a subagent hand-back as a collapsed system item (R27)', () => {

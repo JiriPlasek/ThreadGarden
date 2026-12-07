@@ -157,6 +157,33 @@ describe('timeline projection', () => {
     expect(p.agents.get('agent:one')).toBe('a1');
   });
 
+  it('reads a notification whose envelope has attributes, and never one only in the text', () => {
+    const call = agent('one', { input: { description: 'Build', run_in_background: true } });
+    const withAttributes: ChatItem = {
+      kind: 'system',
+      id: 'n',
+      level: 'info',
+      text: 'Done',
+      ts: T + 60000,
+      detail:
+        '<task-notification origin="cli"><tool-use-id>one</tool-use-id><status>completed</status><summary>Built</summary></task-notification>',
+    };
+    expect(projectTimeline([user('u'), call, withAttributes], []).blocks[1]).toMatchObject({
+      status: 'completed',
+      outcome: 'Built',
+    });
+    // A shell command's output that is exactly an envelope: its text, no detail.
+    const output: ChatItem = {
+      kind: 'system',
+      id: 'out',
+      level: 'info',
+      text: '<task-notification><tool-use-id>one</tool-use-id><status>failed</status></task-notification>',
+    };
+    const p = projectTimeline([user('u'), call, output], []);
+    expect(p.blocks[1]).toMatchObject({ status: 'unknown' });
+    expect(p.items.get('agent:one')).not.toContain(output);
+  });
+
   it('merges live task state without duplicating the launch and keeps agents after turn end', () => {
     const task: ChatTask = {
       taskId: 'a1',

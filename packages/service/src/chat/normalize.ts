@@ -37,6 +37,7 @@
  */
 import {
   imageTagNumbers,
+  taskNotificationFields,
   type ChatItem,
   type ChatStatus,
   type ImageRef,
@@ -865,18 +866,6 @@ const parseCommand = (text: string): string | undefined => {
   return args ? `${command} ${args}` : command;
 };
 
-const ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  '#39': "'",
-};
-/** The XML entities some CLI versions write inside envelope fields. */
-const decodeEntities = (s: string): string =>
-  s.replace(/&(amp|lt|gt|quot|apos|#39);/g, (_, e: string) => ENTITIES[e] ?? '');
-
 /**
  * Ruling R27: user-role entries the CLI injects rather than the user typing
  * them, recognised by a closed list of envelope tags (names as in SDK 0.3.314).
@@ -884,10 +873,10 @@ const decodeEntities = (s: string): string =>
  * `null` means "not shown" (the terminal hides it too).
  */
 const INJECTED: Record<string, ((inner: string) => string) | null> = {
+  // The same field reader as Timeline and the app's Turns view (`@threadgarden/protocol`).
   'task-notification': (inner) => {
-    const summary = decodeEntities(tag(inner, 'summary') ?? '').trim();
+    const { summary, status } = taskNotificationFields(inner);
     if (summary) return summary;
-    const status = tag(inner, 'status')?.trim();
     return status ? `Background task ${status}` : 'Background task notification';
   },
   'agent-message': () => 'Report from a subagent',

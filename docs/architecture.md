@@ -1014,9 +1014,39 @@ runs a tool or waits on the user (`quietTail` in `chat/rows.ts`), the list
 ends with a "Waiting for Claude…" row and the seconds waited; it appears after
 400 ms of quiet, so back-to-back outputs never make it flicker.
 
-**Timeline.** A chat can be shown as its Timeline instead (the Chat/Timeline
+**Turns.** A chat can be shown as Turns instead (the Chat/Turns/Timeline
 switch in its header, chosen per chat and remembered for the app's run; every
-chat opens as Chat): calendar blocks for its turns and agents on a shared,
+chat opens as Chat): each user message, then one box of at most 20rem with
+the main thread's replies up to the next message, which scrolls on its own.
+It is a projection of the items the chat already has (`chat/concise.ts`), with
+no request of its own:
+
+- Tool calls, thinking, to-dos and informational notes are left out (what a
+  `!` command printed stays: it is that turn's answer, and the command's live
+  block shows as in Chat). Requests waiting for an answer, warnings, errors
+  and unrecognised items stay, the last compact as in Chat. A user message is
+  cut at 3,000 characters, as in Chat.
+- A subagent or background task shows once it has finished, as one line
+  (`CompletedTask`, its summary inside), where it ended: at its notification,
+  else its call, else at its end time among the turns' timestamps, else in the
+  latest turn. One that ended before the loaded page shows when that page is
+  loaded. A notification is read from a system item's `detail` with the
+  protocol's `parseTaskNotification`, the parser the service's normalisation
+  and the Timeline use; a command's output that reads like one is not one.
+- The list is a `MessageList` of its own (`ChatState.conciseView`: its own
+  heights and anchor). Each box is a small virtual list (`ConciseTurn`, a turn
+  can hold hundreds of replies) that follows its newest reply while at its
+  bottom, as the list does, and otherwise keeps the reply at its top in place.
+  A box keeps its key when an older page brings its prompt or earlier replies
+  (`groupConciseTurns` remembers which rows were in which box), so neither the
+  box nor the list moves; the memory of boxes that are gone is dropped.
+- The composer is hidden and disabled, as in the Timeline: Add to chat and
+  editing a scheduled message switch the chat to Chat first. The Activity
+  panel's "Show in the chat" reveals a finished agent's line in Turns, and
+  switches to Chat only for what Turns does not show.
+
+**Timeline.** A chat can be shown as its Timeline instead (the same switch;
+every chat opens as Chat): calendar blocks for its turns and agents on a shared,
 folded time axis, with a strip of recorded activity per block and a details
 panel. The rule is that it costs nothing unless it is shown:
 
@@ -2757,7 +2787,8 @@ The budgets in §8 are requirements. The techniques that meet them:
   sessions that changed.
 - Indexing runs in the background, incrementally, and yields between pages.
 - Chat lists and message views are virtualised (fixed-height rows and
-  section headers in the chat list; measured rows in the message view).
+  section headers in the chat list; measured rows in the message view, and
+  in each Turns box).
 - Streaming is coalesced to one update per 33 ms; markdown rendering is cached
   per item.
 - The quick switcher keeps a prepared fuzzysort corpus of titles and projects,
@@ -2788,6 +2819,7 @@ CI runs them with `THREADGARDEN_PERF_SLACK=3`. Measured on the development machi
 | A sidebar page over 10,000 chats (first, 100 pages deep, a project's, after a chat moved) / the project list | 5 / 5 ms | max 1.6 / 2.4 ms |
 | A query's sidebar page over 10,000 chats | 50 ms | 6.3 ms |
 | Switching to an open tab | 50 ms | median 9.5 ms |
+| Switching to an open tab shown as Turns (one turn of 600 replies) | 50 ms | median 29.8 ms |
 | Opening a history chat | 150 ms | median 22.0 ms |
 | Ctrl+K, per keystroke (UI, end to end) | 50 ms | max 22.5 ms |
 | Composer keystroke | 16 ms | median 1.3 ms, p90 2.2 ms |

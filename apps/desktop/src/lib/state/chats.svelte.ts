@@ -54,7 +54,22 @@ export type ListMemory = {
   heights: Map<string, number>;
   stick: boolean;
   anchor: { key: string; delta: number } | null;
+  /** Turns: each turn's own scroll box, by turn key (pruned to the turns there are). */
+  turnScroll?: Map<string, TurnScroll>;
+  /**
+   * Turns: the turn key each row key was last shown under. A turn keeps its key
+   * when an older page adds its prompt or earlier replies, or a reply streams in.
+   */
+  turnKeys?: Map<string, string>;
+  /** Turns: the finished tasks whose summary is open, by row key. */
+  openTasks?: Set<string>;
 };
+
+/**
+ * Where a Turns box is scrolled: following its newest reply (`stick`), or the
+ * reply at its top and how far past it (as the list's own anchor).
+ */
+export type TurnScroll = { stick: boolean; anchor: { key: string; delta: number } | null };
 type Schedule = (cb: () => void) => void;
 export type ChatsOptions = { schedule?: Schedule };
 
@@ -165,6 +180,8 @@ export class ChatState {
   );
   /** Message list geometry, kept while the chat is resident. */
   view: ListMemory = { heights: new Map(), stick: true, anchor: null };
+  /** The same for Turns, a list of its own. */
+  conciseView: ListMemory = { heights: new Map(), stick: true, anchor: null };
   /** Bumped by `stickToBottom`: a shown message list jumps to the bottom (v1.1 §5). */
   stickRequests = $state(0);
 
@@ -232,7 +249,8 @@ const defaultSchedule: Schedule = (cb) => {
   else setTimeout(cb, 16);
 };
 
-export type ChatViewMode = 'conversation' | 'timeline';
+/** Chat (the conversation), Turns (each turn condensed) or Timeline. */
+export type ChatViewMode = 'conversation' | 'concise' | 'timeline';
 
 export class ChatsState {
   readonly byId = new SvelteMap<string, ChatState>();
@@ -254,11 +272,11 @@ export class ChatsState {
   /** The open tabs' chats, as the last `sync` named them. */
   private wanted = new Set<string>();
   /**
-   * Chats shown as their Timeline instead of the conversation, remembered for
-   * this run of the app. Per chat: switching one does not change the others,
-   * and a chat opens as Chat unless it was switched.
+   * Chats shown as Turns or their Timeline instead of the conversation,
+   * remembered for this run of the app. Per chat: switching one does not
+   * change the others, and a chat opens as Chat unless it was switched.
    */
-  private readonly timelines = new SvelteMap<string, true>();
+  private readonly views = new SvelteMap<string, Exclude<ChatViewMode, 'conversation'>>();
 
   private api: Api | null = null;
   private schedule: Schedule = defaultSchedule;
@@ -459,13 +477,12 @@ export class ChatsState {
     if (again) await this.open(sessionId);
   };
 
-  /** How chat `sessionId` is shown: its conversation (the default) or its Timeline. */
-  viewOf = (sessionId: string): ChatViewMode =>
-    this.timelines.has(sessionId) ? 'timeline' : 'conversation';
+  /** How chat `sessionId` is shown: its conversation (the default), Turns or its Timeline. */
+  viewOf = (sessionId: string): ChatViewMode => this.views.get(sessionId) ?? 'conversation';
 
   setView = (sessionId: string, view: ChatViewMode): void => {
-    if (view === 'timeline') this.timelines.set(sessionId, true);
-    else this.timelines.delete(sessionId);
+    if (view === 'conversation') this.views.delete(sessionId);
+    else this.views.set(sessionId, view);
   };
 
   timeline = async (sessionId: string): Promise<Result<'chat.timeline'>> => {
@@ -577,6 +594,8 @@ export class ChatsState {
     if (!chat) return;
     chat.view.stick = true;
     chat.view.anchor = null;
+    chat.conciseView.stick = true;
+    chat.conciseView.anchor = null;
     chat.stickRequests += 1;
   };
 

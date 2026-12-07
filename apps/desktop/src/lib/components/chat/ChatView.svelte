@@ -600,6 +600,8 @@
     sendError = null;
     try {
       const full = await scheduled.get(s.id);
+      // The message is edited in the composer, which only Chat shows.
+      await toConversation();
       if (!composer) return;
       beforeEdit ??= composer.current();
       await composer.load(full.text, full.images ?? []);
@@ -893,6 +895,17 @@
   let timelinePanel = $state<Side>(null);
   /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
   const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
+  /** This chat is shown as Turns: each turn condensed, nothing to send from. */
+  const conciseShown = $derived(chats.viewOf(sessionId) === 'concise');
+  /**
+   * Shows the chat as Chat, then lets it render. What goes through the composer
+   * (Add to chat, editing a scheduled message) needs it: Turns and Timeline hide
+   * the composer and disable it, and a disabled composer takes nothing.
+   */
+  const toConversation = async (): Promise<void> => {
+    if (timelineShown || conciseShown) chats.setView(sessionId, 'conversation');
+    await tick();
+  };
   /** This chat's own panel; with none yet, the last choice. */
   const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), settings.lastPanel));
   const sidePanel = $derived<Side>(
@@ -1171,14 +1184,19 @@
    */
   const addToChat = async (snippet: ChatSnippet): Promise<void> => {
     if (chatHidden) workspace.activate(CHAT_TAB);
-    await tick();
+    await toConversation();
     await composer?.addSnippet(snippet);
   };
 
   /** Shows the tool call that started an agent, when it is among the loaded items. */
-  const showAgent = (toolUseId: string): void => {
+  const showAgent = async (toolUseId: string): Promise<void> => {
     const item = chat?.items.find((i) => i.kind === 'toolCall' && i.toolUseId === toolUseId);
-    if (item) list?.scrollToItem(item.id);
+    if (!item) return;
+    // Turns shows a finished agent as its summary: that is revealed where it is.
+    // A running one, or any other call, is only in Chat.
+    if (conciseShown && list?.scrollToItem(item.id)) return;
+    if (conciseShown) await toConversation();
+    list?.scrollToItem(item.id);
   };
 
   // ── MCP servers ─────────────────────────────────────────────────────────
@@ -1468,26 +1486,30 @@
           No messages yet.
         </div>
       {:else}
-        <MessageList
-          bind:this={list}
-          items={chat.items}
-          {agentName}
-          queued={chat.queuedMessages}
-          onWithdraw={readOnly ? undefined : removeQueued}
-          hasMore={chat.hasMore}
-          loadingOlder={chat.loadingOlder}
-          onLoadOlder={() => void chats.loadOlder(sessionId)}
-          onFork={forkOn ? fork : undefined}
-          {canFork}
-          onSignIn={signInOn ? () => (signInOpen = true) : undefined}
-          requests={readOnly ? undefined : requests}
-          requestsDocked={!readOnly}
-          tasks={machineAway ? [] : chat.tasks}
-          {working}
-          memory={chat.view}
-          stickRequests={chat.stickRequests}
-          shell={shellBlock}
-        />
+        <!-- Chat and Turns are separate lists, each with its own remembered geometry. -->
+        {#key conciseShown}
+          <MessageList
+            concise={conciseShown}
+            bind:this={list}
+            items={chat.items}
+            {agentName}
+            queued={chat.queuedMessages}
+            onWithdraw={readOnly ? undefined : removeQueued}
+            hasMore={chat.hasMore}
+            loadingOlder={chat.loadingOlder}
+            onLoadOlder={() => void chats.loadOlder(sessionId)}
+            onFork={forkOn ? fork : undefined}
+            {canFork}
+            onSignIn={signInOn ? () => (signInOpen = true) : undefined}
+            requests={readOnly ? undefined : requests}
+            requestsDocked={!readOnly}
+            tasks={machineAway ? [] : chat.tasks}
+            {working}
+            memory={conciseShown ? chat.conciseView : chat.view}
+            stickRequests={chat.stickRequests}
+            shell={shellBlock}
+          />
+        {/key}
       {/if}
 
       {#if movedTo}
@@ -1770,7 +1792,7 @@
             </div>
           {/if}
           <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
-          <div class="contents" hidden={docked !== undefined || timelineShown}>
+          <div class="contents" hidden={docked !== undefined || timelineShown || conciseShown}>
             <Composer
               bind:this={composer}
               bind:editorElement={composerBox}
@@ -1795,7 +1817,7 @@
               limited={refusal !== undefined}
               {editing}
               autofocus={focusComposer}
-              disabled={machineAway && queueRefusal !== null}
+              disabled={timelineShown || conciseShown || (machineAway && queueRefusal !== null)}
               {cacheNotice}
             />
           </div>
