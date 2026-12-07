@@ -19,8 +19,40 @@ export type PanelProblem = {
   switchTo?: { branch: string; remote?: string };
 };
 
+/**
+ * What the failure handler of `run` may answer: a problem in its own words,
+ * null or undefined for the usual words, or false for nothing shown (the
+ * caller takes it from there).
+ */
+export type OnError = (code: string, message: string) => PanelProblem | null | undefined | false;
+
+/** The commit box's text, kept per chat while the panel isn't shown (a diff opened over it). */
+export type CommitDraft = {
+  summary: string;
+  description: string;
+  amend: boolean;
+  /** The merge whose message filled the box last (it is filled once). */
+  prefilled: string;
+};
+
+const drafts = new WeakMap<object, Map<string, CommitDraft>>();
+
+/**
+ * Chat `chatKey`'s commit draft, kept as long as `owner` (the status stores)
+ * is: the panel closing and opening again finds it as it was.
+ */
+export const commitDraft = (owner: object, chatKey: string): CommitDraft => {
+  let all = drafts.get(owner);
+  if (!all) drafts.set(owner, (all = new Map()));
+  const kept = all.get(chatKey);
+  if (kept) return kept;
+  const fresh = $state<CommitDraft>({ summary: '', description: '', amend: false, prefilled: '' });
+  all.set(chatKey, fresh);
+  return fresh;
+};
+
 export class GitPanelState {
-  /** The action running (its name), or null. */
+  /** The action running (its name), or null: one at a time, the others refused meanwhile. */
   busy = $state<string | null>(null);
   problem = $state<PanelProblem | null>(null);
   /** A short note after an action ("Nothing to stash."). */
@@ -45,17 +77,18 @@ export class GitPanelState {
   }
 
   /**
-   * Runs one action on the repository: the bar is cleared first and shows its
-   * failure after (`onError` may say it in its own words); status is asked
-   * again either way. True when it worked.
+   * Runs one action on the repository, unless one is running already (then
+   * nothing happens and the answer is false): the bar is cleared first and
+   * shows its failure after (`onError` may say it in its own words); status
+   * is asked again either way. True when it worked.
    */
   run = async (
     name: string,
     action: (client: GitClient) => Promise<unknown>,
-    onError?: (code: string, message: string) => PanelProblem | null | undefined,
+    onError?: OnError,
   ): Promise<boolean> => {
     const client = this.client;
-    if (!client) return false;
+    if (!client || this.busy !== null) return false;
     this.problem = null;
     this.note = null;
     this.busy = name;
@@ -64,7 +97,8 @@ export class GitPanelState {
       return true;
     } catch (err) {
       const { code, message } = codeOf(err);
-      this.problem = onError?.(code, message) ?? this.problemOf(code, message);
+      const own = onError?.(code, message);
+      this.problem = own === false ? null : (own ?? this.problemOf(code, message));
       return false;
     } finally {
       this.busy = null;
@@ -73,11 +107,23 @@ export class GitPanelState {
   };
 
   /** The bar's words for a failure. */
-  problemOf = (code: string, message: string): PanelProblem => ({
-    code,
-    text: gitProblemText(code, message, this.deps.machineName()),
-    verbatim: code === GIT_ERRORS.hookFailed || message.includes('\n'),
-  });
+  problemOf = (code: string, message: string): PanelProblem => {
+    const text = gitProblemText(code, message, this.deps.machineName());
+    return { code, text, verbatim: code === GIT_ERRORS.hookFailed || text.includes('\n') };
+  };
+
+  /**
+   * The stashes as listed now: the Stash and switch line goes once its stash
+   * isn't among them (applied with Pop, dropped, here or elsewhere).
+   */
+  stashesSeen = (shas: readonly string[]): void => {
+    if (this.switchStash && !shas.includes(this.switchStash.sha)) this.switchStash = null;
+  };
+
+  /** A stash was applied (or popped): the Stash and switch line goes when it was that one. */
+  stashApplied = (sha: string): void => {
+    if (this.switchStash?.sha === sha) this.switchStash = null;
+  };
 
   dismiss = (): void => {
     this.problem = null;

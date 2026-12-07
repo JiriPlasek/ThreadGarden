@@ -423,6 +423,17 @@ describe('no key does two things', () => {
     expect(e.press('Period', CTRL, '.').defaultPrevented).toBe(false);
   });
 
+  it('Ctrl/Cmd+Shift+G passes through to the Git panel (no find previous there)', async () => {
+    const e = await mountEditor(TS, { cursor: 0 });
+    expect(e.press('KeyG', { ctrl: true, shift: true }).defaultPrevented).toBe(false);
+    expect(e.parent.querySelector('.cm-search')).toBeNull();
+    document.body.innerHTML = '';
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const mac = await mountEditor(TS, { cursor: 0 });
+    expect(mac.press('KeyG', { meta: true, shift: true }).defaultPrevented).toBe(false);
+    expect(mac.parent.querySelector('.cm-search')).toBeNull();
+  });
+
   it('only Ctrl+/ is both an editor key and an app key: in the editor it comments', async () => {
     // Keys the app takes anywhere in the window; the composer's, the lists' and
     // the pickers' own keys act only where the focus is in them.

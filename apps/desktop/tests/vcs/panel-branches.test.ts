@@ -141,6 +141,25 @@ describe('the Git panel: the branch bar', () => {
     );
   });
 
+  it('the stash line goes once its stash is popped from the Stashes list', async () => {
+    const stub = repo();
+    stub.write('a.ts', 'mine\n');
+    stub.fail('git.checkout', GIT_ERRORS.dirty, 'error: Your local changes would be overwritten');
+    const { user } = await renderPanel({ stub });
+    await openMenu(user, button('Branch main'));
+    await user.click(await screen.findByRole('menuitem', { name: 'feature/old' }));
+    await user.click(within(await alert()).getByRole('button', { name: 'Stash and switch' }));
+    await within(panel()).findByText(/Your changes are in the stash/);
+    await user.click(button(/^Stashes/));
+    await user.click(await within(panel()).findByRole('button', { name: 'Pop stash@{0}' }));
+    await waitFor(() => expect(stub.stashes).toHaveLength(0));
+    // Its Apply would find nothing (or another stash): the line is gone.
+    await waitFor(() =>
+      expect(within(panel()).queryByText(/Your changes are in the stash/)).toBeNull(),
+    );
+    expect(stub.worktree.get('a.ts')).toBe('mine\n');
+  });
+
   it('Fetch, Pull and Push run git', async () => {
     const stub = repo();
     stub.commitFiles({ 'a.ts': 'b\n' }, 'Mine');
@@ -185,9 +204,12 @@ describe('the Git panel: the branch bar', () => {
     stub.needsLogin = true;
     const { user } = await renderPanel({ stub });
     await user.click(button('Push'));
-    expect((await alert()).textContent).toContain(
+    const a = await alert();
+    expect(a.textContent).toContain(
       'Push needs a login on wobble. Set up an SSH key or run `gh auth setup-git` there.',
     );
+    // A sentence of ours, not git's output: no fixed-width block.
+    expect(a.querySelector('pre')).toBeNull();
   });
 
   it('a refused push says to pull first (REJECTED), a diverged pull says so (DIVERGED)', async () => {

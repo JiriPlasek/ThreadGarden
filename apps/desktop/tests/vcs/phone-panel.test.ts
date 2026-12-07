@@ -26,13 +26,29 @@ const start = async () => {
   const env = await renderChat({ capabilities: ['remote', FILES_CAPABILITY, GIT_CAPABILITY] });
   stub.serve(env.server);
   const user = userEvent.setup({ pointerEventsCheck: 0 });
+  const sheet = await openGit(user);
+  return { stub, sheet, user, ...env };
+};
+
+/** Opens the sheet from the chat's menu. */
+const openGit = async (user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> => {
   const trigger = screen.getByRole('button', { name: 'Chat state' });
   trigger.getClientRects = () => [new DOMRect(0, 0, 24, 24)] as unknown as DOMRectList;
   await user.click(trigger);
   await user.click(await screen.findByRole('menuitem', { name: 'Show Git' }));
   const sheet = await screen.findByRole('dialog', { name: 'Git' });
-  await waitFor(() => expect(within(sheet).getByRole('list', { name: 'Unstaged' })).toBeTruthy());
-  return { stub, sheet, user, ...env };
+  await waitFor(() => expect(within(sheet).getByRole('list', { name: 'Staged' })).toBeTruthy());
+  return sheet;
+};
+
+/** What Android's Back does (PhoneShell): Escape to the top open dialog. */
+const back = (): void => {
+  const OPEN = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+  const top = [...document.querySelectorAll<HTMLElement>(OPEN)].at(-1);
+  expect(top?.getAttribute('aria-label')).toBe('Git');
+  top!.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  );
 };
 
 describe('Git on the phone', () => {
@@ -63,6 +79,27 @@ describe('Git on the phone', () => {
     await waitFor(() => expect(stub.calls('git.commit')).toHaveLength(1));
     await user.click(within(sheet).getByRole('button', { name: 'Push' }));
     await waitFor(() => expect(stub.remote.get('origin/main')).toBe(stub.head));
+  });
+
+  it('Escape and Android Back close the sheet', async () => {
+    const { user } = await start();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Git' })).toBeNull());
+    await openGit(user);
+    back();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Git' })).toBeNull());
+  });
+
+  it('keeps the commit draft across a diff opened over the sheet', async () => {
+    const { sheet, user } = await start();
+    await user.type(within(sheet).getByRole('textbox', { name: 'Commit summary' }), 'Half written');
+    await user.click(within(sheet).getByRole('button', { name: /^a\.ts,/ }));
+    // The diff takes the screen: the sheet goes.
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Git' })).toBeNull());
+    const again = await openGit(user);
+    expect(
+      (within(again).getByRole('textbox', { name: 'Commit summary' }) as HTMLInputElement).value,
+    ).toBe('Half written');
   });
 
   it('Hide Git closes the sheet', async () => {

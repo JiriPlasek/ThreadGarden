@@ -54,6 +54,44 @@ describe('the history graph', () => {
     expect(Math.max(...rows.map((r) => r.width))).toBe(3);
   });
 
+  it('keeps a lane running when a merge joins it on the way', () => {
+    // M1's second parent Y already has a lane (from X): that lane runs on past M1.
+    const rows = graphRows([
+      c('M2', 'M1', 'X'),
+      c('X', 'Y'),
+      c('M1', 'A', 'Y'),
+      c('Y', 'A'),
+      c('A'),
+    ]);
+    expect(rows.map((r) => r.lane)).toEqual([0, 1, 0, 1, 0]);
+    expect(lines(rows[2]!.lines)).toEqual([
+      'bottom 0→0',
+      'bottom 0→1',
+      'bottom 1→1',
+      'top 0→0',
+      'top 1→1',
+    ]);
+    expect(lines(rows[3]!.lines)).toEqual(['bottom 0→0', 'bottom 1→1', 'top 0→0', 'top 1→1']);
+    expect(lines(rows[4]!.lines)).toEqual(['top 0→0', 'top 1→0']);
+  });
+
+  it('opens a lane for each parent of an octopus merge', () => {
+    const rows = graphRows([c('M', 'A', 'B', 'C'), c('C', 'A'), c('B', 'A'), c('A')]);
+    expect(rows.map((r) => r.lane)).toEqual([0, 2, 1, 0]);
+    expect(lines(rows[0]!.lines)).toEqual(['bottom 0→0', 'bottom 0→1', 'bottom 0→2']);
+    expect(lines(rows[1]!.lines)).toEqual([
+      'bottom 0→0',
+      'bottom 1→1',
+      'bottom 2→2',
+      'top 0→0',
+      'top 1→1',
+      'top 2→2',
+    ]);
+    expect(lines(rows[3]!.lines)).toEqual(['top 0→0', 'top 1→0', 'top 2→0']);
+    expect(rows[0]!.merge).toBe(true);
+    expect(rows[0]!.width).toBe(3);
+  });
+
   it('carries lanes past the end of a page', () => {
     // The parents of the last commit shown come on the next page.
     const rows = graphRows([c('M', 'B', 'X'), c('X', 'A')]);

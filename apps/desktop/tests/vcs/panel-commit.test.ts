@@ -1,9 +1,20 @@
 import { GIT_ERRORS } from '@threadgarden/protocol';
-import { screen, waitFor, within } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { GitStub, everyState } from '../git/stub';
 import { sequenceTitle } from '../../src/lib/components/vcs/changes';
-import { dialog, list, openMenu, panel, queryList, renderPanel, rows } from './harness';
+import GitPanel from '../../src/lib/components/vcs/GitPanel.svelte';
+import {
+  KEY,
+  dialog,
+  list,
+  openMenu,
+  panel,
+  queryList,
+  renderPanel,
+  rowButton,
+  rows,
+} from './harness';
 
 vi.setConfig({ testTimeout: 15_000 });
 
@@ -136,6 +147,74 @@ describe('the Git panel: Commit', () => {
     expect(stub.calls('git.push')[0]).toEqual({ sessionId: 's1', publish: true });
   });
 
+  it('Commit & push on a first commit is off: commit first, then Publish', async () => {
+    const stub = new GitStub();
+    stub.remotes.add('origin');
+    stub.stageText('a.ts', 'a\n');
+    const { user } = await renderPanel({ stub });
+    await user.type(summary(), 'Start');
+    await waitFor(() => expect((commitButton() as HTMLButtonElement).disabled).toBe(false));
+    await openMenu(user, within(panel()).getByRole('button', { name: 'More commit actions' }));
+    const item = await screen.findByRole('menuitem', { name: 'Commit & push' });
+    expect(item.getAttribute('title')).toBe('Commit first, then Publish.');
+    expect(item.hasAttribute('data-disabled')).toBe(true);
+  });
+
+  it('keeps the draft while the panel is closed, and clears it once committed', async () => {
+    const { user, view, statuses, stub, env } = await renderPanel({ stub: staged() });
+    await user.type(summary(), 'Half written');
+    await user.type(description(), 'Why.');
+    // Closed (a diff opened over it on the phone, another panel), then shown again.
+    view.unmount();
+    render(GitPanel, {
+      props: {
+        chatKey: KEY,
+        api: stub.api,
+        statuses,
+        machineName: 'wobble',
+        onOpenDiff: () => {},
+        onClose: () => {},
+      },
+      context: env.context,
+    });
+    await waitFor(() => expect((summary() as HTMLInputElement).value).toBe('Half written'));
+    expect((description() as HTMLTextAreaElement).value).toBe('Why.');
+    await user.click(commitButton());
+    await waitFor(() => expect(stub.calls('git.commit')).toHaveLength(1));
+    await waitFor(() => expect((summary() as HTMLInputElement).value).toBe(''));
+    expect((description() as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('runs one action at a time: the others are off, and do nothing, until it ends', async () => {
+    const stub = staged();
+    stub.write('c.ts', 'c\n');
+    const release = stub.hold('git.push');
+    const { user } = await renderPanel({ stub });
+    await user.type(summary(), 'Change a');
+    await user.click(within(panel()).getByRole('button', { name: 'Push' }));
+    await waitFor(() => expect(stub.calls('git.push')).toHaveLength(1));
+
+    const stage = within(panel()).getByRole('button', { name: 'Stage c.ts' });
+    expect(stage.getAttribute('aria-disabled')).toBe('true');
+    await user.click(stage);
+    expect((commitButton() as HTMLButtonElement).disabled).toBe(true);
+    // Neither Space on a row nor Ctrl+Enter in the box gets round it.
+    rowButton('Unstaged', 'c.ts').focus();
+    await user.keyboard(' ');
+    summary().focus();
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(
+      within(panel()).getByRole('button', { name: 'Pull' }).getAttribute('aria-disabled'),
+    ).toBe('true');
+    expect(stub.calls('git.stage')).toEqual([]);
+    expect(stub.calls('git.commit')).toEqual([]);
+
+    release();
+    await waitFor(() => expect((commitButton() as HTMLButtonElement).disabled).toBe(false));
+    await user.click(within(panel()).getByRole('button', { name: 'Stage c.ts' }));
+    await waitFor(() => expect(stub.calls('git.stage')).toHaveLength(1));
+  });
+
   it('a failed hook shows its output and keeps the message', async () => {
     const stub = staged();
     stub.hookFails = 'lint-staged: 1 problem\nsrc/a.ts:1 no-unused-vars';
@@ -145,6 +224,8 @@ describe('the Git panel: Commit', () => {
     const alert = await within(panel()).findByRole('alert');
     expect(alert.textContent).toContain('lint-staged: 1 problem');
     expect(alert.textContent).toContain('src/a.ts:1 no-unused-vars');
+    // The hook's output keeps its lines.
+    expect(alert.querySelector('pre')?.textContent).toContain('lint-staged: 1 problem\n');
     expect((summary() as HTMLInputElement).value).toBe('Change a');
   });
 

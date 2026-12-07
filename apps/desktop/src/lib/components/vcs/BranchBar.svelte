@@ -90,7 +90,8 @@
 
   const create = async (): Promise<void> => {
     const n = newName.trim();
-    if (!n) return;
+    // One at a time: a second Enter while it is being made does nothing.
+    if (!n || ctl.busy !== null) return;
     const ok = await ctl.run('createBranch', (c) => c.createBranch({ name: n, checkout: true }));
     if (ok) creating = false;
   };
@@ -143,6 +144,7 @@
         {#each local as b (b.name)}
           <DropdownMenu.Item
             class="py-1 text-xs"
+            disabled={busy}
             onSelect={() => {
               if (!b.current) void checkout(b.name);
             }}
@@ -168,13 +170,17 @@
           {/each}
         {/each}
         <DropdownMenu.Separator />
-        <DropdownMenu.Item class="py-1 text-xs" onSelect={() => void startCreate()}>
+        <DropdownMenu.Item class="py-1 text-xs" disabled={busy} onSelect={() => void startCreate()}>
           New branch…
         </DropdownMenu.Item>
         {#if deletable.length > 0}
           <DropdownMenu.Separator />
           {#each deletable as b (b.name)}
-            <DropdownMenu.Item class="py-1 text-xs" onSelect={() => void deleteBranch(b.name)}>
+            <DropdownMenu.Item
+              class="py-1 text-xs"
+              disabled={busy}
+              onSelect={() => void deleteBranch(b.name)}
+            >
               Delete {b.name}…
             </DropdownMenu.Item>
           {/each}
@@ -254,6 +260,7 @@
     <button
       type="button"
       class="bg-background hover:bg-muted h-6 rounded border px-2 text-xs"
+      disabled={busy}
       onclick={() => void create()}>Create</button
     >
     <button

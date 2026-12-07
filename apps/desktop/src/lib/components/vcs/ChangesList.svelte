@@ -22,7 +22,7 @@
     type ChangeRow,
     type GitDiffTarget,
   } from './changes';
-  import { codeOf, type GitPanelState } from './panel-state.svelte';
+  import type { GitPanelState } from './panel-state.svelte';
 
   /**
    * The Git panel's Changes (spec "Changes"): Unstaged and Staged in the
@@ -55,6 +55,8 @@
 
   const lists = $derived(changeRows(status, inside, chatPath));
   const discardable = $derived(lists.unstaged.filter((r) => !r.conflicted));
+  /** An action is running: the others wait (and are refused) until it ends. */
+  const busy = $derived(ctl.busy !== null);
 
   /** Most rows a list shows before "Show all". */
   const SHORT = 200;
@@ -79,6 +81,8 @@
   const onRowKey = (e: KeyboardEvent, r: ChangeRow): void => {
     if (e.key !== ' ' || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
+    // One action at a time: a Space while one runs does nothing.
+    if (ctl.busy !== null) return;
     const li = (e.currentTarget as HTMLElement).closest('li');
     const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector<HTMLElement>(
       'button[data-path]',
@@ -92,42 +96,35 @@
    * first, `dryRun`); a bin that refuses asks once more before they go for good.
    */
   const discard = async (rows: ChangeRow[]): Promise<void> => {
-    const client = ctl.client;
-    if (!client || rows.length === 0) return;
+    if (ctl.busy !== null || rows.length === 0) return;
     const paths = rows.map((r) => r.path);
     const shown = rows.map((r) => r.shown);
     const untracked = rows.filter((r) => r.state === 'untracked').length;
     let trashed = true;
     let refused: string | null = null;
+    /** The bin refused: asked again below rather than shown. */
+    const binRefused = (code: string, message: string): false | null => {
+      if (code !== FILES_ERRORS.trashFailed || untracked === 0 || !trashed) return null;
+      refused = binRefusal(message);
+      return false;
+    };
     if (untracked > 0) {
-      try {
-        ({ trashed } = await client.discard({ paths, dryRun: true }));
-      } catch (err) {
-        const { code, message } = codeOf(err);
-        if (code !== FILES_ERRORS.trashFailed) {
-          ctl.problem = ctl.problemOf(code, message);
-          return;
-        }
-        refused = binRefusal(message);
-      }
+      const asked = await ctl.run(
+        'discard',
+        async (c) => void ({ trashed } = await c.discard({ paths, dryRun: true })),
+        binRefused,
+      );
+      if (!asked && refused === null) return;
     }
     if (refused === null) {
       const bin = binLabel(machine, cwd);
       if (!(await workspaces.ask(discardQuestion({ shown, untracked, trashed, bin })))) return;
-      ctl.problem = null;
-      try {
-        await client.discard(untracked > 0 ? { paths, trash: trashed } : { paths });
-        void ctl.store.refresh();
-        return;
-      } catch (err) {
-        const { code, message } = codeOf(err);
-        if (code !== FILES_ERRORS.trashFailed || untracked === 0 || !trashed) {
-          ctl.problem = ctl.problemOf(code, message);
-          void ctl.store.refresh();
-          return;
-        }
-        refused = binRefusal(message);
-      }
+      const ok = await ctl.run(
+        'discard',
+        (c) => c.discard(untracked > 0 ? { paths, trash: trashed } : { paths }),
+        binRefused,
+      );
+      if (ok || refused === null) return;
     }
     if (!(await workspaces.ask(discardRefusedQuestion({ reason: refused, shown })))) return;
     await ctl.run('discard', (c) => c.discard({ paths, trash: false }));
@@ -218,6 +215,7 @@
         label="Discard changes to {r.shown}"
         side="left"
         class={rowAction}
+        unavailable={busy}
         onclick={() => void discard([r])}
       >
         <Undo2Icon />
@@ -228,6 +226,7 @@
         label="Unstage {r.shown}"
         side="left"
         class={rowAction}
+        unavailable={busy}
         onclick={() => void unstage([r.path])}
       >
         <MinusIcon />
@@ -237,6 +236,7 @@
         label="Stage {r.shown}"
         side="left"
         class={rowAction}
+        unavailable={busy}
         onclick={() => void stage([r.path])}
       >
         <PlusIcon />
@@ -247,13 +247,19 @@
 
 {#snippet unstagedActions()}
   {#if discardable.length > 0}
-    <IconButton label="Discard all" side="left" onclick={() => void discard(discardable)}>
+    <IconButton
+      label="Discard all"
+      side="left"
+      unavailable={busy}
+      onclick={() => void discard(discardable)}
+    >
       <Undo2Icon />
     </IconButton>
   {/if}
   <IconButton
     label="Stage all"
     side="left"
+    unavailable={busy}
     onclick={() => void stage(lists.unstaged.map((r) => r.path))}
   >
     <PlusIcon />
@@ -264,6 +270,7 @@
   <IconButton
     label="Unstage all"
     side="left"
+    unavailable={busy}
     onclick={() => void unstage(lists.staged.map((r) => r.path))}
   >
     <MinusIcon />

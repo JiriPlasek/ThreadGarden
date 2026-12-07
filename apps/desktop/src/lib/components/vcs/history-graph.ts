@@ -59,13 +59,16 @@ export const graphRows = (
 
     const [first, ...others] = c.parents;
     const parentLanes: number[] = [];
+    /** Lanes already waiting for a parent: they run on as well as take the line to it. */
+    const reused = new Set<number>();
     if (first !== undefined) {
       next[lane] = first;
       parentLanes.push(lane);
     }
     for (const p of others) {
       let at = next.indexOf(p);
-      if (at === -1) {
+      if (at !== -1) reused.add(at);
+      else {
         at = next.indexOf(null);
         if (at === -1) at = next.length;
         next[at] = p;
@@ -75,7 +78,9 @@ export const graphRows = (
     lanes = trimmed(next);
     lanes.forEach((sha, i) => {
       if (sha === null) return;
-      if (!parentLanes.includes(i)) lines.push({ half: 'bottom', from: i, to: i });
+      if (!parentLanes.includes(i) || reused.has(i)) {
+        lines.push({ half: 'bottom', from: i, to: i });
+      }
     });
     for (const at of new Set(parentLanes)) lines.push({ half: 'bottom', from: lane, to: at });
     return {

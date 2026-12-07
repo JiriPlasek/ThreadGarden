@@ -29,9 +29,18 @@
   let stashes = $state.raw<GitStash[]>([]);
   let message = $state('');
 
+  /** Bumped by each load: an answer to an earlier one is dropped. */
+  let round = 0;
+
   const load = async (): Promise<void> => {
+    const client = ctl.client;
+    if (!client) return;
+    const mine = ++round;
     try {
-      stashes = (await ctl.client?.stashList())?.stashes ?? [];
+      const list = (await client.stashList()).stashes;
+      if (mine !== round) return;
+      stashes = list;
+      ctl.stashesSeen(list.map((s) => s.sha));
     } catch {
       // The count stays as it was; the next change asks again.
     }
@@ -45,14 +54,16 @@
 
   /** Runs a stash action; a stale index says so, and the list is asked again either way. */
   const act = async (name: string, f: Parameters<GitPanelState['run']>[1]): Promise<boolean> => {
-    const ok = await ctl.run(name, f, (code, m) =>
-      code === GIT_ERRORS.stale ? { code, text: STASH_STALE_TEXT } : ctl.problemOf(code, m),
+    const ok = await ctl.run(name, f, (code) =>
+      code === GIT_ERRORS.stale ? { code, text: STASH_STALE_TEXT } : null,
     );
-    await load();
+    // Refused (another action running): nothing changed, so nothing to ask again.
+    if (ok || ctl.problem) await load();
     return ok;
   };
 
   const stash = async (): Promise<void> => {
+    if (ctl.busy !== null) return;
     const m = message.trim();
     let stashed = true;
     const ok = await act('stash', async (c) => {
@@ -64,7 +75,10 @@
   };
 
   const apply = (s: GitStash, pop: boolean): Promise<boolean> =>
-    act(pop ? 'pop' : 'apply', (c) => c.stashApply({ index: s.index, expect: s.sha, pop }));
+    act(pop ? 'pop' : 'apply', async (c) => {
+      await c.stashApply({ index: s.index, expect: s.sha, pop });
+      ctl.stashApplied(s.sha);
+    });
 
   const drop = async (s: GitStash): Promise<void> => {
     const ok = await workspaces.ask({

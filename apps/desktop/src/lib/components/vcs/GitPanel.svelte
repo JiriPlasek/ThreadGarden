@@ -2,6 +2,7 @@
   import { GIT_ERRORS, type MachineInfo } from '@threadgarden/protocol';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import XIcon from '@lucide/svelte/icons/x';
+  import { untrack } from 'svelte';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import { gitClient } from '#lib/git/git-client.js';
   import { gitStatuses, type GitStatuses } from '#lib/git/git-status.svelte.js';
@@ -15,7 +16,7 @@
   import InProgressBar from './InProgressBar.svelte';
   import StashList from './StashList.svelte';
   import { STASH_STALE_TEXT, switchStashMessage, type GitDiffTarget } from './changes';
-  import { GitPanelState } from './panel-state.svelte';
+  import { GitPanelState, commitDraft } from './panel-state.svelte';
 
   /**
    * The Git panel beside a chat (spec "App"), in the Activity and Files
@@ -73,7 +74,12 @@
   });
 
   // Shown: status is asked now and again while it shows (the store's triggers and poll).
-  $effect(() => statuses.markVisible(chatKey));
+  $effect(() => {
+    const key = chatKey;
+    return untrack(() => statuses.markVisible(key));
+  });
+  /** The chat's commit draft: kept while the panel is closed (a diff opened over it). */
+  const draft = $derived(commitDraft(statuses, chatKey));
 
   const status = $derived(store.status);
   let history = $state<HistoryList | null>(null);
@@ -107,10 +113,11 @@
         const at = stashes.find((x) => x.sha === s.sha);
         if (!at) throw new Error('That stash is gone.');
         await c.stashApply({ index: at.index, expect: s.sha, pop: false });
+        ctl.stashApplied(s.sha);
       },
       (code, m) => (code === GIT_ERRORS.stale ? { code, text: STASH_STALE_TEXT } : null),
     );
-    if (ok) ctl.switchStash = null;
+    if (ok) ctl.stashApplied(s.sha);
   };
 
   const bar = 'bg-background hover:bg-muted h-6 shrink-0 rounded border px-2 text-xs';
@@ -234,7 +241,7 @@
         {machine}
         {onOpenDiff}
       />
-      <CommitBox {ctl} {status} inside={store.insideChat} {working} {agentName} />
+      <CommitBox {ctl} {status} {draft} inside={store.insideChat} {working} {agentName} />
       {#if !sheet}
         <HistoryList
           bind:this={history}

@@ -7,7 +7,7 @@
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { cn } from '#lib/utils.js';
   import { NO_REMOTE_TEXT, PUSHED_TEXT, elsewhereNote, isStaged, stagedElsewhere } from './changes';
-  import type { GitPanelState } from './panel-state.svelte';
+  import type { CommitDraft, GitPanelState } from './panel-state.svelte';
 
   /**
    * The commit box (spec "Commit"): a summary, a description that grows,
@@ -20,21 +20,20 @@
   let {
     ctl,
     status,
+    draft,
     inside,
     working = false,
     agentName = 'Claude',
   }: {
     ctl: GitPanelState;
+    /** The chat's draft (`commitDraft`): it outlives the panel being closed. */
+    draft: CommitDraft;
     status: GitStatus;
     inside: (path: string) => boolean;
     /** The chat's agent is mid-turn: a hint, never a block. */
     working?: boolean;
     agentName?: string;
   } = $props();
-
-  let summary = $state('');
-  let description = $state('');
-  let amend = $state(false);
 
   const continues = $derived(
     status.state === 'rebasing' ||
@@ -57,41 +56,40 @@
           : null,
   );
   $effect(() => {
-    if (amendBlocked) amend = false;
+    if (amendBlocked && draft.amend) draft.amend = false;
   });
 
   const canCommit = $derived(
-    summary.trim() !== '' &&
+    draft.summary.trim() !== '' &&
       ctl.busy === null &&
-      (status.state === 'merging' ? !conflicted : staged > 0 || amend),
+      (status.state === 'merging' ? !conflicted : staged > 0 || draft.amend),
   );
 
   // A merge in progress fills the box with its prepared message (MERGE_MSG), once.
-  let prefilled = '';
   $effect(() => {
     const s = status;
     if (s.state !== 'merging' || !s.mergeMessage) return;
     const key = `${s.stateRef ?? ''}:${s.head ?? ''}`;
     untrack(() => {
-      if (key === prefilled || summary !== '' || description !== '') return;
-      prefilled = key;
+      if (key === draft.prefilled || draft.summary !== '' || draft.description !== '') return;
+      draft.prefilled = key;
       fill(s.mergeMessage!);
     });
   });
 
   const fill = (message: string): void => {
     const [first = '', ...rest] = message.replace(/\r\n/g, '\n').split('\n');
-    summary = first;
-    description = rest.join('\n').trim();
+    draft.summary = first;
+    draft.description = rest.join('\n').trim();
   };
 
   /** Amend ticked on an empty box: HEAD's message, to edit. */
   const onAmend = async (): Promise<void> => {
     const head = status.head;
-    if (!amend || !head || summary.trim() !== '' || !ctl.client) return;
+    if (!draft.amend || !head || draft.summary.trim() !== '' || !ctl.client) return;
     try {
       const c = await ctl.client.show({ sha: head });
-      if (amend && summary.trim() === '') fill(c.message);
+      if (draft.amend && draft.summary.trim() === '') fill(c.message);
     } catch {
       // The box stays empty; the user types the message.
     }
@@ -99,16 +97,31 @@
 
   const commit = async (thenPush: boolean): Promise<void> => {
     if (!canCommit) return;
-    const desc = description.trim();
+    const desc = draft.description.trim();
+    const { amend } = draft;
     const ok = await ctl.run('commit', (c) =>
-      c.commit({ summary: summary.trim(), ...(desc ? { description: desc } : {}), amend }),
+      c.commit({ summary: draft.summary.trim(), ...(desc ? { description: desc } : {}), amend }),
     );
     if (!ok) return;
-    summary = '';
-    description = '';
-    amend = false;
-    if (thenPush) await ctl.push();
+    draft.summary = '';
+    draft.description = '';
+    draft.amend = false;
+    if (!thenPush) return;
+    // The push goes by the status after the commit.
+    await ctl.store.refresh();
+    await ctl.push();
   };
+
+  /** Why Commit & push is off when the commit itself isn't (null: it isn't). */
+  const pushOff = $derived(
+    !status.branch
+      ? 'Not on a branch.'
+      : status.head === null
+        ? 'Commit first, then Publish.'
+        : ctl.pushable === null
+          ? NO_REMOTE_TEXT
+          : undefined,
+  );
 
   const onKey = (e: KeyboardEvent): void => {
     if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
@@ -140,14 +153,14 @@
       type="text"
       aria-label="Commit summary"
       placeholder="Summary"
-      bind:value={summary}
+      bind:value={draft.summary}
       class={cn(field, 'h-7')}
       spellcheck="true"
     />
     <textarea
       aria-label="Commit description"
       placeholder="Description"
-      bind:value={description}
+      bind:value={draft.description}
       rows="2"
       class={cn(field, 'field-sizing-content max-h-48 min-h-12 resize-none py-1')}></textarea>
     <div class="flex items-center gap-2">
@@ -160,7 +173,7 @@
       >
         <input
           type="checkbox"
-          bind:checked={amend}
+          bind:checked={draft.amend}
           disabled={amendBlocked !== null}
           onchange={() => void onAmend()}
         />
@@ -193,9 +206,7 @@
             <DropdownMenu.Item
               class="py-1 text-xs"
               disabled={!canCommit || ctl.pushable === null}
-              title={ctl.pushable === null && status.branch && status.head && !status.upstream
-                ? NO_REMOTE_TEXT
-                : undefined}
+              title={pushOff}
               onSelect={() => void commit(true)}
             >
               Commit & push
