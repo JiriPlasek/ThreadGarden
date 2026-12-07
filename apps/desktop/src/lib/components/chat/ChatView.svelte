@@ -36,8 +36,13 @@
     supportsFilesManage,
     supportsFilesDefinition,
     supportsFilesResolve,
+    supportsGit,
     supportsShell,
   } from '#lib/projects.js';
+  import GitPanel from '#lib/components/vcs/GitPanel.svelte';
+  import type { GitDiffTarget } from '#lib/components/vcs/changes.js';
+  import { gitUnsupportedText } from '#lib/git/git-client.js';
+  import type { BaselineSource } from '@threadgarden/protocol';
   import { copyText, isPhone, openProjectFile, revealProjectItem } from '#lib/native.js';
   import { RequestError } from '#lib/service/client.js';
   import type { ResumeCheck } from '#lib/state/chats.svelte.js';
@@ -880,7 +885,8 @@
    */
   const overlay = $derived(sidePanelOverlay({ phone: isPhone, bodyWidth, floor: chatMin }));
   /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
-  type Side = 'activity' | 'files' | null;
+  type Side = 'activity' | 'files' | 'git' | null;
+  type Panel = Exclude<Side, null>;
   let drawerPanel = $state<Side>(null);
   let drawer = $state<HTMLElement | null>(null);
 
@@ -903,13 +909,14 @@
   const panelWidth = $derived(sidePanelWidth(settings.sidePanelWidth, settings.scale, panelRoom));
   const activityShown = $derived(sidePanel === 'activity');
   const filesShown = $derived(sidePanel === 'files');
+  const gitShown = $derived(sidePanel === 'git');
 
-  const TOGGLES = { activity: 'Activity panel', files: 'Files panel' } as const;
-  const CLOSERS = { activity: 'Hide activity', files: 'Hide files' } as const;
-  const panelToggle = (which: 'activity' | 'files'): HTMLElement | null =>
+  const TOGGLES = { activity: 'Activity panel', files: 'Files panel', git: 'Git panel' } as const;
+  const CLOSERS = { activity: 'Hide activity', files: 'Hide files', git: 'Hide Git' } as const;
+  const panelToggle = (which: Panel): HTMLElement | null =>
     root?.querySelector<HTMLElement>(`header button[aria-label="${TOGGLES[which]}"]`) ?? null;
 
-  const openDrawer = async (which: 'activity' | 'files'): Promise<void> => {
+  const openDrawer = async (which: Panel): Promise<void> => {
     drawerPanel = which;
     await tick();
     drawer?.querySelector<HTMLElement>(`button[aria-label="${CLOSERS[which]}"]`)?.focus();
@@ -925,7 +932,7 @@
   };
 
   /** Shows the panel (in the other's place), or hides it when it is the one shown. */
-  const toggleSide = (which: 'activity' | 'files'): void => {
+  const toggleSide = (which: Panel): void => {
     if (!chats.get(sessionId)) return;
     if (overlay) void (drawerPanel === which ? closeDrawer() : openDrawer(which));
     else if (timelineShown) timelinePanel = timelinePanel === which ? null : which;
@@ -938,6 +945,12 @@
   };
   const toggleActivity = (): void => toggleSide('activity');
   const toggleFiles = (): void => toggleSide('files');
+  /** The chat's machine serves `git.*`: else the icon is off, saying to update it. */
+  const gitSupported = $derived(supportsGit(entry));
+  const toggleGit = (): void => {
+    // Closing always works (a panel remembered from a machine since rolled back).
+    if (gitSupported || gitShown) toggleSide('git');
+  };
 
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return;
@@ -949,8 +962,11 @@
         ? 'activity'
         : e.shiftKey && (e.code === 'KeyE' || e.key.toLowerCase() === 'e')
           ? 'files'
-          : null;
+          : e.shiftKey && (e.code === 'KeyG' || e.key.toLowerCase() === 'g')
+            ? 'git'
+            : null;
     if (!which) return;
+    if (which === 'git' && !gitSupported && !gitShown) return;
     // A modal dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     e.preventDefault();
@@ -1036,8 +1052,18 @@
   const openTab = (tab: NewTab, at?: LineRange): string => {
     const id = workspace.openFromChat(tab, at);
     // A drawer (or the phone's sheet) would cover the file.
-    if (overlay && drawerPanel === 'files') void closeDrawer();
+    if (overlay && (drawerPanel === 'files' || drawerPanel === 'git')) void closeDrawer();
     return id;
+  };
+
+  /**
+   * A diff from the Git panel (`openGitDiff`): a diff tab whose source is
+   * `git:unstaged`, `git:staged` or `git:commit:<sha>`, the path relative to
+   * the repository's top. The diff tabs read those sources from `git.diff`.
+   */
+  const openGitDiff = (d: GitDiffTarget): void => {
+    // The diff tabs' source type gains the git sources with the git diff tabs.
+    openTab({ kind: 'diff', path: d.path, source: d.source as unknown as BaselineSource });
   };
 
   /**
@@ -1338,6 +1364,9 @@
       onToggleActivity={toggleActivity}
       filesOpen={filesShown}
       onToggleFiles={chat.loaded ? toggleFiles : undefined}
+      gitOpen={gitShown}
+      onToggleGit={chat.loaded ? toggleGit : undefined}
+      gitNote={gitSupported ? undefined : gitUnsupportedText(machineName)}
       viewMode={chats.viewOf(sessionId)}
       onViewModeChange={(mode) => chats.setView(sessionId, mode)}
       onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
@@ -1859,7 +1888,7 @@
       </div>
     </div>
     {#if chat && sidePanel}
-      {#if overlay && !(isPhone && filesShown)}
+      {#if overlay && !(isPhone && (filesShown || gitShown))}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
@@ -1898,6 +1927,21 @@
           bind:element={drawer}
           onOpen={openTab}
           onClose={toggleFiles}
+        />
+      {:else if gitShown}
+        <GitPanel
+          chatKey={chatKey(ref)}
+          api={machineAway ? null : scope.api}
+          {machineName}
+          machine={entry?.info ?? undefined}
+          {cwd}
+          working={chat.status === 'working'}
+          {agentName}
+          overlay={overlay && !isPhone}
+          sheet={isPhone}
+          bind:element={drawer}
+          onOpenDiff={openGitDiff}
+          onClose={toggleGit}
         />
       {:else}
         <ActivityPanel

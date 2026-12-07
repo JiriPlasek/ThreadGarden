@@ -34,6 +34,7 @@ import { UsageAccounts } from '../../src/lib/state/usage-accounts.svelte';
 import { UsageStore } from '../../src/lib/state/usage.svelte';
 import { YourTurnState } from '../../src/lib/state/your-turn.svelte';
 import { WorkspacesState, wireWorkspaces } from '../../src/lib/state/workspaces.svelte';
+import { gitStatuses, wireGit } from '../../src/lib/git/git-status.svelte';
 import { FakeServer, routedImpl } from '../service/fake-ws';
 
 /** This PC's machine id, as the harness's local fake service says in `hello`. */
@@ -207,6 +208,9 @@ const wire = (
   app.tabs.init(client, { localMachineId: () => local.machineId });
   app.settings.init(client);
   wireWorkspaces(app.workspaces, { local: client, tabs, scopes, machines, settings });
+  // The app's git status stores (a module's): an earlier test's chats are dropped first.
+  gitStatuses.keep([]);
+  wireGit(gitStatuses, { scopes, machines, tabs });
   app.agents.init(client, { machineId: () => local.machineId });
   // "Restart service" reconnects to whatever the (fake) service connection reports.
   app.lifecycle.init(client, app.agents, app.connection, async (conn) => {
