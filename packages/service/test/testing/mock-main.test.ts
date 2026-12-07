@@ -14,6 +14,7 @@ import { pairWithMachine } from '../../src/machine/pairing-client.js';
 import { createSwitch } from '../../src/power/switch.js';
 import {
   MOCK_FORGET_MOVES,
+  MOCK_SAMPLE_PROJECT,
   PHONE_NAME,
   REMOTE_MACHINE_NAME,
   refusedByThePhone,
@@ -1317,4 +1318,65 @@ describe('mock service: signing in to Claude (protocol 14)', () => {
     );
     expect(lines()).toHaveLength(1);
   }, 30_000);
+});
+
+describe('mock service: files in a chat', () => {
+  it('gives the chats of proj-47 a real sample project with edits and a git change', async () => {
+    mock = await startMockService({
+      sessions: 100,
+      projects: 50,
+      bigSessionMessages: 0,
+      port: await freePort(),
+      token: 'mock-token',
+      installSignalHandlers: false,
+    });
+    const root = mock.sampleProject;
+    expect(root).toBeDefined();
+    expect(root!.replace(/\\/g, '/')).toMatch(/\/proj-47$/);
+    const c = (client = await TestClient.connect(mock.svc.port, 'mock-token'));
+    await c.call('hello', HELLO);
+    type Listing = { entries: { name: string; kind: string; ignored: boolean }[] };
+    const top = await c.call<Listing>('files.list', { sessionId: 'session-47', path: '' });
+    const ignored = Object.fromEntries(top.entries.map((e) => [e.name, e.ignored]));
+    expect(ignored).toMatchObject({
+      src: false,
+      assets: false,
+      notes: false,
+      dist: true,
+      'debug.log': true,
+      'package.json': false,
+    });
+    expect(
+      await c.call('files.read', { sessionId: 'session-47', path: 'notes/windows.txt' }),
+    ).toMatchObject({ kind: 'text', eol: 'crlf' });
+    expect(
+      await c.call('files.read', { sessionId: 'session-47', path: 'assets/logo.png' }),
+    ).toMatchObject({ kind: 'image', mime: 'image/png' });
+
+    type Changes = {
+      edited: { path: string }[];
+      sinceStart: { files: { path: string; change: string }[] } | null;
+    };
+    const changes = await c.call<Changes>('files.changes', { sessionId: 'session-47' });
+    // Only greet.ts's edit is on disk: math.ts is as it was, not listed.
+    expect(changes.edited.map((f) => f.path)).toEqual(['src/greet.ts']);
+    expect(changes.sinceStart?.files).toEqual([
+      expect.objectContaining({ path: 'src/greet.ts', change: 'modified' }),
+    ]);
+    const other = await c.call<Changes>('files.changes', { sessionId: 'session-97' });
+    // Its README.md edit isn't on disk: the file is as it was, not listed.
+    expect(other.edited).toEqual([]);
+    expect(
+      await c.call('files.baseline', {
+        sessionId: 'session-47',
+        path: 'src/greet.ts',
+        source: 'edited',
+      }),
+    ).toMatchObject({ kind: 'text', content: expect.stringContaining('(name: string): string') });
+    // How the desktop's e2e finds it.
+    expect(await c.call(MOCK_SAMPLE_PROJECT, {})).toEqual({
+      path: root,
+      sessionIds: ['session-47', 'session-97'],
+    });
+  }, 60_000);
 });

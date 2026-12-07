@@ -196,6 +196,12 @@ export type LiveSessionDeps = {
   onLimitError?: (sessionId: string) => void;
   /** Assistant output, including streaming response starts, for reconciling a previous API refusal. */
   onAssistantMessage?: (sessionId: string, message: unknown) => void;
+  /**
+   * Every SDK message of the process, with the chat's folder, before anything
+   * else looks at it (files in a chat snapshot a file an edit call is about
+   * to change). Must be cheap; a throw is reported.
+   */
+  onMessage?: (sessionId: string, cwd: string, m: SDKMessage) => void;
   /** A `result` arrived (every turn end, before `onTurnEnded`). A throw is reported. */
   onTurnResult?: (sessionId: string) => void;
   /**
@@ -227,6 +233,11 @@ export type LiveSessionDeps = {
    * target keeps its history's folder until the history is gone.
    */
   readableDirs?: (sessionId: string) => string[] | undefined;
+  /**
+   * The paths of the chat's files open in Threadgarden (its connections'
+   * `files.watch` sets), for the `threadgarden` tools' `open_tabs`.
+   */
+  openTabs?: (sessionId: string) => readonly string[];
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -1083,6 +1094,7 @@ export class LiveSession {
       env,
       claudePath,
       canUseTool: this.canUseTool,
+      threadgarden: { openTabs: () => this.deps.openTabs?.(this.id) ?? [] },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
       ...this.chosen,
@@ -1158,6 +1170,8 @@ export class LiveSession {
 
   private handle(m: SDKMessage): void {
     if (this.isAppendEcho(m)) return;
+    if (this.deps.onMessage)
+      this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
     // cannot handle still updates the task list.
     this.guard('task tracking', () => {

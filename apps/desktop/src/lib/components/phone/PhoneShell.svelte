@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import ChatList from '#lib/components/layout/ChatList.svelte';
   import ChatPane from '#lib/components/layout/ChatPane.svelte';
@@ -100,6 +100,11 @@
       top?.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       );
+      // Still a dialog open (one under it, or one that took Back for itself, as Settings
+      // going from a page to its list): it has an entry again, so the next Back reaches it.
+      void tick().then(() => {
+        if (document.querySelector(OPEN) !== null) nav.dialogOpened();
+      });
     });
     const observer = new MutationObserver(check);
     observer.observe(document.body, {

@@ -1,8 +1,11 @@
 <script lang="ts">
   import { formatCombos, shortcut } from '#lib/shortcuts.js';
+  import { cn } from '#lib/utils.js';
   /**
    * Vertical drag handle between two columns. Dragging (pointer capture) or the
-   * arrow keys change `width` within [min, max]; double-click restores `initial`.
+   * arrow keys change `width` within [min, max]; double-click restores `initial`
+   * (or calls `onReset`). The handle moves with the pointer and the arrows: for
+   * a column on its right (`side="right"`), moving it left widens the column.
    * `onChange` sees every new width (the caller debounces persistence).
    */
   let {
@@ -11,14 +14,22 @@
     max,
     initial,
     label,
+    side = 'left',
+    class: className,
     onChange,
+    onReset,
   }: {
     width: number;
     min: number;
     max: number;
     initial: number;
     label: string;
+    /** Which side of the handle the resized column is on. */
+    side?: 'left' | 'right';
+    class?: string;
     onChange: (width: number) => void;
+    /** Double-click: instead of `onChange(initial)`. */
+    onReset?: () => void;
   } = $props();
 
   const KEY_STEP = 16;
@@ -36,8 +47,10 @@
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     drag = { x: e.clientX, width };
   };
+  /** Moving the handle by `dx` px changes the width by this much. */
+  const grow = (dx: number): number => (side === 'left' ? dx : -dx);
   const move = (e: PointerEvent): void => {
-    if (drag) set(drag.width + e.clientX - drag.x);
+    if (drag) set(drag.width + grow(e.clientX - drag.x));
   };
   const up = (e: PointerEvent): void => {
     if (!drag) return;
@@ -46,8 +59,8 @@
   };
   const key = (e: KeyboardEvent): void => {
     const step = e.shiftKey ? KEY_STEP * 4 : KEY_STEP;
-    if (e.key === 'ArrowLeft') set(width - step);
-    else if (e.key === 'ArrowRight') set(width + step);
+    if (e.key === 'ArrowLeft') set(width + grow(-step));
+    else if (e.key === 'ArrowRight') set(width + grow(step));
     else if (e.key === 'Home') set(min);
     else if (e.key === 'End') set(max);
     else return;
@@ -70,12 +83,15 @@
   aria-valuemin={min}
   aria-valuemax={max}
   tabindex="0"
-  class="group relative z-10 -mx-[3px] w-[7px] shrink-0 cursor-col-resize touch-none outline-none select-none"
+  class={cn(
+    'group relative z-10 -mx-[3px] w-[7px] shrink-0 cursor-col-resize touch-none outline-none select-none',
+    className,
+  )}
   onpointerdown={down}
   onpointermove={move}
   onpointerup={up}
   onpointercancel={up}
-  ondblclick={() => set(initial)}
+  ondblclick={() => (onReset ? onReset() : set(initial))}
   onkeydown={key}
 >
   <div

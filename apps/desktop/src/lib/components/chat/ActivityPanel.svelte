@@ -300,8 +300,8 @@
   class={cn(
     'flex min-h-0 flex-col border-l',
     overlay
-      ? 'bg-background absolute inset-y-0 right-0 z-30 w-[min(18rem,90%)] shadow-lg'
-      : 'bg-muted/20 w-[min(18rem,40%)] shrink-0',
+      ? 'bg-background absolute inset-y-0 right-0 z-30 w-[var(--side-panel-w,min(18rem,90%))] shadow-lg'
+      : 'bg-muted/20 w-[var(--side-panel-w,min(18rem,40%))] shrink-0',
   )}
   onkeydown={(e) => {
     if (overlay && e.key === 'Escape' && !e.defaultPrevented) {

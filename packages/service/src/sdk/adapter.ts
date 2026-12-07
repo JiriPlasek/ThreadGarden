@@ -20,6 +20,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import type { Settings, ChatHeaderInfo } from '@threadgarden/protocol';
 import type { ExternalSession } from '../external/poller.js';
+import type { ThreadgardenContext } from '../chat/tg-tools.js';
 
 export type {
   AccountInfo,
@@ -90,6 +91,12 @@ export type StartOptions = {
    * folder holding its history, while that history waits (`readableDirs`).
    */
   additionalDirectories?: string[];
+  /**
+   * A chat Threadgarden runs (not its sign-in helper): Claude gets the
+   * Threadgarden prompt `append` and the `threadgarden` tools, Codex the same
+   * text as developer instructions (`chat/tg-tools.ts`).
+   */
+  threadgarden?: ThreadgardenContext;
   env: Record<string, string | undefined>;
   claudePath: string;
   canUseTool: CanUseTool;
@@ -242,6 +249,8 @@ export interface AgentAdapter {
     agentId: string,
     o?: PageOptions & HistoryOptions,
   ): Promise<SessionMessage[]>;
+  /** The ids of a chat's sub-agent transcripts (Claude's `subagents` folder); none for Codex. */
+  listSubagents?(id: string, o?: HistoryOptions): Promise<string[]>;
   forkSession(id: string, o: { upToMessageId?: string }): Promise<{ sessionId: string }>;
   /**
    * Protocol 9: copies a chat's local transcript (and its subagents') into

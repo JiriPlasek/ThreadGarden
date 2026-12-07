@@ -6,8 +6,12 @@ import { ConnectionState } from '../../src/lib/state/connection.svelte';
 import { InteractionState } from '../../src/lib/state/interaction.svelte';
 import { PlacesState } from '../../src/lib/state/places.svelte';
 import { SessionsState } from '../../src/lib/state/sessions.svelte';
-import { COLUMNS_SAVE_DELAY_MS, SettingsState } from '../../src/lib/state/settings.svelte';
-import { TabsState } from '../../src/lib/state/tabs.svelte';
+import {
+  COLUMNS_SAVE_DELAY_MS,
+  SIDE_PANEL_KEY,
+  SettingsState,
+} from '../../src/lib/state/settings.svelte';
+import { ANALYTICS_TAB, TabsState } from '../../src/lib/state/tabs.svelte';
 import { FakeServer } from '../service/fake-ws';
 
 const summary = (sessionId: string): ChatSummary => ({
@@ -215,14 +219,29 @@ describe('chats', () => {
   it('sync opens missing chats as they are activated and drops closed ones', async () => {
     const { chats } = setup();
     server.handlers['sessions.summaries'] = () => ({ items: [] });
-    chats.sync(['s1', 's2'], 's1');
-    chats.sync(['s1', 's2'], 's2');
+    chats.sync(['s1', 's2'], ['s1']);
+    chats.sync(['s1', 's2'], ['s2']);
     await flushAsync();
     expect([...chats.byId.keys()].sort()).toEqual(['s1', 's2']);
-    chats.sync(['s2'], 's2');
+    chats.sync(['s2'], ['s2']);
     expect([...chats.byId.keys()]).toEqual(['s2']);
     server.push('chat.items', { sessionId: 's1', seq: 99, items: [text('x', 'x')] });
     expect(chats.get('s1')).toBeUndefined();
+  });
+
+  it('chats side by side are all opened; the other tabs only summarised', async () => {
+    const { chats } = setup();
+    server.handlers['sessions.summaries'] = (p) => ({
+      items: (p as { sessionIds: string[] }).sessionIds.map(summary),
+    });
+    chats.sync(['s1', 's2', 's3'], ['s1', 's3']);
+    await flushAsync();
+    expect(
+      server.calls('chat.open').map((c) => (c.params as { sessionId: string }).sessionId),
+    ).toEqual(['s1', 's3']);
+    expect(server.calls('sessions.summaries').map((c) => c.params)).toEqual([
+      { sessionIds: ['s2'] },
+    ]);
   });
 
   it('restored tabs: only the active chat is opened; the others load when activated', async () => {
@@ -234,7 +253,7 @@ describe('chats', () => {
         status: 'working',
       })),
     });
-    chats.sync(['s1', 's2', 's3'], 's2');
+    chats.sync(['s1', 's2', 's3'], ['s2']);
     await flushAsync();
     expect(
       server.calls('chat.open').map((c) => (c.params as { sessionId: string }).sessionId),
@@ -249,7 +268,7 @@ describe('chats', () => {
     expect(chats.summaryOf('s3')).toMatchObject({ status: 'needsYou', waitingFor: 'Bash' });
     expect(chats.get('s3')).toBeUndefined();
 
-    chats.sync(['s1', 's2', 's3'], 's3');
+    chats.sync(['s1', 's2', 's3'], ['s3']);
     await flushAsync();
     expect(
       server.calls('chat.open').map((c) => (c.params as { sessionId: string }).sessionId),
@@ -385,7 +404,7 @@ describe('tabs', () => {
     a.activate('s2');
     a.close('s1');
     await flushAsync();
-    expect(store.get('tabs')).toEqual({ open: [k('s3'), k('s2')], active: k('s2') });
+    expect(store.get('tabs')).toMatchObject({ open: [k('s3'), k('s2')], active: k('s2') });
 
     const b = new TabsState();
     b.init(client);
@@ -413,35 +432,16 @@ describe('tabs', () => {
     expect(t.open).toEqual([k('s1'), k('s2'), k('s3')]);
     await flushAsync();
     expect(saves()).toBe(before + 3);
-    expect(store.get('tabs')).toEqual({ open: [k('s1'), k('s2'), k('s3')], active: k('s3') });
+    expect(store.get('tabs')).toMatchObject({
+      open: [k('s1'), k('s2'), k('s3')],
+      active: k('s1'),
+    });
     t.move('s1', 0);
     t.move('nope', 1);
     await flushAsync();
     expect(saves()).toBe(before + 3);
-    expect(t.active).toBe(k('s3'));
-  });
-
-  it('a drag moves a tab live and saves the order once, when dropped', async () => {
-    const t = new TabsState();
-    t.init(client);
-    for (const id of ['s1', 's2', 's3']) t.openTab(id);
-    await flushAsync();
-    const saves = () => server.calls('uiState.set').length;
-    const before = saves();
-    t.moveBefore(k('s1'), k('s3'));
-    expect(t.open).toEqual([k('s2'), k('s1'), k('s3')]);
-    t.moveBefore(k('s1'), null);
-    expect(t.open).toEqual([k('s2'), k('s3'), k('s1')]);
-    await flushAsync();
-    expect(saves()).toBe(before);
-    t.saveOrder();
-    await flushAsync();
-    expect(saves()).toBe(before + 1);
-    expect(store.get('tabs')).toEqual({ open: [k('s2'), k('s3'), k('s1')], active: k('s3') });
-    // A drop with nothing moved saves nothing.
-    t.saveOrder();
-    await flushAsync();
-    expect(saves()).toBe(before + 1);
+    // A moved tab comes forward, as a drag shows it.
+    expect(t.active).toBe(k('s1'));
   });
 
   it('retarget swaps a tab to another machine in place, keeps it active and persists', async () => {
@@ -454,7 +454,7 @@ describe('tabs', () => {
     expect(t.open).toEqual(['ubuntu/s1', 'pc/s2']);
     expect(t.active).toBe('ubuntu/s1');
     await flushAsync();
-    expect(store.get('tabs')).toEqual({ open: ['ubuntu/s1', 'pc/s2'], active: 'ubuntu/s1' });
+    expect(store.get('tabs')).toMatchObject({ open: ['ubuntu/s1', 'pc/s2'], active: 'ubuntu/s1' });
   });
 
   it('retarget onto a tab already open leaves one tab', () => {
@@ -489,7 +489,7 @@ describe('tabs', () => {
     expect(t.open).toEqual([k('c')]);
     expect(t.active).toBe(k('c'));
     await flushAsync();
-    expect(store.get('tabs')).toEqual({ open: [k('c')], active: k('c') });
+    expect(store.get('tabs')).toMatchObject({ open: [k('c')], active: k('c') });
   });
 
   it('close others also closes the Analytics tab', () => {
@@ -542,13 +542,13 @@ describe('tabs', () => {
     expect(t.active).toBe(k('a'));
   });
 
-  it('close chats keeps the Analytics tab and shows it', () => {
+  it('close others on the Analytics tab keeps it and shows it', () => {
     const t = new TabsState();
     t.init(client);
     ['a', 'b'].forEach(t.openTab);
     t.showAnalytics();
     t.activate('b');
-    t.closeChats();
+    t.closeOthers(ANALYTICS_TAB);
     expect(t.open).toEqual([]);
     expect(t.active).toBeNull();
     expect(t.analyticsShown).toBe(true);
@@ -561,13 +561,13 @@ describe('tabs', () => {
     t.init(client);
     ['a', 'b'].forEach(t.openTab);
     t.showAnalytics();
-    t.closeAll();
+    t.closeAll('a');
     expect(t.open).toEqual([]);
     expect(t.active).toBeNull();
     expect(t.analyticsOpen).toBe(false);
     expect(t.analyticsShown).toBe(false);
     await flushAsync();
-    expect(store.get('tabs')).toEqual({ open: [], active: null });
+    expect(store.get('tabs')).toMatchObject({ open: [], active: null });
   });
 
   it('restore tolerates empty or malformed state', async () => {
@@ -599,6 +599,35 @@ describe('tabs', () => {
     await s2.restoreColumns();
     expect(s2.columnWidths).toEqual({ places: 211 });
     expect(s2.collapsed).toEqual({ list: true });
+  });
+
+  it("the side panel's width persists through uiState, debounced; null is the default", async () => {
+    const s = new SettingsState();
+    s.init(client);
+    expect(s.sidePanelWidth).toBeNull();
+    s.setSidePanelWidth(400);
+    s.setSidePanelWidth(420.6);
+    await flushAsync();
+    expect(s.sidePanelWidth).toBe(421);
+    expect(store.has(SIDE_PANEL_KEY)).toBe(false);
+    await vi.advanceTimersByTimeAsync(COLUMNS_SAVE_DELAY_MS);
+    expect(store.get(SIDE_PANEL_KEY)).toBe(421);
+
+    const s2 = new SettingsState();
+    s2.init(client);
+    await s2.restoreActivity();
+    expect(s2.sidePanelWidth).toBe(421);
+
+    s2.setSidePanelWidth(null);
+    await vi.advanceTimersByTimeAsync(COLUMNS_SAVE_DELAY_MS);
+    expect(store.get(SIDE_PANEL_KEY)).toBeNull();
+
+    // Something else stored there: the default.
+    store.set(SIDE_PANEL_KEY, 'wide');
+    const s3 = new SettingsState();
+    s3.init(client);
+    await s3.restoreActivity();
+    expect(s3.sidePanelWidth).toBeNull();
   });
 });
 

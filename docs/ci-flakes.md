@@ -166,8 +166,8 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 
 - **Test and job:** "runs a real command in a PTY", exit code -2147483644
   instead of 0 (pty.real-module.test.ts:56), in `check (windows-latest)` (PR
-  #90, 2026-12-02).
-- **Status:** open; seen once, passed on the next run of the PR.
+  #90, 2026-12-02; PR #110, 2026-12-04).
+- **Status:** open; seen twice, each time passed on the next run of the PR.
 - **Do:** rerun the failed job.
 
 ## Windows: `titles.test.ts` refinement naming call
@@ -264,3 +264,137 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
   runner is neither a pass nor a code failure. If another run of the same
   commit passed the same jobs, that is enough evidence to merge; otherwise wait
   and rerun.
+
+## Windows: `chat-open.perf.test.ts` service start
+
+- **Test and job:** the `beforeAll` of `test/perf/chat-open.perf.test.ts`
+  (`startService`) timed out at 60 s, in `check (windows-latest)`, during
+  `test:perf`.
+- **Seen on:** #114 (2026-12-04), a change with no service code.
+- **Status:** open; the rerun passed.
+- **Do:** rerun the failed job.
+
+## Windows: `analytics.test.ts` "rejects an unknown range"
+
+- **Test and job:** `packages/service/test/server/analytics.test.ts` "rejects
+  an unknown range", in `check (windows-latest)`.
+- **Symptom:** not kept: the failed run isn't among the branches' runs in
+  `gh run list` any more. The test starts a whole service and waits up to 5 s
+  (`eventually`) for the indexer to list the 30 mock chats before its one
+  check (`analytics.get` with range `14d`); on a slow runner that wait is the
+  likely part to run out.
+- **Seen on:** the 0.15.0 work (2026-12-04/05), a change with no analytics
+  code.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, the test doesn't need the
+  indexed chats: check the range before waiting for them.
+
+## macOS: `machines-settings.test.ts` "forgets the code and the error on every way of closing"
+
+- **Test and job:** `apps/desktop/tests/layout/machines-settings.test.ts`
+  "forgets the code and the error on every way of closing", in
+  `check (macos-latest)`.
+- **Symptom:** `Test timed out in 5000ms`. The test opens Add machine, pairs,
+  waits for the error and closes the dialog, twice (Cancel, then Esc), with a
+  `userEvent` step each time.
+- **Seen on:** PR #126 (`feat/editor-groups`, 62d97f6d, 2026-12-05), a change
+  that doesn't touch Settings; the next commit passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give the test a longer timeout
+  (it does two rounds of dialog steps) rather than looking for a bug.
+
+## macOS: `watch.test.ts` "tells the connection when a watched file changes"
+
+- **Test and job:** `packages/service/test/files/watch.test.ts` "tells the
+  connection when a watched file changes, is deleted and comes back", in
+  `check (macos-latest)`.
+- **Symptom:** `Error: timed out waiting` (watch.test.ts:45) after 10 s: the
+  first change to the watched file never arrived as `files.changed`.
+- **Seen on:** PR #125 (`feat/editor-keys-icons`, b9027f79, 2026-12-05), a
+  change with no service code; the next commit passed.
+- **Cause (likely):** macOS's file events (FSEvents) can come late or be
+  merged on a busy runner, and the test writes right after the watch starts.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, start the watch, wait a moment
+  for it to be live, and write again until an event comes.
+
+## Windows: `chat-groups-ui.test.ts` 5 s test timeout
+
+- **Test and job:** `apps/desktop/tests/files/chat-groups-ui.test.ts` >
+  "Ctrl+\ splits the tab in front to the right; Ctrl+Alt+Left takes it back",
+  in `check (windows-latest)`.
+- **Symptom:** "Test timed out in 5000ms", at 6009 ms. The test renders a
+  whole chat through `chat-harness`, opens the Files panel and opens two files
+  with userEvent, which is slow on the Windows runner.
+- **Seen on:** `main` on push, run 47474315422 (2026-12-05).
+- **Status:** fixed by #128: the `tests/files` files
+  that render a chat and open files (`chat-groups-ui`, `claude-in-tg`,
+  `files-ui`, `format-ui`) have a 15 s test timeout, like the phone harness
+  tests.
+- **Do:** if one of them times out again, read how long it took. Near 15 s,
+  look for a slower step rather than raising the limit again.
+
+## Windows: `buckets.test.ts` archived pid-less background session
+
+- **Test and job:** `packages/service/test/server/buckets.test.ts` "an
+  archived pid-less background session returns when new history is indexed,
+  though Claude Code reports it unchanged", in `check (windows-latest)`.
+- **Symptom:** an `eventually` wait timed out: the session never came back
+  into the list in time.
+- **Seen on:** PR #134 (`fix/changed-stale`, 2026-12-05), a change that
+  doesn't touch history or buckets; the rerun passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, look at how long indexing
+  takes on the Windows runner before raising the wait.
+
+## Local: `activity.test.ts` "clicking an agent whose call is not loaded"
+
+- **Test and job:** `apps/desktop/tests/chat/activity.test.ts` "clicking an
+  agent whose call is not loaded does nothing", in a full local desktop run.
+- **Symptom:** failed once in a full run under load; passed 3 of 3 on its own.
+- **Seen on:** the `feat/definition` branch's full local run (2026-12-05),
+  with no change to Activity. Not seen in CI yet.
+- **Status:** open; seen once, locally.
+- **Do:** run it alone. If it fails in CI, look for a missing wait after the
+  click rather than a bug.
+
+## macOS: `files-handlers.test.ts` "tells about the Changed list's files too"
+
+- **Test and job:** `packages/service/test/server/files-handlers.test.ts`
+  "tells about the Changed list's files too (files.watch's changed)", in
+  `check (macos-latest)`.
+- **Symptom:** `Error: eventually: timed out` (`test/e2e/ws-client.ts:95`):
+  the change to a file in the Changed list never arrived as `files.changed`.
+- **Seen on:** PR #143 (`feat/file-actions`, 77e27b03, 2026-12-06). The test
+  is older than the branch, which doesn't change its path; the rerun passed.
+- **Cause (likely):** the same as the `watch.test.ts` entry above: macOS's
+  file events (FSEvents) come late or merged on a busy runner.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give the watch a moment to be
+  live before the write, as for `watch.test.ts`.
+
+## Windows: `update/github.test.ts` "one budget covers the redirects too"
+
+- **Test and job:** `packages/service/test/update/github.test.ts` >
+  timeouts > "one budget covers the redirects too", in
+  `check (windows-latest)`.
+- **Symptom:** `Error: Test timed out in 15000ms.`
+- **Seen on:** PR #143 (`feat/file-actions`, 77e27b03, 2026-12-06), a change
+  that doesn't touch the updater; the rerun passed.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, see whether the local test
+  server is slow to answer on the Windows runner before raising the limit.
+
+## macOS: core `back_off_grows_to_60_s_and_a_network_change_resets_it` (Rust)
+
+- **Test and job:** `apps/desktop/src-tauri/core/tests/alerts.rs`
+  `back_off_grows_to_60_s_and_a_network_change_resets_it`, in
+  `rust (macos-latest)`.
+- **Symptom:** the panic at `tests/alerts.rs:528` printed `155.411083ms`:
+  the attempt after a network change came later than the 100 ms the test
+  allows.
+- **Seen on:** PR #143 (`feat/file-actions`, 7eed95d5, 2026-12-06), a change
+  that doesn't touch the core's alerts.
+- **Cause (likely):** a busy runner; the test measures wall-clock time.
+- **Status:** open; seen once.
+- **Do:** rerun the failed job. If it repeats, give "at once" more room on CI.

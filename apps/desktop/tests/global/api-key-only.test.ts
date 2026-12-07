@@ -7,6 +7,7 @@ import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { buildFlags } from '../../src/lib/build-flags';
 import { apiKey } from '../../src/lib/native';
 import { project, setup } from '../layout/harness';
+import { showCategory } from '../settings/category';
 
 /** Spec §5.5: an API-key-only build hides "inherit Claude Code's sign-in". */
 const env = async () => {
@@ -28,7 +29,9 @@ const env = async () => {
 const openSettings = async (e: Awaited<ReturnType<typeof env>>) => {
   render(SettingsDialog, { context: e.context });
   e.app.interaction.settingsOpen = true;
-  return screen.findByRole('dialog', { name: /settings/i });
+  const dialog = await screen.findByRole('dialog', { name: /settings/i });
+  await showCategory(dialog, 'Agents');
+  return dialog;
 };
 
 describe('API-key-only build (THREADGARDEN_API_KEY_ONLY)', () => {
@@ -60,6 +63,8 @@ describe('API-key-only build (THREADGARDEN_API_KEY_ONLY)', () => {
     expect(note.textContent).toMatch(/API key/);
     await userEvent.click(within(note).getByRole('button', { name: /open settings/i }));
     expect(e.app.interaction.settingsOpen).toBe(true);
+    // On Agents, where the key goes.
+    expect(e.app.interaction.settingsSection).toBe('agents');
   });
 
   it('with a key stored, nothing gets in the way', async () => {

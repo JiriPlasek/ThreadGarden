@@ -175,9 +175,93 @@ export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): T
           ? `${input.todos.length} todos`
           : compactJson(item.input),
       };
+    case 'mcp__threadgarden_app__open_tabs':
+      return { verb: 'Open tabs', target: '', detail: 'which files you have open' };
     default:
       return { verb: item.name, target: compactJson(item.input) };
   }
+};
+
+// ── Claude in Threadgarden ────────────────────────────────────────────────
+
+const TG = 'mcp__threadgarden_app__';
+export const SUGGEST_OPEN = `${TG}suggest_open`;
+export const SUGGEST_DIFF = `${TG}suggest_diff`;
+export const OPEN_TABS = `${TG}open_tabs`;
+
+/** What a `suggest_open` / `suggest_diff` card shows and opens. */
+export type Suggestion = {
+  kind: 'file' | 'diff';
+  /** Inside the chat's folder; null when the path isn't (the card then opens nothing). */
+  path: string | null;
+  /** The path as Claude gave it, for a card that opens nothing. */
+  given: string;
+  line?: number;
+  endLine?: number;
+  source: 'edited' | 'sinceStart';
+  reason: string;
+};
+
+/**
+ * The path the service accepted, from its answer ("Shown to the user as a
+ * button: Open src/a.ts:12. …"): it compared the folder by its real path too,
+ * which the app can't (a symlinked folder, macOS's `/private/var`).
+ */
+const acceptedPath = (item: ToolCallItem): string | null => {
+  if (item.status !== 'ok' || typeof item.resultText !== 'string') return null;
+  const m =
+    /^Shown to the user as a button: Open (?:the changes to (.+)|(.+?)(?::\d+(?:-\d+)?)?)\. It opens only if they click it\.$/.exec(
+      item.resultText,
+    );
+  return m?.[1] ?? m?.[2] ?? null;
+};
+
+const positive = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined;
+
+/**
+ * The card a Threadgarden suggestion tool call shows (rendered from its input:
+ * no transcript item of its own), or null for any other call. `toPath` takes
+ * Claude's path into the chat's folder (`projectPath`).
+ */
+export const suggestionOf = (
+  item: ToolCallItem,
+  toPath: (raw: string) => string | null,
+): Suggestion | null => {
+  if (item.name !== SUGGEST_OPEN && item.name !== SUGGEST_DIFF) return null;
+  const input = rec(item.input);
+  let given = str(input.path).trim();
+  if (!given) return null;
+  let line = positive(input.line);
+  let endLine = positive(input.endLine);
+  // `src/a.ts:12` written into the path, as the tool takes it (a diff: its file).
+  const suffix = /^(.*?):(\d+)(?:-(\d+))?$/.exec(given);
+  if (suffix && suffix[1]!.length > 1 && (item.name === SUGGEST_DIFF || line === undefined)) {
+    given = suffix[1]!;
+    line = Number(suffix[2]);
+    if (suffix[3] !== undefined) endLine = Number(suffix[3]);
+  }
+  // As the service reads it: only an end line opens at that line.
+  if (line === undefined) [line, endLine] = [endLine, undefined];
+  else if (endLine !== undefined && endLine <= line) endLine = undefined;
+  return {
+    kind: item.name === SUGGEST_OPEN ? 'file' : 'diff',
+    path: toPath(given) ?? toPath(acceptedPath(item) ?? ''),
+    given,
+    ...(line === undefined || item.name !== SUGGEST_OPEN ? {} : { line }),
+    ...(endLine === undefined || item.name !== SUGGEST_OPEN ? {} : { endLine }),
+    source: input.source === 'sinceStart' ? 'sinceStart' : 'edited',
+    reason: str(input.reason).trim(),
+  };
+};
+
+/** "Open src/a.ts:12-14", "Open changes to src/a.ts". */
+export const suggestionLabel = (s: Suggestion): string => {
+  const path = s.path ?? s.given;
+  if (s.kind === 'diff') return `Open changes to ${path}`;
+  const lines =
+    s.line === undefined ? '' : s.endLine === undefined ? `:${s.line}` : `:${s.line}-${s.endLine}`;
+  return `Open ${path}${lines}`;
 };
 
 /** Plural label for a run of same-tool calls ("Read 12 files"). */

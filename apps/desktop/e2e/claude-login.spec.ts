@@ -64,6 +64,7 @@ const openSettings = async (page: Page): Promise<Locator> => {
 /** Settings → Machines → Add machine… with the remote mock's code (as mcp.spec.ts). */
 const pairUbuntu = async (page: Page): Promise<void> => {
   const settings = await openSettings(page);
+  await settings.getByRole('tab', { name: 'Machines' }).click();
   await settings.getByRole('button', { name: 'Add machine…' }).click();
   const add = page.getByRole('dialog', { name: 'Add machine' });
   await add.getByLabel('Address').fill('127.0.0.1');

@@ -1,3 +1,6 @@
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
 import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
@@ -346,11 +349,71 @@ test('Settings shows nothing that needs a keyboard, and no tooltip stays after a
   await expect(settings.getByText(/Enter sends/)).toHaveCount(0);
   await expect(settings.getByRole('button', { name: /Keyboard shortcuts/ })).toHaveCount(0);
   await expect(settings.getByText(/Ctrl\+|⌘/)).toHaveCount(0);
+  // A list of pages: a row opens its page, with Back to the list.
+  const list = settings.getByRole('list', { name: 'Settings categories' });
+  await expect(list.getByRole('button')).toHaveText([
+    'General',
+    'Notifications',
+    'Appearance',
+    'Machines',
+    'This phone',
+  ]);
+  // The list fits its rows; a long page grows up to the screen.
+  const listHeight = (await settings.boundingBox())!.height;
+  const screen = page.viewportSize()!.height;
+  expect(listHeight).toBeLessThan(screen * 0.75);
+  await list.getByRole('button', { name: 'Appearance' }).tap();
   await expect(settings.getByLabel('Interface size')).toBeVisible();
+  await expect(list).toHaveCount(0);
+  await expect
+    .poll(async () => (await settings.boundingBox())!.height)
+    .toBeGreaterThan(screen * 0.85);
+  expect((await settings.boundingBox())!.height).toBeLessThanOrEqual(screen);
+  await settings.getByRole('button', { name: 'Back to settings' }).tap();
+  await expect(list).toBeVisible();
+  await expect(list.getByRole('button', { name: 'Appearance' })).toBeFocused();
+  // Android's Back: from a page to the list, then from the list out of Settings.
+  await list.getByRole('button', { name: 'Machines' }).tap();
+  await expect(settings.getByRole('heading', { name: 'Machines' })).toBeAttached();
+  await page.goBack();
+  await expect(list).toBeVisible();
+  await expect(settings).toBeVisible();
   await page.goBack();
   await expect(settings).toHaveCount(0);
   await expect(places(page)).toBeVisible();
   await expect(page.getByRole('tooltip')).toHaveCount(0);
+});
+
+test('the Usage row shows the plan usage, and opens the Usage dialog on screen', async ({
+  page,
+}) => {
+  await openPhone(page);
+  // Below Running, in the desktop's Analytics place: Ubuntu's account and its 5-hour figure.
+  const usage = places(page).getByRole('button', { name: /^Usage: Claude 5-hour limit / });
+  await expect(usage).toBeVisible();
+  await expect(usage).toContainText(/5h (\d+%|Limit reached)/);
+  await usage.tap();
+  const dialog = page.getByRole('dialog', { name: 'Usage' });
+  await expect(dialog.getByRole('meter', { name: '5-hour limit used' })).toBeVisible();
+  // The whole dialog sits inside the phone's screen, and scrolls rather than grow past it.
+  const box = (await dialog.boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+  expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(0);
+  await expect(dialog.getByRole('button', { name: 'Close' })).toBeInViewport();
+  // A look, not a place: Back closes it onto the menu, and so does Close.
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await expect(usage).toBeVisible();
+  await expect(chatList(page)).toHaveCount(0);
+  await usage.tap();
+  await dialog.getByRole('button', { name: 'Close' }).tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(usage).toBeVisible();
+  await expect(chatList(page)).toHaveCount(0);
 });
 
 test('Settings keeps its title and buttons on screen, and Back undoes a look being tried', async ({
@@ -360,10 +423,11 @@ test('Settings keeps its title and buttons on screen, and Back undoes a look bei
   await page.getByRole('button', { name: 'Settings' }).tap();
   const settings = page.getByRole('dialog', { name: 'Settings' });
   await expect(settings).toBeVisible();
-  const body = settings.getByTestId('settings-body');
+  await settings.getByRole('button', { name: 'Appearance' }).tap();
+  const body = settings.locator('#settings-panel-appearance');
   await body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
   await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-  await expect(settings.getByRole('heading', { name: 'Settings' })).toBeInViewport();
+  await expect(settings.getByRole('button', { name: 'Back to settings' })).toBeInViewport();
   await expect(settings.getByRole('button', { name: 'Close' })).toBeInViewport();
   await expect(settings.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
 
@@ -373,9 +437,42 @@ test('Settings keeps its title and buttons on screen, and Back undoes a look bei
   const gallery = settings.getByRole('radiogroup', { name: 'Light looks' });
   await gallery.locator('label').filter({ hasText: look }).tap();
   await expect(root).toHaveAttribute('data-light-style', look.toLowerCase());
+  // Back to the list still shows the look; Back again leaves Settings without it.
+  await page.goBack();
+  await expect(settings.getByRole('list', { name: 'Settings categories' })).toBeVisible();
+  await expect(root).toHaveAttribute('data-light-style', look.toLowerCase());
   await page.goBack();
   await expect(settings).toHaveCount(0);
   await expect(root).toHaveAttribute('data-light-style', before!);
+});
+
+test('pictures of Settings on the phone', async ({ page }) => {
+  const shots = process.env.THREADGARDEN_E2E_SHOTS;
+  test.skip(!shots, 'set THREADGARDEN_E2E_SHOTS to a directory to take them');
+  await page.setViewportSize({ width: 360, height: 780 });
+  for (const scheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await openPhone(page);
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await expect(settings.getByRole('list', { name: 'Settings categories' })).toBeVisible();
+    await page.screenshot({
+      path: `${shots}/phone-settings-list-${scheme}.png`,
+      animations: 'disabled',
+    });
+    for (const name of ['Appearance', 'Machines', 'This phone']) {
+      await settings.getByRole('button', { name }).tap();
+      await expect(settings.getByRole('button', { name: 'Back to settings' })).toBeVisible();
+      const file = name.toLowerCase().replace(' ', '-');
+      await page.screenshot({
+        path: `${shots}/phone-settings-${file}-${scheme}.png`,
+        animations: 'disabled',
+      });
+      await settings.getByRole('button', { name: 'Back to settings' }).tap();
+    }
+    await settings.getByRole('button', { name: 'Cancel' }).tap();
+    await expect(settings).toHaveCount(0);
+  }
 });
 
 test("the keyboard doesn't cover the composer", async ({ page }) => {
@@ -701,4 +798,78 @@ test('the phone layout runs a command and stops it with the button', async ({ pa
   }).toPass({ timeout: 15_000 });
   await expect(block).toContainText('Stopped ·');
   await expect(block.getByRole('button', { name: 'Stop' })).toHaveCount(0);
+});
+
+/** Holds a finger on `target` for `ms` (Playwright's touchscreen only taps). */
+const longPress = async (page: Page, target: Locator, ms = 700): Promise<void> => {
+  const box = (await target.boundingBox())!;
+  const point = { x: box.x + Math.min(40, box.width / 2), y: box.y + box.height / 2 };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await page.waitForTimeout(ms);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+};
+
+test('a long press on a file opens its actions; Back closes them, and Rename renames', async ({
+  page,
+}) => {
+  // A real folder on this disk for a new chat on Ubuntu (the remote mock runs here).
+  const dir = await mkdtemp(path.join(tmpdir(), 'tg-phone-files-'));
+  await writeFile(path.join(dir, 'notes.md'), '# Notes\n');
+  const { sessionId } = await remoteCall<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'Look at the notes',
+  });
+  try {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await openPhone(page);
+    await places(page)
+      .getByRole('group', { name: MACHINE })
+      .getByRole('button', { name: new RegExp(path.basename(dir)) })
+      .tap();
+    await (await chatRow(page, sessionId)).tap();
+    await expect(composer(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Chat state' }).tap();
+    await page.getByRole('menuitem', { name: 'Show files' }).tap();
+    const files = page.getByRole('dialog', { name: 'Files' });
+    const notes = files.getByRole('treeitem', { name: 'notes.md' });
+    await expect(notes).toBeVisible();
+    // The header's menu has let go of the page (it holds pointer events while it closes).
+    await expect(page.locator('body')).not.toHaveCSS('pointer-events', 'none');
+
+    await longPress(page, notes);
+    const sheet = page.getByRole('dialog', { name: 'notes.md' });
+    await expect(sheet.getByRole('menuitem', { name: 'Rename…' })).toBeVisible();
+    await expect(sheet.getByRole('menuitem', { name: /^Reveal/ })).toHaveCount(0);
+    const shots = process.env.THREADGARDEN_E2E_SHOTS;
+    if (shots) await page.screenshot({ path: `${shots}/phone-file-actions.png` });
+    // Back closes the sheet first; the files stay.
+    await page.goBack();
+    await expect(sheet).toHaveCount(0);
+    await expect(notes).toBeVisible();
+
+    await longPress(page, notes);
+    await sheet.getByRole('menuitem', { name: 'Rename…' }).tap();
+    const name = files.getByRole('textbox', { name: 'New name for notes.md' });
+    await expect(name).toBeFocused();
+    await name.fill('ideas.md');
+    await name.press('Enter');
+    await expect(files.getByRole('treeitem', { name: 'ideas.md' })).toBeVisible();
+    await expect
+      .poll(() =>
+        stat(path.join(dir, 'ideas.md')).then(
+          () => true,
+          () => false,
+        ),
+      )
+      .toBe(true);
+  } finally {
+    await remoteCall('chat.end', { sessionId }).catch(() => undefined);
+    // On Windows the folder stays busy while Ubuntu's watch on it lets go; it is
+    // in the temp folder, so one that is still busy is left there.
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(
+      () => undefined,
+    );
+  }
 });

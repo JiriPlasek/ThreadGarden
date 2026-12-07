@@ -1,6 +1,8 @@
 import { execFile, spawn as spawnProcess, type ChildProcess } from 'node:child_process';
 import type { GithubStatus, Repo } from '@threadgarden/protocol';
 import { cleanEnv } from '../power/push-check.js';
+import { gitPath } from '../files/git.js';
+import { findOnPath } from '../which.js';
 import { ServiceError } from '../server/router.js';
 
 export type RunResult = { code: number; stdout: string; stderr: string };
@@ -130,10 +132,37 @@ export const runTool = (
   return job.done.finally(() => clearTimeout(timer));
 };
 
-export const systemTools: Tools = {
-  run: (cmd, args, opts) => runTool(cmd, args, { ...opts, env: toolEnv() }),
-  spawn: (cmd, args, opts) => spawnTool(cmd, args, { cwd: opts.cwd, env: toolEnv() }),
+let ghFound: { path: string | undefined; at: number } | undefined;
+
+/** gh's full path on PATH; looked up once (a miss again after a minute). */
+const ghPath = (): string | undefined => {
+  const now = Date.now();
+  if (ghFound && (ghFound.path !== undefined || now - ghFound.at < 60_000)) return ghFound.path;
+  ghFound = { path: findOnPath('gh', { exts: ['.exe'] }), at: now };
+  return ghFound.path;
 };
+
+/**
+ * gh and git by their full paths on PATH, never by bare name: these run with a
+ * project folder as cwd, and Windows would run a `git.exe` or `gh.exe` from
+ * that folder first. Not found: `NOT_FOUND`, as a missing program.
+ */
+export const toolsFrom = (find: (cmd: 'gh' | 'git') => string | undefined): Tools => ({
+  run: (cmd, args, opts) => {
+    const exe = find(cmd);
+    return exe === undefined
+      ? Promise.resolve(NOT_FOUND)
+      : runTool(exe, args, { ...opts, env: toolEnv() });
+  },
+  spawn: (cmd, args, opts) => {
+    const exe = find(cmd);
+    return exe === undefined
+      ? { done: Promise.resolve(NOT_FOUND), cancel: () => {} }
+      : spawnTool(exe, args, { cwd: opts.cwd, env: toolEnv() });
+  },
+});
+
+export const systemTools: Tools = toolsFrom((cmd) => (cmd === 'git' ? gitPath() : ghPath()));
 
 export const firstLine = (s: string): string =>
   s

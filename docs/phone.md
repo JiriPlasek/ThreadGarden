@@ -112,8 +112,21 @@ itself.
 
 A paired phone has the same control as the desktop over each machine's chats:
 read every chat, send messages, answer permission requests, start, stop and
-move chats. On a machine with power control it can also shut it down or keep
+move chats, and read and edit the files in a chat's folder (protocol 17). On a machine with power control it can also shut it down or keep
 it awake, and with plug details it can turn it on.
+
+In a chat, the files Claude suggests and the paths it writes open in the file
+sheet when you tap them. **Add to chat** in a file's or diff's header puts the
+selected lines (or the cursor's line) in your message. Saving a file formats
+it first, as on the desktop.
+Press and hold a file or folder in Files to rename it, delete it or make a new one next to it.
+
+**Usage** in the menu, below Running, shows each account's plan usage (the
+5-hour figure, red at the limit). Tap it for the details.
+
+**Settings** is a list: General, Notifications, Appearance, Machines and This
+phone. Tap one to open it. Back returns to the list, and from the list closes
+Settings. One Save keeps the changes from every page.
 
 On the **main PC** it can do what any paired device can: everything with its
 chats, and also change Threadgarden's settings and **Stop all work**. It

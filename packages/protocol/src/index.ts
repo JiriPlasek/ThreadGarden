@@ -1,5 +1,6 @@
 export * from './version.js';
 export * from './pastes.js';
+export * from './snippets.js';
 export * from './items.js';
 export * from './chat.js';
 export * from './permissions.js';
@@ -17,6 +18,7 @@ export * from './update.js';
 export * from './away.js';
 export * from './mcp.js';
 export * from './shell.js';
+export * from './files.js';
 export * from './claude-login.js';
 export * from './continuation.js';
 export * from './titles.js';

@@ -1,3 +1,5 @@
+import { snippetBlocks, snippetRef, type SnippetBlock } from './snippets.js';
+
 /** CLI paste blocks use the same random id on both delimiters. */
 export type PasteBlock = { start: number; end: number; id: string; text: string };
 
@@ -18,14 +20,19 @@ export const pasteBlocks = (text: string): PasteBlock[] => {
 };
 
 /**
- * `text` with each paste block replaced by `replace(block)`, together with the
- * blank lines the CLI puts around one (and the composer copies): `\n\n` before
- * and after it, or a single `\n` after it at the end of the message.
+ * `text` with each of `blocks` (in order, not overlapping) replaced by
+ * `replace(block)`, together with the blank lines the CLI puts around one
+ * (and the composer copies): `\n\n` before and after it, or a single `\n`
+ * after it at the end of the message.
  */
-export const replacePastes = (text: string, replace: (block: PasteBlock) => string): string => {
+const replaceBlocks = <B extends { start: number; end: number }>(
+  text: string,
+  blocks: readonly B[],
+  replace: (block: B) => string,
+): string => {
   let out = '';
   let start = 0;
-  for (const block of pasteBlocks(text)) {
+  for (const block of blocks) {
     const before = text.slice(start, block.start);
     out += (before.endsWith('\n\n') ? before.slice(0, -2) : before) + replace(block);
     start = text.startsWith('\n\n', block.end)
@@ -36,6 +43,33 @@ export const replacePastes = (text: string, replace: (block: PasteBlock) => stri
   }
   return out + text.slice(start);
 };
+
+/** `text` with each paste block replaced by `replace(block)`, and its blank lines. */
+export const replacePastes = (text: string, replace: (block: PasteBlock) => string): string =>
+  replaceBlocks(text, pasteBlocks(text), replace);
+
+export type AttachmentBlock =
+  ({ kind: 'paste' } & PasteBlock) | ({ kind: 'snippet' } & SnippetBlock);
+
+/**
+ * The paste and snippet blocks of `text` in order. One inside another (a
+ * pasted text that holds a snippet's markers) is part of the outer one.
+ */
+export const attachmentBlocks = (text: string): AttachmentBlock[] => {
+  const all: AttachmentBlock[] = [
+    ...pasteBlocks(text).map((b) => ({ kind: 'paste' as const, ...b })),
+    ...snippetBlocks(text).map((b) => ({ kind: 'snippet' as const, ...b })),
+  ].sort((a, b) => a.start - b.start);
+  const out: AttachmentBlock[] = [];
+  for (const b of all) if (b.start >= (out.at(-1)?.end ?? 0)) out.push(b);
+  return out;
+};
+
+/** `text` with each paste and snippet block replaced by `replace(block)`, and its blank lines. */
+export const replaceAttachments = (
+  text: string,
+  replace: (block: AttachmentBlock) => string,
+): string => replaceBlocks(text, attachmentBlocks(text), replace);
 
 /**
  * The prompt with each paste as the user put it, and the pastes: what goes to
@@ -62,11 +96,15 @@ export const pasteLabel = (number: number, text: string): string =>
 
 /** Readable text for titles, notifications and compact message previews. */
 export const messagePreview = (text: string): string => {
-  const blocks = pasteBlocks(text);
   let out = '';
   let start = 0;
-  for (const [i, block] of blocks.entries()) {
-    out += text.slice(start, block.start) + pasteLabel(i + 1, block.text);
+  let pastes = 0;
+  for (const block of attachmentBlocks(text)) {
+    out +=
+      text.slice(start, block.start) +
+      (block.kind === 'paste'
+        ? pasteLabel(++pastes, block.text)
+        : `[${snippetRef(block.snippet)}${block.snippet.side ? ' (before)' : ''}]`);
     start = block.end;
   }
   return out + text.slice(start);

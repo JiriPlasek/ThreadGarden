@@ -33,6 +33,21 @@ import {
   McpStateSchema,
 } from './mcp.js';
 import { ClaudeAccountSchema } from './claude-login.js';
+import {
+  BaselineSourceSchema,
+  FILE_TEXT_MAX,
+  FILE_WATCH_MAX,
+  FileBaselineSchema,
+  FileChangesSchema,
+  FileContentSchema,
+  FileListingSchema,
+  FilePathSchema,
+  FileVersionSchema,
+  FileBlameSchema,
+  FileFormatResultSchema,
+  FileResolveResultSchema,
+  FileDefinitionResultSchema,
+} from './files.js';
 import { ContinuationLinksSchema } from './continuation.js';
 import {
   ShellRunSchema,
@@ -915,6 +930,119 @@ export const methods = {
   'shell.stop': def(z.object({ runId: z.string() }), empty),
   /** The chat's command (running or the last one that ended) with its scrollback; null when none. */
   'shell.get': def(sessionIdOnly, z.object({ view: ShellViewSchema.nullable() })),
+  // ── files in a chat (protocol 17) ──────────────────────────────────────────
+  // Behind the `files` capability; open to paired devices. Paths are relative to
+  // the chat's working folder (`/` separators, `''` the folder). Errors: `FILES_ERRORS`.
+  /** A folder's entries, folders first. */
+  'files.list': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileListingSchema),
+  /** A file's content: text (up to `FILE_TEXT_MAX`), an image, or a binary note. */
+  'files.read': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileContentSchema),
+  /**
+   * Saves text (in the read's line ending). Refused with `CHANGED_ON_DISK` unless the
+   * file is still at `version` (null: the file must not exist). Atomic.
+   */
+  'files.write': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      content: z.string().max(FILE_TEXT_MAX),
+      version: FileVersionSchema.nullable(),
+    }),
+    z.object({ version: FileVersionSchema }),
+  ),
+  /** The files the chat changed, and (in a git repo) everything changed since it started. */
+  'files.changes': def(sessionIdOnly, FileChangesSchema),
+  /** The earlier version a diff compares with. */
+  'files.baseline': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema, source: BaselineSourceSchema }),
+    FileBaselineSchema,
+  ),
+  /**
+   * The files this connection has open in the chat: replaces the set (empty clears it).
+   * Each change on disk to one of them sends `files.changed`. `changed`: the
+   * files the Files panel lists as changed, watched the same way so the list
+   * can catch up, but not open (not the agent's `open_tabs`); one that isn't
+   * allowed is skipped.
+   */
+  'files.watch': def(
+    z.object({
+      sessionId: z.string(),
+      paths: z.array(FilePathSchema).max(FILE_WATCH_MAX),
+      changed: z.array(FilePathSchema).max(FILE_WATCH_MAX).optional(),
+    }),
+    empty,
+  ),
+  /**
+   * Formats `content` (not yet saved) with the project's own formatter and
+   * ESLint, without writing it; behind `files-format`. Errors: `FORMAT_FAILED`.
+   */
+  'files.format': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      content: z.string().max(FILE_TEXT_MAX),
+      eol: z.enum(['lf', 'crlf']),
+    }),
+    FileFormatResultSchema,
+  ),
+  /**
+   * Finds the files whose path ends with `path`, by whole parts: a link that
+   * named a file from a subfolder. Behind `files-resolve`.
+   */
+  'files.resolve': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema }),
+    FileResolveResultSchema,
+  ),
+  /**
+   * Where the name at `line`/`column` (1-based) of `path` is defined; `content`
+   * is the file's unsaved text. Behind `files-definition`.
+   */
+  'files.definition': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      line: z.number().int().positive(),
+      column: z.number().int().positive(),
+      content: z.string().max(FILE_TEXT_MAX).optional(),
+    }),
+    FileDefinitionResultSchema,
+  ),
+  /**
+   * Who last changed each line of the file on disk (`git blame`); behind
+   * `files-blame`. Errors: `BLAME_FAILED`.
+   */
+  'files.blame': def(z.object({ sessionId: z.string(), path: FilePathSchema }), FileBlameSchema),
+  // Behind `files-manage` (0.15.2, no protocol bump). Nothing outside the chat's
+  // folder is touched, and the folder itself is never renamed or deleted
+  // (`OUTSIDE_PROJECT`); a symlink is renamed or deleted as the link itself.
+  /**
+   * Renames or moves `from` to `to` (into another folder inside the chat's, its
+   * missing folders made). Never overwrites: `EXISTS` when `to` is taken. Only a
+   * change of case is allowed onto the same item (Windows, macOS).
+   */
+  'files.rename': def(
+    z.object({ sessionId: z.string(), from: FilePathSchema, to: FilePathSchema }),
+    empty,
+  ),
+  /**
+   * Deletes a file or a folder with its contents. `dryRun`: only says where
+   * it would go (`trashed`), deleting nothing. `trash`: what the confirm
+   * promised. `true`: into the system's bin, or `TRASH_FAILED` when the bin
+   * can't take it now. `false`: for good. Not given: the bin where the
+   * machine has one there, else for good. A bin that refuses is
+   * `TRASH_FAILED`, never a permanent delete.
+   */
+  'files.delete': def(
+    z.object({
+      sessionId: z.string(),
+      path: FilePathSchema,
+      dryRun: z.boolean().optional(),
+      trash: z.boolean().optional(),
+    }),
+    z.object({ trashed: z.boolean() }),
+  ),
+  /** Makes a folder, and its missing parents. `EXISTS` when anything is at `path`. */
+  'files.mkdir': def(z.object({ sessionId: z.string(), path: FilePathSchema }), empty),
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),

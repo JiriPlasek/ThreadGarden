@@ -15,6 +15,7 @@
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import logo from '#lib/assets/logo.png';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
+  import PhoneUsageRow from '#lib/components/phone/PhoneUsageRow.svelte';
   import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
   import * as Tooltip from '#lib/components/ui/tooltip/index.js';
   import { isPhone } from '#lib/native.js';
@@ -46,8 +47,9 @@
    * plain "This PC" heading, as they always sat under "Projects".
    *
    * The phone (`isPhone`) has no local machine: no This PC group, every paired
-   * machine under its own heading, and no Analytics (This PC's history). With
-   * no machine paired yet, Add machine is all there is.
+   * machine under its own heading, and no Analytics (This PC's history): a
+   * Usage row (`PhoneUsageRow`) takes its place. With no machine paired yet,
+   * Add machine is all there is.
    */
   let {
     onCollapse,
@@ -320,7 +322,7 @@
           {@render badge(places.counts.running, 'green', 'Working agents')}
         </button>
       </li>
-      <!-- This PC's history: the phone has none. -->
+      <!-- This PC's history: the phone has none, it has Usage there. -->
       {#if !isPhone}
         <li>
           <!-- v1.3: opens the Analytics view in the main pane (not a list place). -->
@@ -333,6 +335,11 @@
             <ChartColumnIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
             <span class="truncate">Analytics</span>
           </button>
+        </li>
+      {:else}
+        <li>
+          <!-- In Analytics' place: the plan usage of the paired machines' accounts. -->
+          <PhoneUsageRow class={itemClass(false)} />
         </li>
       {/if}
       {#each BUCKETS as b (b.kind)}

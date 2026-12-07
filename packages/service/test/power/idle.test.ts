@@ -416,6 +416,12 @@ describe('power on a service', () => {
       'continuation',
       'claude-login',
       'title-suggest',
+      'files',
+      'files-format',
+      'files-resolve',
+      'files-definition',
+      'files-blame',
+      'files-manage',
       'power',
     ]);
     await h.close();
@@ -432,6 +438,12 @@ describe('power on a service', () => {
       'continuation',
       'claude-login',
       'title-suggest',
+      'files',
+      'files-format',
+      'files-resolve',
+      'files-definition',
+      'files-blame',
+      'files-manage',
     ]);
     await d.close();
   });
@@ -482,6 +494,12 @@ describe('power on a service', () => {
         'continuation',
         'claude-login',
         'title-suggest',
+        'files',
+        'files-format',
+        'files-resolve',
+        'files-definition',
+        'files-blame',
+        'files-manage',
       ]);
       const power = await svc.router.dispatch(
         { id: 2, method: 'power.status', params: {} },

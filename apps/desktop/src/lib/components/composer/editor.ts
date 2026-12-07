@@ -1,4 +1,4 @@
-import { labelForPaste, tagsIn, type AttachmentsState } from './tags';
+import { labelForPaste, snippetTagsIn, tagsIn, type AttachmentsState, type Tag } from './tags';
 
 export type EditorSelection = { start: number; end: number };
 /**
@@ -56,13 +56,16 @@ export const setEditorSelection = (el: HTMLElement, start: number, end = start):
   selection?.addRange(range);
 };
 
-export const attachedTags = (text: string, attachments: AttachmentsState) =>
-  tagsIn(text).filter(
+export const attachedTags = (text: string, attachments: AttachmentsState): Tag[] => {
+  const tags = tagsIn(text).filter(
     (tag) =>
       tag.kind === 'image' ||
       (attachments.pastes[tag.number] &&
         tag.label === labelForPaste(tag.number, attachments.pastes[tag.number]!)),
   );
+  const snippets = snippetTagsIn(text, attachments);
+  return snippets.length === 0 ? tags : [...tags, ...snippets].sort((a, b) => a.start - b.start);
+};
 
 export const wholeChips = (
   text: string,

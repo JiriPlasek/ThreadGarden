@@ -13,10 +13,10 @@ const peer = { machineId: 'm', name: 'wobbletron' };
 const entry = { type: 'user', uuid: 'u', anything: { nested: [1, 2] } };
 
 describe('protocol 9', () => {
-  it('is protocol 16 and accepts remotes at 15 to 17', () => {
-    expect(PROTOCOL_VERSION).toBe(16);
-    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 15, max: 17 });
-    expect([14, 15, 16, 17, 18].map(acceptsRemoteProtocol)).toEqual([
+  it('is protocol 17 and accepts remotes at 16 to 18', () => {
+    expect(PROTOCOL_VERSION).toBe(17);
+    expect(REMOTE_PROTOCOL_RANGE).toEqual({ min: 16, max: 18 });
+    expect([15, 16, 17, 18, 19].map(acceptsRemoteProtocol)).toEqual([
       false,
       true,
       true,
@@ -37,6 +37,13 @@ describe('protocol 9', () => {
     const r = methods['move.check'].result;
     const git = { kind: 'notRepo' };
     expect(r.safeParse({ cwd: '/x', busy: 'terminal', git }).success).toBe(true);
+  });
+
+  it("a chat holding a /loop is busy with 'loop' (protocol 17)", () => {
+    const r = methods['move.check'].result;
+    const git = { kind: 'notRepo' };
+    expect(r.safeParse({ cwd: '/x', busy: 'loop', git }).success).toBe(true);
+    expect(r.safeParse({ cwd: '/x', busy: 'cron', git }).success).toBe(false);
   });
 
   it('move.markMoved names the chat and when its move began', () => {

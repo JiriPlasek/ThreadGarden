@@ -24,7 +24,6 @@
   import SetupScreen from '#lib/components/SetupScreen.svelte';
   import { imageCountText } from '#lib/format/images.js';
   import { agoText, clockTime, sendTimeText } from '#lib/format/usage.js';
-  import { rowPx } from '#lib/interface-scale.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { retryOldCopy } from '#lib/move/move-chat.svelte.js';
   import { isThreadgardenNote } from '#lib/move/note.js';
@@ -33,9 +32,13 @@
     supportsMcp,
     supportsMcpConfig,
     supportsCodexFork,
+    supportsFiles,
+    supportsFilesManage,
+    supportsFilesDefinition,
+    supportsFilesResolve,
     supportsShell,
   } from '#lib/projects.js';
-  import { copyText } from '#lib/native.js';
+  import { copyText, isPhone, openProjectFile, revealProjectItem } from '#lib/native.js';
   import { RequestError } from '#lib/service/client.js';
   import type { ResumeCheck } from '#lib/state/chats.svelte.js';
   import { quietly } from '#lib/state/api.js';
@@ -47,11 +50,41 @@
   import { chatKey, type ChatRef } from '#lib/state/refs.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import ActivityPanel from './ActivityPanel.svelte';
+  import ChatTabRow from '#lib/components/files/ChatTabRow.svelte';
+  import DiffTab from '#lib/components/files/DiffTab.svelte';
+  import FilesPanel from '#lib/components/files/FilesPanel.svelte';
+  import FileTab from '#lib/components/files/FileTab.svelte';
+  import GroupView from '#lib/components/layout/GroupView.svelte';
+  import LayoutView from '#lib/components/layout/LayoutView.svelte';
+  import { TabDrag } from '#lib/layout/tab-drag.svelte.js';
+  import { minSize, type Group } from '#lib/state/layout.svelte.js';
+  import {
+    CHAT_TAB,
+    type LineRange,
+    type NewTab,
+    type WorkspaceTab,
+  } from '#lib/state/workspaces.svelte.js';
+  import Resizable from '#lib/components/layout/Resizable.svelte';
+  import {
+    SIDE_PANEL_MIN_PX,
+    chatFloor,
+    sidePanelOverlay,
+    sidePanelDefault,
+    sidePanelMax,
+    sidePanelWidth,
+  } from '#lib/side-panel.js';
+  import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
+  import { locate, setChatFiles, type OpenTarget } from './files-context';
+  import FilePicker, { type FilePickItem } from '#lib/components/files/FilePicker.svelte';
+  import { editorFocus } from '#lib/files/editor-focus.svelte.js';
+  import { askDefinition, type DefinitionAsk } from '#lib/files/definition-ask.js';
+  import type { Place } from '#lib/files/jump-history.js';
+  import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { forkableMessages } from './forkable';
   import RequestCard from './items/RequestCard.svelte';
@@ -70,12 +103,16 @@
    * has text, or another text field is focused) or focus is elsewhere in the
    * window (e.g. the chat list). The "waiting for you" bar always offers a jump.
    *
-   * The Activity panel (spec v1.1 §2) sits on the right. One remembered,
-   * global setting decides whether it shows, on every chat (v1.3 §2); the
-   * header's Activity button and Ctrl/Cmd+. flip it. In a chat pane narrower
-   * than SIDE_PANEL_MIN_REM it would squeeze the messages, so there it is an
-   * overlay drawer instead, opened on request in this view only (ruling R30):
-   * one that covered the chat on every chat switch would be in the way.
+   * The Activity panel (spec v1.1 §2) sits on the right, or the Files panel
+   * in its place. Each chat keeps its own choice (editor follow-ups §1), so
+   * chats side by side can show different panels. A chat with none yet shows
+   * the one chosen last; a choice in another chat gives it a copy of the old
+   * one if it is on screen then (`WorkspacesState.setPanel`). The header's
+   * buttons, Ctrl/Cmd+. and Ctrl/Cmd+Shift+E flip this chat's (the keys: the
+   * focused chat's). In a chat pane too narrow to keep its floor beside it
+   * (`sidePanelOverlay`) it would squeeze the messages, so there it is an
+   * overlay drawer instead, opened on request in this view only (ruling
+   * R30): one that covered the chat on every chat switch would be in the way.
    *
    * A chat moved away (move-chat §6) is this machine's read-only old copy:
    * instead of the composer it says where it went, with a link to it there.
@@ -103,14 +140,25 @@
   let { ref }: { ref: ChatRef } = $props();
 
   const app = useApp();
-  const { tabs, settings, usageAccounts, machines, interaction: appInteraction, away } = app;
+  const {
+    tabs,
+    settings,
+    usageAccounts,
+    machines,
+    interaction: appInteraction,
+    away,
+    workspaces,
+  } = app;
   /** The chat's machine (`ChatPane` shows it inside that machine's scope). */
   const scope = useScope();
   const { chats, interaction, scheduled } = scope;
   const sessionId = $derived(ref.sessionId);
   const agentName = $derived(agentNameOf(runtimeOfChat(sessionId)));
-  /** A chat just created from the new-chat dialog starts with its composer focused. */
-  const focusComposer = untrack(() => interaction.takeComposerFocus(sessionId));
+  /**
+   * A chat just created from the new-chat dialog starts with its composer
+   * focused: once, not again if the composer is made again later.
+   */
+  let focusComposer = $state(untrack(() => interaction.takeComposerFocus(sessionId)));
   const chat = $derived(chats.get(sessionId));
   /** Where a moved-away chat went, named as this app names it (never the stored name). */
   const movedTo = $derived(
@@ -260,6 +308,11 @@
   let list = $state<ReturnType<typeof MessageList> | null>(null);
   let composer = $state<ReturnType<typeof Composer> | null>(null);
 
+  // The composer took the focus it was asked for (on its mount, after a tick): once only.
+  $effect(() => {
+    if (composerBox && focusComposer) void tick().then(() => (focusComposer = false));
+  });
+
   let forkError = $state<string | null>(null);
   let sendError = $state<string | null>(null);
   let blocked = $state<{
@@ -301,6 +354,16 @@
     get requests() {
       return readOnly ? undefined : requests;
     },
+  });
+  // Claude in Threadgarden: suggestion cards and path links open the chat's files.
+  setChatFiles({
+    get available() {
+      return filesSupported && !machineAway;
+    },
+    get cwd() {
+      return cwd;
+    },
+    open: (target) => openFromChat(target),
   });
 
   // ── sending and resume safety ───────────────────────────────────────────
@@ -669,8 +732,17 @@
     });
   };
 
+  /**
+   * Esc here is not "stop": in a file or diff tab (its keys are the file's),
+   * or in the chat's tab rows. (During a tab drag Esc cancels the drag and
+   * goes no further: see `TabDrag`.)
+   */
+  const escIsNotStop = (target: EventTarget | null): boolean =>
+    target instanceof Element &&
+    target.closest('[data-file-tab], [data-diff-tab], [data-chat-tab-row]') !== null;
+
   const onkeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && !e.defaultPrevented && stoppable) {
+    if (e.key === 'Escape' && !e.defaultPrevented && stoppable && !escIsNotStop(e.target)) {
       e.preventDefault();
       interrupt();
     }
@@ -773,56 +845,309 @@
   );
   let dismissedSetup = $state<string | null>(null);
 
-  // ── Activity panel ──────────────────────────────────────────────────────
+  // ── Activity and Files panels ──────────────────────────────────────────
 
-  /** Narrower chat panes (≈ 720 px at 100 %) get the panel as an overlay drawer. */
-  const SIDE_PANEL_MIN_REM = 42.5;
+  const workspace = $derived(workspaces.of(chatKey(ref)));
+  // A turn ended: Claude may have committed, so open files' blame is asked again.
+  let lastTurnStatus: string | undefined;
+  $effect(() => {
+    const status = chat?.status;
+    const was = lastTurnStatus;
+    lastTurnStatus = status;
+    if (was === 'working' && status !== 'working') untrack(() => workspace.refreshBlame());
+  });
+  /** The chat's own tabs in more than one group (never on the phone). */
+  const grouped = $derived(!isPhone && workspace.layout.isSplit);
+  /**
+   * The chat's own tabs are laid out in groups (editor groups spec §1): on the
+   * desktop once anything but the chat is open. The phone shows one tab at a time.
+   */
+  const laidOut = $derived(!isPhone && (grouped || workspace.tabs.length > 1));
+  /** Dragging this chat's own tabs between its groups (they never leave the chat). */
+  const drag = new TabDrag({
+    canSplit: (id, group, edge) => workspace.layout.canSplit(id, group, edge),
+    drop: (id, target) => workspace.drop(id, target),
+  });
+
   /** The chat body's width (0 until measured: then the side column applies). */
   let bodyWidth = $state(0);
-  const overlay = $derived(bodyWidth > 0 && bodyWidth < rowPx(SIDE_PANEL_MIN_REM, settings.scale));
-  let drawerOpen = $state(false);
+  let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
+  /** What the chat (or its groups side by side) keeps beside the docked panel. */
+  const chatMin = $derived(chatFloor(minSize(workspace.layout.root, 'width')));
+  /**
+   * The panel docks where the chat keeps its floor beside it at its narrowest
+   * (it shrinks to fit, `sidePanelMax`); else it is the drawer.
+   */
+  const overlay = $derived(sidePanelOverlay({ phone: isPhone, bodyWidth, floor: chatMin }));
+  /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
+  type Side = 'activity' | 'files' | null;
+  let drawerPanel = $state<Side>(null);
   let drawer = $state<HTMLElement | null>(null);
 
-  let timelineActivityOpen = $state(false);
+  let timelinePanel = $state<Side>(null);
   /** This chat is shown as its Timeline (chosen per chat; a read-only copy has none). */
   const timelineShown = $derived(!readOnly && chats.viewOf(sessionId) === 'timeline');
-  const activityShown = $derived(
-    chat?.loaded === true &&
-      (overlay ? drawerOpen : timelineShown ? timelineActivityOpen : settings.activityOpen),
+  /** This chat's own panel; with none yet, the last choice. */
+  const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), settings.lastPanel));
+  const sidePanel = $derived<Side>(
+    chat?.loaded !== true
+      ? null
+      : overlay
+        ? drawerPanel
+        : timelineShown
+          ? timelinePanel
+          : remembered,
   );
+  /** The panel's width (its left edge drags; `side-panel.ts`). */
+  const panelRoom = $derived({ windowWidth, bodyWidth, chatMin, overlay });
+  const panelWidth = $derived(sidePanelWidth(settings.sidePanelWidth, settings.scale, panelRoom));
+  const activityShown = $derived(sidePanel === 'activity');
+  const filesShown = $derived(sidePanel === 'files');
 
-  const activityToggle = (): HTMLElement | null =>
-    root?.querySelector<HTMLElement>('header button[aria-label="Activity panel"]') ?? null;
+  const TOGGLES = { activity: 'Activity panel', files: 'Files panel' } as const;
+  const CLOSERS = { activity: 'Hide activity', files: 'Hide files' } as const;
+  const panelToggle = (which: 'activity' | 'files'): HTMLElement | null =>
+    root?.querySelector<HTMLElement>(`header button[aria-label="${TOGGLES[which]}"]`) ?? null;
 
-  const openDrawer = async (): Promise<void> => {
-    drawerOpen = true;
+  const openDrawer = async (which: 'activity' | 'files'): Promise<void> => {
+    drawerPanel = which;
     await tick();
-    drawer?.querySelector<HTMLElement>('button[aria-label="Hide activity"]')?.focus();
+    drawer?.querySelector<HTMLElement>(`button[aria-label="${CLOSERS[which]}"]`)?.focus();
   };
 
   const closeDrawer = async (): Promise<void> => {
+    const which = drawerPanel;
     const a = document.activeElement;
     const inside = !!a && (a === document.body || !!drawer?.contains(a));
-    drawerOpen = false;
+    drawerPanel = null;
     await tick();
-    if (inside) activityToggle()?.focus();
+    if (inside && which) panelToggle(which)?.focus();
   };
 
-  const toggleActivity = (): void => {
+  /** Shows the panel (in the other's place), or hides it when it is the one shown. */
+  const toggleSide = (which: 'activity' | 'files'): void => {
     if (!chats.get(sessionId)) return;
-    if (overlay) void (drawerOpen ? closeDrawer() : openDrawer());
-    else if (timelineShown) timelineActivityOpen = !timelineActivityOpen;
-    else settings.setActivityOpen(!settings.activityOpen);
+    if (overlay) void (drawerPanel === which ? closeDrawer() : openDrawer(which));
+    else if (timelineShown) timelinePanel = timelinePanel === which ? null : which;
+    else {
+      const next = remembered === which ? null : which;
+      // The other chats on screen keep what they show.
+      workspaces.setPanel(chatKey(ref), next, { last: settings.lastPanel, shown: tabs.shown });
+      settings.setLastPanel(next);
+    }
   };
+  const toggleActivity = (): void => toggleSide('activity');
+  const toggleFiles = (): void => toggleSide('files');
 
   const onWindowKey = (e: KeyboardEvent): void => {
-    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.repeat) return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return;
     if (e.defaultPrevented) return;
-    if (e.key !== '.' && e.code !== 'Period') return;
+    // Side by side, the shortcut belongs to the focused pane.
+    if (tabs.inUnfocusedPane(ref)) return;
+    const which =
+      !e.shiftKey && (e.key === '.' || e.code === 'Period')
+        ? 'activity'
+        : e.shiftKey && (e.code === 'KeyE' || e.key.toLowerCase() === 'e')
+          ? 'files'
+          : null;
+    if (!which) return;
     // A modal dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     e.preventDefault();
-    toggleActivity();
+    toggleSide(which);
+  };
+
+  // ── the chat's own tabs (files in a chat) ───────────────────────────────
+
+  const filesSupported = $derived(supportsFiles(entry));
+  const filesManageable = $derived(supportsFilesManage(entry));
+  const activeTab = $derived(
+    workspace.tabs.find((t) => t.id === workspace.active) ?? workspace.tabs[0]!,
+  );
+  const chatTabShown = $derived(activeTab.kind === 'chat');
+  const cwd = $derived(chat?.summary?.cwd ?? '');
+  /** Open in editor: files of chats on This PC, from the desktop app. */
+  const openLocal = $derived(
+    entry?.local === true && !isPhone && cwd !== ''
+      ? (path: string): Promise<void> => openProjectFile(cwd, path).then(() => undefined)
+      : undefined,
+  );
+  /** Reveal in Explorer (Finder, the file manager): items of chats on This PC, as Open in editor. */
+  const revealLocal = $derived(
+    entry?.local === true && !isPhone && cwd !== ''
+      ? (path: string): void => void revealProjectItem(cwd, path).catch(() => {})
+      : undefined,
+  );
+  const tabPanelId = $derived(`chat-tab-panel-${sessionId}`);
+  /** The panel a group shows (the one group's: `tabPanelId`). */
+  const panelOf = (g: Group<WorkspaceTab> | null): string =>
+    g && grouped ? `${tabPanelId}-${g.id}` : tabPanelId;
+
+  // The chat is made once (`chatHost`, in `chatHome`); in groups its element
+  // moves into the group showing the Chat tab (`chatSlot`) and back, so
+  // nothing in it is made again: scroll, draft, undo, a half-answered request.
+  // Moving an element drops the keyboard focus, so a focus inside it is put back.
+  let chatHome = $state<HTMLElement | null>(null);
+  let chatHost = $state<HTMLElement | null>(null);
+  let chatSlot = $state<HTMLElement | null>(null);
+  /** Where the focus was in the chat when the groups changed (put back after the move). */
+  let refocus: HTMLElement | null = null;
+  const chatHidden = $derived(
+    laidOut ? !workspace.layout.isActiveInGroup(CHAT_TAB) : !chatTabShown,
+  );
+
+  /** The chat's pane: the chat moves in while it is there. */
+  const chatPane = (node: HTMLElement) => {
+    chatSlot = node;
+    return {
+      destroy: () => {
+        if (chatSlot === node) chatSlot = null;
+      },
+    };
+  };
+
+  $effect.pre(() => {
+    void workspace.layout.root;
+    void laidOut;
+    untrack(() => {
+      const a = document.activeElement;
+      if (chatHost && a instanceof HTMLElement && chatHost.contains(a)) refocus = a;
+    });
+  });
+
+  $effect(() => {
+    void workspace.layout.root;
+    void laidOut;
+    const host = chatHost;
+    const to = chatSlot?.isConnected ? chatSlot : chatHome;
+    if (!host || !to) return;
+    if (host.parentElement !== to) to.append(host);
+    const f = refocus;
+    if (!f || !host.isConnected) return;
+    refocus = null;
+    untrack(() => {
+      if (!chatHidden && host.contains(f) && document.activeElement !== f) {
+        f.focus({ preventScroll: true });
+      }
+    });
+  });
+
+  /** A file or diff opened from the chat or its Files panel: in the last editor group. */
+  const openTab = (tab: NewTab, at?: LineRange): string => {
+    const id = workspace.openFromChat(tab, at);
+    // A drawer (or the phone's sheet) would cover the file.
+    if (overlay && drawerPanel === 'files') void closeDrawer();
+    return id;
+  };
+
+  /**
+   * A suggestion card or a path link (Claude in Threadgarden): the file opens
+   * at its lines, highlighted (on the phone, in place of the chat), or the diff
+   * opens; a file that isn't there says so instead. Either lands in the last
+   * editor group (`Workspace.openFromChat`).
+   */
+  const openFromChat = async (target: OpenTarget): Promise<string | null> => {
+    if (!filesSupported || machineAway) return "This chat's files can't be opened here.";
+    if (target.kind === 'diff') {
+      openTab({ kind: 'diff', path: target.path, source: target.source });
+      return null;
+    }
+    const click = ++chatClicks;
+    const from = sessionId;
+    const found = await locate(scope.api, sessionId, target.path, supportsFilesResolve(entry));
+    // A later click, or another chat by now: this answer is stale, so it opens nothing.
+    if (click !== chatClicks || from !== sessionId) return null;
+    if ('note' in found) return found.note;
+    const at =
+      target.line !== undefined ? { line: target.line, endLine: target.endLine } : undefined;
+    if ('open' in found) {
+      openTab({ kind: 'file', path: found.open }, at);
+      return null;
+    }
+    // Several files end that way: the one picked opens at the same lines.
+    picking = {
+      items: found.pick.map((path) => ({ path })),
+      ...(found.more ? { more: found.more } : {}),
+      open: (item) => {
+        const id = openTab({ kind: 'file', path: item.path }, at);
+        if (!isPhone) editorFocus.doc = workspace.doc(id) ?? null;
+      },
+    };
+    return null;
+  };
+
+  /** Files to choose one of (a link several files end with, a name defined in several places). */
+  let picking = $state.raw<{
+    items: FilePickItem[];
+    title?: string;
+    more?: number;
+    open: (item: FilePickItem) => void;
+  } | null>(null);
+  /**
+   * Clicks on links and cards, and asks for definitions: only the latest
+   * one's answer opens a file or a picker.
+   */
+  let chatClicks = 0;
+  // Another chat in this view: answers still on the way, and a picker, were the last one's.
+  $effect(() => {
+    void sessionId;
+    return () => {
+      chatClicks++;
+      picking = null;
+    };
+  });
+
+  // ── go to definition (desktop) ──────────────────────────────────────────
+
+  /** Shows a place of the chat's files: its tab comes forward with the cursor there. */
+  const showPlace = (to: Place): void => {
+    openTab({ kind: 'file', path: to.path }, { line: to.line, column: to.column });
+  };
+
+  /** F12 or Ctrl/⌘-click in a file tab: one place opens, several are offered, or a note. */
+  const goToDefinition = async (ask: DefinitionAsk): Promise<string | null> => {
+    const click = ++chatClicks;
+    const chatId = sessionId;
+    const outcome = await askDefinition(scope.api, sessionId, ask, {
+      supported: supportsFilesDefinition(entry),
+      machineName,
+    });
+    // A later ask, or another chat by now: this answer is stale.
+    if (click !== chatClicks || chatId !== sessionId) return null;
+    if ('note' in outcome) return outcome.note;
+    const from: Place = { path: ask.path, line: ask.line, column: ask.column };
+    const jump = (to: Place): void => {
+      workspace.jumps.jumped(from);
+      showPlace(to);
+    };
+    if ('open' in outcome) jump(outcome.open);
+    else {
+      picking = {
+        items: outcome.pick,
+        title: `Definitions of ${ask.name ?? 'this'}`,
+        open: (item) => jump({ path: item.path, line: item.line ?? 1, column: item.column ?? 1 }),
+      };
+    }
+    return null;
+  };
+
+  const goBack = (here: Place): void => {
+    const to = workspace.jumps.back(here);
+    if (to) showPlace(to);
+  };
+  const goForward = (here: Place): void => {
+    const to = workspace.jumps.forward(here);
+    if (to) showPlace(to);
+  };
+
+  /**
+   * Add to chat (a file or diff tab): the lines become a badge in this chat's
+   * composer, and the chat comes forward with the focus in its box.
+   */
+  const addToChat = async (snippet: ChatSnippet): Promise<void> => {
+    if (chatHidden) workspace.activate(CHAT_TAB);
+    await tick();
+    await composer?.addSnippet(snippet);
   };
 
   /** Shows the tool call that started an agent, when it is among the loaded items. */
@@ -1000,7 +1325,7 @@
   };
 </script>
 
-<svelte:window onkeydown={onWindowKey} />
+<svelte:window onkeydown={onWindowKey} bind:innerWidth={windowWidth} />
 
 <!-- Esc anywhere in the chat stops a working turn; the controls inside handle their own keys. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1011,6 +1336,8 @@
       {readOnly}
       activityOpen={activityShown}
       onToggleActivity={toggleActivity}
+      filesOpen={filesShown}
+      onToggleFiles={chat.loaded ? toggleFiles : undefined}
       viewMode={chats.viewOf(sessionId)}
       onViewModeChange={(mode) => chats.setView(sessionId, mode)}
       onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
@@ -1021,402 +1348,518 @@
       {forkError}
     </div>
   {/if}
-  <div class="relative flex min-h-0 flex-1" data-chat-body bind:clientWidth={bodyWidth}>
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-      {#if chat?.error && !chat.loaded}
-        <div class="flex min-h-0 flex-1 items-center justify-center p-6">
-          <p class="text-destructive text-sm" role="alert">
-            Could not open this chat: {chat.error}
-          </p>
+  {#if isPhone && workspace.tabs.length > 1}
+    <!-- The phone: one row of every tab, one tab at a time (no groups). -->
+    <ChatTabRow {workspace} panelId={tabPanelId} />
+  {/if}
+  <!-- A file or diff tab's view (one pane side by side). -->
+  {#snippet tabContent(t: WorkspaceTab)}
+    {#if t.kind === 'file'}
+      {@const doc = workspace.doc(t.id)}
+      {#if doc}
+        {@const path = t.path}
+        {@const id = t.id}
+        <FileTab
+          {doc}
+          {machineName}
+          openLocal={openLocal ? () => openLocal(path) : undefined}
+          onClose={() => void workspace.close(id)}
+          focused={() => !tabs.inUnfocusedPane(ref) && workspace.active === id}
+          onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
+          onDefinition={isPhone ? undefined : goToDefinition}
+          onBack={goBack}
+          onForward={goForward}
+        />
+      {/if}
+    {:else if t.kind === 'diff'}
+      {@const diff = workspace.diff(t.id)}
+      {#if diff}
+        {@const path = t.path}
+        <DiffTab
+          doc={diff}
+          {machineName}
+          onOpenFile={() => openTab({ kind: 'file', path })}
+          onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
+        />
+      {/if}
+    {/if}
+  {/snippet}
+  <!-- The chat itself: its messages and composer (the chat tab's view). -->
+  {#snippet chatContent()}
+    {#if chat?.error && !chat.loaded}
+      <div class="flex min-h-0 flex-1 items-center justify-center p-6">
+        <p class="text-destructive text-sm" role="alert">
+          Could not open this chat: {chat.error}
+        </p>
+      </div>
+    {:else if !chat?.loaded}
+      <div class="flex min-h-0 flex-1 items-center justify-center p-6">
+        <p class="text-muted-foreground text-sm" role="status">Loading…</p>
+      </div>
+    {:else}
+      {#if chat.error}
+        <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
+          {chat.error}
         </div>
-      {:else if !chat?.loaded}
-        <div class="flex min-h-0 flex-1 items-center justify-center p-6">
-          <p class="text-muted-foreground text-sm" role="status">Loading…</p>
-        </div>
-      {:else}
-        {#if chat.error}
-          <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
-            {chat.error}
-          </div>
-        {/if}
-        {#if fromQueue}
-          <!-- A first message that failed says why in its row below, with Retry. -->
-          {#if firstWaiting?.state !== 'failed'}
-            <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-2 text-xs">
-              <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
-                Starting {machineName}…
-              </p>
-            </div>
-          {/if}
-        {:else if copiedAt !== null}
-          <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1 px-4 pt-2 text-xs">
-            <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
-              {awayAs}: showing its last few messages, from {agoText(copiedAt, copyNow)}.
-            </p>
-            <p class="text-muted-foreground px-1">… earlier messages are on {machineName}</p>
-          </div>
-        {:else if machineAway}
+      {/if}
+      {#if fromQueue}
+        <!-- A first message that failed says why in its row below, with Retry. -->
+        {#if firstWaiting?.state !== 'failed'}
           <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-2 text-xs">
             <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
-              {awayAs}: showing the chat as it was
+              Starting {machineName}…
             </p>
           </div>
         {/if}
-        {#if fromQueue}
-          <!-- Its first message waits below, with what happens next. -->
-          <div class="min-h-0 flex-1"></div>
-        {:else if timelineShown}
-          <TimelineView
-            {sessionId}
-            revision={chat.seq}
-            load={() => chats.timeline(sessionId)}
-            detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
-            onLeave={(id) => chats.timelineClose(id)}
-          />
-        {:else if chat.items.length === 0 && !shellBlock && !working}
-          <div
-            class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm"
-          >
-            No messages yet.
-          </div>
-        {:else}
-          <MessageList
-            bind:this={list}
-            items={chat.items}
-            {agentName}
-            queued={chat.queuedMessages}
-            onWithdraw={readOnly ? undefined : removeQueued}
-            hasMore={chat.hasMore}
-            loadingOlder={chat.loadingOlder}
-            onLoadOlder={() => void chats.loadOlder(sessionId)}
-            onFork={forkOn ? fork : undefined}
-            {canFork}
-            onSignIn={signInOn ? () => (signInOpen = true) : undefined}
-            requests={readOnly ? undefined : requests}
-            requestsDocked={!readOnly}
-            tasks={machineAway ? [] : chat.tasks}
-            {working}
-            memory={chat.view}
-            stickRequests={chat.stickRequests}
-            shell={shellBlock}
-          />
-        {/if}
+      {:else if copiedAt !== null}
+        <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1 px-4 pt-2 text-xs">
+          <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
+            {awayAs}: showing its last few messages, from {agoText(copiedAt, copyNow)}.
+          </p>
+          <p class="text-muted-foreground px-1">… earlier messages are on {machineName}</p>
+        </div>
+      {:else if machineAway}
+        <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-2 text-xs">
+          <p class="bg-muted/60 rounded-md border px-3 py-1.5" role="status">
+            {awayAs}: showing the chat as it was
+          </p>
+        </div>
+      {/if}
+      {#if fromQueue}
+        <!-- Its first message waits below, with what happens next. -->
+        <div class="min-h-0 flex-1"></div>
+      {:else if timelineShown}
+        <TimelineView
+          {sessionId}
+          revision={chat.seq}
+          load={() => chats.timeline(sessionId)}
+          detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
+          onLeave={(id) => chats.timelineClose(id)}
+        />
+      {:else if chat.items.length === 0 && !shellBlock && !working}
+        <div class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm">
+          No messages yet.
+        </div>
+      {:else}
+        <MessageList
+          bind:this={list}
+          items={chat.items}
+          {agentName}
+          queued={chat.queuedMessages}
+          onWithdraw={readOnly ? undefined : removeQueued}
+          hasMore={chat.hasMore}
+          loadingOlder={chat.loadingOlder}
+          onLoadOlder={() => void chats.loadOlder(sessionId)}
+          onFork={forkOn ? fork : undefined}
+          {canFork}
+          onSignIn={signInOn ? () => (signInOpen = true) : undefined}
+          requests={readOnly ? undefined : requests}
+          requestsDocked={!readOnly}
+          tasks={machineAway ? [] : chat.tasks}
+          {working}
+          memory={chat.view}
+          stickRequests={chat.stickRequests}
+          shell={shellBlock}
+        />
+      {/if}
 
-        {#if movedTo}
-          <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-1 pb-3">
-            <div
-              class="bg-muted/60 flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
-              role="status"
-              aria-label="Moved to {movedTo.name}"
+      {#if movedTo}
+        <div class="mx-auto w-full max-w-4xl shrink-0 px-4 pt-1 pb-3">
+          <div
+            class="bg-muted/60 flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
+            role="status"
+            aria-label="Moved to {movedTo.name}"
+          >
+            <ArrowRightLeftIcon class="size-4 shrink-0" aria-hidden="true" />
+            <span class="flex-1"
+              ><span class="font-medium">Moved to {movedTo.name}</span> — this copy is read-only.</span
             >
-              <ArrowRightLeftIcon class="size-4 shrink-0" aria-hidden="true" />
+            <button
+              type="button"
+              class="font-medium underline-offset-2 hover:underline"
+              onclick={() => tabs.openTab({ machineId: movedTo.machineId, sessionId })}
+              >Open it on {movedTo.name}</button
+            >
+          </div>
+        </div>
+      {:else}
+        <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1.5 px-4 pt-1 pb-3">
+          {#if pendingNote}
+            <div
+              class="border-destructive/40 bg-destructive/5 flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+              role="alert"
+              aria-label="{agentName}'s first note didn't send"
+            >
+              <p class="text-destructive min-w-0 flex-1">
+                {agentName}'s first note on {machineName} didn't send: {pendingNote.problem}
+              </p>
+              <button
+                type="button"
+                class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
+                disabled={noteSending}
+                onclick={() => void sendNoteAgain()}>Send again</button
+              >
+            </div>
+          {/if}
+          {#if pendingMark}
+            <div
+              class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+              role="alert"
+              aria-label="The old copy is still shown"
+            >
+              <p class="min-w-0 flex-1" title={pendingMark.problem ?? undefined}>
+                The old copy on {machineNameOf(machines, pendingMark.source)} is still shown
+              </p>
+              <button
+                type="button"
+                class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
+                disabled={marking}
+                onclick={() => void retryMark()}>Retry</button
+              >
+            </div>
+          {/if}
+          {#if moveNoticeText}
+            <div
+              class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
+              role="status"
+              aria-label="About the move"
+            >
+              <p class="min-w-0 flex-1">{moveNoticeText}</p>
+              <button
+                type="button"
+                class="hover:bg-muted inline-flex size-6 shrink-0 items-center justify-center rounded"
+                aria-label="Dismiss"
+                onclick={() => appInteraction.dismissMoveNotice(ref)}
+                ><XIcon class="size-3.5" aria-hidden="true" /></button
+              >
+            </div>
+          {/if}
+          {#if setupItem && setupItem.kind === 'system' && setupItem.id !== dismissedSetup}
+            <SetupScreen
+              kind="update"
+              problem={setupItem.text}
+              compact
+              onDismiss={() => (dismissedSetup = setupItem.id)}
+            />
+          {/if}
+          {#if agentName === 'Codex' && chat.ownedLive && chat.status === 'idle' && chat.header.permissionMode === 'plan'}
+            <div
+              class="bg-muted flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs"
+              role="note"
+            >
+              <span>Plan mode. Review the plan before allowing edits.</span>
+              <button
+                type="button"
+                class="font-medium underline"
+                disabled={implementingPlan}
+                onclick={() => void implementPlan()}>Implement plan</button
+              >
+            </div>
+          {/if}
+          {#if pending.length > 0 && readOnly}
+            <!-- Its process ended with the machine: the answer goes out as a message. -->
+            <div
+              class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
+              role="status"
+            >
+              <HandIcon class="size-4 shrink-0" aria-hidden="true" />
               <span class="flex-1"
-                ><span class="font-medium">Moved to {movedTo.name}</span> — this copy is read-only.</span
+                >{agentName} asked this before {machineName} went off. Type your answer below; it's sent
+                as your next message.</span
+              >
+            </div>
+          {/if}
+          {#if blocked}
+            <div
+              class="border-destructive/40 bg-destructive/5 rounded-md border px-3 py-2 text-xs"
+              role="alert"
+            >
+              <div class="flex items-start gap-2">
+                <p class="text-destructive min-w-0 flex-1">
+                  <span class="font-medium">This chat can't be continued here.</span>
+                  {blocked.reason}
+                </p>
+                <button
+                  type="button"
+                  class="text-muted-foreground hover:text-foreground shrink-0"
+                  aria-label="Dismiss"
+                  onclick={() => (blocked = null)}
+                  ><XIcon class="size-4" aria-hidden="true" /></button
+                >
+              </div>
+              <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
+                  onclick={() => void copyResume()}
+                >
+                  {#if blocked.copied}<CheckIcon class="size-3.5" aria-hidden="true" />{/if}
+                  Copy resume command
+                </button>
+                {#if blocked.canStop}
+                  <button
+                    type="button"
+                    class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
+                    onclick={endHolder}
+                  >
+                    End the process
+                  </button>
+                {/if}
+                {#if blocked.command}
+                  <code class="bg-muted rounded px-1.5 py-0.5 font-mono">{blocked.command}</code>
+                {/if}
+              </div>
+            </div>
+          {/if}
+          {#if mcpBanner}
+            <div
+              class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
+              role="status"
+              aria-label="MCP server not approved"
+            >
+              <ServerIcon class="size-4 shrink-0" aria-hidden="true" />
+              <span class="min-w-0 flex-1">{mcpBannerText}</span>
+              <button
+                type="button"
+                class="font-medium underline-offset-2 hover:underline"
+                onclick={() => void approveWaiting()}>Approve</button
               >
               <button
                 type="button"
                 class="font-medium underline-offset-2 hover:underline"
-                onclick={() => tabs.openTab({ machineId: movedTo.machineId, sessionId })}
-                >Open it on {movedTo.name}</button
+                onclick={() => (mcpOpen = true)}>MCP servers…</button
+              >
+              <button
+                type="button"
+                class="hover:bg-muted inline-flex size-5 shrink-0 items-center justify-center rounded"
+                aria-label="Dismiss"
+                onclick={() => (mcpDismissed[sessionId] = mcpWaiting.join('\n'))}
+                ><XIcon class="size-3.5" aria-hidden="true" /></button
               >
             </div>
-          </div>
-        {:else}
-          <div class="mx-auto w-full max-w-4xl shrink-0 space-y-1.5 px-4 pt-1 pb-3">
-            {#if pendingNote}
-              <div
-                class="border-destructive/40 bg-destructive/5 flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
-                role="alert"
-                aria-label="{agentName}'s first note didn't send"
+          {/if}
+          {#if refusal}
+            <div
+              class="flex items-center gap-2 rounded-md bg-red-500/10 px-3 py-1 text-xs text-red-900 dark:text-red-200"
+              role="status"
+            >
+              <GaugeIcon class="size-4 shrink-0" aria-hidden="true" />
+              <span class="flex-1"
+                >Usage limit reached{refusal.resetsAt !== undefined
+                  ? ` — resets at ${clockTime(refusal.resetsAt)}`
+                  : ''}</span
               >
-                <p class="text-destructive min-w-0 flex-1">
-                  {agentName}'s first note on {machineName} didn't send: {pendingNote.problem}
+              <button
+                type="button"
+                class="font-medium underline-offset-2 hover:underline"
+                onclick={() => usageAccounts.open()}>Usage</button
+              >
+            </div>
+          {/if}
+          <ScheduledSends
+            {sessionId}
+            editingId={editingSend?.id}
+            onEdit={(s) => void startEdit(s)}
+          />
+          {#each waiting as w (w.id)}
+            <div
+              class="space-y-1 rounded-md border px-3 py-1.5 text-xs"
+              role="group"
+              aria-label="Waiting for {machineName}"
+              data-away-item
+            >
+              {#if w.text}
+                <p class="text-sm break-words whitespace-pre-wrap">{messagePreview(w.text)}</p>
+              {/if}
+              {#if w.imageCount > 0}
+                <p class="text-muted-foreground">{imageCountText(w.imageCount)}</p>
+              {/if}
+              <div class="flex items-center gap-2">
+                <p
+                  class={w.state === 'failed'
+                    ? 'text-destructive min-w-0 flex-1'
+                    : 'text-muted-foreground min-w-0 flex-1'}
+                >
+                  {waitingLine(w)}
                 </p>
-                <button
-                  type="button"
-                  class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
-                  disabled={noteSending}
-                  onclick={() => void sendNoteAgain()}>Send again</button
-                >
-              </div>
-            {/if}
-            {#if pendingMark}
-              <div
-                class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
-                role="alert"
-                aria-label="The old copy is still shown"
-              >
-                <p class="min-w-0 flex-1" title={pendingMark.problem ?? undefined}>
-                  The old copy on {machineNameOf(machines, pendingMark.source)} is still shown
-                </p>
-                <button
-                  type="button"
-                  class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2 disabled:opacity-50"
-                  disabled={marking}
-                  onclick={() => void retryMark()}>Retry</button
-                >
-              </div>
-            {/if}
-            {#if moveNoticeText}
-              <div
-                class="flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs"
-                role="status"
-                aria-label="About the move"
-              >
-                <p class="min-w-0 flex-1">{moveNoticeText}</p>
-                <button
-                  type="button"
-                  class="hover:bg-muted inline-flex size-6 shrink-0 items-center justify-center rounded"
-                  aria-label="Dismiss"
-                  onclick={() => appInteraction.dismissMoveNotice(ref)}
-                  ><XIcon class="size-3.5" aria-hidden="true" /></button
-                >
-              </div>
-            {/if}
-            {#if setupItem && setupItem.kind === 'system' && setupItem.id !== dismissedSetup}
-              <SetupScreen
-                kind="update"
-                problem={setupItem.text}
-                compact
-                onDismiss={() => (dismissedSetup = setupItem.id)}
-              />
-            {/if}
-            {#if agentName === 'Codex' && chat.ownedLive && chat.status === 'idle' && chat.header.permissionMode === 'plan'}
-              <div
-                class="bg-muted flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs"
-                role="note"
-              >
-                <span>Plan mode. Review the plan before allowing edits.</span>
-                <button
-                  type="button"
-                  class="font-medium underline"
-                  disabled={implementingPlan}
-                  onclick={() => void implementPlan()}>Implement plan</button
-                >
-              </div>
-            {/if}
-            {#if pending.length > 0 && readOnly}
-              <!-- Its process ended with the machine: the answer goes out as a message. -->
-              <div
-                class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
-                role="status"
-              >
-                <HandIcon class="size-4 shrink-0" aria-hidden="true" />
-                <span class="flex-1"
-                  >{agentName} asked this before {machineName} went off. Type your answer below; it's
-                  sent as your next message.</span
-                >
-              </div>
-            {/if}
-            {#if blocked}
-              <div
-                class="border-destructive/40 bg-destructive/5 rounded-md border px-3 py-2 text-xs"
-                role="alert"
-              >
-                <div class="flex items-start gap-2">
-                  <p class="text-destructive min-w-0 flex-1">
-                    <span class="font-medium">This chat can't be continued here.</span>
-                    {blocked.reason}
-                  </p>
+                {#if w.state === 'failed'}
                   <button
                     type="button"
-                    class="text-muted-foreground hover:text-foreground shrink-0"
-                    aria-label="Dismiss"
-                    onclick={() => (blocked = null)}
-                    ><XIcon class="size-4" aria-hidden="true" /></button
+                    class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
+                    onclick={retryWaiting}>Retry</button
                   >
-                </div>
-                <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                {/if}
+                {#if w.state !== 'sending'}
                   <button
                     type="button"
-                    class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
-                    onclick={() => void copyResume()}
+                    class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
+                    onclick={() => void cancelWaiting(w)}>Cancel</button
                   >
-                    {#if blocked.copied}<CheckIcon class="size-3.5" aria-hidden="true" />{/if}
-                    Copy resume command
+                {/if}
+              </div>
+            </div>
+          {/each}
+          {#if sendError}
+            <p class="text-destructive text-xs" role="alert">{sendError}</p>
+          {/if}
+          {#if checkingResume || sendingMessage}
+            <p class="text-muted-foreground text-xs" role="status">
+              {checkingResume ? `Connecting to ${agentName}…` : `Sending to ${agentName}…`}
+            </p>
+          {/if}
+          {#if machineAway && queueRefusal}
+            <p class="text-xs text-amber-900 dark:text-amber-200" role="status">
+              {queueRefusal}
+            </p>
+          {/if}
+          {#if docked}
+            <!-- The waiting request takes the composer's place, as in the terminal. -->
+            <div class="max-h-[60vh] overflow-y-auto" data-docked-request>
+              {#if pending.length > 1}
+                <p class="text-muted-foreground mb-1 px-1 text-xs">
+                  1 of {pending.length} requests
+                </p>
+              {/if}
+              <!-- A fresh card per request: nothing of the previous one's state carries over. -->
+              {#key docked.requestId}
+                <RequestCard item={docked} docked />
+              {/key}
+              {#if stoppable}
+                <!-- The turn runs on while a request waits: Stop stays in reach (Esc too). -->
+                <div class="mt-1.5 flex justify-end">
+                  <button
+                    type="button"
+                    class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs"
+                    title="Stop {agentName} · {formatCombos(shortcut('composer-stop').combos).join(
+                      ' or ',
+                    )}"
+                    aria-keyshortcuts={ariaKeyShortcuts(shortcut('composer-stop').combos)}
+                    onclick={interrupt}
+                  >
+                    <SquareIcon class="size-3.5 fill-current" aria-hidden="true" /> Stop
                   </button>
-                  {#if blocked.canStop}
-                    <button
-                      type="button"
-                      class="bg-background hover:bg-muted inline-flex h-6 items-center gap-1 rounded border px-2"
-                      onclick={endHolder}
-                    >
-                      End the process
-                    </button>
-                  {/if}
-                  {#if blocked.command}
-                    <code class="bg-muted rounded px-1.5 py-0.5 font-mono">{blocked.command}</code>
-                  {/if}
                 </div>
-              </div>
-            {/if}
-            {#if mcpBanner}
-              <div
-                class="flex items-center gap-2 rounded-md bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
-                role="status"
-                aria-label="MCP server not approved"
-              >
-                <ServerIcon class="size-4 shrink-0" aria-hidden="true" />
-                <span class="min-w-0 flex-1">{mcpBannerText}</span>
-                <button
-                  type="button"
-                  class="font-medium underline-offset-2 hover:underline"
-                  onclick={() => void approveWaiting()}>Approve</button
-                >
-                <button
-                  type="button"
-                  class="font-medium underline-offset-2 hover:underline"
-                  onclick={() => (mcpOpen = true)}>MCP servers…</button
-                >
-                <button
-                  type="button"
-                  class="hover:bg-muted inline-flex size-5 shrink-0 items-center justify-center rounded"
-                  aria-label="Dismiss"
-                  onclick={() => (mcpDismissed[sessionId] = mcpWaiting.join('\n'))}
-                  ><XIcon class="size-3.5" aria-hidden="true" /></button
-                >
-              </div>
-            {/if}
-            {#if refusal}
-              <div
-                class="flex items-center gap-2 rounded-md bg-red-500/10 px-3 py-1 text-xs text-red-900 dark:text-red-200"
-                role="status"
-              >
-                <GaugeIcon class="size-4 shrink-0" aria-hidden="true" />
-                <span class="flex-1"
-                  >Usage limit reached{refusal.resetsAt !== undefined
-                    ? ` — resets at ${clockTime(refusal.resetsAt)}`
-                    : ''}</span
-                >
-                <button
-                  type="button"
-                  class="font-medium underline-offset-2 hover:underline"
-                  onclick={() => usageAccounts.open()}>Usage</button
-                >
-              </div>
-            {/if}
-            <ScheduledSends
-              {sessionId}
-              editingId={editingSend?.id}
-              onEdit={(s) => void startEdit(s)}
-            />
-            {#each waiting as w (w.id)}
-              <div
-                class="space-y-1 rounded-md border px-3 py-1.5 text-xs"
-                role="group"
-                aria-label="Waiting for {machineName}"
-                data-away-item
-              >
-                {#if w.text}
-                  <p class="text-sm break-words whitespace-pre-wrap">{messagePreview(w.text)}</p>
-                {/if}
-                {#if w.imageCount > 0}
-                  <p class="text-muted-foreground">{imageCountText(w.imageCount)}</p>
-                {/if}
-                <div class="flex items-center gap-2">
-                  <p
-                    class={w.state === 'failed'
-                      ? 'text-destructive min-w-0 flex-1'
-                      : 'text-muted-foreground min-w-0 flex-1'}
-                  >
-                    {waitingLine(w)}
-                  </p>
-                  {#if w.state === 'failed'}
-                    <button
-                      type="button"
-                      class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
-                      onclick={retryWaiting}>Retry</button
-                    >
-                  {/if}
-                  {#if w.state !== 'sending'}
-                    <button
-                      type="button"
-                      class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center rounded border px-2"
-                      onclick={() => void cancelWaiting(w)}>Cancel</button
-                    >
-                  {/if}
-                </div>
-              </div>
-            {/each}
-            {#if sendError}
-              <p class="text-destructive text-xs" role="alert">{sendError}</p>
-            {/if}
-            {#if checkingResume || sendingMessage}
-              <p class="text-muted-foreground text-xs" role="status">
-                {checkingResume ? `Connecting to ${agentName}…` : `Sending to ${agentName}…`}
-              </p>
-            {/if}
-            {#if machineAway && queueRefusal}
-              <p class="text-xs text-amber-900 dark:text-amber-200" role="status">
-                {queueRefusal}
-              </p>
-            {/if}
-            {#if docked}
-              <!-- The waiting request takes the composer's place, as in the terminal. -->
-              <div class="max-h-[60vh] overflow-y-auto" data-docked-request>
-                {#if pending.length > 1}
-                  <p class="text-muted-foreground mb-1 px-1 text-xs">
-                    1 of {pending.length} requests
-                  </p>
-                {/if}
-                <!-- A fresh card per request: nothing of the previous one's state carries over. -->
-                {#key docked.requestId}
-                  <RequestCard item={docked} docked />
-                {/key}
-                {#if stoppable}
-                  <!-- The turn runs on while a request waits: Stop stays in reach (Esc too). -->
-                  <div class="mt-1.5 flex justify-end">
-                    <button
-                      type="button"
-                      class="hover:bg-muted flex h-7 items-center gap-1 rounded-md border px-2 text-xs"
-                      title="Stop {agentName} · {formatCombos(
-                        shortcut('composer-stop').combos,
-                      ).join(' or ')}"
-                      aria-keyshortcuts={ariaKeyShortcuts(shortcut('composer-stop').combos)}
-                      onclick={interrupt}
-                    >
-                      <SquareIcon class="size-3.5 fill-current" aria-hidden="true" /> Stop
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            {/if}
-            <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
-            <div class="contents" hidden={docked !== undefined || timelineShown}>
-              <Composer
-                bind:this={composer}
-                bind:editorElement={composerBox}
-                draftKey={sessionId}
-                cwd={chat.summary?.cwd ?? ''}
-                commandScope={{ sessionId }}
-                {agentName}
-                placeholder={`Message ${agentName}...`}
-                {working}
-                queued={chat.queuedMessages.length}
-                suggestion={chat.status === 'idle' ? chat.promptSuggestion : null}
-                onDismissSuggestion={chat.dismissSuggestion}
-                onSubmit={submit}
-                onInterrupt={interrupt}
-                onRecall={recallQueued}
-                onRecallPrevious={recallPrevious}
-                {onControl}
-                onCommand={commandsOn ? runCommand : undefined}
-                {commandLabel}
-                onSchedule={machineAway || heldBack ? undefined : schedule}
-                {resetAt}
-                limited={refusal !== undefined}
-                {editing}
-                autofocus={focusComposer}
-                disabled={machineAway && queueRefusal !== null}
-                {cacheNotice}
-              />
+              {/if}
             </div>
+          {/if}
+          <!-- Hidden, not removed, while a request waits: the draft stays as typed. -->
+          <div class="contents" hidden={docked !== undefined || timelineShown}>
+            <Composer
+              bind:this={composer}
+              bind:editorElement={composerBox}
+              draftKey={sessionId}
+              cwd={chat.summary?.cwd ?? ''}
+              commandScope={{ sessionId }}
+              {agentName}
+              placeholder={`Message ${agentName}...`}
+              {working}
+              queued={chat.queuedMessages.length}
+              suggestion={chat.status === 'idle' ? chat.promptSuggestion : null}
+              onDismissSuggestion={chat.dismissSuggestion}
+              onSubmit={submit}
+              onInterrupt={interrupt}
+              onRecall={recallQueued}
+              onRecallPrevious={recallPrevious}
+              {onControl}
+              onCommand={commandsOn ? runCommand : undefined}
+              {commandLabel}
+              onSchedule={machineAway || heldBack ? undefined : schedule}
+              {resetAt}
+              limited={refusal !== undefined}
+              {editing}
+              autofocus={focusComposer}
+              disabled={machineAway && queueRefusal !== null}
+              {cacheNotice}
+            />
           </div>
-        {/if}
+        </div>
       {/if}
+    {/if}
+  {/snippet}
+  <div
+    class="relative flex min-h-0 flex-1"
+    data-chat-body
+    bind:clientWidth={bodyWidth}
+    style:--side-panel-w="{panelWidth}px"
+  >
+    {#if laidOut}
+      <!-- The chat's own tabs in groups; the side panel stays right of them all. -->
+      <LayoutView layout={workspace.layout} {drag} label="Resize groups">
+        {#snippet group(g)}
+          {@const focused = g.id === workspace.layout.focused}
+          {@const t = g.tabs.find((x) => x.id === g.active)}
+          <GroupView
+            id={g.id}
+            {drag}
+            {focused}
+            focusTick={workspace.layout.focusTick}
+            onFocus={() => workspace.layout.focus(g.id)}
+          >
+            {#snippet tabRow()}
+              <ChatTabRow
+                {workspace}
+                groupId={g.id}
+                {drag}
+                panelId={panelOf(g)}
+                onOpenLocal={openLocal ? (path) => void openLocal(path).catch(() => {}) : undefined}
+              />
+            {/snippet}
+            {#if t}
+              <div
+                role="tabpanel"
+                id={panelOf(g)}
+                aria-label={t.kind === 'chat'
+                  ? 'Chat'
+                  : t.kind === 'diff'
+                    ? `Changes to ${t.path}`
+                    : t.path}
+                tabindex="-1"
+                data-focused={(grouped && focused) || undefined}
+                class="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+              >
+                {#if t.kind === 'chat'}
+                  <!-- The chat itself moves in here (see `chatHost`). -->
+                  <div class="contents" use:chatPane></div>
+                {:else}
+                  {#key t.id}
+                    {@render tabContent(t)}
+                  {/key}
+                {/if}
+              </div>
+            {/if}
+          </GroupView>
+        {/snippet}
+      </LayoutView>
+    {:else if !chatTabShown}
+      <div
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
+        id={tabPanelId}
+        role="tabpanel"
+        aria-label={activeTab.kind === 'chat' ? 'Chat' : activeTab.path}
+      >
+        {#key activeTab.id}
+          {@render tabContent(activeTab)}
+        {/key}
+      </div>
+    {/if}
+    <!--
+      The chat itself, made once and never again while this view lives: behind
+      a file tab it is hidden here; side by side its element moves into its
+      group and back. Its scroll, draft, focus and undo keep throughout.
+    -->
+    <div class="contents" bind:this={chatHome}>
+      <div
+        bind:this={chatHost}
+        class={cn('flex min-h-0 min-w-0 flex-1 flex-col', chatHidden && 'hidden')}
+        id={!laidOut && chatTabShown ? tabPanelId : undefined}
+        role={!laidOut && workspace.tabs.length > 1 ? 'tabpanel' : undefined}
+        aria-label={!laidOut && workspace.tabs.length > 1 ? 'Chat' : undefined}
+      >
+        {@render chatContent()}
+      </div>
     </div>
-    {#if chat && activityShown}
-      {#if overlay}
+    {#if chat && sidePanel}
+      {#if overlay && !(isPhone && filesShown)}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
@@ -1426,16 +1869,62 @@
           onclick={() => void closeDrawer()}
         ></div>
       {/if}
-      <ActivityPanel
-        {chat}
-        {overlay}
-        bind:element={drawer}
-        onClose={toggleActivity}
-        onShowAgent={showAgent}
-      />
+      {#if !isPhone}
+        <Resizable
+          label="Resize the side panel"
+          side="right"
+          width={panelWidth}
+          min={SIDE_PANEL_MIN_PX}
+          max={sidePanelMax(panelRoom)}
+          initial={sidePanelDefault(settings.scale)}
+          class="absolute inset-y-0 right-[calc(var(--side-panel-w)-4px)] z-40 mx-0"
+          onChange={settings.setSidePanelWidth}
+          onReset={() => settings.setSidePanelWidth(null)}
+        />
+      {/if}
+      {#if filesShown}
+        <FilesPanel
+          {workspace}
+          {chat}
+          {cwd}
+          supported={filesSupported}
+          manageable={filesManageable}
+          machine={entry?.info ?? undefined}
+          onReveal={revealLocal}
+          away={machineAway}
+          {machineName}
+          overlay={overlay && !isPhone}
+          sheet={isPhone}
+          bind:element={drawer}
+          onOpen={openTab}
+          onClose={toggleFiles}
+        />
+      {:else}
+        <ActivityPanel
+          {chat}
+          {overlay}
+          bind:element={drawer}
+          onClose={toggleActivity}
+          onShowAgent={showAgent}
+        />
+      {/if}
     {/if}
   </div>
 </div>
+
+{#if picking}
+  <FilePicker
+    items={picking.items}
+    title={picking.title}
+    more={picking.more}
+    onPick={(item) => {
+      const open = picking?.open;
+      picking = null;
+      open?.(item);
+    }}
+    onCancel={() => (picking = null)}
+  />
+{/if}
 
 {#if mcp}
   <McpServersDialog

@@ -72,12 +72,20 @@ describe('shellLine', () => {
       which: (n) => (n === 'pwsh' ? String.raw`C:\Program Files\PowerShell\7\pwsh.exe` : undefined),
       exists: never,
     });
-    expect(pwsh.file).toBe('pwsh.exe');
+    // By full path: a bare name would run a pwsh.exe from the project folder.
+    expect(pwsh.file).toBe(String.raw`C:\Program Files\PowerShell\7\pwsh.exe`);
     expect(pwsh.args.slice(0, 3)).toEqual(['-NoLogo', '-NoProfile', '-EncodedCommand']);
     expect(decode(pwsh.args)).toBe(command);
 
     const ps = shellLine(command, { platform: 'win32', env: {}, which: none, exists: never });
-    expect(ps.file).toBe('powershell.exe');
+    expect(ps.file).toBe(String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
+    const elsewhere = shellLine(command, {
+      platform: 'win32',
+      env: { SystemRoot: String.raw`D:\Win` },
+      which: none,
+      exists: never,
+    });
+    expect(elsewhere.file).toBe(String.raw`D:\Win\System32\WindowsPowerShell\v1.0\powershell.exe`);
     expect(ps.args.slice(0, 3)).toEqual(['-NoLogo', '-NoProfile', '-EncodedCommand']);
     expect(decode(ps.args)).toBe(command);
   });

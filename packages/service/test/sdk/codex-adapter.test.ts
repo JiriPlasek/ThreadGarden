@@ -22,6 +22,7 @@ import {
   type ConnectCodex,
 } from '../../src/sdk/codex-client.js';
 import { fastCodexChoice } from '../../src/sdk/codex-one-shot.js';
+import { CODEX_INSTRUCTIONS } from '../../src/chat/tg-tools.js';
 import { MultiAdapter } from '../../src/sdk/multi-adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry } from '../chat/live-helpers.js';
@@ -146,6 +147,44 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
 };
 
 describe('Codex provider', () => {
+  describe('in Threadgarden', () => {
+    const threadStart = (c: { calls: { method: string; params: Rec }[] }) =>
+      c.calls.find((call) => call.method === 'thread/start')?.params;
+
+    it('starts the thread with the Threadgarden text as developer instructions', async () => {
+      const h = harness();
+      h.create();
+      const c = await h.running();
+      expect(threadStart(c)?.developerInstructions).toBe(CODEX_INSTRUCTIONS);
+      // The user's own are read for the chat's folder (a project's config may set them).
+      expect(c.calls.some((call) => call.method === 'config/read' && call.params.cwd === dir)).toBe(
+        true,
+      );
+    });
+
+    it("keeps the user's own developer instructions first", async () => {
+      const h = harness({
+        'config/read': { config: { developer_instructions: 'Answer in French.' } },
+      });
+      h.create();
+      const c = await h.running();
+      expect(threadStart(c)?.developerInstructions).toBe(
+        `Answer in French.\n\n${CODEX_INSTRUCTIONS}`,
+      );
+    });
+
+    it("adds nothing when Codex can't say what the user's are (an older CLI)", async () => {
+      const h = harness({
+        'config/read': () => {
+          throw new CodexRpcError('Method not found', -32601);
+        },
+      });
+      h.create();
+      const c = await h.running();
+      expect(threadStart(c)).not.toHaveProperty('developerInstructions');
+    });
+  });
+
   it('reports the runtime default effort without turning it into an explicit override', async () => {
     const h = harness({
       'thread/start': { thread: { id: 'thread-1' }, model: 'test-model', reasoningEffort: 'high' },

@@ -79,9 +79,17 @@ export const UpdateStatusSchema = z.discriminatedUnion('state', [
 ]);
 export type UpdateStatus = z.infer<typeof UpdateStatusSchema>;
 
-/** `busy`: how many chats are running and would be stopped; the update starts only with `force`. */
+/**
+ * `busy`: how many chats are running and would be stopped; the update starts only
+ * with `force`. `loops` (protocol 17): how many of them hold a `/loop` wake-up or a
+ * scheduled prompt, which stops with them; absent when none (and from older services).
+ */
 export const UpdateStartResultSchema = z.union([
   z.object({ started: z.literal(true) }),
-  z.object({ started: z.literal(false), busy: z.number().int() }),
+  z.object({
+    started: z.literal(false),
+    busy: z.number().int(),
+    loops: z.number().int().optional(),
+  }),
 ]);
 export type UpdateStartResult = z.infer<typeof UpdateStartResultSchema>;

@@ -6,6 +6,7 @@
   import CheckIcon from '@lucide/svelte/icons/check';
   import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
+  import FolderTreeIcon from '@lucide/svelte/icons/folder-tree';
   import InboxIcon from '@lucide/svelte/icons/inbox';
   import InfoIcon from '@lucide/svelte/icons/info';
   import PauseIcon from '@lucide/svelte/icons/pause';
@@ -72,6 +73,8 @@
     readOnly = false,
     activityOpen = false,
     onToggleActivity,
+    filesOpen = false,
+    onToggleFiles,
     viewMode = 'conversation',
     onViewModeChange,
     onOpenMcp,
@@ -85,6 +88,9 @@
     /** The Activity panel is shown. */
     activityOpen?: boolean;
     onToggleActivity?: () => void;
+    /** The Files panel is shown (in the Activity panel's place). */
+    filesOpen?: boolean;
+    onToggleFiles?: () => void;
     viewMode?: 'conversation' | 'timeline';
     onViewModeChange?: (mode: 'conversation' | 'timeline') => void;
     /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
@@ -124,9 +130,13 @@
     await sessions.rename(id, title);
     void agents.refresh().catch(() => {});
   };
-  /** F2 renames the open chat, unless the chat list's cursor took it first (or a popup is open). */
+  /**
+   * F2 renames the open chat, unless the chat list's cursor took it first (or a popup is open).
+   * In groups, the focused group's chat (the active one).
+   */
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!summary || !isChatRenameKey(e)) return;
+    if (tabs.inUnfocusedPane({ machineId, sessionId })) return;
     e.preventDefault();
     renaming = true;
   };
@@ -506,6 +516,20 @@
             <ServerIcon /> MCP servers…
           </DropdownMenu.Item>
         {/if}
+        {#if onToggleFiles}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            aria-keyshortcuts={isPhone
+              ? undefined
+              : ariaKeyShortcuts(shortcut('files-toggle').combos)}
+            onSelect={onToggleFiles}
+          >
+            <FolderTreeIcon />
+            {filesOpen ? 'Hide files' : 'Show files'}
+            {#if !isPhone}<ShortcutHint combos={shortcut('files-toggle').combos} />{/if}
+          </DropdownMenu.Item>
+        {/if}
         {#if isPhone}
           <!-- The phone's header has room for one row: these live here. -->
           <DropdownMenu.Separator />
@@ -733,6 +757,16 @@
                 aria-hidden="true"
               ></span>
             {/if}
+          </IconButton>
+        {/if}
+        {#if onToggleFiles}
+          <IconButton
+            label="Files panel"
+            shortcut={shortcut('files-toggle').combos[0]}
+            pressed={filesOpen}
+            onclick={onToggleFiles}
+          >
+            <FolderTreeIcon />
           </IconButton>
         {/if}
         <IconButton label="Copy resume command" onclick={copyResume}>

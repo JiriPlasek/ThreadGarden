@@ -22,6 +22,7 @@ import { RequestError } from '../../src/lib/service/client';
 import type { AppState } from '../../src/lib/state/context';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
 import { M1, setupTwoMachines } from './harness';
+import { showCategory } from '../settings/category';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -126,6 +127,7 @@ const start = async (
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
   const settings = await screen.findByRole('dialog', { name: /^settings$/i });
+  await showCategory(settings, 'Machines');
   const card = within(settings).getByRole('group', { name: 'Ubuntu PC' });
   return { ...env, calls, card };
 };

@@ -126,6 +126,19 @@
  * exits N; `ls` prints coloured names; anything else prints `mock: <command>`.
  * The command's entries are appended without a turn, and the next reply
  * begins `I can see the output of \`! <command>\`.`
+ *
+ * Files in a chat (protocol 17): This PC's mock (with its 50 projects) makes a
+ * real sample project in its temp dir at start, `<temp>/work/proj-47`, and
+ * every chat of `proj-47` runs there (the project keeps its name). Its shape
+ * is in `sample-project.ts`: a small TypeScript project (`src/greet.ts`,
+ * `src/util/math.ts`, …), `notes/windows.txt` in CRLF, `assets/logo.png`,
+ * gitignored `dist/` and `debug.log`, a git repo with one commit and
+ * `src/greet.ts` changed since. `session-47` ("Summary 47: …") edited
+ * `src/greet.ts`, `src/util/math.ts` and a worktree file; `session-97`
+ * ("Summary 97: …") edited `README.md`. Only `src/greet.ts`'s edit is on
+ * disk, so only it shows in "Edited in this chat". The mock-only method
+ * `mock.sampleProject` (local callers only) answers `{ path, sessionIds }`, and
+ * the start line on stdout carries `sampleProject` too.
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -179,6 +192,7 @@ import type {
   StartOptions,
 } from '../sdk/adapter.js';
 import { generateCorpus } from './corpus.js';
+import { SAMPLE_PROJECT_INDEX, sampleEdits, writeSampleProject } from './sample-project.js';
 import { FakeAdapter, FakeSession } from './fake-adapter.js';
 
 const MOCK_VERSION = '0.0.0-mock';
@@ -1509,6 +1523,8 @@ export type MockService = {
   paired?: Promise<void>;
   /** Resolves once the temp dirs are gone after the service closed. */
   removed: Promise<void>;
+  /** Files in a chat: the real folder of `proj-47`'s chats (This PC's full mock only). */
+  sampleProject?: string;
 };
 
 /** A rounded square with a letter, as a mock project's favicon. */
@@ -1569,6 +1585,8 @@ const fixedPairingRandom = (code: string): ((n: number) => Buffer) => {
 
 /** The mock's own test reset (see the file comment); not a protocol method. */
 export const MOCK_FORGET_MOVES = 'mock.forgetMoves';
+/** Files in a chat: where the sample project is and which chats edited it (see the file comment). */
+export const MOCK_SAMPLE_PROJECT = 'mock.sampleProject';
 
 /** MCP servers in the chat (protocol 12): every chat's servers and the approvals back to the start. */
 export const MOCK_MCP_RESET = 'mock.mcpReset';
@@ -1791,6 +1809,7 @@ const addMockMethods = (
   presence: MockPresence | undefined,
   resetMcp: () => void,
   login: MockClaudeLogin,
+  sample?: { path: string; sessionIds: string[] },
 ): void => {
   const dispatch = svc.router.dispatch.bind(svc.router);
   svc.router.dispatch = async (req, ctx) => {
@@ -1867,6 +1886,9 @@ const addMockMethods = (
       case MOCK_RESET_UPDATE:
         updater.reset();
         return { id: req.id, result: {} };
+      case MOCK_SAMPLE_PROJECT:
+        if (!sample) return invalid(req.id, 'This mock has no sample project');
+        return { id: req.id, result: sample };
       default:
         return dispatch(req, ctx);
     }
@@ -2030,9 +2052,37 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
     // Dated up to now, with models, tokens and tool calls: the Analytics view has data.
     recent: { now: Date.now(), days: HISTORY_DAYS },
   });
+  // Files in a chat: This PC's mock gives one project's chats a real folder (when it has that
+  // project), with edits in two of its chats' transcripts. Its name stays `proj-47`.
+  const sampleCwd = `/work/proj-${SAMPLE_PROJECT_INDEX}`;
+  const sampleProject =
+    !remote && !phone && (o.projects ?? 50) > SAMPLE_PROJECT_INDEX
+      ? join(root, 'work', `proj-${SAMPLE_PROJECT_INDEX}`)
+      : undefined;
+  if (sampleProject) {
+    await writeSampleProject(sampleProject).catch(async (err: unknown) => {
+      await rm(root, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    });
+  }
+  // Deleting in the Files tree: into the mock's own trash (a freedesktop one on
+  // every host), never the developer's real bin.
+  const mockHome = join(root, 'home');
+  await mkdir(join(mockHome, '.local', 'share', 'Trash'), { recursive: true });
+  const sampleEditors: string[] = [];
+  let sampleChats = 0;
   for (const [id, s] of corpus.sessions) {
     // The second machine's chats all belong to its one project.
     if (remote) s.info.cwd = REMOTE_PROJECT_PATH;
+    if (sampleProject && s.info.cwd === sampleCwd) {
+      s.info.cwd = sampleProject;
+      if (sampleChats < 2) {
+        const which = sampleChats as 0 | 1;
+        s.messages.push(...sampleEdits(id, sampleProject, s.info.lastModified, which));
+        sampleEditors.push(id);
+      }
+      sampleChats++;
+    }
     adapter.sessions.set(id, s);
   }
   const iconDirs = remote || phone ? new Map<string, string>() : await writeMockIcons(root);
@@ -2097,6 +2147,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       platform: remote ? 'linux' : process.platform,
       // Never detected: a mock run inside WSL is not a Windows worker.
       host: null,
+      filesTrash: { platform: 'linux', home: mockHome },
       ...(remote
         ? {
             headless: true,
@@ -2124,6 +2175,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
         adapter.resetMcp();
       },
       adapter.login,
+      sampleProject ? { path: sampleProject, sessionIds: sampleEditors } : undefined,
     );
     const ownDispatch = phone ? answerLikeThePhone(svc) : undefined;
     if (remote) {
@@ -2189,6 +2241,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       ...(fakeTasmota ? { fakeTasmota } : {}),
       ...(paired ? { paired } : {}),
       removed,
+      ...(sampleProject ? { sampleProject } : {}),
     };
   } catch (err) {
     await fakeTasmota?.close().catch(() => {});
@@ -2265,14 +2318,16 @@ if (isEntry()) {
     ...(token === undefined ? {} : { token }),
     ...(remote ? { remote } : {}),
   })
-    .then(async ({ dataDir, claudeDir, fakeTasmota: switchHandle, removed }) => {
+    .then(async ({ dataDir, claudeDir, fakeTasmota: switchHandle, removed, sampleProject }) => {
       const discovery = await readDiscovery(dataDir);
       if (switchHandle) {
         process.stderr.write(
           `Fake Tasmota switch at ${switchHandle.address} (user admin, password ${FAKE_TASMOTA_PASSWORD}), plug MockPlug at 47 W\n`,
         );
       }
-      process.stdout.write(`${JSON.stringify({ ...discovery, dataDir, claudeDir })}\n`);
+      process.stdout.write(
+        `${JSON.stringify({ ...discovery, dataDir, claudeDir, ...(sampleProject ? { sampleProject } : {}) })}\n`,
+      );
       void removed.then(() => process.exit(0));
     })
     .catch((err: unknown) => {
