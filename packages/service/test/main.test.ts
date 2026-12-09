@@ -112,6 +112,7 @@ describe('startService', () => {
         'continuation',
         'claude-login',
         'shell',
+        'processes',
         'title-suggest',
         'files',
         'files-format',

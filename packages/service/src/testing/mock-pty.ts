@@ -1,3 +1,4 @@
+import type { KillTreeEnv } from '../shell/kill-tree.js';
 import type { PtyFactory, PtyProcess } from '../shell/pty.js';
 
 /** How long the fake `sudo` takes to draw its progress bar, from 0 to 100 %. */
@@ -12,12 +13,17 @@ const RESET = '\u001b[0m';
 
 type ExitCb = (e: { exitCode: number; signal?: number }) => void;
 
+/** The mock's processes by pid, so `mockKillTree` can end one. */
+const byPid = new Map<number, MockPtyProcess>();
+/** Made-up pids, never this machine's: nothing real is ever signalled. */
+let nextPid = 4243;
+
 /**
  * A fake process on a fake terminal, scripted by its command (see `mockPty`). Like a real
  * terminal it echoes what is typed, except at a password prompt.
  */
 class MockPtyProcess implements PtyProcess {
-  readonly pid = 4243;
+  readonly pid = nextPid++;
   private dataCb: (data: string) => void = () => {};
   private exitCb: ExitCb = () => {};
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -28,6 +34,7 @@ class MockPtyProcess implements PtyProcess {
   private typed = '';
 
   constructor(command: string) {
+    byPid.set(this.pid, this);
     // Output starts after the caller has attached its listeners, as a real process's does.
     this.after(0, () => this.start(command.trim()));
   }
@@ -72,6 +79,11 @@ class MockPtyProcess implements PtyProcess {
     this.end(0, 9);
   }
 
+  /** A signal to its process tree: it ends, Ctrl-C or not. */
+  signal(sig: NodeJS.Signals): void {
+    this.end(0, sig === 'SIGKILL' ? 9 : 15);
+  }
+
   private emit(data: string): void {
     if (!this.ended) this.dataCb(data);
   }
@@ -79,6 +91,7 @@ class MockPtyProcess implements PtyProcess {
   private end(exitCode: number, signal?: number): void {
     if (this.ended) return;
     this.ended = true;
+    byPid.delete(this.pid);
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
     this.exitCb(signal === undefined ? { exitCode } : { exitCode, signal });
@@ -172,3 +185,13 @@ class MockPtyProcess implements PtyProcess {
  * `exit N`, `ls`; anything else prints `mock: ‹command›`.
  */
 export const mockPty: PtyFactory = (_file, args) => new MockPtyProcess(args[args.length - 1] ?? '');
+
+/**
+ * Ends a mock process's tree for project processes' Stop (`terminateTree`): the signal to
+ * its group ends it; `pkill` and `taskkill` have nothing more to find.
+ */
+export const mockKillTree: KillTreeEnv = {
+  platform: 'linux',
+  signal: (pid, sig) => byPid.get(Math.abs(pid))?.signal(sig),
+  run: () => {},
+};

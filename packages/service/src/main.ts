@@ -19,6 +19,7 @@ import {
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
+  PROCESSES_CAPABILITY,
   SHELL_CAPABILITY,
   TITLE_SUGGEST_CAPABILITY,
   PROTOCOL_VERSION,
@@ -83,6 +84,10 @@ import { registerClaudeLoginHandlers } from './server/handlers/claude-login.js';
 import { registerMcpHandlers } from './server/handlers/mcp.js';
 import { claudeCliRunner, cliMcpConfig, type McpConfig } from './mcp/config.js';
 import { registerShellHandlers } from './server/handlers/shell.js';
+import { registerProcessHandlers } from './server/handlers/processes.js';
+import { ProcessManager } from './processes/manager.js';
+import { ProcessStore } from './processes/store.js';
+import { killTreeEnv, type KillTreeEnv } from './shell/kill-tree.js';
 import { loadPty, type PtyFactory } from './shell/pty.js';
 import { shellLine, type ShellLine } from './shell/shell-line.js';
 import { diskProjectFiles, type McpProjectFiles } from './mcp/project-files.js';
@@ -118,6 +123,14 @@ import { ScheduledSends } from './usage/scheduled.js';
 import { UsageTracker, accountOf } from './usage/usage.js';
 
 export const IDLE_EXIT_MS = 30 * 60_000;
+
+/** Ends no process: the tree killer for an injected PTY, whose pids are no real processes. */
+const INERT_KILL_TREE: KillTreeEnv = {
+  platform: process.platform,
+  signal: () => {},
+  run: () => {},
+};
+
 /**
  * The idle check; it also ends on-hold chats' holds whose time ran out (v1.2,
  * ≤ 60 s late) and catches up on scheduled sends (v1.3 B; their own timer is
@@ -217,8 +230,16 @@ export type StartOptions = {
    * The PTY behind `!` commands. `pty: null` turns the feature off; without this option the
    * PTY module is loaded at start (and the feature is off when it can't load). `line` is the
    * program that runs a command (default: Claude Code's own shell; tests inject a fake).
+   * The same PTY runs project processes (the `processes` capability, with a database).
+   * `killTree` ends a process's tree when it is stopped: the real signals, `pkill` and
+   * `taskkill` for the loaded PTY, and nothing for an injected one unless given (a fake
+   * PTY's pid is no process of its own, and must never be signalled).
    */
-  shell?: { pty: PtyFactory | null; line?: (command: string) => ShellLine };
+  shell?: {
+    pty: PtyFactory | null;
+    line?: (command: string) => ShellLine;
+    killTree?: KillTreeEnv;
+  };
   /** Adds and removes MCP servers (Claude Code's CLI). Default: the real CLI. */
   mcpConfig?: McpConfig;
   /** Test seam: replaces running `claude auth logout`. */
@@ -446,9 +467,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         const external = (opts.externals ?? (() => poller?.snapshot() ?? []))().filter(
           (e) => e.status === 'busy' || e.state === 'working',
         );
-        return chats.length + external.length;
+        return chats.length + external.length + (processes?.runningCount() ?? 0);
       },
       loopCount: () => (host?.list() ?? []).filter((c) => c.scheduled === true).length,
+      processCount: () => processes?.runningCount() ?? 0,
       emit: (s) => broadcastRef.fn({ event: 'update.progress', data: s }),
       log,
     });
@@ -478,6 +500,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...(processes ? [PROCESSES_CAPABILITY] : []),
             ...titleCapability,
             ...filesCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
@@ -492,6 +515,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             CONTINUATION_CAPABILITY,
             ...claudeLoginCapability,
             ...shellCapability,
+            ...(processes ? [PROCESSES_CAPABILITY] : []),
             ...titleCapability,
             ...filesCapability,
           ],
@@ -548,6 +572,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   /** Messages waiting for paired machines that are away (protocol 11; with a database). */
   let away: AwayDeliverer | undefined;
   let host: SessionHost | undefined;
+  /**
+   * Project processes (the `processes` capability): with a PTY, chats and a database.
+   * A running one keeps the service, and a headless machine, up.
+   */
+  let processes: ProcessManager | undefined;
   /** Chats being moved to another machine (protocol 9). */
   const moveLocks = new MoveLocks(clock);
   /** The move methods (with a database); `close` stops their sweep. */
@@ -578,6 +607,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           sessions: () => host?.list() ?? [],
           external: () => (opts.externals ?? (() => poller?.snapshot() ?? []))(),
           updating: () => updater.status().state === 'running',
+          processes: () => processes?.runningCount() ?? 0,
           // null is "never"; 60 until the database is open.
           minutes: () => (db ? db.getSettings().idleShutdownMinutes : 60),
           now: clock,
@@ -1117,6 +1147,20 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onFileWritten: (cwd) => fileIndex.invalidate(cwd),
         onError,
       });
+      if (pty) {
+        processes = new ProcessManager({
+          pty,
+          line: shellLineOf,
+          // The service's own environment, as a terminal there has: never Threadgarden's API key.
+          env: opts.sessionEnv ?? process.env,
+          store: new ProcessStore(opened.raw, process.platform),
+          platform: process.platform,
+          emit: (e) => broadcastRef.fn(e),
+          now: clock,
+          timers: opts.sessionTimers ?? realTimers,
+          killTree: opts.shell ? (opts.shell.killTree ?? INERT_KILL_TREE) : killTreeEnv(),
+        });
+      }
       const definitions = new Definitions({ index: fileIndex, log: (m) => log.warn(m) });
       closeFiles = async () => {
         await chatFiles.close();
@@ -1681,6 +1725,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         ...(chatFolders.trash ? { trash: chatFolders.trash } : {}),
         onError: (err) => log.warn(`git watch: ${errorText(err)}`),
       }).close;
+      if (processes) {
+        registerProcessHandlers(router, {
+          manager: processes,
+          cwdOf: (id) => chatFolders.cwdOf(id),
+        });
+      }
     }
     registerExternalHandlers(router, {
       canResumeAutomatically: async (id) => (await host?.canResumeAutomatically(id)) ?? false,
@@ -1736,6 +1786,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     // Clients can connect now; `claude` is found in the background (§8 cold start).
     if (!claude.current && opts.locateClaude) void relocate();
   } catch (err) {
+    // Before the database: their runs' ends are recorded in it.
+    await step('processes', () => processes?.close());
     await step('away', () => away?.close());
     await step('moves', () => moveHandlers?.close());
     await step('poller', () => poller?.stop());
@@ -1836,6 +1888,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         await step('away', () => away?.close());
         await step('moves', () => moveHandlers?.close());
         await step('usage', () => usage?.dispose());
+        // Every process tree ends, recorded as stopped by restart.
+        await step('processes', () => processes?.close());
         // Live sessions end with the process; the registry still lists them,
         // so the next start shows them as interrupted (§4.2).
         await step('sessions', () => host?.dispose());
@@ -1911,7 +1965,14 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     if (!closing) {
       shutdown?.idleTick().catch((err: unknown) => log.error(`idle shutdown: ${errorText(err)}`));
     }
-    if (liveCount() > 0 || localClients + remoteClients > 0 || sendsPending() || awayWaiting()) {
+    if (
+      liveCount() > 0 ||
+      localClients + remoteClients > 0 ||
+      sendsPending() ||
+      awayWaiting() ||
+      // A dev server runs on with the window closed, until it's stopped.
+      (processes?.runningCount() ?? 0) > 0
+    ) {
       lastActive = clock();
     } else if (!headless && !phoneAccessOn && clock() - lastActive >= IDLE_EXIT_MS) {
       void close('idle for 30 minutes');
