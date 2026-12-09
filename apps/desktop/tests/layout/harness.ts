@@ -24,6 +24,7 @@ import { MachineUpdatesState } from '../../src/lib/state/machine-updates.svelte'
 import { machineNameOf, MachinesState } from '../../src/lib/state/machines.svelte';
 import { PlacesState } from '../../src/lib/state/places.svelte';
 import { PowerState } from '../../src/lib/state/power.svelte';
+import { ProcessesState } from '../../src/lib/state/processes.svelte';
 import { machineIdOf } from '../../src/lib/state/refs';
 import { ScheduledState } from '../../src/lib/state/scheduled.svelte';
 import { createScope, makeScope, Scopes, wireScope } from '../../src/lib/state/scope';
@@ -170,6 +171,7 @@ const wire = (
     chats: new ChatsState(),
     buckets: new BucketsState(),
     scheduled: new ScheduledState(),
+    processes: new ProcessesState(),
     interaction: new InteractionState(),
     // Started like the app's; a test that needs another debounce re-inits it (init stops it first).
     yourTurn: new YourTurnState(),

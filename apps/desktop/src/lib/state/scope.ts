@@ -15,6 +15,7 @@ import { interaction, InteractionState } from './interaction.svelte';
 import type { MachineEntry, MachinesState } from './machines.svelte';
 import { listedAcross } from './merged-list.svelte';
 import { places, PlacesState, type Place } from './places.svelte';
+import { processes, ProcessesState } from './processes.svelte';
 import { machineIdOf } from './refs';
 import { scheduled, ScheduledState } from './scheduled.svelte';
 import { sessions, SessionsState } from './sessions.svelte';
@@ -30,6 +31,8 @@ export type MachineScope = {
   chats: ChatsState;
   buckets: BucketsState;
   scheduled: ScheduledState;
+  /** The machine's processes (runs and their output). */
+  processes: ProcessesState;
   interaction: InteractionState;
   yourTurn: YourTurnState;
   /** The machine's plan usage and the chats a usage limit refused. */
@@ -123,7 +126,8 @@ export const wireScope = (
   deps: ScopeDeps,
   o: { projectsOnly?: boolean } = {},
 ): (() => void) => {
-  const { api, places, sessions, chats, interaction, buckets, scheduled, yourTurn } = scope;
+  const { api, places, sessions, chats, interaction, buckets, scheduled, processes, yourTurn } =
+    scope;
   places.init(api, {
     localMachineId: deps.tabs.localMachineId,
     machineId: () => scope.machineId,
@@ -151,6 +155,7 @@ export const wireScope = (
   interaction.init(api);
   buckets.init(api, chats);
   scheduled.init(api);
+  processes.init(api);
   const sync = (): void => chats.sync(scope.tabs.open, scope.tabs.shown);
   const offTabs = deps.tabs.subscribe(sync);
   // Tabs restored before the machine was known, or before its client opened,
@@ -205,6 +210,7 @@ export const createScope = (
     chats: new ChatsState(),
     buckets: new BucketsState(),
     scheduled: new ScheduledState(),
+    processes: new ProcessesState(),
     interaction: new InteractionState(),
     yourTurn: new YourTurnState(),
     // Its last usage is kept, so the machine's account still shows while it is off.
@@ -357,6 +363,7 @@ export const scopes = new Scopes(
     chats,
     buckets,
     scheduled,
+    processes,
     interaction,
     yourTurn,
     usage,
