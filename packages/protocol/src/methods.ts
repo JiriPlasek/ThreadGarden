@@ -51,6 +51,15 @@ import {
 import { ContinuationLinksSchema } from './continuation.js';
 import { gitMethods } from './git.js';
 import {
+  EntryRefSchema,
+  ProcessListSchema,
+  ProcessRunSchema,
+  ProcessViewSchema,
+  SavedCommandSchema,
+  ScriptEntrySchema,
+  PROCESS_NAME_MAX,
+} from './processes.js';
+import {
   ShellRunSchema,
   ShellSizeSchema,
   ShellViewSchema,
@@ -1044,6 +1053,46 @@ export const methods = {
   ),
   /** Makes a folder, and its missing parents. `EXISTS` when anything is at `path`. */
   'files.mkdir': def(z.object({ sessionId: z.string(), path: FilePathSchema }), empty),
+  // ── processes (`processes` capability, no protocol bump) ───────────────────
+  // Open to paired devices. `sessionId` resolves the chat's folder; `folder` is
+  // relative to it. Errors: `PROCESS_ERRORS`, plus `NOT_FOUND` and `INVALID_PARAMS`.
+  'processes.list': def(sessionIdOnly, ProcessListSchema),
+  'processes.detect': def(
+    z.object({ sessionId: z.string(), path: FilePathSchema }),
+    z.object({ entries: z.array(ScriptEntrySchema) }),
+  ),
+  'processes.all': def(empty, z.object({ runs: z.array(ProcessRunSchema) })),
+  'processes.start': def(
+    z
+      .object({ sessionId: z.string(), folder: FilePathSchema, entry: EntryRefSchema })
+      .merge(ShellSizeSchema),
+    ProcessRunSchema,
+  ),
+  /** Keystrokes for the process; goes to the PTY and nowhere else. */
+  'processes.input': def(
+    z.object({ runId: z.string(), data: z.string().max(SHELL_INPUT_MAX) }),
+    empty,
+  ),
+  'processes.resize': def(z.object({ runId: z.string() }).merge(ShellSizeSchema), empty),
+  'processes.stop': def(z.object({ runId: z.string() }), empty),
+  'processes.restart': def(
+    z.object({ runId: z.string() }).merge(ShellSizeSchema),
+    ProcessRunSchema,
+  ),
+  'processes.dismiss': def(z.object({ runId: z.string() }), empty),
+  /** The run with its scrollback; also starts watching it for this connection. */
+  'processes.get': def(z.object({ runId: z.string() }), ProcessViewSchema),
+  'processes.unwatch': def(z.object({ runId: z.string() }), empty),
+  'processes.saveCommand': def(
+    z.object({
+      sessionId: z.string(),
+      id: z.string().optional(),
+      name: z.string().trim().min(1).max(PROCESS_NAME_MAX),
+      command: z.string().trim().min(1).max(SHELL_COMMAND_MAX),
+    }),
+    SavedCommandSchema,
+  ),
+  'processes.deleteCommand': def(z.object({ sessionId: z.string(), id: z.string() }), empty),
   // ── git in a chat (0.16.0, no protocol bump) ───────────────────────────────
   // Behind the `git` capability; open to paired devices. Paths are relative to
   // the repository's top. Errors: `GIT_ERRORS` (see `git.ts`).

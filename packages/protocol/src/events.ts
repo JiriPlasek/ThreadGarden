@@ -5,6 +5,7 @@ import { FileChangedEventSchema } from './files.js';
 import { GitChangedEventSchema } from './git.js';
 import { McpStateSchema } from './mcp.js';
 import { ShellRunSchema } from './shell.js';
+import { ProcessRunSchema } from './processes.js';
 import { AwayItemSchema, AwayStateSchema } from './away.js';
 import { ChatHeaderInfoSchema, ChatStatusSchema, PromptSuggestionSchema } from './chat.js';
 import { ChatItemSchema, QueuedMessageSchema, ReturnedMessageSchema } from './items.js';
@@ -136,6 +137,16 @@ export const events = {
     offset: z.number().int().nonnegative(),
     data: z.string(),
   }),
+  /** `processes` capability: a process started, changed state or ended. */
+  'process.run': ProcessRunSchema,
+  /** `processes` capability: more of a process's output; `offset` is how many emitted characters came before `data`. */
+  'process.output': z.object({
+    runId: z.string(),
+    offset: z.number().int().nonnegative(),
+    data: z.string(),
+  }),
+  /** `processes` capability: saved commands changed, or a run was dismissed. */
+  'processes.changed': z.object({}),
   /** Protocol 14: the Claude account or its sign-in changed (as `claude.account`). */
   'claude.account': ClaudeAccountSchema,
   /** Protocol 17: a file a client watches (`files.watch`) changed on disk; `version` null: deleted. */
