@@ -1,0 +1,471 @@
+<script lang="ts">
+  import {
+    PROCESS_CONFIG_FILES,
+    PROCESS_ERRORS,
+    SHELL_DEFAULT_SIZE,
+    type EntryRef,
+    type ProcessEntry,
+    type ProcessList,
+    type SavedCommand,
+    type ScriptEntry,
+  } from '@threadgarden/protocol';
+  import PencilIcon from '@lucide/svelte/icons/pencil';
+  import PlayIcon from '@lucide/svelte/icons/play';
+  import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
+  import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
+  import SquareIcon from '@lucide/svelte/icons/square';
+  import Trash2Icon from '@lucide/svelte/icons/trash-2';
+  import XIcon from '@lucide/svelte/icons/x';
+  import { untrack } from 'svelte';
+  import IconButton from '#lib/components/layout/IconButton.svelte';
+  import { relativeTime } from '#lib/format/time.js';
+  import { RequestError } from '#lib/service/client.js';
+  import { shortcut } from '#lib/shortcuts.js';
+  import { useApp } from '#lib/state/context.js';
+  import { processesUnsupportedText, runFailed } from '#lib/state/processes.svelte.js';
+  import type { MachineScope } from '#lib/state/scope.js';
+  import type { ProcessTabSpec } from '#lib/state/workspaces.svelte.js';
+  import { cn } from '#lib/utils.js';
+  import SavedCommandForm from './SavedCommandForm.svelte';
+
+  /**
+   * The Processes panel beside a chat (spec "The Processes panel"), in the
+   * other side panels' place: what runs in the chat's folder or below it,
+   * then each config file's scripts, then the saved commands with
+   * "+ Add command". Clicking a run, or ▶, opens its output tab. It lists
+   * again when it opens, when the machine's list changes (`listVersion`) and
+   * when a config file changes on disk (watched while it shows).
+   */
+  let {
+    scope,
+    sessionId,
+    machineName,
+    away,
+    supported,
+    overlay = false,
+    sheet = false,
+    element = $bindable(null),
+    onOpenRun,
+    onClose,
+  }: {
+    scope: MachineScope;
+    sessionId: string;
+    machineName: string;
+    /** The chat's machine is away: nothing to list. */
+    away: boolean;
+    /** The chat's machine has the `processes` capability. */
+    supported: boolean;
+    /** A drawer over the chat (narrow panes); Esc closes it. */
+    overlay?: boolean;
+    /** The phone: a sheet over the whole chat. */
+    sheet?: boolean;
+    element?: HTMLElement | null;
+    /** Opens (or shows) a process's output tab. */
+    onOpenRun: (tab: ProcessTabSpec) => void;
+    onClose: () => void;
+  } = $props();
+
+  type Run = ProcessList['runs'][number];
+
+  const { workspaces } = useApp();
+  const processes = $derived(scope.processes);
+  const live = $derived(supported && !away);
+
+  let list = $state.raw<ProcessList | null>(null);
+  let listProblem = $state<string | null>(null);
+  let problem = $state<string | null>(null);
+  /** The saved command being edited (its id), or 'new' for "+ Add command". */
+  let editing = $state<string | null>(null);
+  let now = $state(Date.now());
+  let generation = 0;
+
+  const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+  const relist = async (): Promise<void> => {
+    const gen = ++generation;
+    try {
+      const l = await processes.list(sessionId);
+      if (gen !== generation) return;
+      list = l;
+      listProblem = null;
+    } catch (err) {
+      if (gen === generation) listProblem = message(err);
+    }
+  };
+
+  // Shown, and each time the machine's list changes: listed again.
+  $effect(() => {
+    if (!live) return;
+    void processes.listVersion;
+    void sessionId;
+    untrack(() => void relist());
+  });
+
+  // The config files are watched while it shows: one changing lists again, once its notices settle.
+  $effect(() => {
+    if (!live) return;
+    const w = workspaces.of(`${scope.machineId}/${sessionId}`);
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const off = untrack(() =>
+      w.watchProcessFiles(PROCESS_CONFIG_FILES, () => {
+        clearTimeout(settle);
+        settle = setTimeout(() => void relist(), 150);
+      }),
+    );
+    return () => {
+      clearTimeout(settle);
+      off();
+    };
+  });
+
+  $effect(() => {
+    const tick = setInterval(() => (now = Date.now()), 15_000);
+    return () => clearInterval(tick);
+  });
+
+  const sameEntry = (a: EntryRef, b: EntryRef): boolean =>
+    a.kind === 'script'
+      ? b.kind === 'script' && a.file === b.file && a.name === b.name
+      : b.kind === 'saved' && a.id === b.id;
+
+  const refOf = (e: ProcessEntry): EntryRef =>
+    e.kind === 'script'
+      ? { kind: 'script', file: e.file, name: e.name }
+      : { kind: 'saved', id: e.id };
+
+  /** The runs under the chat's folder, each as the machine knows it now (the list's may be older). */
+  const runs = $derived<Run[]>(
+    (list?.runs ?? []).map((r) => {
+      const known = processes.runs.find((x) => x.runId === r.runId);
+      return known ? { ...known, folder: r.folder } : r;
+    }),
+  );
+
+  /** The run of an entry in the chat's own folder. */
+  const runOf = (e: ProcessEntry): Run | undefined =>
+    runs.find((r) => r.folder === '' && sameEntry(r.entry, refOf(e)));
+
+  /** Each config file's scripts without a run here (those show under Running), by file. */
+  const files = $derived.by(() => {
+    const by = new Map<string, ScriptEntry[]>();
+    for (const e of list?.entries ?? []) {
+      if (e.kind !== 'script' || runOf(e)) continue;
+      const have = by.get(e.file);
+      if (have) have.push(e);
+      else by.set(e.file, [e]);
+    }
+    return [...by];
+  });
+  const saved = $derived(
+    (list?.entries ?? []).filter((e): e is SavedCommand => e.kind === 'saved'),
+  );
+
+  const tabOf = (r: Run): ProcessTabSpec => ({
+    kind: 'process',
+    key: r.key,
+    name: r.name,
+    folder: r.folder,
+    entry: r.entry,
+  });
+
+  const act = async (fn: () => Promise<unknown>): Promise<void> => {
+    problem = null;
+    try {
+      await fn();
+    } catch (err) {
+      problem = message(err);
+    }
+  };
+
+  /** Starts an entry in `folder` and opens its tab; one running there already just shows. */
+  const start = (folder: string, entry: EntryRef): void => {
+    const running = runs.find(
+      (r) => r.folder === folder && sameEntry(r.entry, entry) && r.state !== 'ended',
+    );
+    if (running) {
+      onOpenRun(tabOf(running));
+      return;
+    }
+    void act(async () => {
+      const run = await processes.start(sessionId, folder, entry, SHELL_DEFAULT_SIZE);
+      onOpenRun(tabOf({ ...run, folder }));
+    });
+  };
+
+  const save = async (c: { name: string; command: string }): Promise<string | null> => {
+    const id = editing !== null && editing !== 'new' ? editing : undefined;
+    try {
+      await processes.saveCommand(sessionId, { ...(id === undefined ? {} : { id }), ...c });
+    } catch (err) {
+      if (err instanceof RequestError && err.code === PROCESS_ERRORS.nameTaken) {
+        return `${c.name} is already a command here.`;
+      }
+      return message(err);
+    }
+    editing = null;
+    void relist();
+    return null;
+  };
+
+  const remove = (c: SavedCommand): void => {
+    void act(async () => {
+      await processes.deleteCommand(sessionId, c.id);
+      await relist();
+    });
+  };
+
+  /** How long ago, for a finished run: "just now", "2m ago". */
+  const ago = (at: number | undefined): string => {
+    const t = at === undefined ? '' : relativeTime(at, now);
+    return t === '' ? '' : t === 'now' ? 'just now' : `${t} ago`;
+  };
+
+  /** A running run's uptime: "40s", "12m", "3h". */
+  const uptime = (startedAt: number): string =>
+    now - startedAt < 60_000
+      ? `${Math.max(0, Math.floor((now - startedAt) / 1000))}s`
+      : relativeTime(startedAt, now);
+
+  /** A run's line after its name. */
+  const detail = (r: Run): string => {
+    if (r.state === 'running') {
+      return [r.command, uptime(r.startedAt), r.port === undefined ? '' : `:${r.port}`]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    if (r.state === 'stopping') return `${r.command} · stopping…`;
+    if (r.endReason === 'restart') return 'Stopped by restart';
+    const what =
+      r.endReason === 'stopped'
+        ? 'stopped'
+        : r.exitCode === null || r.exitCode === undefined
+          ? 'exited'
+          : `exited ${r.exitCode}`;
+    return [what, ago(r.endedAt)].filter(Boolean).join(' · ');
+  };
+
+  const sectionHeading =
+    'text-muted-foreground px-3 pt-3 pb-1 text-[0.6875rem] font-semibold tracking-wide uppercase';
+  const chip =
+    'hover:bg-muted inline-flex h-6 max-w-full items-center gap-1 rounded px-1.5 text-xs';
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<section
+  bind:this={element}
+  aria-label="Processes"
+  role={sheet ? 'dialog' : undefined}
+  data-state={sheet ? 'open' : undefined}
+  data-overlay={overlay || undefined}
+  data-processes-panel
+  class={cn(
+    'flex min-h-0 flex-col',
+    sheet
+      ? 'bg-background absolute inset-0 z-30'
+      : overlay
+        ? 'bg-background absolute inset-y-0 right-0 z-30 w-[var(--side-panel-w,min(18rem,90%))] border-l shadow-lg'
+        : 'bg-muted/20 w-[var(--side-panel-w,min(18rem,40%))] shrink-0 border-l',
+  )}
+  onkeydown={(e) => {
+    if ((overlay || sheet) && e.key === 'Escape' && !e.defaultPrevented) {
+      e.preventDefault();
+      onClose();
+    }
+  }}
+>
+  <div class="flex h-8 shrink-0 items-center gap-0.5 border-b pr-1.5 pl-3">
+    <h2 class="mr-auto shrink-0 text-xs font-semibold">Processes</h2>
+    {#if live}
+      <IconButton label="Refresh processes" onclick={() => void relist()}>
+        <RefreshCwIcon />
+      </IconButton>
+    {/if}
+    <IconButton
+      label="Hide processes"
+      shortcut={sheet ? undefined : shortcut('processes-toggle').combos[0]}
+      side="left"
+      onclick={onClose}
+    >
+      <XIcon />
+    </IconButton>
+  </div>
+
+  {#if !supported}
+    <p class="text-muted-foreground px-3 py-4 text-xs" role="status">
+      {processesUnsupportedText(machineName)}
+    </p>
+  {:else if away}
+    <p class="text-muted-foreground px-3 py-4 text-xs" role="status">{machineName} is off.</p>
+  {:else if !list}
+    <p class="text-muted-foreground px-3 py-4 text-xs" role="status">
+      {listProblem ?? 'Loading…'}
+    </p>
+  {:else}
+    {#if problem}
+      <div
+        class="bg-destructive/10 text-destructive flex shrink-0 items-start gap-1 px-3 py-1.5 text-xs"
+        role="alert"
+      >
+        <p class="min-w-0 flex-1">{problem}</p>
+        <button
+          type="button"
+          class="text-muted-foreground hover:text-foreground shrink-0"
+          aria-label="Dismiss"
+          onclick={() => (problem = null)}
+        >
+          <XIcon class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
+    {#if listProblem}
+      <p class="text-muted-foreground shrink-0 px-3 py-1 text-xs" role="status">{listProblem}</p>
+    {/if}
+    <div class="min-h-0 flex-1 overflow-y-auto pb-2">
+      {#if runs.length > 0}
+        <h3 class={sectionHeading}>Running</h3>
+        <ul aria-label="Running">
+          {#each runs as r (r.runId)}
+            {@const failed = runFailed(r)}
+            {@const ended = r.state === 'ended'}
+            <li class="group flex items-center gap-1 pr-1.5 pl-2">
+              <button
+                type="button"
+                class="hover:bg-muted flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs"
+                title="Show the output of {r.name}"
+                onclick={() => onOpenRun(tabOf(r))}
+              >
+                {#if failed}
+                  <XIcon class="text-destructive size-3 shrink-0" aria-hidden="true" />
+                {:else}
+                  <span
+                    class={cn(
+                      'size-2 shrink-0 rounded-full',
+                      ended ? 'border-muted-foreground border' : 'bg-green-600 dark:bg-green-400',
+                    )}
+                    aria-hidden="true"
+                  ></span>
+                {/if}
+                <span class={cn('shrink-0 font-medium', failed && 'text-destructive')}
+                  >{r.name}</span
+                >
+                {#if r.folder !== ''}
+                  <span class="text-muted-foreground shrink-0 truncate">{r.folder}</span>
+                {/if}
+                <span
+                  class={cn(
+                    'min-w-0 truncate',
+                    failed ? 'text-destructive' : 'text-muted-foreground',
+                  )}>{detail(r)}</span
+                >
+              </button>
+              {#if ended}
+                <IconButton label="Start {r.name} again" onclick={() => start(r.folder, r.entry)}>
+                  <PlayIcon />
+                </IconButton>
+                <IconButton
+                  label="Dismiss {r.name}"
+                  side="left"
+                  onclick={() => void act(() => processes.dismiss(r.runId))}
+                >
+                  <XIcon />
+                </IconButton>
+              {:else}
+                <IconButton
+                  label="Restart {r.name}"
+                  onclick={() => void act(() => processes.restart(r.runId, SHELL_DEFAULT_SIZE))}
+                >
+                  <RotateCwIcon />
+                </IconButton>
+                <IconButton
+                  label="Stop {r.name}"
+                  side="left"
+                  disabled={r.state === 'stopping'}
+                  onclick={() => void act(() => processes.stop(r.runId))}
+                >
+                  <SquareIcon />
+                </IconButton>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+
+      {#each files as [file, entries] (file)}
+        <h3 class={sectionHeading}>{file}</h3>
+        <ul aria-label={file} class="flex flex-wrap gap-x-1 px-2">
+          {#each entries as e (e.name)}
+            <li class="min-w-0">
+              <button
+                type="button"
+                class={chip}
+                aria-label="Run {e.name}"
+                title={e.command}
+                onclick={() => start('', refOf(e))}
+              >
+                <PlayIcon class="size-3 shrink-0" aria-hidden="true" />
+                <span class="truncate">{e.name}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/each}
+
+      {#each list.notes as n (n.file)}
+        <p class="text-muted-foreground px-3 pt-2 text-xs">{n.message}</p>
+      {/each}
+
+      <h3 class={sectionHeading}>Saved</h3>
+      <ul aria-label="Saved">
+        {#each saved as c (c.id)}
+          {@const run = runOf(c)}
+          {@const running = !!run && run.state !== 'ended'}
+          <li>
+            {#if editing === c.id}
+              <SavedCommandForm
+                initial={{ name: c.name, command: c.command }}
+                onSave={save}
+                onCancel={() => (editing = null)}
+              />
+            {:else}
+              <div class="flex items-center gap-1 pr-1.5 pl-2">
+                <button
+                  type="button"
+                  class="hover:bg-muted flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs"
+                  aria-label={running ? `${c.name} is running: show output` : `Run ${c.name}`}
+                  title={c.command}
+                  onclick={() => start('', refOf(c))}
+                >
+                  {#if running}
+                    <span
+                      class="size-2 shrink-0 rounded-full bg-green-600 dark:bg-green-400"
+                      aria-hidden="true"
+                    ></span>
+                  {:else}
+                    <PlayIcon class="size-3 shrink-0" aria-hidden="true" />
+                  {/if}
+                  <span class="shrink-0 font-medium">{c.name}</span>
+                  <span class="text-muted-foreground min-w-0 truncate font-mono">{c.command}</span>
+                </button>
+                <IconButton label="Edit {c.name}" onclick={() => (editing = c.id)}>
+                  <PencilIcon />
+                </IconButton>
+                <IconButton label="Delete {c.name}" side="left" onclick={() => remove(c)}>
+                  <Trash2Icon />
+                </IconButton>
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+      {#if editing === 'new'}
+        <SavedCommandForm onSave={save} onCancel={() => (editing = null)} />
+      {:else}
+        <button
+          type="button"
+          class="text-muted-foreground hover:text-foreground hover:bg-muted mx-2 mt-0.5 rounded px-1 py-0.5 text-xs"
+          onclick={() => (editing = 'new')}>+ Add command</button
+        >
+      {/if}
+    </div>
+  {/if}
+</section>

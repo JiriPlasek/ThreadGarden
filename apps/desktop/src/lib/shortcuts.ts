@@ -614,6 +614,13 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: "Show or hide the Git panel (the chat's repository: changes, commits, branches)",
   },
   {
+    id: 'processes-toggle',
+    group: 'Interface',
+    combos: [['Mod', 'Shift', 'J']],
+    description:
+      "Show or hide the Processes panel (the chat's folder's scripts and saved commands)",
+  },
+  {
     id: 'scale-up',
     group: 'Interface',
     combos: [

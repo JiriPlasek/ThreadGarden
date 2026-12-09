@@ -111,14 +111,14 @@ const specOf = (t: Exclude<WorkspaceTab, { kind: 'chat' }>): NewTab =>
     ? { kind: 'process', key: t.key, name: t.name, folder: t.folder, entry: t.entry }
     : pathSpecOf(t);
 
-/** The side panel a chat shows: Activity, Files, Git or none (one at a time). */
-export type SidePanel = 'activity' | 'files' | 'git' | null;
+/** The side panel a chat shows: Activity, Files, Git, Processes or none (one at a time). */
+export type SidePanel = 'activity' | 'files' | 'git' | 'processes' | null;
 
 /** A rename's tab moves (`Workspace.movePaths`): the rest after the machine renamed, or all put back. */
 export type TabMove = { commit: () => void; undo: () => void };
 
 const isPanel = (v: unknown): v is SidePanel =>
-  v === 'activity' || v === 'files' || v === 'git' || v === null;
+  v === 'activity' || v === 'files' || v === 'git' || v === 'processes' || v === null;
 
 /** A moved chat's open files, by tab id (`Workspace.handOver`). */
 type Carried = ReadonlyMap<string, FileDoc>;
@@ -269,6 +269,8 @@ export class Workspace {
   readonly jumps = new JumpHistory();
   /** Its side panel (`WorkspacesState.panelOf`); undefined until it has one. */
   panel = $state<SidePanel | undefined>(undefined);
+  /** The Processes panel's config files, watched while it shows; `onChange` hears of a change. */
+  private processFiles: { paths: readonly string[]; onChange: () => void } | null = null;
 
   constructor(
     key: string,
@@ -547,11 +549,32 @@ export class Workspace {
     this.owner.changed(this);
   };
 
-  /** The files the Files panel lists as changed that no tab shows, as many as a watch holds. */
+  /**
+   * The files watched without a tab: the Processes panel's config files and
+   * the ones the Files panel lists as changed, those no tab shows, as many as a
+   * watch holds.
+   */
   listed = (): string[] => {
     const open = new Set(this.paths());
     const room = Math.max(0, FILE_WATCH_MAX - open.size);
-    return (this.browser?.listed() ?? []).filter((p) => !open.has(p)).slice(0, room);
+    const more = [...(this.processFiles?.paths ?? []), ...(this.browser?.listed() ?? [])];
+    return [...new Set(more)].filter((p) => !open.has(p)).slice(0, room);
+  };
+
+  /**
+   * The Processes panel shows: `paths` (in the chat's folder, there or not)
+   * are watched, and a change to one calls `onChange`, until the returned
+   * function lets go.
+   */
+  watchProcessFiles = (paths: readonly string[], onChange: () => void): (() => void) => {
+    const mine = { paths, onChange };
+    this.processFiles = mine;
+    this.owner.syncWatch(this);
+    return () => {
+      if (this.processFiles !== mine) return;
+      this.processFiles = null;
+      this.owner.syncWatch(this);
+    };
   };
 
   /** The chat's machine connected (again): its files are read, or checked against the files there. */
@@ -573,6 +596,7 @@ export class Workspace {
     }
     // The file may be back as it was, or changed now: the Files panel's lists catch up.
     this.browser?.diskChanged();
+    if (this.processFiles?.paths.includes(path)) this.processFiles.onChange();
   };
 
   /** The open files (with their unsaved edits), for the chat's workspace on another machine. */

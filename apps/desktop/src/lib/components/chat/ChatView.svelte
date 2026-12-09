@@ -37,6 +37,7 @@
     supportsFilesDefinition,
     supportsFilesResolve,
     supportsGit,
+    supportsProcesses,
     supportsShell,
   } from '#lib/projects.js';
   import GitPanel from '#lib/components/vcs/GitPanel.svelte';
@@ -63,6 +64,8 @@
   import FilesPanel from '#lib/components/files/FilesPanel.svelte';
   import FileTab from '#lib/components/files/FileTab.svelte';
   import ProcessTab from '#lib/components/processes/ProcessTab.svelte';
+  import ProcessesPanel from '#lib/components/processes/ProcessesPanel.svelte';
+  import { processesUnsupportedText } from '#lib/state/processes.svelte.js';
   import GroupView from '#lib/components/layout/GroupView.svelte';
   import LayoutView from '#lib/components/layout/LayoutView.svelte';
   import { TabDrag } from '#lib/layout/tab-drag.svelte.js';
@@ -892,7 +895,7 @@
    */
   const overlay = $derived(sidePanelOverlay({ phone: isPhone, bodyWidth, floor: chatMin }));
   /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
-  type Side = 'activity' | 'files' | 'git' | null;
+  type Side = 'activity' | 'files' | 'git' | 'processes' | null;
   type Panel = Exclude<Side, null>;
   let drawerPanel = $state<Side>(null);
   let drawer = $state<HTMLElement | null>(null);
@@ -928,9 +931,20 @@
   const activityShown = $derived(sidePanel === 'activity');
   const filesShown = $derived(sidePanel === 'files');
   const gitShown = $derived(sidePanel === 'git');
+  const processesShown = $derived(sidePanel === 'processes');
 
-  const TOGGLES = { activity: 'Activity panel', files: 'Files panel', git: 'Git panel' } as const;
-  const CLOSERS = { activity: 'Hide activity', files: 'Hide files', git: 'Hide Git' } as const;
+  const TOGGLES = {
+    activity: 'Activity panel',
+    files: 'Files panel',
+    git: 'Git panel',
+    processes: 'Processes panel',
+  } as const;
+  const CLOSERS = {
+    activity: 'Hide activity',
+    files: 'Hide files',
+    git: 'Hide Git',
+    processes: 'Hide processes',
+  } as const;
   const panelToggle = (which: Panel): HTMLElement | null =>
     root?.querySelector<HTMLElement>(`header button[aria-label="${TOGGLES[which]}"]`) ?? null;
 
@@ -969,6 +983,52 @@
     // Closing always works (a panel remembered from a machine since rolled back).
     if (gitSupported || gitShown) toggleSide('git');
   };
+  /** The chat's machine runs processes (`processes.*`): else the button is off, saying to update it. */
+  const processesSupported = $derived(supportsProcesses(entry));
+  const toggleProcesses = (): void => {
+    if (processesSupported || processesShown) toggleSide('processes');
+  };
+
+  /**
+   * What the header's Processes button needs: whether the chat's folder has
+   * anything runnable, saved or running (listed again as the machine's list
+   * changes), and the keys of its runs (for the running dot).
+   */
+  let processInfo = $state.raw<{
+    sessionId: string;
+    any: boolean;
+    keys: ReadonlySet<string>;
+  } | null>(null);
+  const processesAny = $derived(processInfo?.sessionId === sessionId && processInfo.any);
+  $effect(() => {
+    if (!processesSupported || machineAway || chat?.loaded !== true) return;
+    const p = scope.processes;
+    void p.listVersion;
+    const id = sessionId;
+    let gone = false;
+    untrack(() =>
+      p
+        .list(id)
+        .then((l) => {
+          if (gone) return;
+          processInfo = {
+            sessionId: id,
+            any: l.entries.length + l.runs.length > 0,
+            keys: new Set(l.runs.map((r) => r.key)),
+          };
+        })
+        // No folder, or the machine went away: the button keeps what it showed.
+        .catch(() => {}),
+    );
+    return () => {
+      gone = true;
+    };
+  });
+  const processesRunning = $derived.by(() => {
+    const info = processInfo;
+    if (info?.sessionId !== sessionId) return false;
+    return scope.processes.running.some((r) => info.keys.has(r.key));
+  });
 
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return;
@@ -982,9 +1042,12 @@
           ? 'files'
           : e.shiftKey && (e.code === 'KeyG' || e.key.toLowerCase() === 'g')
             ? 'git'
-            : null;
+            : e.shiftKey && (e.code === 'KeyJ' || e.key.toLowerCase() === 'j')
+              ? 'processes'
+              : null;
     if (!which) return;
     if (which === 'git' && !gitSupported && !gitShown) return;
+    if (which === 'processes' && !processesSupported && !processesShown) return;
     // A modal dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     e.preventDefault();
@@ -1070,7 +1133,12 @@
   const openTab = (tab: NewTab, at?: LineRange): string => {
     const id = workspace.openFromChat(tab, at);
     // A drawer (or the phone's sheet) would cover the file.
-    if (overlay && (drawerPanel === 'files' || drawerPanel === 'git')) void closeDrawer();
+    if (
+      overlay &&
+      (drawerPanel === 'files' || drawerPanel === 'git' || drawerPanel === 'processes')
+    ) {
+      void closeDrawer();
+    }
     return id;
   };
 
@@ -1399,6 +1467,11 @@
       gitOpen={gitShown}
       onToggleGit={chat.loaded ? toggleGit : undefined}
       gitNote={gitSupported ? undefined : gitUnsupportedText(machineName)}
+      processesOpen={processesShown}
+      onToggleProcesses={chat.loaded ? toggleProcesses : undefined}
+      processesNote={processesSupported ? undefined : processesUnsupportedText(machineName)}
+      processesButton={processesAny}
+      {processesRunning}
       viewMode={chats.viewOf(sessionId)}
       onViewModeChange={(mode) => chats.setView(sessionId, mode)}
       onOpenMcp={mcpOn ? () => (mcpOpen = true) : undefined}
@@ -1930,7 +2003,7 @@
       </div>
     </div>
     {#if chat && sidePanel}
-      {#if overlay && !(isPhone && (filesShown || gitShown))}
+      {#if overlay && !(isPhone && (filesShown || gitShown || processesShown))}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
@@ -1984,6 +2057,19 @@
           bind:element={drawer}
           onOpenDiff={openGitDiff}
           onClose={toggleGit}
+        />
+      {:else if processesShown}
+        <ProcessesPanel
+          {scope}
+          {sessionId}
+          {machineName}
+          away={machineAway}
+          supported={processesSupported}
+          overlay={overlay && !isPhone}
+          sheet={isPhone}
+          bind:element={drawer}
+          onOpenRun={openTab}
+          onClose={toggleProcesses}
         />
       {:else}
         <ActivityPanel

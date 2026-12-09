@@ -13,6 +13,10 @@ import { ShellOutput } from './shell-output';
 
 type Held = { count: number; output: ShellOutput; syncing: boolean };
 
+/** Why Processes is off on an older machine (the header's button, the panel). */
+export const processesUnsupportedText = (machineName: string): string =>
+  `Update Threadgarden on ${machineName} for Processes.`;
+
 /** A run that exited with a non-zero code: shown in red until dismissed or started again. */
 export const runFailed = (r: ProcessRun): boolean =>
   r.state === 'ended' &&
