@@ -985,8 +985,14 @@
   };
   /** The chat's machine runs processes (`processes.*`): else the button is off, saying to update it. */
   const processesSupported = $derived(supportsProcesses(entry));
+  /**
+   * Known not to run processes: connected (or known from a hello) without the
+   * capability. An away machine's capabilities may be unknown (no hello yet):
+   * its panel says it is off instead.
+   */
+  const processesOff = $derived(!machineAway && !!entry?.info && !processesSupported);
   const toggleProcesses = (): void => {
-    if (processesSupported || processesShown) toggleSide('processes');
+    if (!processesOff || processesShown) toggleSide('processes');
   };
 
   /**
@@ -1047,7 +1053,7 @@
               : null;
     if (!which) return;
     if (which === 'git' && !gitSupported && !gitShown) return;
-    if (which === 'processes' && !processesSupported && !processesShown) return;
+    if (which === 'processes' && processesOff && !processesShown) return;
     // A modal dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     e.preventDefault();
@@ -1469,7 +1475,7 @@
       gitNote={gitSupported ? undefined : gitUnsupportedText(machineName)}
       processesOpen={processesShown}
       onToggleProcesses={chat.loaded ? toggleProcesses : undefined}
-      processesNote={processesSupported ? undefined : processesUnsupportedText(machineName)}
+      processesNote={processesOff ? processesUnsupportedText(machineName) : undefined}
       processesButton={processesAny}
       {processesRunning}
       viewMode={chats.viewOf(sessionId)}

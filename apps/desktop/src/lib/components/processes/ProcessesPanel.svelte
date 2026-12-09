@@ -290,12 +290,13 @@
     </IconButton>
   </div>
 
-  {#if !supported}
+  {#if away}
+    <!-- First: an away machine's capabilities may not be known yet (no hello). -->
+    <p class="text-muted-foreground px-3 py-4 text-xs" role="status">{machineName} is off.</p>
+  {:else if !supported}
     <p class="text-muted-foreground px-3 py-4 text-xs" role="status">
       {processesUnsupportedText(machineName)}
     </p>
-  {:else if away}
-    <p class="text-muted-foreground px-3 py-4 text-xs" role="status">{machineName} is off.</p>
   {:else if !list}
     <p class="text-muted-foreground px-3 py-4 text-xs" role="status">
       {listProblem ?? 'Loading…'}

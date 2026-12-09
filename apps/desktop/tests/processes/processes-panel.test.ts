@@ -308,6 +308,13 @@ describe('ProcessesPanel', () => {
     expect(calls('processes.list')).toEqual([]);
   });
 
+  it("an away machine whose capabilities aren't known: that it is off, not to update it", async () => {
+    const { calls } = await mount({ away: true, supported: false });
+    expect(screen.getAllByRole('status').map((e) => e.textContent)).toEqual(['wobble is off.']);
+    expect(screen.queryByText(/Update Threadgarden/)).toBeNull();
+    expect(calls('processes.list')).toEqual([]);
+  });
+
   it('a machine without processes: the update line', async () => {
     const { calls } = await mount({ supported: false });
     expect(screen.getByRole('status').textContent).toBe(

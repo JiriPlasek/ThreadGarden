@@ -384,6 +384,24 @@ describe('a machine that is away', () => {
     expect(queued(env)).toHaveLength(0);
   });
 
+  it("Processes on a machine not seen yet: no update note, and the panel says it's off", async () => {
+    const env = await start({ copiedInfo: false });
+    await openChat(env);
+    expect(env.app.machines.get(M1)?.info ?? null).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Processes panel/ })).toBeNull();
+    expect(screen.queryByText(/for Processes/)).toBeNull();
+    const trigger = screen.getByRole('button', { name: 'Chat state' });
+    trigger.getClientRects = () => [new DOMRect(0, 0, 24, 24)] as unknown as DOMRectList;
+    const u = userEvent.setup({ pointerEventsCheck: 0 });
+    await u.click(trigger);
+    const item = await screen.findByRole('menuitem', { name: /Show processes/ });
+    expect(item.getAttribute('aria-disabled')).not.toBe('true');
+    expect(item.getAttribute('title')).toBeNull();
+    await u.click(item);
+    const panel = await screen.findByRole('region', { name: 'Processes' });
+    expect(within(panel).getByRole('status').textContent).toBe('Ubuntu PC is off.');
+  });
+
   it('a machine whose address answers as another one takes no message', async () => {
     const env = await start({ power: false, connected: true });
     await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('on'));
