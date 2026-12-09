@@ -553,14 +553,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
    * only from `THREADGARDEN_ANTHROPIC_API_KEY`, never from the user's own
    * `ANTHROPIC_API_KEY`.
    */
+  const sessionEnvOptions =
+    headless && platform === 'win32'
+      ? { keyFrom: WINDOWS_API_KEY_VARIABLE }
+      : { keepInheritedKey: headless };
   const sessionEnvOf = (): Record<string, string | undefined> =>
-    buildSessionEnv(
-      opts.sessionEnv ?? process.env,
-      apiKey,
-      headless && platform === 'win32'
-        ? { keyFrom: WINDOWS_API_KEY_VARIABLE }
-        : { keepInheritedKey: headless },
-    );
+    buildSessionEnv(opts.sessionEnv ?? process.env, apiKey, sessionEnvOptions);
+  /** A project process's: a chat's environment without the Settings API key. */
+  const processEnvOf = (): Record<string, string | undefined> =>
+    buildSessionEnv(opts.sessionEnv ?? process.env, null, sessionEnvOptions);
   let db: Db | undefined;
   /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
   let closeFiles: (() => Promise<void>) | undefined;
@@ -1151,8 +1152,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         processes = new ProcessManager({
           pty,
           line: shellLineOf,
-          // The service's own environment, as a terminal there has: never Threadgarden's API key.
-          env: opts.sessionEnv ?? process.env,
+          env: processEnvOf,
           store: new ProcessStore(opened.raw, process.platform),
           platform: process.platform,
           emit: (e) => broadcastRef.fn(e),

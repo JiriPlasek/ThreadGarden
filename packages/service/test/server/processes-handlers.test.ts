@@ -5,7 +5,6 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EventMsg, ProcessList, ProcessRun, ProcessView } from '@threadgarden/protocol';
-import { readDiscovery } from '../../src/discovery.js';
 import { migrate } from '../../src/history/migrations.js';
 import { IDLE_EXIT_MS, startService, type ServiceHandle } from '../../src/main.js';
 import { ProcessManager } from '../../src/processes/manager.js';
@@ -14,7 +13,6 @@ import { registerProcessHandlers } from '../../src/server/handlers/processes.js'
 import { Router, type HandlerCtx } from '../../src/server/router.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { fakePtyFactory } from '../../src/testing/fake-pty.js';
-import { TestClient } from '../e2e/ws-client.js';
 
 const timers = {
   setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
@@ -271,8 +269,11 @@ describe('processes in the service', () => {
     svc = undefined;
   });
 
-  /** A desktop service with chat `h1` in the test's folder, its idle clock in the test's hands. */
-  const serve = async () => {
+  /**
+   * A desktop service with chat `h1` in the test's folder, its idle clock in the test's
+   * hands. Calls go straight to its router: no socket, so no client ever holds it up.
+   */
+  const serve = async (sessionEnv: Record<string, string> = { PATH: '/usr/bin' }) => {
     const adapter = new FakeAdapter();
     adapter.sessions.set('h1', {
       info: { sessionId: 'h1', summary: 'Chat h1', lastModified: 1, fileSize: 1, cwd: chat },
@@ -281,16 +282,23 @@ describe('processes in the service', () => {
     const fake = fakePtyFactory();
     const clock = { now: 0 };
     const ticks: (() => void)[] = [];
-    const quiet = { debug() {}, info() {}, warn() {}, error() {}, flush: async () => {} };
+    const infos: string[] = [];
+    const logger = {
+      debug() {},
+      info: (m: string) => void infos.push(m),
+      warn() {},
+      error() {},
+      flush: async () => {},
+    };
     const s = await startService({
       dataDir: path.join(base, 'data'),
       claudeConfigDir: path.join(base, 'claude'),
       adapter,
       claude: { path: '/bin/claude', version: '2.1.314' },
       externalRun: async () => '[]',
-      sessionEnv: { PATH: '/usr/bin' },
+      sessionEnv,
       installSignalHandlers: false,
-      logger: quiet,
+      logger,
       liveCount: () => 0,
       clock: () => clock.now,
       setInterval: (fn) => {
@@ -303,49 +311,72 @@ describe('processes in the service', () => {
     svc = s;
     const closed = vi.fn();
     s.onClosed(closed);
-    const c = await TestClient.connect(s.port, s.token);
-    // Threadgarden's own API key is for chats only.
-    await c.call('auth.setApiKey', { key: 'sk-ant-threadgardens-own' });
-    const run = await c.call<ProcessRun>('processes.start', {
-      sessionId: 'h1',
-      folder: '',
-      entry: DEV,
-      cols: 80,
-      rows: 24,
-    });
-    expect(fake.last().spawned.o.cwd).toBe(chat);
-    const env = fake.last().spawned.o.env as Record<string, string>;
-    expect(env.PATH).toBe('/usr/bin');
-    expect(JSON.stringify(env)).not.toContain('sk-ant-threadgardens-own');
-    await c.close();
-    // The service has seen the client go.
-    await new Promise((r) => setTimeout(r, 200));
+    let id = 0;
+    const call = async <T>(method: string, params: unknown): Promise<T> => {
+      const r = (await s.router.dispatch({ id: ++id, method, params } as never, {
+        clientId: 'in-process',
+        origin: 'local',
+      })) as { result?: T; error?: { code: string } };
+      if (r.error) throw new Error(r.error.code);
+      return r.result as T;
+    };
+    const startDev = () =>
+      call<ProcessRun>('processes.start', {
+        sessionId: 'h1',
+        folder: '',
+        entry: DEV,
+        cols: 80,
+        rows: 24,
+      });
     /** The idle check, `ms` after the last one. */
     const tickAfter = (ms: number) => {
       clock.now += ms;
       ticks[0]!();
     };
-    return { s, fake, run, closed, tickAfter };
+    /** Closing starts in the tick itself: its first line is logged before anything awaits. */
+    const idleExitBegun = () => infos.includes('stopping: idle for 30 minutes');
+    return { s, fake, call, startDev, closed, tickAfter, idleExitBegun };
   };
 
   it('a running process keeps the desktop service from its idle exit, until it ends', async () => {
-    const { fake, closed, tickAfter } = await serve();
+    const { fake, startDev, closed, tickAfter, idleExitBegun } = await serve();
+    await startDev();
     // No client, no chat: only the process holds it.
     tickAfter(IDLE_EXIT_MS + 1);
     tickAfter(IDLE_EXIT_MS + 1);
-    // A close would have finished by now.
-    await new Promise((r) => setTimeout(r, 300));
-    expect(closed).not.toHaveBeenCalled();
-    expect(await readDiscovery(path.join(base, 'data'))).not.toBeNull();
+    expect(idleExitBegun()).toBe(false);
 
     fake.last().exit(0);
     tickAfter(IDLE_EXIT_MS + 1);
+    expect(idleExitBegun()).toBe(true);
     await vi.waitFor(() => expect(closed).toHaveBeenCalled());
     svc = undefined;
   });
 
+  it("a process gets a chat's environment, without an inherited or Threadgarden's own API key", async () => {
+    const sessionEnv: Record<string, string> = {
+      PATH: '/usr/bin',
+      ANTHROPIC_API_KEY: 'sk-ant-inherited',
+    };
+    const { fake, call, startDev } = await serve(sessionEnv);
+    await call('auth.setApiKey', { key: 'sk-ant-threadgardens-own' });
+    await startDev();
+    expect(fake.last().spawned.o.cwd).toBe(chat);
+    const env = fake.last().spawned.o.env as Record<string, string>;
+    expect(env.PATH).toBe('/usr/bin');
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(JSON.stringify(env)).not.toContain('sk-ant-');
+
+    // Read at each start: a later change is there for the next run.
+    sessionEnv.TG_LATER = 'yes';
+    fake.last().exit(0);
+    await startDev();
+    expect((fake.last().spawned.o.env as Record<string, string>).TG_LATER).toBe('yes');
+  });
+
   it('shutdown ends a running process, recorded as stopped by restart', async () => {
-    const { s, run } = await serve();
+    const { s, startDev } = await serve();
+    const run = await startDev();
     await s.close();
     svc = undefined;
     const raw = new DatabaseSync(path.join(base, 'data', 'threadgarden.db'));

@@ -38,7 +38,8 @@ const SCAN_LINE_MAX = 4_096;
 export type ProcessManagerDeps = {
   pty: PtyFactory;
   line: (c: string) => ShellLine;
-  env: Record<string, string | undefined>;
+  /** A process's environment; a function is read again at each start. */
+  env: Record<string, string | undefined> | (() => Record<string, string | undefined>);
   store: ProcessStore;
   platform: NodeJS.Platform;
   emit(e: EventMsg): void;
@@ -311,7 +312,7 @@ export class ProcessManager {
           cwd: runFolder,
           cols: size.cols,
           rows: size.rows,
-          env: this.deps.env,
+          env: typeof this.deps.env === 'function' ? this.deps.env() : this.deps.env,
           scrollbackChars: PROCESS_SCROLLBACK_CHARS,
         },
         {
