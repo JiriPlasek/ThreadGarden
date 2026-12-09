@@ -5,6 +5,7 @@
     SHELL_DEFAULT_SIZE,
     type AwayItem,
     type ImageRef,
+    type ProcessList,
     type ReturnedMessage,
     type ScheduledSend,
   } from '@threadgarden/protocol';
@@ -63,6 +64,7 @@
   import DiffTab from '#lib/components/files/DiffTab.svelte';
   import FilesPanel from '#lib/components/files/FilesPanel.svelte';
   import FileTab from '#lib/components/files/FileTab.svelte';
+  import type { ScriptRunner } from '#lib/files/script-runner.js';
   import ProcessTab from '#lib/components/processes/ProcessTab.svelte';
   import ProcessesPanel from '#lib/components/processes/ProcessesPanel.svelte';
   import { processesUnsupportedText } from '#lib/state/processes.svelte.js';
@@ -1004,6 +1006,7 @@
     sessionId: string;
     any: boolean;
     keys: ReadonlySet<string>;
+    runs: ProcessList['runs'];
   } | null>(null);
   const processesAny = $derived(processInfo?.sessionId === sessionId && processInfo.any);
   $effect(() => {
@@ -1021,6 +1024,7 @@
             sessionId: id,
             any: l.entries.length + l.runs.length > 0,
             keys: new Set(l.runs.map((r) => r.key)),
+            runs: l.runs,
           };
         })
         // No folder, or the machine went away: the button keeps what it showed.
@@ -1035,6 +1039,46 @@
     if (info?.sessionId !== sessionId) return false;
     return scope.processes.running.some((r) => info.keys.has(r.key));
   });
+
+  /**
+   * The ▶ of a config file's scripts (a file tab): detects them, and starts one
+   * or shows its output. Absent on the phone, an older machine, or one away.
+   */
+  const runner = $derived<ScriptRunner | undefined>(
+    isPhone || !processesSupported || machineAway
+      ? undefined
+      : {
+          detect: (path) => scope.processes.detect(sessionId, path),
+          runningTab: (folder, file, name) => {
+            const info = processInfo;
+            if (info?.sessionId !== sessionId) return undefined;
+            const r = info.runs.find(
+              (x) =>
+                x.folder === folder &&
+                x.entry.kind === 'script' &&
+                x.entry.file === file &&
+                x.entry.name === name &&
+                scope.processes.runs.some((k) => k.runId === x.runId && k.state !== 'ended'),
+            );
+            return r && { kind: 'process', key: r.key, name: r.name, folder, entry: r.entry };
+          },
+          run: async (folder, file, name) => {
+            const entry = { kind: 'script', file, name } as const;
+            const here = runner?.runningTab(folder, file, name);
+            if (here) {
+              openTab(here);
+              return null;
+            }
+            try {
+              const run = await scope.processes.start(sessionId, folder, entry, SHELL_DEFAULT_SIZE);
+              openTab({ kind: 'process', key: run.key, name: run.name, folder, entry: run.entry });
+              return null;
+            } catch (err) {
+              return err instanceof Error ? err.message : String(err);
+            }
+          },
+        },
+  );
 
   const onWindowKey = (e: KeyboardEvent): void => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return;
@@ -1507,6 +1551,7 @@
           focused={() => !tabs.inUnfocusedPane(ref) && workspace.active === id}
           onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
           onDefinition={isPhone ? undefined : goToDefinition}
+          {runner}
           onBack={goBack}
           onForward={goForward}
         />

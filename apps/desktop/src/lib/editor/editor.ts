@@ -13,6 +13,7 @@ import {
   search,
   searchKeymap,
 } from '@codemirror/search';
+import { runGutter, type RunMark } from './run-gutter';
 import { Compartment, EditorState, Prec, Text, type Extension } from '@codemirror/state';
 import type { FileBlame } from '@threadgarden/protocol';
 import {
@@ -60,6 +61,7 @@ const handlersSlot = new Compartment();
 const labelSlot = new Compartment();
 const blameInlineSlot = new Compartment();
 const blameGutterSlot = new Compartment();
+const runGutterSlot = new Compartment();
 
 export type EditorOptions = {
   parent: HTMLElement;
@@ -89,6 +91,8 @@ export type EditorOptions = {
   onCursor: (line: number, column: number) => void;
   /** Add to chat (Alt+K, ⌥⌘K on macOS): the tab takes `selectedLines`. */
   onAddToChat?: () => void;
+  /** A ▶ in the gutter was clicked (a script of package.json and the like), with its name. */
+  onRun?: (name: string) => void;
   /** Go to definition (F12, Ctrl/⌘-click) of the name at a 1-based line and column. */
   onDefinition?: (line: number, column: number) => void;
   /** Back and forward through the jumps (Alt+←/→; Ctrl+- and Ctrl+Shift+- on macOS). */
@@ -122,6 +126,8 @@ export type EditorHandle = {
   setBlame: (blame: FileBlame | null, base: string) => void;
   setBlameInline: (on: boolean) => void;
   setBlameGutter: (on: boolean) => void;
+  /** The ▶ buttons of a config file's scripts (none: no gutter). */
+  setRunMarks: (marks: RunMark[]) => void;
   openSearch: () => void;
   gotoLine: () => void;
   focus: () => void;
@@ -190,6 +196,9 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
   let blame: { data: FileBlame; base: string } | null = null;
   const inlineOf = (on: boolean): Extension => (on ? blameInline() : []);
   const gutterOf = (on: boolean): Extension => (on ? blameGutter() : []);
+  let runMarks: RunMark[] = [];
+  const runGutterOf = (marks: RunMark[]): Extension =>
+    runGutter(marks, (name) => callbacks.onRun?.(name));
 
   // The text on disk as CodeMirror text, rebuilt only when it changed (a save).
   let baseString: string | null = null;
@@ -263,6 +272,7 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
     EditorState.create({
       doc: text,
       extensions: [
+        runGutterSlot.of(runGutterOf(runMarks)),
         // Before the line numbers: its gutter goes left of them.
         blameGutterSlot.of(gutterOf(blameGutterOn)),
         basics(),
@@ -299,6 +309,7 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         labelSlot.reconfigure(labelOf(o.name, o.readOnly)),
         blameInlineSlot.reconfigure(inlineOf(inline)),
         blameGutterSlot.reconfigure(gutterOf(blameGutterOn)),
+        runGutterSlot.reconfigure(runGutterOf(runMarks)),
       ],
     });
   }
@@ -380,6 +391,10 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
       blameGutterOn = on;
       view.dispatch({ effects: blameGutterSlot.reconfigure(gutterOf(on)) });
     },
+    setRunMarks: (marks) => {
+      runMarks = marks;
+      view.dispatch({ effects: runGutterSlot.reconfigure(runGutterOf(marks)) });
+    },
     openSearch: () => {
       openSearchPanel(view);
     },
@@ -406,6 +421,7 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
         onSwitcher: () => {},
         onCursor: () => {},
         onAddToChat: undefined,
+        onRun: undefined,
         onDefinition: undefined,
         onBack: undefined,
         onForward: undefined,
