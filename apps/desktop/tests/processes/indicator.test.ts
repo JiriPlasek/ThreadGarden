@@ -161,6 +161,39 @@ describe('the processes indicator', () => {
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Processes' })).toBeNull());
   });
 
+  it("a worktree's run, beside its repository, opens the worktree's chat and names the project", async () => {
+    const env = await setup((s) => {
+      s.handlers['processes.all'] = () => ({ runs: [run({ runFolder: '/work/alpha-wt/feat' })] });
+      s.handlers['projects.list'] = () => [project('p1', 'alpha')];
+      // The service lists a worktree's chats under its repository's project.
+      s.handlers['sessions.list'] = (p: unknown) =>
+        (p as { place: { kind: string } }).place.kind === 'active'
+          ? {
+              items: [
+                summary('main', { cwd: '/work/alpha', lastActivity: 9_000 }),
+                summary('wt', { cwd: '/work/alpha-wt/feat', lastActivity: 5_000 }),
+              ],
+            }
+          : { items: [] };
+    });
+    await waitFor(() => expect(env.app.places.projects).toHaveLength(1));
+    const openTab = vi.spyOn(env.app.tabs, 'openTab');
+    render(ProcessesIndicator, { context: env.context });
+    const u = user();
+    const list = await openList(u, '▶ 1 process');
+    const row = within(list).getAllByRole('listitem')[0]!;
+    await waitFor(() => expect(row.textContent).toContain('alpha'));
+    expect(row.textContent).not.toContain('feat');
+    await u.click(within(list).getByRole('button', { name: /^dev/ }));
+    await waitFor(() =>
+      expect(openTab).toHaveBeenCalledWith({ machineId: LOCAL, sessionId: 'wt' }),
+    );
+    expect(env.app.workspaces.of(`${LOCAL}/wt`).tabs).toContainEqual(
+      expect.objectContaining({ id: 'process:k1', folder: '' }),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('with no chat of its folder, a row shows the output in a dialog', async () => {
     const env = await setup((s) => {
       s.handlers['processes.all'] = () => ({ runs: [run({ runFolder: '/elsewhere' })] });

@@ -10,7 +10,8 @@
   import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
   import SquareIcon from '@lucide/svelte/icons/square';
   import XIcon from '@lucide/svelte/icons/x';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import { relativeTime } from '#lib/format/time.js';
   import { isPhone } from '#lib/native.js';
@@ -20,7 +21,7 @@
   import { chatKey } from '#lib/state/refs.js';
   import type { MachineScope } from '#lib/state/scope.js';
   import { cn } from '#lib/utils.js';
-  import { folderIn, newestChatFor, projectOfRun } from './run-chat';
+  import { folderIn, placeOfRun, projectOfRun } from './run-chat';
 
   /**
    * Every process of the connected machines (the bottom strip's popover, the
@@ -28,6 +29,8 @@
    * ended, port; ⟳ and ■ for a running one, ✕ for a finished one. A row
    * opens the newest chat whose folder holds the run's, its output tab in
    * front (`onOpened` then); with no such chat, `onShowOutput` shows it.
+   * The project is the one of the run's chats (`placeOfRun`): a worktree's
+   * is its repository's, though no project folder holds it.
    */
   let {
     onOpened,
@@ -68,11 +71,30 @@
     return () => clearInterval(tick);
   });
 
-  const projectName = (r: Row): string => {
-    const p = projectOfRun(r.scope.places.projects, r.run.runFolder, r.windows);
-    if (p) return p.displayName;
-    return r.run.runFolder.split(/[\\/]/).filter(Boolean).at(-1) ?? r.run.runFolder;
-  };
+  const placeKey = (r: Row): string => `${r.scope.machineId}\n${r.run.runFolder}`;
+  /** Project names found by a run's chats (a run folder no project folder holds); null: none. */
+  const resolved = new SvelteMap<string, string | null>();
+
+  // A run folder no project folder holds (a worktree beside its repository):
+  // its project is found by its chats, once per folder while the list shows.
+  $effect(() => {
+    for (const r of rows) {
+      const key = placeKey(r);
+      if (resolved.has(key)) continue;
+      if (projectOfRun(r.scope.places.projects, r.run.runFolder, r.windows)) continue;
+      untrack(() => resolved.set(key, null));
+      void placeOfRun(r.scope, r.run.runFolder, r.windows).then(
+        (p) => p.project && resolved.set(key, p.project.displayName),
+        () => {},
+      );
+    }
+  });
+
+  const projectName = (r: Row): string =>
+    resolved.get(placeKey(r)) ??
+    projectOfRun(r.scope.places.projects, r.run.runFolder, r.windows)?.displayName ??
+    r.run.runFolder.split(/[\\/]/).filter(Boolean).at(-1) ??
+    r.run.runFolder;
 
   /** A running run's uptime ("40s", "12m", "3h"), or how a finished one ended. */
   const detail = (run: ProcessRun): string => {
@@ -102,7 +124,8 @@
     if (opening !== null) return;
     opening = r.run.runId;
     void act(async () => {
-      const chat = await newestChatFor(r.scope, r.run.runFolder, r.windows);
+      const { chat, project } = await placeOfRun(r.scope, r.run.runFolder, r.windows);
+      if (project) resolved.set(placeKey(r), project.displayName);
       if (!chat) {
         onShowOutput({ machineId: r.scope.machineId, run: r.run });
         return;
