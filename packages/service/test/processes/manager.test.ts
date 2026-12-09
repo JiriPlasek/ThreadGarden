@@ -259,6 +259,48 @@ describe('ProcessManager output', () => {
     expect(m.view(run.runId)).toMatchObject({ output: 'one\r\ntwo\r\nthree\r\n', offset: 0 });
   });
 
+  it('hooks a connection once however many watchers and runs it views', async () => {
+    const { m, pty } = setup();
+    const dev = await m.start(chat, '', DEV, SIZE);
+    const devPty = pty.last();
+    const build = await m.start(
+      chat,
+      '',
+      { kind: 'script', file: 'package.json', name: 'build' },
+      SIZE,
+    );
+    const buildPty = pty.last();
+    const closes: (() => void)[] = [];
+    const got: EventMsg[] = [];
+    // A fresh Watcher per call, as a handler builds one from its ctx each time.
+    const fresh = (): Watcher => ({
+      clientId: 'C',
+      send: (e) => got.push(e),
+      onClose: (cb) => closes.push(cb),
+    });
+    m.view(dev.runId, fresh());
+    m.view(dev.runId, fresh());
+    m.view(build.runId, fresh());
+    m.unwatch(dev.runId, 'C');
+    m.view(dev.runId, fresh());
+    expect(closes).toHaveLength(1);
+
+    devPty.emit('a\r\n');
+    buildPty.emit('b\r\n');
+    vi.advanceTimersByTime(50);
+    expect(got).toHaveLength(2);
+
+    closes[0]!();
+    devPty.emit('c\r\n');
+    buildPty.emit('d\r\n');
+    vi.advanceTimersByTime(50);
+    expect(got).toHaveLength(2);
+
+    // After the close, the same id watching again is hooked again.
+    m.view(dev.runId, fresh());
+    expect(closes).toHaveLength(2);
+  });
+
   it('input and resize reach the PTY; an ended run refuses them', async () => {
     const { m, pty, store } = setup();
     const run = await m.start(chat, '', DEV, SIZE);

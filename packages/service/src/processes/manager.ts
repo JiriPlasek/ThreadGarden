@@ -82,6 +82,8 @@ export class ProcessManager {
   private readonly byKey = new Map<string, Live>();
   private readonly byId = new Map<string, Live>();
   private readonly starting = new Map<string, Promise<ProcessRun>>();
+  /** Connections whose close is hooked (`Watcher.onClose`), by client id. */
+  private readonly hooked = new Set<string>();
   private readonly killTree: KillTreeEnv;
   private closing = false;
 
@@ -208,13 +210,14 @@ export class ProcessManager {
   view(runId: string, watcher?: Watcher): ProcessView {
     const live = this.get(runId);
     if (watcher) {
-      const had = live.watchers.get(watcher.clientId);
-      live.watchers.set(watcher.clientId, watcher);
-      if (had !== watcher) {
+      const { clientId } = watcher;
+      live.watchers.set(clientId, watcher);
+      // Once per connection, holding only its id: a fresh Watcher per call never adds listeners.
+      if (!this.hooked.has(clientId)) {
+        this.hooked.add(clientId);
         watcher.onClose(() => {
-          if (live.watchers.get(watcher.clientId) === watcher) {
-            live.watchers.delete(watcher.clientId);
-          }
+          this.hooked.delete(clientId);
+          for (const l of this.byKey.values()) l.watchers.delete(clientId);
         });
       }
     }
