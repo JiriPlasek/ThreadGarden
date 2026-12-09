@@ -1,11 +1,20 @@
-import type { ProcessRun } from '@threadgarden/protocol';
+import { PROCESSES_CAPABILITY, type ProcessRun } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
 import ProcessesIndicator from '../../src/lib/components/processes/ProcessesIndicator.svelte';
 import { folderIn } from '../../src/lib/components/processes/run-chat';
-import { LOCAL, M1, project, setup, setupTwoMachines, summary } from '../layout/harness';
+import {
+  advertise,
+  LOCAL,
+  M1,
+  project,
+  setup as setupAny,
+  setupTwoMachines as setupTwoAny,
+  summary,
+} from '../layout/harness';
+import type { FakeServer } from '../service/fake-ws';
 
 vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
 vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
@@ -13,6 +22,21 @@ vi.mock('@xterm/addon-fit', () => import('../chat/fake-xterm'));
 vi.setConfig({ testTimeout: 15_000 });
 
 const ENTRY = { kind: 'script', file: 'package.json', name: 'dev' } as const;
+
+/** The harness's machines, running processes (the app asks only those). */
+const withProcesses =
+  (configure?: (s: FakeServer) => void) =>
+  (s: FakeServer): void => {
+    advertise(s, PROCESSES_CAPABILITY);
+    configure?.(s);
+  };
+const setup = (configure?: (s: FakeServer) => void) => setupAny(withProcesses(configure));
+const setupTwoMachines = (o: NonNullable<Parameters<typeof setupTwoAny>[0]> = {}) =>
+  setupTwoAny({
+    ...o,
+    configure: withProcesses(o.configure),
+    configureRemote: withProcesses(o.configureRemote),
+  });
 
 const run = (over: Partial<ProcessRun> = {}): ProcessRun => ({
   runId: 'r1',
@@ -78,6 +102,22 @@ describe('the processes indicator', () => {
     await waitFor(() =>
       expect(params(env.server.calls('processes.dismiss'))).toEqual([{ runId: 'r1' }]),
     );
+  });
+
+  it('a crashed run started again: one row, no longer red', async () => {
+    const env = await setup((s) => {
+      s.handlers['processes.all'] = () => ({ runs: [failedRun()] });
+    });
+    render(ProcessesIndicator, { context: env.context });
+    const pill = await screen.findByRole('button', { name: '▶ 1 process' });
+    expect(pill.dataset.failed).toBe('true');
+    // Start again: the service drops the crashed run and says only that the new one runs.
+    env.server.push('process.run', run({ runId: 'r2', startedAt: Date.now() }));
+    await waitFor(() => expect(pill.dataset.failed).toBeUndefined());
+    expect(pill.textContent).toBe('▶ 1 process');
+    const list = await openList(user(), '▶ 1 process');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(list).getByRole('button', { name: 'Stop dev' })).toBeTruthy();
   });
 
   it('renders nothing with no runs, or only quietly ended ones', async () => {

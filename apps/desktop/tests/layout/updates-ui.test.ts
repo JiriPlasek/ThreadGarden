@@ -1,20 +1,20 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import type { ProcessRun, ScheduledSend } from '@threadgarden/protocol';
+import { PROCESSES_CAPABILITY, type ProcessRun, type ScheduledSend } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import UpdateNotice from '../../src/lib/components/UpdateNotice.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import * as native from '../../src/lib/native';
 import type { MachineChat } from '../../src/lib/state/merged-list.svelte';
 import { showCategory } from '../settings/category';
-import { LOCAL, setup, summary } from './harness';
+import { advertise, LOCAL, setup, summary } from './harness';
 
 const chat = (sessionId: string, title: string, machineId = LOCAL): MachineChat =>
   ({ ...summary(sessionId, { title, live: true, status: 'working' }), machineId }) as MachineChat;
 
-/** An app whose updater has found `version`. */
+/** An app whose updater has found `version` (This PC runs processes). */
 const withUpdate = async (version = '0.3.1', kind: native.InstallKind = 'windows') => {
-  const env = await setup();
+  const env = await setup((s) => advertise(s, PROCESSES_CAPABILITY));
   env.app.updates.kind = kind;
   env.app.updates.current = '0.3.0';
   env.app.updates.available = { version, notes: null };

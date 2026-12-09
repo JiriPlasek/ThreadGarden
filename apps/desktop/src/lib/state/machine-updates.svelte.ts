@@ -38,10 +38,10 @@ type Versioned = Pick<MachineEntry, 'version' | 'canUpdate'>;
 /** What the card shows while updating; `starting`: pressed, and the machine hasn't answered yet. */
 type Stage = 'starting' | 'turningOn' | UpdateStage;
 
-/** How an update ended. */
 /** What an update would stop: busy counts chats, /loops and processes together. */
 export type MachineBusy = { busy: number; loops: number; processes: number };
 
+/** How an update ended. */
 export type UpdateOutcome = Extract<UpdateStatus, { state: 'done' | 'failed' }>;
 
 /** Which update it is. */

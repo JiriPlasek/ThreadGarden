@@ -1,4 +1,4 @@
-import type { ProcessRun } from '@threadgarden/protocol';
+import { PROCESSES_CAPABILITY, type ProcessRun } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -28,7 +28,9 @@ const run: ProcessRun = {
 
 describe('the processes indicator on the phone', () => {
   it('is a row of the home screen opening the list; a row opens its chat', async () => {
+    // The phone's own core doesn't run processes; the machine does.
     const env = await setupTwoMachines({
+      m1Capabilities: ['remote', PROCESSES_CAPABILITY],
       configureRemote: (s) => {
         s.handlers['processes.all'] = () => ({ runs: [run] });
         s.handlers['projects.list'] = () => [project('p1', 'tg-cli')];

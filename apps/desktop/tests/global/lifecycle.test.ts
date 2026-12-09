@@ -1,11 +1,11 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import type { ProcessRun } from '@threadgarden/protocol';
+import { PROCESSES_CAPABILITY, type ProcessRun } from '@threadgarden/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ServiceBanner from '../../src/lib/components/ServiceBanner.svelte';
 import ServiceDialogs from '../../src/lib/components/ServiceDialogs.svelte';
 import { ServiceClient } from '../../src/lib/service/client';
-import { setup, summary } from '../layout/harness';
+import { advertise, setup, summary } from '../layout/harness';
 import { FakeServer } from '../service/fake-ws';
 
 const native = vi.hoisted(() => {
@@ -118,6 +118,7 @@ describe('tray actions', () => {
     ] as ProcessRun[];
     const { app, context } = await setup((s) => {
       withAgents(s);
+      advertise(s, PROCESSES_CAPABILITY);
       s.handlers['processes.all'] = () => ({ runs });
     });
     const local = app.scopes.local().processes;

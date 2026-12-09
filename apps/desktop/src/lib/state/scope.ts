@@ -92,6 +92,9 @@ export const awayAware = (
   get status() {
     return link.status;
   },
+  get hello() {
+    return link.hello;
+  },
   request: (method, params) =>
     link.status === 'open' && !behindWaiting(method, params, waitsHere)
       ? link.request(method, params)

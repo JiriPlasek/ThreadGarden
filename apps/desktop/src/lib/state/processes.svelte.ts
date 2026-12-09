@@ -1,4 +1,5 @@
 import {
+  PROCESSES_CAPABILITY,
   PROCESS_SCROLLBACK_CHARS,
   type EntryRef,
   type ProcessList,
@@ -37,7 +38,10 @@ export class ProcessesState {
   runs = $state.raw<ProcessRun[]>([]);
   running = $derived(this.runs.filter((r) => r.state !== 'ended'));
   failed = $derived(this.runs.filter(runFailed));
-  /** Bumped when saved commands change or a run comes or goes: panels list again. */
+  /**
+   * Bumped when saved commands change, a run comes or goes, changes state or
+   * finds its port: panels list again (not for a resize).
+   */
   listVersion = $state(0);
 
   private api: Api | null = null;
@@ -48,7 +52,7 @@ export class ProcessesState {
     for (const off of this.offs) off();
     this.api = api;
     this.offs = [
-      api.on('process.run', this.onRun),
+      api.on('process.run', this.upsert),
       api.on('process.output', this.onOutput),
       api.on('processes.changed', () => {
         this.listVersion++;
@@ -63,6 +67,10 @@ export class ProcessesState {
   /** Reads every run again; a machine without processes has none. */
   refresh = async (): Promise<void> => {
     if (!this.api) return;
+    if (!this.supported()) {
+      this.runs = [];
+      return;
+    }
     try {
       this.runs = (await this.api.request('processes.all', {})).runs;
     } catch (err) {
@@ -157,20 +165,44 @@ export class ProcessesState {
     return best;
   };
 
+  /**
+   * The machine's hello lists processes (spec: only those are asked; never
+   * the phone's own core). Unknown without a hello: asked, and an older
+   * service's METHOD_NOT_FOUND still means none.
+   */
+  private supported = (): boolean => {
+    const hello = this.api?.hello;
+    return !hello || !!hello.machine?.capabilities.includes(PROCESSES_CAPABILITY);
+  };
+
   private req = (): Api => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     return this.api;
   };
 
+  /**
+   * Keeps `run`, one per key as the service does: a new run of a key replaces
+   * the older one (started again, restarted), whose output is let go. Bumps
+   * `listVersion` when the run is new, changed state or found its port.
+   */
   private upsert = (run: ProcessRun): void => {
     const i = this.runs.findIndex((r) => r.runId === run.runId);
-    // A late reply must not bring an ended run back to life.
-    if (i >= 0 && this.runs[i]!.state === 'ended' && run.state !== 'ended') return;
-    this.runs = i >= 0 ? this.runs.map((r, j) => (j === i ? run : r)) : [...this.runs, run];
-  };
-
-  private onRun = (run: ProcessRun): void => {
-    this.upsert(run);
+    if (i >= 0) {
+      const was = this.runs[i]!;
+      // A late reply must not bring an ended run back to life.
+      if (was.state === 'ended' && run.state !== 'ended') return;
+      this.runs = this.runs.map((r, j) => (j === i ? run : r));
+      if (was.state !== run.state || (was.port === undefined && run.port !== undefined)) {
+        this.listVersion++;
+      }
+      return;
+    }
+    const same = this.runs.filter((r) => r.key === run.key);
+    // An older run's late news: the service has already replaced it.
+    if (same.some((r) => r.startedAt > run.startedAt)) return;
+    this.runs = [...this.runs.filter((r) => r.key !== run.key), run];
+    // The service forgot those runs with their watches: nothing to unwatch.
+    for (const r of same) this.held.delete(r.runId);
     this.listVersion++;
   };
 

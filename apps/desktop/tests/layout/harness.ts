@@ -91,6 +91,15 @@ export const machineInfo = (
   capabilities,
 });
 
+/** Makes a fake service of the harness list `caps` too in its `hello` (call it in `configure`). */
+export const advertise = (server: FakeServer, ...caps: string[]): void => {
+  const hello = server.handlers.hello!;
+  server.handlers.hello = (p) => {
+    const h = hello(p) as { machine: MachineInfo };
+    return { ...h, machine: { ...h.machine, capabilities: [...h.machine.capabilities, ...caps] } };
+  };
+};
+
 export const pairedMachine = (id: string, name: string): PairedMachine => ({
   id,
   name,
