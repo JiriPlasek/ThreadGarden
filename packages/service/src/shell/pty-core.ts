@@ -212,4 +212,3 @@ export class PtyCore {
     this.deps.onExit(exitCode, reason);
   }
 }
-

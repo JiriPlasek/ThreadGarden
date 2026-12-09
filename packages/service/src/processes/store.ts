@@ -116,9 +116,9 @@ export class ProcessStore {
 
   /** Every kept run; a damaged row is skipped. */
   runs(): ProcessRun[] {
-    const rows = this.raw
-      .prepare('SELECT run_json FROM process_runs ORDER BY at')
-      .all() as { run_json: string }[];
+    const rows = this.raw.prepare('SELECT run_json FROM process_runs ORDER BY at').all() as {
+      run_json: string;
+    }[];
     const out: ProcessRun[] = [];
     for (const r of rows) {
       let json: unknown;

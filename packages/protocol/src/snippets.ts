@@ -115,7 +115,13 @@ const parseOutput = (body: string): OutputSnippet | null => {
   const [name, ...rest] = lines[0]!.split(SEP);
   if (!name || rest.length === 0) return null;
   const folder = rest.length > 1 ? rest.pop()! : '';
-  return { kind: 'output', name, command: rest.join(SEP), folder, text: lines.slice(2, -1).join('\n') };
+  return {
+    kind: 'output',
+    name,
+    command: rest.join(SEP),
+    folder,
+    text: lines.slice(2, -1).join('\n'),
+  };
 };
 
 /** Every well-formed snippet block in `text`, in order. */

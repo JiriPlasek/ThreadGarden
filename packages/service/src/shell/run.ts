@@ -1,8 +1,4 @@
-import {
-  SHELL_SCROLLBACK_CHARS,
-  type EventMsg,
-  type ShellRun,
-} from '@threadgarden/protocol';
+import { SHELL_SCROLLBACK_CHARS, type EventMsg, type ShellRun } from '@threadgarden/protocol';
 import type { Timers } from '../chat/live-session.js';
 import type { PtyFactory } from './pty.js';
 import {
@@ -97,7 +93,8 @@ export class PtyRun {
           this.run.state = 'stopping';
           this.emitRun();
         },
-        onExit: (exitCode, reason) => this.finish(exitCode, reason === 'killed' ? 'session' : reason),
+        onExit: (exitCode, reason) =>
+          this.finish(exitCode, reason === 'killed' ? 'session' : reason),
       },
     );
     this.emitRun();
