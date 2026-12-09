@@ -13,6 +13,14 @@ import { ShellOutput } from './shell-output';
 
 type Held = { count: number; output: ShellOutput; syncing: boolean };
 
+/** A run that exited with a non-zero code: shown in red until dismissed or started again. */
+export const runFailed = (r: ProcessRun): boolean =>
+  r.state === 'ended' &&
+  r.endReason === 'exit' &&
+  r.exitCode !== undefined &&
+  r.exitCode !== null &&
+  r.exitCode !== 0;
+
 /**
  * A machine's processes: every run it knows (kept by `process.run` events),
  * and the output of the runs a view holds (watched while held).
@@ -20,16 +28,7 @@ type Held = { count: number; output: ShellOutput; syncing: boolean };
 export class ProcessesState {
   runs = $state.raw<ProcessRun[]>([]);
   running = $derived(this.runs.filter((r) => r.state !== 'ended'));
-  failed = $derived(
-    this.runs.filter(
-      (r) =>
-        r.state === 'ended' &&
-        r.endReason === 'exit' &&
-        r.exitCode !== undefined &&
-        r.exitCode !== null &&
-        r.exitCode !== 0,
-    ),
-  );
+  failed = $derived(this.runs.filter(runFailed));
   /** Bumped when saved commands change or a run comes or goes: panels list again. */
   listVersion = $state(0);
 

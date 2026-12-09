@@ -52,7 +52,7 @@
   import { shortcut } from '#lib/shortcuts.js';
   import type { ChatState } from '#lib/state/chats.svelte.js';
   import { useApp, useScope } from '#lib/state/context.js';
-  import type { NewTab, Workspace } from '#lib/state/workspaces.svelte.js';
+  import { isPathTab, type NewTab, type Workspace } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
 
   /**
@@ -203,7 +203,7 @@
     const t = workspace.tabs.find((x) => x.id === workspace.active);
     // A git diff's path is the repository's: the tree's is the chat folder's.
     void gitStatus.status;
-    return t && t.kind !== 'chat' ? workspace.chatPathOf(t) : null;
+    return t && isPathTab(t) ? workspace.chatPathOf(t) : null;
   });
 
   const focusRow = async (path: string): Promise<void> => {

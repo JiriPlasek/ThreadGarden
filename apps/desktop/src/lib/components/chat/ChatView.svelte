@@ -50,7 +50,11 @@
   import { ChatMcp } from '#lib/state/mcp.svelte.js';
   import { holdsBack } from '#lib/state/away.svelte.js';
   import { awayRefusal } from '#lib/state/copy-api.js';
-  import { machineAway as isAway, machineNameOf } from '#lib/state/machines.svelte.js';
+  import {
+    machineAway as isAway,
+    machineNameOf,
+    opensLocally,
+  } from '#lib/state/machines.svelte.js';
   import { chatKey, type ChatRef } from '#lib/state/refs.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import ActivityPanel from './ActivityPanel.svelte';
@@ -58,6 +62,7 @@
   import DiffTab from '#lib/components/files/DiffTab.svelte';
   import FilesPanel from '#lib/components/files/FilesPanel.svelte';
   import FileTab from '#lib/components/files/FileTab.svelte';
+  import ProcessTab from '#lib/components/processes/ProcessTab.svelte';
   import GroupView from '#lib/components/layout/GroupView.svelte';
   import LayoutView from '#lib/components/layout/LayoutView.svelte';
   import { TabDrag } from '#lib/layout/tab-drag.svelte.js';
@@ -1178,8 +1183,18 @@
     if (to) showPlace(to);
   };
 
+  /** What a tab's panel is called. */
+  const tabPanelLabel = (t: WorkspaceTab): string =>
+    t.kind === 'chat'
+      ? 'Chat'
+      : t.kind === 'diff'
+        ? `Changes to ${t.path}`
+        : t.kind === 'process'
+          ? `Output of ${t.name}`
+          : t.path;
+
   /**
-   * Add to chat (a file or diff tab): the lines become a badge in this chat's
+   * Add to chat (a file, diff or process tab): the lines become a badge in this chat's
    * composer, and the chat comes forward with the focus in its box.
    */
   const addToChat = async (snippet: ChatSnippet): Promise<void> => {
@@ -1427,6 +1442,17 @@
           onAddToChat={readOnly ? undefined : (s) => void addToChat(s)}
         />
       {/if}
+    {:else if t.kind === 'process'}
+      <ProcessTab
+        {scope}
+        {sessionId}
+        tab={t}
+        {machineName}
+        local={opensLocally(machines, scope.machineId)}
+        onAddToChat={(s) => {
+          if (!readOnly) void addToChat(s);
+        }}
+      />
     {/if}
   {/snippet}
   <!-- The chat itself: its messages and composer (the chat tab's view). -->
@@ -1857,11 +1883,7 @@
               <div
                 role="tabpanel"
                 id={panelOf(g)}
-                aria-label={t.kind === 'chat'
-                  ? 'Chat'
-                  : t.kind === 'diff'
-                    ? `Changes to ${t.path}`
-                    : t.path}
+                aria-label={tabPanelLabel(t)}
                 tabindex="-1"
                 data-focused={(grouped && focused) || undefined}
                 class="relative flex min-h-0 min-w-0 flex-1 flex-col outline-none"
@@ -1884,7 +1906,7 @@
         class="flex min-h-0 min-w-0 flex-1 flex-col"
         id={tabPanelId}
         role="tabpanel"
-        aria-label={activeTab.kind === 'chat' ? 'Chat' : activeTab.path}
+        aria-label={tabPanelLabel(activeTab)}
       >
         {#key activeTab.id}
           {@render tabContent(activeTab)}

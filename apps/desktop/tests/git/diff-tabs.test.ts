@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { diffSourceText, isGitSource } from '../../src/lib/files/diff-source';
 import { GitDiffDoc } from '../../src/lib/git/git-diff-doc.svelte';
 import { GitStatuses, gitStatuses } from '../../src/lib/git/git-status.svelte';
-import { WORKSPACES_KEY, WorkspacesState, gitDiffTab } from '../../src/lib/state/workspaces.svelte';
+import {
+  WORKSPACES_KEY,
+  WorkspacesState,
+  gitDiffTab,
+  isPathTab,
+} from '../../src/lib/state/workspaces.svelte';
 import { fakeApi } from '../files/fake-api';
 import { GitStub } from './stub';
 
@@ -205,7 +210,7 @@ describe('git diff tabs in a chat workspace', () => {
     w.openGitDiff({ path: 'app/src/a.ts', source: 'git:staged' });
     w.openGitDiff({ path: 'lib/b.ts', source: 'git:staged' });
     w.open({ kind: 'file', path: 'src/a.ts' });
-    const paths = w.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [w.chatPathOf(t)]));
+    const paths = w.tabs.flatMap((t) => (isPathTab(t) ? [w.chatPathOf(t)] : []));
     expect(paths).toEqual(['src/a.ts', null, 'src/a.ts']);
     done();
   });

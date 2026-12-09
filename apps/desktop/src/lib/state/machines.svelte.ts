@@ -101,6 +101,28 @@ export const machineNameOf = (machines: Pick<MachinesState, 'get'>, id: string):
   return m ? machineLabel(m) : THIS_PC;
 };
 
+const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|::1|\[::1\])$/i;
+
+/**
+ * Whether `localhost` on machine `id` is this device's, so a process's port
+ * opens in the browser here: This PC (also one not known yet), or a worker in
+ * WSL on this Windows PC (WSL forwards localhost), known by its loopback
+ * address. A WSL worker paired through the PC's network address can't be told
+ * from one on another PC, so its port shows as text.
+ */
+export const opensLocally = (
+  machines: Pick<MachinesState, 'get' | 'local'>,
+  id: string,
+): boolean => {
+  const m = machines.get(id);
+  if (!m || m.local) return true;
+  return (
+    m.info?.host === 'wsl' &&
+    machines.local?.info?.platform === 'win32' &&
+    LOOPBACK.test(m.address.trim())
+  );
+};
+
 /**
  * A paired machine this device isn't connected to (away machine spec): its
  * chats are read from the copy and nothing runs there (ruling R10).
