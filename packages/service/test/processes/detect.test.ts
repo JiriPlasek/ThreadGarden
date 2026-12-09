@@ -85,6 +85,11 @@ describe('package.json', () => {
     expect(names(await detectFile(dir, 'package.json'))).toEqual(['test:unit']);
   });
 
+  it('leaves out a name that starts with a dash', async () => {
+    const dir = tmp({ 'package.json': pretty({ scripts: { '--foo': 'x', '-x': 'y', ok: 'z' } }) });
+    expect(names(await detectFile(dir, 'package.json'))).toEqual(['ok']);
+  });
+
   it('notes a file it cannot read and gives no entries', async () => {
     const dir = tmp({ 'package.json': '{ nope' });
     expect(await detectFile(dir, 'package.json')).toEqual([]);
@@ -107,6 +112,9 @@ describe('SAFE_NAME', () => {
     expect(SAFE_NAME.test('test:unit')).toBe(true);
     expect(SAFE_NAME.test('@scope/x.y+z-1')).toBe(true);
     expect(SAFE_NAME.test('a b')).toBe(false);
+    expect(SAFE_NAME.test('--foo')).toBe(false);
+    expect(SAFE_NAME.test('-x')).toBe(false);
+    expect(SAFE_NAME.test(':x')).toBe(false);
     expect(SAFE_NAME.test('a;b')).toBe(false);
   });
 });
@@ -328,6 +336,27 @@ describe('pyproject.toml', () => {
         line: 20,
       },
     ]);
+  });
+
+  it('does not turn sub-tables of a task into tasks, and skips pdm _', async () => {
+    const dir = tmp({
+      'pyproject.toml': [
+        '[tool.pdm.scripts]',
+        '_ = { env = { A = "1" } }',
+        'start = "x"',
+        '[tool.pdm.scripts.start.env]',
+        'B = "2"',
+        '[tool.poe.tasks.serve]',
+        'cmd = "x"',
+        '[tool.poe.tasks.serve.args]',
+        'port = "p"',
+        '[[tool.poe.tasks.serve.args]]',
+        'name = "q"',
+        '[[tool.poe.tasks.serve.args]]',
+        'name = "r"',
+      ].join('\n'),
+    });
+    expect(names(await detectFile(dir, 'pyproject.toml'))).toEqual(['start', 'serve']);
   });
 
   it('adds [project.scripts] as uv run when uv.lock exists', async () => {

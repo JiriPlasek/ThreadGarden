@@ -14,8 +14,11 @@ import { PROCESS_CONFIG_FILES, type ScriptEntry } from '@threadgarden/protocol';
 
 export type Detected = { entries: ScriptEntry[]; notes: { file: string; message: string }[] };
 
-/** Names are typed into a shell: anything outside this is left out. */
-export const SAFE_NAME = /^[\w@:./+-]+$/;
+/**
+ * Names are typed into a shell: anything outside this is left out. A name
+ * can't start with `-` (or `:`), so it never reaches npm or make as a flag.
+ */
+export const SAFE_NAME = /^[\w@./+][\w@:./+-]*$/;
 
 type ConfigFile = ScriptEntry['file'];
 type Manager = 'pnpm' | 'yarn' | 'bun' | 'npm';
@@ -239,11 +242,17 @@ const parsePyproject = (text: string): Parsed => {
   ];
   for (const { table, key, line } of tomlKeys(text)) {
     for (const [prefix, tag] of groups) {
-      if (key !== '' && table === prefix) items.push({ name: key, line, tag });
-      // `[tool.poe.tasks.fmt]`: a task given as its own table.
+      let name = '';
+      if (key !== '' && table === prefix) name = key;
+      // `[tool.poe.tasks.fmt]`: a task given as its own table. Deeper tables
+      // (`[tool.poe.tasks.fmt.args]`) belong to the task, they aren't tasks.
       else if (key === '' && table.startsWith(`${prefix}.`) && tag !== 'uv') {
-        items.push({ name: table.slice(prefix.length + 1), line, tag });
+        const rest = table.slice(prefix.length + 1);
+        if (!rest.includes('.')) name = rest;
       }
+      // pdm's `_` holds options shared by every script.
+      if (name === '' || (tag === 'pdm' && name === '_')) continue;
+      items.push({ name, line, tag });
     }
   }
   return { items };
