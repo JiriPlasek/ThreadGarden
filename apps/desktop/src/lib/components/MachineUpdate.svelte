@@ -106,16 +106,25 @@
 
   let askOpen = $state(false);
   /** The chats the update would stop, and how many of them hold a /loop. */
-  let stopping = $state({ busy: 0, loops: 0 });
+  let stopping = $state({ busy: 0, loops: 0, processes: 0 });
 
-  /** Chats holding a /loop are named as loops, the rest as chats Claude is working in. */
+  /** Chats holding a /loop are named as loops, the rest as chats Claude is working in; processes come last. */
   const askText = $derived.by(() => {
-    const { busy, loops } = stopping;
-    const working = busy - loops;
+    const { busy, loops, processes } = stopping;
+    // `busy` counts the processes too.
+    const working = busy - loops - processes;
     const loopText = `${loops} ${loops === 1 ? '/loop' : '/loops'} will stop`;
-    if (working <= 0) return `Updating restarts Threadgarden on ${machine.name}. ${loopText}.`;
-    const chats = `Claude is working in ${working} ${working === 1 ? 'chat' : 'chats'} on ${machine.name}. Updating restarts Threadgarden there and stops them.`;
-    return loops > 0 ? `${chats} ${loopText} too.` : chats;
+    const processText = `${processes} ${processes === 1 ? 'process' : 'processes'} will stop too.`;
+    let text: string;
+    if (working > 0) {
+      text = `Claude is working in ${working} ${working === 1 ? 'chat' : 'chats'} on ${machine.name}. Updating restarts Threadgarden there and stops them.`;
+      if (loops > 0) text += ` ${loopText} too.`;
+    } else if (loops > 0) {
+      text = `Updating restarts Threadgarden on ${machine.name}. ${loopText}.`;
+    } else {
+      text = `Updating restarts Threadgarden on ${machine.name}.`;
+    }
+    return processes > 0 ? `${text} ${processText}` : text;
   });
 
   const press = async (): Promise<void> => {

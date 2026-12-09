@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import type { ProcessRun } from '@threadgarden/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ServiceBanner from '../../src/lib/components/ServiceBanner.svelte';
 import ServiceDialogs from '../../src/lib/components/ServiceDialogs.svelte';
@@ -107,6 +108,40 @@ describe('tray actions', () => {
     native.order.length = 0;
     await app.lifecycle.startLocalService();
     expect(native.order).toEqual(['serviceConnection']);
+  });
+
+  it('quit completely and restart name the processes that stop', async () => {
+    let runs = [
+      { runId: 'a', state: 'running' },
+      { runId: 'b', state: 'running' },
+      { runId: 'c', state: 'ended' },
+    ] as ProcessRun[];
+    const { app, context } = await setup((s) => {
+      withAgents(s);
+      s.handlers['processes.all'] = () => ({ runs });
+    });
+    const local = app.scopes.local().processes;
+    await waitFor(() => expect(local.runs).toHaveLength(3));
+    render(ServiceDialogs, { context });
+    await waitFor(() => expect(native.tray.has('quit-all')).toBe(true));
+    native.tray.get('quit-all')!();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('2 processes will stop.');
+    runs = [runs[0]!];
+    await local.refresh();
+    await waitFor(() => expect(dialog.textContent).toContain('1 process will stop.'));
+    app.lifecycle.dialog = 'restart';
+    const restart = await screen.findByRole('alertdialog', { name: /restart the threadgarden/i });
+    expect(restart.textContent).toContain('1 process will stop.');
+  });
+
+  it('names no processes when none run', async () => {
+    const { context } = await setup(withAgents);
+    render(ServiceDialogs, { context });
+    await waitFor(() => expect(native.tray.has('quit-all')).toBe(true));
+    native.tray.get('quit-all')!();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).not.toMatch(/process(es)? will stop/);
   });
 
   it('cancelling quit completely does nothing', async () => {

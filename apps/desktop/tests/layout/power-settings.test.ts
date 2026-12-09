@@ -318,6 +318,11 @@ describe('power setup', () => {
     await waitFor(() => expect(calls.settingsSet).toEqual([{ idleShutdownMinutes: 120 }]));
   });
 
+  it('says running processes keep the machine awake', async () => {
+    const { card } = await start({ stored: CONFIG });
+    expect(await within(card).findByText(/running processes keep .* awake/)).toBeTruthy();
+  });
+
   it('remove clears config, adopt null, keychain', async () => {
     const { card, calls, passwords } = await start({
       stored: CONFIG,

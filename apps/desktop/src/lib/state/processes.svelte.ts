@@ -17,6 +17,10 @@ type Held = { count: number; output: ShellOutput; syncing: boolean };
 export const processesUnsupportedText = (machineName: string): string =>
   `Update Threadgarden on ${machineName} for Processes.`;
 
+/** What stopping This PC's service does to its running processes; empty when none run. */
+export const processesStopText = (running: number): string =>
+  running > 0 ? `${running} ${running === 1 ? 'process' : 'processes'} will stop.` : '';
+
 /** A run that exited with a non-zero code: shown in red until dismissed or started again. */
 export const runFailed = (r: ProcessRun): boolean =>
   r.state === 'ended' &&

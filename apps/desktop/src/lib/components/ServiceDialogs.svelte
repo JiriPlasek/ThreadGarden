@@ -6,6 +6,7 @@
   import { onMachineNames } from '#lib/state/machines.svelte.js';
   import type { MachineChat } from '#lib/state/merged-list.svelte.js';
   import { chatKey, THIS_PC } from '#lib/state/refs.js';
+  import { processesStopText } from '#lib/state/processes.svelte.js';
   import { namesText } from '#lib/state/workspaces.svelte.js';
 
   /**
@@ -17,7 +18,10 @@
    * With paired machines, "Stop all work" stops every connected machine's work
    * and names them; quitting and restarting stop This PC's only, and say so.
    */
-  const { lifecycle, connection, machines, workspaces } = useApp();
+  const { lifecycle, connection, machines, workspaces, scopes } = useApp();
+
+  /** "‹n› processes will stop." for This PC's running processes; empty when none. */
+  const processLine = $derived(processesStopText(scopes.local().processes.running.length));
 
   const onMachines = $derived(onMachineNames(machines));
   const hereOnly = $derived(onMachines.length > 1 ? ` on ${THIS_PC}` : '');
@@ -95,7 +99,7 @@
 <ConfirmDialog
   bind:open={quitAll.get, quitAll.set}
   title="Quit Threadgarden completely?"
-  description={`Stops every chat running in Threadgarden${hereOnly}, then the Threadgarden service, then closes the app. Sessions running in a terminal are not affected.`}
+  description={`Stops every chat running in Threadgarden${hereOnly}, then the Threadgarden service, then closes the app. Sessions running in a terminal are not affected.${processLine && ` ${processLine}`}`}
   confirmLabel="Quit completely"
   destructive
   onConfirm={lifecycle.quitCompletely}
@@ -112,7 +116,7 @@
   title="Restart the Threadgarden service?"
   description={`The service is replaced by the version that comes with this app${
     connection.appVersion ? ` (${connection.appVersion})` : ''
-  }. Every chat running in Threadgarden${hereOnly} is stopped first; you can resume them afterwards.`}
+  }. Every chat running in Threadgarden${hereOnly} is stopped first; you can resume them afterwards.${processLine && ` ${processLine}`}`}
   confirmLabel="Restart service"
   destructive
   onConfirm={lifecycle.restartService}

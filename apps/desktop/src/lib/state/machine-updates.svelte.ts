@@ -39,6 +39,9 @@ type Versioned = Pick<MachineEntry, 'version' | 'canUpdate'>;
 type Stage = 'starting' | 'turningOn' | UpdateStage;
 
 /** How an update ended. */
+/** What an update would stop: busy counts chats, /loops and processes together. */
+export type MachineBusy = { busy: number; loops: number; processes: number };
+
 export type UpdateOutcome = Extract<UpdateStatus, { state: 'done' | 'failed' }>;
 
 /** Which update it is. */
@@ -140,17 +143,14 @@ export class MachineUpdatesState {
    * answers how many, for the owner to confirm with `update`. Null: it started
    * (or there was nothing to start, or it failed, and `outcome` says so).
    */
-  prepare = (id: string): Promise<{ busy: number; loops: number } | null> => this.begin(id, false);
+  prepare = (id: string): Promise<MachineBusy | null> => this.begin(id, false);
 
   /** Starts updating although chats would stop (the owner confirmed). */
   update = async (id: string): Promise<void> => {
     await this.begin(id, true);
   };
 
-  private begin = async (
-    id: string,
-    force: boolean,
-  ): Promise<{ busy: number; loops: number } | null> => {
+  private begin = async (id: string, force: boolean): Promise<MachineBusy | null> => {
     const deps = this.deps;
     const version = this.latest;
     const m = deps?.machines.get(id);
@@ -175,7 +175,8 @@ export class MachineUpdatesState {
       if (fresh.client.status !== 'open') side = await this.openSide(id);
       const answer = await (side ?? fresh.client).request('update.start', { version, force });
       if (gone()) return null;
-      if (!answer.started) return { busy: answer.busy, loops: answer.loops ?? 0 };
+      if (!answer.started)
+        return { busy: answer.busy, loops: answer.loops ?? 0, processes: answer.processes ?? 0 };
       this.stages[id] = 'downloading';
       this.watch(id, { version, from, stage: 'downloading' }, side);
       side = null;
