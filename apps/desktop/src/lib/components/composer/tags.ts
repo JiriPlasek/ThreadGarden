@@ -1,5 +1,6 @@
 import {
   imageTagNumbers,
+  isOutputSnippet,
   pasteLabel,
   pasteLines,
   replaceAttachments,
@@ -356,6 +357,8 @@ export const restoreMessage = (value: string, images: readonly ImageRef[] = []):
   let state = emptyAttachments();
   let text = replaceAttachments(value, (block) => {
     if (block.kind === 'snippet') {
+      // Output snippets get their badge in a later task; until then they stay as text.
+      if (isOutputSnippet(block.snippet)) return wrapSnippet(block.id, block.snippet);
       const placed = placeSnippet(state, block.snippet, block.id);
       state = placed.state;
       return placed.label;
