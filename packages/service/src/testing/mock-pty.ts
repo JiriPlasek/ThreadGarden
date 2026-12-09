@@ -124,6 +124,11 @@ class MockPtyProcess implements PtyProcess {
     } else if (word === 'exit') {
       const code = Number(arg);
       this.end(Number.isInteger(code) ? code : 0);
+    } else if (/^(?:npm|pnpm|yarn|bun) run dev$/.test(command)) {
+      // A dev server (the sample project's `dev`): says where it serves, then runs until Ctrl-C.
+      this.emit(
+        `\r\n  ${GREEN}VITE ready${RESET} in 312 ms\r\n\r\n  ➜  Local: http://localhost:5173/\r\n`,
+      );
     } else if (word === 'ls') {
       this.emit(
         `${BLUE}docs${RESET}  ${BLUE}src${RESET}  package.json  README.md  ${GREEN}run.sh${RESET}\r\n`,
@@ -182,7 +187,9 @@ class MockPtyProcess implements PtyProcess {
 /**
  * The mock's fake terminal, scripted by the command (the shell wrapper's last argument):
  * `sudo …` (password, confirmation, progress bar), `sleep N`, `ignore-int`, `flood`,
- * `exit N`, `ls`; anything else prints `mock: ‹command›`.
+ * `exit N`, `ls`, `npm run dev` (any package manager: a dev server that prints
+ * `VITE ready` and its address, then runs until Ctrl-C); anything else prints
+ * `mock: ‹command›`.
  */
 export const mockPty: PtyFactory = (_file, args) => new MockPtyProcess(args[args.length - 1] ?? '');
 

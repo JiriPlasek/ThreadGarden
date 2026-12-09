@@ -28,3 +28,19 @@ describe('mock PTY: ending a process tree', () => {
     b.kill();
   });
 });
+
+describe('mock PTY: a dev server', () => {
+  it('npm run dev prints where it serves, then runs until Ctrl-C', async () => {
+    const p = spawn('npm run dev');
+    let out = '';
+    const exits: { exitCode: number; signal?: number }[] = [];
+    p.onData((d) => (out += d));
+    p.onExit((e) => exits.push(e));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(out).toContain('VITE ready');
+    expect(out).toContain('➜  Local: http://localhost:5173/');
+    expect(exits).toEqual([]);
+    p.write('\u0003');
+    expect(exits).toEqual([{ exitCode: 130 }]);
+  });
+});

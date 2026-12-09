@@ -123,7 +123,9 @@
  * (never echoed), then `Do you want to continue? [Y/n]`, then draws a coloured
  * progress bar for about 1.5 s (`n` aborts, exit 1); `sleep N` waits N s;
  * `ignore-int` ignores Ctrl-C; `flood` writes 3 MB of numbered lines; `exit N`
- * exits N; `ls` prints coloured names; anything else prints `mock: <command>`.
+ * exits N; `ls` prints coloured names; `npm run dev` prints `VITE ready` and
+ * `➜  Local: http://localhost:5173/`, then runs until Ctrl-C (exit 130);
+ * anything else prints `mock: <command>`.
  * The command's entries are appended without a turn, and the next reply
  * begins `I can see the output of \`! <command>\`.`
  *
@@ -131,7 +133,8 @@
  * same fake terminal, through the real `ProcessManager` (`main.ts` builds it
  * with the PTY above). Stopping one sends Ctrl-C, then ends its "tree"
  * (`mockKillTree`: only the fake process, never a real pid), so `ignore-int`
- * stops too.
+ * stops too. The sample project's `package.json` (below) has `dev` and
+ * `build`, run with npm (no lock file).
  *
  * Files in a chat (protocol 17): This PC's mock (with its 50 projects) makes a
  * real sample project in its temp dir at start, `<temp>/work/proj-47`, and
