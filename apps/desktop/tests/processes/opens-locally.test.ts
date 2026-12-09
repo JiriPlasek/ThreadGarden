@@ -35,19 +35,15 @@ describe('opensLocally', () => {
     expect(opensLocally(state(pc), 'nobody')).toBe(true);
   });
 
-  it('a WSL worker on this Windows PC (a loopback address) does', () => {
-    const wsl = machine({ address: '127.0.0.1', info: info({ host: 'wsl' }) });
+  it('a WSL worker opens locally when This PC is Windows', () => {
+    const wsl = machine({ info: info({ host: 'wsl' }) });
     expect(opensLocally(state(pc, wsl), 'm')).toBe(true);
-    const named = machine({ address: 'localhost', info: info({ host: 'wsl' }) });
-    expect(opensLocally(state(pc, named), 'm')).toBe(true);
   });
 
-  it('another machine, or a WSL worker at a network address, does not', () => {
+  it('another machine, or a WSL worker when This PC is not Windows, does not', () => {
     expect(opensLocally(state(pc, machine({})), 'm')).toBe(false);
-    const far = machine({ info: info({ host: 'wsl' }) });
-    expect(opensLocally(state(pc, far), 'm')).toBe(false);
     const mac = machine({ id: 'pc', local: true, info: info({ platform: 'darwin' }) });
-    const wsl = machine({ address: '127.0.0.1', info: info({ host: 'wsl' }) });
+    const wsl = machine({ info: info({ host: 'wsl' }) });
     expect(opensLocally(state(mac, wsl), 'm')).toBe(false);
   });
 });

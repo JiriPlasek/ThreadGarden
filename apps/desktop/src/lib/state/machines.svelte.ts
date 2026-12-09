@@ -101,14 +101,12 @@ export const machineNameOf = (machines: Pick<MachinesState, 'get'>, id: string):
   return m ? machineLabel(m) : THIS_PC;
 };
 
-const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|::1|\[::1\])$/i;
-
 /**
  * Whether `localhost` on machine `id` is this device's, so a process's port
  * opens in the browser here: This PC (also one not known yet), or a worker in
- * WSL on this Windows PC (WSL forwards localhost), known by its loopback
- * address. A WSL worker paired through the PC's network address can't be told
- * from one on another PC, so its port shows as text.
+ * WSL when This PC is Windows (WSL forwards localhost). A WSL worker on
+ * another Windows PC can't be told apart (workers pair through a network
+ * address), so its link opens here too.
  */
 export const opensLocally = (
   machines: Pick<MachinesState, 'get' | 'local'>,
@@ -116,11 +114,7 @@ export const opensLocally = (
 ): boolean => {
   const m = machines.get(id);
   if (!m || m.local) return true;
-  return (
-    m.info?.host === 'wsl' &&
-    machines.local?.info?.platform === 'win32' &&
-    LOOPBACK.test(m.address.trim())
-  );
+  return m.info?.host === 'wsl' && machines.local?.info?.platform === 'win32';
 };
 
 /**

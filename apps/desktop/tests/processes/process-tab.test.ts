@@ -190,6 +190,34 @@ describe('ProcessTab', () => {
     await waitFor(() => expect(calls('processes.input')).toEqual([{ runId: 'r1', data: 'q' }]));
   });
 
+  it("a run started while the tab showed an ended one is told the tab's size", async () => {
+    const observers: Array<() => void> = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          observers.push(cb);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const ended = run({ state: 'ended', endReason: 'stopped', exitCode: null, endedAt: 1 });
+      const { calls, emit } = await mount([ended]);
+      // The first fit, while nothing runs: not sent.
+      for (const cb of observers) cb();
+      expect(calls('processes.resize')).toEqual([]);
+      // Started elsewhere (the panel, another device).
+      emit('process.run', run({ runId: 'r2', startedAt: Date.now() }));
+      await waitFor(() =>
+        expect(calls('processes.resize')).toEqual([{ runId: 'r2', cols: 80, rows: 24 }]),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('closing the tab only lets go of the output', async () => {
     const { unmount, processes, calls } = await mount([run()]);
     const release = vi.spyOn(processes, 'release');

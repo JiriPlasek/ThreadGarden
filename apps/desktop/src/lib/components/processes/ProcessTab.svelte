@@ -109,6 +109,20 @@
     };
   });
 
+  // A run shown now that is live (started, restarted, known at last) is told the size here,
+  // even the size sent before: a run that wasn't live then never got it.
+  let sizedRun: string | null = null;
+  $effect(() => {
+    const h = term;
+    const id = runId;
+    if (!h || id === null || ended || id === sizedRun) return;
+    sizedRun = id;
+    untrack(() => {
+      h.forgetSize();
+      h.sendSize();
+    });
+  });
+
   // The output of the run shown, held while it is (a restart's new run is held instead).
   $effect(() => {
     const id = runId;
