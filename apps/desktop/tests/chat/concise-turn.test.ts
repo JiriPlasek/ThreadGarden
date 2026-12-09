@@ -104,6 +104,52 @@ describe('grouping', () => {
       ...groupConciseTurns(buildConciseRows([user('x'), text('y')], []), streamed.keys).keys.keys(),
     ]).toEqual(['x', 'y']);
   });
+
+  it('puts the line that ends a turn below its box, where scrolling the box never hides it', () => {
+    const end = (id: string, ts: number): ChatItem => ({ kind: 'result', id, isError: false, ts });
+    const { rows } = groupConciseTurns(
+      buildConciseRows(
+        [
+          user('u1', 'q1', { ts: 1 }),
+          text('a1'),
+          end('r1', 2),
+          user('u2', 'q2', { ts: 3 }),
+          end('r2', 4),
+          user('u3', 'q3', { ts: 5 }),
+          text('a3'),
+          end('r3', 6),
+          // A notification started another turn, still running: that end stays in the box.
+          text('a4'),
+        ],
+        [],
+      ),
+    );
+    expect(keysOf(rows)).toEqual([
+      'u1',
+      'concise-turn:u1=[a1]',
+      'r1',
+      // A turn with nothing but its end has no box.
+      'u2',
+      'r2',
+      'u3',
+      'concise-turn:u3=[a3,r3,a4]',
+    ]);
+    // A task that finished after the turn stays in the box, above the end line.
+    const row = (it: ChatItem) => ({
+      kind: 'item' as const,
+      key: it.id,
+      item: it,
+      itemIds: [it.id],
+    });
+    const summary = {
+      kind: 'taskSummary' as const,
+      key: 'task-summary:tu-x',
+      task: { id: 'x', description: 'Check', status: 'completed' as const, summary: '' },
+      itemIds: [],
+    };
+    const later = groupConciseTurns([row(user('u1')), row(text('a1')), row(end('r1', 2)), summary]);
+    expect(keysOf(later.rows)).toEqual(['u1', 'concise-turn:u1=[a1,task-summary:tu-x]', 'r1']);
+  });
 });
 
 const reply = (key: string, itemIds: readonly string[] = [key]) => ({ key, itemIds });

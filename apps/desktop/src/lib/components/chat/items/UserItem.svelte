@@ -2,6 +2,7 @@
   import type { ChatItem } from '@threadgarden/protocol';
   import GitForkIcon from '@lucide/svelte/icons/git-fork';
   import { imageCountText } from '#lib/format/images.js';
+  import { finishedAt, fullTime } from '#lib/format/time.js';
   import { isThreadgardenNote } from '#lib/move/note.js';
   import { chatActions } from '../context';
   import UserText from './UserText.svelte';
@@ -15,7 +16,9 @@
    * A message read from an away machine's copy has no images, only how many
    * it had (`imageCount`), which is said instead. Attachments a tag in the text
    * stands for get tiles; images without one (sent from a terminal, say) have nothing
-   * else showing them, so they stay large.
+   * else showing them, so they stay large. A top-level message says below it
+   * when it was sent, as the turn's end line says when it finished; a history
+   * message saved without a time says nothing.
    */
   let {
     item,
@@ -40,6 +43,8 @@
   const untagged = $derived(untaggedImages(display, item.images ?? []));
   const long = $derived(display.length > LONG);
   const fromThreadgarden = $derived(isThreadgardenNote(item.text));
+  /** "6:04 AM" (with the day when it was not today); empty for nested or untimed messages. */
+  const sentAt = $derived(nested || item.ts === undefined ? '' : finishedAt(item.ts));
   const forkLabel = $derived(
     actions.agentName === 'Codex'
       ? 'Fork through this completed turn (includes its reply)'
@@ -101,3 +106,11 @@
     </button>
   {/if}
 </div>
+{#if sentAt && item.ts !== undefined}
+  <time
+    class="text-muted-foreground mt-0.5 block text-right text-[0.6875rem]"
+    datetime={new Date(item.ts).toISOString()}
+    title={fullTime(item.ts)}
+    data-sent-at>{sentAt}</time
+  >
+{/if}

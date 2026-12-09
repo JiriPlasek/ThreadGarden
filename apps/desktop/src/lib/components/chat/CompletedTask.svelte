@@ -1,12 +1,14 @@
 <script lang="ts">
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import type { CompletedTaskSummary } from './concise';
+  import { finishedAt, fullTime } from '#lib/format/time.js';
   import { elapsed, tokens } from './format';
   import TaskStatusIcon from './TaskStatusIcon.svelte';
 
   /**
-   * A finished subagent or background task in Turns: one line with its outcome,
-   * opening to its summary. `open` comes from the list's memory, so it stays
+   * A finished subagent or background task in Turns: one line with its outcome
+   * and when it ended (as a turn's end line says it), opening to its summary.
+   * `open` comes from the list's memory, so it stays
    * as left when the row is scrolled out of its box and back.
    */
   let {
@@ -18,6 +20,9 @@
     open?: boolean;
     onToggle?: (open: boolean) => void;
   } = $props();
+
+  /** "6:04 AM" (with the day when it was not today); empty when its end is unknown. */
+  const ended = $derived(task.endedAt === undefined ? '' : finishedAt(task.endedAt));
 </script>
 
 <details
@@ -49,6 +54,10 @@
         · {tokens(task.tokens)} tokens{/if}
       {#if task.model}
         · {task.model}{/if}
+      {#if ended}
+        · <time datetime={new Date(task.endedAt!).toISOString()} title={fullTime(task.endedAt!)}
+          >{ended}</time
+        >{/if}
     </span>
   </summary>
   {#if task.summary && task.summary !== task.description}

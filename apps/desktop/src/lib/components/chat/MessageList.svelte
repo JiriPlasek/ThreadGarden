@@ -315,7 +315,8 @@
     const it = row.item;
     switch (it.kind) {
       case 'user':
-        return userHeight(it.text);
+        // And the line below it that says when it was sent.
+        return userHeight(it.text) + (it.ts === undefined ? 0 : 18);
       case 'assistantText':
         return 32 + 21 * Math.min(120, Math.ceil(it.markdown.length / 110));
       case 'todo':
