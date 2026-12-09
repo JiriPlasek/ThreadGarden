@@ -29,7 +29,9 @@
    * A process's output tab (spec "The output tab"): its header, a terminal
    * filling the tab (typing goes to the running process), and handing output
    * to Claude. It shows the newest run of its process: after a restart, the
-   * new one. Closing it lets go of the output; the process runs on.
+   * new one. Closing it lets go of the output; the process runs on. Shown
+   * outside a chat (`sessionId` null: the processes indicator's dialog), it
+   * has no Start again and nothing to add output to.
    */
   let {
     scope,
@@ -40,12 +42,14 @@
     onAddToChat,
   }: {
     scope: MachineScope;
-    sessionId: string;
+    /** The chat it's a tab of; null outside a chat. */
+    sessionId: string | null;
     tab: ProcessTabSpec;
     machineName: string;
     /** The machine's localhost is this device's (This PC, or its WSL worker): the port opens here. */
     local: boolean;
-    onAddToChat: (s: OutputSnippet) => void;
+    /** Absent outside a chat: no Add to chat. */
+    onAddToChat?: (s: OutputSnippet) => void;
   } = $props();
 
   const { machines } = useApp();
@@ -181,12 +185,13 @@
     if (r) void act(() => processes.restart(r.runId, size()));
   };
   const startAgain = (): void => {
-    void act(() => processes.start(sessionId, tab.folder, tab.entry, size()));
+    const id = sessionId;
+    if (id !== null) void act(() => processes.start(id, tab.folder, tab.entry, size()));
   };
 
   /** Text for Claude: what the terminal shows, without escapes or blank lines at the end. */
   const add = (text: string): void => {
-    if (!text) return;
+    if (!text || !onAddToChat) return;
     onAddToChat({
       kind: 'output',
       name: run?.name ?? tab.name,
@@ -261,19 +266,21 @@
       {/if}
     </span>
     <div class="flex shrink-0 items-center gap-0.5">
-      {#if isPhone}
+      {#if isPhone && onAddToChat}
         <!-- The phone has no right-click or keys: Add to chat is a button. -->
         <IconButton label="Add to chat" disabled={!term} onclick={addSelection}>
           <MessageSquarePlusIcon />
         </IconButton>
       {/if}
       {#if ended}
-        <button
-          type="button"
-          class="hover:bg-muted rounded border px-2 py-0.5 disabled:opacity-60"
-          disabled={busy}
-          onclick={startAgain}>Start again</button
-        >
+        {#if sessionId !== null}
+          <button
+            type="button"
+            class="hover:bg-muted rounded border px-2 py-0.5 disabled:opacity-60"
+            disabled={busy}
+            onclick={startAgain}>Start again</button
+          >
+        {/if}
       {:else}
         <IconButton label="Restart" disabled={busy} onclick={restart}>
           <RotateCwIcon />
@@ -286,12 +293,14 @@
           <SquareIcon />
         </IconButton>
       {/if}
-      <button
-        type="button"
-        class="hover:bg-muted rounded border px-2 py-0.5 disabled:opacity-60"
-        disabled={!output}
-        onclick={addRecent}>Add recent output</button
-      >
+      {#if onAddToChat}
+        <button
+          type="button"
+          class="hover:bg-muted rounded border px-2 py-0.5 disabled:opacity-60"
+          disabled={!output}
+          onclick={addRecent}>Add recent output</button
+        >
+      {/if}
     </div>
   </div>
   {#if problem}
@@ -299,7 +308,7 @@
       {problem}
     </div>
   {/if}
-  <EditorMenu onAddToChat={addSelection} onCopy={copySelection}>
+  <EditorMenu onAddToChat={onAddToChat ? addSelection : undefined} onCopy={copySelection}>
     <div
       bind:this={host}
       class="bg-background min-h-0 flex-1 overflow-hidden p-1"

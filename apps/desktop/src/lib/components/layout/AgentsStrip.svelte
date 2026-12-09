@@ -15,6 +15,7 @@
   import StatusIcon, { statusLabel } from './StatusIcon.svelte';
   import UsageMeter from './UsageMeter.svelte';
   import UpdateNotice from '#lib/components/UpdateNotice.svelte';
+  import ProcessesIndicator from '#lib/components/processes/ProcessesIndicator.svelte';
 
   /**
    * Bottom strip (spec §6.1, Ruling R21): every live Threadgarden chat and every active
@@ -30,6 +31,7 @@
    * wins and new chips join at the end (`AgentsState.moveBefore`).
    * Each chip clips its own content: its title gives way, the machine and
    * project names keep capped widths, the badges and icons always fit.
+   * "▶ N processes" (`ProcessesIndicator`) sits before the usage meter.
    */
   const { agents, tabs, scopes, machines } = useApp();
   const local = scopes.local();
@@ -113,6 +115,7 @@
     </ul>
   {/if}
   <UpdateNotice />
+  <ProcessesIndicator />
   <UsageMeter />
   <Button
     variant="ghost"
