@@ -29,12 +29,16 @@ export const registerProcessHandlers = (router: Router, deps: ProcessHandlerDeps
   };
 
   /** A native PTY failure means the process is gone; its message never reaches the client. */
+  const ended = (err: unknown): ServiceError =>
+    err instanceof ServiceError
+      ? err
+      : new ServiceError(PROCESS_ERRORS.notRunning, 'The process has ended.');
+
   const native = (act: () => void): Record<string, never> => {
     try {
       act();
     } catch (err) {
-      if (err instanceof ServiceError) throw err;
-      throw new ServiceError(PROCESS_ERRORS.notRunning, 'The process has ended.');
+      throw ended(err);
     }
     return {};
   };
@@ -52,8 +56,11 @@ export const registerProcessHandlers = (router: Router, deps: ProcessHandlerDeps
     native(() => manager.resize(p.runId, { cols: p.cols, rows: p.rows })),
   );
   router.register('processes.stop', async (p) => native(() => manager.stop(p.runId)));
-  router.register('processes.restart', async (p) =>
-    manager.restart(p.runId, { cols: p.cols, rows: p.rows }),
+  // Its Ctrl+C writes to the PTY as stop's does.
+  router.register('processes.restart', (p) =>
+    manager.restart(p.runId, { cols: p.cols, rows: p.rows }).catch((err: unknown) => {
+      throw ended(err);
+    }),
   );
   router.register('processes.dismiss', async (p) => {
     manager.dismiss(p.runId);

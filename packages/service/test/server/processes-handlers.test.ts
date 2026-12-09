@@ -60,7 +60,8 @@ const setup = () => {
     killTree: { platform: 'linux', signal: () => {}, run: () => {} },
     newId: () => `run-${++n}`,
   });
-  const router = new Router({ error: () => {} });
+  const logged: string[] = [];
+  const router = new Router({ error: (msg) => void logged.push(msg) });
   registerProcessHandlers(router, {
     manager,
     cwdOf: async (id) => (id === 'chat1' ? chat : id === 'nofolder' ? null : undefined),
@@ -75,7 +76,7 @@ const setup = () => {
       result?: T;
       error?: { code: string; message: string };
     };
-  return { pty, events, call };
+  return { pty, events, call, logged };
 };
 
 /** A connection: its own sends, and its close. */
@@ -190,6 +191,18 @@ describe('processes handlers: a run', () => {
     const resize = await call('processes.resize', { runId: run!.runId, cols: 90, rows: 20 });
     expect(resize.error).toMatchObject({ code: 'PROCESS_NOT_RUNNING' });
     expect(resize.error?.message).not.toContain('EBADF');
+  });
+
+  it("a native PTY failure during a restart's Ctrl+C is PROCESS_NOT_RUNNING, never logged", async () => {
+    const { call, pty, logged } = setup();
+    const { result: run } = await start(call);
+    pty.last().write = () => {
+      throw new Error('EIO writing');
+    };
+    const restart = await call('processes.restart', { runId: run!.runId, cols: 80, rows: 24 });
+    expect(restart.error).toMatchObject({ code: 'PROCESS_NOT_RUNNING' });
+    expect(restart.error?.message).not.toContain('EIO');
+    expect(logged).toEqual([]);
   });
 
   it('get returns the run and its output, and later output goes to that connection only', async () => {

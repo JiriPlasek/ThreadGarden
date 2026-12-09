@@ -163,12 +163,15 @@ export class ProcessManager {
     this.coreOf(this.get(runId)).write(data);
   }
 
+  /**
+   * Neither stored nor sent to every client: a window drag sends dozens a
+   * second, and no client reads a run's size. The next change stores it.
+   */
   resize(runId: string, size: ShellSize): void {
     const live = this.get(runId);
     this.coreOf(live).resize(size.cols, size.rows);
     live.run.cols = size.cols;
     live.run.rows = size.rows;
-    this.changed(live);
   }
 
   /** Ctrl+C, then the process tree after the grace (see `PtyCore.stop`). */

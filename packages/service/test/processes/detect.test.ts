@@ -90,6 +90,13 @@ describe('package.json', () => {
     expect(names(await detectFile(dir, 'package.json'))).toEqual(['ok']);
   });
 
+  it('reads a file that starts with a byte order mark', async () => {
+    const dir = tmp({ 'package.json': '\uFEFF' + pretty({ scripts: { dev: 'vite' } }) });
+    expect(await detectFile(dir, 'package.json')).toMatchObject([
+      { name: 'dev', command: 'npm run dev', line: 3 },
+    ]);
+  });
+
   it('notes a file it cannot read and gives no entries', async () => {
     const dir = tmp({ 'package.json': '{ nope' });
     expect(await detectFile(dir, 'package.json')).toEqual([]);
@@ -217,6 +224,29 @@ describe('deno', () => {
         line: 3,
       },
     ]);
+  });
+
+  it('reads deno.json with comments too (Deno accepts them there)', async () => {
+    const dir = tmp({
+      'deno.json': [
+        '{',
+        '  // tasks',
+        '  "tasks": {',
+        '    "dev": "deno run main.ts",',
+        '  },',
+        '}',
+      ].join('\n'),
+    });
+    expect(await detectFile(dir, 'deno.json')).toMatchObject([
+      { name: 'dev', command: 'deno task dev', line: 4 },
+    ]);
+  });
+
+  it('reads a deno.json and a deno.jsonc that start with a byte order mark', async () => {
+    const tasks = '\uFEFF' + pretty({ tasks: { start: 'deno run main.ts' } });
+    const dir = tmp({ 'deno.json': tasks, 'deno.jsonc': tasks });
+    expect(await detectFile(dir, 'deno.json')).toMatchObject([{ name: 'start', line: 3 }]);
+    expect(await detectFile(dir, 'deno.jsonc')).toMatchObject([{ name: 'start', line: 3 }]);
   });
 
   it('reads deno.jsonc with comments and trailing commas', async () => {

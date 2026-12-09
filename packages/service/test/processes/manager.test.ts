@@ -302,13 +302,12 @@ describe('ProcessManager output', () => {
   });
 
   it('input and resize reach the PTY; an ended run refuses them', async () => {
-    const { m, pty, store } = setup();
+    const { m, pty } = setup();
     const run = await m.start(chat, '', DEV, SIZE);
     m.input(run.runId, 'r');
     m.resize(run.runId, { cols: 120, rows: 40 });
     expect(pty.last().written).toEqual(['r']);
     expect(pty.last().resizes).toEqual([{ cols: 120, rows: 40 }]);
-    expect(store.runs()[0]).toMatchObject({ cols: 120, rows: 40 });
     pty.last().exit(0);
     expect(() => m.input(run.runId, 'secret')).toThrow(
       expect.objectContaining({ code: 'PROCESS_NOT_RUNNING' }),
@@ -321,6 +320,21 @@ describe('ProcessManager output', () => {
     expect(() => m.input('nope', 'x')).toThrow(
       expect.objectContaining({ code: 'PROCESS_NOT_FOUND' }),
     );
+  });
+  it('a resize is neither stored nor sent to every client (a window drag sends dozens)', async () => {
+    const { m, pty, store, runEvents } = setup();
+    const run = await m.start(chat, '', DEV, SIZE);
+    const before = runEvents().length;
+    m.resize(run.runId, { cols: 120, rows: 40 });
+    m.resize(run.runId, { cols: 121, rows: 40 });
+    expect(pty.last().resizes).toEqual([
+      { cols: 120, rows: 40 },
+      { cols: 121, rows: 40 },
+    ]);
+    expect(runEvents()).toHaveLength(before);
+    expect(store.runs()[0]).toMatchObject({ cols: SIZE.cols, rows: SIZE.rows });
+    // The run still says its size when asked.
+    expect(m.all()[0]).toMatchObject({ cols: 121, rows: 40 });
   });
 });
 

@@ -283,12 +283,14 @@ export const packageManager = async (dir: string, pkg: unknown): Promise<Manager
   return 'npm';
 };
 
-const parse = (file: ConfigFile, text: string): Parsed => {
+const parse = (file: ConfigFile, raw: string): Parsed => {
+  // A byte order mark (some Windows editors write one) is no part of the text.
+  const text = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
   switch (file) {
     case 'package.json':
       return parseJson(text, ['scripts']);
+    // Deno takes comments and trailing commas in deno.json as well.
     case 'deno.json':
-      return parseJson(text, ['tasks']);
     case 'deno.jsonc':
       return parseJson(stripJsonc(text), ['tasks']);
     case 'Makefile':
