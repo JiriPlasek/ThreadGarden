@@ -1,11 +1,9 @@
 <script lang="ts">
   import type { ShellRun } from '@threadgarden/protocol';
-  import { FitAddon } from '@xterm/addon-fit';
-  import { Terminal } from '@xterm/xterm';
-  import '@xterm/xterm/css/xterm.css';
+  import type { Terminal } from '@xterm/xterm';
   import { onMount, untrack } from 'svelte';
   import type { ShellOutput } from '#lib/state/shell-output.js';
-  import { terminalLook } from '../shell-theme';
+  import { createTerminal, type TerminalHandle } from '#lib/terminal/xterm.js';
   import {
     SHELL_BLOCK_ROWS,
     SHELL_SCROLLBACK_LINES,
@@ -41,11 +39,9 @@
   } = $props();
 
   let host = $state<HTMLDivElement | null>(null);
-  let term = $state.raw<Terminal | null>(null);
-  let fit: FitAddon | null = null;
+  let term = $state.raw<TerminalHandle | null>(null);
   let stopAsked = $state(false);
   let focused = false;
-  let lastSent = '';
   let now = $state(Date.now());
 
   const running = $derived(run.state === 'running');
@@ -80,67 +76,31 @@
     usedRows = Math.min(SHELL_BLOCK_ROWS, Math.max(2, last, buf.baseY > 0 ? t.rows : 0));
   };
 
-  /** Tells the service how big the terminal is here (same size twice is skipped). */
-  const sendSize = (): void => {
-    const dims = fit?.proposeDimensions();
-    if (!term || !dims || !(dims.cols >= 2)) return;
-    const size = { cols: dims.cols, rows: term.rows };
-    const key = `${size.cols}x${size.rows}`;
-    if (key === lastSent) return;
-    lastSent = key;
-    onResize(size);
-  };
-
-  /**
-   * How many replays of output the terminal already showed (the scrollback, a
-   * redraw) are written but not drawn yet: while any is, the replies it makes
-   * to queries in them (cursor position, colours) are dropped, since the
-   * command asked those long ago.
-   */
-  let replays = 0;
-  const replay = (t: Terminal, text: string): void => {
-    replays++;
-    t.write(text, () => {
-      replays--;
-      measure(t);
-    });
-  };
-
   onMount(() => {
     if (!host) return;
-    const t = new Terminal({
-      cols: run.cols,
-      rows: rowsShown(run),
+    // Replies the terminal makes while replaying old output never reach the command (`createTerminal`).
+    const h = createTerminal(host, {
+      size: { cols: run.cols, rows: rowsShown(run) },
       scrollback: SHELL_SCROLLBACK_LINES,
       disableStdin: run.state !== 'running',
-      convertEol: false,
-      ...terminalLook(),
+      onInput: (data) => {
+        if (untrack(() => run.state) === 'running') onInput(data);
+      },
+      // Tells the service how big the terminal is here (same size twice is skipped).
+      onResize,
+      onDrawn: () => measure(h.term),
     });
-    fit = new FitAddon();
-    t.loadAddon(fit);
-    t.open(host);
-    t.onData((data) => {
-      // Replies the terminal makes while replaying old output aren't for the command.
-      if (replays > 0) return;
-      if (untrack(() => run.state) === 'running') onInput(data);
-    });
-    term = t;
+    term = h;
     if (autofocus) {
       focused = true;
-      sendSize();
-      t.focus();
+      h.sendSize();
+      h.term.focus();
     }
 
-    const watchLook = new MutationObserver(() => {
-      const l = terminalLook();
-      t.options.fontFamily = l.fontFamily;
-      t.options.theme = l.theme;
-    });
-    watchLook.observe(document.documentElement, { attributes: true });
     const watchWidth =
       typeof ResizeObserver === 'function'
         ? new ResizeObserver(() => {
-            if (focused) sendSize();
+            if (focused) h.sendSize();
           })
         : null;
     watchWidth?.observe(host);
@@ -149,19 +109,10 @@
     return () => {
       clearInterval(tick);
       watchWidth?.disconnect();
-      watchLook.disconnect();
       term = null;
-      t.dispose();
+      h.dispose();
     };
   });
-
-  /**
-   * A full reset (ESC c) sent through `write`. xterm only queues what is
-   * written and draws it later, while `reset()` acts at once: output still
-   * queued would land after the reset and show twice. In the data, the reset
-   * takes its turn after everything written before it.
-   */
-  const RESET = '\u001bc';
 
   /**
    * The output as its own value: the props come spread from one object, so
@@ -171,29 +122,27 @@
   const shown = $derived(output);
 
   // The scrollback, then each new chunk; a reset (or another run's output) redraws.
-  let drawnOn: Terminal | null = null;
+  let drawnOn: TerminalHandle | null = null;
   $effect(() => {
-    const t = term;
+    const h = term;
     const out = shown;
-    if (!t) return;
-    const redraw = drawnOn === t;
-    drawnOn = t;
+    if (!h) return;
+    const redraw = drawnOn === h;
+    drawnOn = h;
     const text = out.text();
-    if (text || redraw) replay(t, (redraw ? RESET : '') + text);
-    else measure(t);
-    return out.listen((data, reset) => {
-      if (reset) replay(t, RESET + data);
-      else t.write(data, () => measure(t));
-    });
+    if (redraw) h.write(text, true);
+    else if (text) h.replay(text);
+    else measure(h.term);
+    return out.listen((data, reset) => h.write(data, reset));
   });
 
   $effect(() => {
-    if (term) term.options.disableStdin = !running;
+    if (term) term.term.options.disableStdin = !running;
   });
 
   // Another window (or the service) resized the run: draw at its width.
   $effect(() => {
-    const t = term;
+    const t = term?.term;
     const cols = run.cols;
     const rows = rowsShown(run);
     if (t && (t.cols !== cols || t.rows !== rows)) {
@@ -212,11 +161,11 @@
   };
   const onfocusin = (): void => {
     focused = true;
-    sendSize();
+    term?.sendSize();
   };
   const onfocusout = (): void => {
     focused = false;
-    lastSent = '';
+    term?.forgetSize();
   };
 </script>
 
