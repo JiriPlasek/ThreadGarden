@@ -16,7 +16,7 @@ const andList = (names: readonly string[]): string =>
  * work, named when there is more than one (`machines`: the names of those on).
  */
 export const stopAllDescription = (machines: readonly string[]): string =>
-  `Every chat running in Threadgarden${machines.length > 1 ? ` on ${andList(machines)}` : ''} is interrupted and closed, with its background agents and processes. Sessions running in a terminal are not affected, and any chat can be resumed later.`;
+  `Every chat running in Threadgarden${machines.length > 1 ? ` on ${andList(machines)}` : ''} is interrupted and closed, with its /loop, background agents and processes. Sessions running in a terminal are not affected, and any chat can be resumed later.`;
 
 /** Points the client at a freshly found service and loads what the UI needs. */
 export type Reconnect = (conn: ServiceConnection) => Promise<void>;

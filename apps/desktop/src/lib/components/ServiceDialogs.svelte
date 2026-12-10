@@ -106,7 +106,7 @@
 <ConfirmDialog
   bind:open={quitAll.get, quitAll.set}
   title="Quit Threadgarden completely?"
-  description={`Stops every chat running in Threadgarden${hereOnly}, then the Threadgarden service, then closes the app. Sessions running in a terminal are not affected.${processLine && ` ${processLine}`}${resumesHere && ` ${resumesHere}`}`}
+  description={`Stops every chat running in Threadgarden${hereOnly}, with its /loop, then the Threadgarden service, then closes the app. Sessions running in a terminal are not affected.${processLine && ` ${processLine}`}${resumesHere && ` ${resumesHere}`}`}
   confirmLabel="Quit completely"
   destructive
   onConfirm={lifecycle.quitCompletely}

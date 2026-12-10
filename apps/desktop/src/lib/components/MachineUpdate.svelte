@@ -105,7 +105,10 @@
   );
 
   let askOpen = $state(false);
-  /** The chats the update would stop, and how many of them hold a /loop. */
+  /**
+   * The chats the update would stop, and how many of them hold a /loop: only an
+   * older service names those, as its loops end with it.
+   */
   let stopping = $state({ busy: 0, loops: 0, processes: 0 });
 
   /** Chats holding a /loop are named as loops, the rest as chats Claude is working in; processes come last. */
