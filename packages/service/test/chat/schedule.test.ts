@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { CRON_MAX_MS, ScheduleTracker, WAKE_GRACE_MS } from '../../src/chat/schedule.js';
+import {
+  CRON_MAX_MS,
+  ScheduleTracker,
+  WAKE_GRACE_MS,
+  type ScheduleChange,
+} from '../../src/chat/schedule.js';
 
 const MIN = 60_000;
 
@@ -111,6 +116,86 @@ describe('ScheduleTracker', () => {
     expect(t.pending).toBe(false);
     t.apply(toolUse('w1', 'ScheduleWakeup', { delaySeconds: 600 }));
     t.clear();
+    expect(t.pending).toBe(false);
+  });
+});
+
+describe('what a tracker tells', () => {
+  const told = () => {
+    const changes: ScheduleChange[] = [];
+    const t = new ScheduleTracker(
+      () => 1_000_000,
+      (c) => changes.push(c),
+    );
+    return { t, changes };
+  };
+
+  it('a wake-up with its prompt and time, once it is answered, and its stop', () => {
+    const { t, changes } = told();
+    t.apply(toolUse('w1', 'ScheduleWakeup', { delaySeconds: 600, prompt: '/loop check CI' }));
+    expect(changes).toEqual([]);
+    t.apply(toolResult('w1', { scheduledFor: 1_620_000 }));
+    expect(changes).toEqual([{ kind: 'wake', prompt: '/loop check CI', at: 1_620_000 }]);
+    t.apply(toolUse('w2', 'ScheduleWakeup', { stop: true }));
+    t.apply(toolResult('w2', { stopped: true }));
+    expect(changes.slice(1)).toEqual([{ kind: 'wakeStopped' }]);
+  });
+
+  it('a refused wake-up is none', () => {
+    const { t, changes } = told();
+    t.apply(toolUse('w1', 'ScheduleWakeup', { delaySeconds: 600, prompt: '/loop x' }));
+    t.apply(toolResult('w1', 'denied', true));
+    expect(changes).toEqual([]);
+  });
+
+  it('a job with its schedule, prompt and limits, and its end', () => {
+    const { t, changes } = told();
+    t.apply(toolUse('c1', 'CronCreate', { cron: '*/10 * * * *', prompt: 'check' }));
+    t.apply(
+      toolResult('c1', {
+        id: 'j1',
+        recurring: true,
+        durable: false,
+        nextFireAt: 1_200_000,
+        maxAgeMs: 2_592_000_000,
+      }),
+    );
+    t.apply(toolUse('c2', 'CronCreate', { cron: '30 14 * * *', prompt: 'once', recurring: false }));
+    t.apply(toolResult('c2', { id: 'j2', recurring: false, durable: true, nextFireAt: 1_300_000 }));
+    t.apply(toolUse('d1', 'CronDelete', { id: 'j1' }));
+    t.apply(toolResult('d1', { id: 'j1' }));
+    expect(changes).toEqual([
+      {
+        kind: 'job',
+        id: 'j1',
+        cron: '*/10 * * * *',
+        prompt: 'check',
+        recurring: true,
+        durable: false,
+        nextAt: 1_200_000,
+        maxAgeMs: 2_592_000_000,
+      },
+      {
+        kind: 'job',
+        id: 'j2',
+        cron: '30 14 * * *',
+        prompt: 'once',
+        recurring: false,
+        durable: true,
+        nextAt: 1_300_000,
+      },
+      { kind: 'jobGone', id: 'j1' },
+    ]);
+  });
+
+  it('a job lives as long as Claude Code says', () => {
+    let now = 1_000_000;
+    const t = new ScheduleTracker(() => now);
+    t.apply(toolUse('c1', 'CronCreate', { cron: '0 * * * *', prompt: 'p' }));
+    t.apply(toolResult('c1', { id: 'j1', recurring: true, maxAgeMs: 30 * 24 * 60 * MIN }));
+    now += CRON_MAX_MS;
+    expect(t.pending).toBe(true);
+    now += 23 * 24 * 60 * MIN;
     expect(t.pending).toBe(false);
   });
 });

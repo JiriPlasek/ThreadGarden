@@ -88,7 +88,7 @@ import type { ShellLine } from '../shell/shell-line.js';
 import { ECHOES, bashEntry } from '../shell/terminal-text.js';
 import { EventLog, type ChatEvent, type ChatEventDraft } from './event-log.js';
 import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
-import { ScheduleTracker } from './schedule.js';
+import { ScheduleTracker, type ScheduleChange } from './schedule.js';
 import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, runningCount, taskEnded, taskRunning } from './tasks.js';
 
@@ -100,6 +100,14 @@ export interface LiveRegistry {
 }
 
 /** Injected timer functions so throttling and reclaim are testable without real waits. */
+/** What a chat tells about its `/loop` timers and scheduled prompts, and asks (`Loops`). */
+export type LoopHooks = {
+  changed: (sessionId: string, change: ScheduleChange) => void;
+  started: (sessionId: string) => void;
+  crashed: (sessionId: string) => void;
+  pending: (sessionId: string) => boolean;
+};
+
 export type Timers = {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -202,8 +210,14 @@ export type LiveSessionDeps = {
    * to change). Must be cheap; a throw is reported.
    */
   onMessage?: (sessionId: string, cwd: string, m: SDKMessage) => void;
-  /** A `result` arrived (every turn end, before `onTurnEnded`); `stopped`: the user pressed Stop. A throw is reported. */
-  onTurnResult?: (sessionId: string, stopped: boolean) => void;
+  /**
+   * A `result` arrived (every turn end, before `onTurnEnded`); `stopped`: the user
+   * pressed Stop; `own`: it names messages sent by Threadgarden that it answers, so no
+   * timer of the process started the turn. A throw is reported.
+   */
+  onTurnResult?: (sessionId: string, stopped: boolean, own: boolean) => void;
+  /** Keeps the chat's `/loop` timers, and carries them on in its next process (`Loops`). */
+  loops?: LoopHooks;
   /**
    * A `result` reported the context window's size, for the API model of the
    * last reply when known: remembered so the header can show the context bar
@@ -515,7 +529,9 @@ export class LiveSession {
     this.timers = deps.timers ?? realTimers;
     this.normalizer = this.newNormalizer();
     this.tracker = new TaskTracker({ now: deps.now });
-    this.schedule = new ScheduleTracker(deps.now);
+    this.schedule = new ScheduleTracker(deps.now, (change) =>
+      this.guard('loops', () => deps.loops?.changed(this.id, change)),
+    );
     this.chosen = {
       ...(deps.model === undefined ? {} : { model: deps.model }),
       ...(deps.effort === undefined ? {} : { effort: deps.effort }),
@@ -669,12 +685,13 @@ export class LiveSession {
   }
 
   /**
-   * The process holds a `/loop` wake-up or a scheduled prompt: closing it would
-   * drop the timer, so it is neither reclaimed nor restarted, and its machine
-   * stays awake.
+   * The chat has a `/loop` wake-up or a scheduled prompt, in its process or
+   * carried on from an earlier one: the process is neither reclaimed nor
+   * restarted, and its machine stays awake.
    */
   get scheduled(): boolean {
-    return this.session !== null && this.schedule.pending;
+    if (this.session === null) return false;
+    return this.schedule.pending || this.deps.loops?.pending(this.id) === true;
   }
 
   /** A `!` command is running in this chat. */
@@ -1108,6 +1125,7 @@ export class LiveSession {
     // The SDK's task state is per process: a new process starts with none.
     this.forgetTasks();
     this.guard('registry.markLive', () => this.deps.registry.markLive(this.id, this.dir));
+    this.guard('loops', () => this.deps.loops?.started(this.id));
     this.ended = this.pump(session).catch((err: unknown) => this.report(err, 'message pump'));
   }
 
@@ -1130,6 +1148,7 @@ export class LiveSession {
     this.cancelAllPending();
     this.forgetTasks();
     this.guard('registry.markEnded', () => this.deps.registry.markEnded(this.id));
+    this.guard('loops', () => this.deps.loops?.crashed(this.id));
     if (this.startupFailureValue) {
       this.abandonQueued();
       this.setStatus('failed'); // already explained by the startup-failure line
@@ -1203,7 +1222,8 @@ export class LiveSession {
           const res = m as { is_error?: unknown; subtype?: unknown };
           this.resultOk = res.is_error !== true && (res.subtype ?? 'success') === 'success';
           this.noteLoginRecovered(m);
-          this.resultArrived();
+          const answers = (m as { user_message_uuids?: unknown }).user_message_uuids;
+          this.resultArrived(Array.isArray(answers) && answers.length > 0);
         }
       }
     } catch (err) {
@@ -1717,8 +1737,10 @@ export class LiveSession {
    * Every `result` also ends the turn's foreground tasks that got no end edge
    * (`TaskTracker.endForeground`), so none shows as running forever.
    */
-  private resultArrived(): void {
-    this.guard('onTurnResult', () => this.deps.onTurnResult?.(this.id, this.interruptRequested));
+  private resultArrived(own: boolean): void {
+    this.guard('onTurnResult', () =>
+      this.deps.onTurnResult?.(this.id, this.interruptRequested, own),
+    );
     this.guard('task tracking', () => {
       if (this.tracker.endForeground()) this.scheduleTasks();
     });
@@ -1793,7 +1815,7 @@ export class LiveSession {
     if (!this.holding || this.heldOpen.size > 0 || this.waiting.size > 0) return;
     this.holding = false;
     if (this.statusValue === 'working') this.setStatus('idle');
-    this.resultArrived();
+    this.resultArrived(true); // what it held for were messages of ours
   }
 
   /** Queued messages Claude took up join the transcript here, in the order they were sent. */

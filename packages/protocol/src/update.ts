@@ -82,7 +82,8 @@ export type UpdateStatus = z.infer<typeof UpdateStatusSchema>;
 /**
  * `busy`: how many chats are running and would be stopped; the update starts only
  * with `force`. `loops` (protocol 17): how many of them hold a `/loop` wake-up or a
- * scheduled prompt, which stops with them; absent when none (and from older services).
+ * scheduled prompt, which stops with them. Only from a service whose loops don't outlive
+ * a restart; a newer one counts a chat that just waits for its loop as not busy.
  */
 export const UpdateStartResultSchema = z.union([
   z.object({ started: z.literal(true) }),

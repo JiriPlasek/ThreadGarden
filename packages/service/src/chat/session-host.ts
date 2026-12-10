@@ -54,17 +54,6 @@ export const INTERRUPTED_TEXT =
 export const ROOT_BYPASS_NOTE =
   'Started in Ask before acting instead of Bypass permissions: Threadgarden runs as root on this machine, and Claude Code refuses Bypass permissions as root.';
 
-/** The line a chat gets when a restart after a sign-in dropped its `/loop` timer. */
-export const RESTARTED_AFTER_SIGN_IN_NOTE =
-  'Restarted after signing in. Start /loop again if you need it.';
-/** The same after a sign-out (`/logout`). */
-export const RESTARTED_AFTER_SIGN_OUT_NOTE =
-  'Restarted after signing out. Start /loop again if you need it.';
-const RESTARTED_NOTE: Record<LoginChange, string> = {
-  signIn: RESTARTED_AFTER_SIGN_IN_NOTE,
-  signOut: RESTARTED_AFTER_SIGN_OUT_NOTE,
-};
-
 export type SessionHostDeps = {
   adapter: AgentAdapter;
   registry: LiveRegistry;
@@ -121,6 +110,8 @@ export type SessionHostDeps = {
   onMessage?: LiveSessionDeps['onMessage'];
   /** Handed to every session (see `LiveSessionDeps.onTurnResult`). */
   onTurnResult?: LiveSessionDeps['onTurnResult'];
+  /** Handed to every session (see `LiveSessionDeps.loops`). */
+  loops?: LiveSessionDeps['loops'];
   /** Handed to every session (see `LiveSessionDeps.onContextWindow`). */
   onContextWindow?: LiveSessionDeps['onContextWindow'];
   /** Handed to every session (see `LiveSessionDeps.sentImages`). */
@@ -154,11 +145,11 @@ export class SessionHost {
   private readonly verified = new Map<string, { session: LiveSession; at: number }>();
   /**
    * Chats among `restartDue` that failed on login when a sign-in or a sign-out
-   * finished (with which one): they can do nothing useful, so their restart does
-   * not wait for running tasks or a `/loop` timer (still never mid-turn or with
-   * an open request).
+   * finished: they can do nothing useful, so their restart does not wait for
+   * running tasks or a `/loop` timer, which goes on in the new process (still
+   * never mid-turn or with an open request).
    */
-  private readonly restartAfterLogin = new Map<string, LoginChange>();
+  private readonly restartAfterLogin = new Set<string>();
   private readonly timers: Timers;
   private readonly seqBase: number;
   private reclaimTimer: unknown = undefined;
@@ -318,7 +309,7 @@ export class SessionHost {
    * After a sign-in or a sign-out: every live Claude chat restarts between turns,
    * so its new process reads the new login, or none (`restartWhenIdle`). A chat
    * whose last turn failed on login restarts without waiting for running tasks
-   * or a `/loop` timer; one whose timer is dropped that way says so. After a
+   * or a `/loop` timer (that goes on in the new process). After a
    * sign-in with `OTHERS_PICK_UP`, only those chats restart; a sign-out restarts
    * them all regardless.
    */
@@ -326,7 +317,7 @@ export class SessionHost {
     for (const s of [...this.sessions.values()]) {
       if (!s.live || isCodexSession(s.sessionId)) continue;
       if (change === 'signIn' && OTHERS_PICK_UP && !s.failedOnLogin) continue;
-      if (s.failedOnLogin) this.restartAfterLogin.set(s.sessionId, change);
+      if (s.failedOnLogin) this.restartAfterLogin.add(s.sessionId);
       try {
         this.restartIfFree(s.sessionId, false);
       } catch (err) {
@@ -343,7 +334,7 @@ export class SessionHost {
       return false;
     }
     const last = s.lastActivity;
-    const afterLogin = this.restartAfterLogin.get(sessionId);
+    const afterLogin = this.restartAfterLogin.has(sessionId);
     // Entries Claude Code hasn't answered yet may not be saved: wait for quiet,
     // so a lost answer can't hold the restart off for good.
     const quiet = needQuiet || s.appending;
@@ -351,7 +342,7 @@ export class SessionHost {
     const busy =
       s.status !== 'idle' ||
       s.pendingRequests().length > 0 ||
-      (afterLogin === undefined && (s.runningTasks > 0 || s.scheduled)) ||
+      (!afterLogin && (s.runningTasks > 0 || s.scheduled)) ||
       this.deps.isMoving?.(sessionId) === true ||
       (quiet && last !== null && this.deps.now() - last < RESTART_QUIET_MS);
     if (busy) {
@@ -359,15 +350,9 @@ export class SessionHost {
       return false;
     }
     this.dropRestart(sessionId);
-    const loopDropped = afterLogin !== undefined && s.scheduled;
     const sessionStore = s.sessionStore;
     s.pause();
-    const again = this.ensureLive(
-      sessionId,
-      s.cwd,
-      sessionStore === undefined ? {} : { sessionStore },
-    );
-    if (loopDropped) again.note('warning', RESTARTED_NOTE[afterLogin]);
+    this.ensureLive(sessionId, s.cwd, sessionStore === undefined ? {} : { sessionStore });
     return true;
   }
 
@@ -492,7 +477,7 @@ export class SessionHost {
     runningTasks?: number;
     /** `runningTasks` without background shells. */
     runningAgents?: number;
-    /** The process holds a `/loop` wake-up or a scheduled prompt. */
+    /** The chat has a `/loop` wake-up or a scheduled prompt. */
     scheduled?: true;
   }[] {
     return [...this.sessions.values()].map((s) => {
@@ -612,6 +597,7 @@ export class SessionHost {
       onAssistantMessage,
       onMessage,
       onTurnResult,
+      loops,
       onContextWindow,
       onPermissionMode,
       sentImages,
@@ -651,6 +637,7 @@ export class SessionHost {
       ...(onAssistantMessage ? { onAssistantMessage } : {}),
       ...(onMessage ? { onMessage } : {}),
       ...(onTurnResult ? { onTurnResult } : {}),
+      ...(loops ? { loops } : {}),
       ...(onContextWindow ? { onContextWindow } : {}),
       ...(onPermissionMode ? { onPermissionMode } : {}),
       ...(sentImages ? { sentImages } : {}),

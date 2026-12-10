@@ -62,16 +62,16 @@ describe('migrations', () => {
     db.close();
   });
 
-  it('creates auto_resumes whichever branch took its step number', () => {
+  it.each(['auto_resumes', 'chat_loops'])('creates %s whichever branch took its step', (table) => {
     const raw = new DatabaseSync(':memory:');
     migrate(raw);
     const { user_version: version } = raw.prepare('PRAGMA user_version').get() as {
       user_version: number;
     };
     for (const at of [version - 1, version, version + 1]) {
-      raw.exec(`DROP TABLE auto_resumes; PRAGMA user_version = ${at}`);
+      raw.exec(`DROP TABLE ${table}; PRAGMA user_version = ${at}`);
       migrate(raw);
-      expect(raw.prepare('SELECT COUNT(*) AS n FROM auto_resumes').get()).toEqual({ n: 0 });
+      expect(raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
     }
     raw.close();
   });

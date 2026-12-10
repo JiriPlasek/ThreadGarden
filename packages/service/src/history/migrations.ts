@@ -176,6 +176,27 @@ const AUTO_RESUMES = `
 `;
 
 /**
+ * The wake-ups and scheduled prompts of chats' processes, so a loop goes on
+ * after a restart (`Loops`). `id` is the job's, or `wake` for the one wake-up.
+ */
+const CHAT_LOOPS = `
+  CREATE TABLE IF NOT EXISTS chat_loops (
+    session_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    cron TEXT,
+    due_at INTEGER NOT NULL,
+    durable INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    cut INTEGER NOT NULL DEFAULT 0,
+    paused INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, id)
+  );
+`;
+
+/**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
  * have run; every statement is also `IF NOT EXISTS` (a function step checks
  * first), so re-running is harmless.
@@ -557,6 +578,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   PROCESS_TABLES,
   // Continuing chats after a usage limit (see `ensured`).
   AUTO_RESUMES,
+  // Loops that outlive a restart (see `ensured`).
+  CHAT_LOOPS,
 ];
 
 /**
@@ -575,6 +598,7 @@ const ensured: string[] = [
   FILE_TABLES,
   PROCESS_TABLES,
   AUTO_RESUMES,
+  CHAT_LOOPS,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */

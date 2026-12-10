@@ -9,8 +9,6 @@ import {
 import { MAX_SEQ_EPOCH, nextSeqEpoch, seqBaseForEpoch } from '../../src/chat/event-log.js';
 import {
   RESTART_QUIET_MS,
-  RESTARTED_AFTER_SIGN_IN_NOTE,
-  RESTARTED_AFTER_SIGN_OUT_NOTE,
   RESUME_VERIFIED_MS,
   ROOT_BYPASS_NOTE,
   SessionHost,
@@ -1203,7 +1201,7 @@ describe('SessionHost.restartAfterLoginChange', () => {
     await settle();
     expect(looping.scheduled).toBe(true);
     // A chat with nothing going on.
-    const { s: quiet, fake: quietFake } = await idleChat(ctx, '/c');
+    const { fake: quietFake } = await idleChat(ctx, '/c');
 
     ctx.host.restartAfterLoginChange('signIn');
 
@@ -1211,12 +1209,9 @@ describe('SessionHost.restartAfterLoginChange', () => {
     const again = ctx.host.get(failed.sessionId)!;
     expect(again.live).toBe(true);
     expect(again.failedOnLogin).toBe(false);
-    expect(notes(ctx, failed.sessionId)).toContain(RESTARTED_AFTER_SIGN_IN_NOTE);
-    expect(RESTARTED_AFTER_SIGN_IN_NOTE).toBe(
-      'Restarted after signing in. Start /loop again if you need it.',
-    );
+    // Its loop goes on in the new process (`Loops`): nothing to say.
+    expect(notes(ctx, failed.sessionId).filter((n) => n.includes('/loop'))).toEqual([]);
     expect(quietFake.closed).toBe(true);
-    expect(notes(ctx, quiet.sessionId)).not.toContain(RESTARTED_AFTER_SIGN_IN_NOTE);
     // The working chat's /loop is kept: its restart waits as usual.
     expect(loopingFake.closed).toBe(false);
     expect(ctx.host.get(looping.sessionId)).toBe(looping);
@@ -1300,23 +1295,47 @@ describe('SessionHost.restartAfterLoginChange', () => {
     expect(ctx.adapter.lastSession().options.resume).toBe(working.sessionId);
   });
 
-  it('a sign-out that drops a /loop says so in its own words', async () => {
-    const ctx = setup();
+  it('a sign-out restarts a chat that failed on login, its /loop told to the new process', async () => {
+    const told: string[] = [];
+    const ctx = setup({
+      loops: {
+        changed: (_id, c) => told.push(c.kind),
+        started: () => told.push('started'),
+        crashed: () => told.push('crashed'),
+        pending: () => true,
+      },
+    });
     const { s: failed, fake: failedFake } = await idleChat(ctx, '/a');
     wake(failedFake, 'w1', ctx.timers.now() + 60 * MIN);
     failedFake.emit(result('r-wake'));
     await settle();
     await failOnLogin(failed, failedFake, 'f');
     ctx.timers.advance(33);
-    expect(failed.scheduled).toBe(true);
+    expect(told).toEqual(['started', 'wake']);
 
     ctx.host.restartAfterLoginChange('signOut');
 
     expect(failedFake.closed).toBe(true);
-    expect(notes(ctx, failed.sessionId)).toContain(RESTARTED_AFTER_SIGN_OUT_NOTE);
-    expect(notes(ctx, failed.sessionId)).not.toContain(RESTARTED_AFTER_SIGN_IN_NOTE);
-    expect(RESTARTED_AFTER_SIGN_OUT_NOTE).toBe(
-      'Restarted after signing out. Start /loop again if you need it.',
-    );
+    expect(told).toEqual(['started', 'wake', 'started']);
+    // Carried on: the new process holds no timer, and the chat still has its loop.
+    expect(ctx.host.get(failed.sessionId)!.scheduled).toBe(true);
+  });
+
+  it('tells of a process that ended by itself, not of one that was closed', async () => {
+    const crashed: string[] = [];
+    const ctx = setup({
+      loops: {
+        changed: () => {},
+        started: () => {},
+        crashed: (id) => crashed.push(id),
+        pending: () => false,
+      },
+    });
+    const { s: ended } = await idleChat(ctx, '/a');
+    ctx.host.end(ended.sessionId);
+    const { s, fake } = await idleChat(ctx, '/b');
+    fake.end(new Error('gone'));
+    await settle();
+    expect(crashed).toEqual([s.sessionId]);
   });
 });

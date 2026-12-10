@@ -120,6 +120,7 @@ import { REMOTE_PORT, startRemoteServer } from './server/remote-server.js';
 import { Router, ServiceError } from './server/router.js';
 import { createRelay, type Relay } from './server/relay.js';
 import { startWsServer } from './server/ws-server.js';
+import { Loops } from './chat/loops.js';
 import { ScheduledSends } from './usage/scheduled.js';
 import { AutoResumes } from './usage/auto-resume.js';
 import { UsageTracker, accountOf } from './usage/usage.js';
@@ -467,14 +468,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       busyCount: async () => {
         const chats = (host?.list() ?? []).filter((c) => {
           const s = host?.get(c.sessionId);
-          return s !== undefined && busyOf(s) !== null;
+          // A chat that only waits for its loop isn't stopped: that goes on after the update.
+          const busy = s === undefined ? null : busyOf(s);
+          return busy !== null && busy !== 'loop';
         });
         const external = (opts.externals ?? (() => poller?.snapshot() ?? []))().filter(
           (e) => e.status === 'busy' || e.state === 'working',
         );
         return chats.length + external.length + (processes?.runningCount() ?? 0);
       },
-      loopCount: () => (host?.list() ?? []).filter((c) => c.scheduled === true).length,
       processCount: () => processes?.runningCount() ?? 0,
       emit: (s) => broadcastRef.fn({ event: 'update.progress', data: s }),
       log,
@@ -629,6 +631,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let usage: UsageTracker | undefined;
   let resumes: AutoResumes | undefined;
   let scheduled: ScheduledSends | undefined;
+  let loops: Loops | undefined;
   let startSync: (() => void) | undefined;
   const live = (): { list(): LiveChat[] } | undefined => opts.live ?? host;
   const claudeRunner = opts.claudeRunner ?? makeClaudeRunner;
@@ -1110,6 +1113,37 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       usage = usageTracker;
       /** Set once the chat handlers exist (scheduled sends go out through `chat.send`). */
       const scheduledRef: { current?: ScheduledSends } = {};
+      /** Set once the chat handlers exist (a loop's chat resumes, and runs, through them). */
+      const chatHandlersRef: { current?: ChatHandlers } = {};
+      // Loops outlive their chat's process: a restart, an update, a crash, a sign-in.
+      const chatLoops: Loops = new Loops({
+        raw: opened.raw,
+        now: clock,
+        timers: opts.sessionTimers ?? realTimers,
+        live: (id) => host?.get(id)?.live === true,
+        free: (id) => {
+          const s = host?.get(id);
+          if (!s?.live || s.status !== 'idle' || s.pendingRequests().length > 0) return false;
+          return !moveLocks.isLocked(id);
+        },
+        limited: (id) =>
+          trackerFor(id).isRefused(id) ||
+          (scheduledRef.current?.list(id) ?? []).some((s) => s.auto && s.state !== 'failed'),
+        signedOut: () => loginRef.current?.state().expired === true,
+        gone: (id) => chatStore.isAway(id),
+        resume: async (id) => {
+          if (moveLocks.isLocked(id)) throw new Error('This chat is being moved');
+          await chatHandlersRef.current!.resumedOrLive(id);
+        },
+        send: async (sessionId, text, wanted) => {
+          await chatHandlersRef.current!.send({ sessionId, text, wanted, quiet: true });
+          // An automatic message that failed is settled by this run.
+          resumesRef.current?.forget(sessionId);
+        },
+        note: (id, text) => host?.get(id)?.note('info', text),
+        onError,
+      });
+      loops = chatLoops;
       /** Title and project of a chat for notifications (`needsYou`, `scheduledSent`). */
       const describeChat = (id: string): { title?: string; projectName?: string } => {
         const row = opened.getSession(id);
@@ -1274,11 +1308,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }),
         onLimitError: (id) => trackerFor(id).noteRefusal(id),
         onAssistantMessage: (id, message) => trackerFor(id).observeReply(id, message),
-        onTurnResult: (id, stopped) => {
+        onTurnResult: (id, stopped, own) => {
           const refused = trackerFor(id).turnEnded(id);
+          // Now, not after: this turn's end may restart the process.
+          const loginFailed = sessionHost.get(id)?.failedOnLogin === true;
+          chatLoops.turnEnded(id, { own, refused, loginFailed });
           // After the session has finished handling this result.
           setImmediate(() => scheduledRef.current?.turnEnded(id, refused, stopped));
         },
+        loops: chatLoops,
         // The header's context bar for a chat no process runs (after a restart, say).
         onContextWindow: (id, model, tokens) => opened.setContextWindow(id, model, tokens),
         // Which tag each sent image is: the transcript does not keep it.
@@ -1416,8 +1454,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             }
             // A chat whose history is gone (deleted) has nothing left to continue.
             for (const id of (e.data as { sessionIds: string[] }).sessionIds) {
-              if (!sessionHost.get(id)?.live && !opened.getSession(id))
-                resumesRef.current?.forget(id);
+              if (sessionHost.get(id)?.live || opened.getSession(id)) continue;
+              resumesRef.current?.forget(id);
+              chatLoops.end(id);
             }
           }
           if (e.event === 'index.progress') indexing = e.data as typeof indexing;
@@ -1527,7 +1566,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         emit: (e) => broadcastRef.fn(e),
         now: clock,
         onChanged: (ids, bucket) => {
-          if (bucket === 'archived') for (const id of ids) releaseFiles(id);
+          if (bucket === 'archived') {
+            for (const id of ids) {
+              releaseFiles(id);
+              chatLoops.end(id);
+            }
+          }
           // Put away: it doesn't come back by itself at a limit's reset.
           if (bucket !== 'active') for (const id of ids) resumesRef.current?.off(id);
         },
@@ -1578,6 +1622,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           off: (id) => resumesRef.current?.off(id),
           whileWriting: (id, send) => resumesRef.current?.whileWriting(id, send) ?? send(),
         },
+        endLoop: (id) => chatLoops.end(id),
         handoffs,
         // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
         signInProblem: (runtime) =>
@@ -1606,6 +1651,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         timers: opts.sessionTimers ?? realTimers,
         titles: chatTitles,
       });
+      chatHandlersRef.current = chatHandlers;
       registerShellHandlers(router, {
         host: sessionHost,
         resumedOrLive: chatHandlers.resumedOrLive,
@@ -1648,6 +1694,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         index,
         release: (id) => {
           resumesRef.current?.forget(id);
+          chatLoops.end(id);
           chatHandlers.release(id);
         },
         changed: (sessionIds) => emitChat({ event: 'sessions.changed', data: { sessionIds } }),
@@ -1672,8 +1719,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         now: clock,
         timers: opts.sessionTimers ?? realTimers,
         emit: (e) => broadcastRef.fn(e),
-        send: (sessionId, text, images, wanted) =>
-          chatHandlers.send({ sessionId, text, images, wanted }),
+        send: async (sessionId, text, images, wanted) => {
+          await chatHandlers.send({ sessionId, text, images, wanted });
+          chatLoops.handedOver(sessionId, text);
+        },
         auto: () => resumesRef.current,
         needsYou: (id) => sessionHost.get(id)?.status === 'needsYou',
         busy: (id) => {
@@ -1706,6 +1755,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         },
         lane: (id) => (isCodexSession(id) ? 'codex' : 'claude'),
         sends: () => scheduledSends,
+        loops: chatLoops,
       });
       resumes = autoResumes;
       resumesRef.current = autoResumes;
@@ -1817,6 +1867,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     );
     router.register('work.stopAll', async () => {
       resumes?.offAll();
+      loops?.endAll();
       return { stopped: host?.stopAll() ?? 0 };
     });
 
@@ -1894,8 +1945,19 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       log.error(`scheduled sends: ${errorText(err)}`);
     }
   };
+  /** Loops are carried on; a failure is logged, never fatal. */
+  const checkLoops = (start = false): void => {
+    try {
+      if (start) loops?.start();
+      else loops?.tick();
+    } catch (err) {
+      log.error(`loops: ${errorText(err)}`);
+    }
+  };
   // Sends due while the service was not running go out now (marked late).
   checkScheduled(true);
+  // After them: which chats a usage limit holds, and what continues those, is known now.
+  checkLoops(true);
   // Messages left waiting for an away machine: tried now, and its start begins again.
   away?.start();
   startSync?.();
@@ -1948,6 +2010,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         clearTimer(timer);
         stopFastFollow();
         await step('scheduled sends', () => scheduled?.dispose());
+        await step('loops', () => loops?.dispose());
         // Its links close, and the rows going out wait for the next run.
         await step('away', () => away?.close());
         await step('moves', () => moveHandlers?.close());
@@ -2018,6 +2081,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     lastIdleTick = at;
     sweepHolds();
     checkScheduled();
+    checkLoops();
     followAddresses();
     if (resumed && !closing) startFastFollow();
     try {
@@ -2033,6 +2097,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       liveCount() > 0 ||
       localClients + remoteClients > 0 ||
       sendsPending() ||
+      loops?.waiting() === true ||
       awayWaiting() ||
       // A dev server runs on with the window closed, until it's stopped.
       (processes?.runningCount() ?? 0) > 0
@@ -2051,7 +2116,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     'service.shutdown',
     async (p) => {
       // A restart or an update comes back for them; quitting doesn't.
-      if (p.quit === true) resumes?.offAll();
+      if (p.quit === true) {
+        resumes?.offAll();
+        loops?.endAll();
+      }
       host?.stopAll();
       setImmediate(() => void close('a local client asked it to shut down (service.shutdown)'));
       return {};

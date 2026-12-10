@@ -14,10 +14,14 @@
  *
  * The user's own intent always wins: a message written to the chat, or one
  * scheduled for the reset or before it, takes the automatic one's place.
+ *
+ * When the limit refused a run of the chat's `/loop`, the message is the loop's
+ * prompt, which re-enters it (`Loops`).
  */
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { LIMIT_RESET_MARGIN_MS, type ScheduledSend } from '@threadgarden/protocol';
+import type { Loops } from '../chat/loops.js';
 import { ServiceError } from '../server/router.js';
 import type { AutoSends, ScheduledSends } from './scheduled.js';
 import { SAME_RESET_MS, type UsageTracker } from './usage.js';
@@ -54,6 +58,8 @@ export type AutoResumesDeps = {
   /** Chats of one lane share an account: the ones continued take turns. */
   lane: (sessionId: string) => string;
   sends: () => ScheduledSends;
+  /** The chats' loops: one whose run the limit refused goes on, or not, with its chat. */
+  loops?: Pick<Loops, 'promptAfterLimit' | 'limitOff' | 'limitOn'>;
 };
 
 export class AutoResumes implements AutoSends {
@@ -98,6 +104,11 @@ export class AutoResumes implements AutoSends {
 
   /** The user stopped, ended, archived or put the chat on hold: it doesn't continue by itself. */
   off(sessionId: string): void {
+    this.deps.loops?.limitOff(sessionId);
+    this.drop(sessionId);
+  }
+
+  private drop(sessionId: string): void {
     const r = this.row(sessionId);
     if (!r || (r.wanted === 0 && r.send_id === null)) return;
     this.put({ ...r, wanted: 0, send_id: null });
@@ -155,6 +166,7 @@ export class AutoResumes implements AutoSends {
     const already = this.sendOf(r);
     if (already) return already;
     if (r && this.canResume(sessionId)) {
+      this.deps.loops?.limitOn(sessionId);
       this.put({ ...r, wanted: 1, after_reset: null });
       this.settle();
       this.deps.announce();
@@ -172,6 +184,7 @@ export class AutoResumes implements AutoSends {
   ): void {
     const usage = this.deps.usage(sessionId);
     if (!t.refused || !usage.byUsageLimit(sessionId)) {
+      if (t.refused) this.deps.loops?.limitOff(sessionId);
       this.forget(sessionId);
       return;
     }
@@ -190,6 +203,7 @@ export class AutoResumes implements AutoSends {
     // A scheduled message of the user's has a retry of its own.
     const wanted =
       t.was !== 'own' && !t.stopped && this.deps.enabled() && !this.deps.parked(sessionId);
+    if (!wanted && t.was !== 'own') this.deps.loops?.limitOff(sessionId);
     const continuedAfter = t.was === 'auto' ? (known?.reset_at ?? null) : null;
     this.put({
       session_id: sessionId,
@@ -234,6 +248,7 @@ export class AutoResumes implements AutoSends {
   released(sessionId: string): void {
     const r = this.row(sessionId);
     if (!r) return;
+    this.deps.loops?.limitOff(sessionId);
     this.put({ ...r, wanted: 0, send_id: null });
     this.deps.announce();
   }
@@ -241,7 +256,7 @@ export class AutoResumes implements AutoSends {
   ownChanged(sessionId: string, sendAt?: number): void {
     const r = this.row(sessionId);
     const auto = this.sendOf(r);
-    if (auto && sendAt !== undefined && sendAt <= auto.sendAt) this.off(sessionId);
+    if (auto && sendAt !== undefined && sendAt <= auto.sendAt) this.drop(sessionId);
     else if (r) this.deps.announce();
   }
 
@@ -275,7 +290,13 @@ export class AutoResumes implements AutoSends {
         }
         const id = randomUUID();
         this.put({ ...r, reset_at: reset, send_id: id });
-        this.deps.sends().createAuto({ id, sessionId: r.session_id, sendAt });
+        const text = this.deps.loops?.promptAfterLimit(r.session_id);
+        this.deps.sends().createAuto({
+          id,
+          sessionId: r.session_id,
+          sendAt,
+          ...(text === undefined ? {} : { text }),
+        });
       }
     } finally {
       this.settling = false;

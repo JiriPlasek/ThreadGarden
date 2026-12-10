@@ -133,8 +133,6 @@ export type UpdaterDeps = {
   detach?: typeof startDetached;
   /** How many chats, and project processes, an update would stop. */
   busyCount: () => Promise<number>;
-  /** How many of them hold a `/loop` wake-up or a scheduled prompt (default none). */
-  loopCount?: () => number;
   /** How many of them are running project processes (default none). */
   processCount?: () => number;
   emit: (s: UpdateStatus) => void;
@@ -214,12 +212,10 @@ export class MachineUpdater {
       if (!force) {
         const busy = await this.deps.busyCount();
         if (busy > 0) {
-          const loops = this.deps.loopCount?.() ?? 0;
           const processes = this.deps.processCount?.() ?? 0;
           return {
             started: false,
             busy,
-            ...(loops > 0 ? { loops } : {}),
             ...(processes > 0 ? { processes } : {}),
           };
         }
