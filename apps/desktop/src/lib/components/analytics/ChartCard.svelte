@@ -6,7 +6,7 @@
    * One chart of the Analytics view (v1.3 §4): a titled figure with a
    * one-line description and a "Show data" toggle that reveals the chart's
    * table view, the accessible twin of every chart. `empty` replaces the
-   * chart (and the toggle) when the range has no data for it.
+   * chart (and the toggle) when the range has no data for it; a `footer` stays.
    */
   let {
     id,
@@ -16,6 +16,7 @@
     class: className,
     children,
     table,
+    footer,
   }: {
     /** Prefix of the figure's element ids (title, description, table). */
     id: string;
@@ -26,6 +27,7 @@
     class?: string;
     children: Snippet;
     table: Snippet;
+    footer?: Snippet;
   } = $props();
 
   let showData = $state(false);
@@ -64,4 +66,5 @@
       {#if showData}{@render table()}{/if}
     </div>
   {/if}
+  {@render footer?.()}
 </figure>

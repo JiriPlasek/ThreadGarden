@@ -201,7 +201,7 @@ describe('AnalyticsView', () => {
       'Top projects',
       'Tools used',
       'Subagents',
-      'Topics',
+      'Title words',
       'When you work',
     ]) {
       const figure = screen.getByRole('figure', { name });

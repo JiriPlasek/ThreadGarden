@@ -10,6 +10,7 @@
   import DataTable from './DataTable.svelte';
   import { compact, full, hourLabel, longDay, shortDay, usd, WEEKDAYS_LONG } from './format';
   import Heatmap from './Heatmap.svelte';
+  import TopicsCard from './TopicsCard.svelte';
 
   /**
    * The Analytics view (v1.3 §4), in the main pane like a chat: one row of
@@ -347,6 +348,8 @@
           {/snippet}
         </ChartCard>
 
+        {#if data.byTopic}<TopicsCard topics={data.byTopic} {unpriced} />{/if}
+
         <div class="grid gap-4 lg:grid-cols-2">
           <ChartCard
             id="an-projects"
@@ -415,8 +418,8 @@
           </ChartCard>
 
           <ChartCard
-            id="an-topics"
-            title="Topics"
+            id="an-words"
+            title="Title words"
             description="The most frequent words of the chat titles, by chats"
             empty={data.topics.length === 0 ? 'No titled chats in this range.' : null}
           >
@@ -431,7 +434,7 @@
             />
             {#snippet table()}
               <DataTable
-                caption="Topics"
+                caption="Title words"
                 columns={['Word', 'Chats']}
                 rows={data.topics.map((t) => [t.word, t.chats])}
               />

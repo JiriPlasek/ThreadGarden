@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openApp, resetTabs } from './helpers';
+import { openApp, resetTabs, serviceCall } from './helpers';
 
 test.beforeEach(async () => {
   await resetTabs();
@@ -55,4 +55,62 @@ test('Analytics: open from the places column, read a chart, filter to a project 
   // Ctrl/Cmd+W closes it like a chat tab.
   await page.keyboard.press('ControlOrMeta+w');
   await expect(page.getByRole('tab', { name: 'Analytics' })).toHaveCount(0);
+});
+
+test.describe('by topic', () => {
+  const turnOff = () => serviceCall('analytics.setTopics', { enabled: false });
+  test.beforeEach(turnOff);
+  // The mock is shared: no sorting goes on behind the specs after this one.
+  test.afterEach(turnOff);
+
+  test('asks first, sorts in the background, adds up, and stops when turned off', async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page
+      .getByRole('navigation', { name: 'Places' })
+      .getByRole('button', { name: 'Analytics' })
+      .click();
+    const view = page.getByRole('region', { name: 'Analytics' });
+    const card = view.getByRole('figure', { name: 'Estimated cost by topic' });
+    const start = card.getByRole('button', { name: 'Group by topic' });
+    await expect(start).toBeVisible();
+    await expect(card).toContainText("uses a little of your plan's usage");
+    await expect(card.getByRole('table')).toHaveCount(0);
+
+    await start.click();
+    // A chat that just ended its turn joins the total a little later.
+    const progress = card.getByText(/^Sorted [\d,]+ of 1,00[01] chats$/);
+    await expect(progress).toBeVisible();
+    const sorted = async (): Promise<number> =>
+      Number((await progress.textContent())!.match(/Sorted ([\d,]+)/)![1]!.replace(',', ''));
+    await expect.poll(sorted).toBeGreaterThanOrEqual(20);
+    await expect(card.getByRole('rowheader', { name: 'New features' })).toBeVisible();
+    // What is left comes last, and every chat of the range is in one row.
+    await expect(card.getByRole('rowheader').last()).toHaveText('Not sorted yet');
+    const [inRows, inTile] = await view.evaluate((el) => {
+      const number = (e: Element | null) => Number(e?.textContent?.trim().replace(/,/g, ''));
+      const rows = [...el.querySelectorAll('[data-chart="an-by-topic"] tbody tr')];
+      const tile = [...el.querySelectorAll('dt')].find((d) => d.textContent === 'Chats');
+      return [
+        rows.reduce((n, r) => n + number(r.querySelector('td:last-child')), 0),
+        number(tile!.nextElementSibling),
+      ];
+    });
+    expect(inRows).toBeGreaterThan(0);
+    expect(inRows).toBe(inTile);
+
+    // A narrow pane beside the lists: the bars go, and nothing sticks out of the card.
+    await page.setViewportSize({ width: 960, height: 900 });
+    await expect(card.getByRole('button', { name: 'Turn off' })).toBeVisible();
+    expect(await card.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width: 1400, height: 900 });
+
+    const before = await sorted();
+    await card.getByRole('button', { name: 'Turn off' }).click();
+    await expect(start).toBeVisible();
+    // What was sorted is kept for the next time.
+    await start.click();
+    await expect.poll(sorted).toBeGreaterThanOrEqual(before);
+  });
 });
