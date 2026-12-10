@@ -219,22 +219,39 @@ chat's timers in its process: the wake-up of a `/loop` that paces itself
 one is never reclaimed, can't move, and keeps its machine on. `ScheduleTracker`
 reads them from the stream, and `Loops` keeps them in `chat_loops`, so they go on
 after a restart, an update, a crash or a sign-in. At service start every chat with
-a row resumes (tried again each minute for 10 minutes when it can't). A resumed
+a loop that can run resumes (tried again each minute for 10 minutes when it can't),
+and so does, at the minute's `tick`, one whose process is gone. A resumed
 process gets its scheduled prompts back from Claude Code, but neither the runs
 missed meanwhile nor a wake-up. So `Loops` sends one run of each prompt that
 missed any (`nextCron` in `cron.ts` says when it was due), and the wake-up's prompt
 at its time; the turn that follows sets the next wake-up in the process, which
 owns it from then on. A run is done when its turn ends: one cut off is still due
-and goes out again, at most 3 times in a row (`tries`). Turns the process's timers
+and goes out again, at most 3 times in a row (`tries`, which only a turn that
+worked resets) and at least a minute after the last (`MIN_GAP_MS`). A chat whose
+turn failed on the sign-in is held until its process restarts or a turn of it
+works, whatever other chats do. Turns the process's timers
 start are told from the user's by the missing `user_message_uuids` on their
 `result`. A mark such as `<<autonomous-loop-dynamic>>` means nothing as a message;
 a bare `/loop` goes out for it. `durable` jobs are left to Claude Code. The rows go
 when the user ends, archives or deletes the chat, with Stop all work and Quit
 Threadgarden completely (`service.shutdown {quit: true}`), and when the model ends
-the loop. A wake-up whose turn a usage limit refused (`cut`) waits for the chat's
+the loop; at start also for a chat that is archived, or whose history is newer than
+this service last ran (`loops.aliveAt` in the UI state): an older version or a
+terminal had it. Claude Code gives an ended chat's scheduled prompts back at its
+next resume, and only a turn of Claude's could delete them. So they are kept in
+`ended_jobs` until they would have expired, and the process of a chat that has or
+had a loop gets a `UserPromptSubmit` hook (`StartOptions.mayRun`): `Loops.mayRun`
+refuses their runs by the prompt, before any request, and `LiveSession` drops the
+frames of a refused run. Only a run a timer started is ever refused
+(`wakeup_source` on its `command_lifecycle` frame, or the hook's `source`). A
+wake-up whose turn a usage limit refused (`cut`) waits for the chat's
 automatic message, which then is the loop's prompt (**Continuing after a usage
-limit**); Cancel holds it back too (`paused`). While it waits for that reset it
-doesn't count as a loop, so the machine may power off.
+limit**); Cancel holds it back too (`paused`). If that message failed and the
+reset is past (`AutoResumes.holds`), the loop runs by itself. While it waits for
+the reset, or the machine is signed out, it doesn't count as a loop, so the machine
+may power off. After a sleep (a gap in the ticks) the process has 5 minutes again
+to run what came due, before its wake-up is forgotten. A summary's `loop` tells the
+dialogs: ending the chat ends it, and a restart of the service doesn't.
 
 **MCP servers** (protocol 12; the design is
 `docs/superpowers/specs/2026-11-22-mcp-servers-design.md`, with what the spike
