@@ -26,7 +26,8 @@ continues it by itself once the limit resets.
 - **Your own intent wins.** A message, Stop, Stop all work, Quit completely, End
   session, Archive, On hold, Delete or Move takes it back. So does a message of
   yours scheduled for the reset or earlier. A scheduled message the limit
-  refused has its own retry, so it gets no automatic one besides.
+  refused has its own retry, so it gets no automatic one besides. Taken back
+  while its chat is being resumed, it starts no process.
 - **Cancel holds for that reset,** also when the chat's own `/loop` is refused
   again before it. A message you write yourself starts afresh.
 - **Commands that don't ask Claude** (`/effort`, `/context`) change nothing: the
@@ -42,7 +43,8 @@ continues it by itself once the limit resets.
 - **Reset not known:** nothing is scheduled and the notice stays as it was,
   until the reset becomes known.
 - **Service not running at the reset:** it goes out at the next start, marked
-  late, as scheduled messages do.
+  late, as scheduled messages do. A restart or an update is never taken for a
+  Cancel, also between the message and Claude's first reply.
 
 ## Codex
 
