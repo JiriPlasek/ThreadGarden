@@ -20,10 +20,11 @@
    * subagents (Agents) and background shells, monitors and other tasks
    * (Processes), from the service's task list. Each section lists what has
    * not ended first, then the ended tasks, latest first; a task launched by
-   * another task of the section sits indented under it. Elapsed times tick
-   * once a second while the panel is shown and a task has not ended. Every
-   * row expands to its details; a process can be stopped (after a
-   * confirmation); an agent's description shows the call that started it.
+   * another task of the section sits indented under it (a workflow's agents
+   * under the workflow). Elapsed times tick once a second while the panel is
+   * shown and a task has not ended. Every row expands to its details; a
+   * process or a workflow can be stopped (after a confirmation); an agent's
+   * description shows the call that started it.
    */
   let {
     chat,
@@ -122,6 +123,9 @@
   const clock = (ms: number): string => new Date(ms).toLocaleTimeString();
 
   // ── stopping a process ──────────────────────────────────────────────────
+
+  /** Processes, and a workflow (listed with the agents, but a runaway one has no other stop). */
+  const stoppable = (t: ChatTask): boolean => t.kind !== 'agent' || t.taskType === 'local_workflow';
 
   let stopping = $state<ChatTask | null>(null);
   let confirmStop = $state(false);
@@ -260,7 +264,7 @@
       {:else}
         <span class="flex min-w-0 flex-1 px-1">{@render summary(t, extra)}</span>
       {/if}
-      {#if t.kind !== 'agent' && !taskEnded(t) && chat.ownedLive}
+      {#if stoppable(t) && !taskEnded(t) && chat.ownedLive}
         <button
           type="button"
           class="bg-background hover:bg-muted mt-0.5 h-6 shrink-0 rounded border px-2 text-xs"

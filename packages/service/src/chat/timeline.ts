@@ -4,6 +4,7 @@ import {
   type ChatTask,
   type TimelineBlock,
 } from '@threadgarden/protocol';
+import { transcriptId } from './tasks.js';
 import { timelineActivity, type TimelineObservation } from './timeline-activity.js';
 
 const record = (v: unknown): Record<string, unknown> =>
@@ -209,7 +210,8 @@ export const projectTimeline = (
     block.model = task.model ?? block.model;
     block.toolCount = task.toolUses ?? block.toolCount;
     block.tokens = tokenCount(task.tokens) ?? block.tokens;
-    out.agents.set(block.id, task.taskId);
+    const agentId = transcriptId(task);
+    if (agentId !== undefined) out.agents.set(block.id, agentId);
   }
   if (working && turn && turn.status === 'unknown') turn.status = 'running';
   // Bad clocks must not turn a block into a negative duration.

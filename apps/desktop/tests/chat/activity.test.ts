@@ -200,6 +200,51 @@ describe('activity panel', () => {
     expect(within(proc).getByRole('button', { name: 'Stop npm run dev' })).toBeTruthy();
   });
 
+  it('lists a workflow with its agents under Agents; only the workflow can be stopped', async () => {
+    const step = (taskId: string, description: string): ChatTask =>
+      agent({
+        taskId,
+        toolUseId: undefined,
+        taskType: 'workflow_agent',
+        subagentType: undefined,
+        parentTaskId: 'w1',
+        description,
+      });
+    const { server, panel } = await renderChat({
+      tasks: [
+        agent({
+          taskId: 'w1',
+          toolUseId: 'tu-workflow',
+          taskType: 'local_workflow',
+          subagentType: undefined,
+          workflowName: 'probe',
+          description: 'Probe two agents',
+        }),
+        step('w1-1', 'Build: a1'),
+        step('w1-2', 'Build: a2'),
+      ],
+    });
+    const region = panel()!;
+    const rows = within(within(region).getByRole('list', { name: 'Agents' })).getAllByRole(
+      'listitem',
+    );
+    expect(
+      rows.map((r) => [r.dataset.depth, r.querySelector('[data-task-description]')?.textContent]),
+    ).toEqual([
+      [undefined, 'Probe two agents'],
+      ['1', 'Build: a1'],
+      ['1', 'Build: a2'],
+    ]);
+    expect(within(region).getByText('No background processes')).toBeTruthy();
+    expect(within(rows[1]!).queryByRole('button', { name: /^Stop/ })).toBeNull();
+    await userEvent.click(within(rows[0]!).getByRole('button', { name: 'Stop Probe two agents' }));
+    await userEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Stop process' }),
+    );
+    await waitFor(() => expect(server.calls('chat.stopTask')).toHaveLength(1));
+    expect(server.calls('chat.stopTask')[0]!.params).toEqual({ sessionId: SID, taskId: 'w1' });
+  });
+
   it('follows live chat.tasks events', async () => {
     const { server, panel } = await renderChat({ tasks: [agent()] });
     pushTasks(server, 2, [

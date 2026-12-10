@@ -390,7 +390,15 @@ frame: the tracker takes it from the `model` input of the Agent call that
 started the task, else from the `message.model` of the subagent's streamed
 messages (`parent_tool_use_id`), remembered per tool use id because they
 arrive around the task frames in either order. The prompt, spawn depth and
-workflow name come from `task_started`. The UI orders each section (not
+workflow name come from `task_started`. A workflow (`local_workflow`) is
+listed with the agents and keeps its Stop. Its agents have no task frames: the
+workflow's own `task_progress` and `task_notification` carry
+`workflow_progress` (its agents, with label, phase, state and agent id) and
+`workflow_agent_tool_calls`. Neither field is in the SDK's types; both were
+read from Claude Code 2.1.341. Each agent becomes a task
+`<workflow's id>-<index>` under the workflow, with `agentId` naming its
+transcript, so the Timeline shows it as a block too. When the workflow ends, its
+agents still open end with it. The UI orders each section (not
 ended first, then by end time), nests tasks under their `parentTaskId` and
 shows the panel, or the Files panel in its place, as each chat chose
 (editor follow-ups §1). The choice is stored per chat with its tabs (the
@@ -1071,7 +1079,13 @@ panel. The rule is that it costs nothing unless it is shown:
   (`getSubagentMessages`; for Codex, the child thread after checking it
   descends from the chat), cached apart within a memory budget and read again
   only when an agent settled, or at most once a minute while it may still
-  change and runs live or its parent changed. Reads go two at a time,
+  change and runs live or its parent changed. A workflow's agents come from
+  the live task list while Threadgarden runs the chat, else from the run Claude
+  Code saved when the workflow ended
+  (`<projects>/<folder>/<session>/workflows/<run>.json`, read by
+  `chat/workflow-runs.ts`; its shape is not part of the SDK). The run is read only
+  for a chat with a `Workflow` call, and again only when its file changed.
+  Reads go two at a time,
   round-robin between chats; the first answer waits at most 1 s and then says
   `pending`, and the desktop asks again.
 - `chat.timelineDetail` pages a block's messages: a turn's from the

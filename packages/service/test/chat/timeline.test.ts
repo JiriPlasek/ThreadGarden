@@ -203,6 +203,33 @@ describe('timeline projection', () => {
     expect(p.blocks[1]?.endedAt).toBeUndefined();
   });
 
+  it("gives a workflow's agents their own blocks, read from their agent ids", () => {
+    const base = { kind: 'agent', status: 'running', startedAt: T + 1000 } as const;
+    const tasks: ChatTask[] = [
+      { ...base, taskId: 'w1', toolUseId: 'wf', taskType: 'local_workflow', description: 'Probe' },
+      {
+        ...base,
+        taskId: 'w1-1',
+        taskType: 'workflow_agent',
+        agentId: 'ag1',
+        parentTaskId: 'w1',
+        description: 'Build: a1',
+      },
+      {
+        ...base,
+        taskId: 'w1-2',
+        taskType: 'workflow_agent',
+        parentTaskId: 'w1',
+        description: 'Build: a2',
+        status: 'pending',
+      },
+    ];
+    const p = projectTimeline([user('u')], tasks);
+    expect(p.blocks.map((b) => b.title)).toEqual(['Prompt u', 'Probe', 'Build: a1', 'Build: a2']);
+    // Only a started agent has a transcript; the workflow has none of its own.
+    expect([...p.agents.entries()]).toEqual([['task:w1-1', 'ag1']]);
+  });
+
   it('keeps a prompt queued mid-turn in that turn instead of splitting it', () => {
     const p = projectTimeline(
       [

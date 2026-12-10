@@ -39,6 +39,11 @@
  * frames arrive in either order, so what they said is remembered per tool use
  * id (bounded) and applied whenever a task names that id.
  *
+ * Workflows (`local_workflow`) are listed with the agents. Their agents have no
+ * task frames; the workflow's own frames list them (`workflowAgents`), and each
+ * becomes an agent task under it. When the workflow ends, its agents still open
+ * end with it.
+ *
  * Ambient tasks (`ambient: true`: housekeeping and live-update watchers, which
  * the SDK says hosts should exclude from activity indicators) are never listed.
  *
@@ -69,11 +74,17 @@ const nonEmpty = (v: unknown): string | undefined =>
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
-/** `task_type`s of agents (the CLI's full list also has workflows, MCP tasks and housekeeping). */
+/** The `task_type` of a workflow: listed with the agents, its own agents under it. */
+export const WORKFLOW = 'local_workflow';
+/** The `taskType` Threadgarden gives an agent of a workflow (they have no task frames). */
+export const WORKFLOW_AGENT = 'workflow_agent';
+
+/** `task_type`s of agents (the CLI's full list also has MCP tasks and housekeeping). */
 const AGENT_TYPES: ReadonlySet<string> = new Set([
   'local_agent',
   'remote_agent',
   'in_process_teammate',
+  WORKFLOW,
 ]);
 /** Tools whose call starts a subagent (`Task` is the name older CLIs use). */
 const AGENT_TOOLS: ReadonlySet<string> = new Set(['Agent', 'Task']);
@@ -128,6 +139,70 @@ export const notificationStatus = (raw: unknown): MappedStatus =>
     ? { status: raw }
     : unknownStatus(raw);
 
+/** A workflow agent's `state` → task status; `start` is also the state of a queued agent. */
+const workflowAgentStatus = (raw: unknown, started: boolean): MappedStatus => {
+  if (raw === 'start' || raw === 'progress') return { status: started ? 'running' : 'pending' };
+  if (raw === 'done') return { status: 'completed' };
+  if (raw === 'error') return { status: 'failed' };
+  return unknownStatus(raw);
+};
+
+/**
+ * One agent entry of a workflow's agent list (`workflow_progress` while it
+ * runs, `workflowProgress` in its saved run) as the agent task
+ * `<workflow's id>-<index>` under the workflow; undefined for anything else.
+ * `prev` is that task as the last list made it; `now` dates an end the entry
+ * gives no time for.
+ */
+export const workflowAgentTask = (
+  workflowId: string,
+  a: unknown,
+  prev: ChatTask | undefined,
+  now: number,
+): ChatTask | undefined => {
+  if (!isRec(a) || a.type !== 'workflow_agent') return undefined;
+  const index = num(a.index);
+  if (index === undefined) return undefined;
+  const startedAt = num(a.startedAt);
+  const s = workflowAgentStatus(a.state, startedAt !== undefined);
+  const durationMs = num(a.durationMs);
+  const label = nonEmpty(a.label) ?? `Agent ${index}`;
+  const phase = nonEmpty(a.phaseTitle);
+  const fields: Record<string, unknown> = {
+    agentId: nonEmpty(a.agentId),
+    rawStatus: s.rawStatus,
+    endedAt: !ENDED.has(s.status)
+      ? undefined
+      : startedAt !== undefined && durationMs !== undefined
+        ? startedAt + durationMs
+        : (prev?.endedAt ?? now),
+    // Counts come at the agent's end; until then the last tool call count stands.
+    tokens: num(a.tokens) ?? prev?.tokens,
+    toolUses: num(a.toolCalls) ?? prev?.toolUses,
+    durationMs,
+    lastTool: nonEmpty(a.lastToolName),
+    summary: nonEmpty(a.resultPreview),
+    error: nonEmpty(a.error),
+    model: nonEmpty(a.model),
+    prompt: clampPrompt(a.promptPreview),
+  };
+  return {
+    taskId: `${workflowId}-${index}`,
+    kind: 'agent',
+    taskType: WORKFLOW_AGENT,
+    description: phase ? `${phase}: ${label}` : label,
+    status: s.status,
+    backgrounded: true,
+    parentTaskId: workflowId,
+    startedAt: startedAt ?? num(a.queuedAt) ?? prev?.startedAt ?? now,
+    ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
+  } as ChatTask;
+};
+
+/** How an agent still open when its workflow ended ends: stopped with it, else unknown. */
+export const workflowAgentEnd = (workflow: ChatTask): ChatTaskStatus =>
+  workflow.status === 'stopped' ? 'stopped' : 'unknown';
+
 const ENDED: ReadonlySet<ChatTaskStatus> = new Set(['completed', 'failed', 'stopped']);
 
 /** The task has ended: an end status, or an end time (e.g. it left the level). */
@@ -141,6 +216,14 @@ const isFinished = taskEnded;
  */
 export const taskRunning = (t: ChatTask): boolean =>
   t.status === 'running' || t.status === 'pending' || (t.status === 'unknown' && !t.endedAt);
+
+/**
+ * The id of an agent task's transcript (`getSubagentMessages`): its task id,
+ * except that a workflow has none of its own and its agents have theirs once
+ * they started.
+ */
+export const transcriptId = (t: ChatTask): string | undefined =>
+  t.taskType === WORKFLOW || t.taskType === WORKFLOW_AGENT ? t.agentId : t.taskId;
 
 /** How many of `tasks` are running (see `taskRunning`). */
 export const runningCount = (tasks: readonly ChatTask[]): number =>
@@ -315,17 +398,22 @@ export class TaskTracker {
       this.put(id, e);
     }
     const t = this.edit(e);
+    // A workflow's frames name its latest agent ("Build: a2") as description and
+    // last tool; its agents are listed under it instead.
+    const workflow = t.taskType === WORKFLOW;
     const description = nonEmpty(m.description);
-    if (description !== undefined) t.description = description;
+    if (description !== undefined && !workflow) t.description = description;
     const toolUseId = str(m.tool_use_id);
     if (toolUseId !== undefined) t.toolUseId ??= toolUseId;
     this.syncModel(e);
     applyUsage(t, m.usage);
     const lastTool = nonEmpty(m.last_tool_name);
-    if (lastTool !== undefined) t.lastTool = lastTool;
+    if (lastTool !== undefined && !workflow) t.lastTool = lastTool;
     const summary = nonEmpty(m.summary);
     if (summary !== undefined) t.summary = summary;
     if (t.status === 'pending') t.status = 'running';
+    // A late frame of an ended workflow must not revive its agents.
+    if (workflow && !isFinished(t)) this.workflowAgents(id, m);
     return true;
   }
 
@@ -352,6 +440,7 @@ export class TaskTracker {
     const error = nonEmpty(p.error);
     if (error !== undefined) t.error = error;
     if (typeof p.is_backgrounded === 'boolean') t.backgrounded = p.is_backgrounded;
+    this.settleWorkflow(e);
     return true;
   }
 
@@ -359,13 +448,66 @@ export class TaskTracker {
     const e = this.known(m);
     if (!e) return false;
     const t = this.edit(e);
+    // The end edge's own list of agents is their final state; it goes first.
+    if (t.taskType === WORKFLOW) this.workflowAgents(t.taskId, m);
     this.setStatus(t, notificationStatus(m.status));
     // An end edge ends the task even when its status is one Threadgarden does not know.
     t.endedAt ??= this.opts.now();
     const summary = nonEmpty(m.summary);
     if (summary !== undefined) t.summary = summary;
     applyUsage(t, m.usage);
+    this.settleWorkflow(e);
     return true;
+  }
+
+  // ── workflow agents ─────────────────────────────────────────────────────
+
+  /**
+   * A workflow's agents have no task frames: its own `task_progress` and
+   * `task_notification` carry `workflow_progress`, the list of its phases and
+   * agents (each time the whole list, though a long one may leave some out), and
+   * `workflow_agent_tool_calls`, agents' tool call counts. Each agent is a task
+   * `<workflow's id>-<index>` under the workflow; entries left out keep what
+   * they last said.
+   */
+  private workflowAgents(workflowId: string, m: Rec): void {
+    if (Array.isArray(m.workflow_progress)) {
+      for (const raw of m.workflow_progress) this.workflowAgent(workflowId, raw);
+    }
+    if (Array.isArray(m.workflow_agent_tool_calls)) {
+      for (const raw of m.workflow_agent_tool_calls) {
+        if (!isRec(raw)) continue;
+        const e = this.entries.get(`${workflowId}-${String(raw.index)}`);
+        const calls = num(raw.toolCalls);
+        if (e && calls !== undefined && e.task.toolUses !== calls) this.edit(e).toolUses = calls;
+      }
+    }
+  }
+
+  private workflowAgent(workflowId: string, raw: unknown): void {
+    const index = isRec(raw) ? num(raw.index) : undefined;
+    const e = index === undefined ? undefined : this.entries.get(`${workflowId}-${index}`);
+    const task = workflowAgentTask(workflowId, raw, e?.task, this.opts.now());
+    if (!task || (e && sameTask(e.task, task))) return;
+    if (e) {
+      e.task = task;
+      e.snap = undefined;
+    } else {
+      this.put(task.taskId, { task, snap: undefined, runId: undefined, inLevel: false });
+    }
+  }
+
+  /** Ends the open agents of an ended workflow (`workflowAgentEnd`). */
+  private settleWorkflow(e: Entry): void {
+    const w = e.task;
+    if (w.taskType !== WORKFLOW || !isFinished(w)) return;
+    for (const c of this.entries.values()) {
+      if (c.task.parentTaskId !== w.taskId || c.task.taskType !== WORKFLOW_AGENT) continue;
+      if (isFinished(c.task)) continue;
+      const t = this.edit(c);
+      this.setStatus(t, { status: workflowAgentEnd(w) });
+      t.endedAt ??= this.opts.now();
+    }
   }
 
   // ── models ──────────────────────────────────────────────────────────────
@@ -459,6 +601,7 @@ export class TaskTracker {
       const edited = this.edit(e);
       this.setStatus(edited, { status: 'unknown' });
       edited.endedAt = this.opts.now();
+      this.settleWorkflow(e);
       changed = true;
     }
     return changed;
@@ -530,6 +673,7 @@ export class TaskTracker {
       const t = this.edit(e);
       this.setStatus(t, { status: 'unknown' });
       t.endedAt = this.opts.now();
+      this.settleWorkflow(e);
       changed = true;
     }
     return changed;
@@ -589,6 +733,12 @@ export class TaskTracker {
     }
   }
 }
+
+/** Same fields, same values (tasks hold only flat values). */
+const sameTask = (a: ChatTask, b: ChatTask): boolean => {
+  const keys = Object.keys(a) as (keyof ChatTask)[];
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+};
 
 /** Both frames name the same run (absent run ids never match: older CLIs send none). */
 const sameRunId = (a: string | undefined, b: string | undefined): boolean =>

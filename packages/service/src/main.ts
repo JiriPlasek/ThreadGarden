@@ -80,6 +80,7 @@ import { AwayQueue } from './away/queue.js';
 import { registerAwayHandlers } from './server/handlers/away.js';
 import { registerCopyHandlers } from './server/handlers/copies.js';
 import { registerChatHandlers, type ChatHandlers } from './server/handlers/chat.js';
+import { readWorkflowRuns } from './chat/workflow-runs.js';
 import { registerClaudeLoginHandlers } from './server/handlers/claude-login.js';
 import { registerMcpHandlers } from './server/handlers/mcp.js';
 import { claudeCliRunner, cliMcpConfig, type McpConfig } from './mcp/config.js';
@@ -1558,6 +1559,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         apiKeyMissing: () => opts.apiKeyOnly === true && apiKey === null,
         resumeCheck,
         historyOf,
+        workflowRuns: (id) => readWorkflowRuns(path.join(claudeDir, 'projects'), id),
         awayTo: (id) => chatStore.awayTo(id),
         isMoving: (id) => moveLocks.isLocked(id),
         indexNow: (ids) => index.refresh(ids),
