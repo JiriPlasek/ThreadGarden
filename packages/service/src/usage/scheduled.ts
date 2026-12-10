@@ -404,14 +404,15 @@ export class ScheduledSends {
     if (stopped) this.guard('auto-resume', () => this.auto?.stopped(sessionId));
     if (out?.handed && stopped) {
       this.inFlight.delete(sessionId);
-      if (status === 'failed') {
+      // Whatever the user does drops an automatic one first. One still wanted was cut off
+      // by the service stopping (a restart, an update), before Claude answered.
+      if (status === 'failed' || (out.auto && !out.dropped)) {
         this.deps.raw
           .prepare(`UPDATE scheduled_sends SET state = 'failed', error = ? WHERE id = ?`)
           .run(CHAT_STOPPED, out.id);
       } else {
         // Ended or reclaimed by the user's choice: the message went out.
         this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(out.id);
-        if (out.auto && !out.dropped) this.auto?.released(sessionId);
       }
       this.changed();
     }
