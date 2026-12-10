@@ -18,3 +18,6 @@ playwright-report/
 # Local Claude Code state (agent worktrees, settings)
 .claude/*
 !.claude/skills/
+
+# Personal Claude Code instructions, not shared
+CLAUDE.local.md

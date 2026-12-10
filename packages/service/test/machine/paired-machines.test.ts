@@ -1,13 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openDb } from '../../src/history/db.js';
 import { ensureMachineAddresses, migrate } from '../../src/history/migrations.js';
 import { PairedMachines } from '../../src/machine/paired-machines.js';
+import { tempDb } from '../temp.js';
 
-const db = openDb(join(mkdtempSync(join(tmpdir(), 'threadgarden-paired-')), 'db')).raw;
+const db = tempDb('threadgarden-paired-').raw;
 const fresh = (): PairedMachines => {
   db.exec('DELETE FROM machines');
   return new PairedMachines(db);

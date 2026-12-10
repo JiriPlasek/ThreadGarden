@@ -21,14 +21,18 @@ export const relativeTime = (ms: number, now: number = Date.now()): string => {
   return `${Math.floor(ago / YEAR)}y`;
 };
 
+/** A time there is, and that a `Date` can hold (past ±8.64e15 ms it can't, and `toISOString` throws). */
+const isTime = (ms: number): boolean => ms > 0 && !Number.isNaN(new Date(ms).getTime());
+
 /**
  * When something finished, the way Claude Code writes it: "6:04 AM" today,
  * "Tuesday 6:04 AM" within the last week, "Tuesday, Nov 3, 6:04 AM" before
  * that (with the year when it is not this one). Days are calendar days in
- * local time; a future time (clock skew) reads as today, a missing one is "".
+ * local time; a future time (clock skew) reads as today; a missing one, or one
+ * no date can hold, is "".
  */
 export const finishedAt = (ms: number, now: number = Date.now(), locale?: string): string => {
-  if (!Number.isFinite(ms) || ms <= 0) return '';
+  if (!isTime(ms)) return '';
   const d = new Date(ms);
   const today = new Date(now);
   const dayStart = (t: Date): number =>
@@ -47,5 +51,4 @@ export const finishedAt = (ms: number, now: number = Date.now(), locale?: string
 };
 
 /** Absolute date and time for tooltips. */
-export const fullTime = (ms: number): string =>
-  Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleString() : '';
+export const fullTime = (ms: number): string => (isTime(ms) ? new Date(ms).toLocaleString() : '');

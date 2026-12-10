@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: { alias: protocolAlias },
   test: {
     include: ['test/perf/**/*.perf.test.ts'],
+    globalSetup: ['test/temp-run.ts'],
     fileParallelism: false,
     // Print the measured numbers (console.info) even when the budgets are met.
     silent: false,
