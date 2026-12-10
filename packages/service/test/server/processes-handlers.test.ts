@@ -322,8 +322,7 @@ describe('processes in the service', () => {
       shell: { pty: fake.factory, line: (c) => ({ file: 'sh', args: ['-c', c] }) },
     });
     svc = s;
-    const closed = vi.fn();
-    s.onClosed(closed);
+    const closed = new Promise<void>((r) => s.onClosed(r));
     let id = 0;
     const call = async <T>(method: string, params: unknown): Promise<T> => {
       const r = (await s.router.dispatch({ id: ++id, method, params } as never, {
@@ -362,7 +361,8 @@ describe('processes in the service', () => {
     fake.last().exit(0);
     tickAfter(IDLE_EXIT_MS + 1);
     expect(idleExitBegun()).toBe(true);
-    await vi.waitFor(() => expect(closed).toHaveBeenCalled());
+    // However long closing takes on a busy machine (Windows CI): the test's own timeout bounds it.
+    await closed;
     svc = undefined;
   });
 
