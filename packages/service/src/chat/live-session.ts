@@ -656,8 +656,12 @@ export class LiveSession {
    * keep a machine awake. A running `!` command does.
    */
   get runningAgents(): number {
-    const agents = this.tracker.list().filter((t) => taskRunning(t) && t.kind !== 'shell').length;
-    return agents + (this.runningCommand ? 1 : 0);
+    return this.backgroundAgents + (this.runningCommand ? 1 : 0);
+  }
+
+  /** Running tasks that are agents: no background shells, no `!` command. They use the plan. */
+  get backgroundAgents(): number {
+    return this.tracker.list().filter((t) => taskRunning(t) && t.kind !== 'shell').length;
   }
 
   /**

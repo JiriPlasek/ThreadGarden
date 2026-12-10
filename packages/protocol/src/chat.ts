@@ -79,6 +79,12 @@ export const ChatSummarySchema = z.object({
    * is idle (its status stays idle).
    */
   runningTasks: z.number().int().nonnegative().optional(),
+  /**
+   * Of `runningTasks`, the background agents: not background shells or
+   * monitors, and not a running `!` command (a dev server uses no plan). Absent
+   * when none, and from older services.
+   */
+  backgroundAgents: z.number().int().nonnegative().optional(),
   // ── v1.2 B1: buckets ──
   /** The chat's bucket; a value this version does not know reads as `active`. */
   bucket: BucketSchema.default('active').catch('active'),

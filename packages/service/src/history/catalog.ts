@@ -78,6 +78,8 @@ export type LiveChat = {
   lastActivity?: number;
   /** Background tasks running in its process (Ruling R29); absent or 0 when none. */
   runningTasks?: number;
+  /** Of those, the agents (no background shells, no `!` command); absent or 0 when none. */
+  backgroundAgents?: number;
 };
 
 const externalInfo = (e: ExternalSession): ExternalInfo => ({
@@ -664,6 +666,9 @@ export class Catalog {
           : { lastActivity: Math.max(row?.lastModified ?? 0, l.lastActivity) }),
         // Only a chat with a process has tasks.
         ...(l.live && (l.runningTasks ?? 0) > 0 ? { runningTasks: l.runningTasks } : {}),
+        ...(l.live && (l.backgroundAgents ?? 0) > 0
+          ? { backgroundAgents: l.backgroundAgents }
+          : {}),
       };
       summary.sortAt = row?.sortAt ?? sortAts.get(l.sessionId) ?? summary.lastActivity;
       flag(summary, turns);
