@@ -148,11 +148,14 @@
  * disk, so only it shows in "Edited in this chat". The mock-only method
  * `mock.sampleProject` (local callers only) answers `{ path, sessionIds }`, and
  * the start line on stdout carries `sampleProject` too.
+ *
+ * Its temp dir goes when the mock ends, by a signal too (`stopOn`). One that
+ * is killed leaves it; the next mock to start, and the e2e run's end, remove
+ * the dirs of mocks that have ended (`owned-temp.ts`).
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -184,6 +187,7 @@ import type { McpConfig } from '../mcp/config.js';
 import type { McpProjectFiles } from '../mcp/project-files.js';
 import { CREATE_IN_KEY } from '../projects/maker.js';
 import { mockKillTree, mockPty } from './mock-pty.js';
+import { MOCK_DIR_PREFIX, makeOwnedDir, removeOwnedDir, sweepOwnedDirs } from './owned-temp.js';
 import { startFakeTasmota, type FakeDevice, type FakeTasmota } from './fake-tasmota.js';
 import type { MoveGit } from '../server/handlers/move.js';
 import { ServiceError } from '../server/router.js';
@@ -2047,7 +2051,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       throw new Error(`Invalid pairing code ${code}: 12 of ${PAIRING_ALPHABET}, dashes allowed`);
     }
   }
-  const root = await mkdtemp(join(tmpdir(), 'threadgarden-mock-'));
+  const root = makeOwnedDir(MOCK_DIR_PREFIX);
   const dataDir = join(root, 'data');
   const claudeDir = join(root, 'claude');
   await mkdir(join(claudeDir, 'projects'), { recursive: true });
@@ -2070,7 +2074,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       : undefined;
   if (sampleProject) {
     await writeSampleProject(sampleProject).catch(async (err: unknown) => {
-      await rm(root, { recursive: true, force: true }).catch(() => {});
+      await removeOwnedDir(root);
       throw err;
     });
   }
@@ -2241,9 +2245,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
     const removed = new Promise<void>((resolve) =>
       svc.onClosed(() => {
         void fakeTasmota?.close().catch(() => {});
-        void rm(root, { recursive: true, force: true })
-          .catch(() => {})
-          .finally(resolve);
+        void removeOwnedDir(root).then(resolve);
       }),
     );
     return {
@@ -2258,7 +2260,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
     };
   } catch (err) {
     await fakeTasmota?.close().catch(() => {});
-    await rm(root, { recursive: true, force: true }).catch(() => {});
+    await removeOwnedDir(root);
     throw err;
   }
 };
@@ -2290,6 +2292,32 @@ const portOption = (name: string, envName?: string): number | undefined => {
 
 const isEntry = (): boolean =>
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+/** How long a stopped mock may take to close before it just exits (its temp dir goes at exit). */
+const STOP_MS = 5_000;
+
+/**
+ * Closes the mock on every signal that asks a process to end. Ours rather than
+ * the service's own, which take each signal once: Playwright signals the whole
+ * process group and tsx passes the signal on, and the second one would end the
+ * mock halfway through its cleanup.
+ */
+const stopOn = (started: () => MockService | undefined): void => {
+  let stopping = false;
+  const stop = (): void => {
+    if (stopping) return;
+    stopping = true;
+    const mock = started();
+    if (!mock) process.exit(1);
+    setTimeout(() => process.exit(1), STOP_MS).unref();
+    // `removed` then exits.
+    void mock.svc.close();
+  };
+  // SIGHUP: the terminal closed. SIGBREAK: Ctrl+Break on Windows.
+  const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  if (process.platform === 'win32') signals.push('SIGBREAK');
+  for (const signal of signals) process.on(signal, stop);
+};
 
 if (isEntry()) {
   const port = portOption('port', 'THREADGARDEN_MOCK_PORT');
@@ -2324,14 +2352,22 @@ if (isEntry()) {
         ? {}
         : { pairWith: { port: pairPort, pairingCode } };
   }
-  startMockService({
-    ...(fakeTasmota ? { fakeTasmota } : {}),
-    ...(phone ? { phone } : {}),
-    ...(port === undefined ? {} : { port }),
-    ...(token === undefined ? {} : { token }),
-    ...(remote ? { remote } : {}),
-  })
-    .then(async ({ dataDir, claudeDir, fakeTasmota: switchHandle, removed, sampleProject }) => {
+  let mock: MockService | undefined;
+  stopOn(() => mock);
+  sweepOwnedDirs(MOCK_DIR_PREFIX)
+    .then(() =>
+      startMockService({
+        installSignalHandlers: false,
+        ...(fakeTasmota ? { fakeTasmota } : {}),
+        ...(phone ? { phone } : {}),
+        ...(port === undefined ? {} : { port }),
+        ...(token === undefined ? {} : { token }),
+        ...(remote ? { remote } : {}),
+      }),
+    )
+    .then(async (started) => {
+      mock = started;
+      const { dataDir, claudeDir, fakeTasmota: switchHandle, removed, sampleProject } = started;
       const discovery = await readDiscovery(dataDir);
       if (switchHandle) {
         process.stderr.write(

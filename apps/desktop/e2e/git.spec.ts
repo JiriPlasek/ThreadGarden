@@ -40,13 +40,16 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await git(project.path, ['reset', '-q', before]).catch(() => '');
-  await rm(path.join(project.path, ...FILE.split('/')), { force: true });
+  await rm(path.join(project.path, ...FILE.split('/')), { force: true }).catch(() => undefined);
   await git(project.path, ['remote', 'remove', 'origin']).catch(() => '');
   for (const key of ['branch.main.remote', 'branch.main.merge', 'user.name', 'user.email']) {
     await git(project.path, ['config', '--unset', key]).catch(() => '');
   }
   await git(project.path, ['config', '--unset', 'commit.gpgsign']).catch(() => '');
-  await rm(origin, { recursive: true, force: true });
+  // Windows can keep it busy for a moment; that must not fail the specs.
+  await rm(origin, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }).catch(
+    () => undefined,
+  );
 });
 
 test.beforeEach(async () => {

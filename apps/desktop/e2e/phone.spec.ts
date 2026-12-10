@@ -862,12 +862,13 @@ test('a long press on a file opens its actions; Back closes them, and Rename ren
 }) => {
   // A real folder on this disk for a new chat on Ubuntu (the remote mock runs here).
   const dir = await mkdtemp(path.join(tmpdir(), 'tg-phone-files-'));
-  await writeFile(path.join(dir, 'notes.md'), '# Notes\n');
-  const { sessionId } = await remoteCall<{ sessionId: string }>('chat.create', {
-    cwd: dir,
-    text: 'Look at the notes',
-  });
+  let sessionId = '';
   try {
+    await writeFile(path.join(dir, 'notes.md'), '# Notes\n');
+    ({ sessionId } = await remoteCall<{ sessionId: string }>('chat.create', {
+      cwd: dir,
+      text: 'Look at the notes',
+    }));
     await page.setViewportSize({ width: 360, height: 780 });
     await openPhone(page);
     await places(page)
