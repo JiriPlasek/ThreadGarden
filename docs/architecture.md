@@ -180,7 +180,8 @@ Quit and logging out still end it at once.
 scheduled send (v1.3) for 30 minutes the service exits; a headless service
 (v1.4) never does. Relayed UI sockets count as clients of the local service. When it stops for any other reason (crash, reboot, shutdown
 with live chats), the chats that were live are recorded in `threadgarden.db`, and the
-next start shows them as interrupted, ready to resume. The conversation itself
+next start shows them as interrupted, ready to resume; one with a `/loop`
+resumes by itself (**Loops**, below). The conversation itself
 is safe: Claude Code persisted it.
 
 **Live chats** (§4.3). A chat becomes live when a message is sent in it (new
@@ -210,6 +211,30 @@ at a time from the Activity panel. Without the declaration the CLI would kill
 them on every interrupt. End session ends them with the process.
 **Stop all work** interrupts and closes every live Threadgarden session; the service
 keeps running.
+
+**Loops** (`src/chat/loops.ts`; design
+`docs/superpowers/specs/2026-12-10-loops-survive-design.md`). Claude Code keeps a
+chat's timers in its process: the wake-up of a `/loop` that paces itself
+(`ScheduleWakeup`) and scheduled prompts (`CronCreate`, `/loop 5m …`). A chat with
+one is never reclaimed, can't move, and keeps its machine on. `ScheduleTracker`
+reads them from the stream, and `Loops` keeps them in `chat_loops`, so they go on
+after a restart, an update, a crash or a sign-in. At service start every chat with
+a row resumes (tried again each minute for 10 minutes when it can't). A resumed
+process gets its scheduled prompts back from Claude Code, but neither the runs
+missed meanwhile nor a wake-up. So `Loops` sends one run of each prompt that
+missed any (`nextCron` in `cron.ts` says when it was due), and the wake-up's prompt
+at its time; the turn that follows sets the next wake-up in the process, which
+owns it from then on. A run is done when its turn ends: one cut off is still due
+and goes out again, at most 3 times in a row (`tries`). Turns the process's timers
+start are told from the user's by the missing `user_message_uuids` on their
+`result`. A mark such as `<<autonomous-loop-dynamic>>` means nothing as a message;
+a bare `/loop` goes out for it. `durable` jobs are left to Claude Code. The rows go
+when the user ends, archives or deletes the chat, with Stop all work and Quit
+Threadgarden completely (`service.shutdown {quit: true}`), and when the model ends
+the loop. A wake-up whose turn a usage limit refused (`cut`) waits for the chat's
+automatic message, which then is the loop's prompt (**Continuing after a usage
+limit**); Cancel holds it back too (`paused`). While it waits for that reset it
+doesn't count as a loop, so the machine may power off.
 
 **MCP servers** (protocol 12; the design is
 `docs/superpowers/specs/2026-11-22-mcp-servers-design.md`, with what the spike
@@ -369,9 +394,8 @@ open requests, queued messages, running tasks, a `!` command and a `/loop`
 timer). A sign-out restarts them all even if running processes turn out to pick
 up a new login (`OTHERS_PICK_UP`, which only narrows the restart after a
 sign-in). A chat whose last turn failed on login can do nothing useful, so it
-restarts without waiting for tasks or a `/loop` timer, and says so if a loop was
-dropped ("Restarted after signing in. Start /loop again if you need it.", or
-"signing out"). A sign-in that was replaced or cancelled restarts nothing.
+restarts without waiting for tasks or a `/loop` timer, which goes on in the new
+process (**Loops**, above). A sign-in that was replaced or cancelled restarts nothing.
 Codex chats are never touched.
 
 The code, the links and the sign-in's `state` are never logged, and never put in
@@ -2497,9 +2521,10 @@ events and `update.status`. `update.latest` (local only) asks GitHub, on This
 PC, for the newest release; the desktop compares it with each machine's
 version from `hello`, shows the button and puts a dot on Settings while one
 is behind. With chats working, `update.start` answers `{started: false,
-busy}` unless `force` is set. A chat holding a `/loop` counts as busy, and
-`loops` (protocol 17, absent when none) says how many of them do, so the
-confirm can say "1 /loop will stop". While an update runs (until the new version's
+busy}` unless `force` is set. A chat that only waits for its `/loop` isn't
+busy: the loop goes on after the update. An older service ends its loops and
+counts them in `loops` (protocol 17), so the confirm can say "1 /loop will
+stop". While an update runs (until the new version's
 start ends it), idle shutdown counts the machine as busy. The mock service pretends all of it
 (`mock.failNextUpdate`, `mock.setBusy`, `mock.resetUpdate`; local callers
 only), so the Playwright spec needs no systemd or GitHub.
