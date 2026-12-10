@@ -10,6 +10,8 @@ export type CompletedTaskSummary = {
   model?: string;
   tokens?: number;
   durationMs?: number;
+  /** When it ended (epoch ms): its task's end, else its notification's or its call's. */
+  endedAt?: number;
 };
 export type ConciseRow =
   Row | { kind: 'taskSummary'; key: string; task: CompletedTaskSummary; itemIds: string[] };
@@ -18,7 +20,9 @@ export type ConciseRow =
  * The replies after one user message, until the next: one bounded box that
  * scrolls on its own. The message itself is the row before it, so a page of
  * older history that brings a turn's prompt adds a row above the box rather
- * than growing it at its top. `label` names the box for assistive tech.
+ * than growing it at its top. The line that ends the turn ("Turn finished ·
+ * …") is the row after it, so it stays in view however the box is scrolled.
+ * `label` names the box for assistive tech.
  */
 export type ConciseTurn = {
   kind: 'turn';
@@ -28,7 +32,10 @@ export type ConciseTurn = {
   label: string;
 };
 
-/** A row of the Turns list: a user message, a turn's box, or the `!` command's block. */
+/**
+ * A row of the Turns list: a user message, a turn's box, the line that ends
+ * the turn, or the `!` command's block.
+ */
 export type TurnsRow = ConciseRow | ShellRow | ConciseTurn;
 
 const LABEL_CHARS = 60;
@@ -48,7 +55,10 @@ const isUserRow = (row: ConciseRow | ShellRow): boolean =>
 /**
  * Groups Turns rows: each user message, then one box with the replies up to
  * the next user message (a page that starts midway through a turn starts with
- * a box). The `!` command's live block stands on its own row.
+ * a box), then the line that ended the turn: its last turn end, when only task
+ * summaries follow it (one followed by replies ended an earlier turn of a
+ * running one, and stays in the box). The `!` command's live block stands on
+ * its own row.
  *
  * Box keys are stable: a box keeps the key its user message had (`previous`,
  * row key → turn key), else the one most of its replies had, so neither an older page
@@ -66,12 +76,18 @@ export const groupConciseTurns = (
   let user: ConciseRow | undefined;
   let box: ConciseRow[] = [];
   const close = (): void => {
+    const last = box.findLastIndex((r) => r.kind !== 'taskSummary');
+    const endRow = box[last];
+    const end = endRow?.kind === 'item' && endRow.item.kind === 'result' ? endRow : undefined;
+    if (end) box.splice(last, 1);
     if (box.length > 0) {
       // Task summaries never decide: one can move to another box (placed in the
       // latest turn, its call then comes with an older page).
       const own = [
         ...(user ? [user.key] : []),
         ...box.filter((r) => r.kind !== 'taskSummary').map((r) => r.key),
+        // Below the box, yet its own: a box of only summaries is remembered by it.
+        ...(end ? [end.key] : []),
       ];
       let kept = user ? previous.get(user.key) : undefined;
       if (kept === undefined || used.has(kept)) {
@@ -97,6 +113,7 @@ export const groupConciseTurns = (
         label: turnLabel(user),
       });
     }
+    if (end) out.push(end);
     user = undefined;
     box = [];
   };
@@ -366,7 +383,7 @@ export const buildConciseRows = (
       row: {
         kind: 'taskSummary',
         key: `task-summary:${entry.toolUseId ?? entry.task.id}`,
-        task: entry.task,
+        task: entry.at === undefined ? entry.task : { ...entry.task, endedAt: entry.at },
         itemIds: [...new Set(entry.itemIds)],
       },
     });

@@ -46,6 +46,20 @@ describe('message list', () => {
     expect(within(rows[1]!).getByText('Sending to Codex…')).toBeTruthy();
   });
 
+  it('says below each message when it was sent; not a queued one, nor one without a time', async () => {
+    const ts = 1_700_000_000_000;
+    const { container } = render(MessageList, {
+      items: [user('u1', 'timed', { ts }), user('u2', 'untimed', { ts: undefined })],
+      queued: [{ id: 'q1', text: 'waiting', ts: ts + 1 }],
+    });
+    await screen.findByRole('group', { name: 'Queued message' });
+    const sent = container.querySelector('[data-row="u1"] time[data-sent-at]');
+    expect(sent?.textContent).toBe(finishedAt(ts));
+    expect(sent?.getAttribute('datetime')).toBe(new Date(ts).toISOString());
+    expect(container.querySelector('[data-row="u2"] [data-sent-at]')).toBeNull();
+    expect(container.querySelector('[data-queued-message] [data-sent-at]')).toBeNull();
+  });
+
   it('renders 5,000 items with fewer than 120 DOM rows', async () => {
     const { container } = render(MessageList, { items: manyItems(5000) });
     await waitFor(() => expect(rows(container).length).toBeGreaterThan(0));

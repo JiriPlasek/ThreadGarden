@@ -37,6 +37,12 @@ import {
 const UI_URL = `http://127.0.0.1:${UI_PORT}`;
 const PHONE_UI_URL = `http://127.0.0.1:${PHONE_UI_PORT}`;
 
+/**
+ * Asks a mock to end, so it removes its temp folder; by default Playwright
+ * kills it. Windows has no such signal: `clean-temp.ts` removes the folder.
+ */
+const gracefulShutdown = { signal: 'SIGTERM', timeout: 10_000 } as const;
+
 export default defineConfig({
   testDir: '.',
   // The specs share one mock service (and its chats), and perf specs must not
@@ -49,7 +55,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   timeout: 60_000,
   expect: { timeout: 15_000 },
-  reporter: process.env.CI ? [['list'], ['github']] : 'list',
+  reporter: [['list'], ...(process.env.CI ? [['github'] as const] : []), ['./clean-temp.ts']],
   outputDir: '../test-results/e2e',
   use: {
     baseURL: UI_URL,
@@ -80,6 +86,7 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 120_000,
       stdout: 'pipe',
+      gracefulShutdown,
     },
     {
       command: `pnpm --filter @threadgarden/service mock --remote --remote-port ${REMOTE_MOCK_PORT} --pairing-code ${REMOTE_PAIRING_CODE} --fake-tasmota --fake-tasmota-port ${FAKE_SWITCH_PORT}`,
@@ -97,6 +104,7 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 120_000,
       stdout: 'pipe',
+      gracefulShutdown,
     },
     {
       command: `pnpm build && pnpm exec vite preview --host 127.0.0.1 --port ${UI_PORT} --strictPort`,
@@ -123,6 +131,7 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 120_000,
       stdout: 'pipe',
+      gracefulShutdown,
     },
     {
       // After the desktop build, into folders of its own (the preview serves from them).

@@ -1,14 +1,11 @@
 import { createHash, createHmac } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openDb } from '../../src/history/db.js';
 import { DeviceRegistry } from '../../src/machine/devices.js';
+import { tempDb } from '../temp.js';
 
 describe('device registry', () => {
   let t = 1_000;
-  const db = openDb(join(mkdtempSync(join(tmpdir(), 'threadgarden-devices-')), 'db')).raw;
+  const db = tempDb('threadgarden-devices-').raw;
   const registry = (opts?: ConstructorParameters<typeof DeviceRegistry>[1]) => {
     db.exec('DELETE FROM devices');
     return new DeviceRegistry(db, opts);

@@ -8,7 +8,7 @@ name: Release
 #
 # "Run workflow" (dry_run), or pushing a commit to the branch
 # `release-rehearsal`, rehearses everything and deletes the draft at the end
-# instead of publishing.
+# instead of publishing, also when the rehearsal failed or was cancelled.
 
 on:
   push:
@@ -21,8 +21,10 @@ on:
         type: boolean
         default: true
 
+# The jobs that work on the draft release ask for `contents: write` themselves
+# (a draft can't even be read without it).
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -70,6 +72,8 @@ jobs:
   draft:
     needs: [version, ci]
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
     steps:
@@ -96,6 +100,8 @@ jobs:
 
   bundle:
     needs: [version, draft]
+    permissions:
+      contents: write
     strategy:
       fail-fast: true
       matrix:
@@ -143,7 +149,7 @@ jobs:
           pnpm --filter @threadgarden/service build
           "apps/desktop/src-tauri/binaries/threadgarden-node-${{ matrix.target }}$exe" scripts/pty-smoke.mjs packages/service/dist
       # Signed builds with updater files, uploaded to the draft; the manifest is made later, once.
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -158,6 +164,8 @@ jobs:
   headless:
     needs: [version, draft]
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -201,6 +209,8 @@ jobs:
   android:
     needs: [version, draft]
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -277,6 +287,8 @@ jobs:
     needs: [version, draft]
     continue-on-error: true
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -316,6 +328,8 @@ jobs:
   publish:
     needs: [version, bundle, headless, android, headless-windows]
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -346,9 +360,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: gh release edit "$TAG" --draft=false --latest
+
+  # However a rehearsal ended (passed, failed, cancelled), once nothing uploads to
+  # its draft any more. A real release never gets here: `publish` is 'true' for
+  # every tag push, and its draft stays when it fails, for "Re-run failed jobs".
+  delete-rehearsal-draft:
+    needs: [version, draft, bundle, headless, android, headless-windows, publish]
+    if: ${{ always() && needs.version.outputs.publish == 'false' && needs.draft.outputs.release_id != '' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      # By id, so only the draft this run made, and only while it still is a
+      # rehearsal's draft.
       - name: Delete the rehearsal draft
-        if: needs.version.outputs.publish != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE: repos/${{ github.repository }}/releases/${{ needs.draft.outputs.release_id }}
           TAG: ${{ needs.version.outputs.tag }}
-        run: gh release delete "$TAG" --yes
+        run: |
+          if ! found=$(gh api "$RELEASE" --jq '"draft=\(.draft) \(.tag_name)"' 2> error.txt); then
+            cat error.txt
+            # An earlier attempt of this run deleted it.
+            if grep -q 'HTTP 404' error.txt; then
+              echo "::warning::The rehearsal draft is already gone."
+              exit 0
+            fi
+            exit 1
+          fi
+          if [[ "$TAG" != v*-dryrun-* || "$found" != "draft=true $TAG" ]]; then
+            echo "::error::Not deleted: expected the draft $TAG, found $found."
+            exit 1
+          fi
+          gh api -X DELETE "$RELEASE"
+          echo "Deleted the draft $TAG"
