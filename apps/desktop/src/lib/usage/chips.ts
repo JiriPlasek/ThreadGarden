@@ -8,7 +8,7 @@
 import type { ChatSummary, UsageWindow } from '@threadgarden/protocol';
 import { clockTime, percentText, resetText } from '../format/usage';
 import { isCodexChat } from '../runtime';
-import { hasReset, isListed, windowLabel, windowStatus } from '../state/usage.svelte';
+import { hasReset, isListed, refusalHolds, windowLabel, windowStatus } from '../state/usage.svelte';
 import { chipWindows, type UsageEntry } from './accounts';
 
 export type UsageChip = {
@@ -108,16 +108,37 @@ export const usageChips = (entries: readonly UsageEntry[], now: number): UsageCh
 const usedUp = (w: UsageWindow, now: number): boolean =>
   windowStatus(w, now) === 'rejected' || (!hasReset(w, now) && (w.utilization ?? 0) >= 100);
 
+/** A limit of one model only (weekly Opus, a Codex model's own): the others stay free. */
+const oneModel = (key: string): boolean =>
+  key === 'seven_day_opus' ||
+  key === 'seven_day_sonnet' ||
+  key.startsWith('model:') ||
+  key.startsWith('codex:');
+
+/**
+ * The account can't take new work: one of its limits is used up (not paid
+ * extra usage, not one model's own), or a chat of it was refused and that
+ * still holds (`refusalHolds`, the chat's limit notice), unless one model's
+ * used-up limit explains that refusal.
+ */
+const limited = (e: UsageEntry, now: number): boolean => {
+  const windows = e.windows.filter((w) => isListed(w) && w.key !== 'extra_usage');
+  if (windows.some((w) => !oneModel(w.key) && usedUp(w, now))) return true;
+  if (windows.some((w) => oneModel(w.key) && usedUp(w, now))) return false;
+  return e.machines.some((m) => m.state.refused.some((r) => refusalHolds(r, m.state.windows, now)));
+};
+
 /** What the nudge needs of an agent in the bottom strip. */
-type StripAgent = Pick<ChatSummary, 'sessionId' | 'status' | 'runningTasks'> & {
+type StripAgent = Pick<ChatSummary, 'sessionId' | 'status' | 'backgroundAgents'> & {
   machineId: string;
 };
 
 /**
  * "Nudge me to use unused agents": the chips (entry keys) whose account could
- * take work now. A machine of it answers, none of its figures is used up, and
- * no chat of it on those machines (Codex chats for a Codex account, the others
- * for Claude) is working or has background tasks running.
+ * take work now. A machine of it answers, it isn't `limited`, and no chat of
+ * it on those machines (Codex chats for a Codex account, the others for
+ * Claude) is working or has background agents running. A background shell or
+ * a `!` command (a dev server) is no work for the account.
  */
 export const idleChipKeys = (
   entries: readonly UsageEntry[],
@@ -127,8 +148,7 @@ export const idleChipKeys = (
   const idle = new Set<string>();
   for (const e of entries) {
     if (e.account && e.account.kind !== 'login') continue;
-    const windows = chipWindows(e);
-    if (windows.length === 0 || windows.some((w) => usedUp(w, now))) continue;
+    if (chipWindows(e).length === 0 || limited(e, now)) continue;
     if (!e.machines.some((m) => m.connected)) continue;
     const codex = e.account?.runtime === 'codex';
     const on = new Set(e.machines.map((m) => m.machineId));
@@ -136,7 +156,7 @@ export const idleChipKeys = (
       (a) =>
         on.has(a.machineId) &&
         isCodexChat(a.sessionId) === codex &&
-        (a.status === 'working' || (a.runningTasks ?? 0) > 0),
+        (a.status === 'working' || (a.backgroundAgents ?? 0) > 0),
     );
     if (!working) idle.add(e.key);
   }

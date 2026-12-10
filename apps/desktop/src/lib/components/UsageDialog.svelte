@@ -11,8 +11,8 @@
 
   /**
    * v1.3 B "Usage" (spec §3): one card per account, with one bar per known
-   * plan window (5-hour, weekly, weekly per model; not overage or extra usage,
-   * which are paid use beyond the plan) with its use, when it resets and when
+   * window (5-hour, weekly, weekly per model, extra usage with its spending;
+   * not the bare overage status) with its use, when it resets and when
    * Threadgarden last saw it, plus the plan when known. Opened from the strip's
    * meter or "Usage" in Ctrl/Cmd+K; opening asks a running chat for a fresh
    * reading (the service never starts one for it).
@@ -57,6 +57,8 @@
         noLimits,
         asOf: e.asOf,
         windows: listedWindows(e.windows),
+        // A reading came, maybe of nothing listed (the overage status alone).
+        read: e.windows.length > 0,
       };
     }),
   );
@@ -71,6 +73,16 @@
     if (windowStatus(w, now) === 'rejected') return 100;
     if (hasReset(w, now)) return 0;
     return Math.min(100, Math.max(0, w.utilization ?? 0));
+  };
+
+  const credits = (w: UsageWindow): string | null => {
+    const c = w.credits;
+    if (!c) return null;
+    if (c.enabled === false) return 'Not enabled';
+    const unit = c.currency ? ` ${c.currency}` : '';
+    if (c.used !== undefined && c.limit !== undefined) return `${c.used} of ${c.limit}${unit}`;
+    if (c.used !== undefined) return `${c.used}${unit} used`;
+    return null;
   };
 </script>
 
@@ -125,6 +137,8 @@
           <p class="text-muted-foreground text-sm" role="status">
             {#if section.noLimits}
               Plan usage limits do not apply to this account (an API key or a cloud provider).
+            {:else if section.read}
+              No plan limits reported
             {:else}
               No reading yet
             {/if}
@@ -134,6 +148,7 @@
             {#each section.windows as w (w.key)}
               {@const status = windowStatus(w, now)}
               {@const pct = fill(w)}
+              {@const extra = credits(w)}
               {@const reset = hasReset(w, now)}
               <li class="flex flex-col gap-1">
                 <div class="flex items-baseline gap-2 text-sm">
@@ -175,8 +190,9 @@
                   ></div>
                 </div>
                 <p class="text-muted-foreground text-xs">
-                  {#if w.resetsAt !== undefined}{resetText(w.resetsAt, now)} ·{:else if reset}has reset
-                    ·{/if}
+                  {#if extra}{extra} ·{/if}
+                  {#if w.resetsAt !== undefined}{resetText(w.resetsAt, now)} ·{:else if reset}has
+                    reset ·{/if}
                   seen {agoText(w.observedAt, now)}
                 </p>
               </li>

@@ -17,6 +17,7 @@ import { clockTime } from '../../src/lib/format/usage';
 import { APP_CONTEXT } from '../../src/lib/state/context';
 import { UsageStore, windowStatus } from '../../src/lib/state/usage.svelte';
 import { groupUsage, type UsageMachine } from '../../src/lib/usage/accounts';
+import { usageChips } from '../../src/lib/usage/chips';
 import { SID, fill, renderChat } from '../interaction/helpers';
 import { M1, setup, setupTwoMachines, summary } from '../layout/harness';
 
@@ -175,35 +176,55 @@ describe('usage per machine', () => {
     store.stop();
   });
 
-  it('a refusal seen without a reset time (Codex) lapses by itself one window later', () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    try {
-      const seen = Date.now() - HOUR;
-      localStorage.setItem(
-        KEY,
-        JSON.stringify(
-          usageState({
-            windows: [],
-            providers: {
-              codex: {
-                windows: [{ key: 'current', status: 'rejected', observedAt: seen, source: 'event' }],
-                refused: [],
-              },
-            },
-          }),
-        ),
-      );
-      const store = new UsageStore({ remember: M1 });
-      const current = store.value.providers!.codex!.windows[0]!;
-      expect(windowStatus(current, store.now)).toBe('rejected');
-      // The 5-hour window must have reset 5 hours after the refusal was seen.
-      vi.advanceTimersByTime(4 * HOUR + 2_000);
-      expect(store.now).toBeGreaterThanOrEqual(seen + 5 * HOUR);
-      expect(windowStatus(current, store.now)).toBeUndefined();
-      store.forget();
-    } finally {
-      vi.useRealTimers();
-    }
+  it("a chat's limit notice and its chip follow one rule: a bare refusal holds until a newer reading", () => {
+    const codexChat = 'codex-00000000-0000-4000-8000-000000000001';
+    const seen = Date.now() - 6 * HOUR;
+    const codex = (windows: UsageWindow[]): UsageState =>
+      usageState({
+        windows: [],
+        providers: {
+          codex: {
+            account: { email: 'me@x.cz', kind: 'login' },
+            windows: [
+              { key: 'current', status: 'rejected', observedAt: seen, source: 'event' },
+              ...windows,
+            ],
+            refused: [{ sessionId: codexChat, at: seen }],
+          },
+        },
+      });
+    const store = new UsageStore();
+    const chip = () => {
+      const entries = groupUsage([
+        { machineId: M1, name: 'This PC', state: store.value, connected: true },
+      ]);
+      return usageChips(entries, store.now).find((c) => c.codex)!;
+    };
+    // Six hours on, with no reading since, both still say the limit holds.
+    store.value = codex([
+      {
+        key: 'seven_day',
+        utilization: 40,
+        resetsAt: Date.now() + 80 * HOUR,
+        observedAt: seen - HOUR,
+        source: 'usage',
+      },
+    ]);
+    expect(store.refusal(codexChat)).toBeDefined();
+    expect(windowStatus(chip().windows[0]!, store.now)).toBe('rejected');
+    // A newer reading says what holds now: both clear together.
+    store.value = codex([
+      {
+        key: 'seven_day',
+        utilization: 40,
+        resetsAt: Date.now() + 80 * HOUR,
+        observedAt: seen + 1,
+        source: 'usage',
+      },
+    ]);
+    expect(store.refusal(codexChat)).toBeUndefined();
+    expect(chip().windows.map((w) => windowStatus(w, store.now))).toEqual([undefined]);
+    store.stop();
   });
 
   it('forget() stops the reset timer and removes the kept copy', () => {
@@ -481,20 +502,33 @@ describe('usage dialog per account', () => {
     expect(labels(work)).toEqual(['Weekly limit used']);
   });
 
-  it('lists plan limits only: no overage or extra usage bars', async () => {
+  it('lists Extra usage with its spending, not the bare Overage status', async () => {
     const me: UsageAccount = { email: 'me@x.cz', kind: 'login' };
     renderDialog([
       machine('pc', 'This PC', me, [
         { ...win('overage', 0), status: 'rejected' },
-        { ...win('extra_usage', 12), credits: { enabled: true, used: 3, limit: 25 } },
+        {
+          ...win('extra_usage', 12),
+          credits: { enabled: true, used: 3, limit: 25, currency: 'USD' },
+        },
         win('seven_day', 9),
         win('five_hour', 42),
       ]),
     ]);
     const dialog = await screen.findByRole('dialog', { name: 'Usage' });
     const mine = within(dialog).getByRole('region', { name: 'me@x.cz' });
-    expect(labels(mine)).toEqual(['5-hour limit used', 'Weekly limit used']);
-    expect(dialog.textContent).not.toMatch(/overage|extra usage|limit reached/i);
+    expect(labels(mine)).toEqual(['5-hour limit used', 'Weekly limit used', 'Extra usage used']);
+    expect(text(mine)).toContain('3 of 25 USD');
+    expect(dialog.textContent).not.toMatch(/overage|limit reached/i);
+  });
+
+  it('an account whose reading has only the Overage status does not say "No reading yet"', async () => {
+    const me: UsageAccount = { email: 'me@x.cz', kind: 'login' };
+    renderDialog([machine('pc', 'This PC', me, [{ ...win('overage', 0), status: 'rejected' }])]);
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    const mine = within(dialog).getByRole('region', { name: 'me@x.cz' });
+    expect(text(mine)).not.toMatch(/no reading yet|overage|limit reached/i);
+    expect(text(mine)).toMatch(/no plan limits reported/i);
   });
 
   it("an unknown account's section is headed by the machine name", async () => {

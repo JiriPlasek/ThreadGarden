@@ -87,23 +87,47 @@ describe('the usage chip rules', () => {
 });
 
 describe('a status seen without a reset time', () => {
-  // Codex's refusal says only that a limit refused the turn: no window, no reset time.
+  // Codex's refusal says only that a limit refused the turn: no window, no reset
+  // time. It may be the 5-hour limit or the weekly one.
   const refusal = (seenAgo: number): UsageWindow => ({
     key: 'current',
     status: 'rejected',
     observedAt: NOW - seenAgo,
     source: 'event',
   });
+  const codexLogin: UsageAccount = { email: 'me@x.cz', kind: 'login', runtime: 'codex' };
+  const chipOf = (windows: UsageWindow[]) =>
+    chipsOf([machine('m1', codexLogin, windows)]).find((c) => c.codex)!;
 
-  it('holds while its 5-hour window may still run', () => {
-    expect(chipFigure(refusal(HOUR), NOW)).toBe('5h Limit reached');
-    expect(chipTone(refusal(HOUR), NOW)).toContain('danger');
+  it('holds, however long ago it was seen, while no reading came after it', () => {
+    for (const ago of [HOUR, 6 * HOUR, 9 * 24 * HOUR]) {
+      expect(chipFigure(refusal(ago), NOW)).toBe('5h Limit reached');
+      expect(chipTone(refusal(ago), NOW)).toContain('danger');
+      expect(chipSpoken(refusal(ago), NOW)).not.toMatch(/has reset/);
+    }
+    // An older reading says nothing about it either.
+    const chip = chipOf([refusal(HOUR), win('seven_day', 10, { observedAt: NOW - 2 * HOUR })]);
+    expect(chip.windows[0]!.key).toBe('current');
+    expect(chipTone(chip.windows[0]!, NOW)).toContain('danger');
   });
 
-  it('lapses 5 hours after it was seen: the window has reset since', () => {
-    expect(chipFigure(refusal(5 * HOUR), NOW)).toBe('5h');
-    expect(chipTone(refusal(5 * HOUR), NOW)).toBe('');
-    expect(chipSpoken(refusal(5 * HOUR), NOW)).toBe('Current limit has reset');
+  it('a newer usage reading replaces it: the chip leads with that, and nothing "has reset"', () => {
+    // A red chip stayed 9 days on a real install: the readings after it never named `current`.
+    const chip = chipOf([
+      refusal(9 * 24 * HOUR),
+      win('seven_day', 10, { observedAt: NOW - 8 * 24 * HOUR }),
+    ]);
+    expect(chip.windows.map((w) => w.key)).toEqual(['seven_day']);
+    expect(chipTone(chip.windows[0]!, NOW)).toBe('');
+    expect(chip.title).not.toMatch(/current|has reset|limit reached/i);
+  });
+
+  it('a newer event is no reading: it does not replace it', () => {
+    const chip = chipOf([
+      refusal(HOUR),
+      win('seven_day', 10, { observedAt: NOW - 60_000, source: 'event' }),
+    ]);
+    expect(chip.windows[0]!.key).toBe('current');
   });
 
   it('a weekly one lapses a week after it was seen', () => {
@@ -124,7 +148,7 @@ describe('idle accounts ("Nudge me to use unused agents")', () => {
   const agent = (
     sessionId: string,
     status: 'working' | 'idle' | 'needsYou',
-    over: { machineId?: string; runningTasks?: number } = {},
+    over: { machineId?: string; runningTasks?: number; backgroundAgents?: number } = {},
   ) => ({ sessionId, status, machineId: 'm1', ...over });
   const codexLogin: UsageAccount = { email: 'me@x.cz', kind: 'login', runtime: 'codex' };
   const entries = (windows: UsageWindow[] = [win('five_hour', 42)]) =>
@@ -144,11 +168,15 @@ describe('idle accounts ("Nudge me to use unused agents")', () => {
     expect(idle([agent(CLAUDE_CHAT, 'working')])).toEqual(['codex:email:me@x.cz']);
   });
 
-  it('background tasks count as work; a chat waiting on you or idle does not', () => {
-    expect(idle([agent(CLAUDE_CHAT, 'idle', { runningTasks: 1 })])).toEqual([
+  it('background agents count as work; a chat waiting on you or idle does not', () => {
+    expect(idle([agent(CLAUDE_CHAT, 'idle', { runningTasks: 1, backgroundAgents: 1 })])).toEqual([
       'codex:email:me@x.cz',
     ]);
     expect(idle([agent(CLAUDE_CHAT, 'needsYou'), agent(CODEX_CHAT, 'idle')])).toHaveLength(2);
+  });
+
+  it('a dev server (a background shell or a `!` command) is not work', () => {
+    expect(idle([agent(CLAUDE_CHAT, 'idle', { runningTasks: 2 })])).toHaveLength(2);
   });
 
   it("another machine's chat does not count for this machine's account", () => {
@@ -161,6 +189,55 @@ describe('idle accounts ("Nudge me to use unused agents")', () => {
     ]);
     expect(idle([], entries([win('seven_day', 100)]))).toEqual(['codex:email:me@x.cz']);
     expect(idle([], entries([win('seven_day', 100, { resetsAt: NOW - 1 })]))).toHaveLength(2);
+  });
+
+  it('a refusal that holds keeps its account from the nudge, also before any reading', () => {
+    const refused = (r: { at: number; resetsAt?: number }, windows = [win('five_hour', 42)]) =>
+      groupUsage([
+        {
+          ...machine('m1', codexLogin, windows),
+          state: { windows, refused: [{ sessionId: CODEX_CHAT, ...r }], account: codexLogin },
+        },
+      ]);
+    // Right after it: the only sign is the chat's refusal (and Codex's bare `current`).
+    expect(idle([], refused({ at: NOW - 1_000 }))).toEqual([]);
+    expect(
+      idle(
+        [],
+        refused({ at: NOW - 1_000 }, [
+          win('five_hour', 42),
+          { key: 'current', status: 'rejected', observedAt: NOW - 1_000, source: 'event' },
+        ]),
+      ),
+    ).toEqual([]);
+    expect(idle([], refused({ at: NOW - 1_000, resetsAt: NOW + HOUR }))).toEqual([]);
+    // It ends at its reset, or with a newer reading when it has no reset time.
+    expect(idle([], refused({ at: NOW - 2 * HOUR, resetsAt: NOW - 1 }))).toEqual([
+      'codex:email:me@x.cz',
+    ]);
+    expect(idle([], refused({ at: NOW - 2 * HOUR }))).toEqual(['codex:email:me@x.cz']);
+  });
+
+  it("one model's used-up limit leaves the account free for the others", () => {
+    const opusOut = [
+      win('five_hour', 42),
+      win('seven_day', 30),
+      win('seven_day_opus', 100, { status: 'rejected' }),
+      win('model:Opus', 100),
+    ];
+    expect(idle([], entries(opusOut))).toHaveLength(2);
+    // Its refusal was that model's: the others are still free.
+    const refused = groupUsage([
+      {
+        ...machine('m1', login('me@x.cz'), opusOut),
+        state: {
+          windows: opusOut,
+          refused: [{ sessionId: CLAUDE_CHAT, at: NOW - 1_000, resetsAt: NOW + 2 * HOUR }],
+          account: login('me@x.cz'),
+        },
+      },
+    ]);
+    expect(idle([], refused)).toEqual(['email:me@x.cz']);
   });
 
   it('an account whose machines are all off is not nudged', () => {
