@@ -4,7 +4,7 @@
  * go on after the service restarted, each run once. It pins what Claude Code
  * does itself, on which `src/chat/loops.ts` builds: a resumed session gets its
  * `CronCreate` jobs back, and its `ScheduleWakeup` not. Tiny prompts on Haiku,
- * temp folders for the chats and for Threadgarden's data; about 8 minutes.
+ * temp folders for the chats and for Threadgarden's data; about 10 minutes.
  */
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
