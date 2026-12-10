@@ -46,15 +46,16 @@
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
   import { endSessionWarning } from './end-session';
-  import { tokens, usd } from './format';
+  import { estimateText, estimateTitle, tokens, usd } from './format';
   import RunningTaskList from './RunningTaskList.svelte';
 
   /**
    * Title row plus the chat's controls (spec §6.4): model, effort and permission
    * mode pickers (chats Threadgarden runs only), context usage (a running chat's,
    * else the history's: a bar when the window's size is known, the tokens alone
-   * when not), the session cost for a chat on an API key, auth, Claude Code
-   * version, End session and Copy resume command. A chat running outside
+   * when not), the session cost for a chat on an API key or the estimated cost
+   * for any other (on the phone: in the menu), auth, Claude Code version, End
+   * session and Copy resume command. A chat running outside
    * Threadgarden gets Stop when Claude Code's background service runs it, and End
    * the process beside its note when another Claude Code process (a terminal,
    * an editor's agent) holds it. The Activity button
@@ -308,6 +309,11 @@
     const pct = Math.min(100, Math.max(0, Math.round((u.used / u.max) * 100)));
     return { pct, text: `${tokens(u.used)} / ${tokens(u.max)} tokens (${pct}%)` };
   });
+
+  /** On an API key Claude Code's own figure shows instead, as what the chat did cost. */
+  const estimate = $derived(
+    header.auth?.kind === 'apiKey' ? undefined : (summary?.estimatedCost ?? undefined),
+  );
 
   let copied = $state(false);
   const copyResume = async (): Promise<void> => {
@@ -611,6 +617,14 @@
             <DropdownMenu.Item class="py-1 text-xs" disabled={!live} onSelect={end}>
               <PowerIcon /> End session
             </DropdownMenu.Item>
+          {/if}
+          {#if estimate}
+            <!-- Touch has no tooltip: the figure comes with its words. -->
+            <DropdownMenu.Separator />
+            <div class="text-muted-foreground max-w-56 px-2 py-1 text-xs">
+              <p class="text-foreground">{estimateText(estimate.usd)}</p>
+              <p class="break-words">{estimateTitle(estimate.unpricedModels)}</p>
+            </div>
           {/if}
         {/if}
       </DropdownMenu.Content>
@@ -943,6 +957,10 @@
         {#if header.auth?.kind === 'apiKey' && header.costUsd !== undefined}
           <!-- On an API key the SDK's running total is what the chat has cost; on a subscription it means little. -->
           <span title="Session cost (API billing)">{usd(header.costUsd)}</span>
+        {:else if estimate}
+          <span class="whitespace-nowrap" title={estimateTitle(estimate.unpricedModels)}
+            >{estimateText(estimate.usd)}</span
+          >
         {/if}
         {#if header.auth}
           <span

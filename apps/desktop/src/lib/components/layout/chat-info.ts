@@ -32,7 +32,7 @@ export const externalLabel = (s: Pick<ChatSummary, 'external'>): string =>
  * turn, not during one.
  */
 export const volumeTitle = (tokens: number): string =>
-  `${tokens.toLocaleString('en-US')} tokens processed, including cache reads. Updated after each turn.`;
+  `${tokens.toLocaleString('en-US')} tokens processed, including cache reads and subagents. Updated after each turn.`;
 
 /** DOM id of a chat's tab, from its chat key (the chat panel is labelled by it). */
 export const tabId = (key: string): string => `tab-${key}`;
