@@ -39,6 +39,7 @@ const start = async (
     status?: UpdateStatus;
     busy?: number;
     loops?: number;
+    processes?: number;
   } = {},
 ) => {
   const version = o.version ?? '0.7.0';
@@ -64,9 +65,12 @@ const start = async (
         calls.start.push(p);
         const force = (p as { force: boolean }).force;
         if (!o.busy || force) return { started: true };
-        return o.loops === undefined
-          ? { started: false, busy: o.busy }
-          : { started: false, busy: o.busy, loops: o.loops };
+        return {
+          started: false,
+          busy: o.busy,
+          ...(o.loops === undefined ? {} : { loops: o.loops }),
+          ...(o.processes === undefined ? {} : { processes: o.processes }),
+        };
       };
     },
   });
@@ -185,6 +189,30 @@ describe('Settings → Machines → updating', () => {
     ).toBeTruthy();
     await userEvent.click(within(prompt).getByRole('button', { name: 'Update anyway' }));
     await waitFor(() => expect(env.calls.start).toHaveLength(2));
+  });
+
+  it('names the processes that stop too, after the chats', async () => {
+    const env = await start({ busy: 3, processes: 2 });
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    const prompt = await screen.findByRole('alertdialog', { name: 'Update Ubuntu PC now?' });
+    expect(
+      within(prompt).getByText(
+        'Claude is working in 1 chat on Ubuntu PC. Updating restarts Threadgarden there and stops them. 2 processes will stop too.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('only processes running: says only the processes line, singular too', async () => {
+    const env = await start({ busy: 1, processes: 1 });
+    const card = await openSettings(env);
+    await userEvent.click(card.getByRole('button', { name: updateButton }));
+    const prompt = await screen.findByRole('alertdialog', { name: 'Update Ubuntu PC now?' });
+    expect(
+      within(prompt).getByText(
+        'Updating restarts Threadgarden on Ubuntu PC. 1 process will stop too.',
+      ),
+    ).toBeTruthy();
   });
 
   it("This PC's own update adds its line to the prompt", async () => {

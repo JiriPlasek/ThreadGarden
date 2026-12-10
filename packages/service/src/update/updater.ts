@@ -131,10 +131,12 @@ export type UpdaterDeps = {
   run?: Run;
   /** Windows apply process, independent of the service being replaced. */
   detach?: typeof startDetached;
-  /** How many chats an update would stop. */
+  /** How many chats, and project processes, an update would stop. */
   busyCount: () => Promise<number>;
   /** How many of them hold a `/loop` wake-up or a scheduled prompt (default none). */
   loopCount?: () => number;
+  /** How many of them are running project processes (default none). */
+  processCount?: () => number;
   emit: (s: UpdateStatus) => void;
   log: Pick<Logger, 'info' | 'warn' | 'error'>;
   /** Whose lingering a skipped step was about (default the user running this service). */
@@ -213,7 +215,13 @@ export class MachineUpdater {
         const busy = await this.deps.busyCount();
         if (busy > 0) {
           const loops = this.deps.loopCount?.() ?? 0;
-          return loops > 0 ? { started: false, busy, loops } : { started: false, busy };
+          const processes = this.deps.processCount?.() ?? 0;
+          return {
+            started: false,
+            busy,
+            ...(loops > 0 ? { loops } : {}),
+            ...(processes > 0 ? { processes } : {}),
+          };
         }
       }
       this.stage(version, 'downloading');

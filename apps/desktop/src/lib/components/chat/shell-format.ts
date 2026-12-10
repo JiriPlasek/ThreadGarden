@@ -19,7 +19,7 @@ export const shellFooter = (run: ShellRun, now: number): string => {
 };
 
 /** `cwd` with the home folder shown as `~`. */
-const folderOf = (cwd: string, home: string): string => {
+export const folderOf = (cwd: string, home: string): string => {
   const base = home.replace(/[/\\]+$/, '');
   if (!base) return cwd;
   if (cwd === base) return '~';

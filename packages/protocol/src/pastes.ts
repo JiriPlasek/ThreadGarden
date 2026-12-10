@@ -1,4 +1,4 @@
-import { snippetBlocks, snippetRef, type SnippetBlock } from './snippets.js';
+import { isOutputSnippet, snippetBlocks, snippetRef, type SnippetBlock } from './snippets.js';
 
 /** CLI paste blocks use the same random id on both delimiters. */
 export type PasteBlock = { start: number; end: number; id: string; text: string };
@@ -104,7 +104,9 @@ export const messagePreview = (text: string): string => {
       text.slice(start, block.start) +
       (block.kind === 'paste'
         ? pasteLabel(++pastes, block.text)
-        : `[${snippetRef(block.snippet)}${block.snippet.side ? ' (before)' : ''}]`);
+        : isOutputSnippet(block.snippet)
+          ? `[${block.snippet.name} output]`
+          : `[${snippetRef(block.snippet)}${block.snippet.side ? ' (before)' : ''}]`);
     start = block.end;
   }
   return out + text.slice(start);

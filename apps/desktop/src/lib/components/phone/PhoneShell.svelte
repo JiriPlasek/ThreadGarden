@@ -4,6 +4,7 @@
   import ChatList from '#lib/components/layout/ChatList.svelte';
   import ChatPane from '#lib/components/layout/ChatPane.svelte';
   import PlacesColumn from '#lib/components/layout/PlacesColumn.svelte';
+  import ProcessesIndicator from '#lib/components/processes/ProcessesIndicator.svelte';
   import { onOpenChat as nativeOnOpenChat } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import type { ChatRef } from '#lib/state/refs.js';
@@ -19,7 +20,8 @@
    * machines and places to a place's chats to a chat, each a level of
    * `PhoneNavState` (Back, the on-screen one or the gesture, goes up one).
    * Tabs become Recent chats. The desktop's columns, strip and tabs aren't
-   * used; the stores and dialogs are the same.
+   * used; the stores and dialogs are the same. The bottom strip's "▶ N
+   * processes" is a row under the places, opening their list as a sheet.
    *
    * The software keyboard resizes the page (`interactive-widget`, and the
    * visual viewport's height where a webview ignores it), so the composer
@@ -184,6 +186,11 @@
     <div class="bg-sidebar text-sidebar-foreground min-h-0 flex-1">
       <PlacesColumn onSelect={() => nav.go('list')} />
     </div>
+    <ProcessesIndicator
+      phone
+      class="bg-sidebar hover:bg-accent flex min-h-11 shrink-0 items-center border-t px-4 text-left text-sm tabular-nums"
+      onOpened={() => nav.go('chat')}
+    />
   {:else if nav.level === 'list'}
     <PhoneNav back="Places" onBack={nav.up}>
       {#snippet actions()}

@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   messagePreview,
   snippetBlocks,
+  isOutputSnippet,
   snippetBody,
+  snippetIdFits,
   snippetRef,
   wrapSnippet,
   type FileSnippet,
+  type OutputSnippet,
 } from '../src/index.js';
 
 const greet: FileSnippet = {
@@ -76,5 +79,57 @@ describe('file snippets on the wire', () => {
     expect(messagePreview(`Why\n\n${wrapSnippet('ab12', greet)}\n\nslow?`)).toBe(
       'Why\n\n[src/greet.ts:5-9]\n\nslow?',
     );
+  });
+});
+
+describe('process output snippets on the wire', () => {
+  const out: OutputSnippet = {
+    kind: 'output',
+    name: 'dev',
+    command: 'pnpm run dev',
+    folder: 'apps/desktop',
+    text: 'ready in 300 ms\nlistening',
+  };
+
+  it('writes the head as name, command and folder', () => {
+    expect(wrapSnippet('ab12', out)).toBe(
+      '<process_output id="ab12">\ndev · pnpm run dev · apps/desktop\n```text\nready in 300 ms\nlistening\n```\n</process_output id="ab12">',
+    );
+    expect(wrapSnippet('ab12', { ...out, folder: '' }).split('\n')[1]).toBe('dev · pnpm run dev');
+  });
+
+  it('reads back, with and without a folder', () => {
+    for (const s of [out, { ...out, folder: '' }]) {
+      const [block] = snippetBlocks(wrapSnippet('ab12', s));
+      expect(block?.snippet).toEqual(s);
+      expect(isOutputSnippet(block!.snippet)).toBe(true);
+    }
+  });
+
+  it('returns a file snippet and an output snippet in order', () => {
+    const file: FileSnippet = { path: 'a.ts', from: 1, to: 2, text: 'x' };
+    const text = `Hi\n\n${wrapSnippet('aaaa', file)}\n\n${wrapSnippet('bbbb', out)}\n`;
+    const blocks = snippetBlocks(text);
+    expect(blocks.map((b) => b.id)).toEqual(['aaaa', 'bbbb']);
+    expect(blocks[0]!.snippet).toEqual(file);
+    expect(isOutputSnippet(blocks[0]!.snippet)).toBe(false);
+    expect(blocks[1]!.snippet).toEqual(out);
+  });
+
+  it('round-trips output holding a fence', () => {
+    const s = { ...out, text: '```\ninner\n```\n' };
+    expect(snippetBlocks(wrapSnippet('ab12', s))[0]?.snippet).toEqual(s);
+  });
+
+  it('skips a block with no fence', () => {
+    expect(
+      snippetBlocks('<process_output id="ab12">\ndev · x\nno fence\n</process_output id="ab12">'),
+    ).toEqual([]);
+  });
+
+  it('checks both closing markers for an id', () => {
+    expect(snippetIdFits('ab12', 'x </process_output id="ab12"> y')).toBe(false);
+    expect(snippetIdFits('ab12', 'x </file_lines id="ab12"> y')).toBe(false);
+    expect(snippetIdFits('ab12', 'plain')).toBe(true);
   });
 });

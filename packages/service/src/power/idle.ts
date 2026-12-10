@@ -7,7 +7,10 @@ export type IdleMonitorOptions = {
   sessions: () => {
     live: boolean;
     status: ChatStatus;
-    /** Running background agents; background shells (dev servers, watchers) do not count. */
+    /**
+     * Running background agents. A chat's background shells (Claude's own, `!` commands)
+     * do not count; project processes do, through `processes`.
+     */
     runningAgents?: number;
     /** The chat's process holds a `/loop` wake-up or a scheduled prompt. */
     scheduled?: boolean;
@@ -17,6 +20,8 @@ export type IdleMonitorOptions = {
   external: () => { status?: string; state?: string }[];
   /** This machine is updating itself: powering off would cut the install short. */
   updating?: () => boolean;
+  /** How many project processes (dev servers and the like) are running; any keeps it awake. */
+  processes?: () => number;
   /** The "Shut down after idle" setting; null is never. */
   minutes: () => number | null;
   now?: () => number;
@@ -25,7 +30,8 @@ export type IdleMonitorOptions = {
 /**
  * Tracks how long a headless machine has had nothing to do (spec §10). Busy is a live
  * chat in a turn, any chat with running agents, a live chat holding a `/loop` timer, an
- * external session at work, or an update of this machine in progress; a chat
+ * external session at work, a running project process, or an update of this machine in
+ * progress; a chat
  * waiting on the owner is idle unless it has running agents. Idle never starts before
  * the newest chat activity or the end of a keep awake.
  */
@@ -52,7 +58,8 @@ export class IdleMonitor {
           (s.live && s.status !== 'needsYou' && IN_TURN.has(s.status)),
       ) ||
       this.o.external().some((e) => e.status === 'busy' || e.state === 'working') ||
-      this.o.updating?.() === true;
+      this.o.updating?.() === true ||
+      (this.o.processes?.() ?? 0) > 0;
     if (this.busy) {
       this.idleSince = null;
       return;

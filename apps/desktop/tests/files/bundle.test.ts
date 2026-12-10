@@ -18,6 +18,7 @@ const LAZY = new Set([
   'lib/editor/definition.ts',
   'lib/editor/blame.ts',
   'lib/editor/hunk-actions.ts',
+  'lib/editor/run-gutter.ts',
 ]);
 
 const files = (dir: string): string[] =>

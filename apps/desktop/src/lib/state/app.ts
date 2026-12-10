@@ -57,7 +57,7 @@ const wire = (): void => {
   if (wired) return;
   wired = true;
   connection.init(client);
-  // This PC's places, sessions, chats, buckets, scheduled sends and "Your turn".
+  // This PC's places, sessions, chats, buckets, scheduled sends, processes and "Your turn".
   wireScope(localScope, { tabs, agents, scopes });
   tabs.init(client, { localMachineId: () => localScope.machineId });
   settings.init(client);

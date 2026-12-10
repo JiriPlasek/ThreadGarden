@@ -454,7 +454,10 @@ service and the UI; the service validates every request.
   ‹machine› to rename and delete files."), and the Git panel and the Files
   tree's git markers only with `git` (0.16.0, no protocol bump; an older
   machine shows the panel's icon disabled with "Update Threadgarden on
-  ‹machine› for Git."). A worker in
+  ‹machine› for Git."), and the Processes panel, its output tabs and the
+  editor's ▶ only with `processes` (no protocol bump; an older machine shows
+  the panel's icon disabled with "Update Threadgarden on ‹machine› for
+  Processes."; see [Project processes](#project-processes)). A worker in
   WSL on a Windows PC also says `host: 'wsl'` in its `machine` (an optional
   field, no new version; its platform stays `linux`), and the desktop shows it
   as Windows (WSL). `machine.arch` (optional too) says `x64` or `arm64`: the
@@ -525,6 +528,12 @@ service and the UI; the service validates every request.
   The alert links add an optional `events` list to `hello` (no protocol
   bump: a service that predates it ignores the param and sends every event,
   which the link drops unread; see Alert links under the phone).
+  Project processes add `processes.list`, `.detect`, `.all`, `.start`,
+  `.input`, `.resize`, `.stop`, `.restart`, `.dismiss`, `.get`, `.unwatch`,
+  `.saveCommand` and `.deleteCommand`, the events `process.run`,
+  `process.output` and `processes.changed`, the `PROCESS_ERRORS` and the
+  runtime capability `processes` (no protocol bump;
+  [Project processes](#project-processes)).
 
   under Data flows). Moving a chat adds an optional `begunAt` to the answer
   of `move.exportBegin` (no protocol bump: a desktop facing an older source
@@ -1766,6 +1775,73 @@ service adds `git` to `hello` wherever it serves `files`.
 - **Tests:** `test/vcs/` on real temp repositories, a bare `origin`, a
   login-wall HTTP server for `AUTH`, and an isolated git config (no system
   config, a global one of the test's own).
+
+## Project processes
+
+A chat's dev servers and scripts, run and watched from Threadgarden (the
+`processes` capability, no protocol bump; design
+`docs/superpowers/specs/2026-12-09-processes-design.md`). A process belongs to
+a folder on a machine, not to a chat: it is one run per entry (a detected
+script or a saved command) per run folder, every chat whose folder holds the
+run folder sees it, and ending, moving or deleting a chat never touches it.
+The protocol (`packages/protocol/src/processes.ts`) names a chat by
+`sessionId` and a folder relative to it; the phone's core refuses every
+`processes.*` method.
+
+- **The owner** is the service-wide `ProcessManager`
+  (`packages/service/src/processes/manager.ts`), built in `main.ts` with the
+  PTY, a database and the handlers of `server/handlers/processes.ts`. The
+  service advertises `processes` only when the PTY module loaded, as it does
+  `shell`. Each run is a `PtyCore` (the core `!` runs on) in a fresh PTY, in
+  the run folder, through the same shell line, with a chat's environment
+  without the Settings API key. The service builds every script's command
+  itself from the file (`detect.ts`: `package.json` scripts with the
+  project's package manager, Makefile targets, `justfile` recipes,
+  `deno.json(c)` tasks, Cargo, and `pyproject.toml` only where the command is
+  unambiguous); only saved commands carry a command line from the client.
+- **Methods:** `processes.list` (a chat's entries, notes on files it couldn't
+  read, saved commands and the runs at or below its folder), `.detect` (one
+  config file's entries with their lines, for ▶), `.all` (every run, for the
+  indicator), `.start`, `.input`, `.resize`, `.stop`, `.restart`,
+  `.dismiss`, `.get` (the run and its scrollback; it starts watching),
+  `.unwatch`, `.saveCommand` and `.deleteCommand`. Events: `process.run` (a
+  run started, changed state, found its port, ended) and `processes.changed`
+  (saved commands changed or a run was dismissed) go to every client;
+  `process.output` (`runId`, `offset`, `data`) only to the connections
+  watching that run, and a closed connection drops its watches. Keystrokes
+  (`processes.input`) go to the PTY and nowhere else: never logged or stored.
+- **Running and stopping:** a start of a running entry returns that run.
+  Each run keeps its last 1 MB of output (`PROCESS_SCROLLBACK_CHARS`), and the
+  first 64 KB are scanned for a local or LAN address (`ports.ts`), which gives
+  the run its port and link. Stop sends Ctrl-C, then ends the process tree
+  after `SHELL_STOP_GRACE_MS` (`terminateTree` in `shell/kill-tree.ts`:
+  SIGTERM to the PTY's process group and `pkill -s` on its session, then
+  SIGKILL after a further grace; `taskkill /T /F` on Windows). Restart is Stop, then Start once the old run has ended. A
+  running process keeps the desktop service from its idle exit and a
+  headless machine awake (`IdleMonitor`'s `processes`), and counts as busy
+  for a machine's update ("‹n› processes will stop too.").
+- **Persistence:** `processes/store.ts` keeps saved commands
+  (`process_commands`, a name unique per folder) and every run's record
+  (`process_runs`, by its key) in `threadgarden.db`. Service shutdown ends
+  every run; after a restart the ones that were running show "Stopped by
+  restart".
+- **The app:** `lib/state/processes.svelte.ts` (`ProcessesState`, one per
+  machine scope) keeps every run from `processes.all` and `process.run`, and
+  the output of the runs a view holds. The Processes panel
+  (`components/processes/ProcessesPanel.svelte`, a fourth side panel, Mod+Shift+J
+  and "Show processes" in the ⋯ menu) lists the runs, each config file's
+  scripts and the saved commands. A run's output is a `process` workspace tab
+  (`ProcessTab.svelte`, `▶ name`: an xterm, Stop, Restart, Start again and
+  Add recent output, which hands output to Claude as a `process_output`
+  snippet). `editor/run-gutter.ts` puts ▶ ("Run ‹name›") beside each entry
+  of a config file in the editor. `ProcessesIndicator.svelte` is "▶ N
+  processes" in the bottom strip (a row on the phone's home screen), listing
+  the runs of every connected machine. Quit, Restart service and This PC's
+  own update name the runs that will stop.
+- **Tests:** the manager and handlers with a fake PTY (`test/processes/`,
+  `test/server/processes-handlers.test.ts`), detection with fixtures, and
+  `apps/desktop/e2e/processes.spec.ts` against the mock, whose fake terminal
+  answers `npm run dev` like Vite.
 
 ## Claude in Threadgarden
 

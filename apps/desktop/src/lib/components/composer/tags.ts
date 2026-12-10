@@ -1,5 +1,6 @@
 import {
   imageTagNumbers,
+  isOutputSnippet,
   pasteLabel,
   pasteLines,
   replaceAttachments,
@@ -7,7 +8,7 @@ import {
   snippetIdFits,
   snippetRef,
   wrapSnippet,
-  type FileSnippet,
+  type Snippet,
   type ImageRef,
   type ReturnedMessage,
 } from '@threadgarden/protocol';
@@ -33,7 +34,7 @@ export const labelForPaste = (number: number, paste: Paste): string => {
  * Lines of a file sent from the editor (Add to chat): 1-based and inclusive,
  * the text as the user saw it (unsaved edits too). `side`: the old side of a diff.
  */
-export type ChatSnippet = FileSnippet;
+export type ChatSnippet = Snippet;
 /** A snippet in the registry, with its badge (unique among the registry's). */
 export type SnippetEntry = ChatSnippet & { label: string };
 /** Registries retain removed attachments until send, so native undo can recover them. */
@@ -63,8 +64,13 @@ export type Tag = {
 export const SNIPPET_MAX_LINES = 200;
 
 /** The badge: `[src/greet.ts:5-9]`, `[src/greet.ts:5-9 (before)]` for a diff's old side. */
-export const snippetLabel = (s: ChatSnippet): string =>
-  `[${snippetRef(s)}${s.side ? ' (before)' : ''}]`;
+export const snippetLabel = (s: ChatSnippet): string => {
+  if (isOutputSnippet(s)) {
+    const n = s.text.split('\n').length;
+    return `[${s.name} output · ${n} ${n === 1 ? 'line' : 'lines'}]`;
+  }
+  return `[${snippetRef(s)}${s.side ? ' (before)' : ''}]`;
+};
 
 /**
  * What a snippet says in the message (spec: "a quoted snippet headed by its
@@ -104,19 +110,50 @@ export const everyTag = (text: string, state: AttachmentsState): Tag[] => {
   return out;
 };
 
-/** `s` kept to its first `SNIPPET_MAX_LINES` lines, its range saying so. */
+/**
+ * `s` kept to its first `SNIPPET_MAX_LINES` lines, its range saying so; an
+ * output keeps its last lines (the recent ones).
+ */
 const capped = (s: ChatSnippet): ChatSnippet => {
   const lines = s.text.split('\n');
+  if (isOutputSnippet(s)) {
+    return lines.length <= SNIPPET_MAX_LINES
+      ? s
+      : { ...s, text: lines.slice(-SNIPPET_MAX_LINES).join('\n') };
+  }
   const to = Math.min(s.to, s.from + SNIPPET_MAX_LINES - 1);
   if (lines.length <= SNIPPET_MAX_LINES && to === s.to) return s;
   return { ...s, to, text: lines.slice(0, SNIPPET_MAX_LINES).join('\n') };
 };
 
-const sameSnippet = (a: ChatSnippet, b: ChatSnippet): boolean =>
-  a.path === b.path && a.from === b.from && a.to === b.to && a.side === b.side && a.text === b.text;
+const sameSnippet = (a: ChatSnippet, b: ChatSnippet): boolean => {
+  if (isOutputSnippet(a) || isOutputSnippet(b)) {
+    return (
+      isOutputSnippet(a) &&
+      isOutputSnippet(b) &&
+      a.name === b.name &&
+      a.command === b.command &&
+      a.folder === b.folder &&
+      a.text === b.text
+    );
+  }
+  return (
+    a.path === b.path &&
+    a.from === b.from &&
+    a.to === b.to &&
+    a.side === b.side &&
+    a.text === b.text
+  );
+};
 
-const plain = ({ path, from, to, text, side }: ChatSnippet): ChatSnippet =>
-  side ? { path, from, to, text, side } : { path, from, to, text };
+const plain = (s: ChatSnippet): ChatSnippet => {
+  if (isOutputSnippet(s)) {
+    const { name, command, folder, text } = s;
+    return { kind: 'output', name, command, folder, text };
+  }
+  const { path, from, to, text, side } = s;
+  return side ? { path, from, to, text, side } : { path, from, to, text };
+};
 
 /** A free id for `text`'s block: not in the registry, its closing marker not in the text. */
 const snippetId = (taken: Record<string, unknown>, text: string): string => {

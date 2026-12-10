@@ -27,7 +27,14 @@ const shape = (l: Layout<WorkspaceTab>): unknown =>
   l.kind === 'group'
     ? l.tabs
         .map((t) => {
-          const name = t.kind === 'chat' ? 'chat' : t.kind === 'file' ? t.path : `diff:${t.path}`;
+          const name =
+            t.kind === 'chat'
+              ? 'chat'
+              : t.kind === 'file'
+                ? t.path
+                : t.kind === 'diff'
+                  ? `diff:${t.path}`
+                  : `process:${t.key}`;
           return t.id === l.active ? `*${name}` : name;
         })
         .join(' ')

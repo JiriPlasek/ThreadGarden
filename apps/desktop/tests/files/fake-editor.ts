@@ -6,6 +6,7 @@
  */
 import type { FileBlame } from '@threadgarden/protocol';
 import type { DiffOptions, EditorOptions } from '../../src/lib/editor/editor';
+import type { RunMark } from '../../src/lib/editor/run-gutter';
 import { definitionKeyOf } from '../../src/lib/editor/definition-keys';
 import { createSaveKeys } from '../../src/lib/editor/save-keys';
 import { hunkActionLabel } from '../../src/lib/git/hunks';
@@ -30,6 +31,8 @@ export type FakeEditor = {
   blame: { data: FileBlame; base: string } | null;
   blameInline: boolean;
   blameGutter: boolean;
+  /** The ▶ marks last given (`setRunMarks`). */
+  runMarks: RunMark[];
 };
 
 export type FakeDiff = {
@@ -76,6 +79,7 @@ const createEditor = async (o: EditorOptions) => {
     blame: null,
     blameInline: o.blameInline ?? true,
     blameGutter: o.blameGutter ?? false,
+    runMarks: [],
   };
   const changed = (): void =>
     // The real editor hands over its document; the file takes any text.
@@ -142,6 +146,7 @@ const createEditor = async (o: EditorOptions) => {
       void (made.blame = data ? { data, base } : null),
     setBlameInline: (on: boolean) => void (made.blameInline = on),
     setBlameGutter: (on: boolean) => void (made.blameGutter = on),
+    setRunMarks: (marks: RunMark[]) => void (made.runMarks = marks),
     openSearch: () => void made.searches++,
     gotoLine: () => void made.gotos++,
     focus: () => textarea.focus(),

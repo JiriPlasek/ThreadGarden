@@ -24,6 +24,7 @@ import { MachineUpdatesState } from '../../src/lib/state/machine-updates.svelte'
 import { machineNameOf, MachinesState } from '../../src/lib/state/machines.svelte';
 import { PlacesState } from '../../src/lib/state/places.svelte';
 import { PowerState } from '../../src/lib/state/power.svelte';
+import { ProcessesState } from '../../src/lib/state/processes.svelte';
 import { machineIdOf } from '../../src/lib/state/refs';
 import { ScheduledState } from '../../src/lib/state/scheduled.svelte';
 import { createScope, makeScope, Scopes, wireScope } from '../../src/lib/state/scope';
@@ -89,6 +90,15 @@ export const machineInfo = (
   home: '/home/u',
   capabilities,
 });
+
+/** Makes a fake service of the harness list `caps` too in its `hello` (call it in `configure`). */
+export const advertise = (server: FakeServer, ...caps: string[]): void => {
+  const hello = server.handlers.hello!;
+  server.handlers.hello = (p) => {
+    const h = hello(p) as { machine: MachineInfo };
+    return { ...h, machine: { ...h.machine, capabilities: [...h.machine.capabilities, ...caps] } };
+  };
+};
 
 export const pairedMachine = (id: string, name: string): PairedMachine => ({
   id,
@@ -170,6 +180,7 @@ const wire = (
     chats: new ChatsState(),
     buckets: new BucketsState(),
     scheduled: new ScheduledState(),
+    processes: new ProcessesState(),
     interaction: new InteractionState(),
     // Started like the app's; a test that needs another debounce re-inits it (init stops it first).
     yourTurn: new YourTurnState(),

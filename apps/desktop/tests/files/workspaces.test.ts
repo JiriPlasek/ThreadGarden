@@ -206,6 +206,46 @@ describe('remembered per chat', () => {
     expect(ws.restored).toBe(true);
   });
 
+  it('restores a process tab; one missing its key, name or a good entry is dropped', async () => {
+    const entry = { kind: 'script', file: 'package.json', name: 'dev' };
+    const { ws } = make(true, {
+      [CHAT]: {
+        tabs: [
+          { kind: 'process', key: 'k1', name: 'dev', folder: 'app', entry },
+          { kind: 'process', name: 'dev', folder: '', entry },
+          { kind: 'process', key: 'k3', folder: '', entry },
+          { kind: 'process', key: 'k4', name: 'x', folder: '', entry: { kind: 'script' } },
+          { kind: 'process', key: 'k5', name: 'y', folder: 3, entry },
+        ],
+        active: 'process:k1',
+        split: null,
+      },
+    });
+    await ws.restore();
+    const w = ws.of(CHAT);
+    expect(w.tabs).toEqual([
+      { id: 'chat', kind: 'chat' },
+      { id: 'process:k1', kind: 'process', key: 'k1', name: 'dev', folder: 'app', entry },
+    ]);
+    expect(w.active).toBe('process:k1');
+    expect(w.stored()?.tabs).toEqual([
+      { kind: 'process', key: 'k1', name: 'dev', folder: 'app', entry },
+    ]);
+  });
+
+  it('a process tab has no path: renames, watches and deletes pass it by', () => {
+    const { ws } = make();
+    const w = ws.of(CHAT);
+    const entry = { kind: 'saved', id: 'c1' } as const;
+    const id = w.open({ kind: 'process', key: 'k1', name: 'dev', folder: '', entry });
+    expect(id).toBe('process:k1');
+    w.open({ kind: 'file', path: 'a.ts' });
+    expect(w.paths()).toEqual(['a.ts']);
+    expect(w.movePaths('', 'moved')).not.toHaveProperty('blocked');
+    w.closePaths('');
+    expect(w.tabs.map((t) => t.id)).toContain('process:k1');
+  });
+
   it('an active tab that is gone falls back to the chat', async () => {
     const { ws } = make(true, {
       [CHAT]: { tabs: [{ kind: 'file', path: 'a.ts' }], active: 'file:gone.ts', split: null },

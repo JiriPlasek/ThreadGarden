@@ -248,6 +248,9 @@
             <option value={keyOf(c.minutes)}>{c.label}</option>
           {/each}
         </select>
+        <p class="text-muted-foreground text-xs">
+          Chats at work and running processes keep {machine.name} awake.
+        </p>
         {#if !isOn}
           <p class="text-muted-foreground text-xs">Changed while {machine.name} is on.</p>
         {/if}

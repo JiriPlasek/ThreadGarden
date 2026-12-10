@@ -102,6 +102,22 @@ export const machineNameOf = (machines: Pick<MachinesState, 'get'>, id: string):
 };
 
 /**
+ * Whether `localhost` on machine `id` is this device's, so a process's port
+ * opens in the browser here: This PC (also one not known yet), or a worker in
+ * WSL when This PC is Windows (WSL forwards localhost). A WSL worker on
+ * another Windows PC can't be told apart (workers pair through a network
+ * address), so its link opens here too.
+ */
+export const opensLocally = (
+  machines: Pick<MachinesState, 'get' | 'local'>,
+  id: string,
+): boolean => {
+  const m = machines.get(id);
+  if (!m || m.local) return true;
+  return m.info?.host === 'wsl' && machines.local?.info?.platform === 'win32';
+};
+
+/**
  * A paired machine this device isn't connected to (away machine spec): its
  * chats are read from the copy and nothing runs there (ruling R10).
  */

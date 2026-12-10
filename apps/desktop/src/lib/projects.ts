@@ -16,6 +16,7 @@ import {
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   MOVE_CAPABILITY,
+  PROCESSES_CAPABILITY,
   PROJECTS_CAPABILITY,
   SHELL_CAPABILITY,
   TITLE_SUGGEST_CAPABILITY,
@@ -75,6 +76,10 @@ export const supportsCodexFork = (m: MachineEntry | undefined): boolean =>
 /** The machine's service can run `!` commands in a chat. */
 export const supportsShell = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(SHELL_CAPABILITY);
+
+/** The machine's service runs project processes (scripts and saved commands). */
+export const supportsProcesses = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(PROCESSES_CAPABILITY);
 
 /** The machine's service suggests chat names on request (the Rename wand, Regenerate name). */
 export const supportsTitleSuggest = (m: MachineEntry | undefined): boolean =>

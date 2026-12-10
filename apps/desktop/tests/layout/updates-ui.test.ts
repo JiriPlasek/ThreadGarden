@@ -1,20 +1,20 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import type { ScheduledSend } from '@threadgarden/protocol';
+import { PROCESSES_CAPABILITY, type ProcessRun, type ScheduledSend } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import UpdateNotice from '../../src/lib/components/UpdateNotice.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import * as native from '../../src/lib/native';
 import type { MachineChat } from '../../src/lib/state/merged-list.svelte';
 import { showCategory } from '../settings/category';
-import { LOCAL, setup, summary } from './harness';
+import { advertise, LOCAL, setup, summary } from './harness';
 
 const chat = (sessionId: string, title: string, machineId = LOCAL): MachineChat =>
   ({ ...summary(sessionId, { title, live: true, status: 'working' }), machineId }) as MachineChat;
 
-/** An app whose updater has found `version`. */
+/** An app whose updater has found `version` (This PC runs processes). */
 const withUpdate = async (version = '0.3.1', kind: native.InstallKind = 'windows') => {
-  const env = await setup();
+  const env = await setup((s) => advertise(s, PROCESSES_CAPABILITY));
   env.app.updates.kind = kind;
   env.app.updates.current = '0.3.0';
   env.app.updates.available = { version, notes: null };
@@ -71,6 +71,23 @@ describe('update notice', () => {
     expect(dialog.textContent).toContain(
       'which stops: Chat a, Chat b, Chat c, Chat d, Chat e and 2 more, and 2 scheduled messages.',
     );
+  });
+
+  it('names the running processes too, and asks even with no chats', async () => {
+    const env = await withUpdate();
+    vi.spyOn(env.app.lifecycle, 'running', 'get').mockReturnValue([]);
+    env.server.handlers['processes.all'] = () => ({
+      runs: [{ runId: 'r', state: 'running' } as ProcessRun],
+    });
+    await env.app.scopes.local().processes.refresh();
+    const install = vi.spyOn(env.app.updates, 'install').mockResolvedValue();
+    render(UpdateNotice, { context: env.context });
+    await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Update and restart?' });
+    expect(dialog.textContent).toContain(
+      "Updating restarts Threadgarden's service on This PC. 1 process will stop. Chats on other machines keep running.",
+    );
+    expect(install).not.toHaveBeenCalled();
   });
 
   it('installs straight away when only other machines are working', async () => {

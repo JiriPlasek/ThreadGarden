@@ -90,6 +90,8 @@ export const UpdateStartResultSchema = z.union([
     started: z.literal(false),
     busy: z.number().int(),
     loops: z.number().int().optional(),
+    /** Processes (`processes` capability) that would stop too; absent when none. */
+    processes: z.number().int().positive().optional(),
   }),
 ]);
 export type UpdateStartResult = z.infer<typeof UpdateStartResultSchema>;

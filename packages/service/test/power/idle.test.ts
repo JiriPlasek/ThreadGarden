@@ -33,6 +33,7 @@ const rig = (o: { minutes?: number | null } = {}) => {
     sessions: [] as S[],
     external: [] as E[],
     updating: false,
+    processes: 0,
     now: 1_000_000,
     minutes: o.minutes === undefined ? 60 : o.minutes,
   };
@@ -40,6 +41,7 @@ const rig = (o: { minutes?: number | null } = {}) => {
     sessions: () => s.sessions,
     external: () => s.external,
     updating: () => s.updating,
+    processes: () => s.processes,
     minutes: () => s.minutes,
     now: () => s.now,
   });
@@ -100,6 +102,21 @@ describe('idle: what is busy', () => {
     m.tick();
     expect(m.due()).toBe(false);
     s.updating = false;
+    m.tick();
+    expect(m.busy).toBe(false);
+    expect(m.idleSince).toBe(s.now);
+  });
+
+  it('a running process is busy, with no chats at all; none running goes idle as before', () => {
+    const { s, m } = rig();
+    s.processes = 1;
+    m.tick();
+    expect(m.busy).toBe(true);
+    expect(m.idleSince).toBeNull();
+    s.now += 120 * MIN;
+    m.tick();
+    expect(m.due()).toBe(false);
+    s.processes = 0;
     m.tick();
     expect(m.busy).toBe(false);
     expect(m.idleSince).toBe(s.now);

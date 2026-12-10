@@ -5,6 +5,7 @@
  * replaces its runtime), install, relaunch. A failure before the service stops
  * changes nothing.
  */
+import { processesStopText } from './processes.svelte';
 import type { Api } from './api';
 import type { InstallKind, UpdateHandle, Updater } from '../native';
 
@@ -210,9 +211,14 @@ const NAMED_CHATS = 5;
 
 /**
  * What updating stops on This PC, for its confirmation: up to five chats by
- * title (then "and N more"), then the scheduled messages.
+ * title (then "and N more"), then the scheduled messages, then the running
+ * processes.
  */
-export const updateStops = (titles: readonly string[], scheduled: number): string => {
+export const updateStops = (
+  titles: readonly string[],
+  scheduled: number,
+  processes = 0,
+): string => {
   const parts: string[] = [];
   if (titles.length > 0) {
     const named = titles.slice(0, NAMED_CHATS).join(', ');
@@ -221,5 +227,12 @@ export const updateStops = (titles: readonly string[], scheduled: number): strin
   }
   if (scheduled > 0)
     parts.push(`${scheduled} scheduled ${scheduled === 1 ? 'message' : 'messages'}`);
-  return `Updating restarts Threadgarden's service on This PC, which stops: ${parts.join(', and ')}. You can resume them afterwards. Chats on other machines keep running.`;
+  const lead = `Updating restarts Threadgarden's service on This PC`;
+  const sentences =
+    parts.length > 0 ? [`${lead}, which stops: ${parts.join(', and ')}.`] : [`${lead}.`];
+  const processText = processesStopText(processes);
+  if (processText) sentences.push(processText);
+  if (parts.length > 0) sentences.push('You can resume them afterwards.');
+  sentences.push('Chats on other machines keep running.');
+  return sentences.join(' ');
 };

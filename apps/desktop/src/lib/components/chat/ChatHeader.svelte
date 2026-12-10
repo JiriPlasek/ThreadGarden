@@ -4,6 +4,7 @@
   import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
   import ArchiveIcon from '@lucide/svelte/icons/archive';
   import CheckIcon from '@lucide/svelte/icons/check';
+  import CirclePlayIcon from '@lucide/svelte/icons/circle-play';
   import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import FolderTreeIcon from '@lucide/svelte/icons/folder-tree';
@@ -57,7 +58,9 @@
    * Threadgarden gets Stop when Claude Code's background service runs it, and End
    * the process beside its note when another Claude Code process (a terminal,
    * an editor's agent) holds it. The Activity button
-   * shows or hides the Activity panel (Ctrl/Cmd+., handled by ChatView). The
+   * shows or hides the Activity panel (Ctrl/Cmd+., handled by ChatView); the
+   * Processes button shows when the chat's folder has something to run, with
+   * a dot while one runs and the panel is hidden (the menu always has it). The
    * "Chat state" menu moves the chat between Active, On hold and Archived; an
    * on-hold chat shows until when and its note (v1.2 §3). With more than one
    * machine it also offers Move to… (move-chat §3), except on a moved-away copy
@@ -79,6 +82,11 @@
     gitOpen = false,
     onToggleGit,
     gitNote,
+    processesOpen = false,
+    onToggleProcesses,
+    processesNote,
+    processesButton = false,
+    processesRunning = false,
     viewMode = 'conversation',
     onViewModeChange,
     onOpenMcp,
@@ -100,6 +108,15 @@
     onToggleGit?: () => void;
     /** Why Git is off on the chat's machine ("Update Threadgarden on ‹machine› for Git."). */
     gitNote?: string;
+    /** The Processes panel is shown (in their place). */
+    processesOpen?: boolean;
+    onToggleProcesses?: () => void;
+    /** Why Processes is off ("Update Threadgarden on ‹machine› for Processes."). */
+    processesNote?: string;
+    /** The header has the Processes button: the folder has something to run, saved or running. */
+    processesButton?: boolean;
+    /** A process of the chat's folder runs (a dot on the button while the panel is hidden). */
+    processesRunning?: boolean;
     viewMode?: ChatViewMode;
     onViewModeChange?: (mode: ChatViewMode) => void;
     /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
@@ -554,6 +571,22 @@
             {#if !isPhone}<ShortcutHint combos={shortcut('git-toggle').combos} />{/if}
           </DropdownMenu.Item>
         {/if}
+        {#if onToggleProcesses}
+          <!-- Always here: a saved command can be added where nothing is detected. -->
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            disabled={!!processesNote && !processesOpen}
+            title={processesNote}
+            aria-keyshortcuts={isPhone
+              ? undefined
+              : ariaKeyShortcuts(shortcut('processes-toggle').combos)}
+            onSelect={onToggleProcesses}
+          >
+            <CirclePlayIcon />
+            {processesOpen ? 'Hide processes' : 'Show processes'}
+            {#if !isPhone}<ShortcutHint combos={shortcut('processes-toggle').combos} />{/if}
+          </DropdownMenu.Item>
+        {/if}
         {#if isPhone}
           <!-- The phone's header has room for one row: these live here. -->
           <DropdownMenu.Separator />
@@ -802,6 +835,26 @@
             onclick={onToggleGit}
           >
             <GitBranchIcon />
+          </IconButton>
+        {/if}
+        {#if onToggleProcesses && (processesButton || processesOpen || !!processesNote)}
+          <IconButton
+            label={processesNote ? `Processes panel. ${processesNote}` : 'Processes panel'}
+            shortcut={processesNote ? undefined : shortcut('processes-toggle').combos[0]}
+            pressed={processesOpen}
+            unavailable={!!processesNote && !processesOpen}
+            class="relative"
+            onclick={onToggleProcesses}
+          >
+            <CirclePlayIcon />
+            {#if !processesOpen && processesRunning}
+              <!-- A process of this folder runs while the panel is hidden. -->
+              <span
+                class="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-green-600 dark:bg-green-400"
+                data-running-dot
+                aria-hidden="true"
+              ></span>
+            {/if}
           </IconButton>
         {/if}
         <IconButton label="Copy resume command" onclick={copyResume}>

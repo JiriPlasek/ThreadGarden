@@ -4,8 +4,9 @@
  * to browse, read, save and diff. Its shape is fixed so the desktop's e2e can
  * rely on it (see `SAMPLE_FILES` and the mock-main file comment):
  *
- * - a TypeScript project: `package.json`, `tsconfig.json`, `README.md`,
- *   `src/index.ts`, `src/greet.ts`, `src/util/math.ts`;
+ * - a TypeScript project: `package.json` (scripts `dev` and `build`; no lock
+ *   file, so they run with npm), `tsconfig.json`, `README.md`, `src/index.ts`,
+ *   `src/greet.ts`, `src/util/math.ts`;
  * - `notes/windows.txt` with CRLF line endings;
  * - `assets/logo.png`, a small PNG;
  * - gitignored: `dist/index.js`, `debug.log` (and `node_modules/`);
@@ -103,7 +104,7 @@ export const SAMPLE_FILES: Record<string, string | Buffer> = {
       version: '0.1.0',
       private: true,
       type: 'module',
-      scripts: { build: 'tsc -p .', start: 'node dist/index.js' },
+      scripts: { dev: 'vite', build: 'tsc -p .' },
       devDependencies: { typescript: '^5.6.0' },
     },
     null,

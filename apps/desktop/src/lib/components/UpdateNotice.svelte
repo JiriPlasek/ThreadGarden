@@ -12,7 +12,7 @@
    * never a popup. Restarting to update asks first when it would stop work on
    * This PC; deb and rpm installs get a download link instead.
    */
-  const { updates, lifecycle, scheduled } = useApp();
+  const { updates, lifecycle, scheduled, scopes } = useApp();
 
   let confirming = $state(false);
 
@@ -29,8 +29,10 @@
   const busy = $derived(updates.phase !== 'available');
   const pendingSends = $derived(scheduled.items.filter((s) => s.state === 'pending').length);
 
+  const processes = $derived(scopes.local().processes.running.length);
+
   const restart = (): void => {
-    if (lifecycle.running.length > 0 || pendingSends > 0) confirming = true;
+    if (lifecycle.running.length > 0 || pendingSends > 0 || processes > 0) confirming = true;
     else void updates.install();
   };
 </script>
@@ -76,6 +78,7 @@
   description={updateStops(
     lifecycle.running.map((c) => c.title),
     pendingSends,
+    processes,
   )}
   confirmLabel="Update and restart"
   onConfirm={() => {

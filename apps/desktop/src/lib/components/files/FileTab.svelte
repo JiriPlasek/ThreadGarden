@@ -10,6 +10,7 @@
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
   import MessageSquarePlusIcon from '@lucide/svelte/icons/message-square-plus';
   import XIcon from '@lucide/svelte/icons/x';
+  import type { ScriptEntry } from '@threadgarden/protocol';
   import { untrack } from 'svelte';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
@@ -18,6 +19,8 @@
   import { nameAt } from '#lib/editor/definition-keys.js';
   import { loadEditor, type EditorHandle } from '#lib/editor/load.js';
   import type { DefinitionAsk } from '#lib/files/definition-ask.js';
+  import type { ScriptRunner } from '#lib/files/script-runner.js';
+  import { isRunnableFile } from '#lib/files/runnable.js';
   import type { Place } from '#lib/files/jump-history.js';
   import { languageName } from '#lib/editor/names.js';
   import { editorColorStyle } from '#lib/editor/palette.js';
@@ -53,6 +56,7 @@
     onDefinition,
     onBack,
     onForward,
+    runner,
   }: {
     doc: FileDoc;
     /** The chat's machine, as the app names it. */
@@ -74,6 +78,8 @@
     /** Back and forward through the chat's jumps, from where the cursor is. */
     onBack?: (here: Place) => void;
     onForward?: (here: Place) => void;
+    /** The ▶ beside the scripts of a config file (absent: none, e.g. the phone). */
+    runner?: ScriptRunner;
   } = $props();
 
   /** After this long without an answer, "Finding definition…". */
@@ -196,6 +202,7 @@
               if (!finding) definitionNote = null;
             },
             onAddToChat: () => addToChat(),
+            onRun: (name: string) => runScript(name),
             ...(onDefinition
               ? {
                   onDefinition: (l: number, c: number) => goToDefinition(l, c),
@@ -307,6 +314,59 @@
     const on = blameInline;
     editor?.setBlameInline(on);
   });
+
+  // The scripts of a config file: detected when the editor is up and for each
+  // new version (a load or a save), not for every run event.
+  let scripts = $state.raw<ScriptEntry[]>([]);
+  $effect(() => {
+    const e = editor;
+    const r = runner;
+    const version = doc.version;
+    if (!e || !r || version === null || !isRunnableFile(doc.path)) {
+      scripts = [];
+      return;
+    }
+    let gone = false;
+    untrack(() => {
+      r.detect(doc.path)
+        .then((entries) => {
+          if (!gone) scripts = entries.filter((s) => s.line !== undefined);
+        })
+        // Not readable, or the machine went away: no ▶.
+        .catch(() => {
+          if (!gone) scripts = [];
+        });
+    });
+    return () => {
+      gone = true;
+    };
+  });
+
+  // The ▶ of each script, running or not (follows the machine's runs).
+  $effect(() => {
+    const e = editor;
+    const r = runner;
+    const list = scripts;
+    if (!e) return;
+    const folder = parentOf(doc.path);
+    e.setRunMarks(
+      r
+        ? list.map((s) => ({
+            line: s.line!,
+            name: s.name,
+            running: r.runningTab(folder, s.file, s.name) !== undefined,
+          }))
+        : [],
+    );
+  });
+
+  const runScript = (name: string): void => {
+    const s = scripts.find((x) => x.name === name);
+    if (!s || !runner) return;
+    void runner.run(parentOf(doc.path), s.file, s.name).then((note) => {
+      if (note) definitionNote = note;
+    });
+  };
 
   $effect(() => {
     const on = blameGutter;

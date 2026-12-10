@@ -207,3 +207,52 @@ describe('Add to chat: which lines', () => {
     expect(linesOf(doc, at(1), at(3))).toEqual({ from: 1, to: 2, text: 'one\ntwo\n' });
   });
 });
+
+describe('Add to chat: process output', () => {
+  const lines = (n: number): string =>
+    Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n');
+  const dev: ChatSnippet = {
+    kind: 'output',
+    name: 'dev',
+    command: 'pnpm dev',
+    folder: '',
+    text: lines(40),
+  };
+
+  it('reads as the name and the number of lines', () => {
+    expect(snippetLabel(dev)).toBe('[dev output · 40 lines]');
+    expect(snippetLabel({ ...dev, text: 'one' })).toBe('[dev output · 1 line]');
+  });
+
+  it('gives a second output of the same name its own badge', () => {
+    const first = addSnippet(emptyAttachments(), dev);
+    const second = addSnippet(first.state, { ...dev, text: lines(39) + '\nother' });
+    expect(first.label).toBe('[dev output · 40 lines]');
+    expect(second.label).toBe('[dev output · 40 lines #2]');
+    // The same output again is the badge already there.
+    expect(addSnippet(second.state, dev).label).toBe(first.label);
+  });
+
+  it('is cut to its last 200 lines', () => {
+    const { state, label } = addSnippet(emptyAttachments(), { ...dev, text: lines(300) });
+    expect(label).toBe('[dev output · 200 lines]');
+    const kept = snippetOf(state, label)!;
+    expect(kept.text.split('\n')[0]).toBe('line 101');
+    expect(kept.text.split('\n').at(-1)).toBe('line 300');
+  });
+
+  it('goes out as a process_output block and reads back as its badge', () => {
+    const { state, label } = addSnippet(emptyAttachments(), { ...dev, folder: 'api' });
+    const wire = outgoing(`See ${label}`, state).text;
+    expect(wire).toContain('<process_output id="');
+    expect(wire).toContain('dev · pnpm dev · api');
+    const restored = restoreMessage(wire);
+    expect(restored.text).toBe(`See ${label}`);
+    expect(Object.values(restored.attachments.snippets!)[0]).toMatchObject({
+      kind: 'output',
+      name: 'dev',
+      folder: 'api',
+      text: lines(40),
+    });
+  });
+});

@@ -1200,6 +1200,15 @@ describe('mock service: ! commands', () => {
     client = await TestClient.connect(mock.svc.port, mock.svc.token);
     const hello = await client.call<{ machine: { capabilities: string[] } }>('hello', HELLO);
     expect(hello.machine.capabilities).toContain('shell');
+    expect(hello.machine.capabilities).toContain('processes');
+  }, 30_000);
+
+  it("This PC's mock offers processes, with none running", async () => {
+    mock = await start();
+    client = await TestClient.connect(mock.svc.port, mock.svc.token);
+    const hello = await client.call<{ machine: { capabilities: string[] } }>('hello', HELLO);
+    expect(hello.machine.capabilities).toContain('processes');
+    expect(await client.call('processes.all', {})).toEqual({ runs: [] });
   }, 30_000);
 });
 

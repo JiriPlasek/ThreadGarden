@@ -18,6 +18,8 @@ export * from './update.js';
 export * from './away.js';
 export * from './mcp.js';
 export * from './shell.js';
+export * from './processes.js';
+export * from './terminal-text.js';
 export * from './files.js';
 export * from './git.js';
 export * from './claude-login.js';

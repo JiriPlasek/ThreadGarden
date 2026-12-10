@@ -15,8 +15,16 @@
   import { tabLabels } from '#lib/files/paths.js';
   import { gitStatusFor } from '#lib/git/git-status.svelte.js';
   import { shortcut } from '#lib/shortcuts.js';
+  import { useScope } from '#lib/state/context.js';
   import type { Edge } from '#lib/state/layout.svelte.js';
-  import { CHAT_TAB, type Workspace, type WorkspaceTab } from '#lib/state/workspaces.svelte.js';
+  import { runFailed } from '#lib/state/processes.svelte.js';
+  import {
+    CHAT_TAB,
+    isPathTab,
+    type PathTab,
+    type Workspace,
+    type WorkspaceTab,
+  } from '#lib/state/workspaces.svelte.js';
   import { cn } from '#lib/utils.js';
 
   /**
@@ -29,6 +37,8 @@
    * group's edge for a new group. A right-click offers Close, Close others,
    * Close to the right, Split right, Split down, Move to group and, for a file
    * on This PC, Open in editor; the row's button splits its active tab right.
+   * A process's output tab is `▶ name`, with a dot while it runs, red when it
+   * failed.
    *
    * On the phone (no groups) one row holds every tab (`groupId` null).
    */
@@ -58,22 +68,38 @@
   const grouped = $derived(groupId !== null && !isPhone);
 
   /** The path a tab is named by: in the chat's folder (a git diff's too, when it is there). */
-  const shownPath = (t: Exclude<WorkspaceTab, { kind: 'chat' }>): string =>
-    workspace.chatPathOf(t) ?? t.path;
+  const shownPath = (t: PathTab): string => workspace.chatPathOf(t) ?? t.path;
   const gitStatus = $derived(gitStatusFor(workspace.key));
   const labels = $derived.by(() => {
     // A git diff's name follows where git says the chat's folder is.
     void gitStatus.status;
-    return tabLabels(workspace.tabs.flatMap((t) => (t.kind === 'chat' ? [] : [shownPath(t)])));
+    return tabLabels(workspace.tabs.flatMap((t) => (isPathTab(t) ? [shownPath(t)] : [])));
   });
+
+  /** The chat's machine's processes: a process tab shows its run's state. */
+  const { processes } = useScope();
+  const runOf = (t: WorkspaceTab & { kind: 'process' }) => {
+    const run = processes.latest(t.key);
+    return { running: !!run && run.state !== 'ended', failed: !!run && runFailed(run) };
+  };
+
   const labelOf = (t: WorkspaceTab): string =>
-    t.kind === 'chat' ? 'Chat' : (labels.get(shownPath(t)) ?? t.path);
-  const nameOf = (t: WorkspaceTab): string =>
-    t.kind !== 'diff'
+    t.kind === 'chat'
+      ? 'Chat'
+      : t.kind === 'process'
+        ? t.name
+        : (labels.get(shownPath(t)) ?? t.path);
+  const nameOf = (t: WorkspaceTab): string => {
+    if (t.kind === 'process') {
+      const { running, failed } = runOf(t);
+      return `Output of ${t.name}${running ? ', running' : failed ? ', failed' : ''}`;
+    }
+    return t.kind !== 'diff'
       ? labelOf(t)
       : isGitSource(t.source)
         ? `Changes to ${labelOf(t)}, ${diffSourceText(t.source).toLowerCase()}`
         : `Changes to ${labelOf(t)}`;
+  };
 
   let tablist = $state<HTMLDivElement | null>(null);
 
@@ -146,6 +172,11 @@
     <MessageSquareIcon class="size-3.5 shrink-0" aria-hidden="true" />
   {:else if t.kind === 'diff'}
     <GitCompareIcon class="size-3.5 shrink-0" aria-hidden="true" />
+  {:else if t.kind === 'process'}
+    <span
+      class={cn('shrink-0 text-[0.625rem] leading-none', runOf(t).failed && 'text-destructive')}
+      aria-hidden="true">▶</span
+    >
   {:else}
     <FileTypeIcon path={t.path} />
   {/if}
@@ -246,7 +277,9 @@
                   ? 'The chat'
                   : t.kind === 'diff'
                     ? `${t.path} · ${diffSourceText(t.source).toLowerCase()}`
-                    : t.path}
+                    : t.kind === 'process'
+                      ? `Output of ${t.name}`
+                      : t.path}
                 class={cn(
                   'focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset',
                   t.kind === 'chat' ? 'pr-3' : 'pr-1',
@@ -256,7 +289,19 @@
                 onauxclick={(e) => onAux(e, t.id)}
               >
                 {@render tabIcon(t)}
-                <span class="min-w-0 truncate">{label}</span>
+                <span
+                  class={cn(
+                    'min-w-0 truncate',
+                    t.kind === 'process' && runOf(t).failed && 'text-destructive',
+                  )}>{label}</span
+                >
+                {#if t.kind === 'process' && runOf(t).running}
+                  <span
+                    class="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                    aria-hidden="true"
+                    data-process-running
+                  ></span>
+                {/if}
                 {#if dirty && isPhone}
                   <span class="bg-foreground/70 size-2 shrink-0 rounded-full" aria-hidden="true"
                   ></span>
@@ -323,7 +368,7 @@
               <ContextMenu.Separator />
               {@render groupItems(t.id)}
             {/if}
-            {#if onOpenLocal}
+            {#if onOpenLocal && t.kind !== 'process'}
               {@const path = t.path}
               <ContextMenu.Separator />
               <ContextMenu.Item class="py-1 text-xs" onSelect={() => onOpenLocal(path)}>
