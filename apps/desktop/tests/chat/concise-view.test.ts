@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it } from 'vitest';
 import MessageList from '../../src/lib/components/chat/MessageList.svelte';
 import { finishedAt, fullTime } from '../../src/lib/format/time';
+import { selectionMarkdown } from '../../src/lib/markdown-copy';
 import { text, tool, user } from './fixtures';
 
 describe('concise message list', () => {
@@ -51,6 +52,19 @@ describe('concise message list', () => {
     expect(container.querySelector('[data-concise-task] summary')?.textContent).toMatch(
       /Completed\s*· 1m 00s/,
     );
+  });
+
+  it('copies a question and its answer without the time between them', async () => {
+    const { container } = render(MessageList, {
+      items: [user('u', 'Which one?', { ts: 1_700_000_000_000 }), text('a', 'The **second**.')],
+    });
+    await waitFor(() => expect(container.querySelector('[data-row="a"] .md strong')).toBeTruthy());
+    expect(container.querySelector('[data-row="u"] [data-sent-at]')).toBeTruthy();
+    const list = container.querySelector<HTMLElement>('[data-viewport]')!;
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(list);
+    expect(selectionMarkdown(list, selection)).toBe('Which one?\n\nThe **second**.');
+    selection.removeAllRanges();
   });
 
   it("shows a turn's end line below its box, outside the box's scrolling", async () => {

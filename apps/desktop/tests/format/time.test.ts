@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { finishedAt, relativeTime } from '../../src/lib/format/time';
+import { finishedAt, fullTime, relativeTime } from '../../src/lib/format/time';
 
 const NOW = Date.UTC(2026, 9, 30, 12, 0, 0);
 const s = 1000;
@@ -68,5 +68,10 @@ describe('finishedAt', () => {
   it('a missing time is empty; a future one (clock skew) reads as today', () => {
     expect(finishedAt(0, now)).toBe('');
     expect(fmt(at(9, 16, 0))).toBe('4:00 PM');
+  });
+
+  it('a number no date can hold is empty too', () => {
+    expect(finishedAt(1.7e18, now)).toBe('');
+    expect(fullTime(1.7e18)).toBe('');
   });
 });

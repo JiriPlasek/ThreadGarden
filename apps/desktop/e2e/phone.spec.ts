@@ -798,6 +798,32 @@ test('turns view fits the phone and hides the composer', async ({ page }) => {
   await expect(composer(page)).toBeVisible();
 });
 
+test("a finished task's name and time both fit the phone in Turns", async ({ page }) => {
+  await openPhone(page);
+  await openChat(page, 'session-3');
+  await send(page, 'Let an agent explore the code');
+  const picker = page.getByRole('group', { name: 'Chat view', exact: true });
+  await picker.getByRole('button', { name: 'Turns', exact: true }).tap();
+  const row = page
+    .locator('[data-concise-task] summary')
+    .filter({ hasText: 'Explore the project structure' })
+    .last();
+  await expect(row.locator('time')).toBeVisible({ timeout: 20_000 });
+  // The longest form, as for a task of another year.
+  await row.locator('time').evaluate((t) => (t.textContent = 'Wednesday, Dec 31, 2025, 10:09 PM'));
+  const fits = await row.evaluate((el) => {
+    const name = el.querySelector('[data-task-name]')!;
+    return {
+      nameCut: name.scrollWidth - name.clientWidth,
+      past:
+        el.querySelector('time')!.getBoundingClientRect().right - el.getBoundingClientRect().right,
+    };
+  });
+  expect(fits.nameCut).toBeLessThanOrEqual(0);
+  expect(fits.past).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: 'test-results/concise-task-phone.png' });
+});
+
 test('the phone layout runs a command and stops it with the button', async ({ page }) => {
   await openPhone(page);
   await openChat(page, 'session-15');

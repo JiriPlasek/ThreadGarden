@@ -18,7 +18,8 @@
    * stands for get tiles; images without one (sent from a terminal, say) have nothing
    * else showing them, so they stay large. A top-level message says below it
    * when it was sent, as the turn's end line says when it finished; a history
-   * message saved without a time says nothing.
+   * message saved without a time says nothing. The time is never copied with
+   * the text around it.
    */
   let {
     item,
@@ -108,7 +109,7 @@
 </div>
 {#if sentAt && item.ts !== undefined}
   <time
-    class="text-muted-foreground mt-0.5 block text-right text-[0.6875rem]"
+    class="text-muted-foreground mt-0.5 block text-right text-[0.6875rem] select-none"
     datetime={new Date(item.ts).toISOString()}
     title={fullTime(item.ts)}
     data-sent-at>{sentAt}</time

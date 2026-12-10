@@ -86,6 +86,8 @@ export const groupConciseTurns = (
       const own = [
         ...(user ? [user.key] : []),
         ...box.filter((r) => r.kind !== 'taskSummary').map((r) => r.key),
+        // Below the box, yet its own: a box of only summaries is remembered by it.
+        ...(end ? [end.key] : []),
       ];
       let kept = user ? previous.get(user.key) : undefined;
       if (kept === undefined || used.has(kept)) {

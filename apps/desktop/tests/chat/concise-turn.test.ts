@@ -105,6 +105,27 @@ describe('grouping', () => {
     ]).toEqual(['x', 'y']);
   });
 
+  it('a box of nothing but finished tasks keeps its key when an older page brings its prompt', () => {
+    const row = (it: ChatItem) => ({
+      kind: 'item' as const,
+      key: it.id,
+      item: it,
+      itemIds: [it.id],
+    });
+    const summary = {
+      kind: 'taskSummary' as const,
+      key: 'task-summary:tu-x',
+      task: { id: 'x', description: 'Check', status: 'completed' as const, summary: '' },
+      itemIds: [],
+    };
+    const end = row({ kind: 'result', id: 'r1', isError: false, ts: 9 });
+    // Its end line, though below the box, is what the box is remembered by.
+    const first = groupConciseTurns([summary, end]);
+    expect(keysOf(first.rows)).toEqual(['concise-turn:r1=[task-summary:tu-x]', 'r1']);
+    const older = groupConciseTurns([row(user('u1')), row(text('a1')), summary, end], first.keys);
+    expect(keysOf(older.rows)).toEqual(['u1', 'concise-turn:r1=[a1,task-summary:tu-x]', 'r1']);
+  });
+
   it('puts the line that ends a turn below its box, where scrolling the box never hides it', () => {
     const end = (id: string, ts: number): ChatItem => ({ kind: 'result', id, isError: false, ts });
     const { rows } = groupConciseTurns(
