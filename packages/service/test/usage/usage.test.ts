@@ -209,10 +209,26 @@ describe('UsageTracker', () => {
 
   it('keeps the latest state per window, account-wide, and announces changes only', () => {
     const t = tracker();
-    t.observeEvent('a', { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.4 });
-    t.observeEvent('b', { status: 'allowed', rateLimitType: 'seven_day', utilization: 0.1 });
+    const resetsAt = T0 + 3_600_000;
+    t.observeEvent('a', {
+      status: 'allowed',
+      rateLimitType: 'five_hour',
+      utilization: 0.4,
+      resetsAt,
+    });
+    t.observeEvent('b', {
+      status: 'allowed',
+      rateLimitType: 'seven_day',
+      utilization: 0.1,
+      resetsAt,
+    });
     now += 1000;
-    t.observeEvent('b', { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.4 });
+    t.observeEvent('b', {
+      status: 'allowed',
+      rateLimitType: 'five_hour',
+      utilization: 0.4,
+      resetsAt,
+    });
     expect(emitted).toHaveLength(2); // the third changed nothing but the observed time
     const s = t.state();
     expect(s.windows.map((w) => [w.key, w.utilization, w.observedAt])).toEqual([
@@ -432,16 +448,34 @@ describe('UsageTracker', () => {
     expect(t.isRefused('a')).toBe(true);
   });
 
-  it('publishes a repeated refusal of a refused chat only once, but remembers when it was', () => {
+  it('publishes a repeated refusal with its new time: the app goes by it', () => {
     const t = tracker();
     t.observeEvent('a', { status: 'rejected' });
     expect(emitted).toHaveLength(1);
     now = T0 + 100;
-    t.noteRefusal('a');
     t.observeEvent('a', { status: 'rejected' });
-    expect(emitted).toHaveLength(1);
-    expect(t.state().refused).toEqual([{ sessionId: 'a', at: T0 + 100 }]);
+    expect(emitted).toHaveLength(2);
+    // A status without a reset time holds until a newer reading: its time is the news.
+    expect(emitted[1]!.windows).toEqual([
+      { key: 'current', status: 'rejected', observedAt: T0 + 100, source: 'event' },
+    ]);
+    expect(emitted[1]!.refused).toEqual([{ sessionId: 'a', at: T0 + 100 }]);
+    now = T0 + 200;
+    t.noteRefusal('a');
+    expect(emitted).toHaveLength(3);
+    expect(t.state().refused).toEqual([{ sessionId: 'a', at: T0 + 200 }]);
     t.noteRefusal('b');
+    expect(emitted).toHaveLength(4);
+  });
+
+  it('a status with a reset time seen again publishes nothing', () => {
+    const t = tracker();
+    const info = { status: 'rejected', rateLimitType: 'five_hour', resetsAt: T0 + 60_000 };
+    t.observeEvent('a', info);
+    now = T0 + 100;
+    t.observeEvent('b', { ...info, status: 'allowed' });
+    now = T0 + 200;
+    t.observeEvent('b', { ...info, status: 'allowed' });
     expect(emitted).toHaveLength(2);
   });
 
