@@ -1,11 +1,8 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openDb } from '../../src/history/db.js';
 import { loadMachineIdentity, renameMachine } from '../../src/machine/identity.js';
+import { tempDb } from '../temp.js';
 
-const openTestDb = () => openDb(join(mkdtempSync(join(tmpdir(), 'threadgarden-machine-')), 'db'));
+const openTestDb = () => tempDb('threadgarden-machine-');
 
 describe('machine identity', () => {
   it('creates a machine id once and keeps it', () => {

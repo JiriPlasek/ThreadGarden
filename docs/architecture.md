@@ -1023,12 +1023,18 @@ runs a tool or waits on the user (`quietTail` in `chat/rows.ts`), the list
 ends with a "Waiting for Claude…" row and the seconds waited; it appears after
 400 ms of quiet, so back-to-back outputs never make it flicker.
 
+Below each of your messages is when it was sent (`UserItem`), in the turn's end
+line's form (`finishedAt`); a queued, nested or untimed one has none, and it is
+left out of a copy.
+
 **Turns.** A chat can be shown as Turns instead (the Chat/Turns/Timeline
 switch in its header, chosen per chat and remembered for the app's run; every
 chat opens as Chat): each user message, then one box of at most 20rem with
-the main thread's replies up to the next message, which scrolls on its own.
-It is a projection of the items the chat already has (`chat/concise.ts`), with
-no request of its own:
+the main thread's replies up to the next message, which scrolls on its own,
+then the line that ended the turn ("Turn finished · …"), below the box so that
+scrolling never hides it. An end followed by more replies (a background
+notification started another turn) stays in the box. It is a projection of the
+items the chat already has (`chat/concise.ts`), with no request of its own:
 
 - Tool calls, thinking, to-dos and informational notes are left out (what a
   `!` command printed stays: it is that turn's answer, and the command's live
@@ -1036,8 +1042,8 @@ no request of its own:
   and unrecognised items stay, the last compact as in Chat. A user message is
   cut at 3,000 characters, as in Chat.
 - A subagent or background task shows once it has finished, as one line
-  (`CompletedTask`, its summary inside), where it ended: at its notification,
-  else its call, else at its end time among the turns' timestamps, else in the
+  (`CompletedTask`: its outcome and when it ended, its summary inside; on two
+  where it is narrow), where it ended: at its notification, else its call, else at its end time among the turns' timestamps, else in the
   latest turn. One that ended before the loaded page shows when that page is
   loaded. A notification is read from a system item's `detail` with the
   protocol's `parseTaskNotification`, the parser the service's normalisation

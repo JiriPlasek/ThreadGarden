@@ -24,6 +24,7 @@ export default defineConfig({
   resolve: { alias: protocolAlias },
   test: {
     exclude,
+    globalSetup: ['test/temp-run.ts'],
     // Shared CI runners (Windows above all) are several times slower at disk and process
     // work than a desk PC: the default 5 s per test and 10 s per hook time out there.
     ...(process.env.CI ? { testTimeout: 15_000, hookTimeout: 30_000 } : {}),

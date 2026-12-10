@@ -44,7 +44,8 @@
    * they never decide whether Claude is being waited for.
    *
    * With `concise` it is Turns: each user message, then one bounded box with
-   * the replies up to the next (`ConciseTurn`, a virtual list of its own).
+   * the replies up to the next (`ConciseTurn`, a virtual list of its own),
+   * then the line that ended the turn.
    */
   type QueuedRow = { kind: 'queued'; key: string; message: QueuedMessage; itemIds: string[] };
   type WaitingRow = { kind: 'waiting'; key: string; itemIds: string[] };
@@ -315,7 +316,8 @@
     const it = row.item;
     switch (it.kind) {
       case 'user':
-        return userHeight(it.text);
+        // And the line below it that says when it was sent.
+        return userHeight(it.text) + (it.ts ? 18 : 0);
       case 'assistantText':
         return 32 + 21 * Math.min(120, Math.ceil(it.markdown.length / 110));
       case 'todo':
