@@ -670,7 +670,10 @@ while its turn is idle: an idle chat whose dev server still runs is listed
 there with its status still idle and its `runningTasks` count, and it counts
 in `places.counts.running` and its project's running count. The session host
 reports each change of that count, and the service sends `sessions.changed`
-for the chat so lists refresh.
+for the chat so lists refresh. `backgroundAgents` (no protocol bump: optional,
+absent from older services) says how many of those tasks are agents, leaving
+out background shells, monitors and a running `!` command; the usage nudge
+goes by it.
 Titles follow Threadgarden custom title → generated title (v1.2) → Claude Code's own
 title → summary → provisional title (v1.2) → first prompt. The summary is
 skipped when it equals the first prompt or the chat has a provisional title
@@ -1283,6 +1286,34 @@ once a minute, 10 s timeout, parsed leniently (`rate_limits` windows,
 `model_scoped`, `extra_usage`, `subscription_type`, `rate_limits_available`);
 any failure or other shape is logged and the event data stands. Threadgarden never
 starts a Claude process to read usage.
+When a limit holds is one rule (`state/usage.svelte.ts`), shared by the chips,
+the Usage dialog, the store's timer, a chat's limit notice and the nudge. A
+window with a reset time holds until then. A status seen without one lapses
+one window after it was seen (`resetBy`: 5 hours for `five_hour`, a week for
+the weekly and per-model windows), since that window must have reset by then.
+Codex's refusal is a bare `current` window, which may be its 5-hour or its
+weekly limit, so it never lapses by time: it holds until a newer usage reading
+(`source: 'usage'`) of the account, whose windows then say what holds
+(`liveWindows`; `groupUsage` leaves it out from then on, so it never leads a
+chip or claims to have reset). A chat's refusal without a reset time follows
+the same rule (`refusalHolds`), so the chat's notice and the chip agree. The
+service publishes a status without a reset time again when it is seen again,
+and a repeated refusal with its new time, since the app goes by those times.
+The Usage dialog shows each account as a card, with a bar per window and
+Extra usage with its spending; the bare Overage status is not listed (it showed
+as a full red bar whenever extra usage is off), and an account whose reading
+had only that says "No plan limits reported".
+**Nudge me to use unused agents** (`nudgeIdleAgents`, Settings → Notifications,
+desktop only, off by default): the bottom bar's chip of an account that could
+take work now is tinted and gives a little shake every few seconds (tinted
+only with reduced motion), and its hover says "Ready for work"
+(`idleChipKeys` in `usage/chips.ts`). That is a login account with a chip and
+a connected machine, none of whose limits is used up (Extra usage and the
+limits of one model, such as weekly Opus, don't count: the other models are
+free), with no refusal that holds (unless a used-up limit of one model explains
+it), and no chat of it on its machines (Codex chats for Codex, the others for
+Claude) working or with background agents running. A background shell or a
+`!` command (a dev server) is no work for the account.
 
 **Scheduled sends** (v1.3, `src/usage/scheduled.ts`). Stored in
 `scheduled_sends` (text, images as the composer sent them, `send_at`, state
