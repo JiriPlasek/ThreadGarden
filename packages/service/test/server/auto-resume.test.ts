@@ -14,6 +14,7 @@ import { LATE_RESUME_NOTE, startService, type ServiceHandle } from '../../src/ma
 import { openDb } from '../../src/history/db.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
+import { CHAT_STOPPED, STOPPED_WHILE_SENDING } from '../../src/usage/scheduled.js';
 import { assistantText, result, sdk, settle } from '../chat/live-helpers.js';
 import { eventually } from '../e2e/ws-client.js';
 
@@ -227,6 +228,28 @@ describe('continuing after a usage limit (service)', () => {
     expect(await sends()).toEqual([]);
   });
 
+  it.each([
+    [
+      'a restart or an update',
+      async () => {
+        const gone = new Promise<void>((resolve) => svc!.onClosed(resolve));
+        await ok('service.shutdown', { stopAll: true });
+        await gone;
+      },
+      CHAT_STOPPED,
+    ],
+    ['a stop', stop, STOPPED_WHILE_SENDING],
+  ])('%s before Claude answered it: the chat says so afterwards', async (_name, goDown, error) => {
+    const reset = await cutOff();
+    const fake = adapter.lastSession();
+    now = reset + LIMIT_RESET_MARGIN_MS;
+    ticks[0]!();
+    await eventually(() => fake.sent.length === 2);
+    await goDown();
+    await start();
+    expect(await sends()).toMatchObject([{ auto: true, state: 'failed', error }]);
+  });
+
   it('not running at the reset: it goes out at the next start, and the chat says so', async () => {
     const reset = await cutOff();
     await stop();
@@ -300,6 +323,7 @@ describe('continuing after a usage limit (service)', () => {
       ticks[0]!();
       await settle();
       expect(auto()).toBe(0);
+      expect(adapter.started).toEqual([]);
       expect(await sends()).toEqual([]);
     });
   });

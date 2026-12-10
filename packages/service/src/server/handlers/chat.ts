@@ -338,7 +338,10 @@ export type ChatHandlers = {
     sessionId: string;
     text: string;
     images?: ImageRef[] | undefined;
-    /** Asked just before the hand-over: false withdraws the message (`WITHDRAWN`). */
+    /**
+     * Asked before the chat's process starts and once more just before the
+     * hand-over: false withdraws the message (`WITHDRAWN`).
+     */
     wanted?: () => boolean;
     /** Not from the user (a loop's run): the chat stays unseen, and archived or on hold. */
     quiet?: true;
@@ -351,7 +354,7 @@ export type ChatHandlers = {
    */
   release: (sessionId: string) => void;
   /** The chat's live session, resuming it first when Threadgarden is not running it. */
-  resumedOrLive: (sessionId: string) => Promise<LiveSession>;
+  resumedOrLive: (sessionId: string, wanted?: () => boolean) => Promise<LiveSession>;
   /** Returns an archived or held chat to Active (a send or a command uses it). */
   activate: (sessionId: string) => void;
 };
@@ -1094,13 +1097,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const away = deps.awayTo?.(p.sessionId);
     if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
     const input = toInput(p);
-    const s = await resumedOrLive(p.sessionId);
+    const s = await resumedOrLive(p.sessionId, p.wanted);
     // The resume above awaits: a move or continuation may have taken the chat meanwhile.
     if (deps.isMoving?.(p.sessionId))
       throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
     // So may the user have stopped it. Nothing awaits between here and the hand-over.
-    if (p.wanted && !p.wanted())
-      throw new ServiceError('WITHDRAWN', 'This message is no longer wanted');
+    if (p.wanted && !p.wanted()) throw withdrawn();
     // Nothing gets lost in the archive or on hold: a chat being sent a message
     // (and perhaps running now) is active, even if the send itself then fails.
     if (!p.quiet) activate(p.sessionId);
@@ -1125,8 +1127,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return sent;
   };
 
-  /** The chat's live session, resuming it first when Threadgarden is not running it. */
-  const resumedOrLive = async (sessionId: string): Promise<LiveSession> => {
+  const withdrawn = () => new ServiceError('WITHDRAWN', 'This message is no longer wanted');
+
+  /**
+   * The chat's live session, resuming it first when Threadgarden is not running it
+   * (`wanted`: unless it isn't wanted any more once the checks are through).
+   */
+  const resumedOrLive = async (sessionId: string, wanted?: () => boolean): Promise<LiveSession> => {
     const p = { sessionId };
     let s = host.get(p.sessionId);
     if (!s?.live) {
@@ -1146,6 +1153,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       forget(p.sessionId); // the resumed process's view starts from a fresh read
       if (deps.isMoving?.(p.sessionId))
         throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
+      if (wanted && !wanted()) throw withdrawn();
       s = host.ensureLive(
         p.sessionId,
         cwd,
