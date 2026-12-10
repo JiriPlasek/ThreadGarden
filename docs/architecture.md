@@ -1324,7 +1324,9 @@ refusal (`observeReply`): a command Claude Code runs itself (`/effort`,
 again when the user typed the command. For Codex any turn that wasn't refused
 ends it. Everything the user does with the chat takes the message back: a
 message (it goes first, also when the automatic one is already waiting for the
-chat to resume; if it can't be sent, the automatic one waits again), Stop, Stop all work, ending, archiving, putting on hold, deleting or moving it,
+chat to resume; if it can't be sent, the automatic one waits again), Stop, Stop all
+work, ending, archiving, putting on hold, deleting or moving it (one taken back
+while its chat is being resumed starts no process),
 a message of their own scheduled for the reset or earlier, the setting
 (`autoResume`, per machine) and **Quit Threadgarden completely**
 (`service.shutdown {quit: true}`; a restart or an update doesn't send `quit`,
