@@ -612,6 +612,13 @@ describe('protocol schemas', () => {
     expect(SettingsPatchSchema.safeParse({ promptSuggestions: 'yes' }).success).toBe(false);
   });
 
+  it('autoResume is on by default, also for settings stored before it existed', () => {
+    expect(settingsDefaults.autoResume).toBe(true);
+    expect(SettingsSchema.parse({ notifications: false }).autoResume).toBe(true);
+    expect(SettingsPatchSchema.parse({ autoResume: false })).toEqual({ autoResume: false });
+    expect(SettingsPatchSchema.parse({})).toEqual({});
+  });
+
   // ── v1.3 E: appearance ────────────────────────────────────────────────────
 
   describe('v1.3 appearance settings', () => {

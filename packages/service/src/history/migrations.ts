@@ -161,6 +161,21 @@ const MOVE_COMMITS = `
 `;
 
 /**
+ * Chats a usage limit cut off, until they are answered again: the reset each
+ * waits for and the scheduled send that continues it (`AutoResumes`).
+ */
+const AUTO_RESUMES = `
+  CREATE TABLE IF NOT EXISTS auto_resumes (
+    session_id TEXT PRIMARY KEY,
+    cut_at INTEGER NOT NULL,
+    reset_at INTEGER,
+    after_reset INTEGER,
+    wanted INTEGER NOT NULL DEFAULT 1,
+    send_id TEXT
+  );
+`;
+
+/**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
  * have run; every statement is also `IF NOT EXISTS` (a function step checks
  * first), so re-running is harmless.
@@ -540,6 +555,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   FILE_TABLES,
   // Processes: saved commands and kept runs (see `ensured`).
   PROCESS_TABLES,
+  // Continuing chats after a usage limit (see `ensured`).
+  AUTO_RESUMES,
 ];
 
 /**
@@ -557,6 +574,7 @@ const ensured: string[] = [
   MOVE_COMMITS,
   FILE_TABLES,
   PROCESS_TABLES,
+  AUTO_RESUMES,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */

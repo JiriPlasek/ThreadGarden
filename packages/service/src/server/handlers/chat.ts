@@ -95,6 +95,12 @@ export type ChatHandlerDeps = {
   onHistoryRead?: (sessionId: string, messages: readonly SessionMessage[]) => void;
   /** A chat was let go of (`chat.end`, a move): what else is held for it can go too. */
   onReleased?: (sessionId: string) => void;
+  /** Continuing after a usage limit (`AutoResumes`): what the user does in the chat wins over it. */
+  autoResume?: {
+    /** The user stopped or ended the chat. */
+    off: (sessionId: string) => void;
+    whileWriting: <T>(sessionId: string, send: () => Promise<T>) => Promise<T>;
+  };
   host: SessionHost;
   /** The history files `chat.continue` hands to its targets (`<dataDir>/handoffs`). */
   handoffs: Handoffs;
@@ -330,6 +336,8 @@ export type ChatHandlers = {
     sessionId: string;
     text: string;
     images?: ImageRef[] | undefined;
+    /** Asked just before the hand-over: false withdraws the message (`WITHDRAWN`). */
+    wanted?: () => boolean;
   }) => Promise<{ queued: boolean }>;
   /** Checks the selected model/session's runtime before starting it. */
   requireRunnable: (selection?: string) => Promise<void>;
@@ -812,6 +820,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    * `END_INDEX_WAIT_MS`, so it stays listed.
    */
   const endChat = async (sessionId: string): Promise<void> => {
+    deps.autoResume?.off(sessionId);
     if (!host.get(sessionId)) return;
     // Its automatic name check goes with the process; a name the user asked for doesn't.
     deps.titles?.forget(sessionId);
@@ -1062,6 +1071,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     text: string;
     images?: ImageRef[] | undefined;
     messageId?: string | undefined;
+    wanted?: () => boolean;
   }) => {
     // A client's retry carries the id of the message it already sent. Only a message that
     // is really handed over counts as received, so the id is recorded in the same
@@ -1082,6 +1092,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     // The resume above awaits: a move or continuation may have taken the chat meanwhile.
     if (deps.isMoving?.(p.sessionId))
       throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
+    // So may the user have stopped it. Nothing awaits between here and the hand-over.
+    if (p.wanted && !p.wanted())
+      throw new ServiceError('WITHDRAWN', 'This message is no longer wanted');
     // Nothing gets lost in the archive or on hold: a chat being sent a message
     // (and perhaps running now) is active, even if the send itself then fails.
     activate(p.sessionId);
@@ -1135,7 +1148,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     }
     return s;
   };
-  router.register('chat.send', send);
+  router.register('chat.send', (p) =>
+    deps.autoResume ? deps.autoResume.whileWriting(p.sessionId, () => send(p)) : send(p),
+  );
   // Protocol 12: starts the chat's process without a message (the MCP panel needs one to ask).
   router.register('chat.wake', async (p) => {
     if (deps.isMoving?.(p.sessionId)) {
@@ -1153,6 +1168,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   });
 
   router.register('chat.interrupt', async (p) => {
+    deps.autoResume?.off(p.sessionId);
     const s = host.get(p.sessionId);
     if (s?.live) await s.interrupt();
     return {};

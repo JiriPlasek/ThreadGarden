@@ -110,6 +110,7 @@ describe('startService', () => {
         'mcp',
         'mcp-config',
         'continuation',
+        'auto-resume',
         'claude-login',
         'shell',
         'processes',

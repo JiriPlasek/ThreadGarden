@@ -42,6 +42,12 @@ export const RefusedChatSchema = z.object({
   at: z.number(),
   /** When the limit resets, when known (epoch ms). */
   resetsAt: z.number().optional(),
+  /**
+   * The chat won't continue by itself at the reset, but would if asked
+   * (`scheduled.create` with `auto`): its automatic message was cancelled.
+   * Absent otherwise, and from services without `AUTO_RESUME_CAPABILITY`.
+   */
+  canResume: z.boolean().optional(),
 });
 export type RefusedChat = z.infer<typeof RefusedChatSchema>;
 
@@ -79,6 +85,17 @@ export const usageEmpty: UsageState = UsageStateSchema.parse({});
 export const LIMIT_RESET_MARGIN_MS = 30_000;
 
 /**
+ * Advertised in `hello` by a service that continues a chat by itself once the
+ * usage limit that cut it off resets (the `autoResume` setting). The app shows
+ * the setting only where it is.
+ */
+export const AUTO_RESUME_CAPABILITY = 'auto-resume';
+/** The message such a chat is sent; it shows in the chat like any other. */
+export const AUTO_RESUME_TEXT = 'Continue from where you left off.';
+/** How many chats continued that way work at the same time, per account. */
+export const AUTO_RESUME_AT_ONCE = 3;
+
+/**
  * A message the service sends to a chat later. Lists never carry the image
  * data (`scheduled.get` does), only how many images there are.
  */
@@ -104,5 +121,12 @@ export const ScheduledSendSchema = z.object({
   error: z.string().optional(),
   /** It was due while the service was not running. */
   late: z.boolean().optional(),
+  /**
+   * The service scheduled it itself, to continue a chat a usage limit cut off.
+   * An app that doesn't know this shows it as any scheduled message.
+   */
+  auto: z.boolean().optional(),
+  /** An automatic one that is due, held back while `AUTO_RESUME_AT_ONCE` others work. */
+  waiting: z.boolean().optional(),
 });
 export type ScheduledSend = z.infer<typeof ScheduledSendSchema>;

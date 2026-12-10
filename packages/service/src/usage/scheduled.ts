@@ -15,6 +15,12 @@
  * marked late. One that was going out when the service stopped is not sent
  * again (it may have gone out): it becomes `failed`, for the user to check.
  *
+ * Some sends are the service's own: they continue a chat a usage limit cut
+ * off (`AutoResumes`, which says which they are). They wait for the limit that
+ * refused their chat, and at most `AUTO_RESUME_AT_ONCE` of the chats they
+ * started work at a time per account, the earliest cut off first; the others
+ * are held back (`waiting`). The user's own sends never are.
+ *
  * One timer (via `Timers`) waits for the earliest due send, capped so clock
  * changes and sleep are caught up; `check()` also runs on the service's
  * minute tick.
@@ -22,6 +28,8 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  AUTO_RESUME_AT_ONCE,
+  AUTO_RESUME_TEXT,
   LIMIT_RESET_MARGIN_MS,
   type ChatStatus,
   type EventMsg,
@@ -41,23 +49,58 @@ export const LIMIT_RESET_UNKNOWN =
   'The usage limit refused this message, and when it resets is not known.';
 export const CHAT_STOPPED = 'The chat stopped before Claude answered this message.';
 
+/** What the sends ask `AutoResumes`, which schedules the automatic ones, and tell it. */
+export type AutoSends = {
+  /** When the limit cut off the chat this send continues; undefined for the user's own sends. */
+  cutAt: (sendId: string) => number | undefined;
+  /** Chats of one lane share an account, and take turns. */
+  lane: (sessionId: string) => string;
+  /** When the limit that refuses this chat resets, if one does and it is known. */
+  resetFor: (sessionId: string) => number | undefined;
+  /** A message of the user's is on its way to the chat. */
+  isWriting: (sessionId: string) => boolean;
+  /** The chat's automatic send now waits for `reset`. */
+  moved: (sessionId: string, reset: number) => void;
+  /** Its automatic send was cancelled, or edited and so the user's own from now on. */
+  released: (sessionId: string) => void;
+  /** The user scheduled or retimed (both for `sendAt`) or cancelled a message of their own. */
+  ownChanged: (sessionId: string, sendAt?: number) => void;
+  /** A turn ended; `was` is the kind of scheduled message that started it, if one did. */
+  turnEnded: (
+    sessionId: string,
+    turn: { refused: boolean; stopped: boolean; was: 'own' | 'auto' | undefined },
+  ) => void;
+};
+
 export type ScheduledDeps = {
   raw: DatabaseSync;
   now: () => number;
   timers: Pick<Timers, 'setTimeout' | 'clearTimeout'>;
   emit: (e: EventMsg) => void;
-  /** `chat.send`: resumes the chat when needed; rejects with the reason it could not send. */
-  send: (sessionId: string, text: string, images: ImageRef[]) => Promise<unknown>;
+  /**
+   * `chat.send`: resumes the chat when needed; rejects with the reason it could not
+   * send. `wanted` is asked just before the message is handed over: false withdraws it.
+   */
+  send: (
+    sessionId: string,
+    text: string,
+    images: ImageRef[],
+    wanted: () => boolean,
+  ) => Promise<unknown>;
   /** The chat is in a turn (working, or waiting on the user): a new message would only queue. */
   busy: (sessionId: string) => boolean;
+  /** The chat waits on the user: it uses nothing of the limit meanwhile. */
+  needsYou?: (sessionId: string) => boolean;
   /** The reset time of the usage limit refusing requests now, if one does and it is known. */
   limitResetAt: (sessionId?: string) => number | undefined;
   /** A chat Threadgarden knows (`NOT_FOUND` otherwise). */
   exists: (sessionId: string) => boolean;
   describe: (sessionId: string) => { title: string; projectName: string };
   /** Says in the chat that a scheduled message went out late. */
-  noteLate: (sessionId: string, dueAt: number) => void;
+  noteLate: (sessionId: string, dueAt: number, auto: boolean) => void;
   onError: (err: unknown, context: string) => void;
+  /** Says which sends are automatic; without it none is. */
+  auto?: () => AutoSends | undefined;
 };
 
 type Row = {
@@ -72,6 +115,14 @@ type Row = {
   rescheduled: number;
   late: number;
   error: string | null;
+};
+
+/** A send on its way: from going out until the turn it started ends. */
+type InFlight = {
+  id: string;
+  auto: boolean;
+  /** An automatic one nobody wants any more: withdrawn, unless it was handed over already. */
+  dropped: boolean;
 };
 
 const STATES = new Set(['pending', 'sending', 'failed']);
@@ -95,20 +146,6 @@ const imagesOf = (json: string | null): ImageRef[] => {
   }
 };
 
-const toSend = (r: Row): ScheduledSend => ({
-  id: r.id,
-  sessionId: r.session_id,
-  text: r.text,
-  imageCount: imagesOf(r.images).length,
-  sendAt: r.send_at,
-  createdAt: r.created_at,
-  state: (STATES.has(r.state) ? r.state : 'failed') as ScheduledSend['state'],
-  afterLimitReset: r.after_reset === 1,
-  rescheduled: r.rescheduled === 1,
-  ...(r.error ? { error: r.error } : {}),
-  ...(r.late === 1 ? { late: true } : {}),
-});
-
 const ORDER = 'ORDER BY send_at, created_at, rowid';
 
 export type When = { sendAt?: number | undefined; whenLimitResets?: true | undefined };
@@ -116,8 +153,10 @@ export type When = { sendAt?: number | undefined; whenLimitResets?: true | undef
 export class ScheduledSends {
   private timer: unknown = undefined;
   private disposed = false;
-  /** Chats whose scheduled message is out and whose turn has not ended: id of that send. */
-  private readonly inFlight = new Map<string, string>();
+  /** Chats whose scheduled message is out and whose turn has not ended. */
+  private readonly inFlight = new Map<string, InFlight>();
+  /** Due automatic sends held back while others work. */
+  private held = new Set<string>();
 
   constructor(private readonly deps: ScheduledDeps) {}
 
@@ -151,12 +190,12 @@ export class ScheduledSends {
         : this.deps.raw
             .prepare(`SELECT * FROM scheduled_sends WHERE session_id = ? ${ORDER}`)
             .all(sessionId);
-    return (rows as Row[]).map(toSend);
+    return (rows as Row[]).map((r) => this.toSend(r));
   }
 
   get(id: string): ScheduledSend & { images: ImageRef[] } {
     const r = this.row(id);
-    return { ...toSend(r), images: imagesOf(r.images) };
+    return { ...this.toSend(r), images: imagesOf(r.images) };
   }
 
   /** Sends that still wait for their time (they keep the service from exiting on idle). */
@@ -186,7 +225,7 @@ export class ScheduledSends {
         .prepare('SELECT * FROM scheduled_sends WHERE id = ?')
         .get(p.id) as Row | undefined;
       if (existing?.session_id === p.sessionId) {
-        if (existing.state !== 'failed') return toSend(existing);
+        if (existing.state !== 'failed') return this.toSend(existing);
         return this.update({
           id: existing.id,
           text: p.text,
@@ -222,14 +261,49 @@ export class ScheduledSends {
         this.deps.now(),
         afterReset ? 1 : 0,
       );
+    this.auto?.ownChanged(p.sessionId, sendAt);
     this.changed();
     this.check();
-    return toSend(this.row(id));
+    return this.toSend(this.row(id));
+  }
+
+  /** An automatic send; `AutoResumes` already knows it by its id. */
+  createAuto(p: { id: string; sessionId: string; sendAt: number }): void {
+    this.deps.raw
+      .prepare(
+        `INSERT INTO scheduled_sends (id, session_id, text, images, send_at, created_at, after_reset)
+         VALUES (?, ?, ?, NULL, ?, ?, 1)`,
+      )
+      .run(p.id, p.sessionId, AUTO_RESUME_TEXT, p.sendAt, this.deps.now());
+    this.changed();
+    this.arm();
+  }
+
+  /** The limit an automatic send waits for resets later than thought. */
+  moveAuto(id: string, sendAt: number): void {
+    this.deps.raw
+      .prepare(
+        `UPDATE scheduled_sends SET state = 'pending', send_at = ?, error = NULL, late = 0
+         WHERE id = ?`,
+      )
+      .run(sendAt, id);
+    this.changed();
+    this.arm();
+  }
+
+  /** An automatic send nobody wants any more; one on its way is withdrawn if it still can be. */
+  dropAuto(id: string): void {
+    for (const out of this.inFlight.values()) if (out.id === id) out.dropped = true;
+    const { changes } = this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(id);
+    if (Number(changes) === 0) return;
+    this.changed();
+    this.arm();
   }
 
   /**
    * Edits a send that has not gone out. A new time also gives a failed send
-   * (and one moved after a refusal) a fresh start.
+   * (and one moved after a refusal) a fresh start. An automatic one is the
+   * user's own from then on.
    */
   update(p: { id: string; text?: string | undefined; images?: ImageRef[] | undefined } & When) {
     const r = this.row(p.id);
@@ -262,9 +336,11 @@ export class ScheduledSends {
         retimed ? 1 : 0,
         p.id,
       );
+    if (this.isAuto(p.id)) this.auto?.released(r.session_id);
+    else if (retimed) this.auto?.ownChanged(r.session_id, sendAt);
     this.changed();
     this.check();
-    return toSend(this.row(p.id));
+    return this.toSend(this.row(p.id));
   }
 
   cancel(id: string): void {
@@ -272,7 +348,10 @@ export class ScheduledSends {
     if (r.state === 'sending') {
       throw new ServiceError('ALREADY_SENT', 'This message has already gone out');
     }
+    const auto = this.isAuto(id);
     this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(id);
+    if (auto) this.auto?.released(r.session_id);
+    else this.auto?.ownChanged(r.session_id);
     this.changed();
     this.check();
   }
@@ -292,38 +371,49 @@ export class ScheduledSends {
   /**
    * A turn of `sessionId` ended. Its scheduled message (if it started the
    * turn) is done, unless a usage limit refused it: then it waits for the new
-   * reset, once.
+   * reset, once. An automatic one is done either way: `AutoResumes` decides
+   * on the next. `stopped`: the user stopped the turn.
    */
-  turnEnded(sessionId: string, refused: boolean): void {
-    const id = this.inFlight.get(sessionId);
+  turnEnded(sessionId: string, refused: boolean, stopped = false): void {
+    const out = this.inFlight.get(sessionId);
     this.inFlight.delete(sessionId);
-    if (id !== undefined) {
-      if (!refused) {
-        this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(id);
+    if (out) {
+      if (!refused || out.auto) {
+        this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(out.id);
       } else {
-        this.refusedAgain(id);
+        this.refusedAgain(out.id);
       }
       this.changed();
     }
+    const was = out && (out.auto ? 'auto' : 'own');
+    this.guard('auto-resume', () => this.auto?.turnEnded(sessionId, { refused, stopped, was }));
     this.check();
   }
 
   /** A chat's status changed: it may be free for its next send, or have stopped mid-turn. */
   statusChanged(sessionId: string, status: ChatStatus): void {
-    const id = this.inFlight.get(sessionId);
-    if (id !== undefined && (status === 'failed' || status === 'history' || status === 'paused')) {
+    const out = this.inFlight.get(sessionId);
+    if (out && (status === 'failed' || status === 'history' || status === 'paused')) {
       this.inFlight.delete(sessionId);
       if (status === 'failed') {
         this.deps.raw
           .prepare(`UPDATE scheduled_sends SET state = 'failed', error = ? WHERE id = ?`)
-          .run(CHAT_STOPPED, id);
+          .run(CHAT_STOPPED, out.id);
       } else {
         // Ended or reclaimed by the user's choice: the message went out.
-        this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(id);
+        this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(out.id);
+        if (out.auto && !out.dropped) this.auto?.released(sessionId);
       }
       this.changed();
     }
-    if (status === 'idle' || status === 'failed' || status === 'history' || status === 'paused') {
+    // A continued chat that waits on the user leaves its turn to the next one.
+    if (
+      status === 'idle' ||
+      status === 'failed' ||
+      status === 'history' ||
+      status === 'paused' ||
+      (status === 'needsYou' && out?.auto === true)
+    ) {
       this.check();
     }
   }
@@ -337,7 +427,13 @@ export class ScheduledSends {
       .prepare(`SELECT * FROM scheduled_sends WHERE state = 'pending' AND send_at <= ? ${ORDER}`)
       .all(now) as Row[];
     const taken = new Set<string>();
+    const autos: { r: Row; cutAt: number }[] = [];
     for (const r of due) {
+      const cutAt = this.auto?.cutAt(r.id);
+      if (cutAt !== undefined) {
+        autos.push({ r, cutAt });
+        continue;
+      }
       if (taken.has(r.session_id)) continue;
       taken.add(r.session_id);
       if (this.blocked(r.session_id)) continue;
@@ -354,7 +450,72 @@ export class ScheduledSends {
         // Recorded on the send (`failed` with the reason).
       });
     }
+    this.checkAutos(autos, now);
     this.arm();
+  }
+
+  /** The due automatic sends, the earliest cut off first, as far as there is room. */
+  private checkAutos(due: { r: Row; cutAt: number }[], now: number): void {
+    const held = new Set<string>();
+    const { auto } = this;
+    if (auto) {
+      for (const { r } of due.sort((a, b) => a.cutAt - b.cutAt)) {
+        if (this.blocked(r.session_id) || auto.isWriting(r.session_id)) continue;
+        const reset = auto.resetFor(r.session_id);
+        if (reset !== undefined && reset > now) {
+          this.deps.raw
+            .prepare('UPDATE scheduled_sends SET send_at = ?, late = 0 WHERE id = ?')
+            .run(reset + LIMIT_RESET_MARGIN_MS, r.id);
+          auto.moved(r.session_id, reset);
+          this.changed();
+        } else if (this.working(auto.lane(r.session_id)) >= AUTO_RESUME_AT_ONCE) {
+          held.add(r.id);
+        } else {
+          void this.fire(r, false).catch(() => {
+            // Recorded on the send (`failed` with the reason).
+          });
+        }
+      }
+    }
+    const same = held.size === this.held.size && [...held].every((id) => this.held.has(id));
+    this.held = held;
+    if (!same) this.changed();
+  }
+
+  /** How many chats of an account work now because an automatic send continued them. */
+  private working(lane: string): number {
+    let n = 0;
+    for (const [sessionId, out] of this.inFlight) {
+      if (!out.auto || this.auto?.lane(sessionId) !== lane) continue;
+      if (!this.deps.needsYou?.(sessionId)) n++;
+    }
+    return n;
+  }
+
+  private get auto(): AutoSends | undefined {
+    return this.deps.auto?.();
+  }
+
+  private isAuto(id: string): boolean {
+    return this.auto?.cutAt(id) !== undefined;
+  }
+
+  private toSend(r: Row): ScheduledSend {
+    return {
+      id: r.id,
+      sessionId: r.session_id,
+      text: r.text,
+      imageCount: imagesOf(r.images).length,
+      sendAt: r.send_at,
+      createdAt: r.created_at,
+      state: (STATES.has(r.state) ? r.state : 'failed') as ScheduledSend['state'],
+      afterLimitReset: r.after_reset === 1,
+      rescheduled: r.rescheduled === 1,
+      ...(r.error ? { error: r.error } : {}),
+      ...(r.late === 1 ? { late: true } : {}),
+      ...(this.isAuto(r.id) ? { auto: true } : {}),
+      ...(r.state === 'pending' && this.held.has(r.id) ? { waiting: true } : {}),
+    };
   }
 
   private blocked(sessionId: string): boolean {
@@ -368,27 +529,31 @@ export class ScheduledSends {
 
   /** Sends one; `failed` with the reason when it could not go out. */
   private async fire(r: Row, now: boolean): Promise<void> {
-    this.inFlight.set(r.session_id, r.id);
+    const out: InFlight = { id: r.id, auto: this.isAuto(r.id), dropped: false };
+    this.inFlight.set(r.session_id, out);
     this.deps.raw
       .prepare(`UPDATE scheduled_sends SET state = 'sending', error = NULL WHERE id = ?`)
       .run(r.id);
     this.changed();
     try {
-      await this.deps.send(r.session_id, r.text, imagesOf(r.images));
+      await this.deps.send(r.session_id, r.text, imagesOf(r.images), () => !out.dropped);
     } catch (err) {
-      if (this.inFlight.get(r.session_id) === r.id) this.inFlight.delete(r.session_id);
+      if (this.inFlight.get(r.session_id) === out) this.inFlight.delete(r.session_id);
       if (!this.disposed) {
+        // A withdrawn one has no row left, so it fails nowhere.
         this.deps.raw
           .prepare(`UPDATE scheduled_sends SET state = 'failed', error = ? WHERE id = ?`)
           .run(errorText(err), r.id);
         this.changed();
-        this.arm();
+        // An automatic one leaves its turn to the next.
+        if (out.auto) this.check();
+        else this.arm();
       }
       throw err;
     }
     if (this.disposed) return;
     const late = r.late === 1 && !now;
-    if (late) this.guard('late note', () => this.deps.noteLate(r.session_id, r.send_at));
+    if (late) this.guard('late note', () => this.deps.noteLate(r.session_id, r.send_at, out.auto));
     this.guard('scheduledSent', () =>
       this.deps.emit({
         event: 'scheduledSent',
@@ -397,6 +562,7 @@ export class ScheduledSends {
           ...this.deps.describe(r.session_id),
           late,
           dueAt: r.send_at,
+          ...(out.auto ? { auto: true } : {}),
         },
       }),
     );
@@ -446,15 +612,24 @@ export class ScheduledSends {
     return r;
   }
 
-  /** Waits for the earliest pending send of a chat that is free (busy ones are woken by status). */
+  /**
+   * Waits for the earliest pending send that could go out then. Due ones that
+   * can't yet are woken by what they wait for: a status, a turn's end, a send.
+   */
   private arm(): void {
     if (this.disposed) return;
     this.disarm();
     const rows = this.deps.raw
-      .prepare(`SELECT session_id, send_at FROM scheduled_sends WHERE state = 'pending' ${ORDER}`)
-      .all() as Pick<Row, 'session_id' | 'send_at'>[];
+      .prepare(
+        `SELECT id, session_id, send_at FROM scheduled_sends WHERE state = 'pending' ${ORDER}`,
+      )
+      .all() as Pick<Row, 'id' | 'session_id' | 'send_at'>[];
     const now = this.deps.now();
-    const next = rows.find((r) => r.send_at > now || !this.blocked(r.session_id));
+    const stuck = (r: Pick<Row, 'id' | 'session_id'>): boolean =>
+      this.blocked(r.session_id) ||
+      this.held.has(r.id) ||
+      (this.isAuto(r.id) && this.auto?.isWriting(r.session_id) === true);
+    const next = rows.find((r) => r.send_at > now || !stuck(r));
     if (!next) return;
     const delay = Math.min(MAX_TIMER_MS, Math.max(0, next.send_at - now));
     this.timer = this.deps.timers.setTimeout(() => {

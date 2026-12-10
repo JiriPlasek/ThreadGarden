@@ -497,7 +497,15 @@ export const methods = {
   'settings.set': def(SettingsPatchSchema, SettingsSchema),
   'auth.setApiKey': def(z.object({ key: z.string().nullable() }), empty),
   'work.stopAll': def(empty, z.object({ stopped: z.number() })),
-  'service.shutdown': def(z.object({ stopAll: z.literal(true) }), empty),
+  /**
+   * Stops all work, then the service. `quit`: the owner is quitting for good, so
+   * chats waiting to continue after a usage limit don't; without it (a restart or
+   * an update) they do once the service is back. An older service ignores it.
+   */
+  'service.shutdown': def(
+    z.object({ stopAll: z.literal(true), quit: z.literal(true).optional() }),
+    empty,
+  ),
   'ui.visibility': def(z.object({ visible: z.boolean() }), empty),
   /** An error the window could not handle, for the service's log (local only). */
   'ui.error': def(
@@ -593,6 +601,12 @@ export const methods = {
         images: z.array(ImageRefSchema).optional(),
         /** Protocol 9: the id to use; creating the same id again (a move) changes nothing. */
         id: z.string().optional(),
+        /**
+         * Continue the chat by itself at the reset after all (`RefusedChat.canResume`):
+         * the service's own message, whatever the text. `NO_RESET_TIME` when nothing
+         * is there to continue. An older service makes a plain scheduled message of it.
+         */
+        auto: z.literal(true).optional(),
         ...when,
       })
       .refine((p) => p.sendAt !== undefined || p.whenLimitResets === true, {
