@@ -106,7 +106,7 @@ describe('the Processes panel in a chat', () => {
     await user.click(trigger);
     await user.click(await screen.findByRole('menuitem', { name: /Show processes/ }));
     await waitFor(() => expect(panel()).toBeTruthy());
-    expect(within(panel()!).getByRole('button', { name: '+ Add command' })).toBeTruthy();
+    expect(within(panel()!).getByRole('button', { name: 'Add command' })).toBeTruthy();
   });
 
   it('Ctrl+Shift+J toggles it, remembered', async () => {

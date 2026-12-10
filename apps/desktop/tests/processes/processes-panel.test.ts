@@ -192,6 +192,16 @@ describe('ProcessesPanel', () => {
     });
   });
 
+  it('puts the saved commands before the scripts: a long package.json never buries them', async () => {
+    await mount({ list: { ...LIST, runs: [run()] } });
+    await waitFor(() => section('Running'));
+    expect(screen.getAllByRole('list').map((l) => l.getAttribute('aria-label'))).toEqual([
+      'Running',
+      'Saved',
+      'package.json',
+    ]);
+  });
+
   it("a file that couldn't be read says so", async () => {
     await mount({
       list: { ...LIST, notes: [{ file: 'Makefile', message: "Couldn't read Makefile" }] },
@@ -207,7 +217,7 @@ describe('ProcessesPanel', () => {
         },
       },
     });
-    await user.click(await screen.findByRole('button', { name: '+ Add command' }));
+    await user.click(await screen.findByRole('button', { name: 'Add command' }));
     await user.type(screen.getByRole('textbox', { name: 'Command' }), 'docker compose up');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(screen.getByRole('alert').textContent).toMatch(/name/i);
@@ -225,7 +235,7 @@ describe('ProcessesPanel', () => {
 
   it('adds and edits a saved command', async () => {
     const { user, calls } = await mount();
-    await user.click(await screen.findByRole('button', { name: '+ Add command' }));
+    await user.click(await screen.findByRole('button', { name: 'Add command' }));
     await user.type(screen.getByRole('textbox', { name: 'Name' }), 'logs');
     await user.type(screen.getByRole('textbox', { name: 'Command' }), 'docker compose logs -f');
     await user.click(screen.getByRole('button', { name: 'Save' }));

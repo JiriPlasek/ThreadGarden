@@ -11,6 +11,7 @@
   } from '@threadgarden/protocol';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import PlayIcon from '@lucide/svelte/icons/play';
+  import PlusIcon from '@lucide/svelte/icons/plus';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
   import SquareIcon from '@lucide/svelte/icons/square';
@@ -31,8 +32,8 @@
   /**
    * The Processes panel beside a chat (spec "The Processes panel"), in the
    * other side panels' place: what runs in the chat's folder or below it,
-   * then each config file's scripts, then the saved commands with
-   * "+ Add command". Clicking a run, or ▶, opens its output tab. It lists
+   * then the saved commands with "Add command", then each config file's
+   * scripts, one to a line (last: a package.json may have dozens). Clicking a run, or ▶, opens its output tab. It lists
    * again when it opens, when the machine's list changes (`listVersion`) and
    * when a config file changes on disk (watched while it shows).
    */
@@ -74,7 +75,7 @@
   let list = $state.raw<ProcessList | null>(null);
   let listProblem = $state<string | null>(null);
   let problem = $state<string | null>(null);
-  /** The saved command being edited (its id), or 'new' for "+ Add command". */
+  /** The saved command being edited (its id), or 'new' for "Add command". */
   let editing = $state<string | null>(null);
   let now = $state(Date.now());
   let generation = 0;
@@ -229,11 +230,12 @@
   /** A run's line after its name. */
   const detail = (r: Run): string => {
     if (r.state === 'running') {
-      return [r.command, uptime(r.startedAt), r.port === undefined ? '' : `:${r.port}`]
+      // The command last: it's what a narrow panel cuts off.
+      return [r.port === undefined ? '' : `:${r.port}`, uptime(r.startedAt), r.command]
         .filter(Boolean)
         .join(' · ');
     }
-    if (r.state === 'stopping') return `${r.command} · stopping…`;
+    if (r.state === 'stopping') return `stopping… · ${r.command}`;
     if (r.endReason === 'restart') return 'Stopped by restart';
     const what =
       r.endReason === 'stopped'
@@ -246,9 +248,24 @@
 
   const sectionHeading =
     'text-muted-foreground px-3 pt-3 pb-1 text-[0.6875rem] font-semibold tracking-wide uppercase';
-  const chip =
-    'hover:bg-muted inline-flex h-6 max-w-full items-center gap-1 rounded px-1.5 text-xs';
+  /** Every row's button: its icon's column and its name's line up down the whole panel. */
+  const row =
+    'group/row hover:bg-muted flex w-full min-w-0 items-center gap-2 rounded px-1 py-1 text-left text-xs';
+  const rowIcon =
+    'text-muted-foreground group-hover/row:text-foreground size-3 shrink-0 transition-colors';
 </script>
+
+<!-- A run's dot, as wide as the rows' icons. -->
+{#snippet dot(on: boolean)}
+  <span class="flex size-3 shrink-0 items-center justify-center" aria-hidden="true">
+    <span
+      class={cn(
+        'size-2 rounded-full',
+        on ? 'bg-green-600 dark:bg-green-400' : 'border-muted-foreground border',
+      )}
+    ></span>
+  </span>
+{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
@@ -328,36 +345,29 @@
           {#each runs as r (r.runId)}
             {@const failed = runFailed(r)}
             {@const ended = r.state === 'ended'}
-            <li class="group flex items-center gap-1 pr-1.5 pl-2">
+            <li class="flex items-center gap-0.5 pr-1.5 pl-2">
               <button
                 type="button"
-                class="hover:bg-muted flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs"
+                class={cn(row, 'flex-1')}
                 title="Show the output of {r.name}"
                 onclick={() => onOpenRun(tabOf(r))}
               >
                 {#if failed}
                   <XIcon class="text-destructive size-3 shrink-0" aria-hidden="true" />
                 {:else}
+                  {@render dot(!ended)}
+                {/if}
+                <span class="flex min-w-0 flex-1 flex-col">
+                  <span class={cn('truncate font-medium', failed && 'text-destructive')}
+                    >{r.name}</span
+                  >
                   <span
                     class={cn(
-                      'size-2 shrink-0 rounded-full',
-                      ended ? 'border-muted-foreground border' : 'bg-green-600 dark:bg-green-400',
-                    )}
-                    aria-hidden="true"
-                  ></span>
-                {/if}
-                <span class={cn('shrink-0 font-medium', failed && 'text-destructive')}
-                  >{r.name}</span
-                >
-                {#if r.folder !== ''}
-                  <span class="text-muted-foreground shrink-0 truncate">{r.folder}</span>
-                {/if}
-                <span
-                  class={cn(
-                    'min-w-0 truncate',
-                    failed ? 'text-destructive' : 'text-muted-foreground',
-                  )}>{detail(r)}</span
-                >
+                      'truncate text-[0.6875rem]',
+                      failed ? 'text-destructive' : 'text-muted-foreground',
+                    )}>{[r.folder, detail(r)].filter(Boolean).join(' · ')}</span
+                  >
+                </span>
               </button>
               {#if ended}
                 <IconButton label="Start {r.name} again" onclick={() => start(r.folder, r.entry)}>
@@ -391,30 +401,6 @@
         </ul>
       {/if}
 
-      {#each files as [file, entries] (file)}
-        <h3 class={sectionHeading}>{file}</h3>
-        <ul aria-label={file} class="flex flex-wrap gap-x-1 px-2">
-          {#each entries as e (e.name)}
-            <li class="min-w-0">
-              <button
-                type="button"
-                class={chip}
-                aria-label="Run {e.name}"
-                title={e.command}
-                onclick={() => start('', refOf(e))}
-              >
-                <PlayIcon class="size-3 shrink-0" aria-hidden="true" />
-                <span class="truncate">{e.name}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/each}
-
-      {#each list.notes as n (n.file)}
-        <p class="text-muted-foreground px-3 pt-2 text-xs">{n.message}</p>
-      {/each}
-
       <h3 class={sectionHeading}>Saved</h3>
       <ul aria-label="Saved">
         {#each saved as c (c.id)}
@@ -428,24 +414,23 @@
                 onCancel={() => (editing = null)}
               />
             {:else}
-              <div class="flex items-center gap-1 pr-1.5 pl-2">
+              <div class="flex items-center gap-0.5 pr-1.5 pl-2">
                 <button
                   type="button"
-                  class="hover:bg-muted flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-xs"
+                  class={cn(row, 'flex-1')}
                   aria-label={running ? `${c.name} is running: show output` : `Run ${c.name}`}
                   title={c.command}
                   onclick={() => start('', refOf(c))}
                 >
                   {#if running}
-                    <span
-                      class="size-2 shrink-0 rounded-full bg-green-600 dark:bg-green-400"
-                      aria-hidden="true"
-                    ></span>
+                    {@render dot(true)}
                   {:else}
-                    <PlayIcon class="size-3 shrink-0" aria-hidden="true" />
+                    <PlayIcon class={rowIcon} aria-hidden="true" />
                   {/if}
-                  <span class="shrink-0 font-medium">{c.name}</span>
-                  <span class="text-muted-foreground min-w-0 truncate font-mono">{c.command}</span>
+                  <span class="max-w-[60%] shrink-0 truncate">{c.name}</span>
+                  <span class="text-muted-foreground min-w-0 truncate font-mono text-[0.6875rem]"
+                    >{c.command}</span
+                  >
                 </button>
                 <IconButton label="Edit {c.name}" onclick={() => (editing = c.id)}>
                   <PencilIcon />
@@ -461,12 +446,41 @@
       {#if editing === 'new'}
         <SavedCommandForm onSave={save} onCancel={() => (editing = null)} />
       {:else}
-        <button
-          type="button"
-          class="text-muted-foreground hover:text-foreground hover:bg-muted mx-2 mt-0.5 rounded px-1 py-0.5 text-xs"
-          onclick={() => (editing = 'new')}>+ Add command</button
-        >
+        <div class="px-2">
+          <button
+            type="button"
+            class={cn(row, 'text-muted-foreground hover:text-foreground')}
+            onclick={() => (editing = 'new')}
+          >
+            <PlusIcon class="size-3 shrink-0" aria-hidden="true" />
+            Add command
+          </button>
+        </div>
       {/if}
+
+      {#each files as [file, entries] (file)}
+        <h3 class={sectionHeading}>{file}</h3>
+        <ul aria-label={file} class="px-2">
+          {#each entries as e (e.name)}
+            <li>
+              <button
+                type="button"
+                class={row}
+                aria-label="Run {e.name}"
+                title={e.command}
+                onclick={() => start('', refOf(e))}
+              >
+                <PlayIcon class={rowIcon} aria-hidden="true" />
+                <span class="truncate">{e.name}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/each}
+
+      {#each list.notes as n (n.file)}
+        <p class="text-muted-foreground px-3 pt-2 text-xs">{n.message}</p>
+      {/each}
     </div>
   {/if}
 </section>

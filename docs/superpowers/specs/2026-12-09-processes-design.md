@@ -99,15 +99,19 @@ Read from the chat's folder only, re-read when the panel opens and when one of t
 ```
  Processes                                   
  RUNNING
-  ● dev        pnpm run dev · 12m · :5173   ⟳ ■
-  ✕ test       exited 1 · 2m ago            ▶ ✕
+  ● dev                                ⟳ ■
+    :5173 · 12m · pnpm run dev
+  ✕ test                               ▶ ✕
+    exited 1 · 2m ago
+ SAVED
+  ▶ compose    docker compose up       ✎ 🗑
+  + Add command
  PACKAGE.JSON
-  ▶ build   ▶ lint   ▶ test   ▶ tauri
+  ▶ build
+  ▶ lint
+  ▶ tauri
  MAKEFILE
   ▶ release
- SAVED
-  ▶ compose    docker compose up         ✎ 🗑
-  + Add command
 ```
 
 - Clicking a row (or ▶) opens its output tab. Running rows show uptime and port; ✕ dismisses a finished run.
@@ -136,9 +140,9 @@ Read from the chat's folder only, re-read when the panel opens and when one of t
 
 **▶ in the editor:**
 
-- A gutter (the `hunk-actions.ts` pattern: a `GutterMarker` with a button) on files named `package.json`, `Makefile`/`makefile`/`GNUmakefile`, `justfile`, `deno.json(c)`, beside each runnable entry's line.
+- A gutter between the line numbers and the fold arrows (the `hunk-actions.ts` pattern: a `GutterMarker` with a button) on files named `package.json`, `Makefile`/`makefile`/`GNUmakefile`, `justfile`, `deno.json(c)`, beside each runnable entry's line.
 - The lines come from the same detection, done on the service for that file's folder, so the editor and the panel agree, and refreshed after a save.
-- A running entry's marker is ■ in green with a dot; clicking it opens its output tab. Hover: "Run ‹name›" / "‹name› is running: show output".
+- A quiet outline ▷, solid green on hover. A running entry's marker is a solid green ▶; clicking it opens its output tab. Hover: "Run ‹name›" / "‹name› is running: show output".
 - Shown in file tabs only, not diffs; not on the phone.
 
 **The bottom-strip indicator** (owner's ask), in `AgentsStrip.svelte` before the usage meter:

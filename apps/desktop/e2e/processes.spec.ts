@@ -74,6 +74,11 @@ test('dev runs from the Processes panel, shows its output and port, and stops', 
   const scripts = panel.getByRole('list', { name: 'package.json' });
   await expect(scripts.getByRole('button', { name: 'Run dev' })).toBeVisible();
   await expect(scripts.getByRole('button', { name: 'Run build' })).toBeVisible();
+  // One script to a line, their names in one column.
+  const dev = (await scripts.getByRole('button', { name: 'Run dev' }).boundingBox())!;
+  const build = (await scripts.getByRole('button', { name: 'Run build' }).boundingBox())!;
+  expect(build.x).toBe(dev.x);
+  expect(build.y).toBeGreaterThanOrEqual(dev.y + dev.height);
 
   // ▶ dev opens its output tab: Vite's lines, and the port it printed.
   await scripts.getByRole('button', { name: 'Run dev' }).click();
