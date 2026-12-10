@@ -290,6 +290,13 @@
   };
   /** The box holds a `!` command (only where commands can run). */
   const commandMode = $derived(!!onCommand && !editing && isCommand(text));
+  /**
+   * "Send when the limit resets" shows. The cache notice makes way for it: by the
+   * reset the cache has run out anyway, and on a phone both don't fit.
+   */
+  const atReset = $derived(
+    limited && onSchedule !== undefined && resetAt !== undefined && !editing && !commandMode,
+  );
   let picker = $state.raw<{ kind: 'mention' | 'slash'; token: Token } | null>(null);
   const visibleSuggestion = $derived(
     !text && images.length === 0 && !working && !sending && !disabled && !editing && !picker
@@ -1315,7 +1322,7 @@
         <span class="@max-[20rem]:sr-only">Send when the limit resets</span>
       </button>
     {/if}
-    {#if cacheNotice && !editing}
+    {#if cacheNotice && !editing && !atReset}
       <span
         class="min-w-0 truncate text-[0.6875rem] font-medium text-amber-900 dark:text-amber-200"
         role="status"

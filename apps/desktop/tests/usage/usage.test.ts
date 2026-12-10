@@ -276,6 +276,39 @@ describe('limit notice and scheduled sends in a chat', () => {
     expect(server.calls('chat.send')).toHaveLength(0);
   });
 
+  it('while "Send when the limit resets" shows, the cache notice makes room for it', async () => {
+    const reset = Date.now() + HOUR;
+    await renderChat({
+      configure: (s) => {
+        const open = s.handlers['chat.open']!;
+        s.handlers['chat.open'] = async (p) => ({
+          ...((await open(p)) as object),
+          header: {
+            contextTokens: 180_000,
+            lastReply: { at: Date.now() - 2 * HOUR, cacheTtlMs: HOUR },
+          },
+        });
+        s.handlers['usage.get'] = () =>
+          usageState({
+            windows: [
+              {
+                key: 'five_hour',
+                status: 'rejected',
+                resetsAt: reset,
+                observedAt: Date.now(),
+                source: 'event',
+              },
+            ],
+            refused: [{ sessionId: SID, at: Date.now(), resetsAt: reset }],
+          });
+        s.handlers['scheduled.list'] = () => ({ items: [] });
+      },
+    });
+    expect(await screen.findByRole('button', { name: /send when the limit resets/i })).toBeTruthy();
+    // By the reset the cache has run out anyway: the notice would say nothing new.
+    expect(screen.queryByText('Cache expired · re-reads 180k tokens')).toBeNull();
+  });
+
   it('Schedule send… from the send button menu, in 1 hour', async () => {
     const created: { sendAt?: number }[] = [];
     const { composer } = await renderChat({
