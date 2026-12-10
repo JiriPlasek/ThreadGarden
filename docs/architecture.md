@@ -1467,8 +1467,11 @@ a connected machine, none of whose limits is used up (Extra usage and the
 limits of one model, such as weekly Opus, don't count: the other models are
 free), with no refusal that holds (unless a used-up limit of one model explains
 it), and no chat of it on its machines (Codex chats for Codex, the others for
-Claude) working or with background agents running. A background shell or a
-`!` command (a dev server) is no work for the account.
+Claude) working, with background agents running, with a `/loop` (`loop`), or
+with a message waiting for the limit's reset (continuing by itself, or sent
+"when the limit resets"; it goes out shortly after the reset, so the account
+isn't idle then either). A background shell or a `!` command (a dev server) is
+no work for the account.
 
 **Scheduled sends** (v1.3, `src/usage/scheduled.ts`). Stored in
 `scheduled_sends` (text, images as the composer sent them, `send_at`, state

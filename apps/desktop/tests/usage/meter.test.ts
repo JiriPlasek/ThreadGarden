@@ -1,4 +1,4 @@
-import type { UsageAccount, UsageState, UsageWindow } from '@threadgarden/protocol';
+import type { ScheduledSend, UsageAccount, UsageState, UsageWindow } from '@threadgarden/protocol';
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -37,12 +37,13 @@ const machine = (
 });
 
 type StripAgent = { machineId: string; sessionId: string; status: 'working' | 'idle' };
+type Waiting = { machineId: string; scheduled: { items: ScheduledSend[] } };
 
 const renderMeter = (
   machines: UsageMachine[],
   several = false,
   compact?: boolean,
-  nudge: { on: boolean; agents?: StripAgent[] } = { on: false },
+  nudge: { on: boolean; agents?: StripAgent[]; scopes?: Waiting[] } = { on: false },
 ) => {
   const open = vi.fn();
   const context = new Map<unknown, unknown>([
@@ -53,6 +54,7 @@ const renderMeter = (
         machines: { several },
         settings: { value: { nudgeIdleAgents: nudge.on } },
         agents: { items: nudge.agents ?? [] },
+        scopes: { all: () => nudge.scopes ?? [] },
       },
     ],
   ]);
@@ -312,5 +314,65 @@ describe('"Nudge me to use unused agents"', () => {
       { on: true },
     );
     expect(nudged()).toHaveLength(0);
+  });
+
+  it('on: a chat that continues after the limit resets keeps its chip still', () => {
+    const send = (over: Partial<ScheduledSend>): ScheduledSend => ({
+      id: 'x1',
+      sessionId: 's1',
+      text: 'Continue from where you left off.',
+      imageCount: 0,
+      sendAt: NOW + 30_000,
+      createdAt: NOW - HOUR,
+      state: 'pending',
+      afterLimitReset: true,
+      rescheduled: false,
+      auto: true,
+      ...over,
+    });
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, {
+      on: true,
+      scopes: [{ machineId: 'pc', scheduled: { items: [send({})] } }],
+    });
+    expect(nudged()).toHaveLength(0);
+  });
+
+  it('on: a message for a set time, or a failed one, does not', () => {
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, {
+      on: true,
+      scopes: [
+        {
+          machineId: 'pc',
+          scheduled: {
+            items: [
+              {
+                id: 'x1',
+                sessionId: 's1',
+                text: 'Later',
+                imageCount: 0,
+                sendAt: NOW + HOUR,
+                createdAt: NOW - HOUR,
+                state: 'pending',
+                afterLimitReset: false,
+                rescheduled: false,
+              },
+              {
+                id: 'x2',
+                sessionId: 's1',
+                text: 'Continue from where you left off.',
+                imageCount: 0,
+                sendAt: NOW - HOUR,
+                createdAt: NOW - 2 * HOUR,
+                state: 'failed',
+                afterLimitReset: true,
+                rescheduled: false,
+                auto: true,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(nudged()).toHaveLength(1);
   });
 });

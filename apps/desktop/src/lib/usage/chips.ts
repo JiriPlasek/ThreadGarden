@@ -5,7 +5,7 @@
  * A chip is a login account with any figure a chip shows; a plan without a
  * 5-hour limit (Ultra) leads with its weekly figure.
  */
-import type { ChatSummary, UsageWindow } from '@threadgarden/protocol';
+import type { ChatSummary, ScheduledSend, UsageWindow } from '@threadgarden/protocol';
 import { clockTime, percentText, resetText } from '../format/usage';
 import { isCodexChat } from '../runtime';
 import { hasReset, isListed, refusalHolds, windowLabel, windowStatus } from '../state/usage.svelte';
@@ -129,21 +129,35 @@ const limited = (e: UsageEntry, now: number): boolean => {
 };
 
 /** What the nudge needs of an agent in the bottom strip. */
-type StripAgent = Pick<ChatSummary, 'sessionId' | 'status' | 'backgroundAgents'> & {
+type StripAgent = Pick<ChatSummary, 'sessionId' | 'status' | 'backgroundAgents' | 'loop'> & {
   machineId: string;
 };
+
+/**
+ * A message that goes out when a usage limit resets, still to go: the chat
+ * continuing by itself after a limit (`auto`), or one the user sent "when the
+ * limit resets".
+ */
+export const waitsForReset = (s: ScheduledSend): boolean =>
+  s.state === 'pending' && (s.auto === true || s.afterLimitReset);
+
+/** A chat whose message waits for a usage limit's reset (`waitsForReset`). */
+type WaitingChat = { machineId: string; sessionId: string };
 
 /**
  * "Nudge me to use unused agents": the chips (entry keys) whose account could
  * take work now. A machine of it answers, it isn't `limited`, and no chat of
  * it on those machines (Codex chats for a Codex account, the others for
- * Claude) is working or has background agents running. A background shell or
- * a `!` command (a dev server) is no work for the account.
+ * Claude) is working, has background agents running, waits on its `/loop`, or
+ * has a message waiting for the limit's reset (`waiting`; it goes out shortly
+ * after the reset, or once other chats are done). A background shell or a `!`
+ * command (a dev server) is no work for the account.
  */
 export const idleChipKeys = (
   entries: readonly UsageEntry[],
   agents: readonly StripAgent[],
   now: number,
+  waiting: readonly WaitingChat[] = [],
 ): Set<string> => {
   const idle = new Set<string>();
   for (const e of entries) {
@@ -152,12 +166,13 @@ export const idleChipKeys = (
     if (!e.machines.some((m) => m.connected)) continue;
     const codex = e.account?.runtime === 'codex';
     const on = new Set(e.machines.map((m) => m.machineId));
-    const working = agents.some(
-      (a) =>
-        on.has(a.machineId) &&
-        isCodexChat(a.sessionId) === codex &&
-        (a.status === 'working' || (a.backgroundAgents ?? 0) > 0),
-    );
+    const mine = (c: WaitingChat): boolean =>
+      on.has(c.machineId) && isCodexChat(c.sessionId) === codex;
+    const working =
+      agents.some(
+        (a) =>
+          mine(a) && (a.status === 'working' || (a.backgroundAgents ?? 0) > 0 || a.loop === true),
+      ) || waiting.some(mine);
     if (!working) idle.add(e.key);
   }
   return idle;

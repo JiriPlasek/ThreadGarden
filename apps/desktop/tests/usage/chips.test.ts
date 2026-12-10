@@ -148,7 +148,12 @@ describe('idle accounts ("Nudge me to use unused agents")', () => {
   const agent = (
     sessionId: string,
     status: 'working' | 'idle' | 'needsYou',
-    over: { machineId?: string; runningTasks?: number; backgroundAgents?: number } = {},
+    over: {
+      machineId?: string;
+      runningTasks?: number;
+      backgroundAgents?: number;
+      loop?: boolean;
+    } = {},
   ) => ({ sessionId, status, machineId: 'm1', ...over });
   const codexLogin: UsageAccount = { email: 'me@x.cz', kind: 'login', runtime: 'codex' };
   const entries = (windows: UsageWindow[] = [win('five_hour', 42)]) =>
@@ -189,6 +194,20 @@ describe('idle accounts ("Nudge me to use unused agents")', () => {
     ]);
     expect(idle([], entries([win('seven_day', 100)]))).toEqual(['codex:email:me@x.cz']);
     expect(idle([], entries([win('seven_day', 100, { resetsAt: NOW - 1 })]))).toHaveLength(2);
+  });
+
+  it('a chat waiting on its /loop keeps its account from the nudge', () => {
+    expect(idle([agent(CLAUDE_CHAT, 'idle', { loop: true })])).toEqual(['codex:email:me@x.cz']);
+  });
+
+  it('a chat that continues once the limit resets keeps its account from the nudge, also past the reset', () => {
+    // The limit has reset; the chat's message goes out shortly, or once other chats are done.
+    const waiting = [{ machineId: 'm1', sessionId: CODEX_CHAT }];
+    expect([...idleChipKeys(entries(), [], NOW, waiting)]).toEqual(['email:me@x.cz']);
+    // Another machine's waiting chat is that machine's.
+    expect([
+      ...idleChipKeys(entries(), [], NOW, [{ ...waiting[0]!, machineId: 'm2' }]),
+    ]).toHaveLength(2);
   });
 
   it('a refusal that holds keeps its account from the nudge, also before any reading', () => {

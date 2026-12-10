@@ -1,7 +1,13 @@
 <script lang="ts">
   import { useApp } from '#lib/state/context.js';
   import { windowStatus } from '#lib/state/usage.svelte.js';
-  import { chipFigure, chipTone, idleChipKeys, usageChips } from '#lib/usage/chips.js';
+  import {
+    chipFigure,
+    chipTone,
+    idleChipKeys,
+    usageChips,
+    waitsForReset,
+  } from '#lib/usage/chips.js';
   import { cn } from '#lib/utils.js';
   import ProviderIcon from './ProviderIcon.svelte';
 
@@ -16,15 +22,15 @@
    * with its weekly figure. A narrow bar shows each chip's first figure alone.
    * Any chip opens the Usage dialog. The rules are `usage/chips` (the phone's
    * Usage row shares them). With "Nudge me to use unused agents" on, the chip of
-   * an account with usage left and no chat working is tinted and gives a
-   * little shake now and then (tinted only, with reduced motion).
+   * an account with usage left and no chat working or waiting is tinted and
+   * gives a little shake now and then (tinted only, with reduced motion).
    */
   type Props = {
     /** Only the 5-hour figures; measured from the bar when not given. */
     compact?: boolean;
   };
   const { compact }: Props = $props();
-  const { usageAccounts, agents, settings } = useApp();
+  const { usageAccounts, agents, settings, scopes } = useApp();
 
   /** Below this bar width the chips shrink to their first figure. */
   const NARROW = 960;
@@ -45,7 +51,19 @@
   const chips = $derived(usageChips(usageAccounts.entries, now));
   const idle = $derived(
     settings.value.nudgeIdleAgents
-      ? idleChipKeys(usageAccounts.entries, agents.items, now)
+      ? idleChipKeys(
+          usageAccounts.entries,
+          agents.items,
+          now,
+          // Every machine's chats whose message waits for a limit's reset.
+          scopes
+            .all()
+            .flatMap((scope) =>
+              scope.scheduled.items
+                .filter(waitsForReset)
+                .map((s) => ({ machineId: scope.machineId, sessionId: s.sessionId })),
+            ),
+        )
       : new Set<string>(),
   );
   const IDLE_LINE = 'Ready for work: nothing running on this account';
