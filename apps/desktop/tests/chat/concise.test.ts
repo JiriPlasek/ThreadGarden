@@ -209,6 +209,22 @@ describe('buildConciseRows', () => {
       'next',
     ]);
   });
+  it('says when a finished task ended: its task’s end, else its notification’s or its call’s', () => {
+    const endOf = (items: ChatItem[], tasks: ChatTask[] = []) =>
+      buildConciseRows(items, tasks).flatMap((r) => (r.kind === 'taskSummary' ? [r.task] : []))[0]
+        ?.endedAt;
+    // A synchronous call: when it returned.
+    expect(endOf([user('u', 1), call('agent', { startedAt: 11, endedAt: 25 })])).toBe(25);
+    // A background agent: when its notification came...
+    const launch = call('agent', { input: { run_in_background: true } });
+    expect(endOf([user('u', 1), launch, note('done')])).toBe(20);
+    // ...and its task's own end, once known.
+    expect(
+      endOf([user('u', 1), launch, note('done')], [task({ toolUseId: 'agent', endedAt: 18 })]),
+    ).toBe(18);
+    // Nothing says when: no time.
+    expect(endOf([user('u', 1), call('agent')])).toBeUndefined();
+  });
   it('does not expose nested tasks and does not mutate inputs', () => {
     const items = Object.freeze([user('u', 1), call('nested', { parentToolUseId: 'parent' })]);
     expect(buildConciseRows(items, [task({ parentTaskId: 'parent' })])).toHaveLength(1);
