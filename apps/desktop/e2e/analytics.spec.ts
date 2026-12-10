@@ -79,8 +79,8 @@ test.describe('by topic', () => {
     await expect(card.getByRole('table')).toHaveCount(0);
 
     await start.click();
-    // A chat that just ended its turn joins the total a little later.
-    const progress = card.getByText(/^Sorted [\d,]+ of 1,00[01] chats$/);
+    // The total grows by the chats that changed in the last minute, as each settles.
+    const progress = card.getByText(/^Sorted [\d,]+ of [\d,]+ chats$/);
     await expect(progress).toBeVisible();
     const sorted = async (): Promise<number> =>
       Number((await progress.textContent())!.match(/Sorted ([\d,]+)/)![1]!.replace(',', ''));
