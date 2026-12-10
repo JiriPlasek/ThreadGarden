@@ -1302,6 +1302,32 @@ marked late (a line in the chat and in the notification says so), and one
 that was `sending` when the service stopped is not sent again (it may have
 gone out): it becomes `failed` for the user to check.
 
+**Continuing after a usage limit** (`src/usage/auto-resume.ts`, the
+`auto-resume` capability, no protocol bump; design
+`docs/superpowers/specs/2026-12-10-auto-resume-design.md`). When a usage limit
+refuses a chat's turn, `AutoResumes` schedules "Continue from where you left
+off." for the reset plus 30 s: a scheduled send marked `auto`. A refusal counts
+only with a full window behind it (`byUsageLimit`), and the reset is the one of
+the limits that hold this chat (`resumeAt`), not of another model's weekly
+window. Codex's reset comes from its usage reading. The table `auto_resumes`
+has one row per cut-off chat, from the refusal until a turn goes through:
+`cut_at`, `reset_at` (null while unknown), `after_reset` (the reset it was
+already continued after: the next must be later, so it can't spin), `wanted`
+(0 after Cancel, Stop and the like, until a later turn is refused) and
+`send_id`. The refusals are restored from it at start, before the sends start.
+Everything the user does with the chat takes the message back: a message
+(checked once more right before the automatic one is handed to the agent),
+Stop, Stop all work, ending, archiving, putting on hold, deleting or moving it,
+a message of their own scheduled for the reset or earlier, the setting
+(`autoResume`, per machine) and **Quit Threadgarden completely**
+(`service.shutdown {quit: true}`; a restart or an update doesn't send `quit`,
+so there it survives). At most 3 (`AUTO_RESUME_AT_ONCE`) continued chats
+work at once per account, in the order they were cut off; the others are marked
+`waiting`, and the next goes when one's turn ends or waits on the user, after
+the limit was looked at again. The user's own sends don't count and don't
+wait. `RefusedChat.canResume` tells the notice to offer **Continue at reset**
+(`scheduled.create {auto: true}`).
+
 **Fork** calls the SDK's `forkSession(id, {upToMessageId})`, which writes a new
 session file next to the original and leaves the original untouched; the
 fork is indexed at once so it can be opened. `forkSession` reads a local
