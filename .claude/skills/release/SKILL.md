@@ -32,7 +32,10 @@ follow them. Run `gh` as the repo maintainer.
    the full CI, so do not also wait on the PR's duplicate checks. A workflow
    can be started by hand only once it exists on `main`; to rehearse a branch
    that changes it, `git push origin <branch>:release-rehearsal` and delete
-   that branch afterwards.
+   that branch afterwards. A rehearsal deletes its draft however it ends, so
+   `gh run rerun <id> --failed` helps only if it failed in the `ci /` jobs
+   (or only in `delete-rehearsal-draft`); after that use `gh run rerun <id>`
+   (all jobs).
 7. **(OK) Open the release PR.** Push the branch, then `gh pr create`. Release
    PRs skip most CI by design.
 8. **Wait for CI** (and the dry run, if one was started) to finish green

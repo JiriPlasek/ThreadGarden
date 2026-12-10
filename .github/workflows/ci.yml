@@ -13,6 +13,10 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Checks only: nothing here writes to the repository, in a release run either.
+permissions:
+  contents: read
+
 jobs:
   check:
     # A release PR only changes version numbers; the tag's release run checks everything.

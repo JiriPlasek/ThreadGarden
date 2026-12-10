@@ -66,8 +66,8 @@ anything.
 5. Delete the `.jks` from the PC once it's in the password manager.
 
 Until the three secrets and the alias are there, every release (and
-rehearsal) stops at the Android job and stays a draft; the job's error names
-the missing ones.
+rehearsal) stops at the Android job and a release stays a draft; the job's
+error names the missing ones.
 
 **If the key is ever lost,** phones can't update the app any more: a new key
 means a new app as far as Android is concerned. Make a new key as above, release,
@@ -87,7 +87,8 @@ git push origin v0.3.1
 The tag must match the version (`v` + what `pnpm release:version` wrote), or
 the workflow stops before building anything. Then watch **Actions → Release**:
 
-1. CI's checks (lint, types, tests, Rust, end-to-end) on all three systems;
+1. CI's checks: tests, Rust, the unsigned installers and end-to-end on all
+   three systems, lint and types on Linux;
 2. a **draft** release, then signed builds for Windows, macOS and Linux, the
    headless package (`threadgarden-headless-<version>-linux-x64.tar.gz`, and the
    same as `threadgarden-headless-linux-x64.tar.gz`) and the Windows setup script
@@ -121,8 +122,9 @@ the APK in the browser; Android then asks to install it.
 To run the whole pipeline without publishing, for example after changing the
 workflow: **Actions → Release → Run workflow**, pick the branch, keep
 **dry_run** ticked. It builds and checks everything into a draft named
-`v<version>-dryrun-<commit>` and deletes the draft at the end. Or from a
-terminal:
+`v<version>-dryrun-<commit>` and deletes the draft at the end, also when the
+rehearsal failed or was cancelled. A real release's draft is never deleted.
+Or from a terminal:
 
 ```sh
 gh workflow run release.yml --ref <branch> -f dry_run=true
@@ -132,3 +134,25 @@ A workflow can only be started by hand once it exists on `main`. To rehearse
 a branch that changes the workflow itself, push it to the branch
 `release-rehearsal` instead (`git push origin <branch>:release-rehearsal`);
 every push there runs a rehearsal. Delete that branch afterwards.
+
+**Running a failed rehearsal again** depends on where it failed:
+
+- **In CI's checks** (`ci / …`): there was no draft yet, so **Re-run failed
+  jobs** works as in a release.
+- **Later:** its draft is gone, and **Re-run failed jobs** doesn't make a new
+  one. The jobs build again and then fail at the upload ("release not found",
+  or a 404). Use **Re-run all jobs** (`gh run rerun <id>`), or start a new
+  rehearsal.
+- **Only `delete-rehearsal-draft` failed:** **Re-run failed jobs** tries just
+  that again.
+
+If you force-cancel a run, or cancel it in the moment the draft is being made,
+the draft can stay. Delete it by hand under **Releases**.
+
+## What the workflow may do
+
+Only the jobs that work on the draft release (make it, upload to it, publish or
+delete it) can write to the repository; CI's checks run read-only.
+`tauri-apps/tauri-action`, which gets the signing key, is pinned to a commit, so
+it changes only when you change it: put the new version's full commit SHA and
+its number in `release.yml`, then rehearse.
