@@ -74,38 +74,40 @@ class Spacer extends GutterMarker {
   }
 }
 
+/** Sized in the editor's own `em`, a line high: it sits on its line at every font size. */
 const runTheme = EditorView.baseTheme({
-  '.cm-run-gutter .cm-gutterElement': { padding: '0 0.125rem' },
   '.cm-run-button': {
-    display: 'inline-flex',
+    display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: '1.125rem',
-    height: '1.125rem',
+    width: '1.25em',
+    height: '1.6em',
     padding: '0',
-    border: '1px solid transparent',
+    border: 'none',
     borderRadius: '0.25rem',
     background: 'transparent',
+    font: 'inherit',
     color: 'var(--muted-foreground)',
     cursor: 'pointer',
   },
   'span.cm-run-button': { visibility: 'hidden' },
-  'button.cm-run-button:hover': {
-    color: 'var(--success-500)',
-    borderColor: 'var(--success-500)',
-  },
-  'button.cm-run-running': { color: 'var(--success-500)' },
   '.cm-run-button svg': {
-    width: '0.75rem',
-    height: '0.75rem',
-    fill: 'currentColor',
+    width: '0.85em',
+    height: '0.85em',
+    fill: 'none',
     stroke: 'currentColor',
     strokeWidth: '2',
     strokeLinejoin: 'round',
+    opacity: '0.7',
+  },
+  'button.cm-run-button:hover, button.cm-run-running': { color: 'var(--success-500)' },
+  'button.cm-run-button:hover svg, button.cm-run-running svg': {
+    fill: 'currentColor',
+    opacity: '1',
   },
   'button.cm-run-button:focus-visible': {
     outline: '2px solid color-mix(in oklab, var(--ring) 50%, transparent)',
-    outlineOffset: '0',
+    outlineOffset: '-2px',
   },
 });
 

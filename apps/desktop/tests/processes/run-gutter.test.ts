@@ -71,6 +71,15 @@ describe('run gutter', () => {
     expect(onRun).toHaveBeenCalledWith('dev');
   });
 
+  it('sits between the line numbers and the fold arrows, beside its script', async () => {
+    const e = await make(() => {});
+    e.setRunMarks([{ line: 3, name: 'dev', running: false }]);
+    const gutters = [...document.querySelectorAll('.cm-gutter')].map((g) =>
+      ['cm-lineNumbers', 'cm-run-gutter', 'cm-foldGutter'].find((c) => g.classList.contains(c)),
+    );
+    expect(gutters).toEqual(['cm-lineNumbers', 'cm-run-gutter', 'cm-foldGutter']);
+  });
+
   it('says a running script is running', async () => {
     const e = await make(() => {});
     e.setRunMarks([{ line: 3, name: 'dev', running: true }]);

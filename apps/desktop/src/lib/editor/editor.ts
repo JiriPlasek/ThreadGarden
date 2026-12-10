@@ -164,9 +164,11 @@ const PHRASES = EditorState.phrases.of({
 });
 
 /** What every editor of a file has, read-only or not. */
-const basics = (): Extension => [
+/** `besideNumbers`: a gutter between the line numbers and the fold arrows. */
+const basics = (besideNumbers: Extension = []): Extension => [
   PHRASES,
   lineNumbers(),
+  besideNumbers,
   highlightActiveLineGutter(),
   highlightSpecialChars(),
   foldGutter({ openText: '⌄', closedText: '›' }),
@@ -272,10 +274,9 @@ export const createEditor = async (o: EditorOptions): Promise<EditorHandle> => {
     EditorState.create({
       doc: text,
       extensions: [
-        runGutterSlot.of(runGutterOf(runMarks)),
         // Before the line numbers: its gutter goes left of them.
         blameGutterSlot.of(gutterOf(blameGutterOn)),
-        basics(),
+        basics(runGutterSlot.of(runGutterOf(runMarks))),
         blameCore(),
         blameTheme,
         blameInlineSlot.of(inlineOf(inline)),

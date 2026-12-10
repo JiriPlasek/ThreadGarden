@@ -74,6 +74,19 @@ test('dev runs from the Processes panel, shows its output and port, and stops', 
   const scripts = panel.getByRole('list', { name: 'package.json' });
   await expect(scripts.getByRole('button', { name: 'Run dev' })).toBeVisible();
   await expect(scripts.getByRole('button', { name: 'Run build' })).toBeVisible();
+  // One script to a line, their names in one column.
+  const dev = (await scripts.getByRole('button', { name: 'Run dev' }).boundingBox())!;
+  const build = (await scripts.getByRole('button', { name: 'Run build' }).boundingBox())!;
+  expect(build.x).toBe(dev.x);
+  expect(build.y).toBeGreaterThanOrEqual(dev.y + dev.height);
+
+  // The filter leaves only the scripts it names; Escape clears it.
+  const filter = panel.getByRole('searchbox', { name: 'Filter processes by name' });
+  await filter.fill('bui');
+  await expect(scripts.getByRole('button', { name: 'Run dev' })).toHaveCount(0);
+  await expect(scripts.getByRole('button', { name: 'Run build' })).toBeVisible();
+  await filter.press('Escape');
+  await expect(scripts.getByRole('button', { name: 'Run dev' })).toBeVisible();
 
   // ▶ dev opens its output tab: Vite's lines, and the port it printed.
   await scripts.getByRole('button', { name: 'Run dev' }).click();
@@ -96,6 +109,10 @@ test('dev runs from the Processes panel, shows its output and port, and stops', 
   await expect(output.getByRole('button', { name: 'Start again' })).toBeVisible();
   await expect(tabs.getByRole('tab', { name: 'Output of dev', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /^▶ \d+ process/ })).toHaveCount(0);
+
+  // In the panel it's finished, not running.
+  await expect(panel.getByRole('list', { name: 'Finished' })).toContainText('dev');
+  await expect(panel.getByRole('list', { name: 'Running' })).toHaveCount(0);
 
   // package.json from Files: ▶ beside dev in the gutter.
   await page.getByRole('button', { name: 'Files panel' }).click();
