@@ -73,6 +73,8 @@
   } from './input';
   import MentionPicker from './MentionPicker.svelte';
   import ScheduleDialog from './ScheduleDialog.svelte';
+  import { skillsOf, startWithSkill } from './skills';
+  import SkillsButton from './SkillsButton.svelte';
   import SlashMenu from './SlashMenu.svelte';
 
   /**
@@ -118,6 +120,10 @@
    * command mode (tinted, a leading `!` chip, no slash menu) and sends the
    * command (`commandText`) to `onCommand` instead of a message; its images are
    * never sent. Without `onCommand` a leading `!` is text.
+   *
+   * The Skills button lists the skills among the `/` commands and puts the one
+   * picked in front of the message, unsent. It shows only when there are any:
+   * never for Codex, nor with a service that doesn't say which are skills.
    */
   let {
     draftKey,
@@ -320,8 +326,28 @@
   let files = $state.raw<FileSuggestion[]>([]);
   let filesLoading = $state(false);
   let commands = $state.raw<SlashCommand[] | null>(null);
+  const commandKey = $derived(`${commandScope.sessionId ?? ''}\n${commandScope.cwd ?? ''}`);
+  /** Counts the chats and folders `commands` was for: an answer for an earlier one is dropped. */
+  let commandsFor = 0;
+  /** `/` was typed here: its list was asked for afresh. */
+  let slashAsked = false;
   $effect(() => {
+    void commandKey;
     commands = agentName === 'Codex' ? [] : null;
+    commandsFor++;
+    slashAsked = false;
+  });
+  const skills = $derived(skillsOf(commands ?? []));
+  // The Skills button needs the list before anyone types `/`. Claude Code names its skills
+  // in a chat's first turn, and an updated machine connects anew: until there are any, ask then.
+  $effect(() => {
+    void commandKey;
+    void working;
+    void interaction.status;
+    if (agentName === 'Codex' || disabled) return;
+    untrack(() => {
+      if (skills.length === 0) void askCommands(commands !== null);
+    });
   });
   let suggestTimer: ReturnType<typeof setTimeout> | undefined;
   let suggestGen = 0;
@@ -364,12 +390,35 @@
     await tick();
   };
 
+  /**
+   * Reads the commands (`fresh`: from the service, whatever is cached). The list stays on a
+   * failure, and when only it says which are skills (a process just started doesn't yet).
+   */
+  const askCommands = async (fresh = false): Promise<void> => {
+    if (agentName === 'Codex') return;
+    const asked = commandsFor;
+    const list = await interaction.commands(commandScope, fresh).catch(() => []);
+    if (asked !== commandsFor || list.length === 0) return;
+    const marked = (l: readonly SlashCommand[]) => l.some((c) => c.skill !== undefined);
+    if (marked(list) || !marked(commands ?? [])) commands = list;
+  };
+
   const loadCommands = (): void => {
-    if (commands !== null) return;
-    interaction
-      .commands(commandScope)
-      .then((list) => (commands = agentName === 'Codex' ? [] : list))
-      .catch(() => (commands = []));
+    if (slashAsked) return;
+    slashAsked = true;
+    const asked = commandsFor;
+    void askCommands(true).then(() => {
+      if (asked === commandsFor) commands ??= [];
+    });
+  };
+
+  /** Puts `/name` in front of the message (in place of a skill there), the caret at its end. */
+  const useSkill = async (name: string): Promise<void> => {
+    const { end, insert } = startWithSkill(text, name, skills);
+    notice = null;
+    await replaceSelection(0, end, insert);
+    editorElement?.focus();
+    editor?.select(text.length);
   };
 
   const fetchFiles = (query: string): void => {
@@ -1261,6 +1310,16 @@
       aria-hidden="true"
       onchange={onPickFiles}
     />
+    {#if skills.length > 0}
+      <SkillsButton
+        {skills}
+        anchor={root}
+        disabled={disabled || commandMode}
+        onOpen={() => void askCommands(true)}
+        onPick={(name) => void useSkill(name)}
+        onReturn={() => editorElement?.focus()}
+      />
+    {/if}
     <div class="text-muted-foreground min-w-0 flex-1 truncate px-1 text-[0.6875rem]" role="status">
       {#if queued > 0}
         <span class="rounded bg-amber-500/15 px-1.5 py-px text-amber-900 dark:text-amber-200"

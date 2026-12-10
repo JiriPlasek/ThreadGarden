@@ -919,3 +919,47 @@ test('a long press on a file opens its actions; Back closes them, and Rename ren
     );
   }
 });
+
+test('the Skills list works by touch on a narrow phone', async ({ page }) => {
+  // The chat's process names its skills once it runs.
+  await remoteCall('chat.send', { sessionId: 'session-17', text: 'hello' });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openPhone(page);
+  await openChat(page, 'session-17');
+  const button = page.getByRole('button', { name: 'Skills' });
+  await expect(button).toBeVisible();
+  await composer(page).fill('for the next release');
+  await button.tap();
+  const search = page.getByRole('combobox', { name: 'Search skills' });
+  await expect(search).toBeFocused();
+  const panel = page.getByRole('dialog', { name: 'Skills' });
+  const inside = async (): Promise<void> => {
+    const box = (await panel.boundingBox())!;
+    const height = page.viewportSize()!.height;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(360);
+    expect(box.y + box.height).toBeLessThanOrEqual(height);
+  };
+  await inside();
+  const option = panel.getByRole('option', { name: /changelog/ });
+  // Tall enough for a finger.
+  expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+  const shots = process.env.THREADGARDEN_E2E_SHOTS;
+  if (shots) {
+    await page.screenshot({ path: `${shots}/skills-phone.png`, animations: 'disabled' });
+  }
+  // The on-screen keyboard takes the lower part of the page.
+  await page.setViewportSize({ width: 360, height: 440 });
+  await expect(async () => inside()).toPass();
+  await expect(search).toBeInViewport();
+  if (shots) {
+    await page.screenshot({ path: `${shots}/skills-phone-keyboard.png`, animations: 'disabled' });
+  }
+  await option.tap();
+  await expect(panel).toHaveCount(0);
+  await expect(composer(page)).toHaveValue('/changelog for the next release');
+  await expect(composer(page)).toBeFocused();
+  await composer(page).fill('');
+  await remoteCall('chat.end', { sessionId: 'session-17' });
+});
