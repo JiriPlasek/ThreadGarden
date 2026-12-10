@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { queryAnalytics, topicWords } from '../../src/history/analytics.js';
+import { TOPICS_VERSION, type TopicsSnapshot } from '../../src/chat/topics.js';
 import { openDb, type Db } from '../../src/history/db.js';
 import { STATS_VERSION, type SessionStats } from '../../src/history/stats.js';
 import type { SDKSessionInfo } from '../../src/sdk/adapter.js';
@@ -428,5 +429,84 @@ describe('topicWords', () => {
       (_, i) => `topic${String.fromCharCode(97 + (i % 26))}word`,
     );
     expect(topicWords(titles, 5)).toHaveLength(5);
+  });
+});
+
+describe('analytics by topic', () => {
+  const CODEX = 'codex-00000000-0000-0000-0000-000000000001';
+  const days = (model: string, outputTokens: number, day = '2026-10-30') => ({
+    firstAt: at(10, 30, 9),
+    days: [
+      row(day, '', { userMessages: 1 }),
+      row(day, model, { assistantMessages: 1, outputTokens }),
+    ],
+  });
+  const more: Fixture[] = [
+    ...fixtures,
+    { id: 'd', project: '/w/beta', stats: days('claude-opus-5-5', 70_000) },
+    // Nobody knows its price.
+    { id: 'e', project: '/w/beta', stats: days('mystery-1', 4_000) },
+    { id: 'f', project: '/w/alpha', stats: days('mystery-1', 600) },
+    { id: CODEX, project: '/w/alpha', stats: days('gpt-6-sol', 900) },
+    { id: 'g', project: '/w/alpha', stats: days('claude-haiku-5-5', 333) },
+  ];
+  const sorting = (db: Db, topics: Record<string, string>, waiting: string[]): TopicsSnapshot => {
+    const rows = Object.entries(topics).map(([sessionId, topic]) => ({ sessionId, topic }));
+    db.setTopics(TOPICS_VERSION, rows);
+    return {
+      enabled: true,
+      working: true,
+      sorted: rows.length,
+      total: rows.length + waiting.length,
+      topics: db.topicsOf(TOPICS_VERSION),
+      waiting: new Set(waiting),
+    };
+  };
+
+  it('sums cost, tokens and chats per topic, dearest first, the rest last', () => {
+    const db = seed(more);
+    const topics = sorting(db, { a: 'bug', b: 'bug', c: 'docs', d: 'feature', e: 'other' }, ['g']);
+    const r = queryAnalytics(db, { range: '7d', now: NOW, topics });
+    expect(r.byTopic).toMatchObject({ enabled: true, working: true, sorted: 5, total: 6 });
+    const [feature, bug, other, rest] = r.byTopic!.rows;
+    // `c` (docs) has no message in these 7 days.
+    expect(r.byTopic!.rows).toHaveLength(4);
+    expect(feature).toMatchObject({ topic: 'feature', name: 'New features', chats: 1 });
+    expect(feature).toMatchObject({ tokens: 70_000, costUsd: 1.4 });
+    expect(bug).toMatchObject({ topic: 'bug', name: 'Bug fixes', chats: 2, tokens: 6_850 });
+    expect(other).toEqual({
+      topic: 'other',
+      name: 'Other',
+      chats: 1,
+      tokens: 4_000,
+      costUsd: null,
+    });
+    expect(rest).toMatchObject({ topic: null, name: '', chats: 3, tokens: 600 + 900 + 333 });
+    expect(rest!.costUsd).toBeCloseTo((900 * 10 + 333 * 0.5) / 1e6, 12);
+    expect(r.byTopic).toMatchObject({ waiting: 1, codex: 1 });
+  });
+
+  it.each(['7d', '30d', '90d', 'all'] as const)('adds up to the KPIs: %s', (range) => {
+    const db = seed(more);
+    // A topic this build does not know counts as none.
+    const topics = sorting(db, { a: 'bug', c: 'docs', d: 'feature', e: 'other', g: 'zzz' }, ['b']);
+    for (const projectId of [undefined, '/w/alpha', '/w/beta']) {
+      const r = queryAnalytics(db, { range, projectId, now: NOW, topics });
+      const sum = (k: 'chats' | 'tokens' | 'costUsd') =>
+        r.byTopic!.rows.reduce((n, x) => n + (x[k] ?? 0), 0);
+      expect(sum('chats')).toBe(r.kpis.chats);
+      expect(sum('tokens')).toBe(r.kpis.tokens);
+      expect(sum('costUsd')).toBeCloseTo(r.kpis.estimatedCostUsd!, 12);
+    }
+  });
+
+  it('every chat sorted: no row for the rest; off: no rows; a service without it: nothing', () => {
+    const db = seed(fixtures);
+    const topics = sorting(db, { a: 'bug', b: 'bug', c: 'docs' }, []);
+    const rows = (t?: TopicsSnapshot) =>
+      queryAnalytics(db, { range: 'all', now: NOW, topics: t }).byTopic?.rows;
+    expect(rows(topics)!.map((x) => x.topic)).toEqual(['bug', 'docs']);
+    expect(rows({ ...topics, enabled: false })).toEqual([]);
+    expect(rows()).toBeUndefined();
   });
 });

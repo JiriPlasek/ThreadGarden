@@ -453,6 +453,35 @@ describe('UsageTracker', () => {
     expect(t.limitResetAt()).toBeUndefined();
   });
 
+  it("a limit for Threadgarden's own small calls: refused or used up, not another model's", () => {
+    const limitOf = (...events: Record<string, unknown>[]) => {
+      const t = tracker(openDb(':memory:').raw);
+      for (const e of events) t.observeEvent('a', { resetsAt: T0 + 60_000, ...e });
+      return t.smallModelLimitUntil();
+    };
+    const until = T0 + 60_000;
+    expect(limitOf({ status: 'rejected', rateLimitType: 'five_hour' })).toBe(until);
+    expect(limitOf({ status: 'allowed', rateLimitType: 'seven_day', utilization: 1 })).toBe(until);
+    // Extra usage carries on past the limit, but the user pays for it.
+    expect(
+      limitOf({ status: 'rejected', rateLimitType: 'five_hour', overageStatus: 'allowed' }),
+    ).toBe(until);
+    expect(
+      limitOf(
+        { status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.9 },
+        { status: 'rejected', rateLimitType: 'seven_day_opus' },
+        {
+          status: 'allowed',
+          rateLimitType: 'seven_day',
+          overageStatus: 'rejected',
+          overageResetsAt: until,
+        },
+      ),
+    ).toBeUndefined();
+    const past = { status: 'rejected', rateLimitType: 'five_hour', resetsAt: T0 - 1 };
+    expect(limitOf(past)).toBeUndefined();
+  });
+
   it('a usage reading keeps the event status of the same window, and drops it after a reset', async () => {
     const t = tracker();
     const reset = T0 + 3_600_000;

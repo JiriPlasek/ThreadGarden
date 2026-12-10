@@ -632,6 +632,12 @@ export const methods = {
     z.object({ range: AnalyticsRangeSchema, projectId: z.string().optional() }),
     AnalyticsSchema,
   ),
+  /**
+   * Local only: turns sorting this machine's chats into topics on or off. Off
+   * stops a running call at once; what is sorted stays stored. Only a service
+   * that sends `byTopic` has it.
+   */
+  'analytics.setTopics': def(z.object({ enabled: z.boolean() }), empty),
   // ── power (protocol 6) ─────────────────────────────────────────────────────
   // Client side, local only: the switch is reached from the desktop's service.
   /** Reads the Tasmota switch at `address`: version, kind, devices. Errors: `POWER_*`. */

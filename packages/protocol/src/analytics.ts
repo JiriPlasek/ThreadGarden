@@ -13,6 +13,58 @@ const count = z.number().int().nonnegative();
 /** US dollars, estimated at API list prices (the service's price table). */
 const usd = z.number().nonnegative();
 
+/** Why no chat is being sorted into a topic now. */
+export const TopicsPausedSchema = z.object({
+  /**
+   * - `noClaude`: Claude Code can't run on this machine;
+   * - `signedOut`: Claude isn't signed in;
+   * - `settings`: the user's Claude settings set how requests go, which the
+   *   sorting would not follow (`detail` says which file and setting);
+   * - `limit`: a usage limit is reached;
+   * - `failed`: the last call failed. A newer service's reason reads as this.
+   */
+  reason: z.enum(['noClaude', 'signedOut', 'settings', 'limit', 'failed']).catch('failed'),
+  /** When it goes on by itself, when known (epoch ms). */
+  until: z.number().optional(),
+  detail: z.string().optional(),
+});
+export type TopicsPaused = z.infer<typeof TopicsPausedSchema>;
+
+/**
+ * Analytics by topic: a small model sorts each chat into one of a fixed set of
+ * topics (the kind of work), once the user turned that on for this machine.
+ */
+export const AnalyticsTopicsSchema = z.object({
+  /** Turned on with `analytics.setTopics`; off, nothing is sent and `rows` is empty. */
+  enabled: z.boolean(),
+  /** A call runs or comes next. */
+  working: z.boolean(),
+  /** The machine's chats sorted so far, of those that can be sorted now (whatever the filters). */
+  sorted: count,
+  total: count,
+  paused: TopicsPausedSchema.optional(),
+  /**
+   * The range and project's chats by topic, dearest first, then (`topic` null)
+   * the chats without one. Their sums are `kpis`' chats, tokens and cost.
+   */
+  rows: z.array(
+    z.object({
+      /** The topic's key; null for the chats without a topic. */
+      topic: z.string().nullable(),
+      /** Its name; empty for the chats without a topic. */
+      name: z.string(),
+      chats: count,
+      tokens: count,
+      /** Null when none of its models has a price. */
+      costUsd: usd.nullable(),
+    }),
+  ),
+  /** Of the chats without a topic: the ones still to be sorted, and the Codex ones (never sorted). */
+  waiting: count,
+  codex: count,
+});
+export type AnalyticsTopics = z.infer<typeof AnalyticsTopicsSchema>;
+
 export const AnalyticsSchema = z.object({
   range: AnalyticsRangeSchema,
   projectId: z.string().optional(),
@@ -98,6 +150,8 @@ export const AnalyticsSchema = z.object({
   heatmap: z.array(z.array(count)),
   /** Most frequent meaningful words of the titles of the chats in the range (≤ 20). */
   topics: z.array(z.object({ word: z.string(), chats: count })),
+  /** Cost, tokens and chats by topic; absent from a service that can't sort chats. */
+  byTopic: AnalyticsTopicsSchema.optional(),
   /** Indexed chats whose statistics are still being gathered (the background backfill). */
   pending: count,
 });

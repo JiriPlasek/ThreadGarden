@@ -75,6 +75,24 @@ export type BucketState = {
   backAt: number | null;
 };
 
+/** Sorting chats into topics: the switch, and the failed calls in a row with the next try. */
+export type TopicSorting = {
+  enabled: boolean;
+  failures: number;
+  retryAt: number;
+  /** Why the last call failed (`TopicsPaused.reason`). */
+  reason: string | null;
+};
+
+export type UnsortedChat = {
+  sessionId: string;
+  cwd: string | null;
+  lastModified: number;
+  /** Unusable answers so far, and when it may be asked about again. */
+  failures: number;
+  retryAt: number;
+};
+
 export type ProjectRow = {
   projectId: string;
   path: string;
@@ -1049,6 +1067,88 @@ export class Db implements LiveRegistry {
     ).run(sessionId);
   }
 
+  // --- topics (`chat/topics.ts`) ------------------------------------------------
+  //
+  // A chat's topic counts only in the version of the set it was sorted with.
+
+  topicSorting(): TopicSorting {
+    const r = this.raw.prepare('SELECT * FROM topic_sorting WHERE id = 1').get();
+    return {
+      enabled: r?.enabled === 1,
+      failures: Number(r?.failures ?? 0),
+      retryAt: Number(r?.retry_at ?? 0),
+      reason: (r?.reason as string | null | undefined) ?? null,
+    };
+  }
+
+  setTopicSorting(s: TopicSorting): void {
+    this.raw
+      .prepare(
+        `INSERT INTO topic_sorting (id, enabled, failures, retry_at, reason) VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, failures = excluded.failures,
+           retry_at = excluded.retry_at, reason = excluded.reason`,
+      )
+      .run(s.enabled ? 1 : 0, s.failures, s.retryAt, s.reason);
+  }
+
+  /** Each sorted chat's topic. */
+  topicsOf(version: number): Map<string, string> {
+    const rows = this.raw
+      .prepare(
+        `SELECT t.session_id AS id, t.topic AS topic FROM chat_topics t
+         JOIN sessions s ON s.session_id = t.session_id
+         WHERE t.version = ? AND t.topic IS NOT NULL`,
+      )
+      .all(version);
+    return new Map(rows.map((r) => [r.id as string, r.topic as string]));
+  }
+
+  /**
+   * The indexed chats without a topic and with fewer than `maxFailures` unusable
+   * answers: those without any first, then the last changed first.
+   */
+  unsortedChats(version: number, maxFailures: number): UnsortedChat[] {
+    return this.raw
+      .prepare(
+        `SELECT s.session_id AS id, s.cwd AS cwd, s.last_modified AS modified,
+           COALESCE(t.failures, 0) AS failures, COALESCE(t.retry_at, 0) AS retry_at
+         FROM sessions s
+         LEFT JOIN chat_topics t ON t.session_id = s.session_id AND t.version = ?
+         WHERE s.indexed_modified IS NOT NULL AND t.topic IS NULL
+           AND COALESCE(t.failures, 0) < ?
+         ORDER BY failures, s.last_modified DESC, s.session_id`,
+      )
+      .all(version, maxFailures)
+      .map((r) => ({
+        sessionId: r.id as string,
+        cwd: r.cwd as string | null,
+        lastModified: Number(r.modified),
+        failures: Number(r.failures),
+        retryAt: Number(r.retry_at),
+      }));
+  }
+
+  /** Stores an answer's topics and, for the chats it was unusable for, the wait. Deleted chats get no row. */
+  setTopics(
+    version: number,
+    rows: readonly {
+      sessionId: string;
+      topic: string | null;
+      failures?: number;
+      retryAt?: number;
+    }[],
+  ): void {
+    const put = this.raw.prepare(
+      `INSERT INTO chat_topics (session_id, version, topic, failures, retry_at)
+       SELECT session_id, ?, ?, ?, ? FROM sessions WHERE session_id = ?
+       ON CONFLICT(session_id) DO UPDATE SET version = excluded.version, topic = excluded.topic,
+         failures = excluded.failures, retry_at = excluded.retry_at`,
+    );
+    this.inTransaction(() => {
+      for (const r of rows) put.run(version, r.topic, r.failures ?? 0, r.retryAt ?? 0, r.sessionId);
+    });
+  }
+
   // --- removal ----------------------------------------------------------------
 
   allSessionIds(): string[] {
@@ -1072,6 +1172,7 @@ export class Db implements LiveRegistry {
       this.raw.prepare('DELETE FROM sidebar_seen WHERE session_id = ?').run(sessionId);
       this.forgetPermissionMode(sessionId);
       this.forgetTitleSchedule(sessionId);
+      this.raw.prepare('DELETE FROM chat_topics WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM fts_gen WHERE session_id = ?').run(sessionId);
       this.deleteFtsRowids(this.ftsRows(sessionId).map((r) => r.rowid));
       this.deleteStatsRows(sessionId);

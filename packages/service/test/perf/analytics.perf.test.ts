@@ -7,6 +7,7 @@
  */
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
+import { ChatTopics, TOPICS, TOPICS_VERSION } from '../../src/chat/topics.js';
 import { queryAnalytics, type AnalyticsQuery } from '../../src/history/analytics.js';
 import { Catalog } from '../../src/history/catalog.js';
 import { openDb, STATS_TABLES, type Db } from '../../src/history/db.js';
@@ -45,7 +46,36 @@ describe('analytics perf', () => {
     const project = db.listProjects()[7]!.projectId;
     const analytics = analyticsOf(db);
     analytics({ range: 'all' }); // warm up: the catalog builds its corpus once
+    // By topic, as the service answers it once turned on: 9 in 10 chats sorted.
+    db.setTopicSorting({ enabled: true, failures: 0, retryAt: 0, reason: null });
+    db.setTopics(
+      TOPICS_VERSION,
+      db.allSessionIds().flatMap((sessionId, i) => {
+        const topic = TOPICS[i % TOPICS.length]!.key;
+        return i % 10 === 0 ? [] : [{ sessionId, topic }];
+      }),
+    );
+    const sorting = new ChatTopics({
+      db,
+      adapter,
+      run: () => undefined,
+      noClaude: () => false,
+      signedOut: () => false,
+      limitUntil: () => undefined,
+      opening: async () => [],
+      running: () => false,
+      indexing: () => false,
+      routedElsewhere: async () => undefined,
+      cwd: '/',
+    });
     const times: Record<string, number> = {};
+    for (const projectId of [undefined, project]) {
+      times[`all by topic${projectId ? ' one project' : ''}`] = await bestOf(3, async () =>
+        analytics({ range: 'all', projectId, topics: await sorting.snapshot() }),
+      );
+    }
+    const byTopic = analytics({ range: 'all', topics: await sorting.snapshot() }).byTopic!;
+    expect(byTopic.rows.reduce((n, r) => n + r.chats, 0)).toBe(5000);
     for (const range of RANGES) {
       times[range] = await bestOf(3, () => analytics({ range }));
       times[`${range} one project`] = await bestOf(3, () =>

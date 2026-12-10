@@ -62,6 +62,28 @@ describe('migrations', () => {
     db.close();
   });
 
+  it("makes the topic tables when another branch's step took their number", () => {
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw);
+    raw.exec('DROP TABLE chat_topics; DROP TABLE topic_sorting');
+    migrate(raw);
+    const db = new Db(raw);
+    expect(db.topicSorting()).toEqual({ enabled: false, failures: 0, retryAt: 0, reason: null });
+    db.setTopicSorting({ enabled: true, failures: 2, retryAt: 9, reason: 'limit' });
+    expect(db.topicSorting()).toEqual({ enabled: true, failures: 2, retryAt: 9, reason: 'limit' });
+    db.upsertSession(info('s1'), 'p');
+    db.markIndexed(info('s1'));
+    db.setTopics(1, [{ sessionId: 's1', topic: null, failures: 1, retryAt: 5 }]);
+    expect(db.unsortedChats(1, 5)).toEqual([
+      expect.objectContaining({ sessionId: 's1', failures: 1, retryAt: 5 }),
+    ]);
+    db.setTopics(1, [{ sessionId: 's1', topic: 'bug' }]);
+    expect(db.unsortedChats(1, 5)).toEqual([]);
+    migrate(raw); // again: nothing is lost
+    expect(db.topicsOf(1)).toEqual(new Map([['s1', 'bug']]));
+    db.close();
+  });
+
   it('on upgrade, notifyOnFinish starts as the stored notifications setting (v1.1)', () => {
     /** A database as v1.1 found it: the first three steps, `notifications` maybe stored. */
     const before = (notifications: string | undefined) => {

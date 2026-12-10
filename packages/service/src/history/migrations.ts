@@ -118,6 +118,30 @@ const TITLE_FAILURES = `
   `;
 
 /**
+ * Analytics by topic (`chat/topics.ts`). `topic_sorting`: one row, the switch
+ * (off until the user turns it on; apart from the settings a paired device may
+ * change) and the failed calls in a row, so a restart neither forgets a wait
+ * nor starts over. `chat_topics`: each chat's topic in the set of `version`;
+ * without a topic, how many answers about it were unusable and when to ask again.
+ */
+const CHAT_TOPICS = `
+  CREATE TABLE IF NOT EXISTS topic_sorting (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL,
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    reason TEXT
+  );
+  CREATE TABLE IF NOT EXISTS chat_topics (
+    session_id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    topic TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID;
+`;
+
+/**
  * Each session's token total (input, output, cache reads and writes) on its
  * `stats_sessions` row, so a chat list joins one row per chat instead of
  * summing its `stats_days`. SQLite has no `ADD COLUMN IF NOT EXISTS`, so this
@@ -602,6 +626,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   PROCESS_TABLES,
   // Tokens of every reply, subagents' included (`ensureReplyStats`; also run at every open).
   ensureReplyStats,
+  // Analytics by topic: the switch and each chat's topic (see `ensured`).
+  CHAT_TOPICS,
 ];
 
 /**
@@ -619,6 +645,7 @@ const ensured: string[] = [
   MOVE_COMMITS,
   FILE_TABLES,
   PROCESS_TABLES,
+  CHAT_TOPICS,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */

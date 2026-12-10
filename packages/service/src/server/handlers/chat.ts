@@ -325,6 +325,8 @@ const storedCommands = (value: unknown): Command[] | undefined => {
 export type ChatHandlers = {
   /** Main user/assistant text from the same merged view the chat displays. */
   conversation: (sessionId: string) => Promise<TitleMessage[]>;
+  /** The same of the first `entries` of its history only, read past the cache of open chats. */
+  opening: (sessionId: string, entries: number) => Promise<TitleMessage[]>;
   /** What `chat.send` does (scheduled sends go out through it). */
   send: (p: {
     sessionId: string;
@@ -612,6 +614,15 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   const conversation = async (sessionId: string): Promise<TitleMessage[]> =>
     titleMessages((await view(sessionId)).items);
+  const opening = async (sessionId: string, entries: number): Promise<TitleMessage[]> => {
+    const where = { ...historyOf(sessionId), limit: entries };
+    const normalizer = new Normalizer();
+    const byId = new Map<string, ChatItem>();
+    for (const m of await adapter.getSessionMessages(sessionId, where))
+      for (const item of normalizer.push(m).items) byId.set(item.id, item);
+    for (const item of normalizer.finish().items) byId.set(item.id, item);
+    return titleMessages([...byId.values()]);
+  };
 
   router.register('chat.regenerateTitle', async (p) => {
     if (deps.isMoving?.(p.sessionId))
@@ -1318,5 +1329,5 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return [...(lastModels ?? []), ...codex];
   });
 
-  return { send, requireRunnable, release, resumedOrLive, activate, conversation };
+  return { send, requireRunnable, release, resumedOrLive, activate, conversation, opening };
 };

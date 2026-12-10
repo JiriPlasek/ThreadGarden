@@ -4,7 +4,9 @@
  * end today and are made of local calendar days; "all time" starts at the
  * first day with a message or a reply's tokens and, past 120 days, is bucketed by week.
  */
-import type { Analytics, AnalyticsRange } from '@threadgarden/protocol';
+import type { Analytics, AnalyticsRange, AnalyticsTopics } from '@threadgarden/protocol';
+import { topicName, TOPICS_VERSION, type TopicsSnapshot } from '../chat/topics.js';
+import { isCodexSession } from '../sdk/providers.js';
 import { baseName, titleFor, UNTITLED_TITLE } from './catalog.js';
 import type { Db } from './db.js';
 import { costOf } from './prices.js';
@@ -42,6 +44,8 @@ export type AnalyticsQuery = {
    * read from the database.
    */
   chats?: () => readonly ChatTitle[];
+  /** The sorting of chats into topics, when this service has it. */
+  topics?: TopicsSnapshot | undefined;
 };
 
 /** Chat lookups by id, built once per corpus (the catalog keeps one until it changes). */
@@ -68,6 +72,21 @@ const chatsFromDb = (db: Db, ids?: string[]): ChatTitle[] =>
 
 type Row = Record<string, unknown>;
 const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v ?? 0)) || 0;
+
+/** A row's summed token columns, as `costOf` takes them. */
+const countsOf = (r: Row) => ({
+  input: num(r.input),
+  output: num(r.output),
+  cacheRead: num(r.cache_read),
+  cacheCreation: num(r.cache_creation),
+  cacheCreation1h: num(r.cache_creation_1h),
+});
+const tokensOf = (c: {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreation: number;
+}): number => c.input + c.output + c.cacheRead + c.cacheCreation;
 
 /** Local midnight of a `YYYY-MM-DD` day (calendar arithmetic, DST-safe). */
 const dateOf = (day: string): Date => {
@@ -194,14 +213,8 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
     if (i !== undefined) activity[i]!.messages += n;
     const model = r.model as string;
     if (model === '') continue;
-    const counts = {
-      input: num(r.input),
-      output: num(r.output),
-      cacheRead: num(r.cache_read),
-      cacheCreation: num(r.cache_creation),
-      cacheCreation1h: num(r.cache_creation_1h),
-    };
-    const rowTokens = counts.input + counts.output + counts.cacheRead + counts.cacheCreation;
+    const counts = countsOf(r);
+    const rowTokens = tokensOf(counts);
     allTokens += rowTokens;
     const cost = costOf(model, counts);
     rowCost.set(r, cost);
@@ -283,6 +296,7 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
   type ProjectTotal = { projectId: string; name: string; messages: number; chats: number };
   const byProject = new Map<string, ProjectTotal>();
   const titles: string[] = [];
+  const counted: string[] = [];
   for (const r of chatRows) {
     const chat = known.get(r.id as string) ?? late.get(r.id as string);
     if (!chat) continue;
@@ -295,6 +309,7 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
     p.messages += num(r.messages);
     p.chats++;
     titles.push(chat.title);
+    counted.push(chat.sessionId);
   }
   const chats = titles.length;
   const projects = [...byProject.values()]
@@ -322,6 +337,37 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
     heatmap[(num(r.wd) + 6) % 7]![hour]! += num(r.n); // SQLite's 0 is Sunday; ours is Monday
   }
 
+  // ── topics ──
+  const byTopic = q.topics && {
+    enabled: q.topics.enabled,
+    working: q.topics.working,
+    sorted: q.topics.sorted,
+    total: q.topics.total,
+    ...(q.topics.paused ? { paused: q.topics.paused } : {}),
+    ...(q.topics.enabled
+      ? topicRows(
+          q.topics,
+          counted,
+          {
+            tokens: new Map(totals.map((t) => [t.model, tokensOf(t)])),
+            costUsd: estimatedCostUsd,
+            priced: new Set(totals.filter((t) => t.costUsd !== null).map((t) => t.model)),
+          },
+          raw
+            .prepare(
+              `SELECT t.topic AS topic, d.model AS model, SUM(d.input_tokens) AS input,
+                 SUM(d.output_tokens) AS output, SUM(d.cache_read_tokens) AS cache_read,
+                 SUM(d.cache_creation_tokens) AS cache_creation,
+                 SUM(d.cache_creation_1h_tokens) AS cache_creation_1h
+               FROM stats_days d JOIN chat_topics t ON t.session_id = d.session_id
+               WHERE ${where} AND d.model <> '' AND t.version = ? AND t.topic IS NOT NULL
+               GROUP BY t.topic, d.model`,
+            )
+            .all(...params, TOPICS_VERSION),
+        )
+      : { rows: [], waiting: 0, codex: 0 }),
+  };
+
   const busiest = projects[0];
   return {
     range: q.range,
@@ -348,8 +394,75 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
     agents,
     heatmap,
     topics: topicWords(titles, TOPICS),
+    ...(byTopic ? { byTopic } : {}),
     pending: pendingStats(db),
   };
+};
+
+/**
+ * The chats of the range by topic. `sums`: the sorted chats' tokens by topic
+ * and model. What has no topic is what the sorted chats leave of the totals, so
+ * the rows always add up to the rest of Analytics.
+ */
+const topicRows = (
+  topics: TopicsSnapshot,
+  chats: readonly string[],
+  totals: { tokens: ReadonlyMap<string, number>; costUsd: number; priced: ReadonlySet<string> },
+  sums: readonly Row[],
+): Pick<AnalyticsTopics, 'rows' | 'waiting' | 'codex'> => {
+  type TopicRow = AnalyticsTopics['rows'][number];
+  const rows = new Map<string, TopicRow>();
+  const rowOf = (topic: string, name: string): TopicRow => {
+    let row = rows.get(topic);
+    if (!row) rows.set(topic, (row = { topic, name, chats: 0, tokens: 0, costUsd: null }));
+    return row;
+  };
+  const none: TopicRow = { topic: null, name: '', chats: 0, tokens: 0, costUsd: null };
+  let waiting = 0;
+  let codex = 0;
+  for (const id of chats) {
+    const topic = topics.topics.get(id);
+    const name = topic === undefined ? undefined : topicName(topic);
+    if (topic !== undefined && name !== undefined) {
+      rowOf(topic, name).chats++;
+      continue;
+    }
+    none.chats++;
+    if (isCodexSession(id)) codex++;
+    else if (topics.waiting.has(id)) waiting++;
+  }
+  const left = new Map(totals.tokens);
+  let costLeft = totals.costUsd;
+  for (const r of sums) {
+    const topic = r.topic as string;
+    const name = topicName(topic);
+    if (name === undefined) continue;
+    const model = r.model as string;
+    const counts = countsOf(r);
+    const tokens = tokensOf(counts);
+    if (tokens === 0) continue;
+    const row = rowOf(topic, name);
+    row.tokens += tokens;
+    left.set(model, (left.get(model) ?? 0) - tokens);
+    const cost = costOf(model, counts);
+    if (cost === undefined) continue;
+    row.costUsd = (row.costUsd ?? 0) + cost;
+    costLeft -= cost;
+  }
+  for (const [model, tokens] of left) {
+    none.tokens += tokens;
+    // The rounding of the subtractions above is far below a cent, but may go under zero.
+    if (tokens > 0 && totals.priced.has(model)) none.costUsd = Math.max(0, costLeft);
+  }
+  const sorted = [...rows.values()].sort(
+    (a, b) =>
+      (b.costUsd ?? 0) - (a.costUsd ?? 0) ||
+      b.tokens - a.tokens ||
+      b.chats - a.chats ||
+      a.name.localeCompare(b.name),
+  );
+  if (none.chats > 0 || none.tokens > 0) sorted.push(none);
+  return { rows: sorted, waiting, codex };
 };
 
 /**

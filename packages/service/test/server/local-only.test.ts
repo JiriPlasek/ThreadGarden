@@ -76,6 +76,8 @@ describe('methods a paired device may not call', () => {
     // Let my phone connect: the owner's switch, never a device's.
     'phoneAccess.get',
     'phoneAccess.set',
+    // Sorting this machine's chats into topics: model calls the owner turns on here.
+    'analytics.setTopics',
     ...powerClient,
     ...machinesMethods,
     ...awayMethods,

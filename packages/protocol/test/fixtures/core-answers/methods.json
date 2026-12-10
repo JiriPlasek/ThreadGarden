@@ -45,6 +45,7 @@
   "protocolVersion": 17,
   "refused": [
     "analytics.get",
+    "analytics.setTopics",
     "auth.setApiKey",
     "away.cancel",
     "away.queue",
