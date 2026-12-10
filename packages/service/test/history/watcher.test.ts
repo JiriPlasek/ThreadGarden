@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { watchProjects } from '../../src/history/watcher.js';
+import { tempDir } from '../temp.js';
 import { untilWatchLive, writer } from '../watch-live.js';
 
 let dir: string;
@@ -100,7 +101,7 @@ describe('watchProjects', () => {
   it('signals a project folder that comes or goes, which names no session', async () => {
     await mkdir(join(dir, 'proj-a'));
     await writeFile(join(dir, 'proj-a', 's1.jsonl'), 'x');
-    const away = await mkdtemp(join(tmpdir(), 'threadgarden-trash-'));
+    const away = tempDir('threadgarden-trash-');
     let folders = 0;
     const { w, live } = watch(dir, { debounceMs: 50, onFolder: () => folders++ });
     await live();
@@ -108,7 +109,6 @@ describe('watchProjects', () => {
     fs.renameSync(join(dir, 'proj-a'), join(away, 'proj-a'));
     await until(() => folders > 0);
     w.close();
-    await rm(away, { recursive: true, force: true });
   });
 
   it('survives a missing directory and starts watching once it appears', async () => {
