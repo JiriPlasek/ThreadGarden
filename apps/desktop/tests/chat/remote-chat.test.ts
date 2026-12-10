@@ -6,7 +6,7 @@ import { routeFileDrop } from '../../src/lib/components/composer/drop';
 import ChatPane from '../../src/lib/components/layout/ChatPane.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import NewChatDialog from '../../src/lib/components/NewChatDialog.svelte';
-import { clockTime } from '../../src/lib/format/usage';
+import { atTimeText, clockTime } from '../../src/lib/format/usage';
 import {
   LOCAL,
   M1,
@@ -206,7 +206,7 @@ describe('usage limits in a chat follow the chat’s machine', () => {
       local: answering(state(undefined)),
     });
     expect(
-      await screen.findByText(`Usage limit reached — resets at ${clockTime(reset)}`),
+      await screen.findByText(`Usage limit reached — resets ${atTimeText(reset, Date.now())}`),
     ).toBeTruthy();
   });
 
@@ -220,7 +220,7 @@ describe('usage limits in a chat follow the chat’s machine', () => {
       },
       local: answering(state(localReset)),
     });
-    await screen.findByText(`Usage limit reached — resets at ${clockTime(remoteReset)}`);
+    await screen.findByText(`Usage limit reached — resets ${atTimeText(remoteReset, Date.now())}`);
     const button = await screen.findByRole('button', { name: /send when the limit resets/i });
     expect(button.getAttribute('title')).toContain(clockTime(remoteReset));
     expect(button.getAttribute('title')).not.toContain(clockTime(localReset));
@@ -247,7 +247,7 @@ describe('usage limits in a chat follow the chat’s machine', () => {
       remote: answering(state(Date.now() + 5 * HOUR)),
     });
     expect(
-      await screen.findByText(`Usage limit reached — resets at ${clockTime(reset)}`),
+      await screen.findByText(`Usage limit reached — resets ${atTimeText(reset, Date.now())}`),
     ).toBeTruthy();
     const button = await screen.findByRole('button', { name: /send when the limit resets/i });
     expect(button.getAttribute('title')).toContain(clockTime(reset));

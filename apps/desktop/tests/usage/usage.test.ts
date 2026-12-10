@@ -13,7 +13,7 @@ import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import UsageDialog from '../../src/lib/components/UsageDialog.svelte';
-import { clockTime } from '../../src/lib/format/usage';
+import { atTimeText, clockTime } from '../../src/lib/format/usage';
 import { APP_CONTEXT } from '../../src/lib/state/context';
 import { UsageStore } from '../../src/lib/state/usage.svelte';
 import { groupUsage, type UsageMachine } from '../../src/lib/usage/accounts';
@@ -265,7 +265,9 @@ describe('limit notice and scheduled sends in a chat', () => {
         };
       },
     });
-    const notice = await screen.findByText(`Usage limit reached — resets at ${clockTime(reset)}`);
+    const notice = await screen.findByText(
+      `Usage limit reached — resets ${atTimeText(reset, Date.now())}`,
+    );
     expect(notice).toBeTruthy();
     await fill(composer(), 'Carry on');
     await userEvent.click(screen.getByRole('button', { name: /send when the limit resets/i }));
