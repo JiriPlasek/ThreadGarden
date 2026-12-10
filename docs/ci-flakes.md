@@ -14,6 +14,11 @@ so a "twin" run exists only when a commit was seen by both. Playwright retries
 a failed test once on CI; a test that passes on retry is reported as flaky,
 not failed.
 
+The e2e specs run in the `bundle` job. On a pull request that job runs only
+them; on `main` and in a release it builds the installers first, so a
+packaging mistake can show up on `main` after a green pull request. That is a
+real failure, not a flake. Lint and type-check run only in `check (ubuntu-22.04)`.
+
 ## Windows e2e: `openApp` stuck at 250 chats
 
 - **Test and job:** first e2e spec (`activity.spec.ts`), `openApp`, in

@@ -39,8 +39,11 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The same answer on every system, so once is enough; the tests run on all three.
       - run: pnpm lint
+        if: runner.os == 'Linux'
       - run: pnpm typecheck
+        if: runner.os == 'Linux'
       - run: pnpm test
       # The `!` commands' PTY module, loaded by the Node that will run the service
       # (the pinned sidecar), from the node_modules beside the built service.mjs.
@@ -154,6 +157,9 @@ jobs:
 
   # Release bundles with the Node sidecar and the bundled service, then the UI's
   # end-to-end and performance specs (Playwright, Chromium) against the mock service.
+  # A pull request runs only the specs: they build their own UI and run the service
+  # from source, so they need no Rust, sidecar or bundle. One job, not two, so that
+  # main doesn't wait for one more macOS runner.
   bundle:
     # A release PR only changes version numbers; the tag's release run checks everything.
     if: ${{ !startsWith(github.head_ref, 'chore/release-') }}
@@ -171,15 +177,20 @@ jobs:
     timeout-minutes: 60
     env:
       THREADGARDEN_PERF_SLACK: 3
+      # In a release this is the event that started release.yml (a tag push, a rehearsal),
+      # never `workflow_call`, so only a pull request goes without the bundles.
+      BUILD_BUNDLES: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri system dependencies
-        if: runner.os == 'Linux'
+        if: env.BUILD_BUNDLES == 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
       - run: rustup toolchain install
+        if: env.BUILD_BUNDLES == 'true'
       - uses: Swatinem/rust-cache@v2
+        if: env.BUILD_BUNDLES == 'true'
         with:
           workspaces: apps/desktop/src-tauri
           shared-key: bundle-${{ matrix.target }}
@@ -191,14 +202,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The pinned Node runtime (version and hashes live in the script).
       - uses: actions/cache@v4
+        if: env.BUILD_BUNDLES == 'true'
         with:
           path: apps/desktop/src-tauri/binaries
           key: node-sidecar-${{ matrix.target }}-${{ hashFiles('scripts/fetch-node-sidecar.mjs') }}
       - run: node scripts/fetch-node-sidecar.mjs --target ${{ matrix.target }}
+        if: env.BUILD_BUNDLES == 'true'
       - run: pnpm --filter @threadgarden/service build
+        if: env.BUILD_BUNDLES == 'true'
       - name: Build the release bundles (unsigned)
+        if: env.BUILD_BUNDLES == 'true'
         run: pnpm --filter desktop tauri build --config src-tauri/tauri.bundle.conf.json
       - uses: actions/upload-artifact@v4
+        if: env.BUILD_BUNDLES == 'true'
         with:
           name: threadgarden-${{ matrix.target }}
           retention-days: 7
