@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_PROMPT,
   MAX_TASKS,
+  MAX_WORKFLOW_AGENTS,
   TaskTracker,
+  taskRunning,
   taskKind,
   notificationStatus,
   updatedStatus,
@@ -16,13 +18,14 @@ const clock = () => {
 
 describe('task kind and status mapping', () => {
   it('maps the SDK task types to agent, shell or other', () => {
-    for (const t of ['local_agent', 'remote_agent', 'in_process_teammate', 'local_workflow']) {
+    for (const t of ['local_agent', 'remote_agent', 'in_process_teammate']) {
       expect(taskKind(t, undefined), t).toBe('agent');
     }
     for (const t of ['local_bash', 'monitor_mcp', 'monitor_ws']) {
       expect(taskKind(t, undefined), t).toBe('shell');
     }
-    for (const t of ['mcp_task', 'dream', 'auto_mode_scan', 'post_turn_memory']) {
+    // A workflow stays `other` on the wire: older apps give `agent` rows no Stop button.
+    for (const t of ['local_workflow', 'mcp_task', 'dream', 'auto_mode_scan', 'post_turn_memory']) {
       expect(taskKind(t, undefined), t).toBe('other');
     }
     // Any subagent type makes it an agent; unknown future types fall back by name, else other.
@@ -422,10 +425,14 @@ describe('TaskTracker', () => {
     expect(ids.at(-1)).toBe('new');
   });
 
-  it('with nothing finished, the bound drops the oldest task', () => {
+  it('with nothing finished, the bound drops nothing: an open task must not vanish', () => {
     const t = new TaskTracker({ now: () => 1, max: 3 });
     for (const id of ['a', 'b', 'c', 'd']) t.apply(started(id));
-    expect(t.list().map((x) => x.taskId)).toEqual(['b', 'c', 'd']);
+    expect(t.list().map((x) => x.taskId)).toEqual(['a', 'b', 'c', 'd']);
+    // Once one ended, the next task takes its place.
+    t.apply(notification('b', 'completed'));
+    t.apply(started('e'));
+    expect(t.list().map((x) => x.taskId)).toEqual(['a', 'c', 'd', 'e']);
   });
 
   it('clear forgets every task and reports whether there was any', () => {
@@ -640,7 +647,7 @@ describe('TaskTracker: workflow agents', () => {
     t.apply(
       snapshot([agent(1, { agentId: 'ag1', startedAt: 600, model: 'claude-haiku-5-5' }), agent(2)]),
     );
-    expect(t.get('w1')).toMatchObject({ kind: 'agent', description: 'Probe two agents' });
+    expect(t.get('w1')).toMatchObject({ kind: 'other', description: 'Probe two agents' });
     // The workflow's frames name its latest agent; that is not the workflow's title or tool.
     expect(t.get('w1')).not.toHaveProperty('lastTool');
     expect(t.get('w1-1')).toEqual({
@@ -756,5 +763,155 @@ describe('TaskTracker: workflow agents', () => {
     );
     expect(t.list().map((x) => x.taskId)).toEqual(['w1', 'w1-1', 'w1-3']);
     expect(t.get('w1-3')).toMatchObject({ status: 'unknown', rawStatus: 'paused_for_review' });
+  });
+
+  it('an agent stopped with its run, or skipped, is stopped, not failed', () => {
+    const t = new TaskTracker({ now: () => 9_000 });
+    workflow(t);
+    t.apply(
+      snapshot([
+        agent(1, {
+          agentId: 'ag1',
+          startedAt: 600,
+          state: 'error',
+          error: 'Stopped because the workflow was stopped',
+          endedWithRun: 'stopped',
+        }),
+        agent(2, { state: 'error', error: 'Skipped', skipped: true }),
+        agent(3, { agentId: 'ag3', startedAt: 700, state: 'error', error: 'Boom' }),
+      ]),
+    );
+    expect(t.get('w1-1')?.status).toBe('stopped');
+    expect(t.get('w1-2')?.status).toBe('stopped');
+    expect(t.get('w1-3')?.status).toBe('failed');
+  });
+
+  it('a row cut down to fit (over 40 KB) keeps what earlier rows said', () => {
+    const t = new TaskTracker({ now: () => 9_000 });
+    workflow(t);
+    t.apply(
+      snapshot([
+        agent(1, {
+          agentId: 'ag1',
+          startedAt: 600,
+          state: 'progress',
+          model: 'claude-haiku-5-5',
+          lastToolName: 'Bash',
+          resultPreview: 'half way',
+        }),
+      ]),
+    );
+    // Claude Code drops the phase, model, prompt and previews (and may drop the label)
+    // from every row of a list too big for one frame.
+    t.apply(
+      notification('w1', 'completed', {
+        run_id: 'r1',
+        workflow_progress: [
+          { type: 'workflow_agent', index: 1, agentId: 'ag1', state: 'done', startedAt: 600 },
+        ],
+      }),
+    );
+    expect(t.get('w1-1')).toMatchObject({
+      status: 'completed',
+      description: 'Build: a1',
+      model: 'claude-haiku-5-5',
+      prompt: 'Do part 1.',
+      lastTool: 'Bash',
+      summary: 'half way',
+    });
+  });
+
+  it('dates a cached agent at its replay and a blocked one at its block, not at first sight', () => {
+    const t = new TaskTracker({ now: () => 9_000 });
+    workflow(t);
+    t.apply(
+      snapshot([
+        // A resumed run replays a finished agent from the earlier run: it takes no time.
+        agent(1, {
+          agentId: 'ag1',
+          state: 'done',
+          cached: true,
+          startedAt: 800,
+          lastProgressAt: 800,
+        }),
+        // The safety check refused it before it started.
+        agent(2, { state: 'error', blocked: true, error: 'blocked', lastProgressAt: 1_200 }),
+      ]),
+    );
+    expect(t.get('w1-1')).toMatchObject({ status: 'completed', startedAt: 800, endedAt: 800 });
+    expect(t.get('w1-2')).toMatchObject({ status: 'failed', startedAt: 1_200, endedAt: 1_200 });
+  });
+
+  describe('a workflow of many agents', () => {
+    const many = (n: number, extra: (i: number) => Record<string, unknown>) =>
+      Array.from({ length: n }, (_, i) => agent(i + 1, extra(i + 1)));
+
+    for (const n of [250, 1_000]) {
+      it(`${n} agents push out no open task nor the workflow, and all end with it`, () => {
+        const c = clock();
+        const t = new TaskTracker(c);
+        t.apply(started('shell', { task_type: 'local_bash', run_id: 'r1' }));
+        for (let i = 0; i < MAX_TASKS - 3; i++) {
+          t.apply(started(`old${i}`, { task_type: 'local_agent' }));
+          t.apply(notification(`old${i}`, 'completed'));
+        }
+        workflow(t);
+        t.apply(snapshot(many(n, () => ({}))));
+        const children = () => t.list().filter((x) => x.parentTaskId === 'w1');
+        expect(t.get('shell')?.status).toBe('running');
+        expect(t.get('w1')?.taskType).toBe('local_workflow');
+        expect(children()).toHaveLength(Math.min(n, MAX_WORKFLOW_AGENTS));
+        // The same list again changes nothing (no agent pushed out and back in).
+        const before = children();
+        t.apply(snapshot(many(n, () => ({}))));
+        expect(children()).toHaveLength(before.length);
+        expect(children().every((x, i) => x === before[i])).toBe(true);
+        // The first half finishes, the rest starts: open agents take finished ones' places.
+        const half = n / 2;
+        c.t = 2_000;
+        t.apply(
+          snapshot(
+            many(n, (i) =>
+              i <= half
+                ? { agentId: `ag${i}`, startedAt: 600, durationMs: 100, state: 'done' }
+                : { agentId: `ag${i}`, startedAt: 900, state: 'progress' },
+            ),
+          ),
+        );
+        expect(children()).toHaveLength(Math.min(n, MAX_WORKFLOW_AGENTS));
+        expect(children().filter(taskRunning)).toHaveLength(
+          Math.min(n - half, MAX_WORKFLOW_AGENTS),
+        );
+        expect(t.get('shell')?.status).toBe('running');
+        expect(t.get('w1')?.status).toBe('running');
+        c.t = 3_000;
+        t.apply(notification('w1', 'completed', { run_id: 'r1' }));
+        expect(
+          t
+            .list()
+            .filter(taskRunning)
+            .map((x) => x.taskId),
+        ).toEqual(['shell']);
+        // New tasks push out the oldest finished ones, not the workflow that lists agents.
+        for (let i = 0; i < 5; i++) t.apply(started(`new${i}`, { task_type: 'local_agent' }));
+        expect(t.get('old0')).toBeUndefined();
+        expect(t.get('w1')).toBeDefined();
+        expect(t.get('shell')).toBeDefined();
+        expect(t.get('new4')).toBeDefined();
+        expect(children()).toHaveLength(Math.min(n, MAX_WORKFLOW_AGENTS));
+      });
+    }
+
+    it('settles an agent whose workflow is no longer tracked', () => {
+      const c = clock();
+      const t = new TaskTracker(c);
+      workflow(t);
+      t.apply(snapshot([agent(1, { agentId: 'ag1', startedAt: 600 })]));
+      // An ambient frame for the workflow's id drops its row.
+      c.t = 4_000;
+      t.apply(started('w1', { ambient: true }));
+      expect(t.get('w1')).toBeUndefined();
+      expect(t.get('w1-1')).toMatchObject({ status: 'unknown', endedAt: 4_000 });
+    });
   });
 });

@@ -54,9 +54,15 @@
   const PROMPT_LINES = 4;
 
   const tasks = $derived(chat.tasks);
-  const agents = $derived(taskRows(tasks.filter((t) => t.kind === 'agent')));
+  /**
+   * Agents, and a workflow (its kind is `other`, as older apps know it), so its
+   * agents sit under it.
+   */
+  const listedWithAgents = (t: ChatTask): boolean =>
+    t.kind === 'agent' || t.taskType === 'local_workflow';
+  const agents = $derived(taskRows(tasks.filter(listedWithAgents)));
   /** Shells, monitors and task types Threadgarden does not know (shown with their raw type). */
-  const processes = $derived(taskRows(tasks.filter((t) => t.kind !== 'agent')));
+  const processes = $derived(taskRows(tasks.filter((t) => !listedWithAgents(t))));
   /** Paused tasks keep the time they had when first seen paused, so they do not tick. */
   const ticking = $derived(tasks.some((t) => !taskEnded(t) && t.status !== 'paused'));
   const pausedFor = new Map<string, number>();
@@ -203,7 +209,7 @@
         {/if}
       </dd>
     {/if}
-    {#if t.kind !== 'agent'}
+    {#if !listedWithAgents(t)}
       {@render field('Command', t.description, true)}
     {/if}
     {@render field('Type', typeLabel(t))}
@@ -243,14 +249,14 @@
 {#snippet row(r: TaskRow)}
   {@const t = r.task}
   {@const open = expanded.has(keyOf(t))}
-  {@const extra = t.kind === 'agent' ? stats(t) : null}
+  {@const extra = listedWithAgents(t) ? stats(t) : null}
   <li class={cn(taskEnded(t) && 'opacity-60')} data-depth={r.depth || undefined}>
     <div
       class="flex w-full items-start gap-1.5 py-1.5 pr-1.5"
       style:padding-left="{0.75 + r.depth * 0.875}rem"
     >
       <span class="pt-[0.1875rem]"><TaskStatusIcon task={t} id="{detailsId(t)}-status" /></span>
-      {#if t.kind === 'agent' && t.toolUseId}
+      {#if listedWithAgents(t) && t.toolUseId}
         {@const toolUseId = t.toolUseId}
         <button
           type="button"

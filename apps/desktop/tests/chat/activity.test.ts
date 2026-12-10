@@ -212,8 +212,10 @@ describe('activity panel', () => {
       });
     const { server, panel } = await renderChat({
       tasks: [
+        // A workflow's kind is `other` on the wire; the app lists it by its type.
         agent({
           taskId: 'w1',
+          kind: 'other',
           toolUseId: 'tu-workflow',
           taskType: 'local_workflow',
           subagentType: undefined,

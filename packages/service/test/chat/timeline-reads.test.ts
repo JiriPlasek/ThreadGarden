@@ -108,6 +108,23 @@ describe('timeline agent activity', () => {
     expect(h.getSubagentMessages).toHaveBeenCalledTimes(3);
   });
 
+  it('two blocks of one agent (a resumed workflow replays it) are each read once', async () => {
+    const h = setup(() => [child(1)]);
+    const replay = agentBlock({ id: 'task:w2-1', startedAt: T + 15 * M, endedAt: T + 15 * M });
+    const both = (): TimelineProjection => ({
+      blocks: [agentBlock(), replay],
+      items: new Map(),
+      agents: new Map([
+        ['agent:call', 'agent-one'],
+        ['task:w2-1', 'agent-one'],
+      ]),
+    });
+    await h.activity(both());
+    expect(h.getSubagentMessages).toHaveBeenCalledTimes(2);
+    for (const r of ['r2', 'r3', 'r4']) await h.activity(both(), r);
+    expect(h.getSubagentMessages).toHaveBeenCalledTimes(2);
+  });
+
   it('reads a running agent at most once a minute', async () => {
     const h = setup(() => [child(1)]);
     const running = () => projection(agentBlock({ status: 'running', endedAt: undefined }));

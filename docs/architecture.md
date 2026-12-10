@@ -391,14 +391,20 @@ started the task, else from the `message.model` of the subagent's streamed
 messages (`parent_tool_use_id`), remembered per tool use id because they
 arrive around the task frames in either order. The prompt, spawn depth and
 workflow name come from `task_started`. A workflow (`local_workflow`) is
-listed with the agents and keeps its Stop. Its agents have no task frames: the
+listed with the agents and keeps its Stop; its kind stays `other` on the wire,
+so an older app still shows that Stop, and the app groups it by its type. Its
+agents have no task frames: the
 workflow's own `task_progress` and `task_notification` carry
 `workflow_progress` (its agents, with label, phase, state and agent id) and
 `workflow_agent_tool_calls`. Neither field is in the SDK's types; both were
 read from Claude Code 2.1.341. Each agent becomes a task
 `<workflow's id>-<index>` under the workflow, with `agentId` naming its
-transcript, so the Timeline shows it as a block too. When the workflow ends, its
-agents still open end with it. The UI orders each section (not
+transcript, so the Timeline shows it as a block once it started. An agent cut
+off by the run's end, or skipped, is stopped; a list too big for one frame comes
+with cut-down rows, which keep what earlier rows said. Up to 500 agents of
+workflows are kept apart from the 200 other tasks, finished ones making room for
+open ones, and the bound never drops an open task or a workflow that still lists
+agents. When the workflow ends, its agents still open end with it. The UI orders each section (not
 ended first, then by end time), nests tasks under their `parentTaskId` and
 shows the panel, or the Files panel in its place, as each chat chose
 (editor follow-ups §1). The choice is stored per chat with its tabs (the

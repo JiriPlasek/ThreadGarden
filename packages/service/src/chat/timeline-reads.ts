@@ -269,7 +269,8 @@ export const createTimelineReads = (deps: TimelineReadsDeps) => {
           )
         )
           continue;
-        const key = `${sessionId}\n${agentId}`;
+        // Per block too: a resumed workflow's replayed agent is a second block of one agent.
+        const key = `${sessionId}\n${agentId}\n${block.id}`;
         keys.set(block.id, key);
         const open = mayChange(block);
         const signature = !open

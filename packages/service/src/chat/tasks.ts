@@ -39,17 +39,17 @@
  * frames arrive in either order, so what they said is remembered per tool use
  * id (bounded) and applied whenever a task names that id.
  *
- * Workflows (`local_workflow`) are listed with the agents. Their agents have no
- * task frames; the workflow's own frames list them (`workflowAgents`), and each
- * becomes an agent task under it. When the workflow ends, its agents still open
- * end with it.
+ * Workflows (`local_workflow`, kind `other`) are listed with the agents by the
+ * app. Their agents have no task frames; the workflow's own frames list them
+ * (`workflowAgents`), and each becomes an agent task under it. When the
+ * workflow ends, its agents still open end with it.
  *
  * Ambient tasks (`ambient: true`: housekeeping and live-update watchers, which
  * the SDK says hosts should exclude from activity indicators) are never listed.
  *
  * Times come from the injected clock (`startedAt` when the task is first seen,
  * `endedAt` when it ends); the UI ticks the elapsed time live. At most `max`
- * tasks are kept, dropping the oldest finished task first. Unknown task types
+ * tasks are kept, dropping the oldest finished task (`put`). Unknown task types
  * and statuses get generic handling, never a throw.
  */
 import type { ChatTask, ChatTaskKind, ChatTaskStatus } from '@threadgarden/protocol';
@@ -74,17 +74,25 @@ const nonEmpty = (v: unknown): string | undefined =>
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
-/** The `task_type` of a workflow: listed with the agents, its own agents under it. */
+/**
+ * The `task_type` of a workflow: the app lists it with the agents, its own
+ * agents under it. Its kind stays `other`, as before, so that an older app on
+ * the same protocol still shows its Stop button.
+ */
 export const WORKFLOW = 'local_workflow';
 /** The `taskType` Threadgarden gives an agent of a workflow (they have no task frames). */
 export const WORKFLOW_AGENT = 'workflow_agent';
+/**
+ * At most this many agents of workflows are kept, apart from `MAX_TASKS`:
+ * finished ones make room for open ones.
+ */
+export const MAX_WORKFLOW_AGENTS = 500;
 
-/** `task_type`s of agents (the CLI's full list also has MCP tasks and housekeeping). */
+/** `task_type`s of agents (the CLI's full list also has workflows, MCP tasks and housekeeping). */
 const AGENT_TYPES: ReadonlySet<string> = new Set([
   'local_agent',
   'remote_agent',
   'in_process_teammate',
-  WORKFLOW,
 ]);
 /** Tools whose call starts a subagent (`Task` is the name older CLIs use). */
 const AGENT_TOOLS: ReadonlySet<string> = new Set(['Agent', 'Task']);
@@ -139,22 +147,31 @@ export const notificationStatus = (raw: unknown): MappedStatus =>
     ? { status: raw }
     : unknownStatus(raw);
 
-/** A workflow agent's `state` → task status; `start` is also the state of a queued agent. */
-const workflowAgentStatus = (raw: unknown, started: boolean): MappedStatus => {
+/**
+ * A workflow agent's `state` → task status; `start` is also the state of a
+ * queued agent. An agent cut off by its run's end (`endedWithRun`) or skipped
+ * has the `error` state too, but it did not fail: it stopped.
+ */
+const workflowAgentStatus = (a: Rec, started: boolean): MappedStatus => {
+  const raw = a.state;
   if (raw === 'start' || raw === 'progress') return { status: started ? 'running' : 'pending' };
   if (raw === 'done') return { status: 'completed' };
+  if (a.endedWithRun !== undefined || a.skipped === true) return { status: 'stopped' };
   if (raw === 'error') return { status: 'failed' };
   return unknownStatus(raw);
 };
 
 /**
- * One agent entry of a workflow's agent list (`workflow_progress` while it
- * runs, `workflowProgress` in its saved run) as the agent task
- * `<workflow's id>-<index>` under the workflow; undefined for anything else.
- * `prev` is that task as the last list made it; `now` dates an end the entry
- * gives no time for.
+ * One agent entry of a workflow's agent list (`workflow_progress`) as the
+ * agent task `<workflow's id>-<index>` under the workflow; undefined for
+ * anything else. `prev` is that task as the last list made it; `now` dates an
+ * end the entry gives no time for.
+ *
+ * A list too big for one frame (over 40 KB) comes with its rows cut down: no
+ * phase title, model, prompt or previews, maybe no label. What `prev` said of
+ * those stands.
  */
-export const workflowAgentTask = (
+const workflowAgentTask = (
   workflowId: string,
   a: unknown,
   prev: ChatTask | undefined,
@@ -163,44 +180,61 @@ export const workflowAgentTask = (
   if (!isRec(a) || a.type !== 'workflow_agent') return undefined;
   const index = num(a.index);
   if (index === undefined) return undefined;
-  const startedAt = num(a.startedAt);
-  const s = workflowAgentStatus(a.state, startedAt !== undefined);
+  const started = num(a.startedAt);
+  const s = workflowAgentStatus(a, started !== undefined);
   const durationMs = num(a.durationMs);
-  const label = nonEmpty(a.label) ?? `Agent ${index}`;
+  const label = nonEmpty(a.label);
   const phase = nonEmpty(a.phaseTitle);
+  const name = label ?? `Agent ${index}`;
+  const description =
+    prev !== undefined && (label === undefined || phase === undefined)
+      ? prev.description
+      : phase
+        ? `${phase}: ${name}`
+        : name;
+  const ended = ENDED.has(s.status);
+  // A cached agent (a resumed run replaying one that finished before) took no time
+  // in this run; a blocked or skipped one never started: it ended when it was refused.
+  const endedAt = !ended
+    ? undefined
+    : started !== undefined && durationMs !== undefined
+      ? started + durationMs
+      : a.cached === true && started !== undefined
+        ? started
+        : started === undefined
+          ? (num(a.lastProgressAt) ?? prev?.endedAt ?? now)
+          : (prev?.endedAt ?? now);
   const fields: Record<string, unknown> = {
     agentId: nonEmpty(a.agentId),
     rawStatus: s.rawStatus,
-    endedAt: !ENDED.has(s.status)
-      ? undefined
-      : startedAt !== undefined && durationMs !== undefined
-        ? startedAt + durationMs
-        : (prev?.endedAt ?? now),
+    endedAt,
     // Counts come at the agent's end; until then the last tool call count stands.
     tokens: num(a.tokens) ?? prev?.tokens,
     toolUses: num(a.toolCalls) ?? prev?.toolUses,
     durationMs,
-    lastTool: nonEmpty(a.lastToolName),
-    summary: nonEmpty(a.resultPreview),
+    lastTool: nonEmpty(a.lastToolName) ?? prev?.lastTool,
+    summary: nonEmpty(a.resultPreview) ?? prev?.summary,
     error: nonEmpty(a.error),
-    model: nonEmpty(a.model),
-    prompt: clampPrompt(a.promptPreview),
+    model: nonEmpty(a.model) ?? prev?.model,
+    prompt: clampPrompt(a.promptPreview) ?? prev?.prompt,
   };
   return {
     taskId: `${workflowId}-${index}`,
     kind: 'agent',
     taskType: WORKFLOW_AGENT,
-    description: phase ? `${phase}: ${label}` : label,
+    description,
     status: s.status,
     backgrounded: true,
     parentTaskId: workflowId,
-    startedAt: startedAt ?? num(a.queuedAt) ?? prev?.startedAt ?? now,
+    // A queued agent counts from its queueing; one that never started, from its end.
+    startedAt:
+      started ?? (ended ? endedAt : undefined) ?? num(a.queuedAt) ?? prev?.startedAt ?? now,
     ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
   } as ChatTask;
 };
 
 /** How an agent still open when its workflow ended ends: stopped with it, else unknown. */
-export const workflowAgentEnd = (workflow: ChatTask): ChatTaskStatus =>
+const workflowAgentEnd = (workflow: ChatTask): ChatTaskStatus =>
   workflow.status === 'stopped' ? 'stopped' : 'unknown';
 
 const ENDED: ReadonlySet<ChatTaskStatus> = new Set(['completed', 'failed', 'stopped']);
@@ -261,6 +295,8 @@ export type TaskTrackerOptions = { now: () => number; max?: number };
 
 export class TaskTracker {
   private readonly entries = new Map<string, Entry>();
+  /** The ids of the tracked agents of workflows (bounded apart, `MAX_WORKFLOW_AGENTS`). */
+  private readonly children = new Set<string>();
   private readonly ambient = new Set<string>();
   /** Agent call `tool_use` id → what its messages said about the model. */
   private readonly models = new Map<string, ModelSeen>();
@@ -288,6 +324,7 @@ export class TaskTracker {
   clear(): boolean {
     const had = this.entries.size > 0;
     this.entries.clear();
+    this.children.clear();
     this.ambient.clear();
     this.models.clear();
     return had;
@@ -714,22 +751,62 @@ export class TaskTracker {
       const oldest = this.ambient.values().next().value;
       if (oldest !== undefined) this.ambient.delete(oldest);
     }
+    const had = this.drop(id);
+    if (had) this.settleOrphans();
+    return had;
+  }
+
+  private drop(id: string): boolean {
+    this.children.delete(id);
     return this.entries.delete(id);
   }
 
+  /**
+   * Tracks `e`. The bound (`max`) drops the oldest finished task, never an open
+   * one, nor a workflow that still lists agents; past it, open tasks are kept
+   * anyway. Agents of workflows are bounded apart (`MAX_WORKFLOW_AGENTS`): a
+   * new open one takes the place of the oldest finished one; one that finds no
+   * room is not tracked (yet), so it never shows as running after it ended.
+   */
   private put(id: string, e: Entry): void {
-    this.entries.set(id, e);
-    while (this.entries.size > this.max) {
-      let drop: string | undefined;
-      for (const [key, x] of this.entries) {
-        if (key !== id && isFinished(x.task)) {
-          drop = key;
+    const child = e.task.taskType === WORKFLOW_AGENT;
+    if (child && !this.children.has(id) && this.children.size >= MAX_WORKFLOW_AGENTS) {
+      if (isFinished(e.task)) return;
+      let room: string | undefined;
+      for (const c of this.children) {
+        if (isFinished(this.entries.get(c)!.task)) {
+          room = c;
           break;
         }
       }
-      drop ??= this.entries.keys().next().value;
-      if (drop === undefined) break;
-      this.entries.delete(drop);
+      if (room === undefined) return;
+      this.drop(room);
+    }
+    this.entries.set(id, e);
+    if (child) this.children.add(id);
+    else this.children.delete(id);
+    if (this.entries.size - this.children.size <= this.max) return;
+    const parents = new Set<string | undefined>();
+    for (const c of this.children) parents.add(this.entries.get(c)!.task.parentTaskId);
+    let dropped = false;
+    for (const [key, x] of this.entries) {
+      if (this.entries.size - this.children.size <= this.max) break;
+      if (key === id || this.children.has(key) || !isFinished(x.task) || parents.has(key)) continue;
+      this.drop(key);
+      dropped = true;
+    }
+    if (dropped) this.settleOrphans();
+  }
+
+  /** Ends the open agents of workflows no longer tracked (they would show as running forever). */
+  private settleOrphans(): void {
+    for (const c of this.children) {
+      const e = this.entries.get(c)!;
+      const parent = this.entries.get(e.task.parentTaskId ?? '');
+      if (isFinished(e.task) || parent?.task.taskType === WORKFLOW) continue;
+      const t = this.edit(e);
+      this.setStatus(t, { status: 'unknown' });
+      t.endedAt = this.opts.now();
     }
   }
 }
