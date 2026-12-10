@@ -22,12 +22,13 @@ import type { LiveRegistry } from '../chat/live-session.js';
 import type { SDKSessionInfo } from '../sdk/adapter.js';
 import {
   ensureMachineAddresses,
+  ensureReplyStats,
   ensureSidebarOrder,
   ensureStatsTotals,
   migrate,
   SORT_AT_AHEAD_MS,
 } from './migrations.js';
-import { localDay, type SessionStats } from './stats.js';
+import { localDay, type DayModelStats, type ReplyTokens, type SessionStats } from './stats.js';
 
 const DraftImagesSchema = z.array(ImageRefSchema);
 
@@ -140,11 +141,16 @@ export const STATS_TABLES = [
   'stats_hours',
   'stats_tools',
   'stats_agents',
+  'stats_replies',
+  'stats_subagents',
   'stats_all_days',
   'stats_all_hours',
   'stats_all_tools',
   'stats_all_agents',
 ] as const;
+
+/** The state a transcript of a chat was last read in, and when (`stats_subagents`). */
+export type TranscriptMark = { revision: string; readAt: number };
 
 /** FTS rows hold at most this many characters, so one insert never blocks long. */
 export const FTS_CHUNK_CHARS = 32 * 1024;
@@ -166,6 +172,20 @@ export const chunkText = (text: string, size = FTS_CHUNK_CHARS): string[] => {
   }
   return out;
 };
+
+const NO_TOKENS = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  cacheCreation1hTokens: 0,
+};
+
+const totalOf = (days: readonly DayModelStats[]): number =>
+  days.reduce(
+    (n, d) => n + d.inputTokens + d.outputTokens + d.cacheReadTokens + d.cacheCreationTokens,
+    0,
+  );
 
 type Row = Record<string, unknown>;
 
@@ -679,10 +699,11 @@ export class Db implements LiveRegistry {
   // One session's statistics (`history/stats.ts`) are replaced as a whole, in
   // one transaction, so a query never sees half of them. The `stats_all_*`
   // sums lose the session's old figures and gain its new ones in the same
-  // transaction.
+  // transaction. Its replies (`stats_replies`) are only ever added to: the
+  // days' tokens are summed from all of them.
 
-  /** Replaces the session's statistics and marks them gathered at `version`. */
   /**
+   * Replaces the session's statistics and marks them gathered at `version`.
    * Also raises the chat's `sortAt` to its last user message (one typed in a
    * terminal, say) and, when `settled` (no turn of it runs anywhere we know
    * of), to the reply that ended its last turn: a handoff Threadgarden did not
@@ -702,10 +723,9 @@ export class Db implements LiveRegistry {
       const last = stats.lastAt;
       const messages = stats.days.reduce((n, d) => n + d.userMessages + d.assistantMessages, 0);
       // The chat lists show this total; kept here so they never sum `stats_days`.
-      const totalTokens = stats.days.reduce(
-        (n, d) => n + d.inputTokens + d.outputTokens + d.cacheReadTokens + d.cacheCreationTokens,
-        0,
-      );
+      if (stats.replies) this.keepReplies(sessionId, stats.replies);
+      const days = stats.replies ? this.withReplyTokens(sessionId, stats.days) : stats.days;
+      const totalTokens = totalOf(days);
       this.raw
         .prepare(
           `INSERT INTO stats_sessions (session_id, version, first_at, last_at, first_day,
@@ -726,24 +746,7 @@ export class Db implements LiveRegistry {
           messages,
           totalTokens,
         );
-      const day = this.raw.prepare(
-        `INSERT INTO stats_days (session_id, day, model, user_messages, assistant_messages,
-           input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      for (const d of stats.days) {
-        day.run(
-          sessionId,
-          d.day,
-          d.model,
-          d.userMessages,
-          d.assistantMessages,
-          d.inputTokens,
-          d.outputTokens,
-          d.cacheReadTokens,
-          d.cacheCreationTokens,
-        );
-      }
+      this.insertDays(sessionId, days);
       const hour = this.raw.prepare(
         'INSERT INTO stats_hours (session_id, day, hour, messages) VALUES (?, ?, ?, ?)',
       );
@@ -764,6 +767,207 @@ export class Db implements LiveRegistry {
       ).run(sessionId, last);
     });
     return moved;
+  }
+
+  /**
+   * Adds replies read in the background (a subagent's, ones from before a
+   * compaction) to the session's tokens; its messages, hours, tools and
+   * `sortAt` stay. `marks` says which transcripts they came from, `version`
+   * that the statistics are now complete. True when the tokens changed. Many
+   * replies come in parts (`keepReplies`), the last one here.
+   */
+  addReplies(
+    sessionId: string,
+    replies: readonly ReplyTokens[],
+    o: { version?: number; marks?: ReadonlyMap<string, TranscriptMark> } = {},
+  ): boolean {
+    let changed = false;
+    this.inTransaction(() => {
+      const before = this.stmt('SELECT total_tokens FROM stats_sessions WHERE session_id = ?').get(
+        sessionId,
+      );
+      if (!before) return; // deleted meanwhile
+      const added = this.keepReplies(sessionId, replies);
+      for (const [agentId, mark] of o.marks ?? []) {
+        this.stmt(
+          `INSERT INTO stats_subagents (session_id, agent_id, revision, read_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(session_id, agent_id) DO UPDATE SET revision = excluded.revision,
+             read_at = excluded.read_at`,
+        ).run(sessionId, agentId, mark.revision, mark.readAt);
+      }
+      if (o.version !== undefined) {
+        this.stmt('UPDATE stats_sessions SET version = ? WHERE session_id = ?').run(
+          o.version,
+          sessionId,
+        );
+      }
+      if (replies.length === 0 && o.version === undefined) return; // only marks
+      const days = this.withReplyTokens(sessionId, this.messageDays(sessionId));
+      const total = totalOf(days);
+      changed = added || total !== before.total_tokens;
+      this.sumDays(sessionId, -1);
+      this.stmt('DELETE FROM stats_days WHERE session_id = ?').run(sessionId);
+      this.insertDays(sessionId, days);
+      this.sumDays(sessionId, 1);
+      this.stmt('UPDATE stats_sessions SET total_tokens = ? WHERE session_id = ?').run(
+        total,
+        sessionId,
+      );
+    });
+    return changed;
+  }
+
+  /** The version the session's statistics were gathered at; 0 without any. */
+  statsVersion(sessionId: string): number {
+    const r = this.stmt('SELECT version FROM stats_sessions WHERE session_id = ?').get(sessionId);
+    return Number(r?.version ?? 0);
+  }
+
+  /** The state each transcript of the session was last read in, by agent id (`''`: the main one). */
+  transcriptMarks(sessionId: string): Map<string, TranscriptMark> {
+    return new Map(
+      this.stmt('SELECT agent_id, revision, read_at FROM stats_subagents WHERE session_id = ?')
+        .all(sessionId)
+        .map((r) => [
+          r.agent_id as string,
+          { revision: r.revision as string, readAt: Number(r.read_at) },
+        ]),
+    );
+  }
+
+  /** The session's tokens per model, over all its days. */
+  modelTokens(sessionId: string): {
+    model: string;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheCreation: number;
+    cacheCreation1h: number;
+  }[] {
+    return this.stmt(
+      `SELECT model, SUM(input_tokens) AS input, SUM(output_tokens) AS output,
+         SUM(cache_read_tokens) AS cache_read, SUM(cache_creation_tokens) AS cache_creation,
+         SUM(cache_creation_1h_tokens) AS cache_creation_1h
+       FROM stats_days WHERE session_id = ? AND model <> '' GROUP BY model ORDER BY model`,
+    )
+      .all(sessionId)
+      .map((r) => ({
+        model: r.model as string,
+        input: Number(r.input),
+        output: Number(r.output),
+        cacheRead: Number(r.cache_read),
+        cacheCreation: Number(r.cache_creation),
+        cacheCreation1h: Number(r.cache_creation_1h),
+      }));
+  }
+
+  /**
+   * Keeps each reply under its message id. One already known keeps its day and
+   * model and takes the more complete usage. True when anything was new. The
+   * days follow with the next `addReplies` or `replaceStats`.
+   */
+  keepReplies(sessionId: string, replies: readonly ReplyTokens[]): boolean {
+    const keep = this.stmt(
+      `INSERT INTO stats_replies (session_id, reply_id, day, model, input_tokens, output_tokens,
+         cache_read_tokens, cache_creation_tokens, cache_creation_1h_tokens)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id, reply_id) DO UPDATE SET input_tokens = excluded.input_tokens,
+         output_tokens = excluded.output_tokens, cache_read_tokens = excluded.cache_read_tokens,
+         cache_creation_tokens = excluded.cache_creation_tokens,
+         cache_creation_1h_tokens = excluded.cache_creation_1h_tokens
+       WHERE excluded.output_tokens >= output_tokens
+         AND (excluded.output_tokens, excluded.input_tokens, excluded.cache_read_tokens,
+           excluded.cache_creation_tokens, excluded.cache_creation_1h_tokens)
+         <> (output_tokens, input_tokens, cache_read_tokens, cache_creation_tokens,
+           cache_creation_1h_tokens)`,
+    );
+    let changed = false;
+    for (const r of replies) {
+      const { changes } = keep.run(
+        sessionId,
+        r.id,
+        r.day,
+        r.model,
+        r.inputTokens,
+        r.outputTokens,
+        r.cacheReadTokens,
+        r.cacheCreationTokens,
+        r.cacheCreation1hTokens,
+      );
+      if (Number(changes) > 0) changed = true;
+    }
+    return changed;
+  }
+
+  /** `days`' messages, with the tokens of every reply the session is known to have. */
+  private withReplyTokens(sessionId: string, days: readonly DayModelStats[]): DayModelStats[] {
+    const out = new Map<string, DayModelStats>();
+    const at = (day: string, model: string): DayModelStats => {
+      const key = `${day}\u0000${model}`;
+      let d = out.get(key);
+      if (!d)
+        out.set(key, (d = { day, model, userMessages: 0, assistantMessages: 0, ...NO_TOKENS }));
+      return d;
+    };
+    for (const d of days) {
+      if (d.userMessages + d.assistantMessages === 0) continue;
+      const row = at(d.day, d.model);
+      row.userMessages += d.userMessages;
+      row.assistantMessages += d.assistantMessages;
+    }
+    for (const r of this.stmt(
+      `SELECT day, model, SUM(input_tokens) AS input, SUM(output_tokens) AS output,
+         SUM(cache_read_tokens) AS cache_read, SUM(cache_creation_tokens) AS cache_creation,
+         SUM(cache_creation_1h_tokens) AS cache_creation_1h
+       FROM stats_replies WHERE session_id = ? GROUP BY day, model`,
+    ).all(sessionId)) {
+      Object.assign(at(r.day as string, r.model as string), {
+        inputTokens: Number(r.input),
+        outputTokens: Number(r.output),
+        cacheReadTokens: Number(r.cache_read),
+        cacheCreationTokens: Number(r.cache_creation),
+        cacheCreation1hTokens: Number(r.cache_creation_1h),
+      });
+    }
+    return [...out.values()];
+  }
+
+  /** The session's stored messages per day and model, without tokens. */
+  private messageDays(sessionId: string): DayModelStats[] {
+    return this.stmt(
+      'SELECT day, model, user_messages, assistant_messages FROM stats_days WHERE session_id = ?',
+    )
+      .all(sessionId)
+      .map((r) => ({
+        day: r.day as string,
+        model: r.model as string,
+        userMessages: Number(r.user_messages),
+        assistantMessages: Number(r.assistant_messages),
+        ...NO_TOKENS,
+      }));
+  }
+
+  private insertDays(sessionId: string, days: readonly DayModelStats[]): void {
+    const day = this.stmt(
+      `INSERT INTO stats_days (session_id, day, model, user_messages, assistant_messages,
+         input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+         cache_creation_1h_tokens)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const d of days) {
+      day.run(
+        sessionId,
+        d.day,
+        d.model,
+        d.userMessages,
+        d.assistantMessages,
+        d.inputTokens,
+        d.outputTokens,
+        d.cacheReadTokens,
+        d.cacheCreationTokens,
+        d.cacheCreation1hTokens ?? 0,
+      );
+    }
   }
 
   /**
@@ -810,18 +1014,7 @@ export class Db implements LiveRegistry {
   private sumStats(sessionId: string, sign: 1 | -1): void {
     const s = sign === 1 ? '' : '-';
     const run = (sql: string) => this.raw.prepare(sql).run(sessionId);
-    run(
-      `INSERT INTO stats_all_days (day, model, messages, input_tokens, output_tokens,
-         cache_read_tokens, cache_creation_tokens)
-       SELECT day, model, ${s}(user_messages + assistant_messages), ${s}input_tokens,
-         ${s}output_tokens, ${s}cache_read_tokens, ${s}cache_creation_tokens
-       FROM stats_days WHERE session_id = ?
-       ON CONFLICT(day, model) DO UPDATE SET messages = messages + excluded.messages,
-         input_tokens = input_tokens + excluded.input_tokens,
-         output_tokens = output_tokens + excluded.output_tokens,
-         cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-         cache_creation_tokens = cache_creation_tokens + excluded.cache_creation_tokens`,
-    );
+    this.sumDays(sessionId, sign);
     run(
       `INSERT INTO stats_all_hours (day, hour, messages)
        SELECT day, hour, ${s}messages FROM stats_hours WHERE session_id = ?
@@ -837,6 +1030,23 @@ export class Db implements LiveRegistry {
        SELECT day, agent_type, ${s}calls FROM stats_agents WHERE session_id = ?
        ON CONFLICT(day, agent_type) DO UPDATE SET calls = calls + excluded.calls`,
     );
+  }
+
+  /** `sumStats` for the days (the 1-hour cache writes: triggers, `ensureReplyStats`). */
+  private sumDays(sessionId: string, sign: 1 | -1): void {
+    const s = sign === 1 ? '' : '-';
+    this.stmt(
+      `INSERT INTO stats_all_days (day, model, messages, input_tokens, output_tokens,
+         cache_read_tokens, cache_creation_tokens)
+       SELECT day, model, ${s}(user_messages + assistant_messages), ${s}input_tokens,
+         ${s}output_tokens, ${s}cache_read_tokens, ${s}cache_creation_tokens
+       FROM stats_days WHERE session_id = ?
+       ON CONFLICT(day, model) DO UPDATE SET messages = messages + excluded.messages,
+         input_tokens = input_tokens + excluded.input_tokens,
+         output_tokens = output_tokens + excluded.output_tokens,
+         cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+         cache_creation_tokens = cache_creation_tokens + excluded.cache_creation_tokens`,
+    ).run(sessionId);
   }
 
   // --- removal ----------------------------------------------------------------
@@ -866,6 +1076,8 @@ export class Db implements LiveRegistry {
       this.deleteFtsRowids(this.ftsRows(sessionId).map((r) => r.rowid));
       this.deleteStatsRows(sessionId);
       this.raw.prepare('DELETE FROM stats_sessions WHERE session_id = ?').run(sessionId);
+      this.raw.prepare('DELETE FROM stats_replies WHERE session_id = ?').run(sessionId);
+      this.raw.prepare('DELETE FROM stats_subagents WHERE session_id = ?').run(sessionId);
       // Files in a chat: its start commit and its files' baselines.
       this.raw.prepare('DELETE FROM file_starts WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM file_baselines WHERE session_id = ?').run(sessionId);
@@ -1267,7 +1479,7 @@ export class Db implements LiveRegistry {
   }
 
   /** Runs `fn` in one transaction (rolled back if it throws). */
-  private inTransaction(fn: () => void): void {
+  inTransaction(fn: () => void): void {
     this.raw.exec('BEGIN');
     try {
       fn();
@@ -1555,6 +1767,16 @@ export class Db implements LiveRegistry {
       .map((r) => r.entry as string);
   }
 
+  /** How far each subpath of the chat's store goes: changes with every append. */
+  storeRevisions(sessionId: string): { subpath: string; revision: string }[] {
+    return this.raw
+      .prepare(
+        'SELECT subpath, MAX(seq) AS seq FROM store_entries WHERE session_id = ? GROUP BY subpath',
+      )
+      .all(sessionId)
+      .map((r) => ({ subpath: r.subpath as string, revision: `seq:${Number(r.seq)}` }));
+  }
+
   /** The subpaths of a session that hold entries ('' is the main transcript), sorted. */
   storeSubpaths(sessionId: string): string[] {
     return this.raw
@@ -1707,5 +1929,6 @@ export const openDb = (path: string): Db => {
   ensureStatsTotals(raw);
   ensureSidebarOrder(raw);
   ensureMachineAddresses(raw);
+  ensureReplyStats(raw);
   return new Db(raw);
 };

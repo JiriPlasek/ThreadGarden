@@ -2,7 +2,7 @@
  * v1.3 analytics (design §4): `analytics.get`, aggregated in SQL over the
  * per-session statistics the indexer stores (`history/stats.ts`). Ranges
  * end today and are made of local calendar days; "all time" starts at the
- * first day with statistics and, past 120 days, is bucketed by week.
+ * first day with a message or a reply's tokens and, past 120 days, is bucketed by week.
  */
 import type { Analytics, AnalyticsRange } from '@threadgarden/protocol';
 import { baseName, titleFor, UNTITLED_TITLE } from './catalog.js';
@@ -92,7 +92,8 @@ const sources = (one: boolean) =>
   one
     ? {
         days: `(SELECT day, model, user_messages + assistant_messages AS messages, input_tokens,
-            output_tokens, cache_read_tokens, cache_creation_tokens, session_id FROM stats_days)`,
+            output_tokens, cache_read_tokens, cache_creation_tokens, cache_creation_1h_tokens,
+            session_id FROM stats_days)`,
         hours: 'stats_hours',
         tools: 'stats_tools',
         agents: 'stats_agents',
@@ -123,8 +124,9 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
   if (q.range === 'all') {
     const first = raw
       .prepare(
-        `SELECT MIN(d.first_day) AS day FROM stats_sessions d
-         WHERE d.first_day <= ? AND d.messages > 0 ${project}`,
+        `SELECT MIN(d.day) AS day FROM ${src.days} d
+         WHERE d.day <= ? AND (d.messages > 0 OR d.input_tokens > 0 OR d.output_tokens > 0
+           OR d.cache_read_tokens > 0 OR d.cache_creation_tokens > 0) ${project}`,
       )
       .get(to, ...projectParams)?.day as string | null | undefined;
     from = first ?? to;
@@ -158,7 +160,8 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
     `SELECT d.day AS day, d.model AS model, ${src.sum('messages')} AS messages,
        ${src.sum('input_tokens')} AS input, ${src.sum('output_tokens')} AS output,
        ${src.sum('cache_read_tokens')} AS cache_read,
-       ${src.sum('cache_creation_tokens')} AS cache_creation
+       ${src.sum('cache_creation_tokens')} AS cache_creation,
+       ${src.sum('cache_creation_1h_tokens')} AS cache_creation_1h
      FROM ${src.days} d WHERE ${where} ${src.group}`,
   );
   const activity = keys.map((day) => ({ day, messages: 0, chatsStarted: 0 }));
@@ -196,6 +199,7 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
       output: num(r.output),
       cacheRead: num(r.cache_read),
       cacheCreation: num(r.cache_creation),
+      cacheCreation1h: num(r.cache_creation_1h),
     };
     const rowTokens = counts.input + counts.output + counts.cacheRead + counts.cacheCreation;
     allTokens += rowTokens;

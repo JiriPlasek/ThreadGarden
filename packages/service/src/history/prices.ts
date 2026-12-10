@@ -1,9 +1,8 @@
 /**
- * API list prices for a rough cost estimate in Analytics: USD per million
+ * API list prices for a rough cost estimate in Analytics and the chat header: USD per million
  * tokens. Rough on purpose: no long-context, batch, regional or fast-mode
- * prices; cache writes at the shortest cache's price (Anthropic's 5-minute,
- * OpenAI's 30-minute); Claude Haiku 5.5 at its prices for prompts up to
- * 100,000 tokens.
+ * prices; OpenAI's cache writes at its 30-minute cache's price; Claude
+ * Haiku 5.5 at its prices for prompts up to 100,000 tokens.
  *
  * Sources, looked up on `PRICES_CHECKED`:
  * - Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
@@ -12,11 +11,22 @@
  *
  * A model missing here still counts its tokens; it stays out of the dollars.
  */
-export const PRICES_CHECKED = '2026-11-21';
+export const PRICES_CHECKED = '2026-12-10';
 
+/** `cacheWrite`: the shortest cache's price (Anthropic's 5-minute). */
 export type ModelPrice = { input: number; output: number; cacheWrite: number; cacheRead: number };
 
-type TokenCounts = { input: number; output: number; cacheRead: number; cacheCreation: number };
+/** A 1-hour cache write costs this many times the input price, on every Claude model. */
+const WRITE_1H = 2;
+
+type TokenCounts = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  /** Every cache write, the 1-hour ones included. */
+  cacheCreation: number;
+  cacheCreation1h?: number;
+};
 
 const p = (input: number, cacheWrite: number, cacheRead: number, output: number): ModelPrice => ({
   input,
@@ -46,7 +56,7 @@ const TABLE: [string[], ModelPrice][] = [
   [['gpt-6-astra'], p(10, 12.5, 1, 50)],
   [['gpt-6-sol'], p(2, 2.5, 0.2, 10)],
   [['gpt-6-luna'], p(0.1, 0.125, 0.01, 0.5)],
-  [['gpt-5.6-sol'], p(4, 5, 0.4, 20)],
+  [['gpt-5.6-sol'], p(5, 6.25, 0.5, 30)],
   [['gpt-5.6-terra'], p(2, 2.5, 0.2, 12)],
   [['gpt-5.6-luna'], p(0.2, 0.25, 0.02, 1.2)],
 ];
@@ -64,11 +74,32 @@ export const priceOf = (model: string): ModelPrice | undefined =>
 export const costOf = (model: string, t: TokenCounts): number | undefined => {
   const price = priceOf(model);
   if (!price) return undefined;
+  const hour = Math.min(t.cacheCreation, t.cacheCreation1h ?? 0);
   return (
     (t.input * price.input +
       t.output * price.output +
       t.cacheRead * price.cacheRead +
-      t.cacheCreation * price.cacheWrite) /
+      (t.cacheCreation - hour) * price.cacheWrite +
+      hour * price.input * WRITE_1H) /
     1_000_000
   );
+};
+
+/**
+ * A chat's estimated cost over its models' tokens: the priced ones summed, the
+ * others named. Undefined when no model with tokens has a price.
+ */
+export const estimateOf = (
+  models: readonly (TokenCounts & { model: string })[],
+): { usd: number; unpricedModels?: string[] } | undefined => {
+  let usd: number | undefined;
+  const unpriced: string[] = [];
+  for (const t of models) {
+    if (t.input + t.output + t.cacheRead + t.cacheCreation === 0) continue;
+    const cost = costOf(t.model, t);
+    if (cost === undefined) unpriced.push(t.model);
+    else usd = (usd ?? 0) + cost;
+  }
+  if (usd === undefined) return undefined;
+  return { usd, ...(unpriced.length > 0 ? { unpricedModels: unpriced } : {}) };
 };

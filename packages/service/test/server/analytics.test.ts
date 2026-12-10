@@ -64,7 +64,7 @@ describe('analytics.get', () => {
     const total = [...adapter.sessions.values()].reduce((n, s) => n + s.messages.length, 0);
     const r: Any = await eventually<Any>(async () => {
       const a = await c.call<Any>('analytics.get', { range: '30d' });
-      return a.kpis.messages === total ? a : null;
+      return a.kpis.messages === total && a.pending === 0 ? a : null;
     });
     expect(r.kpis.chats).toBe(SESSIONS);
     expect(r.activity).toHaveLength(30);

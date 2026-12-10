@@ -14,7 +14,9 @@ import {
 import type { ExternalSession } from '../external/poller.js';
 import { externalStatus } from '../external/resume-safety.js';
 import { ServiceError } from '../errors.js';
+import { STATS_VERSION } from './stats.js';
 import type { BucketState, Db, SessionFilter, SessionRow } from './db.js';
+import { estimateOf } from './prices.js';
 import { defaultGitCommonDir, projectIdFor, type GitCommonDir } from './projects.js';
 
 /** Title selection (spec §5.3). Threadgarden never writes titles back to Claude Code. */
@@ -467,6 +469,17 @@ export class Catalog {
   /** The summaries of `sessionIds` in that order (see `summary`); unknown and away chats are left out. */
   summaries(sessionIds: readonly string[]): ChatSummary[] {
     return this.summariesOf(sessionIds.filter((id) => !this.isAway(id)));
+  }
+
+  /**
+   * The summary with the chat's estimated cost, for the reads that show one
+   * chat (`chat.open`, `sessions.summaries`); list rows do without it. None
+   * until the chat's replies have all been gathered: a part would mislead.
+   */
+  withCost(s: ChatSummary): ChatSummary {
+    if (this.db.statsVersion(s.sessionId) < STATS_VERSION) return s;
+    const estimatedCost = estimateOf(this.db.modelTokens(s.sessionId));
+    return estimatedCost ? { ...s, estimatedCost } : s;
   }
 
   private summariesOf(sessionIds: readonly string[]): ChatSummary[] {

@@ -119,6 +119,58 @@ describe('analytics perf', () => {
     db.close();
   }, 120_000);
 
+  it('gathering 300 subagent transcripts never blocks the event loop > 50 ms nor holds up a refresh', async () => {
+    const adapter = generateCorpus({
+      sessions: 2,
+      projects: 1,
+      bigSessionMessages: 0,
+      recent: { now: NOW, days: 30 },
+    });
+    const text = 'x'.repeat(2_000);
+    const timestamp = new Date(NOW - 86_400_000).toISOString();
+    adapter.subagents.set(
+      'session-0',
+      Array.from({ length: 300 }, (_, a) => ({
+        subpath: `subagents/agent-${a}`,
+        entries: Array.from({ length: 100 }, (_, i) => ({
+          type: 'assistant',
+          uuid: `${a}-${i}`,
+          timestamp,
+          message: {
+            id: `msg-${a}-${i}`,
+            role: 'assistant',
+            model: 'claude-opus-5-5',
+            content: [{ type: 'text', text }],
+            usage: { output_tokens: 10 },
+          },
+        })),
+      })),
+    );
+    const db = openDb(':memory:');
+    const indexer = new Indexer(adapter, db, () => {}, opts);
+    const h = monitorEventLoopDelay({ resolution: 5 });
+    h.enable();
+    await indexer.fullSync();
+    let gathered = false;
+    const t0 = performance.now();
+    const background = indexer.backfillStats().then(() => (gathered = true));
+    const other = adapter.sessions.get('session-1')!;
+    other.info = { ...other.info, lastModified: other.info.lastModified + 1 };
+    await indexer.refresh(['session-1']);
+    expect(gathered).toBe(false);
+    await background;
+    h.disable();
+    const maxMs = h.max / 1e6;
+    console.info(
+      `300 subagent transcripts (30,000 replies): ${(performance.now() - t0).toFixed(0)} ms ` +
+        `in the background, max loop delay ${maxMs.toFixed(1)} ms`,
+    );
+    expect(db.getSession('session-0')?.totalTokens).toBeGreaterThanOrEqual(300_000);
+    expect(maxMs - 5).toBeLessThanOrEqual(50 * slack);
+    await indexer.stop();
+    db.close();
+  }, 120_000);
+
   it('search and analytics.get stay within their budgets while 1,000 sessions are backfilled', async () => {
     const adapter = generateCorpus({
       sessions: 1000,

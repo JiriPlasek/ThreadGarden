@@ -68,6 +68,16 @@ export class ChatStore {
     return { ...(row.cwd === null ? {} : { dir: row.cwd }), sessionStore: this.sessionStore() };
   }
 
+  /** How far each subagent transcript of a chat in the store goes, by agent id. */
+  subagentRevisions(sessionId: string): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const { subpath, revision } of this.db.storeRevisions(sessionId)) {
+      const agentId = /^subagents\/(?:.*\/)?agent-([^/]+)$/.exec(subpath)?.[1];
+      if (agentId) out.set(agentId, revision);
+    }
+    return out;
+  }
+
   /** The away chats whose read-only copy here is in the store (no local transcript holds it). */
   awayInStore(): string[] {
     const stored = new Set(this.db.storeSessionIds());

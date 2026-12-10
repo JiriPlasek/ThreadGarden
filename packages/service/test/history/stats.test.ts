@@ -92,6 +92,7 @@ describe('StatsCollector', () => {
           output_tokens: 20,
           cache_read_input_tokens: 300,
           cache_creation_input_tokens: 40,
+          cache_creation: { ephemeral_5m_input_tokens: 10, ephemeral_1h_input_tokens: 30 },
         },
       }),
       user(at(31, 14), [{ type: 'text', text: 'next day' }]),
@@ -112,6 +113,7 @@ describe('StatsCollector', () => {
           outputTokens: 0,
           cacheReadTokens: 0,
           cacheCreationTokens: 0,
+          cacheCreation1hTokens: 0,
         },
         {
           day: '2026-10-30',
@@ -122,6 +124,7 @@ describe('StatsCollector', () => {
           outputTokens: 20,
           cacheReadTokens: 300,
           cacheCreationTokens: 40,
+          cacheCreation1hTokens: 30,
         },
         expect.objectContaining({ day: '2026-10-31', model: '', userMessages: 1 }),
         expect.objectContaining({
@@ -133,6 +136,19 @@ describe('StatsCollector', () => {
       ]),
     );
     expect(s.days).toHaveLength(4);
+    expect(s.replies).toEqual([
+      {
+        id: 'm1',
+        day: '2026-10-30',
+        model: 'claude-sonnet-4-5',
+        inputTokens: 10,
+        outputTokens: 20,
+        cacheReadTokens: 300,
+        cacheCreationTokens: 40,
+        cacheCreation1hTokens: 30,
+      },
+      expect.objectContaining({ id: 'm2', day: '2026-10-31', outputTokens: 2 }),
+    ]);
     expect(s.firstAt).toBe(at(30, 9));
     expect(s.lastAt).toBe(at(31, 14, 2));
     expect(s.hours).toEqual(
@@ -282,6 +298,7 @@ describe('StatsCollector', () => {
     expect(collect([])).toEqual({
       firstAt: null,
       lastAt: null,
+      replies: [],
       days: [],
       hours: [],
       tools: [],

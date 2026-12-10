@@ -5,7 +5,7 @@ import type {
   SDKSessionInfo,
   SessionMessage,
 } from '../sdk/adapter.js';
-import { chunkText, SORT_AT_AHEAD_MS, type Db } from './db.js';
+import { chunkText, SORT_AT_AHEAD_MS, type Db, type TranscriptMark } from './db.js';
 import {
   defaultGitCommonDir,
   displayNames,
@@ -13,7 +13,7 @@ import {
   projectPathFor,
   type GitCommonDir,
 } from './projects.js';
-import { STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
+import { MAIN_STATS_VERSION, STATS_VERSION, StatsCollector, type SessionStats } from './stats.js';
 import { isCodexSession } from '../sdk/providers.js';
 
 /**
@@ -74,12 +74,23 @@ const BATCH = 20;
 /** Messages extracted between event-loop yields. */
 const SLICE = 100;
 const DELETE_BATCH = 8;
+/** Replies written between event-loop yields: a chat with many subagents has tens of thousands. */
+const REPLY_BATCH = 1_000;
 /** Sessions per turn of the statistics backfill (v1.3), between which refreshes may run. */
 export const BACKFILL_BATCH = 4;
 /** At most one `sessions.changed` per this many ms for the chats the backfill moved up. */
 export const BACKFILL_CHANGES_MS = 1_000;
 /** How old a chat's last reply must be to count as its turn's end on re-read (`Indexer.settled`). */
 export const REPLY_SETTLE_MS = 60_000;
+
+/**
+ * How long until a subagent transcript that grew since it was read is read
+ * again, and until a chat running elsewhere is looked at: a transcript is
+ * read whole each time, and a running one grows with every message.
+ */
+export const SUBAGENT_REREAD_MS = 60_000;
+/** The mark of the main conversation among a chat's transcripts (`Db.transcriptMarks`). */
+const MAIN = '';
 
 type Timers = {
   setTimeout(fn: () => void, ms: number): unknown;
@@ -146,6 +157,12 @@ export type IndexerOptions = {
    * does not raise the chat's `sortAt` (`Db.replaceStats`). Default: none.
    */
   running?: (sessionId: string) => boolean;
+  /**
+   * The state of each of a chat's subagent transcripts (any string that
+   * changes when it does), by agent id, so unchanged ones are not read again.
+   * One it does not know is read every time. Default: none known.
+   */
+  subagentRevisions?: (sessionId: string) => Promise<ReadonlyMap<string, string>>;
   /** For the settle re-check (`REPLY_SETTLE_MS`; tests); default real, unref'd timers. */
   timers?: Timers;
 };
@@ -166,10 +183,19 @@ export class Indexer {
   private readonly deferred = new Set<string>();
   private running: Promise<void> = Promise.resolve();
   private stopped = false;
-  /** The statistics backfill in progress (v1.3), if any. */
+  /** The background gathering of statistics in progress (v1.3), if any. */
   private backfilling: Promise<void> | null = null;
-  /** Set by a full sync that found sessions without statistics. */
+  /** Set when an index or a full sync left statistics for the background to complete. */
   private backfillDue = false;
+  /**
+   * Chats indexed again (a turn ended) whose other transcripts may have
+   * changed too. With the main conversation's first message when it is
+   * another one than at the last full read: what a compaction cut off is read then.
+   */
+  private readonly due = new Map<string, string | undefined>();
+  /** The same, to be looked at once `SUBAGENT_REREAD_MS` passed (`lookLater`). */
+  private readonly later = new Map<string, string | undefined>();
+  private laterTimer: unknown;
   /** Sessions whose statistics could not be read; skipped by the backfill from then on. */
   private readonly statsFailed = new Set<string>();
   /** Chats the backfill moved up the sidebar, not announced yet (`flushMoved`). */
@@ -178,6 +204,7 @@ export class Indexer {
   private readonly now: () => number;
   private readonly turnRuns: (sessionId: string) => boolean;
   private readonly timers: Timers;
+  private readonly subagentRevisions: NonNullable<IndexerOptions['subagentRevisions']>;
   /** Chats whose last reply is looked at again once settled (`settled`). */
   private readonly settleTimers = new Map<string, unknown>();
 
@@ -198,6 +225,7 @@ export class Indexer {
     this.now = options.now ?? Date.now;
     this.turnRuns = options.running ?? (() => false);
     this.timers = options.timers ?? realTimers;
+    this.subagentRevisions = options.subagentRevisions ?? (async () => new Map<string, string>());
   }
 
   /**
@@ -207,16 +235,18 @@ export class Indexer {
   stop(): Promise<void> {
     this.stopped = true;
     for (const id of [...this.settleTimers.keys()]) this.clearSettle(id);
+    if (this.laterTimer !== undefined) this.timers.clearTimeout(this.laterTimer);
     return this.running;
   }
 
   /**
    * Upserts every session's metadata and (re)indexes the ones that changed.
-   * Then (v1.3) sessions indexed before statistics existed get theirs in the
-   * background (`backfillStats`); the returned promise does not wait for that.
+   * Then (v1.3) the statistics still missing (sessions indexed by an older
+   * version, subagents' replies) are gathered in the background
+   * (`backfillStats`); the returned promise does not wait for that.
    */
   fullSync(): Promise<void> {
-    const done = this.serial(async () => {
+    return this.thenGather(async () => {
       const local = await this.adapter.listSessions();
       this.check();
       // A chat moved here is read from the store; that copy replaces a local one.
@@ -235,18 +265,26 @@ export class Indexer {
       const all = [...local.filter((i) => !skip.has(i.sessionId)), ...fromStore];
       await this.process(all, true);
       this.removeVanished(new Set([...all.map((i) => i.sessionId), ...moved]));
-      this.backfillDue = this.db.sessionsNeedingStats(STATS_VERSION, 1).length > 0;
+      if (this.db.sessionsNeedingStats(STATS_VERSION, 1).length > 0) this.backfillDue = true;
     });
-    void done.then(
-      () => {
-        if (!this.backfillDue || this.stopped) return;
-        void this.backfillStats().catch((e: unknown) =>
-          this.onError(e, { sessionId: '', step: 'stats' }),
-        );
-      },
-      () => {},
-    );
+  }
+
+  /** `serial`, then the background gathers what `fn` left to it; not waited for. */
+  private thenGather(fn: () => Promise<void>): Promise<void> {
+    const done = this.serial(fn);
+    const gather = (): void => {
+      if (this.backfillDue) this.gatherSoon();
+    };
+    void done.then(gather, gather);
     return done;
+  }
+
+  private gatherSoon(): void {
+    this.backfillDue = false;
+    if (this.stopped) return;
+    void this.backfillStats().catch((e: unknown) =>
+      this.onError(e, { sessionId: '', step: 'stats' }),
+    );
   }
 
   /** Refresh one independent history source without rescanning or pruning the others. */
@@ -254,7 +292,7 @@ export class Indexer {
     read: () => Promise<SDKSessionInfo[]>,
     owns: (id: string) => boolean,
   ): Promise<void> {
-    return this.serial(async () => {
+    return this.thenGather(async () => {
       const infos = await read();
       this.check();
       await this.process(infos, false);
@@ -263,38 +301,216 @@ export class Indexer {
   }
 
   /**
-   * v1.3 analytics: gathers the statistics of indexed sessions that have none
-   * of the current version (sessions indexed by an older Threadgarden), reading each
-   * through the SDK once and leaving its full-text index alone. It runs
-   * `BACKFILL_BATCH` sessions per turn of the indexer's queue, so refreshes
-   * (a chat that changed) run between batches, and yields between slices of
-   * messages like indexing does. Resolves when no session is left (or the
-   * indexer stopped); a call while it runs returns the running pass.
+   * v1.3 analytics: gathers in the background what indexing leaves out, one
+   * step at a time (`gatherNext`), leaving the full-text index alone.
+   * Refreshes (a chat that changed) run between steps, and it yields between
+   * slices of messages like indexing does. Resolves when nothing is left (or
+   * the indexer stopped); a call while it runs returns the running pass.
    */
   backfillStats(): Promise<void> {
     this.backfilling ??= (async () => {
       try {
-        let more = true;
-        while (more && !this.stopped) {
-          more = false;
-          await this.serial(async () => {
-            more = await this.backfillBatch();
-          });
-          this.flushMoved(more);
-          await yieldLoop();
-        }
+        while (!this.stopped && (await this.gatherNext())) await yieldLoop();
+      } catch (e) {
+        if (!(e instanceof Stopped)) throw e;
       } finally {
         this.flushMoved(false);
         this.backfilling = null;
+        // A turn that ended as the last step did.
+        if (this.due.size > 0) this.gatherSoon();
       }
     })();
     return this.backfilling;
   }
 
-  /** One batch of the backfill; true when more sessions may be waiting. */
-  private async backfillBatch(): Promise<boolean> {
+  /**
+   * The next step of the background; false when none is left:
+   * - a chat whose turn just ended: its subagents' new replies;
+   * - `BACKFILL_BATCH` sessions without statistics (indexed by an older
+   *   Threadgarden): their main conversation's, in one turn of the queue;
+   * - one session that has only those: every reply of all its transcripts.
+   *   It reads outside the queue, so no refresh waits for hundreds of them.
+   */
+  private async gatherNext(): Promise<boolean> {
+    for (const [id, first] of this.due) {
+      this.due.delete(id);
+      await this.gatherOne(id, () => this.gatherNew(id, first));
+      this.flushMoved(false);
+      return true;
+    }
     const skip = [...this.statsFailed, ...this.deferred];
-    const ids = this.db.sessionsNeedingStats(STATS_VERSION, BACKFILL_BATCH, skip);
+    const bare = this.db.sessionsNeedingStats(MAIN_STATS_VERSION, BACKFILL_BATCH, skip);
+    if (bare.length > 0) {
+      await this.serial(() => this.backfillBatch(bare));
+    } else {
+      const [id] = this.db.sessionsNeedingStats(STATS_VERSION, 1, skip);
+      if (id === undefined) return false;
+      const complete = await this.gatherOne(id, () => this.gatherAll(id));
+      if (!complete && !this.deferred.has(id)) this.statsFailed.add(id); // not retried until the next service start
+    }
+    this.flushMoved(true);
+    return true;
+  }
+
+  /** Runs one chat's background reads, unless it is mid-turn (its next index asks again). */
+  private async gatherOne(id: string, read: () => Promise<void>): Promise<boolean> {
+    if (this.deferWhile(id)) {
+      this.deferred.add(id);
+      return false;
+    }
+    try {
+      await read();
+      return true;
+    } catch (e) {
+      if (e instanceof Stopped) throw e;
+      this.onError(e, { sessionId: id, step: 'stats' });
+      return false;
+    }
+  }
+
+  /**
+   * Every reply of the chat, from all its transcripts: those before a
+   * compaction and the subagents' (a subagent's own and a workflow's
+   * included), none of which `getSessionMessages` gives. Once per chat:
+   * its later turns add to them (`gatherNew`).
+   */
+  private async gatherAll(id: string): Promise<void> {
+    const row = this.db.getSession(id);
+    if (!row) return;
+    if (isCodexSession(id)) {
+      // A Codex chat's one history has its agents' usage too (`CodexSession`).
+      await this.serial(async () => {
+        if (await this.gatherStats(id)) this.moved.add(id);
+      });
+      return;
+    }
+    // Before the read: what is written meanwhile is read next time.
+    const marks = new Map<string, TranscriptMark>();
+    const readAt = this.now();
+    for (const [agentId, revision] of await this.subagentRevisions(id)) {
+      marks.set(agentId, { revision, readAt });
+    }
+    const stats = new StatsCollector(row.createdAt ?? row.lastModified);
+    await this.readTranscripts(id, true, stats);
+    await this.writeReplies(id, stats, { version: STATS_VERSION, marks });
+    // Told even without a change: its estimated cost shows from now on.
+    this.moved.add(id);
+  }
+
+  /**
+   * After a turn: the subagents' transcripts that are new or changed, and,
+   * when the conversation starts at another message than it did (`first`: it
+   * was compacted), what the main transcript has before that.
+   */
+  private async gatherNew(id: string, first: string | undefined): Promise<void> {
+    const row = this.db.getSession(id);
+    if (!row) return;
+    if (this.turnRuns(id)) return this.lookLater(id, first);
+    const stats = new StatsCollector(row.createdAt ?? row.lastModified);
+    const marks = new Map<string, TranscriptMark>();
+    if (first !== undefined) {
+      await this.readTranscripts(id, false, stats);
+      marks.set(MAIN, { revision: first, readAt: this.now() });
+    }
+    const where = this.historyOf(id);
+    const agents = (await this.adapter.listSubagents?.(id, where)) ?? [];
+    if (agents.length > 0) {
+      const known = this.db.transcriptMarks(id);
+      const revisions = await this.subagentRevisions(id);
+      for (const agentId of agents) {
+        this.check();
+        const mark = known.get(agentId);
+        const revision = revisions.get(agentId);
+        if (mark && mark.revision === revision) continue;
+        const readAt = this.now();
+        if (mark && readAt >= mark.readAt && readAt - mark.readAt < SUBAGENT_REREAD_MS) {
+          this.lookLater(id, undefined);
+          continue;
+        }
+        try {
+          const messages = await this.adapter.getSubagentMessages?.(id, agentId, where);
+          await this.addSliced(stats, messages ?? []);
+          marks.set(agentId, { revision: revision ?? '', readAt });
+        } catch (e) {
+          if (e instanceof Stopped) throw e;
+          this.onError(e, { sessionId: id, step: 'stats' }); // the others still count
+        }
+      }
+    }
+    this.check();
+    if (marks.size > 0 && (await this.writeReplies(id, stats, { marks }))) this.moved.add(id);
+  }
+
+  /** `Db.addReplies` in parts, yielding between them; true when the chat's tokens changed. */
+  private async writeReplies(
+    id: string,
+    stats: StatsCollector,
+    o: { version?: number; marks: ReadonlyMap<string, TranscriptMark> },
+  ): Promise<boolean> {
+    const { replies } = stats.result();
+    while (replies.length > REPLY_BATCH) {
+      // A session deleted meanwhile keeps none.
+      if (!this.db.getSession(id)) return false;
+      this.db.inTransaction(() => this.db.keepReplies(id, replies.splice(0, REPLY_BATCH)));
+      await yieldLoop();
+      this.check();
+    }
+    return this.db.addReplies(id, replies, o);
+  }
+
+  /** Looks at the chat's transcripts again in `SUBAGENT_REREAD_MS` (one timer for all chats). */
+  private lookLater(id: string, first: string | undefined): void {
+    this.later.set(id, first ?? this.later.get(id));
+    this.laterTimer ??= this.timers.setTimeout(() => {
+      this.laterTimer = undefined;
+      for (const [chat, message] of this.later) this.due.set(chat, message ?? this.due.get(chat));
+      this.later.clear();
+      this.gatherSoon();
+    }, SUBAGENT_REREAD_MS);
+  }
+
+  /**
+   * Adds every entry of the chat's main transcript, and with `subagents` of
+   * theirs, through the SDK's copy into a store (`importSession`), here one
+   * that keeps nothing. A chat whose history is in Threadgarden's own store
+   * is read from that.
+   */
+  private async readTranscripts(
+    id: string,
+    subagents: boolean,
+    stats: StatsCollector,
+  ): Promise<void> {
+    const add = (entries: readonly unknown[]): Promise<void> =>
+      this.addSliced(stats, entries as readonly SessionMessage[]);
+    const { sessionStore, dir } = this.historyOf(id);
+    if (sessionStore) {
+      const key = { projectKey: dir ?? '', sessionId: id };
+      await add((await sessionStore.load(key)) ?? []);
+      if (!subagents) return;
+      for (const subpath of (await sessionStore.listSubkeys?.(key)) ?? []) {
+        await add((await sessionStore.load({ ...key, subpath })) ?? []);
+      }
+      return;
+    }
+    await this.adapter.importSession(
+      id,
+      { append: (_key, entries) => add(entries), load: () => Promise.resolve(null) },
+      { includeSubagents: subagents },
+    );
+    this.check();
+  }
+
+  private async addSliced(stats: StatsCollector, messages: readonly SessionMessage[]) {
+    for (let start = 0; start < messages.length; start += SLICE) {
+      this.check();
+      stats.add(messages.slice(start, start + SLICE));
+      await yieldLoop();
+    }
+    this.check();
+  }
+
+  /** The main conversation's statistics of `ids`. */
+  private async backfillBatch(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
       this.check();
       // A chat mid-turn is indexed (statistics included) once its turn ends.
@@ -310,12 +526,11 @@ export class Indexer {
         this.onError(e, { sessionId: id, step: 'stats' });
       }
     }
-    return ids.length === BACKFILL_BATCH;
   }
 
   /**
    * A chat a statistics pass moved up the sidebar (a user message newer than
-   * its `sortAt`) must show it: lists hear of those chats in batches,
+   * its `sortAt`) or gave other tokens must show it: lists hear of those chats in batches,
    * at most one event per `BACKFILL_CHANGES_MS` while `throttled`, the rest at the end.
    */
   private flushMoved(throttled: boolean): void {
@@ -335,16 +550,23 @@ export class Indexer {
     const messages = await this.adapter.getSessionMessages(sessionId, this.historyOf(sessionId));
     this.onHistoryRead(sessionId, messages);
     const stats = new StatsCollector(row.createdAt ?? row.lastModified);
-    for (let start = 0; start < messages.length; start += SLICE) {
-      this.check();
-      stats.add(messages.slice(start, start + SLICE));
-      await yieldLoop();
-    }
-    this.check();
+    await this.addSliced(stats, messages);
     // A session deleted meanwhile keeps no statistics.
     if (!this.db.getSession(sessionId)) return false;
     const result = stats.result();
-    return this.db.replaceStats(sessionId, result, STATS_VERSION, this.settled(sessionId, result));
+    const version = this.walkedVersion(sessionId);
+    return this.db.replaceStats(sessionId, result, version, this.settled(sessionId, result));
+  }
+
+  /**
+   * The version of a session's statistics after its main conversation was
+   * walked: complete when its other replies were gathered before (they are
+   * kept), and for a Codex chat, whose history has them all.
+   */
+  private walkedVersion(sessionId: string): number {
+    return isCodexSession(sessionId) || this.db.statsVersion(sessionId) >= STATS_VERSION
+      ? STATS_VERSION
+      : MAIN_STATS_VERSION;
   }
 
   /**
@@ -403,7 +625,7 @@ export class Indexer {
       return false;
     });
     if (now.length === 0) return this.running;
-    return this.serial(async () => {
+    return this.thenGather(async () => {
       const infos: SDKSessionInfo[] = [];
       const missing = new Set<string>();
       for (const id of now) {
@@ -424,7 +646,8 @@ export class Indexer {
         }
       }
       await this.process(infos, false);
-      if (missing.size > 0) this.removeVanished(new Set(this.storeBacked()), (id) => missing.has(id));
+      if (missing.size > 0)
+        this.removeVanished(new Set(this.storeBacked()), (id) => missing.has(id));
     });
   }
 
@@ -593,7 +816,21 @@ export class Indexer {
     }
     this.check();
     const result = stats.result();
-    this.db.replaceStats(id, result, STATS_VERSION, this.settled(id, result));
+    const version = this.walkedVersion(id);
+    this.db.replaceStats(id, result, version, this.settled(id, result));
+    if (!isCodexSession(id)) {
+      // The rest of its replies: in the background, not in the way of this queue.
+      this.backfillDue = true;
+      const first = messages[0]?.uuid;
+      if (version === STATS_VERSION) {
+        const known = this.db.transcriptMarks(id).get(MAIN)?.revision;
+        this.due.set(id, first === known ? undefined : first);
+      } else if (first !== undefined) {
+        // Everything is read next (`gatherAll`): what comes before this message too.
+        const mark = { revision: first, readAt: this.now() };
+        this.db.addReplies(id, [], { marks: new Map([[MAIN, mark]]) });
+      }
+    }
     const stage = this.db.stageFts(id);
     try {
       for (const chunk of chunkText(parts.join('\n'))) {

@@ -58,12 +58,22 @@ export const ChatSummarySchema = z.object({
   sortAt: z.number().optional(),
   /**
    * Tokens the chat's replies processed: input, output, cache reads and cache
-   * writes summed (cache reads count again on every turn). From the indexed
-   * history, which the SDK gives as the main conversation only, so a
-   * subagent's own replies are not in it; changes when the chat is indexed
-   * again, after a turn. Absent when the history reports no usage.
+   * writes summed (cache reads count again on every turn). Subagents' replies
+   * are in it. Changes after a turn, once the chat is indexed again and once
+   * more when its subagents' transcripts were read. Absent when the history
+   * reports no usage.
    */
   totalTokens: z.number().int().nonnegative().optional(),
+  /**
+   * What those tokens would cost at API list prices: a rough figure, not what
+   * a subscription costs. `unpricedModels` names the chat's models without a
+   * known price, which it leaves out. Only in `chat.open` and
+   * `sessions.summaries`; absent without a priced model, until the chat's
+   * statistics are complete, and from older services.
+   */
+  estimatedCost: z
+    .object({ usd: z.number().nonnegative(), unpricedModels: z.array(z.string()).optional() })
+    .optional(),
   pinned: z.boolean(),
   live: z.boolean(),
   external: ExternalInfoSchema.nullable(),
