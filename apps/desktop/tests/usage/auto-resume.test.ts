@@ -13,7 +13,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import ScheduledBadge from '../../src/lib/components/layout/ScheduledBadge.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
-import { clockTime } from '../../src/lib/format/usage';
+import { atTimeText } from '../../src/lib/format/usage';
 import { limitNotice } from '../../src/lib/usage/limit-notice';
 import { SID, renderChat } from '../interaction/helpers';
 import { LOCAL, M1, machineInfo, setupTwoMachines } from '../layout/harness';
@@ -108,7 +108,7 @@ describe('the notice in a chat', () => {
 
     server.push('scheduled.changed', { items: [] });
     server.push('usage.changed', usage({ canResume: true }));
-    await screen.findByText(`Usage limit reached — resets at ${clockTime(reset)}`);
+    await screen.findByText(`Usage limit reached — resets ${atTimeText(reset, Date.now())}`);
     await userEvent.click(screen.getByRole('button', { name: 'Continue at reset' }));
     expect(created).toEqual([
       { sessionId: SID, text: AUTO_RESUME_TEXT, whenLimitResets: true, auto: true },
