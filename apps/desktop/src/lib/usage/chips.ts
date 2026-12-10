@@ -5,9 +5,10 @@
  * A chip is a login account with any figure a chip shows; a plan without a
  * 5-hour limit (Ultra) leads with its weekly figure.
  */
-import type { UsageWindow } from '@threadgarden/protocol';
+import type { ChatSummary, UsageWindow } from '@threadgarden/protocol';
 import { clockTime, percentText, resetText } from '../format/usage';
-import { windowLabel, windowStatus } from '../state/usage.svelte';
+import { isCodexChat } from '../runtime';
+import { hasReset, isListed, windowLabel, windowStatus } from '../state/usage.svelte';
 import { chipWindows, type UsageEntry } from './accounts';
 
 export type UsageChip = {
@@ -22,9 +23,6 @@ export type UsageChip = {
   /** The accessible name: "Usage: " and the hover's lines. */
   label: string;
 };
-
-const hasReset = (w: UsageWindow, now: number): boolean =>
-  w.resetsAt !== undefined && w.resetsAt <= now;
 
 const SHORT: Record<string, string> = {
   five_hour: '5h',
@@ -53,7 +51,7 @@ export const chipFigure = (w: UsageWindow, now: number): string => {
 export const chipSpoken = (w: UsageWindow, now: number): string => {
   const label = windowLabel(w);
   if (windowStatus(w, now) === 'rejected' && isFiveHour(w)) return `${label} reached`;
-  if (hasReset(w, now)) return `${label} ${resetText(w.resetsAt!, now)}`;
+  if (hasReset(w, now)) return `${label} has reset`;
   if (w.utilization === undefined) return label;
   return `${label} ${percentText(w.utilization)}`;
 };
@@ -71,7 +69,7 @@ export const chipTone = (w: UsageWindow, now: number): string => {
 /** One hover line: "5-hour limit: 42%, resets in 2 h, at 14:00". */
 const line = (w: UsageWindow, now: number): string => {
   const label = windowLabel(w);
-  if (hasReset(w, now)) return `${label}: ${resetText(w.resetsAt!, now)}`;
+  if (hasReset(w, now)) return `${label}: has reset`;
   const detail: string[] = [];
   if (w.utilization !== undefined) detail.push(percentText(w.utilization));
   if (w.resetsAt !== undefined) detail.push(resetText(w.resetsAt, now));
@@ -91,7 +89,7 @@ export const usageChips = (entries: readonly UsageEntry[], now: number): UsageCh
     const lines = [
       `${codex ? 'Codex' : 'Claude'} · ${e.account?.email ?? 'Account not known yet'}`,
       `Machines: ${names}`,
-      ...e.windows.map((w) => line(w, now)),
+      ...e.windows.filter(isListed).map((w) => line(w, now)),
       ...(asOf ? [`As of ${asOf}`] : []),
     ];
     out.push({
@@ -104,4 +102,43 @@ export const usageChips = (entries: readonly UsageEntry[], now: number): UsageCh
     });
   }
   return out;
+};
+
+/** A figure that stops new work: refused, or its window used up and not reset yet. */
+const usedUp = (w: UsageWindow, now: number): boolean =>
+  windowStatus(w, now) === 'rejected' || (!hasReset(w, now) && (w.utilization ?? 0) >= 100);
+
+/** What the nudge needs of an agent in the bottom strip. */
+type StripAgent = Pick<ChatSummary, 'sessionId' | 'status' | 'runningTasks'> & {
+  machineId: string;
+};
+
+/**
+ * "Nudge me to use unused agents": the chips (entry keys) whose account could
+ * take work now. A machine of it answers, none of its figures is used up, and
+ * no chat of it on those machines (Codex chats for a Codex account, the others
+ * for Claude) is working or has background tasks running.
+ */
+export const idleChipKeys = (
+  entries: readonly UsageEntry[],
+  agents: readonly StripAgent[],
+  now: number,
+): Set<string> => {
+  const idle = new Set<string>();
+  for (const e of entries) {
+    if (e.account && e.account.kind !== 'login') continue;
+    const windows = chipWindows(e);
+    if (windows.length === 0 || windows.some((w) => usedUp(w, now))) continue;
+    if (!e.machines.some((m) => m.connected)) continue;
+    const codex = e.account?.runtime === 'codex';
+    const on = new Set(e.machines.map((m) => m.machineId));
+    const working = agents.some(
+      (a) =>
+        on.has(a.machineId) &&
+        isCodexChat(a.sessionId) === codex &&
+        (a.status === 'working' || (a.runningTasks ?? 0) > 0),
+    );
+    if (!working) idle.add(e.key);
+  }
+  return idle;
 };

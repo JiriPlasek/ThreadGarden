@@ -1,7 +1,7 @@
 <script lang="ts">
   import { useApp } from '#lib/state/context.js';
   import { windowStatus } from '#lib/state/usage.svelte.js';
-  import { chipFigure, chipTone, usageChips } from '#lib/usage/chips.js';
+  import { chipFigure, chipTone, idleChipKeys, usageChips } from '#lib/usage/chips.js';
   import { cn } from '#lib/utils.js';
   import ProviderIcon from './ProviderIcon.svelte';
 
@@ -15,14 +15,16 @@
    * with none of those figures. A plan without a 5-hour limit (Ultra) leads
    * with its weekly figure. A narrow bar shows each chip's first figure alone.
    * Any chip opens the Usage dialog. The rules are `usage/chips` (the phone's
-   * Usage row shares them).
+   * Usage row shares them). With "Nudge me to use unused agents" on, the chip of
+   * an account with usage left and no chat working is tinted and gives a
+   * little shake now and then (tinted only, with reduced motion).
    */
   type Props = {
     /** Only the 5-hour figures; measured from the bar when not given. */
     compact?: boolean;
   };
   const { compact }: Props = $props();
-  const { usageAccounts } = useApp();
+  const { usageAccounts, agents, settings } = useApp();
 
   /** Below this bar width the chips shrink to their first figure. */
   const NARROW = 960;
@@ -41,18 +43,29 @@
 
   const now = $derived(usageAccounts.now);
   const chips = $derived(usageChips(usageAccounts.entries, now));
+  const idle = $derived(
+    settings.value.nudgeIdleAgents
+      ? idleChipKeys(usageAccounts.entries, agents.items, now)
+      : new Set<string>(),
+  );
+  const IDLE_LINE = 'Ready for work: nothing running on this account';
 </script>
 
 {#if chips.length > 0}
   <div bind:this={root} class="flex shrink-0 items-center gap-1 whitespace-nowrap">
     {#each chips as chip (chip.key)}
       {@const shown = isCompact ? chip.windows.slice(0, 1) : chip.windows}
+      {@const nudge = idle.has(chip.key)}
       <button
         type="button"
-        class="hover:bg-accent focus-visible:ring-ring/50 text-muted-foreground flex h-6 shrink-0 items-center gap-1 rounded px-1.5 tabular-nums outline-none focus-visible:ring-2"
-        aria-label={chip.label}
-        title={chip.title}
+        class={cn(
+          'hover:bg-accent focus-visible:ring-ring/50 text-muted-foreground flex h-6 shrink-0 items-center gap-1 rounded px-1.5 tabular-nums outline-none focus-visible:ring-2',
+          nudge && 'nudge bg-primary/15 text-foreground ring-primary/50 ring-1',
+        )}
+        aria-label={nudge ? `${chip.label}; ${IDLE_LINE}` : chip.label}
+        title={nudge ? `${chip.title}\n${IDLE_LINE}` : chip.title}
         data-usage-status={windowStatus(chip.windows[0]!, now) ?? 'unknown'}
+        data-nudge={nudge ? '' : undefined}
         onclick={() => usageAccounts.open()}
       >
         <ProviderIcon codex={chip.codex} decorative />
@@ -66,3 +79,31 @@
     {/each}
   </div>
 {/if}
+
+<style>
+  /* A short side-to-side shake, then a rest: about one shake every 4 s. */
+  .nudge {
+    animation: usage-nudge 4s ease-in-out infinite;
+  }
+  @keyframes usage-nudge {
+    0%,
+    12%,
+    100% {
+      transform: translateX(0);
+    }
+    2%,
+    6%,
+    10% {
+      transform: translateX(-2px);
+    }
+    4%,
+    8% {
+      transform: translateX(2px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .nudge {
+      animation: none;
+    }
+  }
+</style>

@@ -223,6 +223,23 @@ describe('settings dialog', () => {
     expect(env.app.settings.value.promptSuggestions).toBe(true);
   });
 
+  it('"Nudge me to use unused agents" is off by default, says what it does, and can be turned on', async () => {
+    const env = await withSettings();
+    const dialog = await openDialog(env);
+    await showCategory(dialog, 'Notifications');
+    const toggle = within(dialog).getByLabelText(
+      /^nudge me to use unused agents$/i,
+    ) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    const hint = within(dialog).getByText(/idle accounts with usage left shake/i);
+    expect(toggle.getAttribute('aria-describedby')).toBe(hint.id);
+    await userEvent.click(toggle);
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(env.server.calls('settings.set')).toHaveLength(1));
+    expect(env.server.calls('settings.set')[0]!.params).toEqual({ nudgeIdleAgents: true });
+    expect(env.app.settings.value.nudgeIdleAgents).toBe(true);
+  });
+
   it('shows system info: Claude Code, external sessions and indexing', async () => {
     const env = await withSettings();
     env.server.handlers['system.status'] = () => ({

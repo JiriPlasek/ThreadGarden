@@ -5,16 +5,17 @@
   import { agoText, clockTime, percentText, resetText } from '#lib/format/usage.js';
   import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
-  import { sortWindows, windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
+  import { hasReset, listedWindows, windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
   import { cn } from '#lib/utils.js';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
 
   /**
-   * v1.3 B "Usage" (spec §3): one bar per known window — 5-hour, weekly,
-   * weekly per model, overage and extra usage — with its use, when it resets
-   * and when Threadgarden last saw it, plus the plan when known. Opened from the
-   * strip's meter or "Usage" in Ctrl/Cmd+K; opening asks a running chat for a
-   * fresh reading (the service never starts one for it).
+   * v1.3 B "Usage" (spec §3): one card per account, with one bar per known
+   * plan window (5-hour, weekly, weekly per model; not overage or extra usage,
+   * which are paid use beyond the plan) with its use, when it resets and when
+   * Threadgarden last saw it, plus the plan when known. Opened from the strip's
+   * meter or "Usage" in Ctrl/Cmd+K; opening asks a running chat for a fresh
+   * reading (the service never starts one for it).
    */
   const { usageAccounts } = useApp();
 
@@ -55,7 +56,7 @@
         machines: email ? e.machines.map((m) => m.name).join(', ') : '',
         noLimits,
         asOf: e.asOf,
-        windows: sortWindows(e.windows),
+        windows: listedWindows(e.windows),
       };
     }),
   );
@@ -65,21 +66,11 @@
     rejected: 'Limit reached',
   };
 
-  /** Width of a window's bar: its use, full while refused. */
+  /** Width of a window's bar: its use, full while refused, empty once it has reset. */
   const fill = (w: UsageWindow): number => {
     if (windowStatus(w, now) === 'rejected') return 100;
-    if (w.resetsAt !== undefined && w.resetsAt <= now) return 0;
+    if (hasReset(w, now)) return 0;
     return Math.min(100, Math.max(0, w.utilization ?? 0));
-  };
-
-  const credits = (w: UsageWindow): string | null => {
-    const c = w.credits;
-    if (!c) return null;
-    if (c.enabled === false) return 'Not enabled';
-    const unit = c.currency ? ` ${c.currency}` : '';
-    if (c.used !== undefined && c.limit !== undefined) return `${c.used} of ${c.limit}${unit}`;
-    if (c.used !== undefined) return `${c.used}${unit} used`;
-    return null;
   };
 </script>
 
@@ -87,7 +78,7 @@
   open={usageAccounts.dialogOpen}
   onOpenChange={(open) => (usageAccounts.dialogOpen = open)}
 >
-  <Dialog.Content class="max-h-[85vh] gap-4 overflow-y-auto p-5 sm:max-w-md">
+  <Dialog.Content class="max-h-[85vh] gap-3 overflow-y-auto p-5 sm:max-w-md">
     <Dialog.Header>
       <Dialog.Title class="text-base">Usage</Dialog.Title>
       <Dialog.Description class="text-xs">
@@ -103,8 +94,11 @@
 
     {#each sections as section (section.key)}
       <!-- min-w-0: the dialog is a grid, whose column would otherwise grow to a long name. -->
-      <section class="flex min-w-0 flex-col gap-3" aria-label={section.title}>
-        <div class="flex flex-col gap-0.5">
+      <section
+        class="bg-muted/40 flex min-w-0 flex-col gap-3 rounded-lg border p-3"
+        aria-label={section.title}
+      >
+        <div class="-mx-3 flex flex-col gap-0.5 border-b px-3 pb-2.5">
           <div class="flex items-center gap-2 text-sm">
             <!-- The logo the account's chip in the bottom strip shows. -->
             <ProviderIcon codex={section.codex} decorative />
@@ -140,8 +134,7 @@
             {#each section.windows as w (w.key)}
               {@const status = windowStatus(w, now)}
               {@const pct = fill(w)}
-              {@const extra = credits(w)}
-              {@const reset = w.resetsAt !== undefined && w.resetsAt <= now}
+              {@const reset = hasReset(w, now)}
               <li class="flex flex-col gap-1">
                 <div class="flex items-baseline gap-2 text-sm">
                   <span class="min-w-0 flex-1 truncate font-medium">{windowLabel(w)}</span>
@@ -162,7 +155,7 @@
                   {/if}
                 </div>
                 <div
-                  class="bg-muted h-1.5 overflow-hidden rounded-full"
+                  class="bg-foreground/10 h-1.5 overflow-hidden rounded-full"
                   role="meter"
                   aria-label="{windowLabel(w)} used"
                   aria-valuemin={0}
@@ -182,8 +175,8 @@
                   ></div>
                 </div>
                 <p class="text-muted-foreground text-xs">
-                  {#if extra}{extra} ·{/if}
-                  {#if w.resetsAt !== undefined}{resetText(w.resetsAt, now)} ·{/if}
+                  {#if w.resetsAt !== undefined}{resetText(w.resetsAt, now)} ·{:else if reset}has reset
+                    ·{/if}
                   seen {agoText(w.observedAt, now)}
                 </p>
               </li>

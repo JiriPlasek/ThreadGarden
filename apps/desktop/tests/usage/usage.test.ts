@@ -15,7 +15,7 @@ import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import UsageDialog from '../../src/lib/components/UsageDialog.svelte';
 import { clockTime } from '../../src/lib/format/usage';
 import { APP_CONTEXT } from '../../src/lib/state/context';
-import { UsageStore } from '../../src/lib/state/usage.svelte';
+import { UsageStore, windowStatus } from '../../src/lib/state/usage.svelte';
 import { groupUsage, type UsageMachine } from '../../src/lib/usage/accounts';
 import { SID, fill, renderChat } from '../interaction/helpers';
 import { M1, setup, setupTwoMachines, summary } from '../layout/harness';
@@ -173,6 +173,37 @@ describe('usage per machine', () => {
     store.value = usageState();
     expect(store.limitResetAtFor(codexChat)).toBeUndefined();
     store.stop();
+  });
+
+  it('a refusal seen without a reset time (Codex) lapses by itself one window later', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const seen = Date.now() - HOUR;
+      localStorage.setItem(
+        KEY,
+        JSON.stringify(
+          usageState({
+            windows: [],
+            providers: {
+              codex: {
+                windows: [{ key: 'current', status: 'rejected', observedAt: seen, source: 'event' }],
+                refused: [],
+              },
+            },
+          }),
+        ),
+      );
+      const store = new UsageStore({ remember: M1 });
+      const current = store.value.providers!.codex!.windows[0]!;
+      expect(windowStatus(current, store.now)).toBe('rejected');
+      // The 5-hour window must have reset 5 hours after the refusal was seen.
+      vi.advanceTimersByTime(4 * HOUR + 2_000);
+      expect(store.now).toBeGreaterThanOrEqual(seen + 5 * HOUR);
+      expect(windowStatus(current, store.now)).toBeUndefined();
+      store.forget();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('forget() stops the reset timer and removes the kept copy', () => {
@@ -448,6 +479,22 @@ describe('usage dialog per account', () => {
     expect(text(within(work).getByRole('heading'))).toBe('work@y.cz · Pro plan');
     expect(work.textContent).toContain('Laptop');
     expect(labels(work)).toEqual(['Weekly limit used']);
+  });
+
+  it('lists plan limits only: no overage or extra usage bars', async () => {
+    const me: UsageAccount = { email: 'me@x.cz', kind: 'login' };
+    renderDialog([
+      machine('pc', 'This PC', me, [
+        { ...win('overage', 0), status: 'rejected' },
+        { ...win('extra_usage', 12), credits: { enabled: true, used: 3, limit: 25 } },
+        win('seven_day', 9),
+        win('five_hour', 42),
+      ]),
+    ]);
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    const mine = within(dialog).getByRole('region', { name: 'me@x.cz' });
+    expect(labels(mine)).toEqual(['5-hour limit used', 'Weekly limit used']);
+    expect(dialog.textContent).not.toMatch(/overage|extra usage|limit reached/i);
   });
 
   it("an unknown account's section is headed by the machine name", async () => {

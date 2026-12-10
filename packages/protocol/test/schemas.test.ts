@@ -603,6 +603,12 @@ describe('protocol schemas', () => {
     });
   });
 
+  it('nudgeIdleAgents is off by default, also for settings stored before it existed', () => {
+    expect(settingsDefaults.nudgeIdleAgents).toBe(false);
+    expect(SettingsSchema.parse({ notifications: false }).nudgeIdleAgents).toBe(false);
+    expect(SettingsPatchSchema.parse({ nudgeIdleAgents: true })).toEqual({ nudgeIdleAgents: true });
+  });
+
   it('promptSuggestions is off by default, also for settings stored before it existed', () => {
     expect(settingsDefaults.promptSuggestions).toBe(false);
     expect(SettingsSchema.parse({ notifications: false }).promptSuggestions).toBe(false);

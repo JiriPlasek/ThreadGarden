@@ -21,6 +21,7 @@
         "lightStyle": "default",
         "notifications": true,
         "notifyOnFinish": true,
+        "nudgeIdleAgents": false,
         "promptSuggestions": false,
         "startOnLogin": false,
         "theme": "dark",

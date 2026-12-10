@@ -30,8 +30,6 @@ const LABELS: Record<string, string> = {
   seven_day_sonnet: 'Weekly limit · Sonnet',
   seven_day_oauth_apps: 'Weekly limit · connected apps',
   seven_day_overage_included: 'Weekly limit · overage included',
-  overage: 'Overage',
-  extra_usage: 'Extra usage',
 };
 
 /** The Usage dialog's order: the 5-hour window first, then weekly, then the rest. */
@@ -51,19 +49,58 @@ export const windowLabel = (w: Pick<UsageWindow, 'key' | 'label'>): string =>
     : (LABELS[w.key] ??
       (w.key.startsWith('model:') ? `Weekly limit · ${w.label ?? w.key.slice(6)}` : w.key));
 
+const HOUR = 3_600_000;
+const WEEK = 7 * 24 * HOUR;
+
+/** How long a window lasts, where its key says: none for the others (overage, Codex's own). */
+const windowSpan = (key: string): number | undefined =>
+  key === 'five_hour' || key === 'current'
+    ? 5 * HOUR
+    : key.startsWith('seven_day') || key.startsWith('model:')
+      ? WEEK
+      : undefined;
+
+/**
+ * When the window resets at the latest: its reset time, else (a refusal seen
+ * without one, such as Codex's) one window length after it was seen, since
+ * the window must have reset by then. Undefined when neither is known.
+ */
+export const resetBy = (w: UsageWindow): number | undefined => {
+  if (w.resetsAt !== undefined) return w.resetsAt;
+  const span = windowSpan(w.key);
+  return span === undefined ? undefined : w.observedAt + span;
+};
+
+/** The window has reset since it was seen: its figures and status are the old window's. */
+export const hasReset = (w: UsageWindow, now: number): boolean => {
+  const at = resetBy(w);
+  return at !== undefined && at <= now;
+};
+
 /** A window's status now: a rejection or warning lapses once its window has reset. */
 export const windowStatus = (w: UsageWindow, now: number): UsageWindow['status'] =>
-  w.resetsAt !== undefined && w.resetsAt <= now ? undefined : w.status;
+  hasReset(w, now) ? undefined : w.status;
 
-/** Windows in the dialog's order. */
-export const sortWindows = (ws: readonly UsageWindow[]): UsageWindow[] => {
+/**
+ * Windows not listed: overage and extra usage are paid use beyond the plan, not
+ * plan limits (overage is a bare status, a full red bar whenever extra usage is off).
+ */
+const UNLISTED = new Set(['overage', 'extra_usage']);
+
+/** The window is one the Usage dialog and the chips' hover list. */
+export const isListed = (w: Pick<UsageWindow, 'key'>): boolean => !UNLISTED.has(w.key);
+
+/** The windows the Usage dialog lists, in its order. */
+export const listedWindows = (ws: readonly UsageWindow[]): UsageWindow[] => {
   const rank = (k: string): number => {
     const i = ORDER.indexOf(k);
     if (i >= 0) return i;
     if (k.startsWith('model:')) return ORDER.length;
     return ORDER.length + 1;
   };
-  return [...ws].sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key));
+  return ws
+    .filter(isListed)
+    .sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key));
 };
 
 /**
@@ -209,17 +246,17 @@ export class UsageStore {
     }
   };
 
-  /** One timer for the next reset ahead (refusal or window), capped at a day. */
+  /** One timer for the next reset ahead (refusal or window, `resetBy`), capped at a day. */
   private wake = (): void => {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.stopped) return;
     const now = Date.now();
     const times = [
-      ...this.value.windows.map((w) => w.resetsAt),
+      ...this.value.windows.map(resetBy),
       ...this.value.refused.map((r) => r.resetsAt),
       ...Object.values(this.value.providers ?? {}).flatMap((state) => [
-        ...state.windows.map((w) => w.resetsAt),
+        ...state.windows.map(resetBy),
         ...state.refused.map((r) => r.resetsAt),
       ]),
     ].filter((t): t is number => t !== undefined && t > now);

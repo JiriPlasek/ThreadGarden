@@ -75,6 +75,7 @@ const FIELD_CATEGORY: Partial<Record<keyof Form, SettingsCategory>> = {
   promptSuggestions: 'agents',
   notifications: 'notifications',
   notifyOnFinish: 'notifications',
+  nudgeIdleAgents: 'notifications',
   theme: 'appearance',
   accent: 'appearance',
   darkStyle: 'appearance',
