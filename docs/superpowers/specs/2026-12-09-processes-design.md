@@ -98,9 +98,11 @@ Read from the chat's folder only, re-read when the panel opens and when one of t
 
 ```
  Processes                                   
+ [ Filter ]
  RUNNING
   ● dev                                ⟳ ■
     :5173 · 12m · pnpm run dev
+ FINISHED
   ✕ test                               ▶ ✕
     exited 1 · 2m ago
  SAVED
@@ -115,6 +117,8 @@ Read from the chat's folder only, re-read when the panel opens and when one of t
 ```
 
 - Clicking a row (or ▶) opens its output tab. Running rows show uptime and port; ✕ dismisses a finished run.
+- Running holds only what runs. An ended run moves to Finished, and its script is back in its file's list.
+- The filter keeps the rows with every word typed, in all sections (a saved command's command line counts too); Esc clears it.
 - Processes started from a nested `package.json` show under Running with their folder relative to the chat's.
 
 **The output tab** (a new tab kind `process` in `workspaces.svelte.ts`, id from the process identity, kept across restarts like file tabs):

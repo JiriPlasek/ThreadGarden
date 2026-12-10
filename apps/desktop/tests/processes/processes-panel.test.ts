@@ -130,7 +130,7 @@ describe('ProcessesPanel', () => {
     });
   });
 
-  it('shows runs under Running (a nested one with its folder), with restart, stop and dismiss', async () => {
+  it('shows live runs under Running (a nested one with its folder) and ended ones under Finished', async () => {
     const failed = run({
       runId: 'r3',
       key: 'k-test',
@@ -160,7 +160,10 @@ describe('ProcessesPanel', () => {
     expect(running.textContent).toContain('pnpm run dev');
     expect(running.textContent).toContain(':5173');
     expect(running.textContent).toContain('12m');
-    expect(running.textContent).toMatch(/exited 1 · 2m ago/);
+    const finished = section('Finished');
+    expect(finished.textContent).toMatch(/exited 1 · 2m ago/);
+    expect(within(running).queryByRole('button', { name: /test/ })).toBeNull();
+    expect(within(finished).queryByRole('button', { name: /dev|web/ })).toBeNull();
     expect(running.textContent).toContain('apps/site');
     // A script with a run here shows under Running only.
     expect(within(section('package.json')).queryByRole('button', { name: 'Run dev' })).toBeNull();
@@ -170,7 +173,7 @@ describe('ProcessesPanel', () => {
     expect(calls('processes.stop')).toEqual([{ runId: 'r1' }]);
     await user.click(within(running).getByRole('button', { name: 'Restart dev' }));
     expect(calls('processes.restart')).toEqual([{ runId: 'r1', ...SHELL_DEFAULT_SIZE }]);
-    await user.click(within(running).getByRole('button', { name: 'Dismiss test' }));
+    await user.click(within(finished).getByRole('button', { name: 'Dismiss test' }));
     expect(calls('processes.dismiss')).toEqual([{ runId: 'r3' }]);
 
     await user.click(within(running).getByRole('button', { name: /^web/ }));
@@ -183,12 +186,84 @@ describe('ProcessesPanel', () => {
     });
 
     // Start again: in the run's own folder.
-    await user.click(within(running).getByRole('button', { name: 'Start test again' }));
+    await user.click(within(finished).getByRole('button', { name: 'Start test again' }));
     await waitFor(() => expect(calls('processes.start')).toHaveLength(1));
     expect(calls('processes.start')[0]).toMatchObject({
       sessionId: 's1',
       folder: '',
       entry: { kind: 'script', file: 'package.json', name: 'test' },
+    });
+  });
+
+  it('a stopped script leaves Running for Finished, and is back among the scripts', async () => {
+    const { emit } = await mount({ list: { ...LIST, runs: [run()] } });
+    await waitFor(() => section('Running'));
+    expect(within(section('package.json')).queryByRole('button', { name: 'Run dev' })).toBeNull();
+    emit('process.run', run({ state: 'ended', endReason: 'stopped', endedAt: Date.now() }));
+    await waitFor(() => expect(section('Finished').textContent).toContain('stopped · just now'));
+    expect(screen.queryByRole('list', { name: 'Running' })).toBeNull();
+    expect(within(section('package.json')).getByRole('button', { name: 'Run dev' })).toBeTruthy();
+  });
+
+  describe('the filter', () => {
+    const script = (name: string) =>
+      ({
+        kind: 'script',
+        source: 'npm',
+        file: 'package.json',
+        name,
+        command: `pnpm run ${name}`,
+      }) as const;
+    const MANY: ProcessList = {
+      ...LIST,
+      entries: [...LIST.entries, script('build:web'), script('dev:web:no-open')],
+      runs: [run()],
+    };
+    const names = (list: string) =>
+      within(section(list))
+        .getAllByRole('button', { name: /^Run / })
+        .map((b) => b.getAttribute('aria-label'));
+
+    it('keeps the names with every word typed, in any order and case', async () => {
+      const { user } = await mount({ list: MANY });
+      const field = await screen.findByRole('searchbox', { name: 'Filter processes by name' });
+      await user.type(field, 'web');
+      expect(names('package.json')).toEqual(['Run build:web', 'Run dev:web:no-open']);
+      // Sections without a match go, with "Add command".
+      expect(screen.getAllByRole('list')).toHaveLength(1);
+      expect(screen.queryByRole('button', { name: 'Add command' })).toBeNull();
+      await user.type(field, ' DEV');
+      expect(names('package.json')).toEqual(['Run dev:web:no-open']);
+    });
+
+    it('finds running processes, and saved commands by their command line too', async () => {
+      const { user } = await mount({ list: MANY });
+      const field = await screen.findByRole('searchbox');
+      await user.type(field, 'docker');
+      expect(names('Saved')).toEqual(['Run compose']);
+      await user.clear(field);
+      await user.type(field, 'dev');
+      expect(section('Running').textContent).toContain('dev');
+    });
+
+    it('says when nothing matches; Escape clears it first', async () => {
+      const { user } = await mount({ list: MANY });
+      const field = (await screen.findByRole('searchbox')) as HTMLInputElement;
+      await user.type(field, 'nope');
+      expect(screen.getByRole('status').textContent).toBe('No processes match.');
+      await user.keyboard('{Escape}');
+      expect(field.value).toBe('');
+      expect(section('package.json')).toBeTruthy();
+    });
+
+    it('Escape in a drawer clears the filter, then closes the drawer', async () => {
+      const { user, onClose, rerender } = await mount({ list: MANY });
+      await rerender({ overlay: true });
+      await user.type(await screen.findByRole('searchbox'), 'web');
+      await user.keyboard('{Escape}');
+      expect(onClose).not.toHaveBeenCalled();
+      await user.keyboard('{Escape}');
+      expect(onClose).toHaveBeenCalledOnce();
     });
   });
 

@@ -14,6 +14,7 @@
   import PlusIcon from '@lucide/svelte/icons/plus';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
+  import SearchIcon from '@lucide/svelte/icons/search';
   import SquareIcon from '@lucide/svelte/icons/square';
   import Trash2Icon from '@lucide/svelte/icons/trash-2';
   import XIcon from '@lucide/svelte/icons/x';
@@ -32,7 +33,7 @@
   /**
    * The Processes panel beside a chat (spec "The Processes panel"), in the
    * other side panels' place: what runs in the chat's folder or below it,
-   * then the saved commands with "Add command", then each config file's
+   * what has finished there (until dismissed or run again), then the saved commands with "Add command", then each config file's
    * scripts, one to a line (last: a package.json may have dozens). Clicking a run, or ▶, opens its output tab. It lists
    * again when it opens, when the machine's list changes (`listVersion`) and
    * when a config file changes on disk (watched while it shows).
@@ -77,6 +78,7 @@
   let problem = $state<string | null>(null);
   /** The saved command being edited (its id), or 'new' for "Add command". */
   let editing = $state<string | null>(null);
+  let filter = $state('');
   let now = $state(Date.now());
   let generation = 0;
 
@@ -142,15 +144,24 @@
     }),
   );
 
-  /** The run of an entry in the chat's own folder. */
-  const runOf = (e: ProcessEntry): Run | undefined =>
-    runs.find((r) => r.folder === '' && sameEntry(r.entry, refOf(e)));
+  /** Whether an entry runs now in the chat's own folder. */
+  const isRunning = (e: ProcessEntry): boolean =>
+    runs.some((r) => r.folder === '' && r.state !== 'ended' && sameEntry(r.entry, refOf(e)));
 
-  /** Each config file's scripts without a run here (those show under Running), by file. */
+  const words = $derived(filter.toLowerCase().split(/\s+/).filter(Boolean));
+  /** The filter's every word is somewhere in `text`. */
+  const matches = (text: string): boolean => {
+    const t = text.toLowerCase();
+    return words.every((w) => t.includes(w));
+  };
+
+  const running = $derived(runs.filter((r) => r.state !== 'ended' && matches(r.name)));
+  const finished = $derived(runs.filter((r) => r.state === 'ended' && matches(r.name)));
+  /** Each config file's scripts but those running here (they show under Running), by file. */
   const files = $derived.by(() => {
     const by = new Map<string, ScriptEntry[]>();
     for (const e of list?.entries ?? []) {
-      if (e.kind !== 'script' || runOf(e)) continue;
+      if (e.kind !== 'script' || isRunning(e) || !matches(e.name)) continue;
       const have = by.get(e.file);
       if (have) have.push(e);
       else by.set(e.file, [e]);
@@ -158,8 +169,23 @@
     return [...by];
   });
   const saved = $derived(
-    (list?.entries ?? []).filter((e): e is SavedCommand => e.kind === 'saved'),
+    (list?.entries ?? []).filter(
+      (e): e is SavedCommand =>
+        // One being edited stays, whatever the filter: its form holds what was typed.
+        e.kind === 'saved' && (e.id === editing || matches(`${e.name} ${e.command}`)),
+    ),
   );
+  const filtering = $derived(words.length > 0);
+  const nothing = $derived(
+    filtering && running.length + finished.length + files.length + saved.length === 0,
+  );
+
+  const onFilterKey = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape' || filter === '') return;
+    // Only the filter goes, not the drawer around it.
+    e.preventDefault();
+    filter = '';
+  };
 
   const tabOf = (r: Run): ProcessTabSpec => ({
     kind: 'process',
@@ -267,6 +293,68 @@
   </span>
 {/snippet}
 
+{#snippet runList(title: string, shown: Run[])}
+  {#if shown.length > 0}
+    <h3 class={sectionHeading}>{title}</h3>
+    <ul aria-label={title}>
+      {#each shown as r (r.runId)}
+        {@const failed = runFailed(r)}
+        {@const ended = r.state === 'ended'}
+        <li class="flex items-center gap-0.5 pr-1.5 pl-2">
+          <button
+            type="button"
+            class={cn(row, 'flex-1')}
+            title="Show the output of {r.name}"
+            onclick={() => onOpenRun(tabOf(r))}
+          >
+            {#if failed}
+              <XIcon class="text-destructive size-3 shrink-0" aria-hidden="true" />
+            {:else}
+              {@render dot(!ended)}
+            {/if}
+            <span class="flex min-w-0 flex-1 flex-col">
+              <span class={cn('truncate font-medium', failed && 'text-destructive')}>{r.name}</span>
+              <span
+                class={cn(
+                  'truncate text-[0.6875rem]',
+                  failed ? 'text-destructive' : 'text-muted-foreground',
+                )}>{[r.folder, detail(r)].filter(Boolean).join(' · ')}</span
+              >
+            </span>
+          </button>
+          {#if ended}
+            <IconButton label="Start {r.name} again" onclick={() => start(r.folder, r.entry)}>
+              <PlayIcon />
+            </IconButton>
+            <IconButton
+              label="Dismiss {r.name}"
+              side="left"
+              onclick={() => void act(() => processes.dismiss(r.runId))}
+            >
+              <XIcon />
+            </IconButton>
+          {:else}
+            <IconButton
+              label="Restart {r.name}"
+              onclick={() => void act(() => processes.restart(r.runId, SHELL_DEFAULT_SIZE))}
+            >
+              <RotateCwIcon />
+            </IconButton>
+            <IconButton
+              label="Stop {r.name}"
+              side="left"
+              disabled={r.state === 'stopping'}
+              onclick={() => void act(() => processes.stop(r.runId))}
+            >
+              <SquareIcon />
+            </IconButton>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+{/snippet}
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
   bind:this={element}
@@ -338,124 +426,87 @@
     {#if listProblem}
       <p class="text-muted-foreground shrink-0 px-3 py-1 text-xs" role="status">{listProblem}</p>
     {/if}
+    {#if list.entries.length + runs.length > 0}
+      <label class="relative mx-2 mt-2 block shrink-0">
+        <span class="sr-only">Filter processes by name</span>
+        <SearchIcon
+          class="text-muted-foreground pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          placeholder="Filter"
+          bind:value={filter}
+          onkeydown={onFilterKey}
+          spellcheck="false"
+          autocomplete="off"
+          class="border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 h-7 w-full rounded-md border bg-transparent pr-2 pl-7 text-xs outline-none focus-visible:ring-2"
+        />
+      </label>
+    {/if}
     <div class="min-h-0 flex-1 overflow-y-auto pb-2">
-      {#if runs.length > 0}
-        <h3 class={sectionHeading}>Running</h3>
-        <ul aria-label="Running">
-          {#each runs as r (r.runId)}
-            {@const failed = runFailed(r)}
-            {@const ended = r.state === 'ended'}
-            <li class="flex items-center gap-0.5 pr-1.5 pl-2">
-              <button
-                type="button"
-                class={cn(row, 'flex-1')}
-                title="Show the output of {r.name}"
-                onclick={() => onOpenRun(tabOf(r))}
-              >
-                {#if failed}
-                  <XIcon class="text-destructive size-3 shrink-0" aria-hidden="true" />
-                {:else}
-                  {@render dot(!ended)}
-                {/if}
-                <span class="flex min-w-0 flex-1 flex-col">
-                  <span class={cn('truncate font-medium', failed && 'text-destructive')}
-                    >{r.name}</span
-                  >
-                  <span
-                    class={cn(
-                      'truncate text-[0.6875rem]',
-                      failed ? 'text-destructive' : 'text-muted-foreground',
-                    )}>{[r.folder, detail(r)].filter(Boolean).join(' · ')}</span
-                  >
-                </span>
-              </button>
-              {#if ended}
-                <IconButton label="Start {r.name} again" onclick={() => start(r.folder, r.entry)}>
-                  <PlayIcon />
-                </IconButton>
-                <IconButton
-                  label="Dismiss {r.name}"
-                  side="left"
-                  onclick={() => void act(() => processes.dismiss(r.runId))}
-                >
-                  <XIcon />
-                </IconButton>
+      {#if nothing && editing !== 'new'}
+        <p class="text-muted-foreground px-3 py-2 text-xs" role="status">No processes match.</p>
+      {/if}
+      {@render runList('Running', running)}
+      {@render runList('Finished', finished)}
+
+      {#if !filtering || saved.length > 0 || editing === 'new'}
+        <h3 class={sectionHeading}>Saved</h3>
+        <ul aria-label="Saved">
+          {#each saved as c (c.id)}
+            {@const on = isRunning(c)}
+            <li>
+              {#if editing === c.id}
+                <SavedCommandForm
+                  initial={{ name: c.name, command: c.command }}
+                  onSave={save}
+                  onCancel={() => (editing = null)}
+                />
               {:else}
-                <IconButton
-                  label="Restart {r.name}"
-                  onclick={() => void act(() => processes.restart(r.runId, SHELL_DEFAULT_SIZE))}
-                >
-                  <RotateCwIcon />
-                </IconButton>
-                <IconButton
-                  label="Stop {r.name}"
-                  side="left"
-                  disabled={r.state === 'stopping'}
-                  onclick={() => void act(() => processes.stop(r.runId))}
-                >
-                  <SquareIcon />
-                </IconButton>
+                <div class="flex items-center gap-0.5 pr-1.5 pl-2">
+                  <button
+                    type="button"
+                    class={cn(row, 'flex-1')}
+                    aria-label={on ? `${c.name} is running: show output` : `Run ${c.name}`}
+                    title={c.command}
+                    onclick={() => start('', refOf(c))}
+                  >
+                    {#if on}
+                      {@render dot(true)}
+                    {:else}
+                      <PlayIcon class={rowIcon} aria-hidden="true" />
+                    {/if}
+                    <span class="max-w-[60%] shrink-0 truncate">{c.name}</span>
+                    <span class="text-muted-foreground min-w-0 truncate font-mono text-[0.6875rem]"
+                      >{c.command}</span
+                    >
+                  </button>
+                  <IconButton label="Edit {c.name}" onclick={() => (editing = c.id)}>
+                    <PencilIcon />
+                  </IconButton>
+                  <IconButton label="Delete {c.name}" side="left" onclick={() => remove(c)}>
+                    <Trash2Icon />
+                  </IconButton>
+                </div>
               {/if}
             </li>
           {/each}
         </ul>
-      {/if}
-
-      <h3 class={sectionHeading}>Saved</h3>
-      <ul aria-label="Saved">
-        {#each saved as c (c.id)}
-          {@const run = runOf(c)}
-          {@const running = !!run && run.state !== 'ended'}
-          <li>
-            {#if editing === c.id}
-              <SavedCommandForm
-                initial={{ name: c.name, command: c.command }}
-                onSave={save}
-                onCancel={() => (editing = null)}
-              />
-            {:else}
-              <div class="flex items-center gap-0.5 pr-1.5 pl-2">
-                <button
-                  type="button"
-                  class={cn(row, 'flex-1')}
-                  aria-label={running ? `${c.name} is running: show output` : `Run ${c.name}`}
-                  title={c.command}
-                  onclick={() => start('', refOf(c))}
-                >
-                  {#if running}
-                    {@render dot(true)}
-                  {:else}
-                    <PlayIcon class={rowIcon} aria-hidden="true" />
-                  {/if}
-                  <span class="max-w-[60%] shrink-0 truncate">{c.name}</span>
-                  <span class="text-muted-foreground min-w-0 truncate font-mono text-[0.6875rem]"
-                    >{c.command}</span
-                  >
-                </button>
-                <IconButton label="Edit {c.name}" onclick={() => (editing = c.id)}>
-                  <PencilIcon />
-                </IconButton>
-                <IconButton label="Delete {c.name}" side="left" onclick={() => remove(c)}>
-                  <Trash2Icon />
-                </IconButton>
-              </div>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-      {#if editing === 'new'}
-        <SavedCommandForm onSave={save} onCancel={() => (editing = null)} />
-      {:else}
-        <div class="px-2">
-          <button
-            type="button"
-            class={cn(row, 'text-muted-foreground hover:text-foreground')}
-            onclick={() => (editing = 'new')}
-          >
-            <PlusIcon class="size-3 shrink-0" aria-hidden="true" />
-            Add command
-          </button>
-        </div>
+        {#if editing === 'new'}
+          <SavedCommandForm onSave={save} onCancel={() => (editing = null)} />
+        {:else if !filtering}
+          <div class="px-2">
+            <button
+              type="button"
+              class={cn(row, 'text-muted-foreground hover:text-foreground')}
+              onclick={() => (editing = 'new')}
+            >
+              <PlusIcon class="size-3 shrink-0" aria-hidden="true" />
+              Add command
+            </button>
+          </div>
+        {/if}
       {/if}
 
       {#each files as [file, entries] (file)}

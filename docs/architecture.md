@@ -1829,9 +1829,9 @@ The protocol (`packages/protocol/src/processes.ts`) names a chat by
   machine scope) keeps every run from `processes.all` and `process.run`, and
   the output of the runs a view holds. The Processes panel
   (`components/processes/ProcessesPanel.svelte`, a fourth side panel, Mod+Shift+J
-  and "Show processes" in the ⋯ menu) lists the runs, each config file's
-  scripts and the saved commands. A run's output is a `process` workspace tab
-  (`ProcessTab.svelte`, `▶ name`: an xterm, Stop, Restart, Start again and
+  and "Show processes" in the ⋯ menu) lists, under a filter, the runs
+  (Running, Finished), the saved commands and each config file's scripts.
+  A run's output is a `process` workspace tab (`ProcessTab.svelte`, `▶ name`: an xterm, Stop, Restart, Start again and
   Add recent output, which hands output to Claude as a `process_output`
   snippet). `editor/run-gutter.ts` puts ▶ ("Run ‹name›") beside each entry
   of a config file in the editor. `ProcessesIndicator.svelte` is "▶ N
