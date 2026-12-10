@@ -1086,12 +1086,10 @@ panel. The rule is that it costs nothing unless it is shown:
   descends from the chat), cached apart within a memory budget and read again
   only when an agent settled, or at most once a minute while it may still
   change and runs live or its parent changed. A workflow's agents come from
-  the live task list while Threadgarden runs the chat, else from the run Claude
-  Code saved when the workflow ended
-  (`<projects>/<folder>/<session>/workflows/<run>.json`, read by
-  `chat/workflow-runs.ts`; its shape is not part of the SDK). The run is read only
-  for a chat with a `Workflow` call, and again only when its file changed.
-  Reads go two at a time,
+  the live task list only, so they show while Threadgarden runs the chat; a
+  past run shows as the workflow's call without its agents (the run Claude
+  Code saves is a file under `~/.claude/projects`, which Threadgarden does not
+  read). Reads go two at a time,
   round-robin between chats; the first answer waits at most 1 s and then says
   `pending`, and the desktop asks again.
 - `chat.timelineDetail` pages a block's messages: a turn's from the

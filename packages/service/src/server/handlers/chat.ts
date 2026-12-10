@@ -49,7 +49,6 @@ import { Normalizer, type LastReply } from '../../chat/normalize.js';
 import { projectTimeline, type TimelineProjection } from '../../chat/timeline.js';
 import { observationChars, type TimelineObservation } from '../../chat/timeline-activity.js';
 import { createTimelineReads } from '../../chat/timeline-reads.js';
-import { callsWorkflow, withWorkflowRuns } from '../../chat/workflow-runs.js';
 import type { SessionHost } from '../../chat/session-host.js';
 import { TitleTooSoonError, type ChatTitles, type TitleMessage } from '../../chat/titles.js';
 import { titleMessages } from '../../chat/title-context.js';
@@ -135,11 +134,6 @@ export type ChatHandlerDeps = {
   indexNow: (sessionIds: string[]) => Promise<void>;
   emit: (e: EventMsg) => void;
   onError: (err: unknown, context: string) => void;
-  /**
-   * The tasks of a chat's saved workflow runs (`readWorkflowRuns`): the Timeline
-   * shows a workflow's agents from them once its Claude process is gone.
-   */
-  workflowRuns?: (sessionId: string) => Promise<readonly ChatTask[]>;
   /** Overrides `HISTORY_CACHE_CHARS`. */
   historyCacheChars?: number;
   /** Clock for the seen time of `chat.markSeen` (v1.1); default `Date.now`. */
@@ -675,20 +669,6 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return p.blocks.length * 400 + refs * 16;
   };
 
-  /** A chat's saved workflow runs, read only for a chat that ran a workflow; none when unreadable. */
-  const savedRuns = async (
-    sessionId: string,
-    items: readonly ChatItem[],
-  ): Promise<readonly ChatTask[]> => {
-    if (!deps.workflowRuns || !callsWorkflow(items)) return [];
-    try {
-      return await deps.workflowRuns(sessionId);
-    } catch (err) {
-      deps.onError(err, `workflow runs of ${sessionId}`);
-      return [];
-    }
-  };
-
   /**
    * The chat's Timeline, built from its view only when something it shows
    * changed: kept on the history cache entry (and its memory counted there),
@@ -712,11 +692,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       return { projection: cached.projection, revision };
     }
     const v = await view(sessionId, true);
-    const runs = await savedRuns(sessionId, v.items);
     const status = host.get(sessionId)?.status;
     const projection = projectTimeline(
       v.items,
-      withWorkflowRuns(v.tasks, runs),
+      v.tasks,
       status === 'working' || status === 'needsYou',
       v.observations,
       now,
