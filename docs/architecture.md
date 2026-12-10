@@ -1463,6 +1463,11 @@ no groups: one tab at a time.
   tab leaving the page cancel it and change nothing. Esc goes no further, so
   it never stops a turn, and the click after a drag is swallowed. A tab's
   right-click menu also has Split right, Split down and Move to group.
+- A chat's tab can have a colour, given in its right-click menu
+  (`TabColorRow`). It is the chat's (`TabsState.colors`, `uiState` key
+  `tabs.colors`, by chat key): it stays when the tab closes and follows a moved
+  chat. The tints keep titles readable in every look (`e2e/tab-colors.spec.ts`
+  measures them).
 - **On screen** (`components/layout/LayoutView.svelte`, `GroupView.svelte`,
   `layout/geometry.ts`): each group is placed absolutely in its level's box,
   from the tree, rather than nested in elements per split. The groups'

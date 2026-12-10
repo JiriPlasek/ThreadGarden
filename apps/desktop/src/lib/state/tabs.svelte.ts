@@ -11,6 +11,7 @@ import {
   type StoredLayout,
 } from './layout.svelte';
 import { chatKey, LOCAL_FALLBACK_ID, parseChatKey, type ChatRef } from './refs';
+import { TabColors } from './tab-colors.svelte';
 
 export const TABS_KEY = 'tabs';
 
@@ -67,6 +68,8 @@ export type CloseGuard = (keys: string[]) => boolean | Promise<boolean>;
  */
 export class TabsState {
   readonly layout: LayoutState<TopTab>;
+  /** The colours given to chats' tabs, open or not. */
+  readonly colors = new TabColors();
   restored = $state(false);
 
   /** The chat that was in front when the Analytics tab opened over it: it comes back after. */
@@ -86,6 +89,7 @@ export class TabsState {
   init = (api: Api, opts: TabsOptions = {}): void => {
     this.api = api;
     if (opts.localMachineId) this.localId = opts.localMachineId;
+    this.colors.init(api, this.storedKey);
   };
 
   /**
@@ -198,6 +202,7 @@ export class TabsState {
    */
   restore = async (): Promise<void> => {
     if (!this.api) return;
+    const colors = this.colors.restore();
     try {
       const { value } = await this.api.request('uiState.get', { key: TABS_KEY });
       const v = value as Partial<Persisted> & { split?: unknown };
@@ -232,6 +237,7 @@ export class TabsState {
     } catch {
       // Start with no tabs; the layout is a convenience.
     }
+    await colors;
     this.restored = true;
     this.changed(false);
   };
@@ -366,7 +372,10 @@ export class TabsState {
   retarget = (from: ChatRef, to: ChatRef): void => {
     const a = chatKey(from);
     const b = chatKey(to);
-    if (a === b || !this.layout.has(a)) return;
+    if (a === b) return;
+    // A closed tab's too: the colour is the chat's.
+    this.colors.move(a, b);
+    if (!this.layout.has(a)) return;
     if (this.behindAnalytics === a) this.behindAnalytics = b;
     // Its file tabs first: the tab's change tells subscribers at once, and the
     // workspaces then keep only the chats open (`b`, no longer `a`).

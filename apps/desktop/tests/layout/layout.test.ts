@@ -268,6 +268,47 @@ describe('tabs', () => {
     expect(server.calls('chat.end')).toHaveLength(0);
   });
 
+  it('a right-click on a tab colours it, and clears the colour', async () => {
+    document.body.removeAttribute('style');
+    const { app, context } = await setup();
+    ['s1', 's2'].forEach(app.tabs.openTab);
+    app.tabs.showAnalytics();
+    render(TabsBar, { context });
+    const tablist = screen.getByRole('tablist');
+    await waitFor(() => expect(within(tablist).getAllByRole('tab')).toHaveLength(3));
+    const tab = (id: string) =>
+      tablist.querySelector<HTMLElement>(`[data-drag-tab="${here(id)}"]`)!;
+    const menuOn = async (el: HTMLElement) => {
+      await fireEvent.contextMenu(el);
+      return screen.findByRole('menu');
+    };
+
+    let menu = await menuOn(tab('s1'));
+    const colors = within(menu).getByRole('group', { name: 'Tab colour' });
+    expect(
+      within(colors)
+        .getAllByRole('menuitemradio')
+        .map((c) => c.textContent?.trim()),
+    ).toEqual(['No colour', 'Blue', 'Teal', 'Green', 'Violet', 'Rose', 'Amber', 'Cyan', 'Slate']);
+    const chosen = (m: HTMLElement) =>
+      within(m).getByRole('menuitemradio', { checked: true }).textContent?.trim();
+    expect(chosen(menu)).toBe('No colour');
+    await userEvent.click(within(colors).getByRole('menuitemradio', { name: 'Teal' }));
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(tab('s1').dataset.tabColor).toBe('teal');
+    expect(tab('s2').dataset.tabColor).toBeUndefined();
+
+    menu = await menuOn(tab('s1'));
+    expect(chosen(menu)).toBe('Teal');
+    await userEvent.click(within(menu).getByRole('menuitemradio', { name: 'No colour' }));
+    await waitFor(() => expect(tab('s1').dataset.tabColor).toBeUndefined());
+
+    // Analytics is no chat: no colours.
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    menu = await menuOn(tablist.querySelector<HTMLElement>('[data-drag-tab="analytics"]')!);
+    expect(within(menu).queryByRole('menuitemradio')).toBeNull();
+  });
+
   it("the Analytics tab's menu closes the chat tabs and keeps it", async () => {
     document.body.removeAttribute('style');
     const { app, context } = await setup();
