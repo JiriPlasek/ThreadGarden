@@ -73,6 +73,7 @@ const FIELD_CATEGORY: Partial<Record<keyof Form, SettingsCategory>> = {
   codexHome: 'agents',
   autoTitles: 'agents',
   promptSuggestions: 'agents',
+  autoResume: 'agents',
   notifications: 'notifications',
   notifyOnFinish: 'notifications',
   theme: 'appearance',

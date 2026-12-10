@@ -14,6 +14,7 @@
   import { machineState } from '#lib/components/layout/MachineHeading.svelte';
   import PhoneAccess from '#lib/components/PhoneAccess.svelte';
   import PowerSettings from '#lib/components/PowerSettings.svelte';
+  import AutoResumeSetting from '#lib/components/AutoResumeSetting.svelte';
   import PlugCard from '#lib/components/phone/PlugCard.svelte';
   import { Button } from '#lib/components/ui/button/index.js';
   import { appVersion, isPhone } from '#lib/native.js';
@@ -316,6 +317,7 @@
         >
       </div>
       <MachineUpdate machine={m} />
+      <AutoResumeSetting machine={m} />
       {#if isPhone}
         <PlugCard machine={m} />
       {:else}

@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { PROCESSES_CAPABILITY, type ProcessRun } from '@threadgarden/protocol';
+import { PROCESSES_CAPABILITY, type ProcessRun, type ScheduledSend } from '@threadgarden/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ServiceBanner from '../../src/lib/components/ServiceBanner.svelte';
 import ServiceDialogs from '../../src/lib/components/ServiceDialogs.svelte';
@@ -86,7 +86,7 @@ describe('tray actions', () => {
 
     await userEvent.click(within(dialog).getByRole('button', { name: /quit completely/i }));
     await waitFor(() =>
-      expect(native.order).toEqual(['service.shutdown {"stopAll":true}', 'quitApp']),
+      expect(native.order).toEqual(['service.shutdown {"stopAll":true,"quit":true}', 'quitApp']),
     );
   });
 
@@ -134,6 +134,44 @@ describe('tray actions', () => {
     app.lifecycle.dialog = 'restart';
     const restart = await screen.findByRole('alertdialog', { name: /restart the threadgarden/i });
     expect(restart.textContent).toContain('1 process will stop.');
+  });
+
+  it('quitting and Stop all work say that chats a usage limit holds will not continue', async () => {
+    const auto = (sessionId: string): ScheduledSend => ({
+      id: `auto-${sessionId}`,
+      sessionId,
+      text: 'Continue from where you left off.',
+      imageCount: 0,
+      sendAt: Date.now() + 3_600_000,
+      createdAt: Date.now(),
+      state: 'pending',
+      afterLimitReset: true,
+      rescheduled: false,
+      auto: true,
+    });
+    const { app, server, context } = await setup((s) => {
+      withAgents(s);
+      s.handlers['scheduled.list'] = () => ({ items: [auto('a'), auto('b')] });
+    });
+    await waitFor(() => expect(app.scopes.local().scheduled.items).toHaveLength(2));
+    render(ServiceDialogs, { context });
+    app.lifecycle.dialog = 'quitAll';
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain(
+      "2 chats waiting for their usage limit won't continue by themselves.",
+    );
+    server.push('scheduled.changed', { items: [auto('a')] });
+    app.lifecycle.dialog = 'stopAll';
+    const stop = await screen.findByRole('alertdialog', { name: /stop all work/i });
+    await waitFor(() =>
+      expect(stop.textContent).toContain(
+        "1 chat waiting for its usage limit won't continue by itself.",
+      ),
+    );
+    // A restart comes back for them.
+    app.lifecycle.dialog = 'restart';
+    const restart = await screen.findByRole('alertdialog', { name: /restart the threadgarden/i });
+    expect(restart.textContent).not.toContain('usage limit');
   });
 
   it('names no processes when none run', async () => {

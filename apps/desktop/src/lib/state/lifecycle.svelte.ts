@@ -83,10 +83,13 @@ export class LifecycleState {
     await this.reconnect(await serviceConnection());
   };
 
-  /** Stops all work, then the service, then exits the app. */
+  /**
+   * Stops all work, then the service, then exits the app. `quit` also ends what a
+   * restart would bring back: chats waiting to continue after a usage limit.
+   */
   quitCompletely = async (): Promise<void> => {
-    if (this.reachable) await this.api!.request('service.shutdown', { stopAll: true });
-    else await stopService();
+    if (this.reachable) await this.api!.request('service.shutdown', { stopAll: true, quit: true });
+    else await stopService({ quit: true });
     await quitApp();
   };
 

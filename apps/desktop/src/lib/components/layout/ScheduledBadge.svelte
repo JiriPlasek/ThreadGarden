@@ -2,11 +2,13 @@
   import CalendarClockIcon from '@lucide/svelte/icons/calendar-clock';
   import type { ScheduledSend } from '@threadgarden/protocol';
   import { sendTimeText } from '#lib/format/usage.js';
+  import { waitsAuto } from '#lib/state/scheduled.svelte.js';
   import { cn } from '#lib/utils.js';
 
   /**
-   * v1.3 B: the clock badge of a chat with scheduled messages (spec §3): when
-   * the next one goes out; red when one could not be sent.
+   * v1.3 B: the clock badge of a chat with scheduled messages (spec §3), or one
+   * that continues by itself after a usage limit: when the next one goes out;
+   * red when one could not be sent.
    */
   let {
     sends,
@@ -15,9 +17,16 @@
   }: { sends: readonly ScheduledSend[]; now: number; class?: string } = $props();
 
   const failed = $derived(sends.some((s) => s.state === 'failed'));
-  const next = $derived(sends.find((s) => s.state === 'pending'));
+  /** Continues the chat after a usage limit: no message anyone scheduled. */
+  const auto = $derived(sends.find(waitsAuto));
+  const own = $derived(sends.filter((s) => !waitsAuto(s)));
+  const next = $derived(own.find((s) => s.state === 'pending'));
   const label = $derived.by(() => {
-    const n = sends.length;
+    if (auto && own.length === 0)
+      return auto.waiting
+        ? 'Continues when another chat is done'
+        : `Continues after the usage limit, ${sendTimeText(auto.sendAt, now)}`;
+    const n = own.length;
     const what = n === 1 ? '1 scheduled message' : `${n} scheduled messages`;
     if (failed) return `${what}, one could not be sent`;
     return next ? `${what}, next ${sendTimeText(next.sendAt, now)}` : what;

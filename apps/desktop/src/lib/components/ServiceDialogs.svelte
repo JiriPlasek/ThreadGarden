@@ -7,6 +7,7 @@
   import type { MachineChat } from '#lib/state/merged-list.svelte.js';
   import { chatKey, THIS_PC } from '#lib/state/refs.js';
   import { processesStopText } from '#lib/state/processes.svelte.js';
+  import { resumesStopText } from '#lib/state/scheduled.svelte.js';
   import { namesText } from '#lib/state/workspaces.svelte.js';
 
   /**
@@ -22,6 +23,12 @@
 
   /** "‹n› processes will stop." for This PC's running processes; empty when none. */
   const processLine = $derived(processesStopText(scopes.local().processes.running.length));
+
+  /** The chats here, and on every machine, that a usage limit holds and that won't go on then. */
+  const resumesHere = $derived(resumesStopText(scopes.local().scheduled.items));
+  const resumesEverywhere = $derived(
+    resumesStopText(scopes.all().flatMap((s) => s.scheduled.items)),
+  );
 
   const onMachines = $derived(onMachineNames(machines));
   const hereOnly = $derived(onMachines.length > 1 ? ` on ${THIS_PC}` : '');
@@ -88,7 +95,7 @@
 <ConfirmDialog
   bind:open={stopAll.get, stopAll.set}
   title="Stop all work?"
-  description={stopAllDescription(onMachines)}
+  description={[stopAllDescription(onMachines), resumesEverywhere].filter(Boolean).join(' ')}
   confirmLabel="Stop all work"
   destructive
   onConfirm={lifecycle.stopAll}
@@ -99,7 +106,7 @@
 <ConfirmDialog
   bind:open={quitAll.get, quitAll.set}
   title="Quit Threadgarden completely?"
-  description={`Stops every chat running in Threadgarden${hereOnly}, then the Threadgarden service, then closes the app. Sessions running in a terminal are not affected.${processLine && ` ${processLine}`}`}
+  description={`Stops every chat running in Threadgarden${hereOnly}, then the Threadgarden service, then closes the app. Sessions running in a terminal are not affected.${processLine && ` ${processLine}`}${resumesHere && ` ${resumesHere}`}`}
   confirmLabel="Quit completely"
   destructive
   onConfirm={lifecycle.quitCompletely}

@@ -256,10 +256,18 @@ describe('notifications', () => {
     env.server.push('scheduledSent', { ...sent, late: true });
     await flush();
     expect(env.notify.mock.calls.at(-1)?.[1]).toMatch(/^alpha · sent late/);
+    // One that continues a chat after a usage limit is no message anyone scheduled.
+    env.server.push('scheduledSent', { ...sent, late: false, auto: true });
+    await flush();
+    expect(env.notify).toHaveBeenLastCalledWith(
+      'Fix the build continues',
+      'alpha · the usage limit has reset',
+      here('s1'),
+    );
     env.app.settings.value = { ...env.app.settings.value, notifications: false };
     env.server.push('scheduledSent', { ...sent, late: false });
     await flush();
-    expect(env.notify).toHaveBeenCalledTimes(2);
+    expect(env.notify).toHaveBeenCalledTimes(3);
   });
 });
 

@@ -3,6 +3,7 @@
   import { buildFlags } from '#lib/build-flags.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { isTauri, pickFile } from '#lib/native.js';
+  import { supportsAutoResume } from '#lib/projects.js';
   import { checkClass, fieldClass, panelHeadingClass } from '#lib/settings/classes.js';
   import type { Form } from '#lib/settings/categories.js';
   import { useApp } from '#lib/state/context.js';
@@ -16,7 +17,7 @@
    */
   let { form = $bindable(), keyInput = $bindable() }: { form: Form; keyInput: string } = $props();
 
-  const { settings } = useApp();
+  const { settings, machines } = useApp();
 
   let keyBusy = $state(false);
   let keyError = $state<string | null>(null);
@@ -130,6 +131,22 @@
       limits, or costs money with an API key. Applies to chats started after the change.
     </p>
   </div>
+
+  {#if supportsAutoResume(machines.local)}
+    <div class="grid gap-0.5">
+      <label class={checkClass}>
+        <input
+          type="checkbox"
+          bind:checked={form.autoResume}
+          aria-describedby="settings-auto-resume-hint"
+        /> Continue chats after a usage limit
+      </label>
+      <p id="settings-auto-resume-hint" class="text-muted-foreground pl-6 text-xs">
+        A chat the limit cut off goes on by itself once it resets, unless you stop it or write to it
+        first. For chats on this PC; other machines have their own in Machines.
+      </p>
+    </div>
+  {/if}
 
   <div class="grid gap-1 border-t pt-3" role="group" aria-label="Authentication">
     <label for="settings-api-key" class="text-muted-foreground text-xs">Anthropic API key</label>

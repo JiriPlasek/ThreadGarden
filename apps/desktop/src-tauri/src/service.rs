@@ -442,14 +442,16 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// refused request is fine too (the UI may have asked it first, and it is
 /// already closing). Both data dirs are looked at: the service to restart may
 /// be a pahub service in the old one (spec v1.3 §9), whose exit lets the new
-/// service migrate.
+/// service migrate. `quit`: for good (Quit completely), so the service also drops
+/// what it would continue at its next start.
 pub async fn stop(
     dirs: &DataDirs,
+    quit: bool,
     timeout: Duration,
     is_alive: impl Fn(u32) -> bool,
 ) -> Result<(), String> {
     for dir in dirs.discovery_dirs() {
-        stop_recorded(dir, timeout, &is_alive).await?;
+        stop_recorded(dir, quit, timeout, &is_alive).await?;
     }
     Ok(())
 }
@@ -457,13 +459,17 @@ pub async fn stop(
 /// Stops the service recorded in one data dir (see `stop`).
 async fn stop_recorded(
     data_dir: &Path,
+    quit: bool,
     timeout: Duration,
     is_alive: &impl Fn(u32) -> bool,
 ) -> Result<(), String> {
     let Some(d) = discovery::read_discovery(data_dir).filter(|d| is_alive(d.pid)) else {
         return Ok(());
     };
-    let params = serde_json::json!({ "stopAll": true });
+    let mut params = serde_json::json!({ "stopAll": true });
+    if quit {
+        params["quit"] = true.into();
+    }
     let _ = tokio::time::timeout(
         HELLO_TIMEOUT,
         request(d.port, &d.token, "service.shutdown", params),
@@ -1314,9 +1320,12 @@ mod tests {
         let (port, seen) = shutdown_service("threadgarden", "tok", alive.clone()).await;
         write_discovery(dir.path(), port, "tok", 1);
         let flag = alive.clone();
-        stop(&only(dir.path()), Duration::from_secs(3), move |_| {
-            flag.load(Ordering::SeqCst)
-        })
+        stop(
+            &only(dir.path()),
+            false,
+            Duration::from_secs(3),
+            move |_| flag.load(Ordering::SeqCst),
+        )
         .await
         .unwrap();
         assert!(!alive.load(Ordering::SeqCst));
@@ -1327,15 +1336,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quitting_tells_the_service_that_it_is_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let alive = Arc::new(AtomicBool::new(true));
+        let (port, seen) = shutdown_service("threadgarden", "tok", alive.clone()).await;
+        write_discovery(dir.path(), port, "tok", 1);
+        stop(&only(dir.path()), true, Duration::from_secs(3), move |_| {
+            alive.load(Ordering::SeqCst)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            seen.lock().unwrap()[0]["params"],
+            serde_json::json!({ "stopAll": true, "quit": true })
+        );
+    }
+
+    #[tokio::test]
     async fn stop_without_a_live_service_is_a_no_op() {
         let dir = tempfile::tempdir().unwrap();
-        stop(&only(dir.path()), Duration::from_millis(100), |_| true)
-            .await
-            .unwrap();
+        stop(&only(dir.path()), false, Duration::from_millis(100), |_| {
+            true
+        })
+        .await
+        .unwrap();
         write_discovery(dir.path(), 1, "tok", 1);
-        stop(&only(dir.path()), Duration::from_millis(100), |_| false)
-            .await
-            .unwrap();
+        stop(&only(dir.path()), false, Duration::from_millis(100), |_| {
+            false
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -1346,9 +1376,11 @@ mod tests {
         let port = gone.local_addr().unwrap().port();
         drop(gone);
         write_discovery(dir.path(), port, "tok", 1);
-        let err = stop(&only(dir.path()), Duration::from_millis(300), |_| true)
-            .await
-            .unwrap_err();
+        let err = stop(&only(dir.path()), false, Duration::from_millis(300), |_| {
+            true
+        })
+        .await
+        .unwrap_err();
         assert!(err.starts_with("service-stop-timeout"), "{err}");
     }
 
@@ -1400,7 +1432,7 @@ mod tests {
         let (port, seen) = shutdown_service("pahub", "tok", alive.clone()).await;
         write_discovery(old.path(), port, "tok", 1);
         let flag = alive.clone();
-        stop(&dirs, Duration::from_secs(3), move |_| {
+        stop(&dirs, false, Duration::from_secs(3), move |_| {
             flag.load(Ordering::SeqCst)
         })
         .await

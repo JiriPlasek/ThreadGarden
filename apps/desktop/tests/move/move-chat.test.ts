@@ -1149,6 +1149,8 @@ describe('MoveChat', () => {
             pending({ id: 'q1', text: 'go on', afterLimitReset: true }),
             pending({ id: 'q2', text: 'later', sendAt: at }),
             pending({ id: 'q3', text: 'stuck', state: 'failed' }),
+            // Continues the chat after a usage limit: the target has its own.
+            pending({ id: 'q4', text: 'auto', afterLimitReset: true, auto: true }),
           ],
         }),
       },
