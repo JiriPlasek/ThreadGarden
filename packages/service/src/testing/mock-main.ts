@@ -17,7 +17,8 @@
  *   (2 min): that turn and every turn until the reset is refused, like the
  *   CLI does (a rejected `rate_limit_event`, an assistant message with the
  *   `rate_limit` error, an error result), so "Send when the limit resets"
- *   can be tried.
+ *   and "Continues at …" can be tried. `mock.limitReset` (local callers only)
+ *   resets it at once; what waits for the reset keeps its time.
  *
  * Usage (v1.3 B): every turn reports the mock account's 5-hour window in a
  * `rate_limit_event` (a little more used each turn, a warning from 80 %), and
@@ -1369,11 +1370,26 @@ class ScriptedAdapter extends FakeAdapter {
   limited(): boolean {
     if (this.limitedUntil === 0) return false;
     if (Date.now() < this.limitedUntil) return true;
-    // The limit reset: a fresh window.
+    this.resetLimit();
+    return false;
+  }
+
+  /** The limit reset: a fresh window, returned as the CLI would report it. */
+  resetLimit(): {
+    status: 'allowed';
+    rateLimitType: 'five_hour';
+    utilization: number;
+    resetsAt: number;
+  } {
     this.limitedUntil = 0;
     this.fiveHour = 0.05;
     this.windowResets = Date.now() + 5 * 3_600_000;
-    return false;
+    return {
+      status: 'allowed',
+      rateLimitType: 'five_hour',
+      utilization: this.fiveHour,
+      resetsAt: Math.floor(this.windowResets / 1000),
+    };
   }
 
   reachLimit(): void {
@@ -1603,6 +1619,8 @@ export const MOCK_SAMPLE_PROJECT = 'mock.sampleProject';
 
 /** MCP servers in the chat (protocol 12): every chat's servers and the approvals back to the start. */
 export const MOCK_MCP_RESET = 'mock.mcpReset';
+/** Local callers only: the mock account's usage limit resets now (see the file comment). */
+export const MOCK_LIMIT_RESET = 'mock.limitReset';
 /** Local callers only: the fake Claude sign-in back to its start (the remote mock: expired). */
 export const MOCK_CLAUDE_LOGIN_RESET = 'mock.claudeLoginReset';
 
@@ -1821,6 +1839,7 @@ const addMockMethods = (
   updater: MockUpdater,
   presence: MockPresence | undefined,
   resetMcp: () => void,
+  resetLimit: () => void,
   login: MockClaudeLogin,
   sample?: { path: string; sessionIds: string[] },
 ): void => {
@@ -1883,6 +1902,9 @@ const addMockMethods = (
         return { id: req.id, result: {} };
       case MOCK_MCP_RESET:
         resetMcp();
+        return { id: req.id, result: {} };
+      case MOCK_LIMIT_RESET:
+        resetLimit();
         return { id: req.id, result: {} };
       case MOCK_FAIL_NEXT_UPDATE: {
         const p = FailNextParams.safeParse(req.params);
@@ -2191,6 +2213,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
         mcpFiles.reset();
         adapter.resetMcp();
       },
+      () => svc.usage?.observeEvent('mock', adapter.resetLimit()),
       adapter.login,
       sampleProject ? { path: sampleProject, sessionIds: sampleEditors } : undefined,
     );

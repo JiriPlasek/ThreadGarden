@@ -299,6 +299,19 @@ describe('mock service', () => {
       whenLimitResets: true,
     });
     expect(scheduled.sendAt).toBeGreaterThan(Date.now());
+
+    // The reset, without the wait: the next turn is answered.
+    await c.call('mock.limitReset', {});
+    const fresh = await c.call<Usage>('usage.get', {});
+    expect(fresh.windows.find((w) => w.key === 'five_hour')).toMatchObject({ status: 'allowed' });
+    const next = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: '/work',
+      text: 'hello',
+    });
+    await c.waitFor(chatStatus(next.sessionId, 'idle'), 10_000);
+    expect((await c.call<Usage>('usage.get', {})).refused.map((r) => r.sessionId)).not.toContain(
+      next.sessionId,
+    );
   }, 30_000);
 });
 
