@@ -184,6 +184,23 @@ export class AutoResumes implements AutoSends {
     this.deps.sends().dropAuto(r.send_id);
   }
 
+  /**
+   * The chat can't go on yet: its automatic message is still to come, or a usage
+   * limit refuses it whose reset is ahead or unknown. Not once the reset is past
+   * and the message failed (its process died, the chat was open in a terminal).
+   */
+  holds(sessionId: string): boolean {
+    const r = this.row(sessionId);
+    const auto = this.sendOf(r);
+    if (auto && auto.state !== 'failed') return true;
+    const usage = this.deps.usage(sessionId);
+    if (!usage.isRefused(sessionId)) return false;
+    if (usage.resumeAt(sessionId) !== undefined) return true;
+    // Without a row, the refused turn's end is still being handled.
+    if (!r) return usage.byUsageLimit(sessionId);
+    return r.reset_at === null || r.reset_at + LIMIT_RESET_MARGIN_MS > this.deps.now();
+  }
+
   /** `RefusedChat.canResume`: nothing continues the chat at the reset, but asking would. */
   canResume(sessionId: string): boolean {
     const r = this.row(sessionId);
@@ -228,7 +245,6 @@ export class AutoResumes implements AutoSends {
       return;
     }
     if (!t.refused || !usage.byUsageLimit(sessionId)) {
-      if (t.refused) this.deps.loops?.limitOff(sessionId);
       this.forget(sessionId);
       if (!t.refused) usage.letThrough(sessionId);
       return;

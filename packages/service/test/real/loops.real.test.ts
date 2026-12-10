@@ -1,10 +1,12 @@
 /**
  * Opt-in (`pnpm --filter @threadgarden/service test:real loops.real`, which sets
  * THREADGARDEN_REAL=1): a `/loop` and a scheduled prompt of a real Claude chat
- * go on after the service restarted, each run once. It pins what Claude Code
- * does itself, on which `src/chat/loops.ts` builds: a resumed session gets its
- * `CronCreate` jobs back, and its `ScheduleWakeup` not. Tiny prompts on Haiku,
- * temp folders for the chats and for Threadgarden's data; about 10 minutes.
+ * go on after the service restarted, each run once, and a scheduled prompt that
+ * was ended with its chat doesn't. It pins what Claude Code does itself, on which
+ * `src/chat/loops.ts` builds: a resumed session gets its `CronCreate` jobs back,
+ * and its `ScheduleWakeup` not; a `UserPromptSubmit` hook can refuse a job's run
+ * before it reaches the model. Tiny prompts on Haiku, temp folders for the chats
+ * and for Threadgarden's data; about 15 minutes.
  */
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -13,6 +15,7 @@ import type { ChatItem, ChatSummary } from '@threadgarden/protocol';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CARRIED_NOTE } from '../../src/chat/loops.js';
 import { startService, type ServiceHandle } from '../../src/main.js';
+import type { StartOptions } from '../../src/sdk/adapter.js';
 import { findInstalledClaude, type ClaudeFound } from '../../src/sdk/claude-path.js';
 import { RealAdapter } from '../../src/sdk/real-adapter.js';
 import { TestClient } from '../e2e/ws-client.js';
@@ -21,6 +24,23 @@ const REAL = process.env.THREADGARDEN_REAL === '1';
 const MIN = 60_000;
 const LOOP =
   '/loop Reply with the single word tick. Nothing else to do. Always use the shortest delay of 60 seconds for the next wake-up.';
+
+/** What the processes asked before running a prompt, and the answer. */
+const gated: { prompt: string; ran: boolean }[] = [];
+class WatchedAdapter extends RealAdapter {
+  override start(o: StartOptions) {
+    const { mayRun } = o;
+    if (!mayRun) return super.start(o);
+    return super.start({
+      ...o,
+      mayRun: async (prompt, source) => {
+        const ran = await mayRun(prompt, source);
+        gated.push({ prompt, ran });
+        return ran;
+      },
+    });
+  }
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const report = (label: string, value: unknown): void => {
@@ -37,7 +57,7 @@ describe.skipIf(!REAL)('loops after a restart, against real Claude Code', () => 
   const start = async () => {
     svc = await startService({
       dataDir: data,
-      adapter: new RealAdapter(),
+      adapter: new WatchedAdapter(),
       claude,
       installSignalHandlers: false,
     });
@@ -148,6 +168,46 @@ describe.skipIf(!REAL)('loops after a restart, against real Claude Code', () => 
         (o) => said(o, 'tock') >= 2 && o.summary.status === 'idle',
       );
       expect(said(next, 'tock')).toBe(2);
+      await c.call('chat.end', { sessionId: id });
+    },
+    15 * MIN,
+  );
+
+  it(
+    'a scheduled prompt ended with its chat stays ended, and a new one runs',
+    async () => {
+      const job = (word: string) => `Reply with the single word ${word}`;
+      const make = (word: string) =>
+        `Use CronCreate with cron "* * * * *", recurring true, prompt "${job(word)}". Do nothing else.`;
+      const id = await create(make('tuck'));
+      await c.call('chat.end', { sessionId: id });
+      gated.length = 0;
+      await c.call('chat.send', { sessionId: id, text: 'Reply with the single word hello' });
+      const before = await until(
+        id,
+        2 * MIN,
+        (o) => said(o, 'hello') === 1 && o.summary.status === 'idle',
+      );
+      // Claude Code brought the job back, and asks before it runs it.
+      const deadline = Date.now() + 4 * MIN;
+      while (!gated.some((g) => g.prompt === job('tuck')) && Date.now() < deadline)
+        await sleep(500);
+      await sleep(5_000);
+      report('gated', gated);
+      expect(gated).toContainEqual({ prompt: job('tuck'), ran: false });
+      const after = await open(id);
+      expect(after.items.map((i) => i.kind)).toEqual(before.items.map((i) => i.kind));
+      expect(after.summary).toMatchObject({ status: 'idle', live: true });
+      expect(after.summary.loop).toBeUndefined();
+
+      await c.call('chat.send', { sessionId: id, text: make('tack') });
+      const next = await until(
+        id,
+        5 * MIN,
+        (o) => said(o, 'tack') >= 1 && o.summary.status === 'idle',
+      );
+      expect(said(next, 'tuck')).toBe(said(before, 'tuck'));
+      expect(gated.filter((g) => g.prompt === job('tuck')).every((g) => !g.ran)).toBe(true);
       await c.call('chat.end', { sessionId: id });
     },
     15 * MIN,

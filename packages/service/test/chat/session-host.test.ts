@@ -1303,6 +1303,9 @@ describe('SessionHost.restartAfterLoginChange', () => {
         started: () => told.push('started'),
         crashed: () => told.push('crashed'),
         pending: () => true,
+        has: () => true,
+        guards: () => false,
+        mayRun: () => true,
       },
     });
     const { s: failed, fake: failedFake } = await idleChat(ctx, '/a');
@@ -1329,6 +1332,9 @@ describe('SessionHost.restartAfterLoginChange', () => {
         started: () => {},
         crashed: (id) => crashed.push(id),
         pending: () => false,
+        has: () => false,
+        guards: () => false,
+        mayRun: () => true,
       },
     });
     const { s: ended } = await idleChat(ctx, '/a');

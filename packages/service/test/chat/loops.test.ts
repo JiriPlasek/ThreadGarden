@@ -6,6 +6,7 @@ import {
   GAVE_UP_NOTE,
   LATE_RUN_NOTE,
   Loops,
+  MIN_GAP_MS,
   RESUME_GIVE_UP_MS,
   WAKE_LOOP_MAX_MS,
 } from '../../src/chat/loops.js';
@@ -20,12 +21,18 @@ const DAY = 24 * HOUR;
 const T0 = new Date(2026, 11, 10, 12, 0, 0).getTime();
 const LOOP = '/loop check CI';
 
+/** When a service with loops last ran, as the database keeps it. */
+let alive: number | undefined;
+
 /** One run of the service over `db`, with chats that have a process or don't. */
 const boot = (db: Db) => {
   const live = new Set<string>();
   const busy = new Set<string>();
   const limited = new Set<string>();
   const gone = new Set<string>();
+  const archived = new Set<string>();
+  /** When a chat's history was last written to. */
+  const history = new Map<string, number>();
   const failing = new Map<string, Error>();
   const gates = new Map<string, Promise<void>>();
   const sent: string[] = [];
@@ -41,10 +48,19 @@ const boot = (db: Db) => {
     limited: (id) => limited.has(id),
     signedOut: () => state.signedOut,
     gone: (id) => gone.has(id),
-    resume: async (id) => {
+    archived: (id) => archived.has(id),
+    historyAt: async (id) => history.get(id),
+    alive: {
+      get: () => alive,
+      set: (at) => {
+        alive = at;
+      },
+    },
+    resume: async (id, wanted) => {
       await gates.get(id);
       const failure = failing.get(id);
       if (failure) throw failure;
+      if (!wanted()) throw new Error('withdrawn');
       begin(id);
     },
     send: async (id, text, wanted) => {
@@ -67,11 +83,12 @@ const boot = (db: Db) => {
   const fires = (id: string) => busy.add(id);
   const ends = (
     id: string,
-    t: { own?: boolean; refused?: boolean; loginFailed?: boolean } = {},
+    t: { own?: boolean; worked?: boolean; refused?: boolean; loginFailed?: boolean } = {},
   ) => {
     busy.delete(id);
     loops.turnEnded(id, {
       own: t.own ?? false,
+      worked: t.worked ?? !(t.refused || t.loginFailed),
       refused: t.refused ?? false,
       loginFailed: t.loginFailed ?? false,
     });
@@ -100,6 +117,8 @@ const boot = (db: Db) => {
     busy,
     limited,
     gone,
+    archived,
+    history,
     failing,
     gates,
     sent,
@@ -121,6 +140,7 @@ describe('Loops', () => {
   beforeEach(() => {
     vi.useFakeTimers({ now: T0 });
     db = openDb(':memory:');
+    alive = undefined;
   });
   afterEach(() => {
     db.close();
@@ -206,6 +226,52 @@ describe('Loops', () => {
       await pass(10 * MIN + WAKE_GRACE_MS);
       r.loops.tick();
       expect(r.loops.pending('a')).toBe(false);
+    });
+
+    it('after a sleep past its time the process still gets to run it', async () => {
+      const r = boot(db);
+      r.loops.start();
+      r.begin('a');
+      r.wake('a', T0 + 10 * MIN);
+      r.ends('a', { own: true });
+      await pass(MIN);
+      r.loops.tick();
+      await pass(3 * HOUR);
+      r.loops.tick();
+      expect(r.loops.pending('a')).toBe(true);
+      // The process runs it, so nothing is sent.
+      r.fires('a');
+      r.wake('a', Date.now() + 10 * MIN);
+      r.ends('a');
+      r.loops.tick();
+      await pass(0);
+      expect(r.sent).toEqual([]);
+      expect(r.loops.pending('a')).toBe(true);
+    });
+
+    it('after a sleep, one the process does not run is forgotten all the same', async () => {
+      const r = boot(db);
+      r.loops.start();
+      r.begin('a');
+      r.wake('a', T0 + 10 * MIN);
+      r.ends('a', { own: true });
+      await pass(3 * HOUR);
+      for (let i = 0; i <= WAKE_GRACE_MS / MIN; i++) {
+        r.loops.tick();
+        await pass(MIN);
+      }
+      expect(r.loops.pending('a')).toBe(false);
+      expect(r.sent).toEqual([]);
+    });
+
+    it('a long turn leaves the process its time to run what came due meanwhile', async () => {
+      const r = boot(db);
+      r.begin('a');
+      r.wake('a', T0 + 10 * MIN);
+      await pass(30 * MIN);
+      r.ends('a', { own: true });
+      r.loops.tick();
+      expect(r.loops.pending('a')).toBe(true);
     });
 
     it('the model stops a loop and a job', () => {
@@ -493,7 +559,7 @@ describe('Loops', () => {
       }, HOUR);
       expect(r.sent).toEqual(['a: one']);
       r.ends('a', { own: true });
-      await pass(0);
+      await pass(MIN_GAP_MS);
       expect(r.sent).toEqual(['a: one', 'a: two']);
     });
 
@@ -554,6 +620,63 @@ describe('Loops', () => {
       await pass(0);
       expect(r.sent).toEqual([]);
       expect(r.errors).toEqual([]);
+      // Nor is anything of it written again.
+      expect(db.raw.prepare('SELECT * FROM chat_loops').all()).toEqual([]);
+      expect(r.loops.pending('a')).toBe(false);
+    });
+
+    it('while its chat is being resumed: no process starts', async () => {
+      let open = () => {};
+      const r = await restart(
+        (f) => f.wake('a', T0 + 10 * MIN),
+        HOUR,
+        (n) => n.gates.set('a', new Promise((done) => (open = done))),
+      );
+      r.loops.end('a');
+      open();
+      await pass(0);
+      expect(r.live.has('a')).toBe(false);
+      expect(r.notes).toEqual([]);
+      expect(r.errors).toEqual([]);
+      expect(r.loops.waiting()).toBe(false);
+    });
+
+    it('for a chat archived in a Threadgarden that knew no loops', async () => {
+      const r = await restart(
+        (f) => f.wake('a', T0 + 10 * MIN),
+        HOUR,
+        (n) => n.archived.add('a'),
+      );
+      expect(r.live.has('a')).toBe(false);
+      expect(r.loops.pending('a')).toBe(false);
+    });
+
+    it('for a chat that went on elsewhere since', async () => {
+      const r = await restart(
+        (f) => f.wake('a', T0 + 10 * MIN),
+        HOUR,
+        (n) => n.history.set('a', T0 + 30 * MIN),
+      );
+      expect(r.live.has('a')).toBe(false);
+      expect(r.sent).toEqual([]);
+      expect(r.loops.pending('a')).toBe(false);
+    });
+
+    it("not for one whose process wrote its last lines as the service stopped, or that has this run's", async () => {
+      const r = await restart(
+        (f) => {
+          f.wake('a', T0 + 10 * MIN);
+          f.begin('b');
+          f.wake('b', T0 + 10 * MIN);
+        },
+        HOUR,
+        (n) => {
+          n.history.set('a', T0 + MIN);
+          n.history.set('b', Date.now() + 1000);
+        },
+      );
+      expect(r.live).toEqual(new Set(['a', 'b']));
+      expect(r.sent).toEqual([`a: ${LOOP}`, `b: ${LOOP}`]);
     });
 
     it('for a chat that moved away or is gone', async () => {
@@ -564,6 +687,104 @@ describe('Loops', () => {
       );
       expect(r.live.has('a')).toBe(false);
       expect(r.loops.pending('a')).toBe(false);
+    });
+  });
+
+  describe('a scheduled prompt that was ended', () => {
+    // Claude Code gives a resumed session its jobs back, ended or not.
+    const check5 = { cron: '*/5 * * * *', nextAt: T0 + 5 * MIN - 15_000 };
+
+    it('may not run in a later process of the chat, nor after a restart', async () => {
+      const r = boot(db);
+      r.begin('a');
+      expect(r.loops.guards('a')).toBe(false);
+      r.job('a', check5);
+      expect(r.loops.mayRun('a', 'check')).toBe(true);
+      r.loops.end('a');
+      r.begin('a');
+      expect(r.loops.guards('a')).toBe(true);
+      expect(r.loops.mayRun('a', 'check')).toBe(false);
+      expect(r.loops.pending('a')).toBe(false);
+      r.loops.dispose();
+      const next = boot(db);
+      next.loops.start();
+      await pass(0);
+      expect(next.live.has('a')).toBe(false);
+      next.begin('a');
+      expect(next.loops.mayRun('a', 'check')).toBe(false);
+      // Not this chat's, or not ended.
+      expect(next.loops.mayRun('b', 'check')).toBe(true);
+      expect(next.loops.mayRun('a', 'made in a terminal')).toBe(true);
+    });
+
+    it('leaves a new one in the same chat alone', async () => {
+      const r = boot(db);
+      r.begin('a');
+      r.job('a', check5);
+      r.loops.endAll();
+      r.begin('a');
+      r.job('a', { id: 'j2', cron: '0 * * * *', prompt: 'something else' });
+      expect(r.loops.mayRun('a', 'something else')).toBe(true);
+      expect(r.loops.mayRun('a', 'check')).toBe(false);
+      expect(r.loops.pending('a')).toBe(true);
+    });
+
+    it('with the very same prompt as a new one adds no runs to it', async () => {
+      const r = boot(db);
+      r.begin('a');
+      r.job('a', check5);
+      r.loops.end('a');
+      r.begin('a');
+      const run = (): boolean => {
+        const may = r.loops.mayRun('a', 'check');
+        if (!may) return false;
+        r.fires('a');
+        return true;
+      };
+      // The new one runs at 2, 7, 12… minutes, the ended one at 5, 10, 15…
+      r.job('a', { id: 'j2', cron: '*/5 * * * *', nextAt: T0 + 2 * MIN });
+      r.ends('a', { own: true });
+      const ran: number[] = [];
+      for (let m = 0.5; m <= 20; m += 0.5) {
+        await pass(MIN / 2);
+        if (r.busy.has('a')) r.ends('a');
+        if ((m % 5 === 2 || m % 5 === 0) && run()) ran.push(m);
+      }
+      expect(ran).toEqual([2, 7, 12, 17]);
+    });
+
+    it('is forgotten once Claude deletes it, or its time is over', async () => {
+      const r = boot(db);
+      r.begin('a');
+      r.job('a', check5);
+      r.job('a', { id: 'j2', cron: '0 15 * * *', recurring: false, prompt: 'at three' });
+      r.loops.end('a');
+      r.loops.changed('a', { kind: 'jobGone', id: 'j1' });
+      expect(r.loops.mayRun('a', 'check')).toBe(true);
+      expect(r.loops.mayRun('a', 'at three')).toBe(false);
+      await pass(3 * DAY);
+      expect(r.loops.guards('a')).toBe(false);
+      boot(db);
+      expect(db.raw.prepare('SELECT * FROM ended_jobs').all()).toEqual([]);
+    });
+
+    it("knows a mark by its being none of the chat's other prompts", () => {
+      const r = boot(db);
+      r.begin('a');
+      r.job('a', { ...check5, prompt: '<<autonomous-loop>>' });
+      r.loops.end('a');
+      r.begin('a');
+      r.job('a', { id: 'j2', cron: '0 * * * *', prompt: 'mine' });
+      expect(r.loops.mayRun('a', '# Autonomous loop check')).toBe(false);
+      expect(r.loops.mayRun('a', 'mine')).toBe(true);
+    });
+
+    it("goes on when it is durable: that one is the project's", () => {
+      const r = boot(db);
+      r.begin('a');
+      r.job('a', { ...check5, durable: true });
+      r.loops.end('a');
+      expect(r.loops.mayRun('a', 'check')).toBe(true);
     });
   });
 
@@ -655,6 +876,102 @@ describe('Loops', () => {
     });
   });
 
+  describe('a sign-in that fails in one chat only', () => {
+    /** Chat a's wake-up failed on the sign-in; another chat's turn worked since. */
+    const failed = async () => {
+      const r = boot(db);
+      r.loops.start();
+      r.begin('a');
+      r.wake('a', T0 + 10 * MIN);
+      r.ends('a', { own: true });
+      await pass(10 * MIN);
+      r.fires('a');
+      r.ends('a', { loginFailed: true });
+      return r;
+    };
+
+    it('holds the run until its process restarts', async () => {
+      const r = await failed();
+      for (let i = 0; i < 30; i++) {
+        r.loops.tick();
+        await pass(MIN);
+      }
+      expect(r.sent).toEqual([]);
+      // Nothing to keep the process, or the machine, for.
+      expect(r.loops.pending('a')).toBe(false);
+      r.begin('a');
+      await pass(0);
+      expect(r.sent).toEqual([`a: ${LOOP}`]);
+    });
+
+    it('or until a turn of it worked', async () => {
+      const r = await failed();
+      // `/effort` asks no one.
+      r.ends('a', { own: true, worked: false, loginFailed: true });
+      await pass(5 * MIN);
+      expect(r.sent).toEqual([]);
+      r.ends('a', { own: true });
+      await pass(0);
+      expect(r.sent).toEqual([`a: ${LOOP}`]);
+    });
+
+    it('gives up after three runs that failed on it', async () => {
+      const r = await failed();
+      for (let i = 0; i < 5; i++) {
+        r.begin('a');
+        await pass(MIN_GAP_MS);
+        if (r.busy.has('a')) r.ends('a', { own: true, loginFailed: true });
+      }
+      expect(r.sent).toHaveLength(3);
+      expect(r.notes.at(-1)).toBe(`a: ${GAVE_UP_NOTE}`);
+    });
+
+    it('a reclaimed chat comes back for its loop once it is signed in', async () => {
+      const r = await failed();
+      r.state.signedOut = true;
+      r.live.delete('a');
+      r.loops.tick();
+      await pass(MIN);
+      expect(r.live.has('a')).toBe(false);
+      expect(r.loops.waiting()).toBe(false);
+      r.state.signedOut = false;
+      r.loops.tick();
+      await pass(0);
+      expect(r.sent).toEqual([`a: ${LOOP}`]);
+    });
+  });
+
+  it('a machine that is signed out is not kept on for a loop', () => {
+    const r = boot(db);
+    r.begin('a');
+    r.wake('a', T0 + 10 * MIN);
+    r.job('a', { cron: '0 * * * *' });
+    expect(r.loops.pending('a')).toBe(true);
+    r.state.signedOut = true;
+    expect(r.loops.pending('a')).toBe(false);
+    // Nor for a timer only the process knows.
+    expect(r.loops.pending('b', true)).toBe(false);
+    r.state.signedOut = false;
+    expect(r.loops.pending('b', true)).toBe(true);
+  });
+
+  it('never sends two prompts to a chat within a minute', async () => {
+    const r = await restart((f) => {
+      for (let i = 0; i < 4; i++)
+        f.job('a', { id: `j${i}`, cron: '0 * * * *', prompt: `p${i}`, nextAt: T0 + HOUR });
+    }, HOUR);
+    const at: number[] = [];
+    for (let s = 0; s < 240; s++) {
+      if (r.busy.has('a')) {
+        at.push(Date.now());
+        r.ends('a', { own: true });
+      }
+      await pass(1000);
+    }
+    expect(r.sent).toHaveLength(4);
+    for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(MIN);
+  });
+
   describe('a usage limit', () => {
     /** A wake-up's turn that the limit refuses. */
     const cut = async () => {
@@ -712,7 +1029,7 @@ describe('Loops', () => {
       r.loops.handedOver('a', 'Continue from where you left off.');
       r.limited.clear();
       r.ends('a', { own: true });
-      await pass(0);
+      await pass(MIN_GAP_MS);
       expect(r.sent).toEqual([`a: ${LOOP}`]);
     });
 
@@ -732,6 +1049,62 @@ describe('Loops', () => {
       r.loops.limitOn('a');
       await pass(0);
       expect(r.sent).toEqual([]);
+    });
+
+    it('a command that asks no one leaves a cancelled run to be switched on again', async () => {
+      const r = await cut();
+      r.loops.limitOff('a');
+      r.ends('a', { own: true, worked: false });
+      r.loops.limitOn('a');
+      expect(r.loops.promptAfterLimit('a')).toBe(LOOP);
+    });
+
+    it('after Cancel, a restart before the reset neither resumes the chat nor says it goes on', async () => {
+      const first = await cut();
+      first.loops.limitOff('a');
+      first.loops.dispose();
+      const r = boot(db);
+      r.limited.add('a');
+      r.loops.start();
+      await pass(0);
+      expect(r.live.has('a')).toBe(false);
+      expect(r.notes).toEqual([]);
+      r.limited.clear();
+      r.loops.tick();
+      await pass(HOUR);
+      expect(r.live.has('a')).toBe(false);
+      expect(r.sent).toEqual([]);
+    });
+
+    it('runs by itself once the automatic message failed and the reset is past', async () => {
+      const r = await cut();
+      r.busy.add('a');
+      r.loops.handedOver('a', LOOP);
+      // The process died before Claude answered, or the chat was open elsewhere.
+      r.busy.delete('a');
+      r.live.delete('a');
+      r.loops.crashed('a');
+      r.limited.clear();
+      await pass(MIN);
+      r.loops.tick();
+      await pass(0);
+      expect(r.sent).toEqual([`a: ${LOOP}`]);
+      expect(r.notes[0]).toBe(`a: ${CRASHED_NOTE}`);
+    });
+
+    it('a prompt on the way when the limit comes is withdrawn', async () => {
+      const r = await restart((f) => {
+        f.wake('a', T0 + 10 * MIN);
+        f.ends('a', { own: true });
+      }, MIN);
+      let open = () => {};
+      r.gates.set('a', new Promise((done) => (open = done)));
+      await pass(9 * MIN);
+      r.limited.add('a');
+      open();
+      await pass(0);
+      expect(r.sent).toEqual([]);
+      expect(r.errors).toEqual([]);
     });
 
     it('Cancel leaves a wake-up that is still ahead alone', async () => {

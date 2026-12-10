@@ -35,7 +35,8 @@
   const processes = $derived(scopes.local().processes.running.length);
 
   const restart = (): void => {
-    if (lifecycle.running.length > 0 || pendingSends > 0 || processes > 0) confirming = true;
+    if (lifecycle.stoppedByRestart.length > 0 || pendingSends > 0 || processes > 0)
+      confirming = true;
     else void updates.install();
   };
 </script>
@@ -79,7 +80,7 @@
   bind:open={confirming}
   title="Update and restart?"
   description={updateStops(
-    lifecycle.running.map((c) => c.title),
+    lifecycle.stoppedByRestart.map((c) => c.title),
     pendingSends,
     processes,
   )}

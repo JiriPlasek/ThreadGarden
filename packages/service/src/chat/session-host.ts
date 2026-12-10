@@ -477,8 +477,10 @@ export class SessionHost {
     runningTasks?: number;
     /** `runningTasks` without background shells. */
     runningAgents?: number;
-    /** The chat has a `/loop` wake-up or a scheduled prompt. */
+    /** The chat has a `/loop` wake-up or a scheduled prompt that can run. */
     scheduled?: true;
+    /** It has one, also when that waits for a usage limit or the sign-in. */
+    loop?: true;
   }[] {
     return [...this.sessions.values()].map((s) => {
       const waitingFor = s.waitingFor();
@@ -496,6 +498,7 @@ export class SessionHost {
         ...(runningTasks > 0 ? { runningTasks } : {}),
         ...(runningAgents > 0 ? { runningAgents } : {}),
         ...(scheduled ? { scheduled: true as const } : {}),
+        ...(s.live && s.hasLoop ? { loop: true as const } : {}),
       };
     });
   }

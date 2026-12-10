@@ -377,6 +377,7 @@
       busy,
       tasks: runningTasks.length,
       listed: true,
+      loop: summary?.loop === true,
       command,
     }) ?? undefined,
   );
@@ -384,7 +385,7 @@
     await chats.end(sessionId);
   };
   const end = (): void => {
-    if (busy || runningTasks.length > 0 || command !== undefined) {
+    if (endDescription !== undefined) {
       confirmEnd = true;
       return;
     }

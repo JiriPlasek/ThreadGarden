@@ -24,7 +24,7 @@
 
   /**
    * What ending the chat stops, worded as End session does (its running turn,
-   * its background tasks, its running `!` command): from the open chat when it
+   * its background tasks, its loop, its running `!` command): from the open chat when it
    * is loaded (tasks listed), else from its summary (tasks counted).
    */
   const endingInfo = $derived.by(() => {
@@ -40,6 +40,7 @@
       agentName: agentNameOf(runtimeOfChat(t.sessionId)),
       tasks: loaded ? tasks.length : (t.runningTasks ?? 0),
       listed: loaded,
+      loop: (loaded ? chat!.summary?.loop : t.loop) === true,
       after: ARCHIVE_AFTER,
       command:
         loaded && chat!.shell && chat!.shell.state !== 'ended' ? chat!.shell.command : undefined,

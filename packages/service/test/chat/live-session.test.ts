@@ -2556,3 +2556,132 @@ describe('LiveSession login failure', () => {
     expect(itemsOf(events).some((i) => i.kind === 'system' && i.signIn)).toBe(false);
   });
 });
+
+describe("a timer's run that may not run", () => {
+  const boot = (mayRun: boolean) => {
+    const asked: string[] = [];
+    const ended: string[] = [];
+    const t = setup({
+      loops: {
+        changed: () => {},
+        started: () => {},
+        crashed: () => {},
+        pending: () => false,
+        has: () => false,
+        guards: () => true,
+        mayRun: (_id, prompt) => {
+          asked.push(prompt);
+          return mayRun;
+        },
+      },
+      onTurnResult: () => ended.push('result'),
+      onTurnEnded: () => ended.push('turn'),
+    });
+    const s = LiveSession.resume('s1', '/w', t.opts);
+    return { ...t, s, fake: t.adapter.lastSession(), asked, ended };
+  };
+  const wakes = (uuid: string) =>
+    sdk({
+      type: 'command_lifecycle',
+      uuid: `l-${uuid}`,
+      session_id: 's1',
+      command_uuid: uuid,
+      state: 'started',
+      wakeup_source: 'schedule_wakeup',
+    });
+  const blocked = sdk({
+    type: 'system',
+    subtype: 'informational',
+    uuid: 'i1',
+    session_id: 's1',
+    level: 'warning',
+    content: 'Operation blocked by hook',
+    prompt_submit_outcome: { kind: 'blocked_by_hook' },
+  });
+
+  it('leaves no trace in the chat', async () => {
+    const { s, fake, events, asked, ended, timers } = boot(false);
+    await settle();
+    const before = events.length;
+    const active = s.lastActivity;
+    timers.advance(60_000);
+    fake.emit(wakes('w1'));
+    expect(await fake.options.mayRun!('check')).toBe(false);
+    expect(asked).toEqual(['check']);
+    fake.emit(init('s1'));
+    fake.emit(blocked);
+    fake.emit(result('r1', { num_turns: 0 }));
+    fake.emit(lifecycle('w1', 'completed'));
+    await settle();
+    timers.advance(1000);
+    expect(events.slice(before)).toEqual([]);
+    expect(ended).toEqual([]);
+    expect(s.status).toBe('idle');
+    expect(s.lastActivity).toBe(active);
+    // The next turn is a turn again.
+    s.send({ text: 'hello' });
+    fake.emit(init('s1'));
+    fake.emit(assistantText('a1', 'hi'));
+    fake.emit(result('r2', { num_turns: 1 }));
+    await settle();
+    expect(ended).toEqual(['result', 'turn']);
+  });
+
+  it("goes on with a message of the user's that waited for it", async () => {
+    const { s, fake, ended } = boot(false);
+    fake.emit(wakes('w1'));
+    const may = fake.options.mayRun!('check');
+    s.send({ text: 'hello' });
+    expect(await may).toBe(false);
+    fake.emit(init('s1'));
+    fake.emit(blocked);
+    fake.emit(result('r1', { num_turns: 0 }));
+    await settle();
+    expect(s.status).toBe('working');
+    expect(ended).toEqual([]);
+  });
+
+  it("is asked only about the process's timers", async () => {
+    const { fake, asked } = boot(false);
+    fake.emit(lifecycle('m1', 'started'));
+    expect(await fake.options.mayRun!('check')).toBe(true);
+    expect(await fake.options.mayRun!('check', 'sdk')).toBe(true);
+    expect(asked).toEqual([]);
+    // Claude Code can name the source itself.
+    expect(await fake.options.mayRun!('check', 'schedule_wakeup')).toBe(false);
+    // A timer's run, then a message: the message isn't taken for the timer's.
+    fake.emit(wakes('w1'));
+    await settle();
+    fake.emit(lifecycle('m2', 'started'));
+    expect(await fake.options.mayRun!('check')).toBe(true);
+  });
+
+  it('runs as ever when it may', async () => {
+    const { s, fake, ended } = boot(true);
+    fake.emit(wakes('w1'));
+    expect(await fake.options.mayRun!('check')).toBe(true);
+    fake.emit(init('s1'));
+    fake.emit(assistantText('a1', 'checked'));
+    await settle();
+    expect(s.status).toBe('working');
+    fake.emit(result('r1', { num_turns: 1 }));
+    await settle();
+    expect(ended).toEqual(['result', 'turn']);
+  });
+
+  it('asks nothing in a chat that never had one', () => {
+    const t = setup({
+      loops: {
+        changed: () => {},
+        started: () => {},
+        crashed: () => {},
+        pending: () => false,
+        has: () => false,
+        guards: () => false,
+        mayRun: () => false,
+      },
+    });
+    LiveSession.resume('s1', '/w', t.opts);
+    expect(t.adapter.lastSession().options.mayRun).toBeUndefined();
+  });
+});

@@ -17,6 +17,11 @@
  * and runs again (`MAX_TRIES` in a row). A wake-up whose turn a usage limit
  * refused is left to the chat's automatic message (`AutoResumes`), which then
  * says the loop's prompt; one that failed on the sign-in waits for that.
+ *
+ * Claude Code gives a resumed session its scheduled prompts back whoever ended
+ * the chat, and nothing but a turn of Claude's deletes one. So the ones that
+ * ended with their chat are kept (`ended_jobs`), and `mayRun` refuses them when
+ * the process asks, before anything reaches the model.
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { nextCron } from './cron.js';
@@ -29,6 +34,16 @@ export const WAKE_LOOP_MAX_MS = 30 * 24 * 60 * 60_000;
 export const RESUME_GIVE_UP_MS = 10 * 60_000;
 /** Runs cut off, or processes lost, in a row before a loop is given up. */
 export const MAX_TRIES = 3;
+/** At least this long between two prompts sent to one chat, whatever made the second one due. */
+export const MIN_GAP_MS = 60_000;
+/** Ticks come every minute; after a longer gap the machine slept, and its processes did too. */
+const SLEPT_MS = 2 * 60_000;
+/** A process can write a little more after the service stopped, or was last known to run. */
+const HISTORY_SLACK_MS = 5 * 60_000;
+/** How exactly the time this service last ran is kept. */
+const ALIVE_STEP_MS = 30_000;
+/** An ended job is remembered this long past its last possible run. */
+const ENDED_KEEP_MS = 24 * 60 * 60_000;
 
 export const CARRIED_NOTE = "Threadgarden restarted. This chat's loop goes on.";
 export const CRASHED_NOTE = "This chat's process was started again. Its loop goes on.";
@@ -46,6 +61,8 @@ const EARLY_MS = 95_000;
 /** What `/loop 5m` makes: it runs 4:45 after the run before, not on the clock. */
 const EVERY_5 = '*/5 * * * *';
 const EVERY_5_MS = 5 * 60_000;
+/** Two runs of it are never closer than this. */
+const EVERY_5_MIN_MS = 4 * 60_000;
 
 type Row = {
   session_id: string;
@@ -57,7 +74,7 @@ type Row = {
   due_at: number;
   durable: number;
   expires_at: number;
-  /** Runs sent, and processes lost, since a turn last got to its end. */
+  /** Runs sent, and processes lost, since a turn last worked. */
   tries: number;
   /** 1: a usage limit refused the wake-up's turn, the chat's last. */
   cut: number;
@@ -80,11 +97,24 @@ type Chat = {
   sending: boolean;
   /** The last run failed on the sign-in, not because nothing ran it. */
   loginFailed: boolean;
+  /** This process failed on the sign-in, whatever other chats do: it gets no prompt. */
+  held: boolean;
+  /** When a prompt was last sent by itself. */
+  askedAt: number;
+  /** When a turn last ended. */
+  endedAt: number;
+  /** When `mayRun` last let a job run, where an ended one has the same prompt. */
+  ranAt: Map<string, number>;
 };
+
+type EndedJob = { prompt: string; until: number };
 
 export type TurnEnd = {
   /** A message sent by Threadgarden started the turn, not a timer or a finished task. */
   own: boolean;
+  /** Claude answered, and nothing failed: not an error, nor a command like `/effort`. */
+  worked: boolean;
+  /** By a usage limit, not the API's own rate limit. */
   refused: boolean;
   loginFailed: boolean;
 };
@@ -103,8 +133,16 @@ export type LoopsDeps = {
   signedOut: () => boolean;
   /** Moved to another machine, or unknown here. */
   gone: (sessionId: string) => boolean;
-  /** Starts the chat's process without a message (which calls `started`). */
-  resume: (sessionId: string) => Promise<unknown>;
+  archived: (sessionId: string) => boolean;
+  /** When the chat's history was last written to. */
+  historyAt: (sessionId: string) => Promise<number | undefined>;
+  /** When a service that knows loops, and had some, last ran (kept in the database). */
+  alive: { get: () => number | undefined; set: (at: number) => void };
+  /**
+   * Starts the chat's process without a message (which calls `started`).
+   * `wanted` is asked just before: false, and none starts.
+   */
+  resume: (sessionId: string, wanted: () => boolean) => Promise<unknown>;
   /** `wanted` is asked just before the hand-over: false withdraws the prompt. */
   send: (sessionId: string, text: string, wanted: () => boolean) => Promise<unknown>;
   /** A line of Threadgarden's own in the chat. */
@@ -129,28 +167,78 @@ export class Loops {
   private disposed = false;
   /** Claude Code says which messages a turn answered (so a turn without any is a timer's). */
   private tellsOwn = false;
+  /** By chat and id. */
+  private readonly ended = new Map<string, Map<string, EndedJob>>();
+  /** Chats that may have gone on elsewhere while this service wasn't running. */
+  private readonly unsure = new Set<string>();
+  private lastTick: number | undefined;
+  /** When the machine last woke from sleep. */
+  private wokeAt = Number.NEGATIVE_INFINITY;
+  private aliveAt = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly deps: LoopsDeps) {
+    deps.raw.prepare('DELETE FROM ended_jobs WHERE until <= ?').run(deps.now());
+    const ended = deps.raw.prepare('SELECT * FROM ended_jobs').all() as (EndedJob & {
+      session_id: string;
+      id: string;
+    })[];
+    for (const { session_id, id, prompt, until } of ended)
+      this.endedOf(session_id).set(id, { prompt, until });
     const rows = deps.raw.prepare('SELECT * FROM chat_loops ORDER BY rowid').all() as Row[];
     for (const r of rows) this.chat(r.session_id).rows.set(r.id, r);
   }
 
-  /** At service start, once the chats a usage limit holds are known: every loop's chat resumes. */
+  /**
+   * At service start, once the chats a usage limit holds are known: the chats
+   * with a loop to wait for resume, except those that were archived or went on
+   * elsewhere meanwhile (a terminal, an older Threadgarden).
+   */
   start(): void {
     const now = this.deps.now();
+    this.lastTick = now;
+    const before = this.deps.alive.get();
     for (const [id, c] of [...this.chats]) {
       this.prune(id, c);
       if (c.rows.size === 0) continue;
-      if (this.deps.gone(id)) this.end(id);
+      if (this.deps.gone(id) || this.deps.archived(id)) this.end(id);
       else if (this.triesOf(c) >= MAX_TRIES) this.giveUp(id);
-      else if (!this.deps.live(id)) this.resuming.set(id, { since: now, note: CARRIED_NOTE });
+      else {
+        if (before !== undefined) this.unsure.add(id);
+        if (!this.deps.live(id) && this.pending(id))
+          this.resuming.set(id, { since: now, note: CARRIED_NOTE });
+      }
     }
-    this.resumeAll();
+    this.keepAlive();
+    this.resumeAll(before === undefined ? undefined : () => this.settleUnsure(before, now));
+  }
+
+  /** Ends the loops of chats whose history has something this service didn't do. */
+  private async settleUnsure(before: number, startedAt: number): Promise<void> {
+    await Promise.all(
+      [...this.unsure].map(async (id) => {
+        const at = await this.deps.historyAt(id).catch((err: unknown) => {
+          this.deps.onError(err, `loop of ${id}`);
+          return undefined;
+        });
+        if (this.disposed) return;
+        // Not what this run wrote: the user may have sent a message already.
+        if (at !== undefined && at > before + HISTORY_SLACK_MS && at < startedAt) this.end(id);
+        this.unsure.delete(id);
+      }),
+    );
   }
 
   dispose(): void {
+    if (!this.disposed) this.keepAlive();
     this.disposed = true;
     this.disarm();
+  }
+
+  /** Notes that this service runs, for its next start; only worth it with loops. */
+  private keepAlive(): void {
+    if (![...this.chats.values()].some((c) => c.rows.size > 0)) return;
+    this.aliveAt = this.deps.now();
+    this.deps.alive.set(this.aliveAt);
   }
 
   // ── what the chats' processes tell ───────────────────────────────────────
@@ -160,6 +248,7 @@ export class Loops {
     if (this.disposed) return;
     const now = this.deps.now();
     const c = this.chat(sessionId);
+    if (change.kind === 'job' || change.kind === 'jobGone') this.dropEnded(sessionId, change.id);
     switch (change.kind) {
       case 'wake': {
         const before = c.rows.get(WAKE);
@@ -207,6 +296,7 @@ export class Loops {
       case 'jobGone':
         this.remove(sessionId, change.id);
     }
+    if (now - this.aliveAt >= ALIVE_STEP_MS) this.keepAlive();
     this.arm();
   }
 
@@ -220,6 +310,7 @@ export class Loops {
     c.carried = true;
     c.fresh = false;
     c.out = undefined;
+    c.held = false;
     c.owed.clear();
     this.prune(sessionId, c);
     for (const r of [...c.rows.values()]) {
@@ -237,9 +328,8 @@ export class Loops {
   crashed(sessionId: string): void {
     const c = this.chats.get(sessionId);
     if (!c || c.rows.size === 0 || this.disposed) return;
-    this.addTry(c, 1);
+    this.addTry(sessionId, c, 1);
     if (this.triesOf(c) >= MAX_TRIES) this.giveUp(sessionId);
-    else this.resuming.set(sessionId, { since: this.deps.now(), note: CRASHED_NOTE });
   }
 
   /** A turn ended. Told before the scheduled sends are. */
@@ -252,8 +342,11 @@ export class Loops {
     if (ran !== undefined) c.out = undefined;
     /** Started by a timer of the process, as far as one can tell. */
     const byTimer = ran === undefined && !turn.own;
-    this.addTry(c, 0);
+    c.endedAt = now;
+    // A turn that failed proves nothing: what it made due again must not start over.
+    if (turn.worked) this.addTry(sessionId, c, 0);
     c.loginFailed = turn.loginFailed;
+    c.held = turn.loginFailed || (c.held && !turn.worked);
 
     const wake = c.rows.get(WAKE);
     const wakeRan =
@@ -282,7 +375,7 @@ export class Loops {
       else this.advance(r, now);
     }
     // The chat went on without the loop the user had cancelled at the limit.
-    if (!turn.refused && c.rows.get(WAKE)?.paused === 1) this.remove(sessionId, WAKE);
+    if (turn.worked && c.rows.get(WAKE)?.paused === 1) this.remove(sessionId, WAKE);
     this.arm();
   }
 
@@ -298,6 +391,7 @@ export class Loops {
   handedOver(sessionId: string, text: string): void {
     const c = this.chats.get(sessionId);
     const wake = c?.rows.get(WAKE);
+    if (c) c.askedAt = this.deps.now();
     if (c && wake && c.carried && wake.cut === 1 && wakeText(wake) === text) c.out = WAKE;
   }
 
@@ -321,7 +415,17 @@ export class Loops {
   /** The user ended or archived the chat, or it is gone: its loop ends with it. */
   end(sessionId: string): void {
     this.resuming.delete(sessionId);
-    if (!this.chats.delete(sessionId)) return;
+    this.unsure.delete(sessionId);
+    const c = this.chats.get(sessionId);
+    if (!c) return;
+    const now = this.deps.now();
+    for (const r of c.rows.values()) {
+      // A wake-up is gone with its process, and a durable job is the project's, not the chat's.
+      if (r.kind === 'wake' || r.durable === 1) continue;
+      const until = (r.kind === 'once' ? r.due_at : r.expires_at) + ENDED_KEEP_MS;
+      if (until > now) this.putEnded(sessionId, r.id, { prompt: r.prompt, until });
+    }
+    this.chats.delete(sessionId);
     this.deps.raw.prepare('DELETE FROM chat_loops WHERE session_id = ?').run(sessionId);
     this.arm();
   }
@@ -331,12 +435,59 @@ export class Loops {
     for (const id of [...this.chats.keys()]) this.end(id);
   }
 
+  /** The chat's next process has to ask `mayRun`: it can get an ended job back. */
+  guards(sessionId: string): boolean {
+    return (this.chats.get(sessionId)?.rows.size ?? 0) > 0 || this.endedIn(sessionId).length > 0;
+  }
+
   /**
-   * The chat has a loop: its process stays, and so does the machine. Not while
-   * the loop only waits for a usage limit's reset, which can be days away.
+   * A timer of the chat's process is about to run `prompt`: false when it is a
+   * job that ended with an earlier process. Told apart by the prompt, the only
+   * thing the process says of it; a mark (`isMark`) comes as the text it stands
+   * for, so it is one when none of the chat's prompts matches.
    */
-  pending(sessionId: string): boolean {
+  mayRun(sessionId: string, prompt: string): boolean {
+    const ended = this.endedIn(sessionId);
+    if (ended.length === 0) return true;
     const c = this.chats.get(sessionId);
+    const live = [...(c?.rows.values() ?? [])];
+    const is = (j: { prompt: string }): boolean => j.prompt.trim() === prompt.trim();
+    const same = [...live, ...ended].some(is) ? is : (j: { prompt: string }) => isMark(j.prompt);
+    if (!ended.some(same)) return true;
+    // A new loop with the prompt of an ended one runs at its own times only.
+    const due = live.find((r) => same(r) && this.isDue(c!, r));
+    if (!due) return false;
+    c!.ranAt.set(due.id, this.deps.now());
+    return true;
+  }
+
+  private isDue(c: Chat, r: Row): boolean {
+    const now = this.deps.now();
+    if (r.kind === 'wake' && c.carried) return false;
+    if (r.kind !== 'repeat') return r.due_at - EARLY_MS <= now;
+    if (r.cron !== EVERY_5) return r.due_at <= now;
+    // Paced by its runs' starts, while `due_at` counts from their ends.
+    const ran = c.ranAt.get(r.id);
+    return ran === undefined ? r.due_at - EARLY_MS <= now : now - ran >= EVERY_5_MIN_MS;
+  }
+
+  /** The chat has a loop, also one that only waits: ending the chat ends it. */
+  has(sessionId: string): boolean {
+    const now = this.deps.now();
+    return [...(this.chats.get(sessionId)?.rows.values() ?? [])].some(
+      (r) => r.paused === 0 && r.expires_at > now,
+    );
+  }
+
+  /**
+   * The chat has a loop that can run (`inProcess`: its process holds a timer):
+   * the process stays, and so does the machine. Not while the loop only waits
+   * for a usage limit's reset, which can be days away, or for the sign-in.
+   */
+  pending(sessionId: string, inProcess = false): boolean {
+    const c = this.chats.get(sessionId);
+    if (this.deps.signedOut() || (c?.held && this.deps.live(sessionId))) return false;
+    if (inProcess) return true;
     if (!c) return false;
     const now = this.deps.now();
     for (const r of c.rows.values()) {
@@ -355,13 +506,24 @@ export class Loops {
   /** Every minute. */
   tick(): void {
     const now = this.deps.now();
+    if (this.lastTick !== undefined && now - this.lastTick > SLEPT_MS) this.wokeAt = now;
+    this.lastTick = now;
+    this.keepAlive();
     for (const [id, c] of [...this.chats]) {
-      if (!this.deps.free(id)) continue;
+      const live = this.deps.live(id);
+      if (live && !this.deps.free(id)) continue;
       this.prune(id, c);
+      if (!live) {
+        // Its process died, or was closed while the loop couldn't run.
+        if (!this.resuming.has(id) && this.pending(id))
+          this.resuming.set(id, { since: now, note: CRASHED_NOTE });
+        continue;
+      }
       // Its time is long past and the process did nothing: it isn't coming.
       for (const r of [...c.rows.values()]) {
         const held = r.kind === 'wake' ? !c.carried : r.kind === 'once' && !c.owed.has(r.id);
-        if (held && r.due_at + WAKE_GRACE_MS <= now) this.remove(id, r.id);
+        const since = Math.max(r.due_at, this.wokeAt, c.endedAt);
+        if (held && since + WAKE_GRACE_MS <= now) this.remove(id, r.id);
       }
     }
     this.resumeAll();
@@ -380,8 +542,8 @@ export class Loops {
   private runDue(sessionId: string, c: Chat): void {
     const { deps } = this;
     if (c.sending || c.out !== undefined || !deps.free(sessionId)) return;
-    const due = this.nextDue(sessionId, c);
-    if (!due || deps.signedOut() || deps.limited(sessionId)) return;
+    const due = this.nextDue(c);
+    if (!due || this.blocked(sessionId, c)) return;
     if (due.tries >= MAX_TRIES) {
       this.giveUp(sessionId);
       return;
@@ -391,10 +553,11 @@ export class Loops {
       this.note(sessionId, EXPIRED_NOTE);
       return;
     }
+    if (deps.now() < c.askedAt + MIN_GAP_MS) return;
     const late = due.due_at < c.startedAt && due.cut === 0 && !c.loginFailed;
     const text = due.kind === 'wake' ? wakeText(due) : due.prompt;
     c.sending = true;
-    this.addTry(c, 1);
+    this.addTry(sessionId, c, 1);
     let withdrawn = false;
     const wanted = (): boolean => {
       const still = this.chats.get(sessionId)?.rows.get(due.id);
@@ -403,9 +566,13 @@ export class Loops {
         still === undefined ||
         still.due_at !== due.due_at ||
         still.paused === 1 ||
+        this.blocked(sessionId, c) ||
         !deps.free(sessionId);
-      // Before the hand-over, so its turn can't end unnoticed.
-      if (!withdrawn) c.out = due.id;
+      if (!withdrawn) {
+        // Before the hand-over, so its turn can't end unnoticed.
+        c.out = due.id;
+        c.askedAt = deps.now();
+      }
       return !withdrawn;
     };
     deps
@@ -415,7 +582,7 @@ export class Loops {
       })
       .catch((err: unknown) => {
         c.out = undefined;
-        if (withdrawn) this.addTry(c, -1);
+        if (withdrawn) this.addTry(sessionId, c, -1);
         else deps.onError(err, `loop of ${sessionId}`);
       })
       .finally(() => {
@@ -423,8 +590,14 @@ export class Loops {
       });
   }
 
+  /** A prompt sent now would only fail, or isn't known to be wanted yet. */
+  private blocked(sessionId: string, c: Chat): boolean {
+    const { deps } = this;
+    return c.held || this.unsure.has(sessionId) || deps.signedOut() || deps.limited(sessionId);
+  }
+
   /** The missed job or the carried wake-up to send now; jobs whose own next run came are settled. */
-  private nextDue(sessionId: string, c: Chat): Row | undefined {
+  private nextDue(c: Chat): Row | undefined {
     const now = this.deps.now();
     for (const id of [...c.owed]) {
       const r = c.rows.get(id);
@@ -441,10 +614,11 @@ export class Loops {
     return wake && c.carried && wake.paused === 0 && wake.due_at <= now ? wake : undefined;
   }
 
-  /** Resumes the chats that wait for it, one after the other. */
-  private resumeAll(): void {
-    if (this.resumeRun || this.disposed || this.resuming.size === 0) return;
-    this.resumeRun = this.resumeEach().finally(() => {
+  /** Resumes the chats that wait for it, one after the other, once `first` is done. */
+  private resumeAll(first?: () => Promise<void>): void {
+    if (this.resumeRun || this.disposed || (!first && this.resuming.size === 0)) return;
+    const run = first ? first().then(() => this.resumeEach()) : this.resumeEach();
+    this.resumeRun = run.finally(() => {
       this.resumeRun = undefined;
     });
   }
@@ -458,11 +632,12 @@ export class Loops {
         continue;
       }
       try {
-        await this.deps.resume(id);
-        // The user may have ended it meanwhile.
+        // The user may end it meanwhile (`started` has taken it out when it worked).
+        await this.deps.resume(id, () => !this.disposed && this.resuming.has(id));
         if (this.chats.has(id)) this.note(id, note);
         this.resuming.delete(id);
       } catch (err) {
+        if (!this.resuming.has(id)) continue;
         if (this.disposed || this.deps.now() - since < RESUME_GIVE_UP_MS) continue;
         this.deps.onError(err, `the loop of ${id} ends: its chat can't be resumed`);
         this.end(id);
@@ -493,11 +668,11 @@ export class Loops {
     for (const [id, c] of this.chats) {
       if (c.sending || c.out !== undefined || !this.deps.free(id)) continue;
       const wake = c.rows.get(WAKE);
+      const from = Math.max(now, c.askedAt + MIN_GAP_MS);
       const ahead = wake && c.carried && wake.paused === 0 && wake.due_at > now;
-      if (ahead) next = Math.min(next, wake.due_at);
+      if (ahead) next = Math.min(next, Math.max(wake.due_at, from));
       // Held by a limit or the sign-in: the minute's `tick` looks again.
-      const blocked = this.deps.signedOut() || this.deps.limited(id);
-      if (!blocked && this.nextDue(id, c)) next = now;
+      if (!this.blocked(id, c) && this.nextDue(c)) next = Math.min(next, from);
     }
     if (next === Number.POSITIVE_INFINITY) return;
     this.timer = this.deps.timers.setTimeout(() => this.check(), Math.max(0, next - now));
@@ -523,6 +698,10 @@ export class Loops {
         out: undefined,
         sending: false,
         loginFailed: false,
+        held: false,
+        askedAt: Number.NEGATIVE_INFINITY,
+        endedAt: Number.NEGATIVE_INFINITY,
+        ranAt: new Map(),
       };
       this.chats.set(sessionId, c);
     }
@@ -548,8 +727,10 @@ export class Loops {
     return Math.max(0, ...[...c.rows.values()].map((r) => r.tries));
   }
 
-  /** Counts a try (1), takes one back (-1), or starts over (0: a turn got to its end). */
-  private addTry(c: Chat, by: 1 | 0 | -1): void {
+  /** Counts a try (1), takes one back (-1), or starts over (0: a turn worked). */
+  private addTry(sessionId: string, c: Chat, by: 1 | 0 | -1): void {
+    // Ended while its prompt was on the way: nothing of it is written again.
+    if (this.chats.get(sessionId) !== c) return;
     const tries = by === 0 ? 0 : Math.max(0, this.triesOf(c) + by);
     for (const r of [...c.rows.values()]) if (r.tries !== tries) this.put({ ...r, tries });
   }
@@ -575,6 +756,33 @@ export class Loops {
         r.cut,
         r.paused,
       );
+  }
+
+  private endedOf(sessionId: string): Map<string, EndedJob> {
+    let jobs = this.ended.get(sessionId);
+    if (!jobs) this.ended.set(sessionId, (jobs = new Map()));
+    return jobs;
+  }
+
+  private endedIn(sessionId: string): EndedJob[] {
+    const now = this.deps.now();
+    return [...(this.ended.get(sessionId)?.values() ?? [])].filter((j) => j.until > now);
+  }
+
+  private putEnded(sessionId: string, id: string, j: EndedJob): void {
+    this.endedOf(sessionId).set(id, j);
+    this.deps.raw
+      .prepare(
+        'INSERT OR REPLACE INTO ended_jobs (session_id, id, prompt, until) VALUES (?, ?, ?, ?)',
+      )
+      .run(sessionId, id, j.prompt, j.until);
+  }
+
+  private dropEnded(sessionId: string, id: string): void {
+    if (!this.ended.get(sessionId)?.delete(id)) return;
+    this.deps.raw
+      .prepare('DELETE FROM ended_jobs WHERE session_id = ? AND id = ?')
+      .run(sessionId, id);
   }
 
   private remove(sessionId: string, id: string): void {

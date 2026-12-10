@@ -158,6 +158,8 @@ const RESUME_GAP_MS = 90_000;
 const RECEIVED_MESSAGE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** UI-state key of this machine's keep awake setting (it outlives a restart). */
 const KEEP_AWAKE_KEY = 'power.keepAwake';
+/** When a service with loops last ran (`Loops`). */
+const LOOPS_ALIVE_KEY = 'loops.aliveAt';
 /** A chat in a turn (working, waiting on the user): its next scheduled send waits (v1.3 B). */
 const IN_TURN: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
 /** Said in a chat whose scheduled message was due while the service was not running. */
@@ -1128,14 +1130,22 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           if (!s?.live || s.status !== 'idle' || s.pendingRequests().length > 0) return false;
           return !moveLocks.isLocked(id);
         },
-        limited: (id) =>
-          trackerFor(id).isRefused(id) ||
-          (scheduledRef.current?.list(id) ?? []).some((s) => s.auto && s.state !== 'failed'),
+        limited: (id) => resumesRef.current?.holds(id) ?? false,
         signedOut: () => loginRef.current?.state().expired === true,
         gone: (id) => chatStore.isAway(id),
-        resume: async (id) => {
+        archived: (id) => opened.metaOf(id).bucket === 'archived',
+        historyAt: async (id) =>
+          (await adapter.getSessionInfo(id, chatStore.historyOf(id)))?.lastModified,
+        alive: {
+          get: () => {
+            const at = opened.getUiState(LOOPS_ALIVE_KEY);
+            return typeof at === 'number' ? at : undefined;
+          },
+          set: (at) => opened.setUiState(LOOPS_ALIVE_KEY, at),
+        },
+        resume: async (id, wanted) => {
           if (moveLocks.isLocked(id)) throw new Error('This chat is being moved');
-          await chatHandlersRef.current!.resumedOrLive(id);
+          await chatHandlersRef.current!.resumedOrLive(id, wanted);
         },
         send: async (sessionId, text, wanted) => {
           await chatHandlersRef.current!.send({ sessionId, text, wanted, quiet: true });
@@ -1310,11 +1320,17 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }),
         onLimitError: (id) => trackerFor(id).noteRefusal(id),
         onAssistantMessage: (id, message) => trackerFor(id).observeReply(id, message),
-        onTurnResult: (id, stopped, own) => {
-          const refused = trackerFor(id).turnEnded(id);
+        onTurnResult: (id, { stopped, own, worked }) => {
+          const usage = trackerFor(id);
+          const refused = usage.turnEnded(id);
           // Now, not after: this turn's end may restart the process.
           const loginFailed = sessionHost.get(id)?.failedOnLogin === true;
-          chatLoops.turnEnded(id, { own, refused, loginFailed });
+          chatLoops.turnEnded(id, {
+            own,
+            worked: worked && !refused,
+            refused: refused && usage.byUsageLimit(id),
+            loginFailed,
+          });
           // After the session has finished handling this result.
           setImmediate(() => scheduledRef.current?.turnEnded(id, refused, stopped));
         },
@@ -1953,7 +1969,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   const checkLoops = (start = false): void => {
     try {
       if (start) loops?.start();
-      else loops?.tick();
+      // A machine going down has had its chats closed: none comes back for its loop.
+      else if (shutdown?.status().phase !== 'shuttingDown') loops?.tick();
     } catch (err) {
       log.error(`loops: ${errorText(err)}`);
     }

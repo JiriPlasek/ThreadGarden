@@ -34,6 +34,7 @@ import type {
   CanUseTool,
   EffortReading,
   HistoryOptions,
+  HookCallback,
   ImportOptions,
   LoginControls,
   McpControls,
@@ -180,8 +181,23 @@ export const buildQueryOptions = (o: StartOptions): Options => {
   if (o.promptSuggestions === true) opts.promptSuggestions = true;
   if (o.additionalDirectories?.length) opts.additionalDirectories = [...o.additionalDirectories];
   if (o.threadgarden) inThreadgarden(opts, o.cwd, o.threadgarden, o.canUseTool);
+  if (o.mayRun) opts.hooks = { UserPromptSubmit: [{ hooks: [promptGate(o.mayRun)] }] };
   return opts;
 };
+
+/** Blocks the prompts `mayRun` refuses. Whatever goes wrong, a prompt runs. */
+const promptGate =
+  (mayRun: NonNullable<StartOptions['mayRun']>): HookCallback =>
+  async (input) => {
+    if (input.hook_event_name !== 'UserPromptSubmit') return {};
+    if (await mayRun(input.prompt, input.source).catch(() => true)) return {};
+    return {
+      decision: 'block',
+      reason: 'This scheduled prompt was ended in Threadgarden.',
+      suppressOutput: true,
+      hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true },
+    };
+  };
 
 /**
  * A chat Threadgarden runs (spec "Claude in Threadgarden"): the preset gets the

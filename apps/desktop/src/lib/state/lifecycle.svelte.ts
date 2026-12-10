@@ -8,7 +8,7 @@ import type { MachineChat } from './merged-list.svelte';
 export type ServiceAction = 'stopAll' | 'quitAll' | 'restart';
 
 /** "A and B", "A, B and C". */
-const andList = (names: readonly string[]): string =>
+export const andList = (names: readonly string[]): string =>
   names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
 /**
@@ -47,11 +47,21 @@ export class LifecycleState {
   };
 
   /**
-   * This PC's own live chats: what quitting completely and restarting the
-   * service stop (terminal sessions and other machines are not affected).
+   * This PC's own live chats: what quitting completely stops (terminal
+   * sessions and other machines are not affected).
    */
   get running(): MachineChat[] {
     return this.agents?.local.filter((a) => a.live && !a.external) ?? [];
+  }
+
+  /**
+   * Those a restart of the service stops for good: a chat that only waits for
+   * its loop comes back by itself, and the loop goes on.
+   */
+  get stoppedByRestart(): MachineChat[] {
+    return this.running.filter(
+      (c) => !(c.loop && c.status === 'idle' && (c.runningTasks ?? 0) === 0),
+    );
   }
 
   /** Every connected machine's own live chats: what "Stop all work" stops. */

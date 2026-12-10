@@ -128,5 +128,5 @@
   destructive
   onConfirm={lifecycle.restartService}
 >
-  {@render agentsToStop(lifecycle.running)}
+  {@render agentsToStop(lifecycle.stoppedByRestart)}
 </ConfirmDialog>

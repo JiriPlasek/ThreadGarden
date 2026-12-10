@@ -2,15 +2,18 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   AUTO_RESUME_TEXT,
   LIMIT_RESET_MARGIN_MS,
   type ChatItem,
+  type ChatSummary,
   type ScheduledSend,
 } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CARRIED_NOTE, LATE_RUN_NOTE } from '../../src/chat/loops.js';
+import { CARRIED_NOTE, LATE_RUN_NOTE, MIN_GAP_MS } from '../../src/chat/loops.js';
 import { startService, type ServiceHandle } from '../../src/main.js';
+import { DB_FILE } from '../../src/migrate-data-dir.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { assistantText, result, sdk, settle } from '../chat/live-helpers.js';
@@ -25,6 +28,8 @@ let adapter: FakeAdapter;
 let now: number;
 let ticks: (() => void)[];
 let nextId = 1;
+/** What `claude agents` lists. */
+let terminal = '[]';
 
 const start = async () => {
   ticks = [];
@@ -33,7 +38,7 @@ const start = async () => {
     claudeConfigDir: join(dir, 'claude'),
     adapter,
     claude: { path: '/bin/claude', version: '2.1.335' },
-    externalRun: async () => '[]',
+    externalRun: async () => terminal,
     sessionEnv: { PATH: '/usr/bin' },
     installSignalHandlers: false,
     clock: () => now,
@@ -180,6 +185,7 @@ describe('loops that outlive a restart (service)', () => {
       ],
     });
     now = Date.now();
+    terminal = '[]';
     await start();
   });
   afterEach(async () => {
@@ -258,6 +264,161 @@ describe('loops that outlive a restart (service)', () => {
     expect(adapter.started).toHaveLength(1);
   });
 
+  describe('a scheduled prompt that ended with the chat', () => {
+    const cron = (id: string, prompt: string) =>
+      call(
+        'CronCreate',
+        { cron: '*/10 * * * *', prompt, recurring: true },
+        { id, recurring: true, durable: false, nextFireAt: now + 10 * MIN },
+      );
+    /** The process's timer is about to run `prompt`. */
+    const fires = (prompt: string) =>
+      adapter.lastSession().options.mayRun?.(prompt, 'schedule_wakeup');
+
+    it.each([
+      ['End session', () => ok('chat.end', { sessionId: 'h1' })],
+      ['Stop all work', () => ok('work.stopAll', {})],
+      ['Quit completely', () => shutdown({ quit: true }).then(start)],
+    ])('%s: it stays ended, though Claude Code brings it back', async (_name, act) => {
+      await ok('chat.send', { sessionId: 'h1', text: 'watch CI' });
+      cron('j1', 'check CI');
+      await end(true);
+      expect(await ok('move.check', { sessionId: 'h1' })).toMatchObject({ busy: 'loop' });
+      await act();
+      await ok('chat.send', { sessionId: 'h1', text: 'something else' });
+      await end(true);
+      expect(adapter.started).toHaveLength(2);
+      expect(await fires('check CI')).toBe(false);
+      expect(await ok('move.check', { sessionId: 'h1' })).not.toHaveProperty('busy', 'loop');
+      // A new one in the same chat is a loop like any other.
+      await ok('chat.send', { sessionId: 'h1', text: 'watch the deploy' });
+      cron('j2', 'check the deploy');
+      await end(true);
+      expect(await fires('check the deploy')).toBe(true);
+      expect(await fires('check CI')).toBe(false);
+      expect(await ok('move.check', { sessionId: 'h1' })).toMatchObject({ busy: 'loop' });
+    });
+  });
+
+  it("a chat's summary says it has a loop, until that ends", async () => {
+    const loopOf = async () =>
+      (await ok<{ summary: ChatSummary }>('chat.open', { sessionId: 'h1', tail: 1 })).summary.loop;
+    await ok('chat.send', { sessionId: 'h1', text: 'hello' });
+    await end(true);
+    expect(await loopOf()).toBeUndefined();
+    await loop();
+    expect(await loopOf()).toBe(true);
+    await ok('chat.send', { sessionId: 'h1', text: 'stop it' });
+    call('ScheduleWakeup', { stop: true }, { stopped: true });
+    await end(true);
+    expect(await loopOf()).toBeUndefined();
+  });
+
+  it('a chat that went on in a terminal or an older Threadgarden meanwhile keeps its loop ended', async () => {
+    await loop();
+    await stop();
+    now += 60 * MIN;
+    adapter.sessions.get('h1')!.info.lastModified = now - 30 * MIN;
+    await start();
+    await settle();
+    await tick();
+    expect(adapter.started).toHaveLength(1);
+  });
+
+  it('so does one an older Threadgarden archived', async () => {
+    await loop();
+    await stop();
+    const raw = new DatabaseSync(join(dir, 'data', DB_FILE));
+    raw.exec('DELETE FROM chat_loops');
+    raw.close();
+    await start();
+    await ok('chat.setBucket', { sessionIds: ['h1'], bucket: 'archived' });
+    await stop();
+    // As the older one leaves it: archived, with the loop still there.
+    const again = new DatabaseSync(join(dir, 'data', DB_FILE));
+    again
+      .prepare(
+        `INSERT INTO chat_loops (session_id, id, kind, prompt, due_at, expires_at)
+         VALUES ('h1', 'wake', 'wake', ?, ?, ?)`,
+      )
+      .run(LOOP, now + 10 * MIN, now + 1000 * MIN);
+    again.close();
+    await start();
+    await settle();
+    await tick();
+    expect(adapter.started).toHaveLength(1);
+  });
+
+  describe('a sign-in that fails', () => {
+    const failLogin = async (own: boolean) => {
+      adapter.lastSession().emit(
+        sdk({
+          type: 'assistant',
+          uuid: `login-${nextId++}`,
+          session_id: 'h1',
+          parent_tool_use_id: null,
+          error: 'authentication_failed',
+          message: {
+            id: `msg-${nextId}`,
+            role: 'assistant',
+            model: '<synthetic>',
+            content: [{ type: 'text', text: 'Please run /login' }],
+          },
+        }),
+      );
+      await end(own, { is_error: true });
+    };
+    const expired = async () => (await ok<{ expired: boolean }>('claude.account', {})).expired;
+
+    it("in this chat only is not asked again and again when another chat's turn works", async () => {
+      await loop();
+      const mine = adapter.lastSession();
+      const { sessionId: other } = await ok<{ sessionId: string }>('chat.create', {
+        cwd: dir,
+        text: 'hello',
+      });
+      const others = adapter.lastSession();
+      const failsIn = async (s: typeof mine) => {
+        s.emit(
+          sdk({
+            type: 'assistant',
+            uuid: `login-${nextId++}`,
+            session_id: s === mine ? 'h1' : other,
+            parent_tool_use_id: null,
+            error: 'authentication_failed',
+            message: { id: `m-${nextId}`, role: 'assistant', model: '<synthetic>', content: [] },
+          }),
+        );
+        s.emit(result(`r-${nextId++}`, { is_error: true }));
+        await settle();
+      };
+      now += 10 * MIN;
+      await failsIn(mine);
+      await failsIn(others);
+      // The other chat works again: the machine counts as signed in.
+      others.emit(assistantText('o1', 'hi'));
+      others.emit(result(`r-${nextId++}`, { num_turns: 1, user_message_uuids: ['o'] }));
+      await settle();
+      for (let i = 0; i < 10; i++) {
+        now += MIN;
+        await tick();
+        if (mine.sent.length > 1) await failsIn(mine);
+      }
+      expect(mine.sent).toHaveLength(1);
+    });
+
+    it('is not over with a command Claude Code runs itself', async () => {
+      await loop();
+      now += 10 * MIN;
+      await failLogin(false);
+      expect(await expired()).toBe(true);
+      await end(true, { num_turns: 0 });
+      expect(await expired()).toBe(true);
+      await end(true, { num_turns: 1 });
+      expect(await expired()).toBe(false);
+    });
+  });
+
   it('quitting completely ends it too', async () => {
     await loop();
     await shutdown({ quit: true });
@@ -327,6 +488,74 @@ describe('loops that outlive a restart (service)', () => {
       expect(texts()).toHaveLength(1);
     });
 
+    it('also when the service stops between the prompt and the first reply', async () => {
+      const reset = await cutLoop();
+      now = reset + LIMIT_RESET_MARGIN_MS;
+      await tick();
+      await eventually(() => texts().length === 2);
+      await shutdown();
+      now += 5 * MIN;
+      await start();
+      await eventually(() => adapter.started.length === 2 && texts().length === 1);
+      expect(texts()).toEqual([LOOP]);
+      now += 5 * MIN;
+      await tick();
+      expect(texts()).toEqual([LOOP]);
+    });
+
+    it('also when its process dies there', async () => {
+      const reset = await cutLoop();
+      now = reset + LIMIT_RESET_MARGIN_MS;
+      await tick();
+      await eventually(() => texts().length === 2);
+      adapter.lastSession().end(new Error('killed'));
+      await settle();
+      now += 2 * MIN;
+      await tick();
+      await eventually(() => adapter.started.length === 2 && texts().length === 1);
+      expect(texts()).toEqual([LOOP]);
+      // The message that failed is settled by this run.
+      await eventually(async () => (await sends()).length === 0);
+    });
+
+    it('also when the chat was open in a terminal at the reset', async () => {
+      const reset = await cutLoop();
+      await stop();
+      terminal = JSON.stringify([
+        {
+          sessionId: 'h1',
+          cwd: dir,
+          kind: 'interactive',
+          pid: 4242,
+          startedAt: now,
+          status: 'idle',
+        },
+      ]);
+      now = reset + 60 * MIN;
+      await start();
+      await eventually(async () => (await sends())[0]?.state === 'failed');
+      expect(adapter.started).toHaveLength(1);
+      terminal = '[]';
+      now += 2 * MIN;
+      await eventually(async () => {
+        await tick();
+        return adapter.started.length === 2 && texts().length === 1;
+      });
+      expect(texts()).toEqual([LOOP]);
+    });
+
+    it('after Cancel, a restart before the reset does not bring the chat back', async () => {
+      await cutLoop();
+      await ok('scheduled.cancel', { id: (await sends())[0]!.id });
+      await stop();
+      now += 5 * MIN;
+      await start();
+      await settle();
+      await tick();
+      expect(adapter.started).toHaveLength(1);
+      expect(await notes()).not.toContain(CARRIED_NOTE);
+    });
+
     it('Cancel ends the waiting run', async () => {
       const reset = await cutLoop();
       await ok('scheduled.cancel', { id: (await sends())[0]!.id });
@@ -349,6 +578,7 @@ describe('loops that outlive a restart (service)', () => {
       await eventually(() => texts().length === 3);
       adapter.lastSession().emit(assistantText('a1', 'Fixed.'));
       await end(true);
+      now += MIN_GAP_MS;
       await tick();
       await eventually(() => texts().length === 4);
       expect(texts()).toEqual([LOOP, 'fix the bug', AUTO_RESUME_TEXT, LOOP]);

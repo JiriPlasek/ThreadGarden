@@ -197,6 +197,20 @@ const CHAT_LOOPS = `
 `;
 
 /**
+ * Scheduled prompts that ended with their chat's process: Claude Code gives them
+ * back to the chat's next one, where they may not run (`Loops.mayRun`), until `until`.
+ */
+const ENDED_JOBS = `
+  CREATE TABLE IF NOT EXISTS ended_jobs (
+    session_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (session_id, id)
+  );
+`;
+
+/**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
  * have run; every statement is also `IF NOT EXISTS` (a function step checks
  * first), so re-running is harmless.
@@ -580,6 +594,7 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   AUTO_RESUMES,
   // Loops that outlive a restart (see `ensured`).
   CHAT_LOOPS,
+  ENDED_JOBS,
 ];
 
 /**
@@ -599,6 +614,7 @@ const ensured: string[] = [
   PROCESS_TABLES,
   AUTO_RESUMES,
   CHAT_LOOPS,
+  ENDED_JOBS,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
