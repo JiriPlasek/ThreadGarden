@@ -90,7 +90,7 @@ import { EventLog, type ChatEvent, type ChatEventDraft } from './event-log.js';
 import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
 import { ScheduleTracker } from './schedule.js';
 import type { TimelineObservation } from './timeline-activity.js';
-import { TaskTracker, agentRunning, runningCount, taskEnded } from './tasks.js';
+import { TaskTracker, agentRunning, runningCount, taskEnded, taskRunning } from './tasks.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
 export interface LiveRegistry {
@@ -161,9 +161,16 @@ export type LiveSessionDeps = {
    * queued user input, Ruling R28), at `at`; called
    * after the status changed and before `chatFinished` is emitted. A throw is
    * reported through `onError`. `ok`: the `result` was a success (not an error,
-   * a limit or a failed sign-in).
+   * a limit or a failed sign-in). `yourTurn`: the chat is the user's now;
+   * false while its end waits for the chat's agents (`onYourTurn` follows).
    */
-  onTurnEnded?: (sessionId: string, at: number, ok: boolean) => void;
+  onTurnEnded?: (sessionId: string, at: number, ok: boolean, yourTurn: boolean) => void;
+  /**
+   * The wait for its agents of the turn that ended at `at` is over (they are
+   * done, or the process was closed between turns): the chat is the user's.
+   * Called before `chatFinished` is emitted. A throw is reported.
+   */
+  onYourTurn?: (sessionId: string, at: number) => void;
   /**
    * The user sent a message (queued or not), at `at`: the chat moves up the
    * sidebar. Streamed output never calls it. A throw is reported.
@@ -299,8 +306,8 @@ export const ITEMS_COALESCE_MS = 33;
 /**
  * How long after the last agent a finished turn waited for ends, with no
  * turn started, the turn end is announced anyway. Claude Code normally wakes
- * the main thread with the agent's notification at once; this only covers an
- * end it starts no turn for, and a slow first reply of the woken turn.
+ * the main thread with the agent's notification at once (the woken turn's
+ * `system/init` ends the wait); this only covers an end it starts no turn for.
  */
 export const AGENT_WAKE_GRACE_MS = 30_000;
 export const DEFAULT_DENY_MESSAGE = 'Denied by user in Threadgarden';
@@ -370,6 +377,11 @@ const onClaudeSignIn = (info: AccountInfo): boolean => {
 
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+/** The main thread's `system/init`, which starts each of its turns (not a subagent's). */
+const isMainInit = (m: SDKMessage): boolean => {
+  const x: unknown = m;
+  return isRec(x) && x.type === 'system' && x.subtype === 'init' && !x.parent_tool_use_id;
+};
 const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -511,11 +523,18 @@ export class LiveSession {
   private publishedRunning = 0;
   /**
    * The last turn ended while agents ran, so its end waits for them
-   * (`resultArrived`): until the next `result`, or the grace after the last
-   * of them ended (`wakeTimer`, `agentsMayBeDone`).
+   * (`resultArrived`): until the next turn starts or ends, Stop, or the grace
+   * after the last of them ended (`wakeTimer`, `agentsMayBeDone`).
    */
   private endAwaitsAgents = false;
+  /** When the turn that waits for its agents ended. */
+  private awaitedEndAt = 0;
   private wakeTimer: unknown = undefined;
+  /**
+   * The agents already running when the user's own message started the
+   * current turn (none: Claude started it, e.g. woken by an agent's end).
+   */
+  private userTurnAgents: ReadonlySet<string> | undefined;
   /** The `!` command running, or the last one that ended, in this instance. */
   private run: PtyRun | undefined;
   /**
@@ -670,13 +689,23 @@ export class LiveSession {
    * keep a machine awake. A running `!` command does.
    */
   get runningAgents(): number {
-    const agents = this.tracker.list().filter(agentRunning).length;
+    const agents = this.tracker.list().filter((t) => taskRunning(t) && t.kind !== 'shell').length;
     return agents + (this.runningCommand ? 1 : 0);
   }
 
   /** An agent or workflow of this process is running (a turn ending now waits for it). */
   private get agentsAtWork(): boolean {
     return this.tracker.list().some(agentRunning);
+  }
+
+  /** The running agents and workflows of this process, by task id. */
+  private runningAgentIds(): ReadonlySet<string> {
+    return new Set(
+      this.tracker
+        .list()
+        .filter(agentRunning)
+        .map((t) => t.taskId),
+    );
   }
 
   /**
@@ -816,6 +845,7 @@ export class LiveSession {
       this.waiting.set(uuid, item);
       this.publishStatus();
     } else {
+      this.userTurnAgents = this.runningAgentIds();
       this.pushItems([item], false);
       this.setStatus('working');
     }
@@ -856,6 +886,8 @@ export class LiveSession {
   async interrupt(): Promise<void> {
     const session = this.session;
     if (!session) return;
+    // Nor is a turn end waiting for the chat's agents (`resultArrived`).
+    this.stopAwaitingAgents();
     const turn = BUSY.has(this.statusValue);
     if (turn) this.interruptRequested = true;
     const cancelled: UserItem[] = [];
@@ -1163,6 +1195,9 @@ export class LiveSession {
   }
 
   private stop(final: ChatStatus): void {
+    // Closed between turns (a restart, a reclaim): nothing will wake a turn
+    // end that waits for the chat's agents, so it is the user's turn now.
+    if (final === 'paused' && this.endAwaitsAgents) this.endAwaitingAgents();
     this.run?.kill(); // first, so nothing is appended
     this.appended.clear();
     const session = this.session;
@@ -1198,6 +1233,8 @@ export class LiveSession {
       this.scheduleTasks();
       this.agentsMayBeDone();
     });
+    // A turn started (woken by an agent's end, say): its own `result` decides.
+    if (isMainInit(m)) this.stopAwaitingAgents();
     this.guard('usage limits', () => this.noteLimits(m));
     this.guard('schedule', () => this.schedule.apply(m));
     if (isMcpStatusMessage(m)) this.guard('onMcpChange', () => this.deps.onMcpChange?.(this.id));
@@ -1738,10 +1775,13 @@ export class LiveSession {
    * Every `result` also ends the turn's foreground tasks that got no end edge
    * (`TaskTracker.endForeground`), so none shows as running forever.
    *
-   * Nor is a `result` while an agent of the turn still runs in the background:
-   * Claude Code wakes the main thread when the agent ends, so the chat is not
-   * the user's yet. The turn the last agent's end wakes decides; failing that,
-   * `agentsMayBeDone` ends the wait. Background shells do not count.
+   * A Claude chat's `result` while an agent of the chat still runs in the
+   * background ends the turn (`onTurnEnded`), but the chat is not the user's
+   * yet: Claude Code wakes the main thread when the agent ends. The turn the
+   * last agent's end wakes decides (its `system/init` ends the wait);
+   * failing that, `agentsMayBeDone` ends it. Background shells do not count,
+   * and nothing waits after an error, or after a turn the user's own message
+   * started that started no agent itself (`awaitsAgents`).
    */
   private resultArrived(): void {
     this.guard('onTurnResult', () => this.deps.onTurnResult?.(this.id));
@@ -1749,20 +1789,32 @@ export class LiveSession {
       if (this.tracker.endForeground()) this.scheduleTasks();
     });
     this.stopAwaitingAgents();
+    const userAgents = this.userTurnAgents;
+    this.userTurnAgents = undefined;
     const interrupted = this.interruptRequested;
     this.interruptRequested = false;
     this.heldOpen.clear();
     this.holding = this.lifecycleFrames && this.waiting.size > 0;
     if (this.waiting.size > 0) {
+      // Claude goes straight on to the user's queued message.
+      this.userTurnAgents = this.runningAgentIds();
       if (!this.lifecycleFrames) this.takeUp(this.waiting.keys());
       return;
     }
     if (interrupted) return;
-    if (this.agentsAtWork) {
-      this.endAwaitsAgents = true;
-      return;
-    }
-    this.turnEnded();
+    this.turnEnded(this.awaitsAgents(userAgents));
+  }
+
+  /**
+   * The turn that ended waits for the chat's agents: a Claude chat's (nothing
+   * is known to wake a Codex chat), a success, with an agent running that
+   * the user's message did not find running when it started the turn.
+   */
+  private awaitsAgents(userAgents: ReadonlySet<string> | undefined): boolean {
+    if (!this.resultOk || isCodexSession(this.id)) return false;
+    const agents = this.runningAgentIds();
+    if (userAgents === undefined) return agents.size > 0;
+    return [...agents].some((id) => !userAgents.has(id));
   }
 
   /**
@@ -1775,9 +1827,16 @@ export class LiveSession {
     this.wakeTimer = this.timers.setTimeout(() => {
       this.wakeTimer = undefined;
       if (this.statusValue !== 'idle' || this.agentsAtWork) return;
-      this.endAwaitsAgents = false;
-      this.turnEnded();
+      this.endAwaitingAgents();
     }, AGENT_WAKE_GRACE_MS);
+  }
+
+  /** The wait for the chat's agents is over: the turn that waited is the user's now. */
+  private endAwaitingAgents(): void {
+    const at = this.awaitedEndAt;
+    this.stopAwaitingAgents();
+    this.guard('onYourTurn', () => this.deps.onYourTurn?.(this.id, at));
+    this.out({ event: 'chatFinished', data: this.describeChat() });
   }
 
   private stopAwaitingAgents(): void {
@@ -1901,12 +1960,21 @@ export class LiveSession {
   /** The last `result` was a success (`onTurnEnded`). */
   private resultOk = true;
 
-  /** A turn ended: `onTurnEnded` (Threadgarden's unread state), then `chatFinished` for the UI. */
-  private turnEnded(): void {
+  /**
+   * A turn ended: `onTurnEnded` (Threadgarden's unread state, the sidebar),
+   * then `chatFinished` for the UI. When it `awaits` the chat's agents, the
+   * unread state and `chatFinished` wait for them (`endAwaitingAgents`).
+   */
+  private turnEnded(awaits: boolean): void {
     const at = this.deps.now();
+    // Before `onTurnEnded`: a restart it lets go ahead ends the wait (`stop`).
+    if (awaits) {
+      this.endAwaitsAgents = true;
+      this.awaitedEndAt = at;
+    }
     // Its `sessions.changed` (unread) brings lists the turn end's `sortAt`.
-    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at, this.resultOk));
-    this.out({ event: 'chatFinished', data: this.describeChat() });
+    this.guard('onTurnEnded', () => this.deps.onTurnEnded?.(this.id, at, this.resultOk, !awaits));
+    if (!awaits) this.out({ event: 'chatFinished', data: this.describeChat() });
   }
 
   private finish(requestId: string, state: PermissionItem['state'], r: PermissionResult): void {

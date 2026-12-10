@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
-import { notification, result, started } from '../chat/live-helpers.js';
+import { assistantText, notification, result, started } from '../chat/live-helpers.js';
 import { TestClient, chatStatus, eventually } from '../e2e/ws-client.js';
 
 let dir: string;
@@ -294,5 +294,39 @@ describe('running background tasks (service, Ruling R29)', () => {
     await eventually(() => count(c.events, changedFor(sessionId)) > before);
     expect(await running()).toEqual([]);
     expect((await c.call<Any>('places.counts', {})).running).toBe(0);
+  });
+
+  it('a turn end that waits for its agents moves the chat up at once and is unread when they are done', async () => {
+    const adapter = new FakeAdapter();
+    let now = 1_800_000_000_000;
+    const c = await start(adapter, { clock: () => now });
+    const { sessionId } = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: dir,
+      text: 'Research this',
+    });
+    const summary = async () =>
+      (await c.call<Any>('sessions.summaries', { sessionIds: [sessionId] })).items[0];
+    const fake = adapter.lastSession();
+    fake.emit(
+      started('ag1', {
+        task_type: 'local_agent',
+        subagent_type: 'general-purpose',
+        is_backgrounded: true,
+      }),
+    );
+    now += 60_000;
+    const ended = now;
+    fake.emit(result('r1'));
+    await eventually(async () => (await summary())?.sortAt === ended);
+    expect(await summary()).toMatchObject({ status: 'idle', unread: false });
+    expect(count(c.events, finishedFor(sessionId))).toBe(0);
+
+    // The agent's end wakes the main thread; that turn's end is the user's turn.
+    fake.emit(notification('ag1', 'completed'));
+    fake.emit(assistantText('a2', 'The agent is back.'));
+    now += 60_000;
+    fake.emit(result('r2'));
+    await c.waitFor(finishedFor(sessionId));
+    expect(await summary()).toMatchObject({ status: 'idle', unread: true, sortAt: now });
   });
 });

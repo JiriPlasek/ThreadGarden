@@ -143,11 +143,16 @@ export const taskRunning = (t: ChatTask): boolean =>
   t.status === 'running' || t.status === 'pending' || (t.status === 'unknown' && !t.endedAt);
 
 /**
- * A running task that is not a background shell or monitor: an agent, a
- * workflow. Its end is reported to the main thread, which Claude Code wakes
- * for it; a shell (a dev server, a watcher) may run for as long as the chat.
+ * `task_type`s whose end Claude Code reports to the main thread, which it
+ * wakes for it: a background agent, a workflow. Not a teammate (idle, it still
+ * counts as running), a workflow's own agents, or a shell (a dev server, a
+ * watcher), which may run for as long as the chat.
  */
-export const agentRunning = (t: ChatTask): boolean => taskRunning(t) && t.kind !== 'shell';
+const WAKING_TYPES: ReadonlySet<string> = new Set(['local_agent', 'local_workflow']);
+
+/** A running agent or workflow (`WAKING_TYPES`): a turn that ends meanwhile waits for it. */
+export const agentRunning = (t: ChatTask): boolean =>
+  taskRunning(t) && t.taskType !== undefined && WAKING_TYPES.has(t.taskType);
 
 /** How many of `tasks` are running (see `taskRunning`). */
 export const runningCount = (tasks: readonly ChatTask[]): number =>
