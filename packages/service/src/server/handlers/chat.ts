@@ -191,7 +191,12 @@ const onWire = (items: ChatItem[]): ChatItem[] =>
 /** A turn is under way: the history's last turn has not ended. */
 const BUSY: ReadonlySet<ChatStatus> = new Set(['working', 'needsYou', 'unknown']);
 
-type Command = { name: string; description: string; argumentHint: string };
+type Command = {
+  name: string;
+  description: string;
+  argumentHint: string;
+  skill?: string | null;
+};
 type Model = {
   value: string;
   displayName: string;
@@ -249,6 +254,35 @@ const toCommand = (c: SlashCommand): Command => ({
   description: c.description,
   argumentHint: c.argumentHint,
 });
+
+/**
+ * Claude's commands, each marked as a skill or not from the `skills` its init
+ * listed (undefined: not listed yet, so no marks). The SDK's `builtin` can't
+ * tell: Claude Code's bundled skills have it, as `/model` does. Init may list
+ * a skill under an alias (`office:pdf` for `/pdf`); an alias that is another
+ * command's name means that command. Where one of Claude Code's own commands
+ * shares its name with another row, `/name` runs Claude Code's: not marked.
+ */
+const claudeCommands = (
+  list: readonly SlashCommand[],
+  skills: readonly string[] | undefined,
+): Command[] => {
+  if (!skills) return list.map(toCommand);
+  const listed = new Set(skills);
+  const rows = new Map<string, SlashCommand[]>();
+  for (const c of list) rows.set(c.name, [...(rows.get(c.name) ?? []), c]);
+  const skillOf = (c: SlashCommand): string | null => {
+    const same = rows.get(c.name)!;
+    if (same.length > 1 && same.some((r) => r.builtin)) return null;
+    if (listed.has(c.name)) return c.name;
+    return c.aliases?.find((a) => listed.has(a) && !rows.has(a)) ?? null;
+  };
+  return list.map((c) => ({ ...toCommand(c), skill: skillOf(c) }));
+};
+
+/** The list says which commands are skills (one kept by an older version doesn't). */
+const marksSkills = (list: readonly Command[] | undefined): boolean =>
+  !!list?.some((c) => c.skill !== undefined);
 
 const toModel = (m: ModelInfo): Model => ({
   value: m.value,
@@ -317,7 +351,8 @@ const storedCommands = (value: unknown): Command[] | undefined => {
       typeof c === 'object' &&
       typeof (c as Command).name === 'string' &&
       typeof (c as Command).description === 'string' &&
-      typeof (c as Command).argumentHint === 'string',
+      typeof (c as Command).argumentHint === 'string' &&
+      typeof ((c as Command).skill ?? '') === 'string',
   );
   return ok ? (value as Command[]) : undefined;
 };
@@ -1248,18 +1283,22 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return { sessionId: forked.sessionId };
   });
 
-  /** The named chat if live, else any live chat in `cwd`. */
-  const liveFor = (sessionId: string | undefined, cwd: string | undefined) => {
+  /** The named chat if live, else any live chat in `cwd` (`claudeOnly`: not a Codex one). */
+  const liveFor = (sessionId: string | undefined, cwd: string | undefined, claudeOnly = false) => {
     const own = sessionId === undefined ? undefined : host.get(sessionId);
     if (own?.live) return own;
     if (cwd === undefined) return undefined;
-    const other = host.list().find((c) => c.live && c.cwd === cwd);
+    const other = host
+      .list()
+      .find((c) => c.live && c.cwd === cwd && !(claudeOnly && isCodexSession(c.sessionId)));
     return other ? host.get(other.sessionId) : undefined;
   };
 
   /**
    * Slash commands come from a running process; the last answer per project
    * (and overall) is remembered for chats without one (new or history chats).
+   * Which of them are skills comes with the process's first turn: until then
+   * the project's remembered list stands in, if it has that.
    */
   router.register('chat.commands', async (p) => {
     const cwd =
@@ -1267,12 +1306,20 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       (p.sessionId === undefined
         ? undefined
         : (host.get(p.sessionId)?.cwd ?? db.getSession(p.sessionId)?.cwd ?? undefined));
-    const s = liveFor(p.sessionId, cwd);
-    if (s && isCodexSession(s.sessionId)) return (await s.supportedCommands()).map(toCommand);
-    if (p.sessionId && isCodexSession(p.sessionId)) return CODEX_COMMANDS.map(toCommand);
+    if (p.sessionId && isCodexSession(p.sessionId)) {
+      const codex = host.get(p.sessionId);
+      return (codex?.live ? await codex.supportedCommands() : CODEX_COMMANDS).map(toCommand);
+    }
+    const remembered = (folder: string): Command[] | undefined =>
+      commandsByCwd.get(folder) ?? storedCommands(db.getUiState(`${COMMANDS_KEY}:${folder}`));
+    const s = liveFor(p.sessionId, cwd, true);
     if (s) {
       try {
-        const list = (await s.supportedCommands()).map(toCommand);
+        const list = claudeCommands(await s.supportedCommands(), s.skills);
+        if (!marksSkills(list)) {
+          const before = remembered(s.cwd);
+          if (before && marksSkills(before)) return before;
+        }
         commandsByCwd.set(s.cwd, list);
         lastCommands = list;
         if (list.length > 0) {
@@ -1284,11 +1331,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         deps.onError(err, `supportedCommands (session ${s.sessionId})`);
       }
     }
-    const own =
-      cwd === undefined
-        ? undefined
-        : (commandsByCwd.get(cwd) ?? storedCommands(db.getUiState(`${COMMANDS_KEY}:${cwd}`)));
-    return own ?? lastCommands ?? [];
+    return (cwd === undefined ? undefined : remembered(cwd)) ?? lastCommands ?? [];
   });
 
   router.register('chat.models', async (p) => {

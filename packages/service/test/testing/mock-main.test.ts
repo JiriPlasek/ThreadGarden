@@ -143,7 +143,7 @@ describe('mock service', () => {
     }
 
     expect((await c.call<unknown[]>('chat.commands', { sessionId: plain.sessionId })).length).toBe(
-      3,
+      10,
     );
   }, 30_000);
   it('"agent" runs a subagent task to completion; "server" keeps a shell task until stopped; "showcase" shows code and an edit', async () => {

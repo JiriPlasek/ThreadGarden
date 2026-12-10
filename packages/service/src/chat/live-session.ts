@@ -477,6 +477,7 @@ export class LiveSession {
   private sortAtRaised = false;
   private firstText: string | undefined;
   private contextUsed: number | undefined;
+  private skillNames: readonly string[] | undefined;
   private startupFailureValue: StartupFailure | undefined;
   private failedOnLoginValue = false;
   /**
@@ -1033,6 +1034,11 @@ export class LiveSession {
     this.publishStatus();
   }
 
+  /** The skills the last `system/init` listed; undefined before the first one. */
+  get skills(): readonly string[] | undefined {
+    return this.skillNames;
+  }
+
   /** Slash commands of the running process (`supportedCommands()`). */
   supportedCommands(): Promise<SlashCommand[]> {
     return this.requireLive().supportedCommands();
@@ -1350,6 +1356,9 @@ export class LiveSession {
       if (model !== undefined) h.model = model;
       if (mode !== undefined) this.rememberPermissionMode(mode);
       if (version !== undefined) h.claudeVersion = version;
+      if (Array.isArray(x.skills)) {
+        this.skillNames = x.skills.filter((s): s is string => typeof s === 'string');
+      }
     } else if (x.type === 'system' && x.subtype === 'status') {
       const mode = str(x.permissionMode);
       if (mode !== undefined) this.rememberPermissionMode(mode);
