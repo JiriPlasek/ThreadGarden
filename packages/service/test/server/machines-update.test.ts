@@ -1,16 +1,13 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { RELAY_CLOSE } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
-import { openDb } from '../../src/history/db.js';
 import { DeviceRegistry } from '../../src/machine/devices.js';
 import { PairedMachines } from '../../src/machine/paired-machines.js';
 import { registerMachineHandlers } from '../../src/server/handlers/machines.js';
 import { Router } from '../../src/server/router.js';
+import { tempDb } from '../temp.js';
 
 const setup = () => {
-  const db = openDb(join(mkdtempSync(join(tmpdir(), 'threadgarden-update-')), 'db'));
+  const db = tempDb('threadgarden-update-');
   const paired = new PairedMachines(db.raw);
   paired.add({
     id: 'm-1',

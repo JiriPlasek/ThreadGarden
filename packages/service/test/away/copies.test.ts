@@ -1,16 +1,13 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { ChatSummary, CopyItem } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { COPY_STRING_CHARS, CopyStore } from '../../src/away/copies.js';
-import { openDb } from '../../src/history/db.js';
 import { DeviceRegistry } from '../../src/machine/devices.js';
 import { PairedMachines } from '../../src/machine/paired-machines.js';
 import { registerMachineHandlers } from '../../src/server/handlers/machines.js';
 import { Router } from '../../src/server/router.js';
+import { tempDb } from '../temp.js';
 
-const db = openDb(join(mkdtempSync(join(tmpdir(), 'threadgarden-copies-')), 'db'));
+const db = tempDb('threadgarden-copies-');
 const fresh = (): CopyStore => {
   db.raw.exec('DELETE FROM machine_copies; DELETE FROM chat_copies');
   return new CopyStore(db.raw, () => 5_000);

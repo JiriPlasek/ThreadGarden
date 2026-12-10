@@ -1,20 +1,17 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AwayDeliverer } from '../../src/away/deliverer.js';
 import { AwayQueue } from '../../src/away/queue.js';
-import { openDb } from '../../src/history/db.js';
 import { DeviceRegistry } from '../../src/machine/devices.js';
 import { PairedMachines } from '../../src/machine/paired-machines.js';
 import { registerAwayHandlers } from '../../src/server/handlers/away.js';
 import { registerMachineHandlers } from '../../src/server/handlers/machines.js';
 import { Router } from '../../src/server/router.js';
+import { tempDb } from '../temp.js';
 
 const SESSION = '0b6c3f4e-8f0a-4c56-9a1e-2f1d1c0b7a11';
 
 const setup = () => {
-  const db = openDb(join(mkdtempSync(join(tmpdir(), 'threadgarden-away-handlers-')), 'db'));
+  const db = tempDb('threadgarden-away-handlers-');
   const paired = new PairedMachines(db.raw);
   paired.add({
     id: 'm-1',

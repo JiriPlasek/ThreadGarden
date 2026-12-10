@@ -1,6 +1,3 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { EventMsg } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -11,10 +8,10 @@ import {
   type Link,
 } from '../../src/away/deliverer.js';
 import { AwayQueue } from '../../src/away/queue.js';
-import { openDb } from '../../src/history/db.js';
 import { LinkError, RemoteError } from '../../src/machine/link.js';
+import { tempDb } from '../temp.js';
 
-const db = openDb(join(mkdtempSync(join(tmpdir(), 'threadgarden-away-')), 'db'));
+const db = tempDb('threadgarden-away-');
 
 const SESSION = '0b6c3f4e-8f0a-4c56-9a1e-2f1d1c0b7a11';
 const OTHER = '6f1e2d3c-4b5a-4968-8776-655443322110';

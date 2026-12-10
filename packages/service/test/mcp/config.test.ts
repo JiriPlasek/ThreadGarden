@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { McpServerConfig } from '@threadgarden/protocol';
 import { addJsonArgs, cliMcpConfig, maskValues, removeArgs } from '../../src/mcp/config.js';
+import { tempDir } from '../temp.js';
 
 const FAKE = `
 import { appendFileSync } from 'node:fs';
@@ -26,7 +26,7 @@ if (process.env.TG_MODE === 'hang') setInterval(() => {}, 1000);
 `;
 
 const setup = (mode = 'ok') => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tg-mcpcfg-'));
+  const dir = tempDir('tg-mcpcfg-');
   const script = path.join(dir, 'fake-claude.mjs');
   const log = path.join(dir, 'log.jsonl');
   writeFileSync(script, FAKE);
