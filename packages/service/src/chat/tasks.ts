@@ -142,6 +142,13 @@ const isFinished = taskEnded;
 export const taskRunning = (t: ChatTask): boolean =>
   t.status === 'running' || t.status === 'pending' || (t.status === 'unknown' && !t.endedAt);
 
+/**
+ * A running task that is not a background shell or monitor: an agent, a
+ * workflow. Its end is reported to the main thread, which Claude Code wakes
+ * for it; a shell (a dev server, a watcher) may run for as long as the chat.
+ */
+export const agentRunning = (t: ChatTask): boolean => taskRunning(t) && t.kind !== 'shell';
+
 /** How many of `tasks` are running (see `taskRunning`). */
 export const runningCount = (tasks: readonly ChatTask[]): number =>
   tasks.reduce((n, t) => (taskRunning(t) ? n + 1 : n), 0);

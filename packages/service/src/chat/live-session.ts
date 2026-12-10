@@ -90,7 +90,7 @@ import { EventLog, type ChatEvent, type ChatEventDraft } from './event-log.js';
 import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
 import { ScheduleTracker } from './schedule.js';
 import type { TimelineObservation } from './timeline-activity.js';
-import { TaskTracker, runningCount, taskEnded, taskRunning } from './tasks.js';
+import { TaskTracker, agentRunning, runningCount, taskEnded } from './tasks.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
 export interface LiveRegistry {
@@ -296,6 +296,13 @@ export type LiveSnapshot = {
 export type StartupFailure = StartupFailureMessage & { reason: string; detail?: string };
 
 export const ITEMS_COALESCE_MS = 33;
+/**
+ * How long after the last agent a finished turn waited for ends, with no
+ * turn started, the turn end is announced anyway. Claude Code normally wakes
+ * the main thread with the agent's notification at once; this only covers an
+ * end it starts no turn for, and a slow first reply of the woken turn.
+ */
+export const AGENT_WAKE_GRACE_MS = 30_000;
 export const DEFAULT_DENY_MESSAGE = 'Denied by user in Threadgarden';
 
 type PermissionItem = Extract<ChatItem, { kind: 'permissionRequest' }>;
@@ -502,6 +509,13 @@ export class LiveSession {
   private publishedTasks = '[]';
   /** How many of the published tasks are running (Ruling R29). */
   private publishedRunning = 0;
+  /**
+   * The last turn ended while agents ran, so its end waits for them
+   * (`resultArrived`): until the next `result`, or the grace after the last
+   * of them ended (`wakeTimer`, `agentsMayBeDone`).
+   */
+  private endAwaitsAgents = false;
+  private wakeTimer: unknown = undefined;
   /** The `!` command running, or the last one that ended, in this instance. */
   private run: PtyRun | undefined;
   /**
@@ -656,8 +670,13 @@ export class LiveSession {
    * keep a machine awake. A running `!` command does.
    */
   get runningAgents(): number {
-    const agents = this.tracker.list().filter((t) => taskRunning(t) && t.kind !== 'shell').length;
+    const agents = this.tracker.list().filter(agentRunning).length;
     return agents + (this.runningCommand ? 1 : 0);
+  }
+
+  /** An agent or workflow of this process is running (a turn ending now waits for it). */
+  private get agentsAtWork(): boolean {
+    return this.tracker.list().some(agentRunning);
   }
 
   /**
@@ -1175,7 +1194,9 @@ export class LiveSession {
     // Task tracking does not depend on rendering: a message the normalizer
     // cannot handle still updates the task list.
     this.guard('task tracking', () => {
-      if (this.tracker.apply(m)) this.scheduleTasks();
+      if (!this.tracker.apply(m)) return;
+      this.scheduleTasks();
+      this.agentsMayBeDone();
     });
     this.guard('usage limits', () => this.noteLimits(m));
     this.guard('schedule', () => this.schedule.apply(m));
@@ -1716,12 +1737,18 @@ export class LiveSession {
    *
    * Every `result` also ends the turn's foreground tasks that got no end edge
    * (`TaskTracker.endForeground`), so none shows as running forever.
+   *
+   * Nor is a `result` while an agent of the turn still runs in the background:
+   * Claude Code wakes the main thread when the agent ends, so the chat is not
+   * the user's yet. The turn the last agent's end wakes decides; failing that,
+   * `agentsMayBeDone` ends the wait. Background shells do not count.
    */
   private resultArrived(): void {
     this.guard('onTurnResult', () => this.deps.onTurnResult?.(this.id));
     this.guard('task tracking', () => {
       if (this.tracker.endForeground()) this.scheduleTasks();
     });
+    this.stopAwaitingAgents();
     const interrupted = this.interruptRequested;
     this.interruptRequested = false;
     this.heldOpen.clear();
@@ -1731,7 +1758,33 @@ export class LiveSession {
       return;
     }
     if (interrupted) return;
+    if (this.agentsAtWork) {
+      this.endAwaitsAgents = true;
+      return;
+    }
     this.turnEnded();
+  }
+
+  /**
+   * The tasks changed while a finished turn waits for its agents: once none
+   * runs, its end is announced after `AGENT_WAKE_GRACE_MS` unless a turn has
+   * started meanwhile (whose own `result` then decides).
+   */
+  private agentsMayBeDone(): void {
+    if (!this.endAwaitsAgents || this.wakeTimer !== undefined || this.agentsAtWork) return;
+    this.wakeTimer = this.timers.setTimeout(() => {
+      this.wakeTimer = undefined;
+      if (this.statusValue !== 'idle' || this.agentsAtWork) return;
+      this.endAwaitsAgents = false;
+      this.turnEnded();
+    }, AGENT_WAKE_GRACE_MS);
+  }
+
+  private stopAwaitingAgents(): void {
+    this.endAwaitsAgents = false;
+    if (this.wakeTimer === undefined) return;
+    this.timers.clearTimeout(this.wakeTimer);
+    this.wakeTimer = undefined;
   }
 
   // ── messages sent while Claude works ────────────────────────────────────
@@ -2012,8 +2065,12 @@ export class LiveSession {
     }
   }
 
-  /** Empties the task list (the process is gone or new) and publishes that at once. */
+  /**
+   * Empties the task list (the process is gone or new) and publishes that at
+   * once. A turn end waiting for agents goes with them: their process is gone.
+   */
   private forgetTasks(): void {
+    this.stopAwaitingAgents();
     if (this.tracker.clear()) this.tasksDirty = true;
     this.flushTasks();
   }

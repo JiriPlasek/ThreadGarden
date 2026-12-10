@@ -718,7 +718,15 @@ service; with no composer on screen the images are not kept.
 waiting for the user, not one with a message still queued, and not one of a turn
 the user stopped from Threadgarden with Stop or Esc), the service stores
 the time in `threadgarden.db` (`turn_state`, Threadgarden's own table) and emits
-`chatFinished`. A chat is `unread` while its last turn ended after it was last
+`chatFinished`. Nor is a `result` while an agent or workflow of the chat still
+runs in the background (a background shell or monitor does not count): Claude
+Code wakes the main thread when it ends, and the `result` of the turn the last
+one's end wakes is the turn end. When no turn has started 30 s after the last
+agent ended (`AGENT_WAKE_GRACE_MS`; Claude Code starts none for some ends), the
+waiting turn ends then. Meanwhile the idle chat is listed under Running (R29).
+A question or permission request (`needsYou`) is announced at once, agents or
+not. The desktop's lists and notifications and the phone's alerts all follow
+`chatFinished` and `unread`, so they agree. A chat is `unread` while its last turn ended after it was last
 seen (`chat.markSeen`, also implied by `chat.send` and `chat.create`) and it is
 neither waiting on the user nor working. Needs you lists the waiting chats
 first, then the unread ones by most recent turn end, and its count includes

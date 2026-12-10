@@ -74,7 +74,10 @@ export const events = {
     what: z.string(),
   }),
   // ── v1.1 T2: "Your turn" ──────────────────────────────────────────────────
-  /** A Threadgarden chat ended a turn (once per turn); the UI decides whether to notify. */
+  /**
+   * A Threadgarden chat ended a turn (once per turn) with none of its agents
+   * still running in the background; the UI decides whether to notify.
+   */
   chatFinished: z.object({
     sessionId: z.string(),
     title: z.string(),
