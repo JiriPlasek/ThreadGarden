@@ -27,7 +27,12 @@ continues it by itself once the limit resets.
   session, Archive, On hold, Delete or Move takes it back. So does a message of
   yours scheduled for the reset or earlier. A scheduled message the limit
   refused has its own retry, so it gets no automatic one besides.
-- **Cancel holds for that refusal,** until a later turn is refused.
+- **Cancel holds for that reset,** also when the chat's own `/loop` is refused
+  again before it. A message you write yourself starts afresh.
+- **Commands that don't ask Claude** (`/effort`, `/context`) change nothing: the
+  chat is still cut off, and still continues.
+- **Your message goes first,** also when the automatic one is already waiting
+  for the chat to start. If yours can't be sent, the automatic one waits again.
 - **A few at a time:** at most 3 continued chats work at once per account, the
   one cut off first goes first. The next goes when one finishes its turn or
   waits for you, after looking at the limit again. One that waits says

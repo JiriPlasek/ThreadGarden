@@ -629,6 +629,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let usage: UsageTracker | undefined;
   let resumes: AutoResumes | undefined;
   let scheduled: ScheduledSends | undefined;
+  /** The sends look at the chats' statuses; before that, they are the last run's, restored. */
+  let sendsStarted = false;
   let startSync: (() => void) | undefined;
   const live = (): { list(): LiveChat[] } | undefined => opts.live ?? host;
   const claudeRunner = opts.claudeRunner ?? makeClaudeRunner;
@@ -1468,7 +1470,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
                 .catch((error: unknown) => onError(error, 'index Codex chat'));
             });
           }
-          setImmediate(() => scheduledRef.current?.statusChanged(sessionId, status));
+          if (sendsStarted)
+            setImmediate(() => scheduledRef.current?.statusChanged(sessionId, status));
           // A turn started or ended: a blocked shutdown's notice no longer holds.
           setImmediate(() => {
             try {
@@ -1887,6 +1890,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   const checkScheduled = (start = false): void => {
     try {
       if (start) {
+        sendsStarted = true;
         resumes?.start();
         scheduled?.start();
       } else scheduled?.check();

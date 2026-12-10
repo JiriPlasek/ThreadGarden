@@ -8,12 +8,15 @@
  * One row per cut-off chat (`auto_resumes`), from the refused turn until the
  * chat is answered again: when it was cut off, the reset it waits for (none
  * while that is not known) and the send that will continue it. `wanted` 0 is
- * the user's no (Cancel, Stop, ending the session, …): it holds until a later
- * turn is refused, and the chat's notice offers to switch it back on
+ * the user's no (Cancel, Stop, ending the session, …): it holds for that reset,
+ * also when a timer of the chat's process is refused again, until the user
+ * writes to the chat. The chat's notice offers to switch it back on
  * (`RefusedChat.canResume`).
  *
  * The user's own intent always wins: a message written to the chat, or one
- * scheduled for the reset or before it, takes the automatic one's place.
+ * scheduled for the reset or before it, takes the automatic one's place. When
+ * that message was only a command for Claude Code itself (`/effort`), the chat
+ * is still cut off, and the automatic one waits again.
  */
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -48,7 +51,10 @@ export type AutoResumesDeps = {
   /** The limits of the chat's own account (Claude's or Codex's). */
   usage: (
     sessionId: string,
-  ) => Pick<UsageTracker, 'isRefused' | 'resumeAt' | 'byUsageLimit' | 'restoreRefusal'>;
+  ) => Pick<
+    UsageTracker,
+    'isRefused' | 'resumeAt' | 'byUsageLimit' | 'restoreRefusal' | 'letThrough'
+  >;
   /** What the chats' notices show changed (`UsageTracker.announce`). */
   announce: () => void;
   /** Chats of one lane share an account: the ones continued take turns. */
@@ -59,6 +65,11 @@ export type AutoResumesDeps = {
 export class AutoResumes implements AutoSends {
   /** Chats a message of the user's is on its way to, with how many. */
   private readonly writing = new Map<string, number>();
+  /**
+   * Chats whose agent has a message of the user's, until its turn ends, with
+   * the time of the automatic one it took the place of.
+   */
+  private readonly asked = new Map<string, number | undefined>();
   private settling = false;
   /** Until `start` the tracker doesn't know the stored refusals: no row may go for that. */
   private started = false;
@@ -68,7 +79,13 @@ export class AutoResumes implements AutoSends {
   /** At service start, before the sends start: the refusals that still matter are known again. */
   start(): void {
     const now = this.deps.now();
-    for (const r of this.rows()) {
+    for (let r of this.rows()) {
+      if (r.wanted === 1 && this.deps.parked(r.session_id)) {
+        // Put away while an older Threadgarden ran, which knows nothing of this.
+        if (r.send_id !== null) this.deps.sends().dropAuto(r.send_id);
+        r = { ...r, wanted: 0, send_id: null };
+        this.put(r);
+      }
       if (!this.sendOf(r)) {
         const over =
           r.reset_at === null ? r.cut_at + UNKNOWN_RESET_KEEP_MS <= now : r.reset_at <= now;
@@ -98,6 +115,7 @@ export class AutoResumes implements AutoSends {
 
   /** The user stopped, ended, archived or put the chat on hold: it doesn't continue by itself. */
   off(sessionId: string): void {
+    this.asked.delete(sessionId);
     const r = this.row(sessionId);
     if (!r || (r.wanted === 0 && r.send_id === null)) return;
     this.put({ ...r, wanted: 0, send_id: null });
@@ -117,6 +135,7 @@ export class AutoResumes implements AutoSends {
 
   /** The chat went on, moved away or was deleted: nothing is left to continue here. */
   forget(sessionId: string): void {
+    this.asked.delete(sessionId);
     const r = this.row(sessionId);
     if (!r) return;
     this.remove(sessionId);
@@ -125,13 +144,13 @@ export class AutoResumes implements AutoSends {
 
   /**
    * Runs a send of the user's. The automatic message doesn't go out meanwhile,
-   * and is gone once the user's is with the agent.
+   * and gives way once the user's is with the agent.
    */
   async whileWriting<T>(sessionId: string, send: () => Promise<T>): Promise<T> {
     this.writing.set(sessionId, (this.writing.get(sessionId) ?? 0) + 1);
     try {
       const sent = await send();
-      this.forget(sessionId);
+      this.giveWay(sessionId);
       return sent;
     } finally {
       const left = (this.writing.get(sessionId) ?? 1) - 1;
@@ -141,10 +160,23 @@ export class AutoResumes implements AutoSends {
     }
   }
 
+  private giveWay(sessionId: string): void {
+    const r = this.row(sessionId);
+    if (!r) return;
+    const auto = this.sendOf(r);
+    this.asked.set(
+      sessionId,
+      auto && auto.state !== 'failed' ? auto.sendAt : this.asked.get(sessionId),
+    );
+    if (r.send_id === null) return;
+    this.put({ ...r, send_id: null });
+    this.deps.sends().dropAuto(r.send_id);
+  }
+
   /** `RefusedChat.canResume`: nothing continues the chat at the reset, but asking would. */
   canResume(sessionId: string): boolean {
     const r = this.row(sessionId);
-    if (!r || r.send_id !== null || !this.deps.enabled()) return false;
+    if (!r || r.send_id !== null || this.asked.has(sessionId) || !this.deps.enabled()) return false;
     const reset = this.deps.usage(sessionId).resumeAt(sessionId);
     return reset !== undefined && !this.ownBy(sessionId, reset + LIMIT_RESET_MARGIN_MS);
   }
@@ -171,13 +203,31 @@ export class AutoResumes implements AutoSends {
     t: { refused: boolean; stopped: boolean; was: 'own' | 'auto' | undefined },
   ): void {
     const usage = this.deps.usage(sessionId);
+    const asked = this.asked.has(sessionId);
+    const instead = this.asked.get(sessionId);
+    this.asked.delete(sessionId);
+    const known = this.row(sessionId);
+    if (!t.refused && usage.isRefused(sessionId) && t.was !== 'auto') {
+      // Nobody asked the limit (`/effort`, say), so the chat is still cut off.
+      if (known?.wanted === 1 && instead !== undefined && !this.ownBy(sessionId, instead))
+        this.schedule(known, instead);
+      else this.settle();
+      if (asked) this.deps.announce();
+      return;
+    }
     if (!t.refused || !usage.byUsageLimit(sessionId)) {
       this.forget(sessionId);
+      if (!t.refused) usage.letThrough(sessionId);
       return;
     }
     const now = this.deps.now();
     const reset = usage.resumeAt(sessionId);
-    const known = this.row(sessionId);
+    if (known?.wanted === 0 && !asked && this.sameReset(known, reset)) {
+      // The user's no stands: a timer of the chat's process asked again, not they.
+      this.put({ ...known, reset_at: reset ?? known.reset_at });
+      this.deps.announce();
+      return;
+    }
     const waiting = known?.wanted === 1 ? known : undefined;
     if (waiting && t.was === undefined && !t.stopped && this.sendOf(waiting)) {
       // Refused once more while it waits (a loop's turn, say): only a later reset matters.
@@ -198,7 +248,7 @@ export class AutoResumes implements AutoSends {
       after_reset:
         continuedAfter !== null && continuedAfter <= now
           ? continuedAfter
-          : (waiting?.after_reset ?? null),
+          : ((asked ? undefined : waiting?.after_reset) ?? null),
       wanted: wanted ? 1 : 0,
       send_id: null,
     });
@@ -224,6 +274,11 @@ export class AutoResumes implements AutoSends {
 
   isWriting(sessionId: string): boolean {
     return this.writing.has(sessionId);
+  }
+
+  /** The user's message never got its turn's end: nothing is known of the limit. */
+  stopped(sessionId: string): void {
+    if (this.asked.has(sessionId)) this.forget(sessionId);
   }
 
   moved(sessionId: string, reset: number): void {
@@ -263,7 +318,7 @@ export class AutoResumes implements AutoSends {
           this.forget(r.session_id);
           continue;
         }
-        if (r.wanted === 0 || r.send_id !== null) continue;
+        if (r.wanted === 0 || r.send_id !== null || this.asked.has(r.session_id)) continue;
         const reset = usage.resumeAt(r.session_id);
         if (reset === undefined) continue;
         // Continued after a reset and refused again: the same reset once more would spin.
@@ -273,13 +328,24 @@ export class AutoResumes implements AutoSends {
           this.put({ ...r, wanted: 0, reset_at: reset });
           continue;
         }
-        const id = randomUUID();
-        this.put({ ...r, reset_at: reset, send_id: id });
-        this.deps.sends().createAuto({ id, sessionId: r.session_id, sendAt });
+        this.schedule({ ...r, reset_at: reset }, sendAt);
       }
     } finally {
       this.settling = false;
     }
+  }
+
+  private schedule(r: Row, sendAt: number): void {
+    const id = randomUUID();
+    this.put({ ...r, send_id: id });
+    this.deps.sends().createAuto({ id, sessionId: r.session_id, sendAt });
+  }
+
+  /** `reset` is the one `r` is about, also when only one of them is known yet. */
+  private sameReset(r: Row, reset: number | undefined): boolean {
+    if (r.reset_at === null) return true;
+    if (reset === undefined) return r.reset_at > this.deps.now();
+    return reset <= r.reset_at + SAME_RESET_MS;
   }
 
   /** The user has a message of their own waiting that goes out by `at`. */

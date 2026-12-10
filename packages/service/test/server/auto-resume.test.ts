@@ -23,6 +23,8 @@ let adapter: FakeAdapter;
 let now: number;
 let ticks: (() => void)[];
 let nextId = 1;
+/** What the check for other processes of a chat waits for, before a chat is resumed. */
+let external: Promise<void>;
 
 const addHistory = (sessionId: string) => {
   adapter.sessions.set(sessionId, {
@@ -47,7 +49,10 @@ const start = async () => {
     claudeConfigDir: join(dir, 'claude'),
     adapter,
     claude: { path: '/bin/claude', version: '2.1.314' },
-    externalRun: async () => '[]',
+    externalRun: async () => {
+      await external;
+      return '[]';
+    },
     sessionEnv: { PATH: '/usr/bin' },
     installSignalHandlers: false,
     clock: () => now,
@@ -122,6 +127,7 @@ describe('continuing after a usage limit (service)', () => {
     dir = await mkdtemp(join(tmpdir(), 'threadgarden-auto-resume-'));
     adapter = new FakeAdapter();
     now = Date.now();
+    external = Promise.resolve();
     addHistory('h1');
     await start();
   });
@@ -237,5 +243,76 @@ describe('continuing after a usage limit (service)', () => {
     await refuse();
     expect(await sends()).toEqual([]);
     expect(await refusal()).toMatchObject({ canResume: true });
+  });
+
+  describe('chats that were live at the stop', () => {
+    const ids = ['h1', 'h2', 'h3', 'h4', 'h5'];
+    const auto = () => adapter.started.flatMap((f) => f.sent).length;
+    /** Five chats the limit cut off, all with a process when the service stops; started after the reset. */
+    const stoppedWithFive = async () => {
+      await stop();
+      for (const id of ids.slice(1)) addHistory(id);
+      await start();
+      let reset = 0;
+      for (const id of ids) {
+        await ok('chat.send', { sessionId: id, text: 'go' });
+        reset = await refuse(id);
+      }
+      await eventually(async () => (await sends()).length === ids.length);
+      await stop();
+      adapter.started.length = 0;
+      now = reset + 3_600_000;
+    };
+
+    it('continue three at a time', async () => {
+      await stoppedWithFive();
+      await start();
+      await eventually(() => auto() >= 3);
+      await settle();
+      ticks[0]!();
+      await settle();
+      expect(auto()).toBe(3);
+      const items = await sends();
+      expect(items.filter((s) => s.state === 'failed')).toEqual([]);
+      expect(items.filter((s) => s.state === 'sending')).toHaveLength(3);
+      expect(items.filter((s) => s.waiting)).toHaveLength(2);
+    });
+
+    it.each([
+      [
+        'ending the session',
+        async () => {
+          for (const sessionId of ids) await ok('chat.end', { sessionId });
+        },
+      ],
+      ['Stop all work', () => ok('work.stopAll', {})],
+      ['the setting turned off', () => ok('settings.set', { autoResume: false })],
+    ])('%s while they are being resumed withdraws the messages', async (_name, act) => {
+      await stoppedWithFive();
+      let checked!: () => void;
+      external = new Promise((r) => (checked = r));
+      await start();
+      await settle();
+      expect((await sends()).filter((s) => s.state === 'sending')).toHaveLength(3);
+      await act();
+      checked();
+      await settle();
+      ticks[0]!();
+      await settle();
+      expect(auto()).toBe(0);
+      expect(await sends()).toEqual([]);
+    });
+  });
+
+  it('changing the effort leaves it waiting', async () => {
+    const reset = await cutOff();
+    const fake = adapter.lastSession();
+    await ok('chat.setEffort', { sessionId: 'h1', value: 'low' });
+    fake.emit(result('effort', { num_turns: 0 }));
+    await settle();
+    expect(await sends()).toMatchObject([
+      { auto: true, state: 'pending', sendAt: reset + LIMIT_RESET_MARGIN_MS },
+    ]);
+    expect(await refusal()).toMatchObject({ sessionId: 'h1' });
   });
 });

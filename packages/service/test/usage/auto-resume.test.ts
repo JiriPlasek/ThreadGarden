@@ -301,6 +301,146 @@ describe('continuing chats after a usage limit', () => {
       expect(s.sends.pendingCount()).toBe(0);
     });
 
+    it("a no holds when a timer of the chat's own process is refused by the same limit", async () => {
+      const s = boot(db);
+      s.refuse('a');
+      s.sends.cancel(s.sends.list()[0]!.id);
+      await tick(5 * MIN);
+      s.refuse('a');
+      expect(s.sends.list()).toEqual([]);
+      expect(s.refusalOf('a')?.canResume).toBe(true);
+      // The owner wrote themselves: that message continues at the reset.
+      await s.auto.whileWriting('a', async () => undefined);
+      s.refuse('a');
+      expect(s.sends.list('a')).toMatchObject([{ auto: true, sendAt: DUE }]);
+    });
+
+    it('a no to a reset not known yet holds once it is', () => {
+      const s = boot(db);
+      s.refuse('a', null);
+      s.auto.off('a');
+      s.refuse('a');
+      expect(s.sends.list()).toEqual([]);
+      expect(s.refusalOf('a')?.canResume).toBe(true);
+    });
+
+    it('a local command leaves it waiting, typed by the owner or not', async () => {
+      const s = boot(db);
+      s.refuse('a');
+      // `/effort` from the menu: a turn without a reply.
+      s.endTurn('a');
+      expect(s.sends.list('a')).toMatchObject([{ auto: true, state: 'pending', sendAt: DUE }]);
+      expect(s.refusalOf('a')).toMatchObject({ resetsAt: RESET });
+      await s.auto.whileWriting('a', async () => undefined);
+      expect(s.sends.list('a')).toEqual([]);
+      expect(s.refusalOf('a')?.canResume).toBeUndefined();
+      s.endTurn('a');
+      expect(s.sends.list('a')).toMatchObject([{ auto: true, state: 'pending', sendAt: DUE }]);
+      await until(DUE);
+      expect(s.sent).toHaveLength(1);
+      s.finish('a');
+      expect(rowCount()).toBe(0);
+    });
+
+    it('a local command does not bring back one the owner cancelled', async () => {
+      const s = boot(db);
+      s.refuse('a');
+      s.auto.off('a');
+      await s.auto.whileWriting('a', async () => undefined);
+      s.endTurn('a');
+      expect(s.sends.list()).toEqual([]);
+      expect(s.refusalOf('a')?.canResume).toBe(true);
+    });
+
+    it('nor does one join a message the owner scheduled meanwhile', async () => {
+      const s = boot(db);
+      s.refuse('a');
+      await s.auto.whileWriting('a', async () => undefined);
+      s.sends.create({ sessionId: 'a', text: 'Mine', whenLimitResets: true });
+      s.endTurn('a');
+      expect(s.sends.list().map((x) => x.text)).toEqual(['Mine']);
+    });
+
+    it('a local command after the reset, while others go first, leaves it waiting too', async () => {
+      const s = boot(db);
+      for (const id of ['a', 'b', 'c', 'd']) s.refuse(id);
+      await until(DUE);
+      expect(s.sends.list('d')).toMatchObject([{ waiting: true }]);
+      s.endTurn('d');
+      await s.auto.whileWriting('d', async () => undefined);
+      s.endTurn('d');
+      expect(s.sends.list('d')).toMatchObject([{ auto: true, state: 'pending' }]);
+      s.finish('a');
+      await tick(0);
+      expect(s.sent.map((x) => x.sessionId)).toEqual(['a', 'b', 'c', 'd']);
+    });
+
+    it("a chat that stops before the owner's message is answered is not continued", async () => {
+      const s = boot(db);
+      s.refuse('a');
+      await s.auto.whileWriting('a', async () => undefined);
+      s.sends.statusChanged('a', 'failed');
+      s.usage('a').announce();
+      expect(s.sends.list()).toEqual([]);
+      expect(rowCount()).toBe(0);
+    });
+
+    it('Codex, without a reply to go by: any turn that was not refused ends it', () => {
+      const s = boot(db);
+      s.usage('codex-a').observeEvent('codex-a', {
+        status: 'rejected',
+        rateLimitType: 'primary',
+        utilization: 1,
+        resetsAt: RESET / 1000,
+      });
+      s.endTurn('codex-a');
+      expect(s.sends.list()).toHaveLength(1);
+      s.endTurn('codex-a');
+      expect(s.sends.list()).toEqual([]);
+      expect(rowCount()).toBe(0);
+    });
+
+    it('a message the owner sends while the chat is being resumed goes first', async () => {
+      const s = boot(db);
+      let resumed!: () => void;
+      const gate = new Promise<void>((r) => (resumed = r));
+      s.gates.set('a', gate);
+      s.refuse('a');
+      await until(DUE);
+      expect(s.sends.list('a')).toMatchObject([{ state: 'sending' }]);
+      // It waits for the same resume, behind the automatic one.
+      const writing = s.auto.whileWriting('a', async () => {
+        await gate;
+        await Promise.resolve();
+        s.sent.push({ sessionId: 'a', text: 'Mine' });
+      });
+      resumed();
+      await writing;
+      await tick(MIN);
+      expect(s.sent).toEqual([{ sessionId: 'a', text: 'Mine' }]);
+      expect(s.sends.list()).toEqual([]);
+    });
+
+    it('and when that message fails, the automatic one waits again and goes out', async () => {
+      const s = boot(db);
+      let resumed!: () => void;
+      const gate = new Promise<void>((r) => (resumed = r));
+      s.gates.set('a', gate);
+      s.refuse('a');
+      await until(DUE);
+      let fail!: (err: Error) => void;
+      const writing = s.auto.whileWriting('a', () => new Promise((_, reject) => (fail = reject)));
+      resumed();
+      await tick(MIN);
+      expect(s.sent).toEqual([]);
+      expect(s.sends.list('a')).toMatchObject([{ auto: true, state: 'pending' }]);
+      expect(s.sends.list('a')[0]?.error).toBeUndefined();
+      fail(new Error('no such folder'));
+      await expect(writing).rejects.toThrow('no such folder');
+      await tick(0);
+      expect(s.sent).toEqual([{ sessionId: 'a', text: AUTO_RESUME_TEXT }]);
+    });
+
     it('a chat moved away or deleted leaves nothing behind', async () => {
       const s = boot(db);
       s.refuse('a');
@@ -408,6 +548,17 @@ describe('continuing chats after a usage limit', () => {
       expect(rowCount()).toBe(0);
       s.refusedEvent('b', RESET);
       expect(s.sends.list()).toEqual([]);
+    });
+
+    it('a message that went through but failed on something else is not sent again', async () => {
+      const s = boot(db);
+      s.refuse('a');
+      await until(DUE);
+      // Say, an overloaded API: an error, no reply and no limit.
+      s.endTurn('a');
+      expect(s.sends.list()).toEqual([]);
+      expect(rowCount()).toBe(0);
+      expect(s.usage('a').isRefused('a')).toBe(false);
     });
 
     it('refused again by another window: waits for that reset', async () => {
@@ -584,6 +735,18 @@ describe('continuing chats after a usage limit', () => {
       s.finish('a');
       await tick(0);
       expect(s.sent.map((x) => x.sessionId)).toEqual(['a', 'b', 'c', 'd']);
+    });
+
+    it('a chat archived or put on hold meanwhile (by an older version) is not continued', async () => {
+      const before = boot(db);
+      before.refuse('a');
+      before.refuse('b');
+      before.stop();
+      await until(DUE + MIN);
+      const s = boot(db, { parked: new Set(['a']) });
+      await tick(0);
+      expect(s.sent.map((x) => x.sessionId)).toEqual(['b']);
+      expect(s.sends.list('a')).toEqual([]);
     });
 
     it('one that was going out is not sent twice: it says so in the chat', async () => {

@@ -59,6 +59,8 @@ export type AutoSends = {
   resetFor: (sessionId: string) => number | undefined;
   /** A message of the user's is on its way to the chat. */
   isWriting: (sessionId: string) => boolean;
+  /** The chat's process stopped, or the chat was ended. */
+  stopped: (sessionId: string) => void;
   /** The chat's automatic send now waits for `reset`. */
   moved: (sessionId: string, reset: number) => void;
   /** Its automatic send was cancelled, or edited and so the user's own from now on. */
@@ -123,6 +125,10 @@ type InFlight = {
   auto: boolean;
   /** An automatic one nobody wants any more: withdrawn, unless it was handed over already. */
   dropped: boolean;
+  /** An automatic one that let a message of the user's go first: it waits again. */
+  yielded: boolean;
+  /** The agent has it. Until then the chat may still be resumed, and its status is no news of it. */
+  handed: boolean;
 };
 
 const STATES = new Set(['pending', 'sending', 'failed']);
@@ -375,9 +381,10 @@ export class ScheduledSends {
    * on the next. `stopped`: the user stopped the turn.
    */
   turnEnded(sessionId: string, refused: boolean, stopped = false): void {
-    const out = this.inFlight.get(sessionId);
-    this.inFlight.delete(sessionId);
+    const going = this.inFlight.get(sessionId);
+    const out = going?.handed ? going : undefined;
     if (out) {
+      this.inFlight.delete(sessionId);
       if (!refused || out.auto) {
         this.deps.raw.prepare('DELETE FROM scheduled_sends WHERE id = ?').run(out.id);
       } else {
@@ -393,7 +400,9 @@ export class ScheduledSends {
   /** A chat's status changed: it may be free for its next send, or have stopped mid-turn. */
   statusChanged(sessionId: string, status: ChatStatus): void {
     const out = this.inFlight.get(sessionId);
-    if (out && (status === 'failed' || status === 'history' || status === 'paused')) {
+    const stopped = status === 'failed' || status === 'history' || status === 'paused';
+    if (stopped) this.guard('auto-resume', () => this.auto?.stopped(sessionId));
+    if (out?.handed && stopped) {
       this.inFlight.delete(sessionId);
       if (status === 'failed') {
         this.deps.raw
@@ -407,13 +416,7 @@ export class ScheduledSends {
       this.changed();
     }
     // A continued chat that waits on the user leaves its turn to the next one.
-    if (
-      status === 'idle' ||
-      status === 'failed' ||
-      status === 'history' ||
-      status === 'paused' ||
-      (status === 'needsYou' && out?.auto === true)
-    ) {
+    if (stopped || status === 'idle' || (status === 'needsYou' && out?.auto === true)) {
       this.check();
     }
   }
@@ -529,21 +532,33 @@ export class ScheduledSends {
 
   /** Sends one; `failed` with the reason when it could not go out. */
   private async fire(r: Row, now: boolean): Promise<void> {
-    const out: InFlight = { id: r.id, auto: this.isAuto(r.id), dropped: false };
+    const out: InFlight = {
+      id: r.id,
+      auto: this.isAuto(r.id),
+      dropped: false,
+      yielded: false,
+      handed: false,
+    };
+    const wanted = (): boolean => {
+      out.yielded = out.auto && !now && this.auto?.isWriting(r.session_id) === true;
+      out.handed = !out.dropped && !out.yielded;
+      return out.handed;
+    };
     this.inFlight.set(r.session_id, out);
     this.deps.raw
       .prepare(`UPDATE scheduled_sends SET state = 'sending', error = NULL WHERE id = ?`)
       .run(r.id);
     this.changed();
     try {
-      await this.deps.send(r.session_id, r.text, imagesOf(r.images), () => !out.dropped);
+      await this.deps.send(r.session_id, r.text, imagesOf(r.images), wanted);
+      out.handed = true;
     } catch (err) {
       if (this.inFlight.get(r.session_id) === out) this.inFlight.delete(r.session_id);
       if (!this.disposed) {
         // A withdrawn one has no row left, so it fails nowhere.
         this.deps.raw
-          .prepare(`UPDATE scheduled_sends SET state = 'failed', error = ? WHERE id = ?`)
-          .run(errorText(err), r.id);
+          .prepare('UPDATE scheduled_sends SET state = ?, error = ? WHERE id = ?')
+          .run(...(out.yielded ? ['pending', null] : ['failed', errorText(err)]), r.id);
         this.changed();
         // An automatic one leaves its turn to the next.
         if (out.auto) this.check();
