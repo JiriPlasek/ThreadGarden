@@ -271,13 +271,16 @@ describe('UsageTracker', () => {
     expect(t.isRefused('a')).toBe(true);
   });
 
-  it('the refusal stays after the refused turn and clears when a later turn goes through', () => {
+  it('the refusal stays after the refused turn, and after one without a reply (`/effort`)', () => {
     const t = tracker();
     t.noteRefusal('a');
     expect(t.turnEnded('a')).toBe(true);
     expect(t.isRefused('a')).toBe(true);
     emitted = [];
     expect(t.turnEnded('a')).toBe(false);
+    expect(t.isRefused('a')).toBe(true);
+    expect(emitted).toEqual([]);
+    t.letThrough('a');
     expect(t.isRefused('a')).toBe(false);
     expect(emitted.at(-1)?.refused).toEqual([]);
   });

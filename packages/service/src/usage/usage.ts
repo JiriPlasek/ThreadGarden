@@ -579,14 +579,21 @@ export class UsageTracker {
 
   /**
    * A turn of `sessionId` ended (its `result`); true when a usage limit
-   * refused it. A turn that went through clears the chat's limit notice.
+   * refused it. The chat's limit notice goes with Claude's reply (`observeReply`),
+   * not here: a command Claude Code runs itself (`/effort`) ends a turn too, and
+   * asks no limit. Codex has no such commands, and not always a reply to go by.
    */
   turnEnded(sessionId: string): boolean {
     const refused = this.refusedThisTurn.delete(sessionId);
-    if (!refused && this.clearRefusal(sessionId)) this.publish();
+    if (!refused && this.deps.runtime === 'codex' && this.clearRefusal(sessionId)) this.publish();
     // A turn used some of the plan: the meter shows how much.
     this.autoRead();
     return refused;
+  }
+
+  /** A message got past the limit of `sessionId`, though no reply says so (another error). */
+  letThrough(sessionId: string): void {
+    if (this.clearRefusal(sessionId)) this.publish();
   }
 
   /**
