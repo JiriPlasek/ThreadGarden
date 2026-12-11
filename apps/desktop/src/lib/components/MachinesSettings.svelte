@@ -44,6 +44,18 @@
   const selected = $derived(listed.find((m) => m.id === chosen) ?? listed[0] ?? null);
   let tab = $state<MachineTab>('connection');
 
+  // Asked for by the opener ("Open settings" on a machine that needs attention):
+  // that machine on its Connection tab. One that is not listed leaves the selection alone.
+  $effect(() => {
+    const id = interaction.settingsMachine;
+    if (id === null) return;
+    interaction.settingsMachine = null;
+    if (listed.some((m) => m.id === id)) {
+      chosen = id;
+      tab = 'connection';
+    }
+  });
+
   const drafts = new ConnectionDrafts(() => paired);
 
   let removing = $state<MachineEntry | null>(null);
@@ -57,6 +69,7 @@
   const remove = async (m: MachineEntry): Promise<void> => {
     const revoked = await machines.remove(m.id);
     drafts.forget(m.id);
+    if (chosen === m.id) chosen = null;
     unconfirmed = revoked ? null : m.name;
   };
 </script>

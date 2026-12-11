@@ -8,12 +8,13 @@ import {
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
+import MachineHeading from '../../src/lib/components/layout/MachineHeading.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { usageDetail } from '../../src/lib/format/machine-usage';
 import type { AppState } from '../../src/lib/state/context';
 import type { FakeServer } from '../service/fake-ws';
 import { selectMachine, showCategory, showTab } from '../settings/category';
-import { advertise, M1, setupTwoMachines } from './harness';
+import { advertise, M1, pairedMachine, setupTwoMachines } from './harness';
 
 const GB = 1024 ** 3;
 /** Ubuntu PC's figures in the spec: RAM 14.6 / 16 GB (91%), CPU 37% of 8 cores, 120 GB of 250 free. */
@@ -188,6 +189,69 @@ describe('Settings → Machines: the list', () => {
     );
     expect(option(/^This PC/).getAttribute('aria-selected')).toBe('true');
     expect(within(section).getByRole('group', { name: 'This PC' })).toBeTruthy();
+  });
+});
+
+describe('Settings → Machines: Open settings', () => {
+  it('Open settings on a machine that needs attention selects it on Connection', async () => {
+    const env = await setupTwoMachines({ m1Status: 'mismatch' });
+    apps.push(env.app);
+    render(MachineHeading, {
+      context: env.context,
+      props: { machine: env.app.machines.get(M1)!, collapsed: false, onToggle: () => {} },
+    });
+    await userEvent.click(screen.getByRole('button', { name: /open settings/i }));
+    render(SettingsDialog, { context: env.context });
+    const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    const list = await within(dialog).findByRole('listbox', { name: 'Machines' });
+    await waitFor(() =>
+      expect(
+        within(list)
+          .getByRole('option', { name: /^Ubuntu PC/ })
+          .getAttribute('aria-selected'),
+      ).toBe('true'),
+    );
+    const detail = within(dialog).getByRole('group', { name: 'Ubuntu PC' });
+    expect(
+      within(detail).getByRole('tab', { name: 'Connection' }).getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(env.app.interaction.settingsMachine).toBeNull();
+  });
+
+  it('an unknown machine id opens on This PC', async () => {
+    const env = await setupTwoMachines();
+    apps.push(env.app);
+    render(SettingsDialog, { context: env.context });
+    env.app.interaction.settingsSection = 'machines';
+    env.app.interaction.settingsMachine = 'gone';
+    env.app.interaction.settingsOpen = true;
+    const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    const list = await within(dialog).findByRole('listbox', { name: 'Machines' });
+    expect(
+      within(list)
+        .getByRole('option', { name: /^This PC/ })
+        .getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+  });
+
+  it('re-pairing a removed machine does not select it again', async () => {
+    const { env, section, option } = await open();
+    await userEvent.click(option(/^Ubuntu PC/));
+    const detail = within(section).getByRole('group', { name: 'Ubuntu PC' });
+    await userEvent.click(within(detail).getByRole('button', { name: 'Remove Ubuntu PC' }));
+    const confirm = await screen.findByRole('alertdialog', { name: 'Remove Ubuntu PC?' });
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
+    await waitFor(() =>
+      expect(within(section).queryByRole('option', { name: /^Ubuntu PC/ })).toBeNull(),
+    );
+    env.server.handlers['machines.pair'] = () => ({
+      machine: pairedMachine(M1, 'Ubuntu PC'),
+      token: 'tok',
+    });
+    await env.app.machines.pair({ address: '192.168.1.5', code: 'C', deviceName: 'Laptop' });
+    await within(section).findByRole('option', { name: /^Ubuntu PC/ });
+    expect(option(/^This PC/).getAttribute('aria-selected')).toBe('true');
   });
 });
 

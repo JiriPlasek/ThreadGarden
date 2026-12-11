@@ -105,6 +105,8 @@ export class InteractionState {
   plugFor = $state<string | null>(null);
   /** A section of the settings dialog to scroll to and focus when it opens (cleared once shown). */
   settingsSection = $state<'machines' | 'agents' | null>(null);
+  /** The machine Settings → Machines selects, on its Connection tab, when it opens (cleared once shown). */
+  settingsMachine = $state<string | null>(null);
   /** The keyboard shortcuts dialog (Ctrl/Cmd+/ or ?). */
   shortcutsOpen = $state(false);
   /** The user chose to browse history although Claude Code is missing. */

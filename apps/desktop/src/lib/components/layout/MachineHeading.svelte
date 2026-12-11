@@ -319,6 +319,7 @@
                 aria-describedby={reasonId}
                 onclick={() => {
                   interaction.settingsSection = 'machines';
+                  interaction.settingsMachine = machine.id;
                   interaction.settingsOpen = true;
                 }}>Open settings</button
               >
