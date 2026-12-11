@@ -12,6 +12,7 @@
   import type { Edge } from '#lib/state/layout.svelte.js';
   import { machineAway } from '#lib/state/machines.svelte.js';
   import { parseChatKey } from '#lib/state/refs.js';
+  import { TAB_COLORS } from '#lib/state/tab-colors.svelte.js';
   import { ANALYTICS_TAB } from '#lib/state/tabs.svelte.js';
   import { cn } from '#lib/utils.js';
   import { formatCombos, shortcut } from '#lib/shortcuts.js';
@@ -20,6 +21,7 @@
   import RunningBadge from './RunningBadge.svelte';
   import ScheduledBadge from './ScheduledBadge.svelte';
   import StatusIcon from './StatusIcon.svelte';
+  import TabColorRow from './TabColorRow.svelte';
   import TabKeys, { startNewChat } from './TabKeys.svelte';
 
   /**
@@ -27,7 +29,8 @@
    * per chat in the group, and the Analytics tab when it is here.
    * Middle-click, the × button or Ctrl/Cmd+W close a tab (every key is listed
    * in `shortcuts.ts`); closing only drops the view, the session keeps
-   * running. A right-click on a tab offers Close, Close others, Close to the
+   * running. A right-click on a chat's tab offers its colour (a soft tint of the
+   * tab, stronger on the active one; `TabColors`), and on any tab Close, Close others, Close to the
    * right, Split right, Split down, Move to group and Close all (in this
    * group). "+" starts a new chat in this group (the focused one: Ctrl/Cmd+N),
    * in the selected project if there is one.
@@ -178,6 +181,10 @@
   {@const canSplit = tabs.canSplit(key, groupId, 'right')}
   {@const others = groups.filter((g) => g.id !== groupId)}
   <ContextMenu.Content class="min-w-44">
+    {#if key !== ANALYTICS_TAB}
+      <TabColorRow color={tabs.colors.of(key)} onPick={(c) => tabs.colors.set(key, c)} />
+      <ContextMenu.Separator />
+    {/if}
     <ContextMenu.Item class="py-1 text-xs" onSelect={() => tabs.close(key)}>
       Close
       {#if active && focused}<ShortcutHint combos={shortcut('tab-close').combos} />{/if}
@@ -248,6 +255,7 @@
       {@const analytics = key === ANALYTICS_TAB}
       {@const t = analytics ? null : info(key)}
       {@const title = t ? t.title : 'Analytics'}
+      {@const color = analytics ? null : tabs.colors.of(key)}
       <ContextMenu.Root>
         <ContextMenu.Trigger>
           {#snippet child({ props })}
@@ -255,6 +263,8 @@
               {...props}
               role="presentation"
               data-drag-tab={key}
+              data-tab-color={color ?? undefined}
+              style:--tab-color={color ? TAB_COLORS[color] : undefined}
               class={cn(
                 'group relative flex max-w-56 min-w-28 shrink-0 items-center overflow-hidden border-r',
                 selected
@@ -262,6 +272,13 @@
                   : shown
                     ? 'bg-background text-foreground after:bg-primary/35 after:absolute after:inset-x-0 after:top-0 after:h-0.5'
                     : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
+                // Tints and text that keep the title at 4.5:1 in every look (e2e/tab-colors.spec.ts).
+                color &&
+                  (active
+                    ? 'bg-[color-mix(in_oklab,var(--tab-color)_28%,var(--background))] dark:bg-[color-mix(in_oklab,var(--tab-color)_55%,var(--background))]'
+                    : 'text-foreground dark:text-foreground/80 bg-[color-mix(in_oklab,var(--tab-color)_16%,transparent)] hover:bg-[color-mix(in_oklab,var(--tab-color)_22%,transparent)] dark:bg-[color-mix(in_oklab,var(--tab-color)_32%,transparent)] dark:hover:bg-[color-mix(in_oklab,var(--tab-color)_42%,transparent)]'),
+                color && selected && 'after:bg-(--tab-color)',
+                color && shown && 'after:bg-(--tab-color)/50',
                 dragged && 'opacity-50',
               )}
               onpointerdown={(e) => drag?.press(e, { id: key, group: groupId, label: title })}
