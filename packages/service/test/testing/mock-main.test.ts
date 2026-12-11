@@ -594,6 +594,9 @@ describe("mock service --remote: a device socket's hello names its events", () =
       });
       ws.send(JSON.stringify({ id: 1, method: 'hello', params: { ...HELLO, events } }));
       await eventually(async () => got.answers.has(1));
+      // Until its hello, a socket gets every event (the service starts with some of its own).
+      got.events.length = 0;
+      got.bytes = 0;
       return { ws, got };
     };
     const alerts = await device(['needsYou', 'chatFinished']);
