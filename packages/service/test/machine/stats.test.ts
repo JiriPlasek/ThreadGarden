@@ -15,9 +15,9 @@ const sources = (over: Partial<StatsSources> = {}): StatsSources => ({
   ...over,
 });
 
-const make = (over: Partial<StatsSources> = {}, active = () => true, emit = vi.fn()) => ({
+const make = (over: Partial<StatsSources> = {}, emit = vi.fn()) => ({
   emit,
-  sampler: new MachineStatsSampler({ emit, active, sources: sources(over), now: () => Date.now() }),
+  sampler: new MachineStatsSampler({ emit, sources: sources(over), now: () => Date.now() }),
 });
 
 describe('MachineStatsSampler', () => {
@@ -39,6 +39,7 @@ describe('MachineStatsSampler', () => {
     const readings = [[cpu(100, 100)], [cpu(700, 500)]];
     const { sampler } = make({ cpus: () => readings.shift()! });
     await sampler.sample();
+    vi.advanceTimersByTime(2_000);
     expect((await sampler.sample()).cpu.percent).toBe(40);
   });
 
@@ -54,17 +55,53 @@ describe('MachineStatsSampler', () => {
     expect((await sampler.sample()).disk).toBeNull();
   });
 
-  it('emits every interval only while active', async () => {
-    let calls = 0;
-    const cpus = vi.fn(() => [cpu(calls * 10, calls * 10)]);
-    const active = vi.fn(() => ++calls > 2);
-    const { sampler, emit } = make({ cpus }, active);
-    sampler.start();
+  it('does not tick, or read the CPU, while inactive; ticks resume after setActive(true)', async () => {
+    const cpus = vi.fn(() => [cpu(0, 0)]);
+    const { sampler, emit } = make({ cpus });
     await vi.advanceTimersByTimeAsync(15_000);
+    expect(emit).not.toHaveBeenCalled();
+    expect(cpus).not.toHaveBeenCalled();
+    sampler.setActive(true);
+    sampler.setActive(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(emit).toHaveBeenCalledTimes(2);
+    sampler.setActive(false);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(emit).toHaveBeenCalledTimes(2);
+    sampler.setActive(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(emit).toHaveBeenCalledTimes(3);
     sampler.stop();
-    expect(emit).toHaveBeenCalledTimes(1);
-    expect(cpus).toHaveBeenCalledTimes(3);
-    expect(emit.mock.calls[0]![0].cpu.percent).not.toBeNull();
+  });
+
+  it('reports a CPU figure on ticks after activation', async () => {
+    let n = 0;
+    const { sampler, emit } = make({ cpus: () => [cpu(n * 10, n++ * 10)] });
+    sampler.setActive(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    sampler.stop();
+    expect(emit.mock.calls[0]![0].cpu.percent).toBe(50);
+  });
+
+  it('reports no CPU figure over a window under a second, and keeps the baseline', async () => {
+    const readings = [cpu(100, 100), cpu(150, 150), cpu(700, 500)];
+    let i = 0;
+    const { sampler } = make({ cpus: () => [readings[i++]!] });
+    await sampler.sample();
+    vi.advanceTimersByTime(500);
+    expect((await sampler.sample()).cpu.percent).toBeNull();
+    vi.advanceTimersByTime(1_000);
+    // Measured from the first reading, not the second.
+    expect((await sampler.sample()).cpu.percent).toBe(40);
+  });
+
+  it('skips a tick while the previous reading is still running', async () => {
+    const statfs = vi.fn(() => new Promise<never>(() => {}));
+    const { sampler } = make({ statfs });
+    sampler.setActive(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    sampler.stop();
+    expect(statfs).toHaveBeenCalledTimes(1);
   });
 
   it('latest() reuses a fresh sample and takes one when none is fresh', async () => {
@@ -80,7 +117,7 @@ describe('MachineStatsSampler', () => {
 
   it('stop() ends the ticks', async () => {
     const { sampler, emit } = make();
-    sampler.start();
+    sampler.setActive(true);
     await vi.advanceTimersByTimeAsync(5_000);
     sampler.stop();
     await vi.advanceTimersByTimeAsync(20_000);
@@ -94,11 +131,10 @@ describe('MachineStatsSampler', () => {
       emit: () => {
         throw boom;
       },
-      active: () => true,
       sources: sources(),
       onError,
     });
-    sampler.start();
+    sampler.setActive(true);
     await vi.advanceTimersByTimeAsync(5_000);
     sampler.stop();
     expect(onError).toHaveBeenCalledWith(boom);

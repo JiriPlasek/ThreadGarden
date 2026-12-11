@@ -2675,8 +2675,8 @@ Each machine's memory, processor and disk use is shown beside it (design:
 [`2026-12-11-machine-usage-design.md`](superpowers/specs/2026-12-11-machine-usage-design.md)).
 The service samples itself (`machine/stats.ts`, with Node's `os` and `fs`: no
 child processes) every 5 s, but only while at least one client is connected,
-whether the local window, a relayed one or a paired device, and not at all
-otherwise. `machine.stats` returns the latest reading and the same reading is
+whether the local window, a relayed one or a paired device; with none, the
+timer is stopped and nothing is read. `machine.stats` returns the latest reading and the same reading is
 pushed as an event; both sit behind the `machine-stats` capability, and the
 protocol stays at 17. A Linux service also reports its `distro` (from
 `/etc/os-release`) in `hello`. The desktop keeps the latest reading per machine

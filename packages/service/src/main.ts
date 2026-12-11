@@ -553,7 +553,6 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   });
   const broadcastRef: { fn: (e: EventMsg) => void } = { fn: () => {} };
   const statsSampler = new MachineStatsSampler({
-    active: () => localClients + remoteClients > 0,
     emit: (s) => broadcastRef.fn({ event: 'machine.stats', data: s }),
     onError: (err) => log.error(`machine stats: ${errorText(err)}`),
   });
@@ -754,6 +753,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     remote = undefined;
     const generation = ++remoteGeneration;
     remoteClients = 0;
+    statsSampler.setActive(localClients > 0);
     await opts.remote?.moving?.();
     if (old) {
       await step('remote server', () => old.close());
@@ -775,6 +775,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onClientCountChange: (n) => {
           if (generation !== remoteGeneration) return;
           remoteClients = n;
+          statsSampler.setActive(localClients + remoteClients > 0);
           lastActive = clock();
         },
         // Anyone on the network can break a socket: those stay out of the default log.
@@ -1957,6 +1958,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       ...(relay ? { relay } : {}),
       onClientCountChange: (n) => {
         localClients = n;
+        statsSampler.setActive(localClients + remoteClients > 0);
         lastActive = clock();
       },
       onError: (err) => log.error(`ws server: ${errorText(err)}`),
@@ -1973,7 +1975,6 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       local.broadcast(e);
       remote?.broadcast(e);
     };
-    statsSampler.start();
     startedAt = clock();
     await writeOwnDiscovery(local.port);
     // Clients can connect now; `claude` is found in the background (§8 cold start).

@@ -27,28 +27,29 @@ const cpuTimes = (cpus: os.CpuInfo[]): CpuTimes => {
   return { idle, total };
 };
 
-/** Samples memory, CPU, disk and uptime, and pushes a reading each interval while someone is watching. */
+/** Shortest wall-time window a CPU figure is worth reporting over. */
+const MIN_CPU_WINDOW_MS = 1_000;
+
+/** Samples memory, CPU, disk and uptime, and pushes a reading each interval while active (someone is watching). */
 export class MachineStatsSampler {
   private readonly emit: (s: MachineStats) => void;
-  private readonly active: () => boolean;
   private readonly sources: StatsSources;
   private readonly now: () => number;
   private readonly intervalMs: number;
   private readonly onError: (err: unknown) => void;
   private timer: NodeJS.Timeout | null = null;
-  private baseline: CpuTimes | null = null;
+  private baseline: (CpuTimes & { at: number }) | null = null;
+  private running = false;
   private last: MachineStats | null = null;
 
   constructor(opts: {
     emit(s: MachineStats): void;
-    active(): boolean;
     sources?: Partial<StatsSources>;
     now?: () => number;
     intervalMs?: number;
     onError?: (err: unknown) => void;
   }) {
     this.emit = opts.emit;
-    this.active = opts.active;
     this.sources = {
       totalmem: os.totalmem,
       freemem: os.freemem,
@@ -63,8 +64,14 @@ export class MachineStatsSampler {
     this.onError = opts.onError ?? (() => {});
   }
 
-  start(): void {
+  /** Starts the interval (with a fresh CPU baseline) while someone is watching, and clears it when nobody is. */
+  setActive(active: boolean): void {
+    if (!active) {
+      this.stop();
+      return;
+    }
     if (this.timer) return;
+    this.baseline = { ...cpuTimes(this.sources.cpus()), at: this.now() };
     this.timer = setInterval(() => {
       this.tick().catch(this.onError);
     }, this.intervalMs);
@@ -76,24 +83,32 @@ export class MachineStatsSampler {
     this.timer = null;
   }
 
-  /** While nobody is connected only the CPU baseline is refreshed; otherwise take a reading and send it. */
+  /** Takes a reading and sends it; skipped while the previous one is still running. */
   async tick(): Promise<void> {
-    if (!this.active()) {
-      this.baseline = cpuTimes(this.sources.cpus());
-      return;
+    if (this.running) return;
+    this.running = true;
+    try {
+      this.emit(await this.sample());
+    } finally {
+      this.running = false;
     }
-    this.emit(await this.sample());
   }
 
   async sample(): Promise<MachineStats> {
     const cpus = this.sources.cpus();
     const times = cpuTimes(cpus);
+    const at = this.now();
     const before = this.baseline;
-    this.baseline = times;
     let percent: number | null = null;
-    if (before && times.total - before.total > 0) {
-      const busy = 1 - (times.idle - before.idle) / (times.total - before.total);
-      percent = Math.round(Math.min(100, Math.max(0, 100 * busy)));
+    if (!before) {
+      this.baseline = { ...times, at };
+    } else if (at - before.at >= MIN_CPU_WINDOW_MS) {
+      // A shorter window would be noise, so the baseline stays where it is.
+      this.baseline = { ...times, at };
+      if (times.total - before.total > 0) {
+        const busy = 1 - (times.idle - before.idle) / (times.total - before.total);
+        percent = Math.round(Math.min(100, Math.max(0, 100 * busy)));
+      }
     }
     let disk: MachineStats['disk'] = null;
     try {
@@ -104,7 +119,7 @@ export class MachineStatsSampler {
     }
     const total = this.sources.totalmem();
     const stats: MachineStats = {
-      at: this.now(),
+      at,
       memory: { total, used: total - this.sources.freemem() },
       cpu: { percent, cores: cpus.length },
       disk,
