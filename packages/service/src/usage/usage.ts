@@ -388,6 +388,25 @@ export class UsageTracker {
   }
 
   /**
+   * Until when a small-model call of Threadgarden's own would hit a limit, or
+   * be paid from extra usage: the latest reset ahead among the windows that
+   * are refused or used up. Windows of other models don't count.
+   */
+  smallModelLimitUntil(): number | undefined {
+    const now = this.deps.now();
+    let latest: number | undefined;
+    for (const w of this.windows.values()) {
+      if (w.resetsAt === undefined || w.resetsAt <= now) continue;
+      if (w.status !== 'rejected' && (w.utilization ?? 0) < 100) continue;
+      if (/^(overage$|extra_usage$|seven_day_overage|seven_day_(opus|sonnet))/.test(w.key))
+        continue;
+      if (w.key.startsWith('model:') && !/haiku/i.test(w.key)) continue;
+      latest = Math.max(latest ?? 0, w.resetsAt);
+    }
+    return latest;
+  }
+
+  /**
    * A session told which account it runs on. Another email than the known one
    * starts fresh: the windows (stored ones too) were the old account's, and
    * the refused chats stay. The first account learned (after an upgrade) keeps

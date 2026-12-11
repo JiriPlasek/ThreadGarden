@@ -6,6 +6,8 @@ import type { Api } from './api';
 export const PENDING_REFRESH_MS = 3_000;
 /** History changes (a chat indexed again) refresh the shown view after this quiet time. */
 export const CHANGE_REFRESH_MS = 1_500;
+/** While the sorting into topics waits for something (a limit's reset, a later try). */
+export const PAUSED_REFRESH_MS = 30_000;
 
 export const RANGES: { value: AnalyticsRange; label: string }[] = [
   { value: '7d', label: '7 days' },
@@ -18,7 +20,8 @@ export const RANGES: { value: AnalyticsRange; label: string }[] = [
  * v1.3 analytics (design §4): the Analytics view's controls (range, one
  * project or all) and the service's answer for them. While the view is on
  * screen (`watch`) it follows history changes and the statistics backfill;
- * a refetch keeps the previous answer on screen until the new one arrives.
+ * a refetch keeps the previous answer on screen until the new one arrives,
+ * dimmed (`loading`) only when the user asked for other numbers.
  */
 export class AnalyticsState {
   range = $state<AnalyticsRange>('30d');
@@ -26,6 +29,9 @@ export class AnalyticsState {
   data = $state.raw<Analytics | null>(null);
   loading = $state(false);
   error = $state<string | null>(null);
+  /** "Group by topic" or "Turn off" is on its way to the service. */
+  switchingTopics = $state(false);
+  topicsError = $state<string | null>(null);
 
   private api: Api | null = null;
   /** Each model keeps its color slot while the app runs (color follows the model, not its rank). */
@@ -34,6 +40,7 @@ export class AnalyticsState {
   private watchers = 0;
   private stopWatching: (() => void) | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private timerAt = 0;
 
   init = (api: Api): void => {
     this.api = api;
@@ -75,12 +82,33 @@ export class AnalyticsState {
     });
   };
 
-  /** Asks the service for the current controls; an answer overtaken by a newer request is dropped. */
-  load = async (): Promise<void> => {
+  /**
+   * The user's switch for sorting this machine's chats into topics, which asks
+   * a small model: nothing else here ever turns it on.
+   */
+  setTopics = async (enabled: boolean): Promise<void> => {
+    if (!this.api || this.switchingTopics) return;
+    this.switchingTopics = true;
+    this.topicsError = null;
+    try {
+      await this.api.request('analytics.setTopics', { enabled });
+      await this.load(true);
+    } catch {
+      this.topicsError = "That didn't work. Try again.";
+    } finally {
+      this.switchingTopics = false;
+    }
+  };
+
+  /**
+   * Asks the service for the current controls; an answer overtaken by a newer
+   * request is dropped. `quiet`: a refresh of what is shown, so nothing dims.
+   */
+  load = async (quiet = false): Promise<void> => {
     const api = this.api;
     if (!api) return;
     const seq = ++this.latest;
-    this.loading = true;
+    if (!quiet) this.loading = true;
     this.clearTimer();
     try {
       const data = await api.request('analytics.get', {
@@ -90,7 +118,11 @@ export class AnalyticsState {
       if (seq !== this.latest) return;
       this.data = data;
       this.error = null;
-      if (data.pending > 0 && this.watchers > 0) this.schedule(PENDING_REFRESH_MS);
+      if (this.watchers === 0) return;
+      const { byTopic } = data;
+      if (data.pending > 0 || byTopic?.working) this.schedule(PENDING_REFRESH_MS);
+      else if (byTopic?.enabled && (byTopic.paused || byTopic.sorted < byTopic.total))
+        this.schedule(PAUSED_REFRESH_MS);
     } catch (err) {
       if (seq !== this.latest) return;
       this.error =
@@ -129,11 +161,15 @@ export class AnalyticsState {
     };
   };
 
+  /** Refreshes in `ms`, or sooner when that is already due. */
   private schedule(ms: number): void {
-    if (this.timer !== null) return;
+    const at = Date.now() + ms;
+    if (this.timer !== null && this.timerAt <= at) return;
+    this.clearTimer();
+    this.timerAt = at;
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.load();
+      void this.load(true);
     }, ms);
   }
 

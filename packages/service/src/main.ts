@@ -38,6 +38,7 @@ import { ClaudeLogin, envRefusal, removeTranscript } from './claude-login/login.
 import { Handoffs } from './chat/handoffs.js';
 import { RoutingSettingsCheck, routingSettingsPaths } from './chat/title-routing.js';
 import { ChatTitles } from './chat/titles.js';
+import { ChatTopics, TOPIC_OPENING } from './chat/topics.js';
 import { resolveClaudeConfigDir } from './config.js';
 import { acquireInstanceLock, removeDiscovery, writeDiscovery } from './discovery.js';
 import { ChatFiles } from './files/changes.js';
@@ -620,6 +621,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let shutdown: ShutdownSequence | undefined;
   let buckets: Buckets | undefined;
   let titles: ChatTitles | undefined;
+  let topics: ChatTopics | undefined;
   let usage: UsageTracker | undefined;
   let scheduled: ScheduledSends | undefined;
   let startSync: (() => void) | undefined;
@@ -991,11 +993,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         run ?? (() => Promise.reject(new Error('Claude Code is not available'))),
         // Only *live* Threadgarden chats are Threadgarden's own processes. A paused or failed
         // chat has none, so one that is running now runs in a terminal (§4.4).
-        // v1.2 C1: so are the title queries Threadgarden runs (`claude` lists them while they run).
+        // v1.2 C1: so are the title and topic queries Threadgarden runs (`claude` lists them while they run).
         () =>
           new Set([
             ...(live()?.list() ?? []).filter((c) => c.live).map((c) => c.sessionId),
             ...(titles?.runningIds() ?? []),
+            ...(topics?.runningIds() ?? []),
             ...loginHelperIds,
           ]),
         (e) => {
@@ -1210,7 +1213,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         machineName: () => machineOf(opened).name,
         // Protocol 14: a turn failing on login marks this machine's sign-in expired.
         onLogin: (id, ok) => {
-          if (!isCodexSession(id)) loginRef.current?.noteLogin(ok);
+          if (isCodexSession(id)) return;
+          loginRef.current?.noteLogin(ok);
+          if (ok) topics?.signedIn();
         },
         ...(pty ? { shell: { pty, line: shellLineOf } } : {}),
         seqBase: seqBaseForEpoch(epoch),
@@ -1342,7 +1347,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           opts.apiKeyOnly === true
             ? 'This build of Threadgarden uses an API key only, so it has no Claude sign-in.'
             : envRefusal(sessionEnvOf()),
-        emit: (state) => broadcastRef.fn({ event: 'claude.account', data: state }),
+        emit: (state) => {
+          broadcastRef.fn({ event: 'claude.account', data: state });
+          if (state.account && !state.expired) topics?.signedIn();
+        },
         ...(opts.sessionTimers ? { timers: opts.sessionTimers } : {}),
         onError,
       });
@@ -1378,6 +1386,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         ...(wsl ? { host: 'wsl' as const } : {}),
         ...(opts.filesTrash ? { trash: opts.filesTrash } : {}),
       };
+      /** A turn of the chat runs right now: Threadgarden's own, or one the poller sees. */
+      const turnRuns = (id: string): boolean => {
+        const s = sessionHost.get(id);
+        if (s?.live) return s.status === 'working' || s.status === 'unknown';
+        const e = (opts.externals?.() ?? poller?.snapshot() ?? []).find((x) => x.sessionId === id);
+        return e !== undefined && ['working', 'unknown'].includes(externalStatus(e));
+      };
       const index = new Indexer(
         adapter,
         opened,
@@ -1392,6 +1407,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
               log.error(`auto-unarchive: ${errorText(err)}`);
             }
           }
+          if (e.event === 'sessions.changed') topics?.changed();
           if (e.event === 'index.progress') indexing = e.data as typeof indexing;
           broadcastRef.fn(e);
         },
@@ -1406,14 +1422,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             return s !== undefined && s.live && s.status !== 'idle';
           },
           // A reply still streaming is no handoff: the chat stays at its last message.
-          running: (id) => {
-            const s = sessionHost.get(id);
-            if (s?.live) return s.status === 'working' || s.status === 'unknown';
-            const e = (opts.externals?.() ?? poller?.snapshot() ?? []).find(
-              (x) => x.sessionId === id,
-            );
-            return e !== undefined && ['working', 'unknown'].includes(externalStatus(e));
-          },
+          running: turnRuns,
           historyOf,
           subagentRevisions: async (id) =>
             historyOf(id).sessionStore
@@ -1471,6 +1480,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       catalogRef.current = cat;
       const routing = new RoutingSettingsCheck();
+      /** How a small-model query of Threadgarden's own runs: exactly when a Claude chat could start. */
+      const smallModelRun = () => {
+        const c = claude.current;
+        if ((opts.apiKeyOnly === true && apiKey === null) || !c || !('path' in c)) return undefined;
+        return { claudePath: c.path, env: sessionEnvOf() };
+      };
       const chatTitles: ChatTitles = new ChatTitles({
         db: opened,
         adapter,
@@ -1478,14 +1493,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // Exactly when a chat could start (`API_KEY_REQUIRED`, `CLAUDE_MISSING`).
         run: (id) => {
           if (isCodexSession(id)) return { claudePath: '', env: sessionEnvOf() };
-          const c = claude.current;
-          if ((opts.apiKeyOnly === true && apiKey === null) || !c || !('path' in c)) {
-            return undefined;
-          }
-          return {
-            claudePath: c.path,
-            env: sessionEnvOf(),
-          };
+          return smallModelRun();
         },
         conversation: (id) => chatHandlers.conversation(id),
         // Ruling R33: never around the provider the user's settings choose.
@@ -1497,6 +1505,30 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       titles = chatTitles;
       titlesRef.current = chatTitles;
+      // Analytics by topic: off until the user turns it on.
+      const chatTopics: ChatTopics = new ChatTopics({
+        db: opened,
+        adapter,
+        run: smallModelRun,
+        noClaude: () =>
+          (opts.apiKeyOnly === true && apiKey === null) ||
+          (claude.current !== undefined && !('path' in claude.current)),
+        signedOut: () => loginRef.current?.state().expired === true,
+        limitUntil: () => usageTracker.smallModelLimitUntil(),
+        opening: (id) => chatHandlers.opening(id, TOPIC_OPENING),
+        running: turnRuns,
+        indexing: () => indexing.done < indexing.total,
+        routedElsewhere: (cwd) =>
+          routing.check(
+            cwd === null
+              ? [path.join(claudeDir, 'settings.json')]
+              : routingSettingsPaths(claudeDir, cwd),
+          ),
+        cwd: os.homedir(),
+        debug: (m) => log.debug(m),
+        now: clock,
+      });
+      topics = chatTopics;
       const bucketList = new Buckets({
         db: opened,
         catalog: cat,
@@ -1534,6 +1566,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           ...(opts.projectIconSearch ? { find: opts.projectIconSearch } : {}),
         }),
         folderExists: (p) => folders.exists(p),
+        topics: chatTopics,
         onSettingsChanged: (patch) => {
           if (patch.claudePath !== undefined && opts.locateClaude) relocate();
           if (patch.codexPath !== undefined || patch.codexHome !== undefined) {
@@ -1714,6 +1747,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             closing ? undefined : folders.refresh(opened.listProjects().map((p) => p.path)),
           )
           .catch((err: unknown) => log.error(`full sync: ${String(err)}`));
+        if (!closing) topics?.start();
       });
     }
 
@@ -1899,6 +1933,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // so the next start shows them as interrupted (§4.2).
         await step('sessions', () => host?.dispose());
         await step('titles', () => titles?.dispose());
+        await step('topics', () => topics?.dispose());
         await step('project order', () => projectOrder?.dispose());
         await step('poller', () => poller?.stop());
         await step('watcher', () => watcher?.close());

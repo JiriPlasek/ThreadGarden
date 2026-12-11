@@ -193,6 +193,7 @@ describe('protocol schemas', () => {
       'scheduled.sendNow',
       // v1.3 C: analytics
       'analytics.get',
+      'analytics.setTopics',
       // v1.4: machines
       'machine.get',
       'machine.rename',
@@ -855,6 +856,27 @@ describe('protocol schemas', () => {
         tokens: { ...sample.tokens, costDays: [{ day: '2026-10-31', values: [0.0181, null] }] },
       };
       expect(r.parse(unpricedOther).tokens.costDays?.[0]?.values).toEqual([0.0181, null]);
+    });
+
+    it('analytics.get may carry the chats by topic; a reason unknown here reads as a failure', () => {
+      const r = methods['analytics.get'].result;
+      const byTopic = {
+        enabled: true,
+        working: false,
+        sorted: 1,
+        total: 2,
+        paused: { reason: 'limit', until: 5 },
+        rows: [
+          { topic: 'bug', name: 'Bug fixes', chats: 1, tokens: 9, costUsd: 0.1 },
+          { topic: null, name: '', chats: 1, tokens: 3, costUsd: null },
+        ],
+        waiting: 1,
+        codex: 0,
+      };
+      expect(r.parse({ ...sample, byTopic }).byTopic).toEqual(byTopic);
+      const newer = { ...byTopic, paused: { reason: 'eclipse' } };
+      expect(r.parse({ ...sample, byTopic: newer }).byTopic?.paused?.reason).toBe('failed');
+      expect(methods['analytics.setTopics'].params.safeParse({}).success).toBe(false);
     });
 
     it('analytics.get from an older service (no tokens or cost fields) still parses', () => {

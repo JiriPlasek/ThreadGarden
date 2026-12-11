@@ -3,6 +3,7 @@
  * analytics (v1.3), drafts and settings.
  */
 import type { EventMsg, SettingsPatch } from '@threadgarden/protocol';
+import type { ChatTopics } from '../../chat/topics.js';
 import { queryAnalytics } from '../../history/analytics.js';
 import { Buckets } from '../../history/buckets.js';
 import { listOrderOf, type Catalog } from '../../history/catalog.js';
@@ -16,6 +17,8 @@ export type HistoryHandlerDeps = {
   catalog: Catalog;
   quickSearch: (query: string, limit: number) => QuickHit[];
   now?: () => number;
+  /** Analytics by topic; without it `analytics.get` has none and `analytics.setTopics` is unknown. */
+  topics?: Pick<ChatTopics, 'snapshot' | 'setEnabled'>;
   /** Called after `settings.set` with the applied patch (e.g. to find `claude` again). */
   onSettingsChanged?: (patch: SettingsPatch) => void;
   /** v1.2 buckets; default: one over `db`/`catalog` that sends events to `emit`. */
@@ -33,7 +36,7 @@ export type HistoryHandlerDeps = {
  * written back to Claude Code (spec §5.3).
  */
 export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps): void => {
-  const { db, catalog, quickSearch } = deps;
+  const { db, catalog, quickSearch, topics } = deps;
   const now = deps.now ?? Date.now;
   const buckets = deps.buckets ?? new Buckets({ db, catalog, emit: deps.emit ?? (() => {}), now });
   const icons = deps.icons ?? new ProjectIcons();
@@ -105,8 +108,19 @@ export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps
       projectId: p.projectId,
       now: now(),
       chats: () => catalog.corpus(),
+      topics: await topics?.snapshot(),
     }),
   );
+  if (topics) {
+    router.register(
+      'analytics.setTopics',
+      async (p) => {
+        topics.setEnabled(p.enabled);
+        return {};
+      },
+      { localOnly: true },
+    );
+  }
 
   router.register('drafts.get', async (p) => {
     const draft = db.getDraft(p.key);

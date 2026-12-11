@@ -126,7 +126,7 @@ export type ImportOptions = { dir?: string; includeSubagents: boolean };
 // ── v1.2 C1: chat titles ──
 
 /**
- * A one-shot, tool-less question for title generation. Claude uses one turn
+ * A one-shot, tool-less question to a small model (chat titles, topics). Claude uses one turn
  * without settings or persistence; Codex uses an isolated ephemeral native thread.
  */
 export type OneShotOptions = {
@@ -155,6 +155,13 @@ export type OneShotOptions = {
    */
   sessionId: string;
 };
+
+/** A one-shot question the API refused, with the SDK's name for why (`rate_limit`, …). */
+export class OneShotError extends Error {
+  constructor(readonly apiError: string) {
+    super(`one-shot query failed: ${apiError}`);
+  }
+}
 
 /**
  * Protocol 12: a Claude session's MCP servers. The auth methods pass sign-in

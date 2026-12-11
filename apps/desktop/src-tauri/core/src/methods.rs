@@ -414,6 +414,7 @@ pub const REFUSED: &[&str] = &[
     "github.repos",
     // Screens the phone doesn't show: analytics says so itself, the rest show the error.
     "analytics.get",
+    "analytics.setTopics",
     "auth.setApiKey",
     "service.shutdown",
     "update.start",

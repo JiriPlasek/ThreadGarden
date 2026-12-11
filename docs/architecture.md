@@ -534,6 +534,9 @@ service and the UI; the service validates every request.
   `process.output` and `processes.changed`, the `PROCESS_ERRORS` and the
   runtime capability `processes` (no protocol bump;
   [Project processes](#project-processes)).
+  Analytics by topic adds `analytics.setTopics` (local only) and an optional
+  `byTopic` in the answer of `analytics.get` (no protocol bump: without it the
+  app shows no such section; *By topic* under Analytics).
 
   under Data flows). Moving a chat adds an optional `begunAt` to the answer
   of `move.exportBegin` (no protocol bump: a desktop facing an older source
@@ -1048,11 +1051,34 @@ ignores it, and with an older service nothing shows.
 (the service's local day); "all time" starts at the first day with a message
 or a reply's tokens and is bucketed by week (Mondays) past 120 days. Chats wholly
 inside the range count with their stored totals, so only the ones crossing
-its start are summed per day. The topic words come from the titles the app
+its start are summed per day. The title words come from the titles the app
 shows (the catalog's cached corpus): English function words, chat filler,
 numbers, words under three letters and a word every one of five or more
 titles shares are left out. `pending` counts the chats still waiting for
 the backfill; the UI refreshes while it is not zero.
+
+*By topic* (design
+`docs/superpowers/specs/2026-12-10-analytics-topics-design.md`). Once the user
+presses **Group by topic** (`analytics.setTopics`), `ChatTopics`
+(`chat/topics.ts`) sorts the chats in the background with the request the
+Claude chat names use (`chat/small-model.ts`). `TOPICS` is the fixed set; any
+other answer counts as a failure. A call takes up to 20 chats, the last changed
+first, each with its name and the start of its first four messages (about 1,200
+characters at most). Calls run one at a time, at least a second apart, and only
+while nothing is being indexed. A chat is sorted once, when it has a reply, no
+turn of it runs and it hasn't changed for a minute. Codex chats are left out.
+
+- `topic_sorting` holds the switch and the wait after failed calls;
+  `chat_topics` holds a chat's topic with `TOPICS_VERSION`, or its own failures
+  (after 5 it stays without a topic). So a restart goes on where it stopped.
+- It pauses while Claude Code can't run or isn't signed in, while a usage limit
+  that covers the small model is reached, when settings would route the request
+  elsewhere (Ruling R33), and after a failed call (5 minutes, doubling to 6
+  hours). `byTopic.paused` gives the reason, and the section says it.
+- Turning it off aborts the running call and starts no other. The topics stay.
+- `analytics.get` only reads: it never starts a call. The row without a topic is
+  the totals minus the sorted chats, so the rows always add up to the tiles.
+  While chats are being sorted the UI refreshes without dimming the charts.
 
 The UI shows Analytics as a tab among the chat tabs
 (`TabsState.analyticsOpen`/`analyticsShown`). It opens first in the focused
@@ -2854,6 +2880,11 @@ the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
   uses the conversation's model, provider and original login in an ephemeral,
   tool-less, read-only thread; Claude uses a tool-less, nonpersistent `haiku`
   query through the user's Claude authentication, respecting Ruling R33.
+- **Topic requests.** Off until the user presses **Group by topic** in
+  Analytics. Then each Claude chat's name and the start of its first four
+  messages (about 1,200 characters at most) are sent once in the same kind of
+  `haiku` query, under the same ruling. Codex chats are never sent. Only the app
+  on this machine can turn it on.
 - **Folders and git** ([Projects](#projects)). Threadgarden makes new folders
   and runs `git init` or `git clone` in them (New project, Clone), and never
   changes or removes a folder it did not make. `gh` and git never prompt, and
@@ -2945,6 +2976,7 @@ CI runs them with `THREADGARDEN_PERF_SLACK=3`. Measured on the development machi
 | Event-loop delay while finding the icons of 50 worst-case projects at once | 50 ms | max 17.3 ms (577 ms total) |
 | Service idle memory after indexing 1,000 sessions | 150 MB | 101.6 MB RSS (112.0 MB with v1.3 statistics) |
 | `analytics.get` over 5,000 sessions in a year, any range, all or one project | 50 ms | max 22.3 ms ("all time"; 30 days 5.8 ms) |
+| The same with every chat sorted by topic | 50 ms | max 31.9 ms ("all time"; one project 12.6 ms) |
 | Gathering statistics of the 2,000-message (20 MB) session | 20 ms | 3.6 ms collect, 0.8 ms write |
 | Event-loop delay while backfilling statistics (the 20 MB session and 200 others) | 50 ms | max 5.8 ms (144 ms total) |
 | Search / `analytics.get` while 1,000 sessions are backfilled | 150 / 50 ms | max 25.0 / 4.9 ms |

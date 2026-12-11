@@ -50,7 +50,7 @@ import type {
   SlashCommand,
   StartOptions,
 } from './adapter.js';
-import { CLAUDE_EFFORT_LEVELS } from './adapter.js';
+import { CLAUDE_EFFORT_LEVELS, OneShotError } from './adapter.js';
 
 /** The SDK functions the adapter uses; injectable so tests need no `claude` process. */
 export type SdkApi = {
@@ -208,7 +208,7 @@ const inThreadgarden = (
 // ── v1.2 C1: chat titles ──
 
 /**
- * SDK options for a one-shot question (title generation), verified against
+ * SDK options for a one-shot question (chat titles, topics), verified against
  * SDK 0.3.314 `Options`:
  * - `persistSession: false` — no transcript under `<config dir>/projects`
  *   (the `claude` process still keeps Claude Code's own runtime state, like
@@ -528,7 +528,7 @@ export class RealAdapter implements AgentAdapter {
       for await (const m of q) {
         if (m.type === 'assistant' && m.error !== undefined) apiError ??= m.error;
         if (m.type !== 'result') continue;
-        if (apiError !== undefined) throw new Error(`one-shot query failed: ${apiError}`);
+        if (apiError !== undefined) throw new OneShotError(apiError);
         if (m.subtype === 'success' && !m.is_error) return m.result;
         throw new Error(`one-shot query failed: ${m.subtype}`);
       }

@@ -27,7 +27,9 @@
  *
  * A new chat is named after its first turn (v1.2 C1): the fake small model
  * answers about half a second later with "Mock: " and the first words of the
- * first message.
+ * first message. Once "Group by topic" is pressed in Analytics, it sorts the
+ * chats too, as fast: the same chat always gets the same topic, some topics
+ * many more chats than others.
  *
  * Everything lives in temporary directories (Threadgarden data dir and a fixture
  * `CLAUDE_CONFIG_DIR`), removed on exit. The mock's fake Claude Code writes a
@@ -175,6 +177,7 @@ import {
 } from '@threadgarden/protocol';
 import { z } from 'zod';
 import pkg from '../../package.json' with { type: 'json' };
+import { TOPIC_SYSTEM_PROMPT, TOPICS } from '../chat/topics.js';
 import { readDiscovery } from '../discovery.js';
 import { findProjectIcon } from '../history/project-icons.js';
 import {
@@ -1334,6 +1337,17 @@ class MockClaudeLogin {
   }
 }
 
+/** An answer to `topicPrompt`: the topic follows from the chat's name, the set's first ones most often. */
+const mockTopics = (prompt: string): string => {
+  const { chats } = JSON.parse(prompt) as { chats: { n: number; name: string }[] };
+  const topicOf = (name: string): string => {
+    let hash = 7;
+    for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) % 9973;
+    return TOPICS[Math.floor((hash / 9973) ** 2 * TOPICS.length)]!.key;
+  };
+  return JSON.stringify({ topics: Object.fromEntries(chats.map((c) => [c.n, topicOf(c.name)])) });
+};
+
 /** FakeAdapter whose sessions follow the script and leave a history behind. */
 class ScriptedAdapter extends FakeAdapter {
   /** The mock account's 5-hour window (v1.3 B): used fraction and reset time. */
@@ -1435,10 +1449,11 @@ class ScriptedAdapter extends FakeAdapter {
     return s;
   }
 
-  /** The fake small model (v1.2 C1 titles): "Mock: " and the message's first four words. */
+  /** The fake small model: a title (v1.2 C1) of "Mock: " and the message's first four words, or topics. */
   override async oneShot(o: OneShotOptions): Promise<string> {
     this.oneShots.push(o);
     await new Promise((r) => setTimeout(r, 500));
+    if (o.systemPrompt === TOPIC_SYSTEM_PROMPT) return mockTopics(o.prompt);
     const context = JSON.parse(o.prompt) as { conversation: { role: string; text: string }[] };
     const message = context.conversation.find((m) => m.role === 'user')?.text ?? '';
     const words = message.split(/\s+/).filter(Boolean).slice(0, 4).join(' ');

@@ -57,6 +57,46 @@ const corpus = () =>
     recent: { now: Date.now(), days: 20 },
   });
 
+describe('analytics by topic', () => {
+  it('opening Analytics asks nothing; turned on, the chats are sorted and the rows add up', async () => {
+    const adapter = corpus();
+    adapter.oneShotReply = async (o) => {
+      const { chats } = JSON.parse(o.prompt) as { chats: { n: number }[] };
+      const topics = chats.map((c) => [c.n, c.n % 3 === 0 ? 'docs' : 'bug']);
+      return JSON.stringify({ topics: Object.fromEntries(topics) });
+    };
+    const c = await start(adapter);
+    const gathered = await eventually<Any>(async () => {
+      const a = await c.call<Any>('analytics.get', { range: 'all' });
+      return a.pending === 0 && a.kpis.chats === SESSIONS ? a : null;
+    });
+    expect(gathered.byTopic).toMatchObject({ enabled: false, sorted: 0, total: 0, rows: [] });
+    expect(adapter.oneShots).toHaveLength(0);
+
+    await c.call('analytics.setTopics', { enabled: true });
+    const r = await eventually<Any>(async () => {
+      const a = await c.call<Any>('analytics.get', { range: 'all' });
+      return a.byTopic.sorted === SESSIONS ? a : null;
+    });
+    expect(r.byTopic).toMatchObject({ enabled: true, total: SESSIONS, waiting: 0 });
+    const names = r.byTopic.rows.map((x: Any) => x.name).sort();
+    expect(names).toEqual(['Bug fixes', 'Docs and writing']);
+    const sum = (k: string) => r.byTopic.rows.reduce((n: number, x: Any) => n + x[k], 0);
+    expect(sum('chats')).toBe(r.kpis.chats);
+    expect(sum('tokens')).toBe(r.kpis.tokens);
+    expect(sum('costUsd')).toBeCloseTo(r.kpis.estimatedCostUsd, 9);
+    // Two calls for 30 chats, each with the chats' own words, the newest chat's first.
+    expect(adapter.oneShots).toHaveLength(2);
+    const newest = [...adapter.sessions.values()].at(-1)!;
+    const text = (newest.messages[0]!.message as { content: string }).content;
+    expect(adapter.oneShots[0]!.prompt).toContain(text.slice(0, 40));
+
+    await c.call('analytics.setTopics', { enabled: false });
+    const off = await c.call<Any>('analytics.get', { range: 'all' });
+    expect(off.byTopic).toMatchObject({ enabled: false, rows: [] });
+  });
+});
+
 describe('analytics.get', () => {
   it('aggregates what the indexer gathered', async () => {
     const adapter = corpus();
