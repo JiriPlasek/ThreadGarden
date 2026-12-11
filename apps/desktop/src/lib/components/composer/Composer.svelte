@@ -11,6 +11,7 @@
   import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
   import ClockIcon from '@lucide/svelte/icons/clock';
   import ImagePlusIcon from '@lucide/svelte/icons/image-plus';
+  import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import SquareIcon from '@lucide/svelte/icons/square';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
@@ -260,6 +261,8 @@
   };
   let imageError = $state<string | null>(null);
   let sending = $state(false);
+  /** A message is on its way: the send button spins (`sending` also covers taking a queued one back). */
+  let submitting = $state(false);
   let dragging = $state(false);
   let fileInput = $state<HTMLInputElement | null>(null);
   let root = $state<HTMLDivElement | null>(null);
@@ -716,6 +719,7 @@
     const value = prepared.text.trim();
     if ((!value && images.length === 0) || sending || disabled) return;
     sending = true;
+    submitting = true;
     // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
     const recalledMessage = recallIndex >= 0;
     try {
@@ -781,6 +785,7 @@
       }
     } finally {
       sending = false;
+      submitting = false;
     }
   };
 
@@ -1083,7 +1088,15 @@
   const empty = $derived(!text.trim() && images.length === 0);
   // A command runs at once, even while a turn runs: it is never queued.
   const sendLabel = $derived(
-    editing ? 'Save scheduled message' : working && !commandMode ? 'Queue message' : 'Send',
+    submitting
+      ? editing
+        ? 'Saving…'
+        : 'Sending…'
+      : editing
+        ? 'Save scheduled message'
+        : working && !commandMode
+          ? 'Queue message'
+          : 'Send',
   );
 </script>
 
@@ -1329,16 +1342,20 @@
           <button
             {...props}
             type="button"
-            class="bg-primary text-primary-foreground flex size-7 items-center justify-center disabled:opacity-40 {onSchedule &&
-            !editing
-              ? 'rounded-l-md'
-              : 'rounded-md'}"
+            class="bg-primary text-primary-foreground flex size-7 items-center justify-center {submitting
+              ? ''
+              : 'disabled:opacity-40'} {onSchedule && !editing ? 'rounded-l-md' : 'rounded-md'}"
             aria-label={sendLabel}
+            aria-busy={submitting || undefined}
             aria-keyshortcuts={ariaKeyShortcuts(sendKeys)}
             disabled={sending || empty || disabled || sendBlocked}
             onclick={() => void submit()}
           >
-            <ArrowUpIcon class="size-4" aria-hidden="true" />
+            {#if submitting}
+              <LoaderCircleIcon class="size-4 animate-spin" aria-hidden="true" />
+            {:else}
+              <ArrowUpIcon class="size-4" aria-hidden="true" />
+            {/if}
           </button>
         {/snippet}
       </ActionTooltip>

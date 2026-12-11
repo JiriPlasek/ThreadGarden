@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import AppShell from '../../src/lib/components/layout/AppShell.svelte';
 import { mentionForPath, pastedPathMention } from '../../src/lib/components/composer/drop';
 import { setup } from '../layout/harness';
+import { RpcFail } from '../service/fake-ws';
 import { bashRequest, pushItems, renderChat, request, SID } from './helpers';
 
 const MODELS = [
@@ -254,5 +255,70 @@ describe('sending keeps what was typed meanwhile', () => {
     release({ queued: false });
     await waitFor(() => expect(composer().textContent).toBe(''));
     expect(SID).toBe('s1');
+  });
+});
+
+describe('the send button while a message is on its way', () => {
+  const spinner = (button: HTMLElement) => button.querySelector('.animate-spin');
+
+  it('spins until the send is answered, then shows the arrow again', async () => {
+    let release: (v: unknown) => void = () => {};
+    const { composer, server } = await renderChat({
+      configure: (s) => {
+        s.handlers['chat.send'] = () => new Promise((r) => (release = r));
+      },
+    });
+    await userEvent.type(composer(), 'hello');
+    expect(spinner(screen.getByRole('button', { name: 'Send' }))).toBeNull();
+
+    await userEvent.keyboard('{Enter}');
+    const busy = await screen.findByRole('button', { name: 'Sending…' });
+    expect(spinner(busy)).not.toBeNull();
+    expect(busy.getAttribute('aria-busy')).toBe('true');
+
+    // Enter again is not a second send, and the button still says why.
+    await userEvent.keyboard('{Enter}');
+    expect(server.calls('chat.send')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Sending…' })).toBe(busy);
+
+    release({ queued: false });
+    const idle = await screen.findByRole('button', { name: 'Send' });
+    expect(spinner(idle)).toBeNull();
+    expect(idle.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('stops spinning when the send fails, and the message can be sent again', async () => {
+    let fail: (err: Error) => void = () => {};
+    const { composer } = await renderChat({
+      configure: (s) => {
+        s.handlers['chat.send'] = () => new Promise((_, reject) => (fail = reject));
+      },
+    });
+    await userEvent.type(composer(), 'hello{Enter}');
+    await screen.findByRole('button', { name: 'Sending…' });
+    fail(new RpcFail('SEND_FAILED', 'no'));
+    const idle = await screen.findByRole<HTMLButtonElement>('button', { name: 'Send' });
+    expect(spinner(idle)).toBeNull();
+    expect(idle.disabled).toBe(false);
+    expect(composer().textContent).toBe('hello');
+  });
+
+  it('does not spin while Up takes a queued message back', async () => {
+    let release: (v: unknown) => void = () => {};
+    const { composer, server } = await renderChat({
+      status: 'working',
+      configure: (s) => {
+        s.handlers['chat.withdraw'] = () => new Promise((r) => (release = r));
+      },
+    });
+    const queued = [{ id: 'q1', text: 'first', ts: 1 }];
+    server.push('chat.status', { sessionId: SID, seq: 2, status: 'working', queued });
+    await screen.findByRole('group', { name: /queued message/i });
+    composer().focus();
+    await userEvent.keyboard('{ArrowUp}');
+    await waitFor(() => expect(server.calls('chat.withdraw')).toHaveLength(1));
+    expect(spinner(screen.getByRole('button', { name: 'Queue message' }))).toBeNull();
+    release({ text: 'first' });
+    await waitFor(() => expect(composer().textContent).toBe('first'));
   });
 });
