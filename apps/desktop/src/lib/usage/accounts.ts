@@ -6,6 +6,7 @@
  * never guessed onto an account).
  */
 import type { UsageAccount, UsageState, UsageWindow } from '@threadgarden/protocol';
+import { liveWindows } from '../state/usage.svelte';
 
 /** One machine's usage as the desktop knows it. */
 export type UsageMachine = {
@@ -23,7 +24,10 @@ export type UsageEntry = {
   key: string;
   account: UsageAccount | undefined;
   machines: UsageMachine[];
-  /** Per window key, the newest reading (`observedAt`) among the machines. */
+  /**
+   * Per window key, the newest reading (`observedAt`) among the machines; a bare
+   * refusal a newer reading replaced is left out (`liveWindows`).
+   */
   windows: UsageWindow[];
   /** Every machine of the entry is disconnected: when its newest reading was seen. */
   asOf: number | undefined;
@@ -83,7 +87,7 @@ export const groupUsage = (machines: UsageMachine[]): UsageEntry[] => {
     else groups.set(key, [m]);
   }
   return [...groups].map(([key, ms]) => {
-    const windows = newestWindows(ms);
+    const windows = liveWindows(newestWindows(ms));
     const offline = ms.every((m) => !m.connected);
     return {
       key,

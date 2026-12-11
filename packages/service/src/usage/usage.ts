@@ -275,9 +275,14 @@ export const mergeWindow = (prev: UsageWindow | undefined, next: UsageWindow): U
   return merged;
 };
 
-/** The parts of a window the user sees (a newer `observedAt` alone is no change). */
+/**
+ * The parts of a window the user sees. A newer `observedAt` alone is no change,
+ * except for a status without a reset time: the app goes by when it was seen
+ * (a bare refusal holds until a newer reading), so seeing it again is news.
+ */
 const sameView = (a: UsageWindow | undefined, b: UsageWindow): boolean =>
   !!a &&
+  (b.status === undefined || b.resetsAt !== undefined || a.observedAt === b.observedAt) &&
   a.status === b.status &&
   a.utilization === b.utilization &&
   a.resetsAt === b.resetsAt &&
@@ -724,14 +729,14 @@ export class UsageTracker {
     // Refused again after the reset it waited for: that time says nothing any more.
     const lapsed = known?.resetsAt !== undefined && known.resetsAt <= now;
     const resetsAt = lapsed ? undefined : known?.resetsAt;
-    // A repeated refusal moves `at` on (an older reply is no recovery from it), but the
-    // UI shows only that the chat is refused: nothing to publish.
+    // A repeated refusal moves `at` on (an older reply is no recovery from it), and the
+    // app goes by it (a refusal without a reset time holds until a newer reading).
     this.refused.set(sessionId, {
       sessionId,
       at: now,
       ...(resetsAt === undefined ? {} : { resetsAt }),
     });
-    return !known || lapsed;
+    return !known || lapsed || known.at !== now;
   }
 
   private clearRefusal(sessionId: string): boolean {

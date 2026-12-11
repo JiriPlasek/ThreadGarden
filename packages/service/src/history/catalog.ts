@@ -82,6 +82,8 @@ export type LiveChat = {
   runningTasks?: number;
   /** It has a `/loop` or scheduled prompts. */
   loop?: boolean;
+  /** Of those, the agents (no background shells, no `!` command); absent or 0 when none. */
+  backgroundAgents?: number;
 };
 
 const externalInfo = (e: ExternalSession): ExternalInfo => ({
@@ -680,6 +682,9 @@ export class Catalog {
         // Only a chat with a process has tasks.
         ...(l.live && (l.runningTasks ?? 0) > 0 ? { runningTasks: l.runningTasks } : {}),
         ...(l.live && l.loop ? { loop: true } : {}),
+        ...(l.live && (l.backgroundAgents ?? 0) > 0
+          ? { backgroundAgents: l.backgroundAgents }
+          : {}),
       };
       summary.sortAt = row?.sortAt ?? sortAts.get(l.sessionId) ?? summary.lastActivity;
       flag(summary, turns);

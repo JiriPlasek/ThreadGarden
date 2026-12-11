@@ -30,7 +30,6 @@ const LABELS: Record<string, string> = {
   seven_day_sonnet: 'Weekly limit · Sonnet',
   seven_day_oauth_apps: 'Weekly limit · connected apps',
   seven_day_overage_included: 'Weekly limit · overage included',
-  overage: 'Overage',
   extra_usage: 'Extra usage',
 };
 
@@ -51,19 +50,88 @@ export const windowLabel = (w: Pick<UsageWindow, 'key' | 'label'>): string =>
     : (LABELS[w.key] ??
       (w.key.startsWith('model:') ? `Weekly limit · ${w.label ?? w.key.slice(6)}` : w.key));
 
+const HOUR = 3_600_000;
+const WEEK = 7 * 24 * HOUR;
+
+/**
+ * How long a window lasts, where its key says: none for the others (overage,
+ * Codex's own, and Codex's `current`, a refusal by any of its limits, the
+ * weekly one too).
+ */
+const windowSpan = (key: string): number | undefined =>
+  key === 'five_hour'
+    ? 5 * HOUR
+    : key.startsWith('seven_day') || key.startsWith('model:')
+      ? WEEK
+      : undefined;
+
+/**
+ * When the window resets at the latest: its reset time, else (a status seen
+ * without one) one window length after it was seen, since the window must
+ * have reset by then. Undefined when neither is known.
+ */
+export const resetBy = (w: UsageWindow): number | undefined => {
+  if (w.resetsAt !== undefined) return w.resetsAt;
+  const span = windowSpan(w.key);
+  return span === undefined ? undefined : w.observedAt + span;
+};
+
+/** The window has reset since it was seen: its figures and status are the old window's. */
+export const hasReset = (w: UsageWindow, now: number): boolean => {
+  const at = resetBy(w);
+  return at !== undefined && at <= now;
+};
+
+/** A usage reading (not an event) among `windows` came after `at`: it says what holds now. */
+export const readSince = (windows: readonly UsageWindow[], at: number): boolean =>
+  windows.some((w) => w.source === 'usage' && w.observedAt > at);
+
+/**
+ * The windows that still say something. A refusal seen without a window or a
+ * reset time (Codex's `current`) may be any of the limits, so it holds until
+ * a newer usage reading says which one holds, if any; then it goes.
+ */
+export const liveWindows = (windows: readonly UsageWindow[]): UsageWindow[] =>
+  windows.filter(
+    (w) => !(w.key === 'current' && w.resetsAt === undefined && readSince(windows, w.observedAt)),
+  );
+
+/**
+ * A chat's refusal holds until its reset, or, without a reset time, until a
+ * newer usage reading of its account (`windows`): the same rule as a bare
+ * refusal's window (`liveWindows`), so its notice and the chip agree.
+ */
+export const refusalHolds = (
+  r: RefusedChat,
+  windows: readonly UsageWindow[],
+  now: number,
+): boolean => (r.resetsAt !== undefined ? r.resetsAt > now : !readSince(windows, r.at));
+
 /** A window's status now: a rejection or warning lapses once its window has reset. */
 export const windowStatus = (w: UsageWindow, now: number): UsageWindow['status'] =>
-  w.resetsAt !== undefined && w.resetsAt <= now ? undefined : w.status;
+  hasReset(w, now) ? undefined : w.status;
 
-/** Windows in the dialog's order. */
-export const sortWindows = (ws: readonly UsageWindow[]): UsageWindow[] => {
+/**
+ * Windows not listed: overage is a bare status of paid use beyond the plan, not
+ * a plan limit, and showed as a full red bar whenever extra usage is off. Extra
+ * usage itself, with its spending, is listed.
+ */
+const UNLISTED = new Set(['overage']);
+
+/** The window is one the Usage dialog and the chips' hover list. */
+export const isListed = (w: Pick<UsageWindow, 'key'>): boolean => !UNLISTED.has(w.key);
+
+/** The windows the Usage dialog lists, in its order. */
+export const listedWindows = (ws: readonly UsageWindow[]): UsageWindow[] => {
   const rank = (k: string): number => {
     const i = ORDER.indexOf(k);
     if (i >= 0) return i;
     if (k.startsWith('model:')) return ORDER.length;
     return ORDER.length + 1;
   };
-  return [...ws].sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key));
+  return ws
+    .filter(isListed)
+    .sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key));
 };
 
 /**
@@ -150,12 +218,12 @@ export class UsageStore {
 
   /**
    * The chat's refusal by a usage limit, while it holds: until a later turn
-   * goes through (the service clears it) or the limit has reset.
+   * goes through (the service clears it) or the limit has reset (`refusalHolds`).
    */
   refusal = (sessionId: string): RefusedChat | undefined => {
-    const r = this.stateFor(sessionId).refused.find((x) => x.sessionId === sessionId);
-    if (!r) return undefined;
-    return r.resetsAt !== undefined && r.resetsAt <= this.now ? undefined : r;
+    const state = this.stateFor(sessionId);
+    const r = state.refused.find((x) => x.sessionId === sessionId);
+    return r && refusalHolds(r, state.windows, this.now) ? r : undefined;
   };
 
   /** `limitResetAt` for the limits that govern this chat (its own runtime's). */
@@ -209,17 +277,17 @@ export class UsageStore {
     }
   };
 
-  /** One timer for the next reset ahead (refusal or window), capped at a day. */
+  /** One timer for the next reset ahead (refusal or window, `resetBy`), capped at a day. */
   private wake = (): void => {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.stopped) return;
     const now = Date.now();
     const times = [
-      ...this.value.windows.map((w) => w.resetsAt),
+      ...this.value.windows.map(resetBy),
       ...this.value.refused.map((r) => r.resetsAt),
       ...Object.values(this.value.providers ?? {}).flatMap((state) => [
-        ...state.windows.map((w) => w.resetsAt),
+        ...state.windows.map(resetBy),
         ...state.refused.map((r) => r.resetsAt),
       ]),
     ].filter((t): t is number => t !== undefined && t > now);

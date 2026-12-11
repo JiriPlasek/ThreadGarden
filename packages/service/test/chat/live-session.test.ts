@@ -2675,6 +2675,23 @@ describe('LiveSession: ! commands', () => {
     expect(counts).toEqual([1, 2, 1]);
   });
 
+  it('background agents leave out background shells and a running command', async () => {
+    const ctx = shellSetup();
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('npm run dev', SIZE);
+    fake.emit(started('b1', { task_type: 'local_bash', is_backgrounded: true }));
+    await settle();
+    ctx.timers.advance(33);
+    expect(s.runningTasks).toBe(2);
+    expect(s.backgroundAgents).toBe(0);
+    fake.emit(started('a1', { task_type: 'local_agent' }));
+    await settle();
+    ctx.timers.advance(33);
+    expect(s.runningTasks).toBe(3);
+    expect(s.backgroundAgents).toBe(1);
+    ctx.pty.last().exit(0);
+  });
+
   it('one command at a time', async () => {
     const ctx = shellSetup();
     const { s } = await idleChat(ctx);

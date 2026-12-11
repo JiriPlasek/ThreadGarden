@@ -83,6 +83,18 @@ describe('Running place with background tasks (R29)', () => {
     expect((await t.running(title)).map((i) => i.sessionId)).toContain('session-0');
   });
 
+  it('summaries say how many of the running tasks are background agents', async () => {
+    const t = await setup();
+    t.setLive([
+      lc('session-0', '/work/proj-0', 'idle', { runningTasks: 2, backgroundAgents: 1 }),
+      lc('session-1', '/work/proj-1', 'idle', { runningTasks: 1 }), // a dev server
+    ]);
+    expect(t.catalog.summary('session-0')).toMatchObject({ runningTasks: 2, backgroundAgents: 1 });
+    expect(t.catalog.summary('session-1')).not.toHaveProperty('backgroundAgents');
+    const running = await t.running();
+    expect(running.find((i) => i.sessionId === 'session-0')).toMatchObject({ backgroundAgents: 1 });
+  });
+
   it('a chat without a process does not count, whatever it last reported', async () => {
     const t = await setup();
     t.setLive([

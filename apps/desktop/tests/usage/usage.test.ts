@@ -15,8 +15,9 @@ import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import UsageDialog from '../../src/lib/components/UsageDialog.svelte';
 import { atTimeText, clockTime } from '../../src/lib/format/usage';
 import { APP_CONTEXT } from '../../src/lib/state/context';
-import { UsageStore } from '../../src/lib/state/usage.svelte';
+import { UsageStore, windowStatus } from '../../src/lib/state/usage.svelte';
 import { groupUsage, type UsageMachine } from '../../src/lib/usage/accounts';
+import { usageChips } from '../../src/lib/usage/chips';
 import { SID, fill, renderChat } from '../interaction/helpers';
 import { M1, setup, setupTwoMachines, summary } from '../layout/harness';
 
@@ -172,6 +173,57 @@ describe('usage per machine', () => {
     expect(store.refusal('codex-00000000-0000-4000-8000-000000000002')).toBeUndefined();
     store.value = usageState();
     expect(store.limitResetAtFor(codexChat)).toBeUndefined();
+    store.stop();
+  });
+
+  it("a chat's limit notice and its chip follow one rule: a bare refusal holds until a newer reading", () => {
+    const codexChat = 'codex-00000000-0000-4000-8000-000000000001';
+    const seen = Date.now() - 6 * HOUR;
+    const codex = (windows: UsageWindow[]): UsageState =>
+      usageState({
+        windows: [],
+        providers: {
+          codex: {
+            account: { email: 'me@x.cz', kind: 'login' },
+            windows: [
+              { key: 'current', status: 'rejected', observedAt: seen, source: 'event' },
+              ...windows,
+            ],
+            refused: [{ sessionId: codexChat, at: seen }],
+          },
+        },
+      });
+    const store = new UsageStore();
+    const chip = () => {
+      const entries = groupUsage([
+        { machineId: M1, name: 'This PC', state: store.value, connected: true },
+      ]);
+      return usageChips(entries, store.now).find((c) => c.codex)!;
+    };
+    // Six hours on, with no reading since, both still say the limit holds.
+    store.value = codex([
+      {
+        key: 'seven_day',
+        utilization: 40,
+        resetsAt: Date.now() + 80 * HOUR,
+        observedAt: seen - HOUR,
+        source: 'usage',
+      },
+    ]);
+    expect(store.refusal(codexChat)).toBeDefined();
+    expect(windowStatus(chip().windows[0]!, store.now)).toBe('rejected');
+    // A newer reading says what holds now: both clear together.
+    store.value = codex([
+      {
+        key: 'seven_day',
+        utilization: 40,
+        resetsAt: Date.now() + 80 * HOUR,
+        observedAt: seen + 1,
+        source: 'usage',
+      },
+    ]);
+    expect(store.refusal(codexChat)).toBeUndefined();
+    expect(chip().windows.map((w) => windowStatus(w, store.now))).toEqual([undefined]);
     store.stop();
   });
 
@@ -483,6 +535,35 @@ describe('usage dialog per account', () => {
     expect(text(within(work).getByRole('heading'))).toBe('work@y.cz · Pro plan');
     expect(work.textContent).toContain('Laptop');
     expect(labels(work)).toEqual(['Weekly limit used']);
+  });
+
+  it('lists Extra usage with its spending, not the bare Overage status', async () => {
+    const me: UsageAccount = { email: 'me@x.cz', kind: 'login' };
+    renderDialog([
+      machine('pc', 'This PC', me, [
+        { ...win('overage', 0), status: 'rejected' },
+        {
+          ...win('extra_usage', 12),
+          credits: { enabled: true, used: 3, limit: 25, currency: 'USD' },
+        },
+        win('seven_day', 9),
+        win('five_hour', 42),
+      ]),
+    ]);
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    const mine = within(dialog).getByRole('region', { name: 'me@x.cz' });
+    expect(labels(mine)).toEqual(['5-hour limit used', 'Weekly limit used', 'Extra usage used']);
+    expect(text(mine)).toContain('3 of 25 USD');
+    expect(dialog.textContent).not.toMatch(/overage|limit reached/i);
+  });
+
+  it('an account whose reading has only the Overage status does not say "No reading yet"', async () => {
+    const me: UsageAccount = { email: 'me@x.cz', kind: 'login' };
+    renderDialog([machine('pc', 'This PC', me, [{ ...win('overage', 0), status: 'rejected' }])]);
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    const mine = within(dialog).getByRole('region', { name: 'me@x.cz' });
+    expect(text(mine)).not.toMatch(/no reading yet|overage|limit reached/i);
+    expect(text(mine)).toMatch(/no plan limits reported/i);
   });
 
   it("an unknown account's section is headed by the machine name", async () => {

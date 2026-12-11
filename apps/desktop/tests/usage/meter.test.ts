@@ -36,7 +36,14 @@ const machine = (
   connected,
 });
 
-const renderMeter = (machines: UsageMachine[], several = false, compact?: boolean) => {
+type StripAgent = { machineId: string; sessionId: string; status: 'working' | 'idle' };
+
+const renderMeter = (
+  machines: UsageMachine[],
+  several = false,
+  compact?: boolean,
+  nudge: { on: boolean; agents?: StripAgent[] } = { on: false },
+) => {
   const open = vi.fn();
   const context = new Map<unknown, unknown>([
     [
@@ -44,6 +51,8 @@ const renderMeter = (machines: UsageMachine[], several = false, compact?: boolea
       {
         usageAccounts: { entries: groupUsage(machines), open, now: NOW },
         machines: { several },
+        settings: { value: { nudgeIdleAgents: nudge.on } },
+        agents: { items: nudge.agents ?? [] },
       },
     ],
   ]);
@@ -155,7 +164,15 @@ describe('usage chips', () => {
         (id) => id,
       );
       const context = new Map<unknown, unknown>([
-        [APP_CONTEXT, { usageAccounts: accounts, machines: { several: true } }],
+        [
+          APP_CONTEXT,
+          {
+            usageAccounts: accounts,
+            machines: { several: true },
+            settings: { value: { nudgeIdleAgents: false } },
+            agents: { items: [] },
+          },
+        ],
       ]);
       render(UsageMeter, { context });
       const chip = screen.getByRole('button', { name: /^usage/i });
@@ -260,5 +277,40 @@ describe('usage chips', () => {
     expect(codex!.querySelector('[data-provider="codex"]')).not.toBeNull();
     expect(text(codex!)).toBe('5h 12%');
     expect(codex!.getAttribute('aria-label')).toMatch(/^Usage: Codex · me@x\.cz; Machines: m1; /);
+  });
+});
+
+describe('"Nudge me to use unused agents"', () => {
+  const nudged = () => document.querySelectorAll('[data-nudge]');
+
+  it('off (the default): no chip calls for attention', () => {
+    renderMeter([machine('pc', login('me@x.cz'), mine)]);
+    expect(nudged()).toHaveLength(0);
+  });
+
+  it('on: the chip of an account with usage left and nothing working is nudged, and says why', () => {
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, { on: true });
+    const [chip] = screen.getAllByRole('button', { name: /^usage/i });
+    expect(chip!.hasAttribute('data-nudge')).toBe(true);
+    expect(chip!.getAttribute('aria-label')).toMatch(/ready for work/i);
+    expect(chip!.title).toMatch(/Ready for work: nothing running on this account$/);
+  });
+
+  it('on: a working chat of the account keeps its chip still', () => {
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, {
+      on: true,
+      agents: [{ machineId: 'pc', sessionId: 's1', status: 'working' }],
+    });
+    expect(nudged()).toHaveLength(0);
+  });
+
+  it('on: a refused account is not nudged', () => {
+    renderMeter(
+      [machine('pc', login('me@x.cz'), [win('five_hour', 100, { status: 'rejected' })])],
+      false,
+      undefined,
+      { on: true },
+    );
+    expect(nudged()).toHaveLength(0);
   });
 });

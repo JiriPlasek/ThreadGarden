@@ -94,6 +94,12 @@ export const ChatSummarySchema = z.object({
    * the service restarts, and end when the chat is ended. Absent when it has none.
    */
   loop: z.boolean().optional(),
+  /**
+   * Of `runningTasks`, the background agents: not background shells or
+   * monitors, and not a running `!` command (a dev server uses no plan). Absent
+   * when none, and from older services.
+   */
+  backgroundAgents: z.number().int().nonnegative().optional(),
   // ── v1.2 B1: buckets ──
   /** The chat's bucket; a value this version does not know reads as `active`. */
   bucket: BucketSchema.default('active').catch('active'),
@@ -291,6 +297,12 @@ const settingsFields = {
    * `AUTO_RESUME_TEXT` once the limit resets. Off removes the ones waiting.
    */
   autoResume: z.boolean(),
+  /**
+   * Nudge me to use unused agents: in the bottom bar, the usage chip of an
+   * account that has usage left and no chat working calls for attention. A
+   * look of this desktop only; off unless the user turns it on.
+   */
+  nudgeIdleAgents: z.boolean(),
   // ── v1.3 E: appearance ──
   /** Drives the primary, ring and selection colours in both themes. */
   accent: z.enum(ACCENTS),
@@ -324,6 +336,7 @@ export const SettingsSchema = z.object({
   autoTitles: settingsFields.autoTitles.default(true),
   promptSuggestions: settingsFields.promptSuggestions.default(false),
   autoResume: settingsFields.autoResume.default(true),
+  nudgeIdleAgents: settingsFields.nudgeIdleAgents.default(false),
   // ── v1.3 E: appearance ──
   // Read leniently (`.catch`): a stored value this build does not know (a newer
   // accent, a corrupt row) reads as the default instead of failing the object.

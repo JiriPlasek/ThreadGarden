@@ -814,6 +814,19 @@ describe('SessionHost: ! commands', () => {
     expect(fake.closed).toBe(true);
   });
 
+  it('list counts background agents apart, without shells or a running command', async () => {
+    const ctx = shellSetup();
+    const { s, fake } = await idleChat(ctx);
+    s.startCommand('npm run dev', SIZE);
+    fake.emit(started('a1', { task_type: 'local_agent' }));
+    await settle();
+    ctx.timers.advance(33);
+    expect(ctx.host.list()).toEqual([
+      expect.objectContaining({ sessionId: s.sessionId, runningTasks: 2, backgroundAgents: 1 }),
+    ]);
+    ctx.pty.last().exit(0);
+  });
+
   it('list counts a running command in runningTasks and runningAgents', async () => {
     const ctx = shellSetup();
     const { s } = await idleChat(ctx);
