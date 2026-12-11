@@ -718,6 +718,13 @@ describe('review fixes (v1.2 B2 round 1)', () => {
     expect(dialog.textContent).toContain('Ending stops the current turn');
   });
 
+  it('and says its loop ends', async () => {
+    const { context } = await withList([live({ loop: true })], { skip: { a: 'LIVE' } });
+    render(BucketsHarness, { context });
+    const dialog = await archiveFromMenu();
+    expect(dialog.textContent).toContain('This chat has a loop. Ending the session ends it;');
+  });
+
   it('and says its background tasks are stopped', async () => {
     const { context } = await withList([live({ runningTasks: 2 })], { skip: { a: 'LIVE' } });
     render(BucketsHarness, { context });

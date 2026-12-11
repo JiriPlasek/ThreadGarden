@@ -75,6 +75,7 @@ describe('tray actions', () => {
     native.tray.get('quit-all')!();
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/quit Threadgarden completely/i)).toBeTruthy();
+    expect(dialog.textContent).toContain('running in Threadgarden, with its /loop, then');
     // The confirmation lists the running Threadgarden agents (not terminal sessions).
     const list = within(dialog).getByRole('list', { name: /agents to stop/i });
     expect(
@@ -204,8 +205,8 @@ describe('tray actions', () => {
     native.tray.get('stop-all')!();
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('Fix the build')).toBeTruthy();
-    // Closing a chat also ends its background agents and processes: the dialog says so.
-    expect(dialog.textContent).toContain('with its background agents and processes');
+    // Closing a chat also ends its loop, background agents and processes: the dialog says so.
+    expect(dialog.textContent).toContain('with its /loop, background agents and processes');
     await userEvent.click(within(dialog).getByRole('button', { name: /stop all work/i }));
     await waitFor(() => expect(server.calls('work.stopAll')).toHaveLength(1));
     expect(native.quitApp).not.toHaveBeenCalled();

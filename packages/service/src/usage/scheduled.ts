@@ -274,13 +274,13 @@ export class ScheduledSends {
   }
 
   /** An automatic send; `AutoResumes` already knows it by its id. */
-  createAuto(p: { id: string; sessionId: string; sendAt: number }): void {
+  createAuto(p: { id: string; sessionId: string; sendAt: number; text?: string }): void {
     this.deps.raw
       .prepare(
         `INSERT INTO scheduled_sends (id, session_id, text, images, send_at, created_at, after_reset)
          VALUES (?, ?, ?, NULL, ?, ?, 1)`,
       )
-      .run(p.id, p.sessionId, AUTO_RESUME_TEXT, p.sendAt, this.deps.now());
+      .run(p.id, p.sessionId, p.text ?? AUTO_RESUME_TEXT, p.sendAt, this.deps.now());
     this.changed();
     this.arm();
   }

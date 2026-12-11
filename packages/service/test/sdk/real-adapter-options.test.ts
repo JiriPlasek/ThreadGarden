@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CanUseTool, OneShotOptions, StartOptions } from '../../src/sdk/adapter.js';
+import type { CanUseTool, HookInput, OneShotOptions, StartOptions } from '../../src/sdk/adapter.js';
 import {
   buildOneShotOptions,
   buildQueryOptions,
@@ -39,6 +39,31 @@ describe('buildQueryOptions', () => {
     expect(o).not.toHaveProperty('client_composed');
     // The SDK 0.3.314 name of the same switch.
     expect(o).not.toHaveProperty('verbatimPrompts');
+  });
+
+  it('asks `mayRun` before a prompt runs, and blocks the ones it refuses', async () => {
+    const asked: unknown[] = [];
+    const gate = (answer: () => Promise<boolean>) => {
+      const o = buildQueryOptions(
+        start({
+          mayRun: (prompt, source) => {
+            asked.push([prompt, source]);
+            return answer();
+          },
+        }),
+      );
+      const run = o.hooks!.UserPromptSubmit![0]!.hooks[0]!;
+      const input = { hook_event_name: 'UserPromptSubmit', prompt: 'check' } as HookInput;
+      return run(input, undefined, { signal: new AbortController().signal });
+    };
+    expect(await gate(async () => true)).toEqual({});
+    expect(await gate(async () => false)).toMatchObject({
+      decision: 'block',
+      hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true },
+    });
+    expect(await gate(() => Promise.reject(new Error('broken')))).toEqual({});
+    expect(asked[0]).toEqual(['check', undefined]);
+    expect(buildQueryOptions(start())).not.toHaveProperty('hooks');
   });
 
   it('sets exactly the documented keys and nothing else', () => {

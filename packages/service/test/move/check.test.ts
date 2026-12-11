@@ -246,13 +246,12 @@ describe('a running /loop', () => {
     expect(r.busy).toBe('loop');
   });
 
-  it('an update counts a chat holding a /loop, and says how many loops stop', async () => {
+  it('an update does not ask about a chat that only waits for its /loop', async () => {
     const install = join(dir, 'install');
     await mkdir(join(install, 'current'), { recursive: true });
     const { adapter } = await start([], undefined, {
       headless: true,
       remote: { addresses: ['127.0.0.1'], port: 0 },
-      // Never a download: a busy machine answers before one.
       update: {
         installBase: install,
         platform: 'linux',
@@ -262,9 +261,7 @@ describe('a running /loop', () => {
     });
     await holdLoop(adapter, 'kept');
     expect(await ok('update.start', { version: '99.0.0', force: false })).toEqual({
-      started: false,
-      busy: 1,
-      loops: 1,
+      started: true,
     });
   });
 });

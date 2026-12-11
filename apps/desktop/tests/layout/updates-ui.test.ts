@@ -56,6 +56,32 @@ describe('update notice', () => {
     expect(install).toHaveBeenCalledOnce();
   });
 
+  it('leaves out a chat that only waits for its loop: that one comes back by itself', async () => {
+    const env = await withUpdate();
+    const waits = { ...chat('s2', 'Watch CI'), status: 'idle' as const, loop: true };
+    const running = vi
+      .spyOn(env.app.lifecycle, 'running', 'get')
+      .mockReturnValue([
+        chat('s1', 'Fix tabs'),
+        waits,
+        { ...chat('s3', 'In a run'), loop: true },
+        { ...waits, sessionId: 's4', title: 'Dev server', runningTasks: 1 },
+      ]);
+    const install = vi.spyOn(env.app.updates, 'install').mockResolvedValue();
+    render(UpdateNotice, { context: env.context });
+    await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('which stops: Fix tabs, In a run, Dev server.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() => expect(document.body.style.pointerEvents).not.toBe('none'));
+
+    running.mockReturnValue([waits]);
+    await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
+    expect(install).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('names scheduled messages too, and cuts a long list', async () => {
     const env = await withUpdate();
     vi.spyOn(env.app.lifecycle, 'running', 'get').mockReturnValue(

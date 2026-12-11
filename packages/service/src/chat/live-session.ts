@@ -88,7 +88,7 @@ import type { ShellLine } from '../shell/shell-line.js';
 import { ECHOES, bashEntry } from '../shell/terminal-text.js';
 import { EventLog, type ChatEvent, type ChatEventDraft } from './event-log.js';
 import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
-import { ScheduleTracker } from './schedule.js';
+import { ScheduleTracker, type ScheduleChange } from './schedule.js';
 import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, runningCount, taskEnded, taskRunning } from './tasks.js';
 
@@ -98,6 +98,20 @@ export interface LiveRegistry {
   markEnded(sessionId: string): void;
   listLive(): { sessionId: string; cwd: string }[];
 }
+
+/** What a chat tells about its `/loop` timers and scheduled prompts, and asks (`Loops`). */
+export type LoopHooks = {
+  changed: (sessionId: string, change: ScheduleChange) => void;
+  started: (sessionId: string) => void;
+  crashed: (sessionId: string) => void;
+  /** `inProcess`: the process holds a timer. */
+  pending: (sessionId: string, inProcess: boolean) => boolean;
+  /** The chat has a loop, also one that can't run now. */
+  has: (sessionId: string) => boolean;
+  /** The process about to start can have timers that may not run: it asks `mayRun`. */
+  guards: (sessionId: string) => boolean;
+  mayRun: (sessionId: string, prompt: string) => boolean;
+};
 
 /** Injected timer functions so throttling and reclaim are testable without real waits. */
 export type Timers = {
@@ -202,8 +216,18 @@ export type LiveSessionDeps = {
    * to change). Must be cheap; a throw is reported.
    */
   onMessage?: (sessionId: string, cwd: string, m: SDKMessage) => void;
-  /** A `result` arrived (every turn end, before `onTurnEnded`); `stopped`: the user pressed Stop. A throw is reported. */
-  onTurnResult?: (sessionId: string, stopped: boolean) => void;
+  /**
+   * A `result` arrived (every turn end, before `onTurnEnded`); `stopped`: the user
+   * pressed Stop; `own`: it names messages sent by Threadgarden that it answers, so no
+   * timer of the process started the turn; `worked`: the model answered, without an
+   * error. A throw is reported.
+   */
+  onTurnResult?: (
+    sessionId: string,
+    turn: { stopped: boolean; own: boolean; worked: boolean },
+  ) => void;
+  /** Keeps the chat's `/loop` timers, and carries them on in its next process (`Loops`). */
+  loops?: LoopHooks;
   /**
    * A `result` reported the context window's size, for the API model of the
    * last reply when known: remembered so the header can show the context bar
@@ -263,6 +287,12 @@ export function isLoginFailure(m: SDKMessage): boolean {
   const x: unknown = m;
   return isRec(x) && x.type === 'assistant' && x.error === 'authentication_failed';
 }
+
+/** What Claude Code calls a prompt of the process's own timers (`CronCreate`, `ScheduleWakeup`). */
+const TIMER_SOURCES = new Set(['schedule_wakeup', 'loop_wakeup']);
+
+/** The `result` of something that made no request: a command like `/effort`, a blocked prompt. */
+const asksNoOne = (m: SDKMessage): boolean => (m as { num_turns?: unknown }).num_turns === 0;
 
 export const defaultOnError = (err: unknown, context: string): void => {
   console.error(`Threadgarden: ${context}:`, err);
@@ -510,13 +540,19 @@ export class LiveSession {
    * arrived yet: the frames Claude Code answers them with are not a turn.
    */
   private readonly appended = new Set<string>();
+  /** A timer's run Claude Code just took up, and is about to ask for (`mayRun`). */
+  private timerRun: { id: string | undefined; source: string } | undefined;
+  /** The run refused last; `over` once its empty `result` arrived (`isBlockedRun`). */
+  private blockedRun: { id: string | undefined; over: boolean } | undefined;
 
   constructor(private readonly deps: LiveSessionOptions) {
     this.log = deps.log ?? new EventLog();
     this.timers = deps.timers ?? realTimers;
     this.normalizer = this.newNormalizer();
     this.tracker = new TaskTracker({ now: deps.now });
-    this.schedule = new ScheduleTracker(deps.now);
+    this.schedule = new ScheduleTracker(deps.now, (change) =>
+      this.guard('loops', () => deps.loops?.changed(this.id, change)),
+    );
     this.chosen = {
       ...(deps.model === undefined ? {} : { model: deps.model }),
       ...(deps.effort === undefined ? {} : { effort: deps.effort }),
@@ -670,12 +706,20 @@ export class LiveSession {
   }
 
   /**
-   * The process holds a `/loop` wake-up or a scheduled prompt: closing it would
-   * drop the timer, so it is neither reclaimed nor restarted, and its machine
-   * stays awake.
+   * The chat has a `/loop` wake-up or a scheduled prompt, in its process or
+   * carried on from an earlier one, that can run: the process is neither
+   * reclaimed nor restarted, and its machine stays awake.
    */
   get scheduled(): boolean {
-    return this.session !== null && this.schedule.pending;
+    if (this.session === null) return false;
+    const held = this.schedule.pending;
+    return this.deps.loops?.pending(this.id, held) ?? held;
+  }
+
+  /** Like `scheduled`, also while it waits for a usage limit or the sign-in. */
+  get hasLoop(): boolean {
+    if (this.session === null) return false;
+    return this.schedule.pending || this.deps.loops?.has(this.id) === true;
   }
 
   /** A `!` command is running in this chat. */
@@ -1095,6 +1139,12 @@ export class LiveSession {
     const { adapter, claudePath, env, promptSuggestions } = this.deps;
     // Asked at every start (a create, a resume, a restart), so a grant ends with its reason.
     const dirs = isCodexSession(this.id) ? undefined : this.deps.readableDirs?.(this.id);
+    this.timerRun = undefined;
+    this.blockedRun = undefined;
+    let guarded = false;
+    this.guard('loops', () => {
+      guarded = !isCodexSession(this.id) && this.deps.loops?.guards(this.id) === true;
+    });
     const session = adapter.start({
       cwd: this.dir,
       env,
@@ -1103,6 +1153,7 @@ export class LiveSession {
       threadgarden: { openTabs: () => this.deps.openTabs?.(this.id) ?? [] },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
+      ...(guarded ? { mayRun: this.mayRun } : {}),
       ...this.chosen,
       ...extra,
     });
@@ -1114,6 +1165,7 @@ export class LiveSession {
     // The SDK's task state is per process: a new process starts with none.
     this.forgetTasks();
     this.guard('registry.markLive', () => this.deps.registry.markLive(this.id, this.dir));
+    this.guard('loops', () => this.deps.loops?.started(this.id));
     this.ended = this.pump(session).catch((err: unknown) => this.report(err, 'message pump'));
   }
 
@@ -1136,6 +1188,7 @@ export class LiveSession {
     this.cancelAllPending();
     this.forgetTasks();
     this.guard('registry.markEnded', () => this.deps.registry.markEnded(this.id));
+    this.guard('loops', () => this.deps.loops?.crashed(this.id));
     if (this.startupFailureValue) {
       this.abandonQueued();
       this.setStatus('failed'); // already explained by the startup-failure line
@@ -1174,8 +1227,55 @@ export class LiveSession {
     return this.session;
   }
 
+  /**
+   * Claude Code asks before it runs a prompt. Only a timer's is ever refused: what
+   * started it is in the question or, with 2.1.335, in the frame just before it.
+   */
+  private readonly mayRun = async (prompt: string, source?: string): Promise<boolean> => {
+    // That frame may still be on its way through the message pump.
+    await new Promise((read) => setImmediate(read));
+    const run = this.timerRun;
+    this.timerRun = undefined;
+    const by = source ?? run?.source;
+    if (by === undefined || !TIMER_SOURCES.has(by)) return true;
+    let may = true;
+    this.guard('loops', () => {
+      may = this.deps.loops?.mayRun(this.id, prompt) ?? true;
+    });
+    if (!may) this.blockedRun = { id: run?.id, over: false };
+    return may;
+  };
+
+  /**
+   * A frame about a timer's run and not about a turn: its start (what follows
+   * shows the turn, if it may run) and, when it may not, all there is of it: an
+   * `init`, a line saying that a hook blocked it, an empty `result`, its end.
+   */
+  private isBlockedRun(m: SDKMessage): boolean {
+    const x: unknown = m;
+    if (!isRec(x)) return false;
+    const blocked = this.blockedRun;
+    if (x.type === 'command_lifecycle') {
+      const id = str(x.command_uuid);
+      if (x.state === 'completed') return blocked !== undefined && id === blocked.id;
+      if (x.state !== 'started') return false;
+      const source = str(x.wakeup_source);
+      this.timerRun = source === undefined ? undefined : { id, source };
+      if (source !== undefined) this.lifecycleFrames = true;
+      return source !== undefined;
+    }
+    if (x.type === 'result') this.timerRun = undefined;
+    if (!blocked || blocked.over) return false;
+    if (x.type === 'system')
+      return x.subtype === 'init' || (x.subtype === 'informational' && !!x.prompt_submit_outcome);
+    const answers = Array.isArray(x.user_message_uuids) && x.user_message_uuids.length > 0;
+    if (x.type !== 'result' || answers) return false;
+    blocked.over = true;
+    return asksNoOne(m);
+  }
+
   private handle(m: SDKMessage): void {
-    if (this.isAppendEcho(m)) return;
+    if (this.isAppendEcho(m) || this.isBlockedRun(m)) return;
     if (this.deps.onMessage)
       this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
@@ -1209,7 +1309,11 @@ export class LiveSession {
           const res = m as { is_error?: unknown; subtype?: unknown };
           this.resultOk = res.is_error !== true && (res.subtype ?? 'success') === 'success';
           this.noteLoginRecovered(m);
-          this.resultArrived();
+          const answers = (m as { user_message_uuids?: unknown }).user_message_uuids;
+          this.resultArrived(
+            Array.isArray(answers) && answers.length > 0,
+            this.resultOk && !this.failedOnLoginValue && !asksNoOne(m),
+          );
         }
       }
     } catch (err) {
@@ -1285,7 +1389,7 @@ export class LiveSession {
 
   /** A turn that worked after a login failure: signed in again. */
   private noteLoginRecovered(m: SDKMessage): void {
-    if (!this.failedOnLoginValue) return;
+    if (!this.failedOnLoginValue || asksNoOne(m)) return;
     const x: unknown = m;
     if (!isRec(x) || x.is_error === true || str(x.subtype)?.startsWith('error')) return;
     this.failedOnLoginValue = false;
@@ -1726,8 +1830,10 @@ export class LiveSession {
    * Every `result` also ends the turn's foreground tasks that got no end edge
    * (`TaskTracker.endForeground`), so none shows as running forever.
    */
-  private resultArrived(): void {
-    this.guard('onTurnResult', () => this.deps.onTurnResult?.(this.id, this.interruptRequested));
+  private resultArrived(own: boolean, worked: boolean): void {
+    this.guard('onTurnResult', () =>
+      this.deps.onTurnResult?.(this.id, { stopped: this.interruptRequested, own, worked }),
+    );
     this.guard('task tracking', () => {
       if (this.tracker.endForeground()) this.scheduleTasks();
     });
@@ -1802,7 +1908,7 @@ export class LiveSession {
     if (!this.holding || this.heldOpen.size > 0 || this.waiting.size > 0) return;
     this.holding = false;
     if (this.statusValue === 'working') this.setStatus('idle');
-    this.resultArrived();
+    this.resultArrived(true, false); // what it held for were messages of ours
   }
 
   /** Queued messages Claude took up join the transcript here, in the order they were sent. */

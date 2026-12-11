@@ -89,6 +89,11 @@ export const ChatSummarySchema = z.object({
    * is idle (its status stays idle).
    */
   runningTasks: z.number().int().nonnegative().optional(),
+  /**
+   * A live Threadgarden chat has a `/loop` or scheduled prompts: they go on after
+   * the service restarts, and end when the chat is ended. Absent when it has none.
+   */
+  loop: z.boolean().optional(),
   // ── v1.2 B1: buckets ──
   /** The chat's bucket; a value this version does not know reads as `active`. */
   bucket: BucketSchema.default('active').catch('active'),

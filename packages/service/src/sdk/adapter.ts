@@ -25,6 +25,8 @@ import type { ThreadgardenContext } from '../chat/tg-tools.js';
 export type {
   AccountInfo,
   CanUseTool,
+  HookCallback,
+  HookInput,
   McpServerStatus,
   Options,
   PermissionMode,
@@ -97,6 +99,12 @@ export type StartOptions = {
    * text as developer instructions (`chat/tg-tools.ts`).
    */
   threadgarden?: ThreadgardenContext;
+  /**
+   * Claude only: asked before each prompt runs, with what submitted it when
+   * Claude Code says so (`schedule_wakeup`: a timer of the process). False ends
+   * it there: no request is made, and the chat's history gets nothing.
+   */
+  mayRun?: (prompt: string, source?: string) => Promise<boolean>;
   env: Record<string, string | undefined>;
   claudePath: string;
   canUseTool: CanUseTool;

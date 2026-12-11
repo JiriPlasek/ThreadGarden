@@ -143,7 +143,6 @@ const make = (
     fetch?: Fetch;
     run?: Run;
     busy?: number | (() => Promise<number>);
-    loops?: number;
     processes?: number;
     current?: string;
     platform?: NodeJS.Platform;
@@ -164,7 +163,6 @@ const make = (
     fetch: o.fetch ?? releaseFetch(NEXT).fetch,
     run: o.run ?? fakeRun().run,
     busyCount: typeof busy === 'function' ? busy : async () => busy,
-    ...(o.loops === undefined ? {} : { loopCount: () => o.loops! }),
     ...(o.processes === undefined ? {} : { processCount: () => o.processes! }),
     emit: (s) => emitted.push(s),
     log,
@@ -233,21 +231,6 @@ describe('MachineUpdater.start', () => {
     expect(updater.status()).toEqual(earlier);
   });
 
-  it('says how many of the busy chats hold a /loop (none: no loops field)', async () => {
-    const f = releaseFetch(NEXT);
-    const { updater } = make({ fetch: f.fetch, busy: 2, loops: 1 });
-    await expect(updater.start(NEXT, false)).resolves.toEqual({
-      started: false,
-      busy: 2,
-      loops: 1,
-    });
-    expect(f.urls).toEqual([]);
-    await expect(make({ busy: 1, loops: 0 }).updater.start(NEXT, false)).resolves.toEqual({
-      started: false,
-      busy: 1,
-    });
-  });
-
   it('says how many running processes would stop too (none: no processes field)', async () => {
     const f = releaseFetch(NEXT);
     const { updater } = make({ fetch: f.fetch, busy: 2, processes: 2 });
@@ -257,9 +240,6 @@ describe('MachineUpdater.start', () => {
       processes: 2,
     });
     expect(f.urls).toEqual([]);
-    await expect(
-      make({ busy: 3, loops: 1, processes: 1 }).updater.start(NEXT, false),
-    ).resolves.toEqual({ started: false, busy: 3, loops: 1, processes: 1 });
     await expect(make({ busy: 1, processes: 0 }).updater.start(NEXT, false)).resolves.toEqual({
       started: false,
       busy: 1,

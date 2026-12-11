@@ -101,6 +101,8 @@ export type ChatHandlerDeps = {
     off: (sessionId: string) => void;
     whileWriting: <T>(sessionId: string, send: () => Promise<T>) => Promise<T>;
   };
+  /** The user ended the chat: its `/loop` doesn't come back (`Loops`). */
+  endLoop?: (sessionId: string) => void;
   host: SessionHost;
   /** The history files `chat.continue` hands to its targets (`<dataDir>/handoffs`). */
   handoffs: Handoffs;
@@ -378,6 +380,8 @@ export type ChatHandlers = {
      * hand-over: false withdraws the message (`WITHDRAWN`).
      */
     wanted?: () => boolean;
+    /** Not from the user (a loop's run): the chat stays unseen, and archived or on hold. */
+    quiet?: true;
   }) => Promise<{ queued: boolean }>;
   /** Checks the selected model/session's runtime before starting it. */
   requireRunnable: (selection?: string) => Promise<void>;
@@ -870,6 +874,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const endChat = async (sessionId: string): Promise<void> => {
     deps.autoResume?.off(sessionId);
+    deps.endLoop?.(sessionId);
     if (!host.get(sessionId)) return;
     // Its automatic name check goes with the process; a name the user asked for doesn't.
     deps.titles?.forget(sessionId);
@@ -1121,6 +1126,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     images?: ImageRef[] | undefined;
     messageId?: string | undefined;
     wanted?: () => boolean;
+    quiet?: true;
   }) => {
     // A client's retry carries the id of the message it already sent. Only a message that
     // is really handed over counts as received, so the id is recorded in the same
@@ -1145,7 +1151,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     if (p.wanted && !p.wanted()) throw withdrawn();
     // Nothing gets lost in the archive or on hold: a chat being sent a message
     // (and perhaps running now) is active, even if the send itself then fails.
-    activate(p.sessionId);
+    if (!p.quiet) activate(p.sessionId);
     if (id !== undefined && !db.claimMessage(id, p.sessionId, (deps.now ?? Date.now)())) {
       return { queued: false };
     }
@@ -1161,6 +1167,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       if (id !== undefined && !submitted) db.releaseMessage(id);
       throw err;
     }
+    if (p.quiet) return sent;
     markSeen(p.sessionId); // replying means the last turn was seen
     if (nameChat(p.sessionId, s.cwd, p.text, true)) changed([p.sessionId]);
     return sent;

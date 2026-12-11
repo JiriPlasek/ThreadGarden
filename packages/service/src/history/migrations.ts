@@ -260,6 +260,41 @@ const AUTO_RESUMES = `
 `;
 
 /**
+ * The wake-ups and scheduled prompts of chats' processes, so a loop goes on
+ * after a restart (`Loops`). `id` is the job's, or `wake` for the one wake-up.
+ */
+const CHAT_LOOPS = `
+  CREATE TABLE IF NOT EXISTS chat_loops (
+    session_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    cron TEXT,
+    due_at INTEGER NOT NULL,
+    durable INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    cut INTEGER NOT NULL DEFAULT 0,
+    paused INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, id)
+  );
+`;
+
+/**
+ * Scheduled prompts that ended with their chat's process: Claude Code gives them
+ * back to the chat's next one, where they may not run (`Loops.mayRun`), until `until`.
+ */
+const ENDED_JOBS = `
+  CREATE TABLE IF NOT EXISTS ended_jobs (
+    session_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    until INTEGER NOT NULL,
+    PRIMARY KEY (session_id, id)
+  );
+`;
+
+/**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
  * have run; every statement is also `IF NOT EXISTS` (a function step checks
  * first), so re-running is harmless.
@@ -645,6 +680,9 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   CHAT_TOPICS,
   // Continuing chats after a usage limit (see `ensured`).
   AUTO_RESUMES,
+  // Loops that outlive a restart (see `ensured`).
+  CHAT_LOOPS,
+  ENDED_JOBS,
 ];
 
 /**
@@ -664,6 +702,8 @@ const ensured: string[] = [
   PROCESS_TABLES,
   CHAT_TOPICS,
   AUTO_RESUMES,
+  CHAT_LOOPS,
+  ENDED_JOBS,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */

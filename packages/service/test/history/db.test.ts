@@ -84,19 +84,22 @@ describe('migrations', () => {
     db.close();
   });
 
-  it('creates auto_resumes whichever branch took its step number', () => {
-    const raw = new DatabaseSync(':memory:');
-    migrate(raw);
-    const { user_version: version } = raw.prepare('PRAGMA user_version').get() as {
-      user_version: number;
-    };
-    for (const at of [version - 1, version, version + 1]) {
-      raw.exec(`DROP TABLE auto_resumes; PRAGMA user_version = ${at}`);
+  it.each(['auto_resumes', 'chat_loops', 'ended_jobs'])(
+    'creates %s whichever branch took its step',
+    (table) => {
+      const raw = new DatabaseSync(':memory:');
       migrate(raw);
-      expect(raw.prepare('SELECT COUNT(*) AS n FROM auto_resumes').get()).toEqual({ n: 0 });
-    }
-    raw.close();
-  });
+      const { user_version: version } = raw.prepare('PRAGMA user_version').get() as {
+        user_version: number;
+      };
+      for (const at of [version - 1, version, version + 1]) {
+        raw.exec(`DROP TABLE ${table}; PRAGMA user_version = ${at}`);
+        migrate(raw);
+        expect(raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+      }
+      raw.close();
+    },
+  );
 
   it('on upgrade, notifyOnFinish starts as the stored notifications setting (v1.1)', () => {
     /** A database as v1.1 found it: the first three steps, `notifications` maybe stored. */

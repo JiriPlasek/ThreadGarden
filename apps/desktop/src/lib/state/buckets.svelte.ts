@@ -17,7 +17,9 @@ export const ARCHIVE_OLDER_DAYS = 30;
 
 /** A chat to move: what the dialogs and messages need of its summary. */
 export type BucketTarget = Pick<ChatSummary, 'sessionId' | 'title'> &
-  Partial<Pick<ChatSummary, 'bucket' | 'holdUntil' | 'holdNote' | 'status' | 'runningTasks'>>;
+  Partial<
+    Pick<ChatSummary, 'bucket' | 'holdUntil' | 'holdNote' | 'status' | 'runningTasks' | 'loop'>
+  >;
 
 type Skipped = Result<'chat.setBucket'>['skipped'];
 
@@ -42,6 +44,7 @@ const target = (t: BucketTarget): BucketTarget => ({
   ...(t.holdNote !== undefined ? { holdNote: t.holdNote } : {}),
   ...(t.status !== undefined ? { status: t.status } : {}),
   ...(t.runningTasks !== undefined ? { runningTasks: t.runningTasks } : {}),
+  ...(t.loop !== undefined ? { loop: t.loop } : {}),
 });
 
 export class BucketsState {

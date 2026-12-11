@@ -781,6 +781,37 @@ describe('End session with running background work', () => {
     expect(within(dialog).getByRole('listitem').textContent).toContain('npm run dev');
   });
 
+  it('says that the loop ends, and asks first for an idle chat that only has one', async () => {
+    const withLoop = (status: ChatStatus) => (s: FakeServer) => {
+      endHandler(s);
+      s.handlers['chat.open'] = () => ({
+        summary: summary(SID, { status, live: true, loop: true }),
+        header: {},
+        items: [user('u1', '/loop check CI')],
+        hasMore: false,
+        seq: 1,
+        tasks: status === 'working' ? [shell()] : [],
+      });
+    };
+    const { server, view } = await renderChat({ status: 'idle', configure: withLoop('idle') });
+    await userEvent.click(screen.getByRole('button', { name: 'End session' }));
+    let dialog = await screen.findByRole('alertdialog');
+    expect(server.calls('chat.end')).toHaveLength(0);
+    expect(dialog.textContent).toContain(
+      'This chat has a loop. Ending the session ends it; the chat stays in your history and can be resumed.',
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End anyway' }));
+    await waitFor(() => expect(server.calls('chat.end')).toHaveLength(1));
+    view.unmount();
+
+    await renderChat({ status: 'working', configure: withLoop('working') });
+    await userEvent.click(screen.getByRole('button', { name: 'End session' }));
+    dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain(
+      'Ending stops the current turn, the 1 background task below and its loop;',
+    );
+  });
+
   it('warns about a running command', async () => {
     const run = (over: Partial<ShellRun> = {}): ShellRun => ({
       runId: 'r1',
