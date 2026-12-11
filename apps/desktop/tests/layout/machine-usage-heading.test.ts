@@ -29,8 +29,8 @@ const capable =
     if (percent !== null) s.handlers['machine.stats'] = () => reading(percent);
   };
 
-const heading = async (percent: number | null, m1Status?: 'on' | 'locked') => {
-  const env = await setupTwoMachines({ m1Status, configureRemote: capable(percent) });
+const heading = async (percent: number | null) => {
+  const env = await setupTwoMachines({ configureRemote: capable(percent) });
   apps.push(env.app);
   render(PlacesColumn, { context: env.context });
   return await waitFor(() => screen.getByRole('heading', { name: /ubuntu pc/i }));
@@ -42,7 +42,7 @@ describe('machine heading usage', () => {
     await waitFor(() => expect(h.textContent).toContain('On · RAM 91%'));
     const ram = within(h).getByText(/RAM 91%/);
     expect(ram.className).toContain('text-danger-700');
-    expect(ram.getAttribute('title')).toBe(usageTitle(reading(91), false));
+    expect(ram.parentElement?.getAttribute('title')).toBe(usageTitle(reading(91), false));
   });
 
   it('is amber at 80', async () => {
@@ -62,6 +62,7 @@ describe('machine heading usage', () => {
     apps.push(env.app);
     render(PlacesColumn, { context: env.context });
     const h = await waitFor(() => screen.getByRole('heading', { name: /ubuntu pc/i }));
+    await waitFor(() => expect(within(h).getByText('Needs attention')).toBeTruthy());
     await new Promise((r) => setTimeout(r, 20));
     expect(h.textContent).not.toContain('RAM');
   });

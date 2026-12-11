@@ -96,7 +96,7 @@ const openSettings = async (env: Pick<Env, 'app' | 'context'>) => {
 const updateButton = /^Update to 0\.7\.1/;
 
 describe('Settings → Machines → updating', () => {
-  it("shows This PC · Threadgarden <appVersion> and the machine's version", async () => {
+  it("shows the app version on This PC's row and the machine's version in its detail", async () => {
     const env = await start();
     const card = await openSettings(env);
     // This PC's row in the list carries its version.

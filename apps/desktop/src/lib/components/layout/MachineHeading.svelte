@@ -230,7 +230,7 @@
           title={shown.reason ?? powerTitle}>{shown.label}</span
         >
         {#if usage}
-          <span class={cn(usage.tone)} title={usage.title}>· RAM {usage.percent}%</span>
+          <span title={usage.title}>· <span class={cn(usage.tone)}>RAM {usage.percent}%</span></span>
         {/if}
         {#if shown.reason}
           <span class="sr-only">({shown.reason})</span>

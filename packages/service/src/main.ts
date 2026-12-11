@@ -491,9 +491,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     });
   /** A desktop's own updater looks after a desktop, whatever else is on the machine. */
   const canUpdate = (): boolean => headless && updater.supported();
-  /** This machine's identity; it lives in the database, so there is none without one. */
   /** The Linux distribution, read once at start (only on Linux). */
   const distro = platform === 'linux' ? await readDistro() : undefined;
+  /** This machine's identity; it lives in the database, so there is none without one. */
   const machineOf = (d: Db): MachineInfo => {
     const { id, name } = loadMachineIdentity(d, os.hostname());
     return {
