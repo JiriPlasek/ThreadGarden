@@ -333,6 +333,11 @@ const watch = (scope: MachineScope, deps: AttentionDeps, shared: AttentionShared
     api.on('scheduledSent', (e) => {
       if (!settings.value.notifications) return;
       if (visible(e.sessionId)) return;
+      if (e.auto) {
+        const why = 'the usage limit has reset';
+        say(`${e.title} continues`, [e.projectName, why].filter(Boolean).join(' · '), e.sessionId);
+        return;
+      }
       const text = e.late
         ? `${e.projectName ? `${e.projectName} · ` : ''}sent late: Threadgarden was not running when it was due`
         : e.projectName;

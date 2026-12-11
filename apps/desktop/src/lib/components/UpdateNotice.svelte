@@ -27,7 +27,10 @@
         updates.phase === 'installing'),
   );
   const busy = $derived(updates.phase !== 'available');
-  const pendingSends = $derived(scheduled.items.filter((s) => s.state === 'pending').length);
+  // A chat waiting for its usage limit still continues after the restart.
+  const pendingSends = $derived(
+    scheduled.items.filter((s) => s.state === 'pending' && !s.auto).length,
+  );
 
   const processes = $derived(scopes.local().processes.running.length);
 

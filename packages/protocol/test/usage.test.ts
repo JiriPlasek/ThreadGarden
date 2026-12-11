@@ -118,6 +118,20 @@ describe('v1.3 scheduled sends', () => {
     };
     expect(events.scheduledSent.parse(sent)).toEqual(sent);
   });
+
+  it('automatic ones are marked; every marker is optional, so older peers still fit', () => {
+    const auto = { ...send, auto: true, waiting: true };
+    expect(ScheduledSendSchema.parse(auto)).toEqual(auto);
+    const state = { windows: [], refused: [{ sessionId: 's1', at: 3, canResume: true }] };
+    expect(UsageStateSchema.parse(state)).toEqual(state);
+    const p = methods['scheduled.create'].params;
+    const on = { sessionId: 's', text: 'hi', whenLimitResets: true, auto: true };
+    expect(p.parse(on)).toEqual(on);
+    expect(p.safeParse({ ...on, auto: false }).success).toBe(false);
+    const down = methods['service.shutdown'].params;
+    expect(down.parse({ stopAll: true })).toEqual({ stopAll: true });
+    expect(down.parse({ stopAll: true, quit: true })).toEqual({ stopAll: true, quit: true });
+  });
 });
 
 describe('usage per account (protocol 8)', () => {

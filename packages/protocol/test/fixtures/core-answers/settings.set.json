@@ -9,6 +9,7 @@
       },
       "result": {
         "accent": "teal",
+        "autoResume": true,
         "autoTitles": true,
         "claudePath": null,
         "codeFont": "Fira Code x",

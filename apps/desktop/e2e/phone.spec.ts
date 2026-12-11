@@ -964,3 +964,57 @@ test('the Skills list works by touch on a narrow phone', async ({ page }) => {
   await composer(page).fill('');
   await remoteCall('chat.end', { sessionId: 'session-17' });
 });
+
+test('a chat the limit cut off says when it continues, with Cancel and the setting', async ({
+  page,
+}) => {
+  const continues = /^Usage limit reached — continues (at|tomorrow) \d\d:\d\d$/;
+  const resets = /^Usage limit reached — resets (at|tomorrow) \d\d:\d\d$/;
+  const shots = process.env.THREADGARDEN_E2E_SHOTS;
+  const shoot = async (name: string): Promise<void> => {
+    if (!shots) return;
+    for (const scheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.screenshot({ path: `${shots}/${name}-${scheme}.png`, animations: 'disabled' });
+    }
+  };
+  try {
+    await openPhone(page);
+    await openChat(page, 'session-12');
+    await send(page, 'Use up the limit');
+    await expect(page.getByText(continues)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cancel continuing' })).toBeInViewport();
+    await shoot('phone-notice');
+    await page.getByRole('button', { name: 'Cancel continuing' }).tap();
+    await expect(page.getByText(resets)).toBeVisible();
+    await shoot('phone-notice-cancelled');
+    await page.getByRole('button', { name: 'Continue at reset' }).tap();
+    await expect(page.getByText(continues)).toBeVisible();
+
+    // Ubuntu's own setting, on its card: off takes back what waits.
+    await page.goBack();
+    await page.goBack();
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('button', { name: 'Machines' }).tap();
+    const box = settings.getByRole('checkbox', { name: 'Continue chats after a usage limit' });
+    await expect(box).toBeChecked();
+    await box.scrollIntoViewIfNeeded();
+    await shoot('phone-setting');
+    await box.tap();
+    await expect(box).not.toBeChecked();
+    await expect
+      .poll(async () => {
+        const { items } = await remoteCall<{ items: { sessionId: string }[] }>(
+          'scheduled.list',
+          {},
+        );
+        return items.filter((s) => s.sessionId === 'session-12').length;
+      })
+      .toBe(0);
+  } finally {
+    await remoteCall('settings.set', { autoResume: false });
+    await remoteCall('mock.limitReset', {});
+    await remoteCall('settings.set', { autoResume: true });
+  }
+});

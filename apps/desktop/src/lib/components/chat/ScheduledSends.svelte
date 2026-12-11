@@ -29,7 +29,7 @@
   /** The chat's machine keeps its scheduled messages. */
   const { scheduled, usage } = useScope();
 
-  const items = $derived(scheduled.forChat(sessionId));
+  const items = $derived(scheduled.listOf(sessionId));
   let error = $state<string | null>(null);
   let busy = $state<string | null>(null);
   let retiming = $state<ScheduledSend | null>(null);

@@ -271,13 +271,16 @@ describe('UsageTracker', () => {
     expect(t.isRefused('a')).toBe(true);
   });
 
-  it('the refusal stays after the refused turn and clears when a later turn goes through', () => {
+  it('the refusal stays after the refused turn, and after one without a reply (`/effort`)', () => {
     const t = tracker();
     t.noteRefusal('a');
     expect(t.turnEnded('a')).toBe(true);
     expect(t.isRefused('a')).toBe(true);
     emitted = [];
     expect(t.turnEnded('a')).toBe(false);
+    expect(t.isRefused('a')).toBe(true);
+    expect(emitted).toEqual([]);
+    t.letThrough('a');
     expect(t.isRefused('a')).toBe(false);
     expect(emitted.at(-1)?.refused).toEqual([]);
   });
@@ -480,6 +483,88 @@ describe('UsageTracker', () => {
     ).toBeUndefined();
     const past = { status: 'rejected', rateLimitType: 'five_hour', resetsAt: T0 - 1 };
     expect(limitOf(past)).toBeUndefined();
+  });
+
+  describe('when a chat can go on (resumeAt)', () => {
+    const H = 3_600_000;
+    const rejected = (type: string, resetsAt: number, over = {}) => ({
+      status: 'rejected',
+      rateLimitType: type,
+      resetsAt,
+      ...over,
+    });
+
+    it('the latest full window, but one of a single model only for a chat it refused', () => {
+      const t = tracker();
+      t.observeEvent('opus', rejected('seven_day_opus', T0 + 90 * H));
+      t.observeEvent('a', rejected('five_hour', T0 + 2 * H, { overageStatus: 'rejected' }));
+      expect(t.resumeAt('opus')).toBe(T0 + 90 * H);
+      expect(t.resumeAt('a')).toBe(T0 + 2 * H);
+      t.observeEvent('b', rejected('seven_day', T0 + 50 * H));
+      expect(t.resumeAt('a')).toBe(T0 + 50 * H);
+      now = T0 + 91 * H;
+      expect(t.resumeAt('opus')).toBeUndefined();
+    });
+
+    it('Codex marks every window rejected when one is: only the full ones count', async () => {
+      const t = new UsageTracker({
+        runtime: 'codex',
+        raw: db.raw,
+        now: () => now,
+        emit: () => undefined,
+        timers: realTimers,
+        onError: () => undefined,
+      });
+      const iso = (at: number) => new Date(at).toISOString();
+      t.observeEvent('a', { status: 'rejected', rateLimitType: 'current' });
+      expect(t.byUsageLimit('a')).toBe(true);
+      expect(t.resumeAt('a')).toBeUndefined();
+      await t.refresh(async () => ({
+        rate_limits_available: true,
+        rate_limits: {
+          primary: { utilization: 100, resets_at: iso(T0 + 3 * H), status: 'rejected' },
+          secondary: { utilization: 41, resets_at: iso(T0 + 100 * H), status: 'rejected' },
+        },
+      }));
+      expect(t.resumeAt('a')).toBe(T0 + 3 * H);
+    });
+
+    it("the API's own rate limit is no usage limit", () => {
+      const t = tracker();
+      t.noteRefusal('a');
+      expect(t.isRefused('a')).toBe(true);
+      expect(t.byUsageLimit('a')).toBe(false);
+      t.observeEvent('b', rejected('five_hour', T0 + H));
+      expect(t.byUsageLimit('b')).toBe(true);
+      expect(t.byUsageLimit('c')).toBe(false);
+    });
+
+    it('a refused chat keeps its reset once that passed, until it is refused again', () => {
+      const t = tracker();
+      t.observeEvent('a', rejected('five_hour', T0 + H));
+      now = T0 + H + 1;
+      expect(t.state().refused).toEqual([{ sessionId: 'a', at: T0, resetsAt: T0 + H }]);
+      t.noteRefusal('a');
+      expect(t.state().refused).toEqual([{ sessionId: 'a', at: now }]);
+    });
+
+    it("another account's limits say nothing about this chat", () => {
+      const t = tracker();
+      t.noteAccount({ kind: 'login', email: 'a@example.com' });
+      t.observeEvent('a', rejected('five_hour', T0 + H));
+      t.noteAccount({ kind: 'login', email: 'b@example.com' });
+      expect(t.resumeAt('a')).toBeUndefined();
+      expect(t.state().refused).toEqual([{ sessionId: 'a', at: T0 }]);
+    });
+
+    it('a restored refusal shows as before the restart, and never over a newer one', () => {
+      const t = tracker();
+      t.restoreRefusal({ sessionId: 'a', at: T0 - H, resetsAt: T0 + H });
+      expect(t.state().refused).toEqual([{ sessionId: 'a', at: T0 - H, resetsAt: T0 + H }]);
+      t.noteRefusal('b');
+      t.restoreRefusal({ sessionId: 'b', at: T0 - H });
+      expect(t.state().refused[1]).toEqual({ sessionId: 'b', at: T0 });
+    });
   });
 
   it('a usage reading keeps the event status of the same window, and drops it after a reset', async () => {

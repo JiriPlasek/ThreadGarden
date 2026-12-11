@@ -187,7 +187,8 @@ const carrySends = async (
     return;
   }
   for (const s of items) {
-    if (s.state !== 'pending') continue;
+    // An automatic one stays: what continues the chat after a usage limit is each machine's own.
+    if (s.state !== 'pending' || s.auto) continue;
     try {
       const images =
         s.imageCount > 0 ? (await from.request('scheduled.get', { id: s.id })).images : undefined;

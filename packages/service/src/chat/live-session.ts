@@ -202,8 +202,8 @@ export type LiveSessionDeps = {
    * to change). Must be cheap; a throw is reported.
    */
   onMessage?: (sessionId: string, cwd: string, m: SDKMessage) => void;
-  /** A `result` arrived (every turn end, before `onTurnEnded`). A throw is reported. */
-  onTurnResult?: (sessionId: string) => void;
+  /** A `result` arrived (every turn end, before `onTurnEnded`); `stopped`: the user pressed Stop. A throw is reported. */
+  onTurnResult?: (sessionId: string, stopped: boolean) => void;
   /**
    * A `result` reported the context window's size, for the API model of the
    * last reply when known: remembered so the header can show the context bar
@@ -1727,7 +1727,7 @@ export class LiveSession {
    * (`TaskTracker.endForeground`), so none shows as running forever.
    */
   private resultArrived(): void {
-    this.guard('onTurnResult', () => this.deps.onTurnResult?.(this.id));
+    this.guard('onTurnResult', () => this.deps.onTurnResult?.(this.id, this.interruptRequested));
     this.guard('task tracking', () => {
       if (this.tracker.endForeground()) this.scheduleTasks();
     });

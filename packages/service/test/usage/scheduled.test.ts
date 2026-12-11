@@ -24,7 +24,7 @@ describe('ScheduledSends', () => {
   let late: { sessionId: string; dueAt: number }[];
   let errors: unknown[];
 
-  const make = (resetFor?: (id?: string) => number | undefined) =>
+  const make = (resetFor?: (id?: string) => number | undefined, gate?: Promise<void>) =>
     new ScheduledSends({
       raw: db.raw,
       now: () => Date.now(),
@@ -34,6 +34,7 @@ describe('ScheduledSends', () => {
       },
       emit: (e) => events.push(e),
       send: async (sessionId, text, images) => {
+        await gate;
         if (sendError) throw sendError;
         sent.push({ sessionId, text, images });
       },
@@ -317,5 +318,25 @@ describe('ScheduledSends', () => {
     s.dispose();
     expect(vi.getTimerCount()).toBe(0);
     expect(errors).toEqual([]);
+  });
+
+  it('a chat that fails before the message was handed over is not a chat that stopped on it', async () => {
+    let resumed!: () => void;
+    const gate = new Promise<void>((r) => (resumed = r));
+    const s = make(undefined, gate);
+    s.start();
+    s.create({ sessionId: 'a', text: 'Go on', sendAt: T0 + MIN });
+    await tick(MIN);
+    s.statusChanged('a', 'failed');
+    // Nor is the end of another turn its own.
+    s.turnEnded('a', false);
+    expect(s.list('a')).toMatchObject([{ state: 'sending' }]);
+    await expect(s.sendNow(s.list('a')[0]!.id)).rejects.toMatchObject({ code: 'ALREADY_SENT' });
+    resumed();
+    await tick(0);
+    expect(sent).toHaveLength(1);
+    s.statusChanged('a', 'failed');
+    expect(s.list('a')).toMatchObject([{ state: 'failed', error: CHAT_STOPPED }]);
+    s.dispose();
   });
 });

@@ -114,6 +114,8 @@ export const events = {
     projectName: z.string(),
     late: z.boolean(),
     dueAt: z.number(),
+    /** The service's own, continuing a chat a usage limit cut off. */
+    auto: z.boolean().optional(),
   }),
   // ── v1.4: machines ─────────────────────────────────────────────────────────
   /** Every paired machine (as `machines.list`), after any change; local clients only. */

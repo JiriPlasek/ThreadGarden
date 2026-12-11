@@ -10,7 +10,8 @@
  * tolerated, and a reading that does not look like one is dropped. The latest
  * value per window is kept account-wide (every chat is the same account) and
  * persisted in `threadgarden.db` (`usage_limits`). The tracker also remembers which
- * chats a limit refused, until one of their later turns goes through.
+ * chats a limit refused, until one of their later turns goes through, and for
+ * each of them when the limit that refused it resets (`resumeAt`).
  */
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -252,7 +253,11 @@ export const readingFromUsage = (resp: unknown, now: number): UsageReading | und
 };
 
 /** Reset times this close are the same window (events round to seconds, readings may not). */
-const SAME_RESET_MS = 60_000;
+export const SAME_RESET_MS = 60_000;
+
+/** Windows that limit one model only: they refuse a chat only when they say so for it. */
+const modelWindow = (key: string): boolean =>
+  key === 'seven_day_opus' || key === 'seven_day_sonnet' || key.startsWith('model:');
 
 /**
  * Folds a newer observation of a window into the known one. A reading
@@ -322,6 +327,8 @@ export type UsageTrackerDeps = {
   timers: Timers;
   /** A contained failure; also where failed usage readings are logged. */
   onError: (err: unknown, context: string) => void;
+  /** The chat would continue by itself at the reset if asked (`RefusedChat.canResume`). */
+  canResume?: (sessionId: string) => boolean;
 };
 
 type Account = {
@@ -337,6 +344,8 @@ export class UsageTracker {
   private readonly windows = new Map<string, UsageWindow>();
   private account: Account = {};
   private readonly refused = new Map<string, RefusedChat>();
+  /** The windows that refused each of those chats, as their events said. */
+  private readonly refusedBy = new Map<string, Set<string>>();
   /** Chats a limit refused during the turn now running (decided at its result). */
   private readonly refusedThisTurn = new Set<string>();
   private lastRead = Number.NEGATIVE_INFINITY;
@@ -361,9 +370,11 @@ export class UsageTracker {
         ? {}
         : { rateLimitsAvailable: this.account.rateLimitsAvailable }),
       ...(this.account.account ? { account: this.account.account } : {}),
-      refused: [...this.refused.values()].map((r) =>
-        r.resetsAt === undefined && reset !== undefined ? { ...r, resetsAt: reset } : r,
-      ),
+      refused: [...this.refused.values()].map((r) => ({
+        ...r,
+        ...(r.resetsAt === undefined && reset !== undefined ? { resetsAt: reset } : {}),
+        ...(this.deps.canResume?.(r.sessionId) ? { canResume: true } : {}),
+      })),
     };
   }
 
@@ -404,6 +415,55 @@ export class UsageTracker {
       latest = Math.max(latest ?? 0, w.resetsAt);
     }
     return latest;
+  }
+
+  /**
+   * When the usage limit that refuses `sessionId` resets; undefined when none is
+   * known to. Narrower than `limitResetAt`: a window of one model counts only for
+   * a chat it refused, and overage never does (it carries requests, it limits none).
+   * Codex marks every window rejected when one is, so there only full ones count,
+   * and those of a single model only when no general one is full.
+   */
+  resumeAt(sessionId: string): number | undefined {
+    const now = this.deps.now();
+    const by = this.refusedBy.get(sessionId);
+    const codex = this.deps.runtime === 'codex';
+    let general: number | undefined;
+    let special: number | undefined;
+    for (const w of this.windows.values()) {
+      if (w.status !== 'rejected' || w.resetsAt === undefined || w.resetsAt <= now) continue;
+      if (w.key === 'overage') continue;
+      if (codex) {
+        if ((w.utilization ?? 0) < 100) continue;
+        if (w.key.startsWith('codex:')) special = Math.max(special ?? 0, w.resetsAt);
+        else general = Math.max(general ?? 0, w.resetsAt);
+      } else if (!modelWindow(w.key) || by?.has(w.key)) {
+        general = Math.max(general ?? 0, w.resetsAt);
+      }
+    }
+    return general ?? special;
+  }
+
+  /**
+   * A usage limit is what refused `sessionId`: a window said so in that chat, or one
+   * is known to refuse now. False for the API's own rate limit (the same error, with
+   * no window behind it).
+   */
+  byUsageLimit(sessionId: string): boolean {
+    return (
+      this.refused.has(sessionId) &&
+      (this.refusedBy.has(sessionId) || this.resumeAt(sessionId) !== undefined)
+    );
+  }
+
+  /** At start: a refusal from before the restart that still matters (`AutoResumes`). */
+  restoreRefusal(r: RefusedChat): void {
+    if (!this.refused.has(r.sessionId)) this.refused.set(r.sessionId, r);
+  }
+
+  /** Sends the state again: what `canResume` answers changed. */
+  announce(): void {
+    this.publish();
   }
 
   /**
@@ -461,6 +521,9 @@ export class UsageTracker {
   /** Forgets every window, stored ones too, and the plan facts read for the old account. */
   private dropWindows(): void {
     this.windows.clear();
+    for (const { sessionId, at } of this.refused.values()) {
+      this.refused.set(sessionId, { sessionId, at });
+    }
     delete this.account.subscriptionType;
     delete this.account.rateLimitsAvailable;
     try {
@@ -481,14 +544,20 @@ export class UsageTracker {
   observeEvent(sessionId: string, info: unknown): void {
     const now = this.deps.now();
     let changed = false;
-    for (const w of windowsFromEvent(info, now)) changed = this.put(w) || changed;
-    if (refusesTurn(info)) changed = this.markRefused(sessionId, now) || changed;
-    if (changed) this.publish();
+    const windows = windowsFromEvent(info, now);
+    for (const w of windows) changed = this.put(w) || changed;
+    if (refusesTurn(info)) changed = this.markRefused(sessionId, now, windows[0]?.key) || changed;
+    if (changed) {
+      this.noteResets();
+      this.publish();
+    }
   }
 
   /** An assistant message of `sessionId` carried the API error `rate_limit`. */
   noteRefusal(sessionId: string): void {
-    if (this.markRefused(sessionId, this.deps.now())) this.publish();
+    if (!this.markRefused(sessionId, this.deps.now())) return;
+    this.noteResets();
+    this.publish();
   }
 
   /** A real main-thread response proves this chat can use the API again, even before its result. */
@@ -524,19 +593,26 @@ export class UsageTracker {
 
   private recovered(sessionId: string): void {
     this.refusedThisTurn.delete(sessionId);
-    if (this.refused.delete(sessionId)) this.publish();
+    if (this.clearRefusal(sessionId)) this.publish();
   }
 
   /**
    * A turn of `sessionId` ended (its `result`); true when a usage limit
-   * refused it. A turn that went through clears the chat's limit notice.
+   * refused it. The chat's limit notice goes with Claude's reply (`observeReply`),
+   * not here: a command Claude Code runs itself (`/effort`) ends a turn too, and
+   * asks no limit. Codex has no such commands, and not always a reply to go by.
    */
   turnEnded(sessionId: string): boolean {
     const refused = this.refusedThisTurn.delete(sessionId);
-    if (!refused && this.refused.delete(sessionId)) this.publish();
+    if (!refused && this.deps.runtime === 'codex' && this.clearRefusal(sessionId)) this.publish();
     // A turn used some of the plan: the meter shows how much.
     this.autoRead();
     return refused;
+  }
+
+  /** A message got past the limit of `sessionId`, though no reply says so (another error). */
+  letThrough(sessionId: string): void {
+    if (this.clearRefusal(sessionId)) this.publish();
   }
 
   /**
@@ -632,16 +708,46 @@ export class UsageTracker {
       this.store(ACCOUNT_KEY, account);
       changed = true;
     }
-    if (changed) this.publish();
+    if (changed) {
+      this.noteResets();
+      this.publish();
+    }
   }
 
-  private markRefused(sessionId: string, now: number): boolean {
+  private markRefused(sessionId: string, now: number, by?: string): boolean {
     this.refusedThisTurn.add(sessionId);
     const known = this.refused.get(sessionId);
+    if (by !== undefined) {
+      const keys = this.refusedBy.get(sessionId) ?? new Set<string>();
+      this.refusedBy.set(sessionId, keys.add(by));
+    }
+    // Refused again after the reset it waited for: that time says nothing any more.
+    const lapsed = known?.resetsAt !== undefined && known.resetsAt <= now;
+    const resetsAt = lapsed ? undefined : known?.resetsAt;
     // A repeated refusal moves `at` on (an older reply is no recovery from it), but the
     // UI shows only that the chat is refused: nothing to publish.
-    this.refused.set(sessionId, { ...known, sessionId, at: now });
-    return !known;
+    this.refused.set(sessionId, {
+      sessionId,
+      at: now,
+      ...(resetsAt === undefined ? {} : { resetsAt }),
+    });
+    return !known || lapsed;
+  }
+
+  private clearRefusal(sessionId: string): boolean {
+    this.refusedBy.delete(sessionId);
+    return this.refused.delete(sessionId);
+  }
+
+  /**
+   * Each refused chat keeps the reset it waits for, also once that has passed: the
+   * notice ends then, and doesn't come back without a time at the next change.
+   */
+  private noteResets(): void {
+    for (const r of this.refused.values()) {
+      const resetsAt = this.resumeAt(r.sessionId);
+      if (resetsAt !== undefined) this.refused.set(r.sessionId, { ...r, resetsAt });
+    }
   }
 
   /** Stores a window (always: its observed time moves on); true when what the UI shows changed. */

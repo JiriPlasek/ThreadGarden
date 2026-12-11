@@ -16,6 +16,12 @@ export const clockTime = (ms: number): string => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
+/** When something happens, after its verb: "at 15:00" today, else with the day ("Mon 09:00"). */
+export const atTimeText = (ms: number, now: number): string =>
+  new Date(ms).toDateString() === new Date(now).toDateString()
+    ? `at ${clockTime(ms)}`
+    : formatHoldUntil(ms, now);
+
 /** A span of time, compactly: "less than a minute", "45 min", "2 h 14 min", "3 d 4 h". */
 export const spanText = (ms: number): string => {
   if (ms < MINUTE) return 'less than a minute';

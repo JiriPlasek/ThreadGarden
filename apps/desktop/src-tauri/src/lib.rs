@@ -111,13 +111,14 @@ async fn service_connection() -> Result<(), String> {
 
 /// "Restart service" (spec §4.2): stops the recorded service with all its work
 /// and waits for its process to exit; the UI then calls `service_connection`,
-/// which starts a fresh one. Works for an incompatible service too.
+/// which starts a fresh one. Works for an incompatible service too. `quit`: the
+/// app is quitting completely, and nothing starts a fresh one.
 #[cfg(desktop)]
 #[tauri::command]
-async fn service_stop(app: AppHandle) -> Result<(), String> {
+async fn service_stop(app: AppHandle, quit: bool) -> Result<(), String> {
     let _guard = CONNECT.lock().await;
     let dirs = data_dirs(&app)?;
-    service::stop(&dirs, service::STOP_TIMEOUT, discovery::pid_alive).await
+    service::stop(&dirs, quit, service::STOP_TIMEOUT, discovery::pid_alive).await
 }
 
 #[cfg(desktop)]

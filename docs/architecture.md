@@ -1380,7 +1380,42 @@ Cancel). A failed send (resume blocked, Claude Code missing, the chat crashed
 mid-turn) keeps its error. At start, sends that fell due meanwhile go out
 marked late (a line in the chat and in the notification says so), and one
 that was `sending` when the service stopped is not sent again (it may have
-gone out): it becomes `failed` for the user to check.
+gone out): it becomes `failed` for the user to check. A send is bound to its
+chat's turn and status only once the agent has it (`handed`): while the chat is
+still being resumed, an old `failed` says nothing about it.
+
+**Continuing after a usage limit** (`src/usage/auto-resume.ts`, the
+`auto-resume` capability, no protocol bump; design
+`docs/superpowers/specs/2026-12-10-auto-resume-design.md`). When a usage limit
+refuses a chat's turn, `AutoResumes` schedules "Continue from where you left
+off." for the reset plus 30 s: a scheduled send marked `auto`. A refusal counts
+only with a full window behind it (`byUsageLimit`), and the reset is the one of
+the limits that hold this chat (`resumeAt`), not of another model's weekly
+window. Codex's reset comes from its usage reading. The table `auto_resumes`
+has one row per cut-off chat, from the refusal until a turn goes through:
+`cut_at`, `reset_at` (null while unknown), `after_reset` (the reset it was
+already continued after: the next must be later, so it can't spin), `wanted`
+(0 after Cancel, Stop and the like: for that reset, also when a timer of the
+chat's process is refused again, unless the user writes to the chat) and
+`send_id`. The refusals are restored from it at start, before the sends start;
+a chat put away meanwhile isn't continued. Only a reply of Claude's ends a
+refusal (`observeReply`): a command Claude Code runs itself (`/effort`,
+`/context`) also ends a turn, but asks no limit, so the message waits on, or
+again when the user typed the command. For Codex any turn that wasn't refused
+ends it. Everything the user does with the chat takes the message back: a
+message (it goes first, also when the automatic one is already waiting for the
+chat to resume; if it can't be sent, the automatic one waits again), Stop, Stop all
+work, ending, archiving, putting on hold, deleting or moving it (one taken back
+while its chat is being resumed starts no process),
+a message of their own scheduled for the reset or earlier, the setting
+(`autoResume`, per machine) and **Quit Threadgarden completely**
+(`service.shutdown {quit: true}`; a restart or an update doesn't send `quit`,
+so there it survives). At most 3 (`AUTO_RESUME_AT_ONCE`) continued chats
+work at once per account, in the order they were cut off; the others are marked
+`waiting`, and the next goes when one's turn ends or waits on the user, after
+the limit was looked at again. The user's own sends don't count and don't
+wait. `RefusedChat.canResume` tells the notice to offer **Continue at reset**
+(`scheduled.create {auto: true}`).
 
 **Fork** calls the SDK's `forkSession(id, {upToMessageId})`, which writes a new
 session file next to the original and leaves the original untouched; the

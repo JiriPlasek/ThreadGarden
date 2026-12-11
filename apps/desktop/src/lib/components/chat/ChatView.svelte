@@ -11,7 +11,6 @@
   } from '@threadgarden/protocol';
   import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
   import CheckIcon from '@lucide/svelte/icons/check';
-  import GaugeIcon from '@lucide/svelte/icons/gauge';
   import HandIcon from '@lucide/svelte/icons/hand';
   import ServerIcon from '@lucide/svelte/icons/server';
   import SquareIcon from '@lucide/svelte/icons/square';
@@ -24,7 +23,7 @@
   import Composer from '#lib/components/composer/Composer.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
   import { imageCountText } from '#lib/format/images.js';
-  import { agoText, clockTime, sendTimeText } from '#lib/format/usage.js';
+  import { agoText, sendTimeText } from '#lib/format/usage.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { retryOldCopy } from '#lib/move/move-chat.svelte.js';
   import { isThreadgardenNote } from '#lib/move/note.js';
@@ -92,6 +91,7 @@
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
+  import LimitNotice from './LimitNotice.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
   import { setChatActions, type RequestActions } from './context';
   import { locate, setChatFiles, type OpenTarget } from './files-context';
@@ -155,15 +155,7 @@
   let { ref }: { ref: ChatRef } = $props();
 
   const app = useApp();
-  const {
-    tabs,
-    settings,
-    usageAccounts,
-    machines,
-    interaction: appInteraction,
-    away,
-    workspaces,
-  } = app;
+  const { tabs, settings, machines, interaction: appInteraction, away, workspaces } = app;
   /** The chat's machine (`ChatPane` shows it inside that machine's scope). */
   const scope = useScope();
   const { chats, interaction, scheduled } = scope;
@@ -1837,24 +1829,7 @@
               >
             </div>
           {/if}
-          {#if refusal}
-            <div
-              class="flex items-center gap-2 rounded-md bg-red-500/10 px-3 py-1 text-xs text-red-900 dark:text-red-200"
-              role="status"
-            >
-              <GaugeIcon class="size-4 shrink-0" aria-hidden="true" />
-              <span class="flex-1"
-                >Usage limit reached{refusal.resetsAt !== undefined
-                  ? ` — resets at ${clockTime(refusal.resetsAt)}`
-                  : ''}</span
-              >
-              <button
-                type="button"
-                class="font-medium underline-offset-2 hover:underline"
-                onclick={() => usageAccounts.open()}>Usage</button
-              >
-            </div>
-          {/if}
+          <LimitNotice {sessionId} />
           <ScheduledSends
             {sessionId}
             editingId={editingSend?.id}

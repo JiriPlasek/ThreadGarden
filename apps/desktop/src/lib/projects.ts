@@ -3,6 +3,7 @@
  * calls on one machine's client, so components and tests need not know the wire shape.
  */
 import {
+  AUTO_RESUME_CAPABILITY,
   CLAUDE_LOGIN_CAPABILITY,
   CONTINUATION_CAPABILITY,
   CODEX_FORK_CAPABILITY,
@@ -61,6 +62,10 @@ export const supportsMcp = (m: MachineEntry | undefined): boolean =>
 /** The machine's service can add and remove MCP servers (not only list them). */
 export const supportsMcpConfig = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(MCP_CONFIG_CAPABILITY);
+
+/** The machine's service continues chats by itself after a usage limit (`autoResume`). */
+export const supportsAutoResume = (m: MachineEntry | null | undefined): boolean =>
+  !!m?.info?.capabilities.includes(AUTO_RESUME_CAPABILITY);
 
 /** The machine's service can sign in to Claude and out of it (`/login`, `/logout`). */
 export const supportsClaudeLogin = (m: MachineEntry | undefined): boolean =>

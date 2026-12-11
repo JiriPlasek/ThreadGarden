@@ -281,6 +281,11 @@ const settingsFields = {
    * watches, so it is off unless the user turns it on.
    */
   promptSuggestions: z.boolean(),
+  /**
+   * Continue chats after a usage limit: a chat whose turn a limit refused is sent
+   * `AUTO_RESUME_TEXT` once the limit resets. Off removes the ones waiting.
+   */
+  autoResume: z.boolean(),
   // ── v1.3 E: appearance ──
   /** Drives the primary, ring and selection colours in both themes. */
   accent: z.enum(ACCENTS),
@@ -313,6 +318,7 @@ export const SettingsSchema = z.object({
   // ── v1.2 C1: chat titles ──
   autoTitles: settingsFields.autoTitles.default(true),
   promptSuggestions: settingsFields.promptSuggestions.default(false),
+  autoResume: settingsFields.autoResume.default(true),
   // ── v1.3 E: appearance ──
   // Read leniently (`.catch`): a stored value this build does not know (a newer
   // accent, a corrupt row) reads as the default instead of failing the object.

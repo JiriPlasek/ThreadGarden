@@ -72,12 +72,13 @@ export const serviceConnection = async (): Promise<ServiceConnection> =>
 /**
  * Stops the running service with all its work and resolves once its process
  * has exited ("Restart service", spec §4.2); `serviceConnection()` then starts
- * a fresh one. Works for a service of another protocol version too. A no-op in
+ * a fresh one. Works for a service of another protocol version too. `quit`: for good, so
+ * nothing waits to continue at the next start. A no-op in
  * a browser (the mock service is not restarted).
  */
-export const stopService = async (): Promise<void> => {
+export const stopService = async (o: { quit?: boolean } = {}): Promise<void> => {
   // The phone's core is part of the app: there's no service to stop.
-  if (desktopTauri) await invoke('service_stop');
+  if (desktopTauri) await invoke('service_stop', { quit: o.quit === true });
 };
 
 let browserApiKey: string | null = null;

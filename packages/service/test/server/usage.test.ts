@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LATE_NOTE, startService, type ServiceHandle, type StartOptions } from '../../src/main.js';
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
-import { result, sdk, settle } from '../chat/live-helpers.js';
+import { assistantText, result, sdk, settle } from '../chat/live-helpers.js';
 import { eventually } from '../e2e/ws-client.js';
 
 let dir: string;
@@ -164,6 +164,7 @@ describe('usage and scheduled sends (service)', () => {
     ]);
     await ok('chat.send', { sessionId: 'h1', text: 'again' });
     fake.emit(rateLimit({ status: 'allowed', rateLimitType: 'five_hour', resetsAt }));
+    fake.emit(assistantText('a2', 'On it.'));
     fake.emit(result('r2'));
     await settle();
     expect((await ok<UsageState>('usage.get', {})).refused).toEqual([]);

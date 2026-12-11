@@ -3,6 +3,7 @@
  * `usage.get` and `scheduled.*`. The state lives in `UsageTracker` and
  * `ScheduledSends` (`usage/`); this only maps requests onto them.
  */
+import type { AutoResumes } from '../../usage/auto-resume.js';
 import type { ScheduledSends } from '../../usage/scheduled.js';
 import type { UsageTracker } from '../../usage/usage.js';
 import type { Router } from '../router.js';
@@ -10,6 +11,7 @@ import type { Router } from '../router.js';
 export type UsageHandlerDeps = {
   usage: UsageTracker;
   scheduled: ScheduledSends;
+  resumes: Pick<AutoResumes, 'turnOn'>;
   /** The usage reading of a running chat, when one runs (never starts a process). */
   reader: () => (() => Promise<unknown>) | undefined;
   codexUsage?: UsageTracker;
@@ -31,7 +33,9 @@ export const registerUsageHandlers = (router: Router, deps: UsageHandlerDeps): v
     };
   });
 
-  router.register('scheduled.create', async (p) => scheduled.create(p));
+  router.register('scheduled.create', async (p) =>
+    p.auto === true ? deps.resumes.turnOn(p.sessionId) : scheduled.create(p),
+  );
   router.register('scheduled.list', async (p) => ({ items: scheduled.list(p.sessionId) }));
   router.register('scheduled.get', async (p) => scheduled.get(p.id));
   router.register('scheduled.update', async (p) => scheduled.update(p));
