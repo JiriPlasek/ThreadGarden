@@ -34,6 +34,7 @@ export class MachineStatsSampler {
   private readonly sources: StatsSources;
   private readonly now: () => number;
   private readonly intervalMs: number;
+  private readonly onError: (err: unknown) => void;
   private timer: NodeJS.Timeout | null = null;
   private baseline: CpuTimes | null = null;
   private last: MachineStats | null = null;
@@ -44,6 +45,7 @@ export class MachineStatsSampler {
     sources?: Partial<StatsSources>;
     now?: () => number;
     intervalMs?: number;
+    onError?: (err: unknown) => void;
   }) {
     this.emit = opts.emit;
     this.active = opts.active;
@@ -58,11 +60,14 @@ export class MachineStatsSampler {
     };
     this.now = opts.now ?? Date.now;
     this.intervalMs = opts.intervalMs ?? STATS_INTERVAL_MS;
+    this.onError = opts.onError ?? (() => {});
   }
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.tick(), this.intervalMs);
+    this.timer = setInterval(() => {
+      this.tick().catch(this.onError);
+    }, this.intervalMs);
     this.timer.unref();
   }
 

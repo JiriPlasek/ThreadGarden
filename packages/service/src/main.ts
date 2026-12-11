@@ -25,6 +25,7 @@ import {
   TITLE_SUGGEST_CAPABILITY,
   PROTOCOL_VERSION,
   UPDATE_CAPABILITY,
+  MACHINE_STATS_CAPABILITY,
   draftWithReturned,
   type ChatStatus,
   type EventMsg,
@@ -113,6 +114,9 @@ import { IdleMonitor } from './power/idle.js';
 import { ShutdownSequence } from './power/shutdown.js';
 import { PowerStore } from './power/store.js';
 import { detectWsl, windowsHost } from './power/windows-host.js';
+import { registerMachineStatsHandlers } from './server/handlers/machine-stats.js';
+import { MachineStatsSampler } from './machine/stats.js';
+import { readDistro } from './machine/distro.js';
 import { registerUpdateHandlers } from './server/handlers/update.js';
 import { registerUsageHandlers } from './server/handlers/usage.js';
 import { LatestRelease, type Fetch } from './update/github.js';
@@ -488,6 +492,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   /** A desktop's own updater looks after a desktop, whatever else is on the machine. */
   const canUpdate = (): boolean => headless && updater.supported();
   /** This machine's identity; it lives in the database, so there is none without one. */
+  /** The Linux distribution, read once at start (only on Linux). */
+  const distro = platform === 'linux' ? await readDistro() : undefined;
   const machineOf = (d: Db): MachineInfo => {
     const { id, name } = loadMachineIdentity(d, os.hostname());
     return {
@@ -517,6 +523,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...filesCapability,
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
+            MACHINE_STATS_CAPABILITY,
           ]
         : [
             ...CAPABILITIES,
@@ -531,7 +538,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...(processes ? [PROCESSES_CAPABILITY] : []),
             ...titleCapability,
             ...filesCapability,
+            MACHINE_STATS_CAPABILITY,
           ],
+      ...(distro ? { distro } : {}),
       // The platform stays linux, as its paths are; the app shows it as Windows (WSL).
       ...(wsl ? { host: 'wsl' as const } : {}),
     };
@@ -542,6 +551,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     updater,
     supported: canUpdate,
   });
+  const broadcastRef: { fn: (e: EventMsg) => void } = { fn: () => {} };
+  const statsSampler = new MachineStatsSampler({
+    active: () => localClients + remoteClients > 0,
+    emit: (s) => broadcastRef.fn({ event: 'machine.stats', data: s }),
+    onError: (err) => log.error(`machine stats: ${errorText(err)}`),
+  });
+  registerMachineStatsHandlers(router, { sampler: statsSampler });
   router.register('hello', async (p, ctx) => {
     // A device socket may want only some events (the phone's alert links).
     ctx.setEvents?.(p.events);
@@ -552,7 +568,6 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     };
   });
 
-  const broadcastRef: { fn: (e: EventMsg) => void } = { fn: () => {} };
   /** v1.2: runs once the catalog exists (the poller is created before it). */
   const bucketsRef: { onExternals: () => void } = { onExternals: () => {} };
   const claude: { current: ClaudeStatus | undefined } = { current: opts.claude };
@@ -1958,12 +1973,14 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       local.broadcast(e);
       remote?.broadcast(e);
     };
+    statsSampler.start();
     startedAt = clock();
     await writeOwnDiscovery(local.port);
     // Clients can connect now; `claude` is found in the background (§8 cold start).
     if (!claude.current && opts.locateClaude) void relocate();
   } catch (err) {
     // Before the database: their runs' ends are recorded in it.
+    await step('machine stats', () => statsSampler.stop());
     await step('processes', () => processes?.close());
     await step('away', () => away?.close());
     await step('moves', () => moveHandlers?.close());
@@ -2075,6 +2092,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       try {
         clearTimer(timer);
         stopFastFollow();
+        await step('machine stats', () => statsSampler.stop());
         await step('scheduled sends', () => scheduled?.dispose());
         await step('loops', () => loops?.dispose());
         // Its links close, and the rows going out wait for the next run.

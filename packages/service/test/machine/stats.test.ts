@@ -86,4 +86,21 @@ describe('MachineStatsSampler', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(emit).toHaveBeenCalledTimes(1);
   });
+
+  it('a failing tick goes to onError', async () => {
+    const onError = vi.fn();
+    const boom = new Error('boom');
+    const sampler = new MachineStatsSampler({
+      emit: () => {
+        throw boom;
+      },
+      active: () => true,
+      sources: sources(),
+      onError,
+    });
+    sampler.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    sampler.stop();
+    expect(onError).toHaveBeenCalledWith(boom);
+  });
 });
