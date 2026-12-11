@@ -117,6 +117,10 @@
           <span>· {machineUpdates.latest} available</span>
         {/if}
       </p>
+    {:else}
+      <p class="text-muted-foreground text-xs">
+        Not reached yet: its version shows once it connects.
+      </p>
     {/if}
     <MachineUpdate machine={m} />
   {:else if t === 'chats'}

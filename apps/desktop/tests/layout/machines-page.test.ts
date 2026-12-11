@@ -132,6 +132,20 @@ describe('Settings → Machines: the list', () => {
     expect(row.textContent).not.toContain('Disk');
   });
 
+  it("a row's description includes its usage figures", async () => {
+    const { option } = await open();
+    const row = await waitFor(() => {
+      const r = option(/^Ubuntu PC/);
+      within(r).getByRole('meter', { name: 'Ubuntu PC memory used' });
+      return r;
+    });
+    const text = (row.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .map((id) => document.getElementById(id)?.textContent ?? '')
+      .join(' ');
+    expect(text).toContain('RAM 91%');
+  });
+
   it('arrow keys move the selection', async () => {
     const { section, option } = await open();
     option(/^This PC/).focus();
@@ -186,6 +200,68 @@ describe('Settings → Machines: the list', () => {
     expect(tab.id).toBe(`machine-${M1}-tab-connection`);
     expect(panel.id).toBe(`machine-${M1}-panel`);
     expect(tab.getAttribute('aria-controls')).toBe(panel.id);
+  });
+
+  it('a paired machine that never connected says its version is not known yet', async () => {
+    const env = await setupTwoMachines({
+      waitForOn: false,
+      configureRemote: (s) => (s.refuse = true),
+    });
+    apps.push(env.app);
+    render(SettingsDialog, { context: env.context });
+    env.app.interaction.settingsOpen = true;
+    const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    await showCategory(dialog, 'Machines');
+    const section = within(dialog).getByRole('region', { name: 'Machines' });
+    const detail = await selectMachine(section, 'Ubuntu PC');
+    await showTab(detail, 'Updates');
+    const panel = within(detail).getByRole('tabpanel', { name: 'Updates' });
+    expect(
+      within(panel).getByText('Not reached yet: its version shows once it connects.'),
+    ).toBeTruthy();
+  });
+
+  it('falls back to Connection when the open tab goes away', async () => {
+    const CONFIG: PowerConfig = {
+      kind: 'tasmota-zigbee',
+      address: '192.168.1.9',
+      device: 'PC_plug',
+      offWatts: 5,
+      minOffSeconds: 90,
+      measured: { running: null, standby: null },
+    };
+    const env = await setupTwoMachines({
+      m1Capabilities: ['remote', POWER_CAPABILITY],
+      configure: (s) => {
+        s.handlers['power.list'] = () => [{ machineId: M1, config: CONFIG }];
+        s.handlers['power.reading'] = () => ({ on: true, watts: 47, at: Date.now() });
+      },
+    });
+    const section = await (async () => {
+      apps.push(env.app);
+      render(SettingsDialog, { context: env.context });
+      env.app.interaction.settingsOpen = true;
+      const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+      await showCategory(dialog, 'Machines');
+      return within(dialog).getByRole('region', { name: 'Machines' });
+    })();
+    const detail = await selectMachine(section, 'Ubuntu PC');
+    await showTab(detail, 'Power');
+    expect(within(detail).getByRole('tab', { name: 'Power' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    // It reconnects and its hello no longer has power control.
+    const hello = env.remote.handlers.hello!;
+    env.remote.handlers.hello = (p) => {
+      const h = hello(p) as { machine: MachineInfo };
+      return { ...h, machine: { ...h.machine, capabilities: ['remote'] } };
+    };
+    env.remote.drop();
+    await waitFor(() => expect(within(detail).queryByRole('tab', { name: 'Power' })).toBeNull());
+    expect(
+      within(detail).getByRole('tab', { name: 'Connection' }).getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(within(detail).getByRole('tabpanel', { name: 'Connection' })).toBeTruthy();
   });
 
   it('removing the selected machine selects This PC', async () => {

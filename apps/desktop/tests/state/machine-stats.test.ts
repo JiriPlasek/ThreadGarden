@@ -76,4 +76,28 @@ describe('MachineStatsState', () => {
     await env.app.machines.remove(M1);
     expect(env.app.machineStats.reading(M1)).toBeNull();
   });
+
+  it('ignores a malformed reading, from the event and from the answer', async () => {
+    const env = await setupTwoMachines({ configureRemote: capable });
+    apps.push(env.app);
+    await vi.waitFor(() => expect(env.app.machineStats.reading(M1)).toEqual(reading(4)));
+    const broken: Partial<MachineStats> = { ...reading(9) };
+    delete broken.memory;
+    env.remote.push('machine.stats', broken);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(env.app.machineStats.reading(M1)).toEqual(reading(4));
+  });
+
+  it('keeps no reading when the first answer is malformed', async () => {
+    const env = await setupTwoMachines({
+      configureRemote: (s) => {
+        advertise(s, 'machine-stats');
+        s.handlers['machine.stats'] = () => ({ at: 1 });
+      },
+    });
+    apps.push(env.app);
+    await vi.waitFor(() => expect(env.remote.calls('machine.stats')).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(env.app.machineStats.reading(M1)).toBeNull();
+  });
 });

@@ -179,4 +179,15 @@ describe("the phone's Machines: a list, then each machine's page", () => {
       expect(within(dialog).getByRole('list', { name: 'Settings categories' })).toBeTruthy(),
     );
   });
+
+  it("leaving Machines with Settings' own back and returning shows the list, not the last page", async () => {
+    const { dialog, section, list, row } = await openMachines();
+    await userEvent.click(row('Ubuntu PC'));
+    within(section).getByRole('group', { name: 'Ubuntu PC' });
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Back to settings' }));
+    await showCategory(dialog, 'Machines');
+    expect(list()).toBeTruthy();
+    expect(within(section).queryByRole('group', { name: 'Ubuntu PC' })).toBeNull();
+  });
 });

@@ -33,11 +33,14 @@
   let {
     onStartAtSignIn,
     startOnLogin = false,
+    active = true,
   }: {
     /** Start at sign-in was turned on from Let my phone connect (the dialog's form follows). */
     onStartAtSignIn?: () => void;
     /** The dialog's form has Start on login ticked, saved or not (Let my phone connect's offer). */
     startOnLogin?: boolean;
+    /** The page is the one showing: Settings keeps every page mounted, so leaving it is told here. */
+    active?: boolean;
   } = $props();
 
   const { machines, interaction } = useApp();
@@ -55,6 +58,13 @@
     listed.find((m) => m.id === chosen) ?? (isPhone ? null : (listed[0] ?? null)),
   );
   let tab = $state<MachineTab>('connection');
+
+  // Leaving Machines (another category, or the dialog closing) on the phone: coming back shows the list.
+  let wasActive = true;
+  $effect(() => {
+    if (wasActive && !active && isPhone) chosen = null;
+    wasActive = active;
+  });
 
   /** The phone's Back from a machine's page: the list again, with the focus on the row just left. */
   const backToList = (): void => {

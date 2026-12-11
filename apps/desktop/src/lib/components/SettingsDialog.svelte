@@ -329,6 +329,7 @@
           {:else if c.id === 'machines'}
             <MachinesSettings
               bind:this={machinesPage}
+              active={interaction.settingsOpen && selected === 'machines'}
               onStartAtSignIn={() => (form.startOnLogin = true)}
               startOnLogin={form.startOnLogin}
             />

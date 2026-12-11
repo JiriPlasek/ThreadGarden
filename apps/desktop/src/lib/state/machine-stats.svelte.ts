@@ -3,7 +3,11 @@
  * when its link opens, then kept by the `machine.stats` event its service pushes.
  * A reading is dropped when the link goes, so a machine that is away shows none.
  */
-import { MACHINE_STATS_CAPABILITY, type MachineStats } from '@threadgarden/protocol';
+import {
+  MACHINE_STATS_CAPABILITY,
+  MachineStatsSchema,
+  type MachineStats,
+} from '@threadgarden/protocol';
 import type { ServiceClient } from '../service/client';
 import { quietly } from './api';
 import type { MachineEntry, MachinesState } from './machines.svelte';
@@ -48,9 +52,11 @@ export class MachineStatsState {
   /** `key` names the follow; `idOf` is the machine's id now (null: not known yet). */
   private follow = (key: string, client: ServiceClient, idOf: () => string | null): void => {
     if (this.followed.has(key)) return;
-    const keep = (s: MachineStats): void => {
+    // What a service sends is checked: a malformed reading is ignored.
+    const keep = (s: unknown): void => {
+      const p = MachineStatsSchema.safeParse(s);
       const id = idOf();
-      if (id !== null) this.readings[id] = s;
+      if (p.success && id !== null) this.readings[id] = p.data;
     };
     const drop = (): void => {
       const id = idOf();

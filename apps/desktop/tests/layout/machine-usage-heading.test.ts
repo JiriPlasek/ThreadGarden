@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import PlacesColumn from '../../src/lib/components/layout/PlacesColumn.svelte';
 import { usageTitle } from '../../src/lib/format/machine-usage';
 import type { AppState } from '../../src/lib/state/context';
-import { advertise, setupTwoMachines } from './harness';
+import { advertise, M1, setupTwoMachines } from './harness';
 import type { FakeServer } from '../service/fake-ws';
 
 const GB = 1024 ** 3;
@@ -57,13 +57,16 @@ describe('machine heading usage', () => {
     expect(h.textContent).not.toContain('RAM');
   });
 
-  it("shows nothing extra while the machine isn't On", async () => {
-    const env = await setupTwoMachines({ m1Status: 'locked', configureRemote: capable(95) });
+  it("shows nothing extra while the machine isn't On, even with a reading and an open link", async () => {
+    const env = await setupTwoMachines({ configureRemote: capable(95) });
     apps.push(env.app);
     render(PlacesColumn, { context: env.context });
     const h = await waitFor(() => screen.getByRole('heading', { name: /ubuntu pc/i }));
-    await waitFor(() => expect(within(h).getByText('Needs attention')).toBeTruthy());
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => expect(h.textContent).toContain('On · RAM 95%'));
+    expect(env.app.machineStats.reading(M1)).not.toBeNull();
+    env.app.machines.deriveWith((id, link) => (id === M1 ? 'off' : link));
+    await waitFor(() => expect(within(h).getByText('Off')).toBeTruthy());
+    expect(env.app.machineStats.reading(M1)).not.toBeNull();
     expect(h.textContent).not.toContain('RAM');
   });
 });

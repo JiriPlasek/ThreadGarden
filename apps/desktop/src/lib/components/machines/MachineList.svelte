@@ -155,7 +155,7 @@
         role="option"
         aria-selected={isSelected}
         aria-labelledby="{machineRowId(m.id)}-name"
-        aria-describedby="{machineRowId(m.id)}-about"
+        aria-describedby="{machineRowId(m.id)}-about {machineRowId(m.id)}-usage"
         tabindex={isSelected || (selected === null && m === items[0]) ? 0 : -1}
         class={cn(
           'flex cursor-default flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2 outline-none',
@@ -172,7 +172,9 @@
           >
           {@render about(m, shown)}
         </div>
-        {@render usage(m, 'w-60 shrink-0 max-sm:w-full')}
+        <span id="{machineRowId(m.id)}-usage" class="contents">
+          {@render usage(m, 'w-60 shrink-0 max-sm:w-full')}
+        </span>
       </div>
     {/each}
   </div>
