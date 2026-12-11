@@ -71,7 +71,7 @@ export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps
   );
 
   router.register('sessions.summaries', async (p) => ({
-    items: catalog.summaries(p.sessionIds),
+    items: catalog.summaries(p.sessionIds).map((s) => catalog.withCost(s)),
   }));
 
   router.register('search.quick', async (p) => ({ items: quickSearch(p.query, p.limit) }));

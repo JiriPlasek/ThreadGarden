@@ -745,7 +745,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     }
     const v = await view(p.sessionId);
     // Read after the view so a status change during the history read is reflected.
-    const summary = catalog.summary(p.sessionId)!;
+    const summary = catalog.withCost(catalog.summary(p.sessionId)!);
     const shell = host.get(p.sessionId)?.command();
     const n = Math.max(0, Math.floor(p.tail));
     const items = onWire(n === 0 ? [] : v.items.slice(-n));

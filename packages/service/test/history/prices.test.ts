@@ -17,6 +17,15 @@ describe('priceOf', () => {
     });
   });
 
+  it('gpt-5.6-sol at its current price', () => {
+    expect(priceOf('gpt-5.6-sol')).toEqual({
+      input: 5,
+      output: 30,
+      cacheWrite: 6.25,
+      cacheRead: 0.5,
+    });
+  });
+
   it('dated ids', () => {
     expect(priceOf('claude-sonnet-4-5-20250929')).toEqual(priceOf('claude-sonnet-4-5'));
     expect(priceOf('claude-sonnet-4-5')).toBeDefined();
@@ -55,6 +64,19 @@ describe('costOf', () => {
         cacheCreation: 2_000_000,
       }),
     ).toBeCloseTo(4 + 20 + 2 + 10, 10);
+  });
+
+  it('prices 1-hour cache writes at twice the input price', () => {
+    const tokens = { input: 0, output: 0, cacheRead: 0, cacheCreation: 3_000_000 };
+    expect(costOf('claude-opus-5-5', { ...tokens, cacheCreation1h: 2_000_000 })).toBeCloseTo(
+      1 * 5 + 2 * 8,
+      10,
+    );
+    // Never more of them than there are writes.
+    expect(costOf('claude-opus-5-5', { ...tokens, cacheCreation1h: 9_000_000 })).toBeCloseTo(
+      24,
+      10,
+    );
   });
 
   it('is undefined for a model without a price', () => {

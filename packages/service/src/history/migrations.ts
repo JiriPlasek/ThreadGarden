@@ -148,6 +148,66 @@ export const ensureStatsTotals = (db: DatabaseSync): void => {
 };
 
 /**
+ * Tokens of every reply of a chat, its subagents' included.
+ *
+ * `stats_replies`: each API reply by its message id, so a reply met in two
+ * reads (or in two transcripts of the chat) counts once, and one a later read
+ * no longer gives (it came before a compaction) stays. `stats_days` has their
+ * sums. `stats_subagents`: the state (`revision`) each subagent transcript was
+ * last read in, so an unchanged one is not read again; the row with the agent
+ * id `''` is the main conversation's first message then (a compaction changes it).
+ *
+ * The 1-hour cache writes get a column of their own (they cost more). Triggers
+ * keep their sum in `stats_all_days`, not `Db.sumDays`: an older Threadgarden
+ * run on this database rewrites `stats_days` without knowing the column, and
+ * the sum must lose those rows' share then too.
+ *
+ * Run as a step and at every open, for the reason given at `ensured`.
+ */
+export const ensureReplyStats = (db: DatabaseSync): void => {
+  for (const table of ['stats_days', 'stats_all_days']) {
+    const columns = db.prepare(`PRAGMA table_info('${table}')`).all();
+    if (columns.length === 0) return;
+    if (columns.some((c) => c.name === 'cache_creation_1h_tokens')) continue;
+    db.exec(`ALTER TABLE ${table} ADD COLUMN cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0`);
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stats_replies (
+      session_id TEXT NOT NULL,
+      reply_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      model TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL,
+      output_tokens INTEGER NOT NULL,
+      cache_read_tokens INTEGER NOT NULL,
+      cache_creation_tokens INTEGER NOT NULL,
+      cache_creation_1h_tokens INTEGER NOT NULL,
+      PRIMARY KEY (session_id, reply_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS stats_subagents (
+      session_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      read_at INTEGER NOT NULL,
+      PRIMARY KEY (session_id, agent_id)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS stats_days_1h_insert AFTER INSERT ON stats_days
+    WHEN NEW.cache_creation_1h_tokens <> 0 BEGIN
+      INSERT INTO stats_all_days (day, model, cache_creation_1h_tokens)
+      VALUES (NEW.day, NEW.model, NEW.cache_creation_1h_tokens)
+      ON CONFLICT(day, model) DO UPDATE SET
+        cache_creation_1h_tokens = cache_creation_1h_tokens + excluded.cache_creation_1h_tokens;
+    END;
+    CREATE TRIGGER IF NOT EXISTS stats_days_1h_delete AFTER DELETE ON stats_days
+    WHEN OLD.cache_creation_1h_tokens <> 0 BEGIN
+      UPDATE stats_all_days
+      SET cache_creation_1h_tokens = cache_creation_1h_tokens - OLD.cache_creation_1h_tokens
+      WHERE day = OLD.day AND model = OLD.model;
+    END;
+  `);
+};
+
+/**
  * Moving a chat: the imports this machine committed, so a commit asked again
  * after a lost answer and a restart is answered as committed (`MoveImports`).
  * Rows go after an hour (`MOVE_RECENT_MS`).
@@ -540,6 +600,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   FILE_TABLES,
   // Processes: saved commands and kept runs (see `ensured`).
   PROCESS_TABLES,
+  // Tokens of every reply, subagents' included (`ensureReplyStats`; also run at every open).
+  ensureReplyStats,
 ];
 
 /**

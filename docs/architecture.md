@@ -582,7 +582,10 @@ become `unknown` items carrying the raw JSON, so a newer Claude Code degrades
 to a generic rendering instead of breaking. A chat moved here from another
 machine is read through the same SDK calls, given Threadgarden's own session
 store (`{ dir, sessionStore }`) instead of the local transcripts
-([Moving a chat](#moving-a-chat)).
+([Moving a chat](#moving-a-chat)). Token totals also need the subagents'
+transcripts and what a compaction left behind: the SDK reads those too, in the
+background (*Tokens of every reply* under Analytics), and Threadgarden itself
+looks only at the sizes and times of the subagents' files.
 
 **Watcher.** The service watches `<config>/projects` recursively for
 file-system events and maps event names of the form
@@ -959,21 +962,17 @@ while running and for 15 seconds afterwards. Naming never sends a message to
 or resumes the source conversation, so it does not change that conversation's
 prompt cache. The isolated request has its own inference cost and may be uncached.
 
-**Analytics** (v1.3). Statistics come from the same `getSessionMessages`
+**Analytics** (v1.3). Most statistics come from the same `getSessionMessages`
 walk that indexes a session's text (`src/history/stats.ts`), so they cost
-no extra read and no transcript parsing: per local calendar day and model,
-user and assistant messages of the main conversation and the input, output,
-cache-read and cache-creation tokens of assistant `message.usage` (Claude
-Code writes one entry per content block, each repeating the API message's
-id and usage, so a message id counts once, with its last usage); tool calls
-by name and Agent/Task calls by `input.subagent_type` (tool-use ids count
-once); messages per day and hour; and the first and last message time.
-`getSessionMessages` returns the main conversation only (a subagent's own
-replies are in a transcript of their own), so subagents' tokens, tool calls
-and messages are not in these figures. Tool results, `isMeta`/compaction
+no extra read: per local calendar day and model, user and assistant messages
+of the main conversation; tool calls by name and Agent/Task calls by
+`input.subagent_type` (tool-use ids count once); messages per day and hour;
+and the first and last message time. That walk gives the main conversation
+from its last compaction on, so messages and tool calls before it, and
+subagents' own, are not in these figures. Tokens are gathered apart, from
+every reply (*Tokens of every reply*, below). Tool results, `isMeta`/compaction
 entries, subagent prompts and CLI envelopes other than typed commands are
-not user messages; replies of
-the `<synthetic>` model are skipped. Unknown shapes count as absent. A
+not user messages; replies of the `<synthetic>` model are skipped. Unknown shapes count as absent. A
 message without a timestamp takes the previous one's, else the session's
 creation time. The rows live in Threadgarden's `stats_sessions` (per-session
 totals and a `version`), `stats_days`, `stats_hours`, `stats_tools` and
@@ -987,16 +986,67 @@ written) is what the chat lists show beside a chat's age
 over every chat that never show it (the catalog's corpus, analytics titles)
 leave it out.
 
-Sessions indexed before statistics existed (`version` missing or older
-than `STATS_VERSION`) are *backfilled*: after a full sync the indexer
-reads them again through the SDK, four per turn of its serial queue
-(refreshes of changed chats run between turns) with the usual event-loop
-yields between slices of 100 messages, and writes only statistics; the
-full-text index is left alone. Chats mid-turn wait for their next index; a
-session that cannot be read is skipped until the next start.
+*Tokens of every reply.* A chat's tokens and cost include its subagents'
+replies and those from before a compaction. `stats_replies` keeps each API
+reply of a chat once, by message id (Claude Code writes one entry per content
+block, each repeating the id and usage; a forked subagent repeats its
+parent's replies), with its own local day, its model and its input, output,
+cache-read and cache-creation tokens (the 1-hour cache writes also apart).
+Replies are only ever added; the tokens in `stats_days` are their sums. They
+never count as messages or activity and never move a chat in the sidebar.
+They come from three reads, all through the SDK:
+
+- The index walk adds the replies it sees, on the spot.
+- Once per chat, in the background, all its transcripts are read whole:
+  `importSessionToStore` with a store that keeps nothing. It gives every
+  entry, compacted or not, and every transcript under the chat's `subagents`
+  folder: subagents of subagents lie beside the others, a workflow's agents
+  in deeper folders. A chat moved here is read from its store instead.
+- After a later index of the chat (a turn ended), also in the background,
+  `listSubagents` and, for the transcripts that are new or changed,
+  `getSubagentMessages`. The SDK does not say when one changed, so the service
+  looks at the files' sizes and times (`history/subagent-files.ts`; it never
+  opens them) and keeps what it saw in `stats_subagents`. One that grew is
+  read again at most once a minute, and a chat running outside Threadgarden is
+  looked at once a minute. When the conversation starts at another message
+  than before (it was compacted), the main transcript alone is read whole
+  once more.
+
+`getSubagentMessages` starts at a subagent's last compaction, as
+`getSessionMessages` does for the chat. So for a subagent that compacted and
+ran after its chat was first gathered, only the replies since then count,
+plus any read while it ran. Reading them all would mean reading every
+transcript of the chat again.
+
+Codex reports usage only while Threadgarden runs the chat. Each thread reports
+its own, so the adapter records an agent's per turn in the chat's journal,
+under the agent's model; the index walk then has it all. Chats run in a Codex
+terminal have no usage in their history, agents or not.
+
+*The background.* `stats_sessions.version` says how far a chat is:
+`MAIN_STATS_VERSION` after its index walk, `STATS_VERSION` once all its
+transcripts were read. Chats below that (new ones, and ones an older
+Threadgarden indexed) are gathered after a sync or refresh, newest first; the
+full-text index is left alone. Chats without any statistics are walked first,
+four per turn of the indexer's serial queue, with the usual event-loop yields
+between slices of 100 messages. The transcripts are read outside that queue,
+one chat at a time, so refreshes of changed chats never wait for them, and a
+chat whose turn just ended goes first. Chats mid-turn wait for their next
+index; a session that cannot be read is skipped until the next start.
+
+*Estimated cost.* `history/prices.ts` has the API list prices. 1-hour cache
+writes cost twice the input price, others the 5-minute price. Models without a
+price are named and left out. Analytics sums the days in its range.
+`chat.open` and `sessions.summaries` add a chat's own sum
+(`ChatSummary.estimatedCost`) once the chat is at `STATS_VERSION`; list rows
+do without it. The chat header shows it as `≈ $1.23` (on the phone, in the
+header's menu) unless the chat runs on an API key, which shows the cost Claude
+Code reports. It is an optional field, with no protocol bump: an older app
+ignores it, and with an older service nothing shows.
+
 `analytics.get {range, projectId?}` aggregates in SQL: ranges end today
-(the service's local day); "all time" starts at the first chat with
-statistics and is bucketed by week (Mondays) past 120 days. Chats wholly
+(the service's local day); "all time" starts at the first day with a message
+or a reply's tokens and is bucketed by week (Mondays) past 120 days. Chats wholly
 inside the range count with their stored totals, so only the ones crossing
 its start are summed per day. The topic words come from the titles the app
 shows (the catalog's cached corpus): English function words, chat filler,

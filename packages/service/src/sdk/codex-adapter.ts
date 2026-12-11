@@ -29,7 +29,7 @@ import {
 import { CodexStore, type CodexRecord } from './codex-store.js';
 import { codexModel } from './providers.js';
 import { CodexHistory } from './codex-history.js';
-import { codexTokens, codexUsage } from './codex-usage.js';
+import { TurnUsage, codexUsage } from './codex-usage.js';
 import { itemMessages, rec, str, type Rec } from './codex-events.js';
 import { CodexTasks } from './codex-tasks.js';
 import { CODEX_INSTRUCTIONS } from '../chat/tg-tools.js';
@@ -218,6 +218,7 @@ export class CodexSession implements AgentSession {
       activityId?: string;
       runId?: string;
       buffered: RpcMessage[];
+      usage: TurnUsage;
     }
   >();
   private childCapacityNotified = false;
@@ -226,8 +227,7 @@ export class CodexSession implements AgentSession {
   private streamContexts = new Map<string, ChildContext | undefined>();
   private approvals = new Map<number | string, AbortController>();
   private approvalThreads = new Map<number | string, string>();
-  private turnUsage?: Rec;
-  private previousUsageTotal?: Rec;
+  private readonly usageOfTurn = new TurnUsage();
   private nativeCollaboration?: Rec;
   /**
    * The effort Codex reported for this thread (its config's, else the model's
@@ -648,7 +648,7 @@ export class CodexSession implements AgentSession {
       if (messages.length !== 1 || !isBareCompact(messages[0]!))
         throw new Error('Send /compact alone, without arguments or attachments.');
       this.completedWhileStarting = false;
-      this.turnUsage = undefined;
+      this.usageOfTurn.nextTurn();
       this.lastAssistant = undefined;
       this.show(messages[0]!);
       shown.add(messages[0]!);
@@ -696,7 +696,7 @@ export class CodexSession implements AgentSession {
           },
         };
     this.completedWhileStarting = false;
-    this.turnUsage = undefined;
+    this.usageOfTurn.nextTurn();
     this.lastAssistant = undefined;
     this.turnSettings = this.settings();
     const result = await this.client.request('turn/start', {
@@ -914,6 +914,35 @@ export class CodexSession implements AgentSession {
     );
   }
 
+  /**
+   * Records what an agent's turn used, in an entry without content: a thread's
+   * usage leaves its agents' out, and Codex's history has none at all. The
+   * statistics count it by the agent's turn (`codex_turn_id` of the context).
+   */
+  private childUsage(
+    threadId: string,
+    child: { model?: string | undefined; usage: TurnUsage },
+  ): void {
+    const usage = child.usage.tokens;
+    child.usage.nextTurn();
+    if (!usage) return;
+    const uuid = `${threadId}:${this.context?.codex_turn_id ?? randomUUID()}-usage`;
+    this.emit(
+      {
+        type: 'assistant',
+        uuid,
+        message: {
+          id: uuid,
+          role: 'assistant',
+          model: child.model ?? codexModel(this.record.model),
+          content: [],
+          usage,
+        },
+      },
+      true,
+    );
+  }
+
   private onMessage(message: RpcMessage): void {
     if (this.closed) return;
     const previousContext = this.context;
@@ -972,7 +1001,12 @@ export class CodexSession implements AgentSession {
           child.terminal = false;
           return;
         }
+        if (message.method === 'thread/tokenUsage/updated') {
+          child.usage.add(rec(p.tokenUsage));
+          return;
+        }
         if (message.method === 'turn/completed') {
+          this.childUsage(threadId, child);
           child.terminal = true;
           this.finishStreams(str(p.threadId));
           this.endPartials(str(p.threadId));
@@ -1011,39 +1045,7 @@ export class CodexSession implements AgentSession {
         case 'thread/tokenUsage/updated': {
           const usage = rec(p.tokenUsage);
           const last = rec(usage.last);
-          const total = rec(usage.total);
-          const delta = { ...last };
-          if (typeof total.totalTokens === 'number') {
-            if (
-              this.previousUsageTotal &&
-              total.totalTokens >= Number(this.previousUsageTotal.totalTokens)
-            ) {
-              for (const key of [
-                'inputTokens',
-                'cachedInputTokens',
-                'cacheWriteInputTokens',
-                'outputTokens',
-              ]) {
-                if (
-                  typeof total[key] === 'number' &&
-                  typeof this.previousUsageTotal[key] === 'number'
-                )
-                  delta[key] = Math.max(
-                    0,
-                    Number(total[key]) - Number(this.previousUsageTotal[key]),
-                  );
-              }
-            }
-            this.previousUsageTotal = total;
-          }
-          const tokens = codexTokens(delta);
-          if (tokens)
-            this.turnUsage = Object.fromEntries(
-              Object.entries(tokens).map(([key, value]) => [
-                key,
-                Number(this.turnUsage?.[key] ?? 0) + Number(value),
-              ]),
-            );
+          this.usageOfTurn.add(usage);
           const used = typeof last.totalTokens === 'number' ? last.totalTokens : undefined;
           const max =
             typeof usage.modelContextWindow === 'number' ? usage.modelContextWindow : undefined;
@@ -1138,8 +1140,9 @@ export class CodexSession implements AgentSession {
             if (steer.turnId === str(turn.id) && steer.accepted)
               this.steerUnread(message, str(turn.status));
           const failed = turn.status === 'failed';
-          if (this.lastAssistant && this.turnUsage)
-            this.assistant(this.lastAssistant.id, this.lastAssistant.content, true, this.turnUsage);
+          const usage = this.usageOfTurn.tokens;
+          if (this.lastAssistant && usage)
+            this.assistant(this.lastAssistant.id, this.lastAssistant.content, true, usage);
           const error = rec(turn.error);
           if (
             failed &&
@@ -1156,7 +1159,7 @@ export class CodexSession implements AgentSession {
               type: 'result',
               uuid: `${str(turn.id)}-result`,
               ...(typeof turn.durationMs === 'number' ? { duration_ms: turn.durationMs } : {}),
-              ...(this.turnUsage ? { usage: this.turnUsage } : {}),
+              ...(usage ? { usage } : {}),
               subtype: failed ? 'error_during_execution' : 'success',
               is_error: failed,
               ...(failed ? { errors: [str(rec(turn.error).message)] } : { result: '' }),
@@ -1357,6 +1360,7 @@ export class CodexSession implements AgentSession {
       model: model || undefined,
       buffered: [] as RpcMessage[],
       toolId: undefined as string | undefined,
+      usage: new TurnUsage(),
     };
     this.children.set(id, child);
     return child;

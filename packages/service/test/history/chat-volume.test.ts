@@ -53,7 +53,7 @@ it('carries indexed token totals through history, project and live summaries wit
         reply('main', usage(100, 20, 300, 40), [
           { type: 'tool_use', id: 'agent', name: 'Agent', input: { prompt: 'look' } },
         ]),
-        // The parent's turn after the subagent: its own tokens only.
+        // The parent's turn after the subagent, whose own replies are in its transcript.
         reply('after', usage(10, 20, 30, 40)),
       ],
     });

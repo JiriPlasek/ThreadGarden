@@ -62,6 +62,7 @@ import { Indexer } from './history/indexer.js';
 import { FolderCheck, ProjectOrderNotifier } from './history/project-activity.js';
 import { ProjectIcons, type FoundIcon } from './history/project-icons.js';
 import { createQuickSearch } from './history/search.js';
+import { subagentRevisions } from './history/subagent-files.js';
 import { watchProjects } from './history/watcher.js';
 import { createLogger, type Logger } from './logger.js';
 import { serialRunner } from './serial.js';
@@ -1414,6 +1415,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             return e !== undefined && ['working', 'unknown'].includes(externalStatus(e));
           },
           historyOf,
+          subagentRevisions: async (id) =>
+            historyOf(id).sessionStore
+              ? chatStore.subagentRevisions(id)
+              : subagentRevisions(path.join(claudeDir, 'projects'), id),
           // An away copy that lived here in the store stays indexed: `chat.open` shows it.
           storeBacked: () => [
             ...chatStore.here().map((c) => c.sessionId),

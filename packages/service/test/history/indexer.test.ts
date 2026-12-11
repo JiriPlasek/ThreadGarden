@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { openDb, STATS_TABLES } from '../../src/history/db.js';
 import {
   BACKFILL_BATCH,
+  BACKFILL_CHANGES_MS,
   Indexer,
   extractText,
   codexInterimNames,
@@ -609,6 +610,7 @@ describe('Indexer statistics', () => {
       recent: { now: NOW, days: 30 },
     });
     const db = openDb(':memory:');
+    let now = 0;
     const changed: string[][] = [];
     const indexer = new Indexer(
       adapter,
@@ -618,9 +620,11 @@ describe('Indexer statistics', () => {
           changed.push((e.data as { sessionIds: string[] }).sessionIds);
       },
       // `running`: no reply counts, so only the user messages move these.
-      { platform: 'linux', gitCommonDir: () => null, now: () => 0, running: () => true },
+      { platform: 'linux', gitCommonDir: () => null, now: () => now, running: () => true },
     );
     await indexer.fullSync();
+    await indexer.backfillStats();
+    now += BACKFILL_CHANGES_MS;
     forgetStats(db);
     // As if their order came from before their last messages were known.
     db.raw.exec('UPDATE sidebar_order SET sort_at = 0');
@@ -633,8 +637,7 @@ describe('Indexer statistics', () => {
     for (const id of adapter.sessions.keys()) {
       expect(db.getSession(id)?.sortAt).toBeGreaterThan(0);
     }
-    // Nothing moved, nothing said.
-    forgetStats(db);
+    // Nothing left to gather, nothing said.
     changed.length = 0;
     await indexer.backfillStats();
     expect(changed).toEqual([]);

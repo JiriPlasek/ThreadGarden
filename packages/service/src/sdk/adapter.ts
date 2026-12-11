@@ -254,7 +254,8 @@ export interface AgentAdapter {
   forkSession(id: string, o: { upToMessageId?: string }): Promise<{ sessionId: string }>;
   /**
    * Protocol 9: copies a chat's local transcript (and its subagents') into
-   * `store` (a move's export). Only reads Claude Code's files.
+   * `store` (a move's export; the indexer counts tokens with a store that
+   * keeps nothing). Only reads Claude Code's files.
    */
   importSession(id: string, store: SessionStore, o: ImportOptions): Promise<void>;
   /** v1.2 C1: the model's answer to a one-shot question; rejects on any failure. */

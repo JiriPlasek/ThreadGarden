@@ -1,3 +1,5 @@
+import { usd as roughUsd } from '#lib/components/analytics/format.js';
+
 /** Compact token counts: 950, 12.3k, 1.2M. */
 export const tokens = (n: number): string => {
   if (n < 1000) return String(Math.round(n));
@@ -7,6 +9,17 @@ export const tokens = (n: number): string => {
 
 /** US-dollar cost with enough precision for small amounts. */
 export const usd = (n: number): string => `$${n < 1 ? n.toFixed(4) : n.toFixed(2)}`;
+
+/** A chat's estimated cost, as rough as Analytics shows it: ≈ $1.23, ≈ $42, < $0.01. */
+export const estimateText = (n: number): string =>
+  n > 0 && n < 0.01 ? roughUsd(n) : `≈ ${roughUsd(n)}`;
+
+/** What the estimate is, and the models it leaves out. */
+export const estimateTitle = (unpricedModels: readonly string[] = []): string =>
+  [
+    'Estimated at API list prices, subagents included. Not what your plan costs.',
+    ...(unpricedModels.length > 0 ? [`Not priced: ${unpricedModels.join(', ')}`] : []),
+  ].join(' ');
 
 /** 850 ms, 12.3 s, 4m 05s. */
 export const duration = (ms: number): string => {

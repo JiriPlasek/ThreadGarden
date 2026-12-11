@@ -288,7 +288,10 @@ export class FakeAdapter implements AgentAdapter {
   readonly sessions = new Map<string, { info: SDKSessionInfo; messages: SessionMessage[] }>();
   readonly started: FakeSession[] = [];
   readonly forks: { sessionId: string; upToMessageId?: string; newSessionId: string }[] = [];
-  /** Subagent transcripts of local sessions, by session id (`importSession` copies them). */
+  /**
+   * Subagent transcripts of local sessions, by session id (`importSession`
+   * copies them, `listSubagents` and `getSubagentMessages` read them).
+   */
   readonly subagents = new Map<string, { subpath: string; entries: SessionStoreEntry[] }[]>();
   /** Every `importSession` call, in order. */
   readonly imports: { sessionId: string; options: ImportOptions }[] = [];
@@ -358,6 +361,29 @@ export class FakeAdapter implements AgentAdapter {
     return page(this.sessions.get(id)?.messages ?? [], o);
   }
 
+  async listSubagents(id: string, o?: HistoryOptions): Promise<string[]> {
+    const paths = o?.sessionStore
+      ? ((await o.sessionStore.listSubkeys?.({ projectKey: o.dir ?? '', sessionId: id })) ?? [])
+      : (this.subagents.get(id) ?? []).map((a) => a.subpath);
+    return paths.flatMap((p) => /(?:^|\/)agent-([^/]+)$/.exec(p)?.[1] ?? []);
+  }
+
+  async getSubagentMessages(
+    id: string,
+    agentId: string,
+    o?: PageOptions & HistoryOptions,
+  ): Promise<SessionMessage[]> {
+    const named = (p: string): boolean => p.endsWith(`/agent-${agentId}`);
+    let entries: SessionStoreEntry[] | null | undefined;
+    if (o?.sessionStore) {
+      const key = { projectKey: o.dir ?? '', sessionId: id };
+      const subpath = (await o.sessionStore.listSubkeys?.(key))?.find(named);
+      entries = subpath ? await o.sessionStore.load({ ...key, subpath }) : null;
+    } else entries = this.subagents.get(id)?.find((a) => named(a.subpath))?.entries;
+    const messages = (entries ?? []).filter((e) => e.type === 'user' || e.type === 'assistant');
+    return page(messages as unknown as SessionMessage[], o);
+  }
+
   async forkSession(id: string, o: { upToMessageId?: string }): Promise<{ sessionId: string }> {
     const src = this.sessions.get(id);
     if (!src) throw new Error(`FakeAdapter: unknown session ${id}`);
@@ -387,7 +413,7 @@ export class FakeAdapter implements AgentAdapter {
         type: m.type,
         uuid: m.uuid,
         sessionId: id,
-        timestamp,
+        timestamp: (m as { timestamp?: string }).timestamp ?? timestamp,
         ...(cwd === undefined ? {} : { cwd }),
         message: m.message,
       })),

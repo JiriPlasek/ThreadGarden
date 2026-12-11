@@ -1,3 +1,4 @@
+import { StatsCollector } from '../../src/history/stats.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -500,6 +501,61 @@ describe('Codex provider', () => {
         }),
       }),
     );
+  });
+
+  it("records each agent's token usage per turn, apart from the chat's own", async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const usage = (threadId: string, turnId: string, total: number, last: number) =>
+      c.event('thread/tokenUsage/updated', {
+        threadId,
+        turnId,
+        tokenUsage: {
+          total: { totalTokens: total, inputTokens: total, cachedInputTokens: 0, outputTokens: 0 },
+          last: { totalTokens: last, inputTokens: last, cachedInputTokens: 0, outputTokens: 0 },
+        },
+      });
+    c.event('turn/started', { threadId: 'thread-123', turn: { id: 'turn-1' } });
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: {
+        id: 'spawn',
+        type: 'subAgentActivity',
+        kind: 'started',
+        model: 'child-model',
+        agentThreadId: 'child',
+      },
+    });
+    usage('thread-123', 'turn-1', 100, 100);
+    usage('child', 'child-1', 7, 7);
+    usage('child', 'child-1', 10, 3);
+    usage('child', 'child-1', 10, 3); // reported again: nothing new
+    c.event('turn/completed', { threadId: 'child', turn: { id: 'child-1', status: 'completed' } });
+    c.event('turn/started', { threadId: 'child', turn: { id: 'child-2' } });
+    usage('child', 'child-2', 15, 5);
+    const shown = session.snapshot(100).items.length;
+    c.event('turn/completed', { threadId: 'child', turn: { id: 'child-2', status: 'completed' } });
+    expect(session.snapshot(100).items).toHaveLength(shown);
+    c.event('item/completed', {
+      threadId: 'thread-123',
+      item: { type: 'agentMessage', id: 'reply', text: 'Done' },
+    });
+    c.event('turn/completed', {
+      threadId: 'thread-123',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const stats = new StatsCollector(0);
+    stats.add(await h.adapter.getSessionMessages(session.sessionId));
+    const { replies, days } = stats.result();
+    expect(replies.map((r) => [r.id, r.model, r.inputTokens]).sort()).toEqual([
+      ['child-1', 'child-model', 10],
+      ['child-2', 'child-model', 5],
+      ['turn-1', expect.any(String), 100],
+    ]);
+    // The agent's turns are no messages of the chat.
+    expect(days.reduce((n, d) => n + d.assistantMessages, 0)).toBe(1);
   });
 
   it('preserves an imported thread custom sandbox, login home and provider on resume', async () => {

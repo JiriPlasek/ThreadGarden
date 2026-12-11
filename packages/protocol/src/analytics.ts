@@ -29,6 +29,7 @@ export const AnalyticsSchema = z.object({
     chats: count,
     /** User and assistant messages in the range (main conversation only). */
     messages: count,
+    /** Subagents' replies included, as in every token count and cost here. */
     outputTokens: count,
     /**
      * Every kind of token: input, output, cache read and cache write. This and

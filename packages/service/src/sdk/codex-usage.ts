@@ -67,3 +67,46 @@ export const codexTokens = (value: unknown): Rec | undefined => {
     cache_creation_input_tokens: written,
   };
 };
+
+/**
+ * Adds up a thread's `thread/tokenUsage/updated` reports over one turn: what
+ * each adds to the thread's total (a repeated report adds nothing), or its
+ * last request's tokens while there is no earlier total to compare with.
+ */
+export class TurnUsage {
+  /** The turn's tokens so far, as Claude's `usage`; undefined when none were reported. */
+  tokens: Rec | undefined;
+  private total: Rec | undefined;
+
+  add(tokenUsage: Rec): void {
+    const total = rec(tokenUsage.total);
+    const delta = { ...rec(tokenUsage.last) };
+    if (typeof total.totalTokens === 'number') {
+      if (this.total && total.totalTokens >= Number(this.total.totalTokens)) {
+        for (const key of [
+          'inputTokens',
+          'cachedInputTokens',
+          'cacheWriteInputTokens',
+          'outputTokens',
+        ]) {
+          if (typeof total[key] === 'number' && typeof this.total[key] === 'number')
+            delta[key] = Math.max(0, Number(total[key]) - Number(this.total[key]));
+        }
+      }
+      this.total = total;
+    }
+    const tokens = codexTokens(delta);
+    if (!tokens) return;
+    this.tokens = Object.fromEntries(
+      Object.entries(tokens).map(([key, value]) => [
+        key,
+        Number(this.tokens?.[key] ?? 0) + Number(value),
+      ]),
+    );
+  }
+
+  /** The next turn starts from nothing; the thread's total goes on. */
+  nextTurn(): void {
+    this.tokens = undefined;
+  }
+}

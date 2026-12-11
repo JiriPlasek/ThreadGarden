@@ -39,7 +39,7 @@ it('shows compact volume before the unchanged relative time and hides missing to
   // Every digit and what it counts in the tooltip; a short name for screen readers.
   const large = rows.find((r) => r.dataset.sessionId === 'large')!;
   expect(large.querySelector('[data-chat-volume]')?.getAttribute('title')).toBe(
-    '1,200,000 tokens processed, including cache reads. Updated after each turn.',
+    '1,200,000 tokens processed, including cache reads and subagents. Updated after each turn.',
   );
   expect(within(large).getByRole('img', { name: '1.2M tokens' }).textContent).toBe('1.2M');
   for (const id of ['unknown', 'zero']) {

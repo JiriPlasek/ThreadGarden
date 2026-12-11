@@ -1,7 +1,9 @@
 /**
- * v1.3 analytics (design §4): per-session statistics, extracted from the
- * messages the indexer already reads through the SDK's `getSessionMessages`
- * (never from transcript files). Every shape is read leniently: a field that
+ * v1.3 analytics (design §4): per-session statistics, extracted from what the
+ * SDK reads (never from transcript files): messages, hours and tools from the
+ * main conversation the indexer already walks (`getSessionMessages`), tokens
+ * from every reply of the chat, its subagents' and those before a compaction
+ * included (`Indexer.gatherAll`). Every shape is read leniently: a field that
  * is missing or of another type counts as absent, never as an error.
  */
 import type { SessionMessage } from '../sdk/adapter.js';
@@ -12,7 +14,28 @@ import type { SessionMessage } from '../sdk/adapter.js';
  * `lastUserAt`: it only ever raises the sidebar order, which already starts
  * at a chat's last message, so reading every transcript again would move nothing.
  */
-export const STATS_VERSION = 1;
+export const STATS_VERSION = 2;
+
+/**
+ * The version of statistics that hold the main conversation's walk only: what
+ * version 1 was, and what a chat has from its first index until the
+ * background has read the rest of its replies (`Indexer.gatherAll`).
+ */
+export const MAIN_STATS_VERSION = 1;
+
+/** One API reply's tokens; counted once per chat, by its message id. */
+export type ReplyTokens = {
+  id: string;
+  /** Local calendar day of the reply's own time, `YYYY-MM-DD`. */
+  day: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  /** Every cache write, the 1-hour ones included. */
+  cacheCreationTokens: number;
+  cacheCreation1hTokens: number;
+};
 
 export type DayModelStats = {
   /** Local calendar day, `YYYY-MM-DD`. */
@@ -24,7 +47,10 @@ export type DayModelStats = {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  /** Every cache write, the 1-hour ones included. */
   cacheCreationTokens: number;
+  /** Cache writes kept for an hour (they cost more); absent: none. */
+  cacheCreation1hTokens?: number;
 };
 
 export type SessionStats = {
@@ -38,6 +64,12 @@ export type SessionStats = {
   firstAt: number | null;
   lastAt: number | null;
   days: DayModelStats[];
+  /**
+   * The replies read, each with its tokens. They join the ones the chat is
+   * known to have (`Db.replaceStats`), and the days' tokens then come from
+   * them all. Absent: the days' own tokens are the chat's.
+   */
+  replies?: ReplyTokens[];
   /** Messages (user and assistant, main conversation) per local day and hour. */
   hours: { day: string; hour: number; messages: number }[];
   tools: { day: string; name: string; calls: number }[];
@@ -109,11 +141,25 @@ const isUserPrompt = (m: Rec, msg: Rec): boolean => {
 };
 
 type Reply = {
+  /** The API message's id (a Codex turn's), else the entry's own. */
+  id: string;
   day: string;
   model: string;
   /** Counted as a message (main conversation), not only for its tokens. */
   main: boolean;
   usage: Rec | undefined;
+};
+
+const tokensOf = (usage: Rec): Omit<ReplyTokens, 'id' | 'day' | 'model'> => {
+  const written = tokens(usage.cache_creation_input_tokens);
+  const byLifetime = isRec(usage.cache_creation) ? usage.cache_creation : {};
+  return {
+    inputTokens: tokens(usage.input_tokens),
+    outputTokens: tokens(usage.output_tokens),
+    cacheReadTokens: tokens(usage.cache_read_input_tokens),
+    cacheCreationTokens: written,
+    cacheCreation1hTokens: Math.min(written, tokens(byLifetime.ephemeral_1h_input_tokens)),
+  };
 };
 
 /**
@@ -157,9 +203,9 @@ export class StatsCollector {
     }
   }
 
-  result(): SessionStats {
-    const days = new Map<string, DayModelStats>();
-    const row = (day: string, model: string): DayModelStats => {
+  result(): SessionStats & { replies: ReplyTokens[] } {
+    const days = new Map<string, Required<DayModelStats>>();
+    const row = (day: string, model: string): Required<DayModelStats> => {
       const key = `${day}\u0000${model}`;
       let d = days.get(key);
       if (!d) {
@@ -172,21 +218,27 @@ export class StatsCollector {
           outputTokens: 0,
           cacheReadTokens: 0,
           cacheCreationTokens: 0,
+          cacheCreation1hTokens: 0,
         };
         days.set(key, d);
       }
       return d;
     };
     for (const [day, n] of this.userDays) row(day, '').userMessages += n;
+    const replies: ReplyTokens[] = [];
     for (const reply of this.replies.values()) {
       const d = row(reply.day, reply.model);
       if (reply.main) d.assistantMessages++;
-      const u = reply.usage;
-      if (!u) continue;
-      d.inputTokens += tokens(u.input_tokens);
-      d.outputTokens += tokens(u.output_tokens);
-      d.cacheReadTokens += tokens(u.cache_read_input_tokens);
-      d.cacheCreationTokens += tokens(u.cache_creation_input_tokens);
+      if (!reply.usage) continue;
+      const t = tokensOf(reply.usage);
+      d.inputTokens += t.inputTokens;
+      d.outputTokens += t.outputTokens;
+      d.cacheReadTokens += t.cacheReadTokens;
+      d.cacheCreationTokens += t.cacheCreationTokens;
+      d.cacheCreation1hTokens += t.cacheCreation1hTokens;
+      if (t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens > 0) {
+        replies.push({ id: reply.id, day: reply.day, model: reply.model, ...t });
+      }
     }
     const split = (key: string): [string, string] => {
       const at = key.indexOf('\u0000');
@@ -201,6 +253,7 @@ export class StatsCollector {
       firstAt: this.firstAt,
       lastAt: this.lastAt,
       days: [...days.values()],
+      replies,
       hours: [...this.hours].map(([key, messages]) => {
         const [day, hour] = split(key);
         return { day, hour: Number(hour), messages };
@@ -235,7 +288,10 @@ export class StatsCollector {
       // A later entry of the same API message carries the more complete usage.
       if (usage) known.usage = usage;
     } else {
-      this.replies.set(key, { day, model: rawModel || UNKNOWN_MODEL, main, usage });
+      // Without a message id, the entry's own is the same at every read.
+      const stable = id ?? (str(r.uuid) || key);
+      const model = rawModel || UNKNOWN_MODEL;
+      this.replies.set(key, { id: stable, day, model, main, usage });
       if (main) this.hour(day, t);
     }
     if (!Array.isArray(msg.content)) return;
