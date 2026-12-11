@@ -46,6 +46,7 @@
   import { Button } from '#lib/components/ui/button/index.js';
   import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
   import * as Tooltip from '#lib/components/ui/tooltip/index.js';
+  import { memoryPercent, toneText, usageTitle, usageTone } from '#lib/format/machine-usage.js';
   import { agoText, clockTime, spanText } from '#lib/format/usage.js';
   import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
@@ -82,12 +83,23 @@
     onToggle,
   }: { machine: MachineEntry; collapsed: boolean; onToggle: () => void } = $props();
 
-  const { interaction, machines, power, scopes } = useApp();
+  const { interaction, machineStats, machines, power, scopes } = useApp();
 
   const name = $derived(machineLabel(machine));
   const hostTitle = $derived(hostSuffix(machine) ? `${name}${hostSuffix(machine)}` : undefined);
   const status = $derived(machines.shown(machine));
   const shown = $derived(machineState({ name: machine.name, status }));
+  /** The machine's memory use, shown beside "On" while it is on and has been read. */
+  const usage = $derived.by(() => {
+    const stats = status === 'on' ? machineStats.reading(machine.id) : null;
+    if (!stats) return null;
+    const percent = memoryPercent(stats);
+    return {
+      percent,
+      tone: toneText(usageTone(percent)),
+      title: usageTitle(stats, machine.info?.host === 'wsl'),
+    };
+  });
   // A machine that answered says whether it has power control; one that has not yet, the stored switch.
   const hasPower = $derived(
     !machine.local &&
@@ -217,6 +229,9 @@
           class={cn(shown.tone === 'red' && 'text-danger-700 dark:text-danger-400')}
           title={shown.reason ?? powerTitle}>{shown.label}</span
         >
+        {#if usage}
+          <span class={cn(usage.tone)} title={usage.title}>· RAM {usage.percent}%</span>
+        {/if}
         {#if shown.reason}
           <span class="sr-only">({shown.reason})</span>
         {/if}
