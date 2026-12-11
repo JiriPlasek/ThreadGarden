@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { MACHINE_STATS_CAPABILITY, MachineInfoSchema, MachineStatsSchema, events, methods } from '../src/index.js';
+import {
+  MACHINE_STATS_CAPABILITY,
+  MachineInfoSchema,
+  MachineStatsSchema,
+  events,
+  methods,
+} from '../src/index.js';
 
 const full = {
   at: 1,
@@ -15,7 +21,12 @@ describe('machine stats', () => {
   });
 
   it('reads a malformed cpu percent, disk or uptime as absent', () => {
-    const parsed = MachineStatsSchema.parse({ ...full, cpu: { percent: 'x', cores: 8 }, disk: 'x', uptime: -1 });
+    const parsed = MachineStatsSchema.parse({
+      ...full,
+      cpu: { percent: 'x', cores: 8 },
+      disk: 'x',
+      uptime: -1,
+    });
     expect(parsed.cpu.percent).toBeNull();
     expect(parsed.disk).toBeNull();
     expect(parsed.uptime).toBe(0);
@@ -28,7 +39,14 @@ describe('machine stats', () => {
   });
 
   it('MachineInfo carries an optional distro', () => {
-    const base = { id: 'm', name: 'M', platform: 'linux', headless: true, home: '/h', capabilities: [] };
+    const base = {
+      id: 'm',
+      name: 'M',
+      platform: 'linux',
+      headless: true,
+      home: '/h',
+      capabilities: [],
+    };
     expect(MachineInfoSchema.parse({ ...base, distro: 'Ubuntu' }).distro).toBe('Ubuntu');
     expect(MachineInfoSchema.parse(base).distro).toBeUndefined();
     expect(MachineInfoSchema.parse({ ...base, distro: 5 }).distro).toBeUndefined();
