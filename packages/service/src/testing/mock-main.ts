@@ -205,6 +205,7 @@ import type {
   SDKMessage,
   SDKUserMessage,
   SessionMessage,
+  SlashCommand,
   StartOptions,
 } from '../sdk/adapter.js';
 import { generateCorpus } from './corpus.js';
@@ -473,6 +474,50 @@ class MockMcpConfig implements McpConfig {
   }
 }
 
+/** The skills every mock chat has: some of no plugin, some of two plugins. */
+const SKILLS: SlashCommand[] = [
+  {
+    name: 'changelog',
+    description:
+      'Writes the changelog entry for what changed since the last release, in the style of the entries already there. Use before cutting a release.',
+    argumentHint: '<version>',
+  },
+  {
+    name: 'dataviz',
+    description: 'Charts and dashboards that read as one system, in light and dark.',
+    argumentHint: '',
+    builtin: true,
+  },
+  {
+    name: 'simplify',
+    description: 'Review the changed code for reuse and simplification, then apply the fixes.',
+    argumentHint: '[path]',
+    builtin: true,
+  },
+  {
+    name: 'office:pdf',
+    description:
+      '(Office files) Read, merge, split and fill in PDF files. Use whenever a PDF is the input or the output.',
+    argumentHint: '',
+  },
+  {
+    name: 'office:spreadsheet',
+    description: '(Office files) Open, edit and chart spreadsheets and CSV files.',
+    argumentHint: '',
+  },
+  {
+    name: 'workflow:systematic-debugging',
+    description:
+      '(workflow) Use when meeting any bug, test failure or unexpected behaviour, before proposing a fix.',
+    argumentHint: '',
+  },
+  {
+    name: 'workflow:writing-plans',
+    description: '(workflow) Use when you have a spec for a task of several steps.',
+    argumentHint: '',
+  },
+];
+
 /** A fake Claude Code session that answers every message with the script above. */
 class ScriptedSession extends FakeSession {
   /** This chat's fake MCP servers, by name (`mock-etoro` joins once reconnected). */
@@ -626,6 +671,7 @@ class ScriptedSession extends FakeSession {
       { name: 'review', description: 'Review a pull request', argumentHint: '<pr>' },
       { name: 'compact', description: 'Compact the conversation', argumentHint: '' },
       { name: 'init', description: 'Create a CLAUDE.md for this project', argumentHint: '' },
+      ...SKILLS,
     ];
     this.models = [
       {
@@ -757,7 +803,7 @@ class ScriptedSession extends FakeSession {
       slash_commands: this.commands.map((c) => c.name),
       apiKeySource: 'none',
       output_style: 'default',
-      skills: [],
+      skills: SKILLS.map((s) => s.name),
       plugins: [],
     });
   }

@@ -19,6 +19,7 @@ import { RESUME_VERIFIED_MS } from '../../src/chat/session-host.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import {
+  init,
   lifecycle,
   notification,
   result,
@@ -1266,6 +1267,109 @@ describe('chat handlers', () => {
     it('is empty when nothing was ever recorded', async () => {
       await start(new FakeAdapter());
       expect(await ok('chat.commands', { cwd: dir })).toEqual([]);
+    });
+  });
+
+  describe('which slash commands are skills', () => {
+    const reported = [
+      { name: 'deploy', description: 'Deploy it (project)', argumentHint: '<env>' },
+      { name: 'kit:review', description: '(kit) Review', argumentHint: '', aliases: ['review'] },
+      { name: 'pdf', description: 'Read PDFs', argumentHint: '', aliases: ['office:pdf'] },
+      { name: 'simplify', description: 'Simplify', argumentHint: '', builtin: true },
+      { name: 'model', description: 'Set the model', argumentHint: '', builtin: true },
+      { name: 'my-command', description: 'A custom command', argumentHint: '' },
+    ];
+    const skills = ['deploy', 'kit:review', 'office:pdf', 'simplify'];
+    type Row = { name: string; skill?: string | null };
+    const marks = (rows: Row[]) => Object.fromEntries(rows.map((r) => [r.name, r.skill]));
+    const marked = {
+      deploy: 'deploy',
+      'kit:review': 'kit:review',
+      pdf: 'office:pdf',
+      simplify: 'simplify',
+      model: null,
+      'my-command': null,
+    };
+    const chatIn = async (adapter: FakeAdapter) => {
+      const { sessionId } = await ok<{ sessionId: string }>('chat.create', { cwd: dir, text: 'x' });
+      const session = adapter.lastSession();
+      session.commands = reported;
+      return { sessionId, session };
+    };
+    const told = async (sessionId: string) =>
+      eventually(async () =>
+        (await ok<Row[]>('chat.commands', { sessionId })).some((r) => r.skill !== undefined),
+      );
+
+    it("marks the skills Claude Code's init lists, by name or alias, and nothing else", async () => {
+      const adapter = new FakeAdapter();
+      await start(adapter);
+      const { sessionId, session } = await chatIn(adapter);
+      session.emit(init(sessionId, { skills }));
+      await told(sessionId);
+      expect(marks(await ok<Row[]>('chat.commands', { sessionId }))).toEqual(marked);
+      // Remembered with the marks, for a chat without a process.
+      await ok('chat.end', { sessionId });
+      expect(marks(await ok<Row[]>('chat.commands', { cwd: dir }))).toEqual(marked);
+    });
+
+    it('says nothing about skills when Claude Code has not', async () => {
+      const adapter = new FakeAdapter();
+      await start(adapter);
+      const { sessionId, session } = await chatIn(adapter);
+      session.emit(init(sessionId, { skills: undefined }));
+      const rows = await ok<Row[]>('chat.commands', { sessionId });
+      expect(rows).toHaveLength(reported.length);
+      expect(rows.every((r) => !('skill' in r))).toBe(true);
+    });
+
+    it('a new chat gets the remembered skills until its own process lists them', async () => {
+      const adapter = new FakeAdapter();
+      await start(adapter);
+      const first = await chatIn(adapter);
+      first.session.emit(init(first.sessionId, { skills }));
+      await told(first.sessionId);
+      await ok('chat.end', { sessionId: first.sessionId });
+      const second = await chatIn(adapter);
+      expect(marks(await ok<Row[]>('chat.commands', { sessionId: second.sessionId }))).toEqual(
+        marked,
+      );
+      second.session.emit(init(second.sessionId, { skills: [] }));
+      await eventually(async () =>
+        (await ok<Row[]>('chat.commands', { sessionId: second.sessionId })).every(
+          (r) => r.skill === null,
+        ),
+      );
+    });
+
+    it('a skill shadowed by a command of the same name is not offered', async () => {
+      const adapter = new FakeAdapter();
+      await start(adapter);
+      const { sessionId, session } = await chatIn(adapter);
+      session.commands = [
+        { name: 'clear', description: 'Start over', argumentHint: '', builtin: true },
+        { name: 'clear', description: 'My skill', argumentHint: '' },
+        // Its alias is another command's own name.
+        { name: 'usage', description: '', argumentHint: '', builtin: true, aliases: ['cost'] },
+        { name: 'cost', description: 'My skill', argumentHint: '' },
+      ];
+      session.emit(init(sessionId, { skills: ['clear', 'cost'] }));
+      await told(sessionId);
+      const rows = await ok<Row[]>('chat.commands', { sessionId });
+      expect(rows.map((r) => r.skill)).toEqual([null, null, null, 'cost']);
+    });
+
+    it('a Codex chat in the folder does not answer for its Claude chats', async () => {
+      const adapter = Object.assign(new FakeAdapter(), { requireCodex: async () => {} });
+      await start(adapter);
+      const { sessionId, session } = await chatIn(adapter);
+      session.emit(init(sessionId, { skills }));
+      await told(sessionId);
+      await ok('chat.end', { sessionId });
+      await ok('chat.create', { cwd: dir, text: 'Codex', model: 'codex:test-model' });
+      adapter.lastSession().commands = [{ name: 'compact', description: '', argumentHint: '' }];
+      expect(marks(await ok<Row[]>('chat.commands', { cwd: dir }))).toEqual(marked);
+      expect(marks(await ok<Row[]>('chat.commands', { sessionId }))).toEqual(marked);
     });
   });
 

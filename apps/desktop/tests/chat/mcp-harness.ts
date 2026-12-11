@@ -11,7 +11,7 @@ export type Options = {
   live?: boolean;
   capabilities?: string[];
   waiting?: string[];
-  commands?: { name: string; description: string; argumentHint: string }[];
+  commands?: { name: string; description: string; argumentHint: string; skill?: string | null }[];
   resumeCheck?: Record<string, unknown>;
   configure?: (server: FakeServer) => void;
 };

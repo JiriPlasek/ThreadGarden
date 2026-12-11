@@ -537,6 +537,10 @@ service and the UI; the service validates every request.
   Analytics by topic adds `analytics.setTopics` (local only) and an optional
   `byTopic` in the answer of `analytics.get` (no protocol bump: without it the
   app shows no such section; *By topic* under Analytics).
+  The Skills button adds an optional `skill` to the commands of
+  `chat.commands` (no protocol bump: with a service that doesn't send it, the
+  button isn't shown; "Skills button" under
+  [Deviations from the v1 design](#deviations-from-the-v1-design)).
 
   under Data flows). Moving a chat adds an optional `begunAt` to the answer
   of `move.exportBegin` (no protocol bump: a desktop facing an older source
@@ -3283,6 +3287,25 @@ Decisions made during the build that change behaviour described in the design:
   `/terminal-setup`, `/ide`, `/resume`, `/exit`, `/theme`, `/status-line`, …)
   is shown greyed out with a reason and never sent as text. The list needs
   upkeep as Claude Code changes.
+- **Skills button.** Next to Attach images, the composer lists the chat's
+  skills with their descriptions (`SkillsButton.svelte`, `composer/skills.ts`)
+  and puts the one picked in front of the message as `/name `, unsent. What was
+  typed stays as its arguments; a skill already in front gives way. It reads
+  the same `chat.commands` as the `/` menu, so it works for any machine and on
+  the phone. Each command there carries `skill`: its full name
+  (`plugin:skill`), `null` for a command that isn't a skill, absent when that
+  isn't known. The service takes it from the `skills` of the session's
+  `system/init`, matched by name or alias (2.1.335 lists `/pdf` as
+  `anthropic-skills:pdf`). The SDK's `builtin` can't tell: bundled skills
+  (`/simplify`) have it, and so does `/model`. `init` comes only with a
+  process's first message; until then the folder's remembered list stands in if
+  it has the marks (one kept by an older version doesn't). Without marks, or
+  without skills, there is no button; the composer asks again when a turn
+  starts or ends and when the machine connects. Opening the list asks for a fresh
+  one. Skills are grouped only by what their full name has before the colon.
+  The button is off while the box holds a `!` command, and works in a
+  scheduled message being edited. Codex reports no skills, so its chats have
+  no button.
 - **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
   also saves the pick as the model's default and it outlives a restart, an
   update, a fork or a move. The command waits behind the running turn,

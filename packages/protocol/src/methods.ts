@@ -434,7 +434,19 @@ export const methods = {
   ),
   'chat.commands': def(
     lookupScope,
-    z.array(z.object({ name: z.string(), description: z.string(), argumentHint: z.string() })),
+    z.array(
+      z.object({
+        name: z.string(),
+        description: z.string(),
+        argumentHint: z.string(),
+        /**
+         * A skill's full name, with its plugin where it has one (`plugin:skill`);
+         * null: not a skill. Absent when the service doesn't know: an older one,
+         * or Claude Code has not listed its skills yet.
+         */
+        skill: z.string().nullable().optional(),
+      }),
+    ),
   ),
   'chat.models': def(
     lookupScope,

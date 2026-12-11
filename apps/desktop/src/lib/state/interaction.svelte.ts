@@ -244,23 +244,26 @@ export class InteractionState {
     return this.api.request('files.suggest', { cwd, query, limit });
   };
 
-  /** Slash commands for a chat (or a folder, for new chats); fetched once per scope. */
-  commands = (scope: { sessionId?: string; cwd?: string }): Promise<SlashCommand[]> => {
+  /** Slash commands for a chat (or a folder, for new chats); fetched once per scope, or `fresh`. */
+  commands = (
+    scope: { sessionId?: string; cwd?: string },
+    fresh = false,
+  ): Promise<SlashCommand[]> => {
     if (!this.api) return Promise.resolve([]);
     const key = scope.sessionId ? `s:${scope.sessionId}` : `c:${scope.cwd ?? ''}`;
-    let hit = this.commandCache.get(key);
-    if (!hit) {
-      hit = this.api.request('chat.commands', scope);
-      // A failure or an empty answer (no process has reported commands yet) is retried next time.
-      hit.then(
-        (list) => {
-          if (list.length === 0) this.commandCache.delete(key);
-        },
-        () => this.commandCache.delete(key),
-      );
-      this.commandCache.set(key, hit);
-    }
-    return hit;
+    const hit = fresh ? undefined : this.commandCache.get(key);
+    if (hit) return hit;
+    const asked = this.api.request('chat.commands', scope);
+    const forget = (): void => {
+      if (this.commandCache.get(key) === asked) this.commandCache.delete(key);
+    };
+    // Retried next time: a failure, and an answer that is empty or doesn't say which commands
+    // are skills (no process has reported them yet).
+    asked.then((list) => {
+      if (list.every((c) => c.skill === undefined)) forget();
+    }, forget);
+    this.commandCache.set(key, asked);
+    return asked;
   };
 
   models = async (cwd: string): Promise<ModelChoice[]> => {
