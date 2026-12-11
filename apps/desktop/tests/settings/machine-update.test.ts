@@ -14,7 +14,7 @@ import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import * as native from '../../src/lib/native';
 import type { AppState } from '../../src/lib/state/context';
 import { M1, machineInfo, setupTwoMachines } from '../layout/harness';
-import { showCategory } from './category';
+import { selectMachine, showCategory, showTab } from './category';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -88,7 +88,9 @@ const openSettings = async (env: Pick<Env, 'app' | 'context'>) => {
   env.app.interaction.settingsOpen = true;
   const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
   await showCategory(dialog, 'Machines');
-  return within(within(dialog).getByRole('group', { name: 'Ubuntu PC' }));
+  const card = await selectMachine(dialog, 'Ubuntu PC');
+  await showTab(card, 'Updates');
+  return within(card);
 };
 
 const updateButton = /^Update to 0\.7\.1/;
@@ -97,7 +99,10 @@ describe('Settings → Machines → updating', () => {
   it("shows This PC · Threadgarden <appVersion> and the machine's version", async () => {
     const env = await start();
     const card = await openSettings(env);
-    expect(screen.getByText(`This PC · Threadgarden ${native.appVersion}`)).toBeTruthy();
+    // This PC's row in the list carries its version.
+    expect(screen.getByRole('option', { name: 'This PC' }).textContent).toContain(
+      `· ${native.appVersion}`,
+    );
     expect(card.getByText('Threadgarden 0.7.0')).toBeTruthy();
     expect(card.getByText('· 0.7.1 available')).toBeTruthy();
   });

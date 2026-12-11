@@ -18,7 +18,7 @@ import { limitNotice } from '../../src/lib/usage/limit-notice';
 import { SID, renderChat } from '../interaction/helpers';
 import { LOCAL, M1, machineInfo, setupTwoMachines } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
-import { showCategory } from '../settings/category';
+import { selectMachine, showCategory, showTab } from '../settings/category';
 
 const HOUR = 3_600_000;
 
@@ -211,7 +211,8 @@ describe('the setting', () => {
   it("is on a paired machine's card, kept on that machine", async () => {
     const env = await start();
     await showCategory(env.dialog, 'Machines');
-    const card = within(env.dialog).getByRole('group', { name: 'Ubuntu PC' });
+    const card = await selectMachine(env.dialog, 'Ubuntu PC');
+    await showTab(card, 'Chats');
     const toggle = (await within(card).findByLabelText(NAME)) as HTMLInputElement;
     await waitFor(() => expect(toggle.checked).toBe(true));
     await userEvent.click(toggle);
