@@ -141,30 +141,33 @@
       aria-labelledby={tabId(open)}
       class="grid min-w-0 gap-2 [&>:first-child]:border-t-0 [&>:first-child]:pt-0"
     >
-      {#if open === 'connection'}
-        <MachineConnection machine={m} {drafts} {onRemove} />
-      {:else if open === 'power'}
-        {#if isPhone}
-          <PlugCard machine={m} />
+      <!-- Each machine's parts are their own: nothing typed or loaded for one shows for another. -->
+      {#key m.id}
+        {#if open === 'connection'}
+          <MachineConnection machine={m} {drafts} {onRemove} />
+        {:else if open === 'power'}
+          {#if isPhone}
+            <PlugCard machine={m} />
+          {:else}
+            <PowerSettings machine={m} />
+          {/if}
+        {:else if open === 'updates'}
+          {#if m.version}
+            <p class="text-muted-foreground text-xs break-words">
+              <span>Threadgarden {m.version}{hostSuffix(m)}</span>
+              {#if machineUpdates.behind(m) && machineUpdates.latest}
+                <span>· {machineUpdates.latest} available</span>
+              {/if}
+            </p>
+          {/if}
+          <MachineUpdate machine={m} />
+        {:else if open === 'chats'}
+          <AutoResumeSetting machine={m} />
         {:else}
-          <PowerSettings machine={m} />
+          <!-- The desktop listens for the phone: the phone itself has nothing to offer here. -->
+          <PhoneAccess {onStartAtSignIn} {startOnLogin} />
         {/if}
-      {:else if open === 'updates'}
-        {#if m.version}
-          <p class="text-muted-foreground text-xs break-words">
-            <span>Threadgarden {m.version}{hostSuffix(m)}</span>
-            {#if machineUpdates.behind(m) && machineUpdates.latest}
-              <span>· {machineUpdates.latest} available</span>
-            {/if}
-          </p>
-        {/if}
-        <MachineUpdate machine={m} />
-      {:else if open === 'chats'}
-        <AutoResumeSetting machine={m} />
-      {:else}
-        <!-- The desktop listens for the phone: the phone itself has nothing to offer here. -->
-        <PhoneAccess {onStartAtSignIn} {startOnLogin} />
-      {/if}
+      {/key}
     </div>
   {/if}
 </div>

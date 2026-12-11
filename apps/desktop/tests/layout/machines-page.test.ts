@@ -1,4 +1,10 @@
-import type { MachineInfo, MachineStats } from '@threadgarden/protocol';
+import {
+  AUTO_RESUME_CAPABILITY,
+  POWER_CAPABILITY,
+  type MachineInfo,
+  type MachineStats,
+  type PowerConfig,
+} from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,7 +12,7 @@ import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { usageDetail } from '../../src/lib/format/machine-usage';
 import type { AppState } from '../../src/lib/state/context';
 import type { FakeServer } from '../service/fake-ws';
-import { showCategory } from '../settings/category';
+import { selectMachine, showCategory, showTab } from '../settings/category';
 import { advertise, M1, setupTwoMachines } from './harness';
 
 const GB = 1024 ** 3;
@@ -182,5 +188,92 @@ describe('Settings → Machines: the list', () => {
     );
     expect(option(/^This PC/).getAttribute('aria-selected')).toBe('true');
     expect(within(section).getByRole('group', { name: 'This PC' })).toBeTruthy();
+  });
+});
+
+describe('Settings → Machines: the detail follows the selected machine', () => {
+  const M2 = 'machine-2';
+
+  const settingsOf = async (env: Awaited<ReturnType<typeof setupTwoMachines>>) => {
+    apps.push(env.app);
+    render(SettingsDialog, { context: env.context });
+    env.app.interaction.settingsOpen = true;
+    const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
+    await showCategory(dialog, 'Machines');
+    return within(dialog).getByRole('region', { name: 'Machines' });
+  };
+
+  it("another machine's Chats tab never shows the first one's setting", async () => {
+    const caps = ['remote', AUTO_RESUME_CAPABILITY];
+    const env = await setupTwoMachines({
+      m1Capabilities: caps,
+      configureRemote: (s) => (s.handlers['settings.get'] = () => ({ autoResume: true })),
+      more: [{ id: M2, name: 'Fedora PC', capabilities: caps }],
+    });
+    await waitFor(() => expect(env.app.machines.get(M2)?.status).toBe('on'));
+    // Fedora PC goes away: it says nothing more, its last hello stays.
+    env.others[M2]!.refuse = true;
+    env.others[M2]!.drop();
+    await waitFor(() => expect(env.app.machines.get(M2)?.status).not.toBe('on'));
+    const section = await settingsOf(env);
+    const NAME = /^continue chats after a usage limit$/i;
+
+    const ubuntu = await selectMachine(section, 'Ubuntu PC');
+    await showTab(ubuntu, 'Chats');
+    const first = within(ubuntu).getByLabelText(NAME) as HTMLInputElement;
+    await waitFor(() => expect(first.checked).toBe(true));
+
+    const fedora = await selectMachine(section, 'Fedora PC');
+    const second = within(fedora).getByLabelText(NAME) as HTMLInputElement;
+    expect(second.checked).toBe(false);
+    expect(second.disabled).toBe(true);
+    expect(within(fedora).getByText('Changed while Fedora PC is on.')).toBeTruthy();
+  });
+
+  it("another machine's Power tab never shows what was typed for the first one", async () => {
+    const CONFIG: PowerConfig = {
+      kind: 'tasmota-zigbee',
+      address: '192.168.1.9',
+      device: 'PC_plug',
+      offWatts: 5,
+      minOffSeconds: 90,
+      measured: { running: null, standby: null },
+    };
+    const caps = ['remote', POWER_CAPABILITY];
+    const env = await setupTwoMachines({
+      m1Capabilities: caps,
+      more: [{ id: M2, name: 'Fedora PC', capabilities: caps }],
+      configure: (s) => {
+        s.handlers['power.list'] = () => [
+          { machineId: M1, config: CONFIG },
+          { machineId: M2, config: { ...CONFIG, address: '192.168.1.10' } },
+        ];
+        s.handlers['power.reading'] = () => ({ on: true, watts: 47, at: Date.now() });
+        s.handlers['power.unlock'] = () => ({});
+        s.handlers['power.noteMeasurement'] = () => ({});
+      },
+    });
+    await waitFor(() => expect(env.app.power.config(M2)).not.toBeNull());
+    const section = await settingsOf(env);
+    const off = (card: HTMLElement) =>
+      within(within(card).getByRole('group', { name: 'Power control' })).getByLabelText(
+        'Off below (W)',
+      ) as HTMLInputElement;
+    const save = (card: HTMLElement) =>
+      within(within(card).getByRole('group', { name: 'Power control' })).getByRole('button', {
+        name: 'Save',
+      }) as HTMLButtonElement;
+
+    const ubuntu = await selectMachine(section, 'Ubuntu PC');
+    await showTab(ubuntu, 'Power');
+    await waitFor(() => expect(off(ubuntu).value).toBe('5'));
+    await userEvent.clear(off(ubuntu));
+    await userEvent.type(off(ubuntu), '8');
+    expect(save(ubuntu).disabled).toBe(false);
+
+    const fedora = await selectMachine(section, 'Fedora PC');
+    await within(fedora).findByText('192.168.1.10');
+    expect(off(fedora).value).toBe('5');
+    expect(save(fedora).disabled).toBe(true);
   });
 });

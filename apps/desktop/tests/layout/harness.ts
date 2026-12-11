@@ -294,7 +294,7 @@ export const setupTwoMachines = async (
     /** Power switch passwords in the fake keychain, by machine id. */
     powerPasswords?: Record<string, string>;
     /** More paired machines after M1, each with a fake service of its own (in `others`). */
-    more?: { id: string; name: string }[];
+    more?: { id: string; name: string; capabilities?: string[] }[];
   } = {},
 ) => {
   const server = new FakeServer();
@@ -308,7 +308,7 @@ export const setupTwoMachines = async (
   const others: Record<string, FakeServer> = {};
   for (const m of more) {
     others[m.id] = new FakeServer();
-    serve(others[m.id]!, machineInfo(m.id, m.name.toLowerCase()));
+    serve(others[m.id]!, machineInfo(m.id, m.name.toLowerCase(), m.capabilities));
   }
   server.handlers['machines.list'] = () => [
     pairedMachine(M1, 'Ubuntu PC'),
