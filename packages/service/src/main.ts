@@ -1290,13 +1290,19 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         ...(pty ? { shell: { pty, line: shellLineOf } } : {}),
         seqBase: seqBaseForEpoch(epoch),
         // v1.1 "Your turn": Threadgarden's own record of the turn end; lists show the chat unread.
-        onTurnEnded: (id, at, ok) => {
-          opened.setTurnEnded(id, at);
+        // A turn end that waits for the chat's agents only moves it up until they are done.
+        onTurnEnded: (id, at, ok, yourTurn) => {
+          if (yourTurn) opened.setTurnEnded(id, at);
+          else opened.raiseSortAt(id, at);
           // A target that failed (a limit, a sign-in) keeps its history for the retry.
           if (ok) handoffs.turnEnded(id);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
           const cwd = sessionHost.get(id)?.cwd;
           if (cwd) titlesRef.current?.turnEnded(id, cwd);
+        },
+        onYourTurn: (id, at) => {
+          opened.setTurnEnded(id, at);
+          emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
         },
         // The sidebar moves a chat on the user's messages and on handoffs (the
         // turn's end above, a request or question here), never on streamed

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatItem, ChatTask, EventMsg, ShellRun } from '@threadgarden/protocol';
-import { LiveSession, authLabel, type LiveSessionOptions } from '../../src/chat/live-session.js';
+import {
+  AGENT_WAKE_GRACE_MS,
+  LiveSession,
+  authLabel,
+  type LiveSessionOptions,
+} from '../../src/chat/live-session.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import { ServiceError } from '../../src/server/router.js';
 import type { PermissionUpdate, SDKMessage } from '../../src/sdk/adapter.js';
@@ -1528,6 +1533,305 @@ describe('LiveSession turn ends and activity (v1.1)', () => {
     fake.emit(result('r3'));
     await settle();
     expect(finished(ctx.events)).toHaveLength(2);
+  });
+
+  // ── "Your turn" waits for the chat's agents ──────────────────────────────
+
+  const bgAgent = (id: string) =>
+    started(id, {
+      task_type: 'local_agent',
+      subagent_type: 'general-purpose',
+      is_backgrounded: true,
+    });
+
+  /** The chats that became the user's: a turn end that says so, or one announced after its agents. */
+  const yourTurns = () => {
+    const ids: string[] = [];
+    const opts: Partial<LiveSessionOptions> = {
+      onTurnEnded: (id, _at, _ok, yourTurn) => {
+        if (yourTurn) ids.push(id);
+      },
+      onYourTurn: (id) => ids.push(id),
+    };
+    return { ids, opts };
+  };
+
+  it('a turn that ends while a background agent runs is not a finished turn; the turn its end wakes is', async () => {
+    const { ids: turns, opts } = yourTurns();
+    const ctx = setup(opts);
+    const s = LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(assistantText('a1', 'An agent is on it; I will wait.'));
+    fake.emit(result('r1'));
+    await settle();
+    expect(s.status).toBe('idle');
+    expect(turns).toEqual([]);
+    expect(finished(ctx.events)).toEqual([]);
+
+    // The agent ends and its notification wakes the main thread.
+    fake.emit(notification('ag1', 'completed'));
+    fake.emit(assistantText('a2', 'The agent reports: done.'));
+    await settle();
+    expect(s.status).toBe('working');
+    fake.emit(result('r2'));
+    await settle();
+    expect(turns).toEqual([s.sessionId]);
+    expect(finished(ctx.events)).toHaveLength(1);
+    // The grace for a turn that never comes does not announce it again.
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('the turn end waits for the last of several agents', async () => {
+    const ctx = setup();
+    LiveSession.create('/p', { text: 'fan out' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(bgAgent('ag2'));
+    fake.emit(result('r1'));
+    fake.emit(notification('ag1', 'completed'));
+    fake.emit(assistantText('a2', 'One back, one to go.'));
+    fake.emit(result('r2'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toEqual([]);
+
+    fake.emit(notification('ag2', 'failed'));
+    fake.emit(assistantText('a3', 'Both are back.'));
+    fake.emit(result('r3'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('background shells and paused agents do not hold the turn end', async () => {
+    const ctx = setup();
+    LiveSession.create('/p', { text: 'start the dev server' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(started('b1', { task_type: 'local_bash', is_backgrounded: true }));
+    fake.emit(bgAgent('ag1'));
+    fake.emit(updated('ag1', { status: 'paused' }));
+    fake.emit(result('r1'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('when the last agent ends and no turn follows, the turn end comes after a grace', async () => {
+    const { ids: turns, opts } = yourTurns();
+    const ctx = setup(opts);
+    const s = LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2); // agents still running: no grace yet
+    expect(finished(ctx.events)).toEqual([]);
+
+    // Stopped from the Activity panel; Claude Code starts no turn for it.
+    fake.emit(notification('ag1', 'stopped'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS - 1);
+    expect(finished(ctx.events)).toEqual([]);
+    ctx.timers.advance(1);
+    expect(turns).toEqual([s.sessionId]);
+    expect(finished(ctx.events)).toHaveLength(1);
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('an agent leaving the level without an end edge also ends the wait', async () => {
+    const ctx = setup();
+    LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(level([{ task_id: 'ag1', task_type: 'local_agent', description: 'task ag1' }]));
+    fake.emit(result('r1'));
+    fake.emit(level([]));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS);
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('a turn the user stopped while agents ran stays unannounced after they end', async () => {
+    const ctx = setup();
+    const s = LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    await settle();
+    await s.interrupt();
+    fake.emit(result('r1', { subtype: 'error_during_execution', is_error: true }));
+    fake.emit(notification('ag1', 'completed'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toEqual([]);
+  });
+
+  it('a chat that ends while waiting for its agents is not announced', async () => {
+    const ctx = setup();
+    const s = LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    await settle();
+    s.end();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toEqual([]);
+  });
+
+  it('a Codex chat does not wait for its agents: nothing is known to wake it', async () => {
+    const ctx = setup({ model: 'codex:gpt-5' });
+    const s = LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    expect(s.sessionId).toMatch(/^codex-/);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('only agents and workflows hold the turn end, not a teammate or another task', async () => {
+    const ctx = setup();
+    const s = LiveSession.create('/p', { text: 'start the team' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(started('tm1', { task_type: 'in_process_teammate', is_backgrounded: true }));
+    fake.emit(started('wa1', { task_type: 'workflow_agent', is_backgrounded: true }));
+    fake.emit(started('mcp1', { task_type: 'mcp_task', is_backgrounded: true }));
+    fake.emit(result('r1'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+    // They still count as running work (they keep the machine awake).
+    expect(s.runningAgents).toBe(3);
+
+    fake.emit(started('wf1', { task_type: 'local_workflow', is_backgrounded: true }));
+    fake.emit(assistantText('a2', 'A workflow runs.'));
+    fake.emit(result('r2'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('an error result is announced at once, agents or not', async () => {
+    const ctx = setup();
+    LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1', { subtype: 'error_during_execution', is_error: true }));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+    fake.emit(notification('ag1', 'completed'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it("the user's own turn is announced at once when its agents were already running, unless it starts one", async () => {
+    const ctx = setup();
+    const s = LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    await settle();
+    expect(finished(ctx.events)).toEqual([]);
+
+    s.send({ text: 'meanwhile, what is 2 + 2?' });
+    fake.emit(assistantText('a2', '4.'));
+    fake.emit(result('r2'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+    fake.emit(notification('ag1', 'completed'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toHaveLength(1);
+
+    // A turn of the user's that starts an agent itself waits for it.
+    s.send({ text: 'research that too' });
+    fake.emit(bgAgent('ag2'));
+    fake.emit(result('r3'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('a chat restarted while its turn end waits is announced; one that crashes fails as usual', async () => {
+    const restarted = setup();
+    const s = LiveSession.create('/p', { text: 'research this' }, restarted.opts);
+    restarted.adapter.lastSession().emit(bgAgent('ag1'));
+    restarted.adapter.lastSession().emit(result('r1'));
+    await settle();
+    s.pause();
+    expect(finished(restarted.events)).toHaveLength(1);
+    expect(s.status).toBe('paused');
+
+    const crashed = setup();
+    const c = LiveSession.create('/p', { text: 'research this' }, crashed.opts);
+    const fake = crashed.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    await settle();
+    fake.end(new Error('boom'));
+    await settle();
+    expect(c.status).toBe('failed');
+    expect(c.runningTasks).toBe(0);
+    crashed.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(crashed.events)).toEqual([]);
+  });
+
+  it('Stop pressed while the turn end waits drops it', async () => {
+    const ctx = setup();
+    const s = LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    await settle();
+    await s.interrupt();
+    fake.emit(notification('ag1', 'stopped'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toEqual([]);
+  });
+
+  it('the woken turn starting (main-thread system/init) ends the grace: one announcement', async () => {
+    const ctx = setup();
+    LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    fake.emit(notification('ag1', 'completed'));
+    await settle();
+    // A subagent's own init is not the main thread's turn.
+    fake.emit(init('s', { parent_tool_use_id: 'toolu_1' }));
+    fake.emit(init('s'));
+    await settle();
+    // The woken turn thinks for longer than the grace before it says anything.
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toEqual([]);
+    fake.emit(assistantText('a2', 'The agent reports: done.'));
+    fake.emit(result('r2'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toHaveLength(1);
+  });
+
+  it('a turn end that waits still counts as a turn end; only "Your turn" waits', async () => {
+    const ends: { at: number; ok: boolean; yourTurn: boolean }[] = [];
+    const later: number[] = [];
+    const ctx = setup({
+      onTurnEnded: (_id, at, ok, yourTurn) => ends.push({ at, ok, yourTurn }),
+      onYourTurn: (_id, at) => later.push(at),
+    });
+    LiveSession.create('/p', { text: 'research this' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    fake.emit(bgAgent('ag1'));
+    fake.emit(result('r1'));
+    await settle();
+    const at = ctx.timers.now();
+    expect(ends).toEqual([{ at, ok: true, yourTurn: false }]);
+    expect(later).toEqual([]);
+
+    fake.emit(notification('ag1', 'stopped'));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS);
+    expect(later).toEqual([at]);
+    expect(ends).toHaveLength(1);
+    expect(finished(ctx.events)).toHaveLength(1);
   });
 
   it('names the chat with describe when it can', async () => {
