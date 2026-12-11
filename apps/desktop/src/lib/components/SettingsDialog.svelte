@@ -148,6 +148,9 @@
     interaction.shortcutsOpen = true;
   };
 
+  /** The Machines page: on the phone, a machine's page there takes Back first. */
+  let machinesPage = $state<ReturnType<typeof MachinesSettings> | null>(null);
+
   /** The phone's Back from a page: the list again, with the focus on the row just left. */
   const backToList = (): void => {
     const left = selected;
@@ -226,9 +229,11 @@
     )}
     overlayClass="bg-black/10"
     onEscapeKeydown={(event) => {
-      // The phone's Back (sent as Escape) goes from a page to the list first.
+      // The phone's Back (sent as Escape) goes from a page to the list first
+      // (from a machine's page to the machines first).
       if (isPhone && selected !== null) {
         event.preventDefault();
+        if (selected === 'machines' && machinesPage?.back()) return;
         backToList();
       }
     }}
@@ -323,6 +328,7 @@
             <AppearanceSettings bind:form {serviceOlder} />
           {:else if c.id === 'machines'}
             <MachinesSettings
+              bind:this={machinesPage}
               onStartAtSignIn={() => (form.startOnLogin = true)}
               startOnLogin={form.startOnLogin}
             />

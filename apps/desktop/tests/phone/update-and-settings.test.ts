@@ -8,7 +8,7 @@ import { appVersion } from '../../src/lib/native';
 import { compareVersions } from '../../src/lib/state/connection.svelte.js';
 import { setupTwoMachines } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
-import { showCategory, showTab } from '../settings/category';
+import { selectMachine, showCategory } from '../settings/category';
 
 const native = vi.hoisted(() => {
   const state = { connected: true, batteryExempt: false, notificationsAllowed: true };
@@ -135,8 +135,7 @@ describe("the phone's Settings", () => {
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
     await showCategory(dialog, 'Machines');
-    const card = await within(dialog).findByRole('group', { name: 'Ubuntu PC' });
-    await showTab(card, 'Power');
+    const card = await selectMachine(dialog, 'Ubuntu PC');
     expect(
       within(card).getByText("Enter this machine's plug details to turn it on from here"),
     ).toBeTruthy();

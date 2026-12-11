@@ -26,6 +26,9 @@
    * Connection, Power (the phone's own plug details on the phone), Updates
    * and Chats; This PC has Phone. When the open tab isn't there for this
    * machine, its first one shows. ← and → move along the tabs.
+   *
+   * `stacked` (the phone's page for the machine): no tabs, every part at once,
+   * each under a small heading.
    */
   let {
     machine: m,
@@ -34,11 +37,14 @@
     onRemove,
     onStartAtSignIn,
     startOnLogin,
+    stacked = false,
   }: {
     machine: MachineEntry;
     drafts: ConnectionDrafts;
     /** The tab last chosen; this machine may not have it. */
     tab: MachineTab;
+    /** Every part stacked under its heading instead of tabs (the phone). */
+    stacked?: boolean;
     onRemove: (m: MachineEntry) => void;
     onStartAtSignIn?: () => void;
     startOnLogin: boolean;
@@ -57,12 +63,18 @@
   const open = $derived(tabs.includes(tab) ? tab : tabs[0]);
 
   let strip = $state<HTMLElement | null>(null);
-  const tabId = (t: MachineTab): string => `machine-tab-${t}`;
+  // Each machine's own: unique however many details show.
+  const tabId = (t: MachineTab): string => `machine-${m.id}-tab-${t}`;
+  const panelId = $derived(`machine-${m.id}-panel`);
+  const headingId = (t: MachineTab): string => `machine-${m.id}-heading-${t}`;
 
   const choose = (t: MachineTab): void => {
     tab = t;
-    strip?.querySelector<HTMLElement>(`#${tabId(t)}`)?.focus();
+    strip?.querySelector<HTMLElement>(`#${CSS.escape(tabId(t))}`)?.focus();
   };
+
+  /** The parts were the stacked sections of a card: the first one needs no rule above it. */
+  const partsClass = 'grid min-w-0 gap-2 [&>:first-child]:border-t-0 [&>:first-child]:pt-0';
 
   const onkeydown = (event: KeyboardEvent): void => {
     if (open === undefined) return;
@@ -88,7 +100,38 @@
   };
 </script>
 
-<div class="grid min-w-0 gap-3 rounded-md border p-3" role="group" aria-label={name}>
+{#snippet part(t: MachineTab)}
+  {#if t === 'connection'}
+    <MachineConnection machine={m} {drafts} {onRemove} />
+  {:else if t === 'power'}
+    {#if isPhone}
+      <PlugCard machine={m} />
+    {:else}
+      <PowerSettings machine={m} />
+    {/if}
+  {:else if t === 'updates'}
+    {#if m.version}
+      <p class="text-muted-foreground text-xs break-words">
+        <span>Threadgarden {m.version}{hostSuffix(m)}</span>
+        {#if machineUpdates.behind(m) && machineUpdates.latest}
+          <span>· {machineUpdates.latest} available</span>
+        {/if}
+      </p>
+    {/if}
+    <MachineUpdate machine={m} />
+  {:else if t === 'chats'}
+    <AutoResumeSetting machine={m} />
+  {:else}
+    <!-- The desktop listens for the phone: the phone itself has nothing to offer here. -->
+    <PhoneAccess {onStartAtSignIn} {startOnLogin} />
+  {/if}
+{/snippet}
+
+<div
+  class={cn('grid min-w-0', stacked ? 'gap-4' : 'gap-3 rounded-md border p-3')}
+  role="group"
+  aria-label={name}
+>
   <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
     <div class="flex min-w-0 items-baseline gap-2">
       <span class="min-w-0 truncate text-sm font-medium">{name}</span>
@@ -106,7 +149,22 @@
     {/if}
   </div>
 
-  {#if open}
+  {#if stacked}
+    <!-- Each machine's parts are their own: nothing typed or loaded for one shows for another. -->
+    {#key m.id}
+      {#each tabs as t (t)}
+        <section class="grid min-w-0 gap-2" aria-labelledby={headingId(t)}>
+          <h4
+            id={headingId(t)}
+            class="text-muted-foreground text-[0.6875rem] font-medium tracking-wide uppercase"
+          >
+            {TAB_LABELS[t]}
+          </h4>
+          <div class={partsClass}>{@render part(t)}</div>
+        </section>
+      {/each}
+    {/key}
+  {:else if open}
     <div
       bind:this={strip}
       role="tablist"
@@ -119,7 +177,7 @@
           role="tab"
           id={tabId(t)}
           aria-selected={open === t}
-          aria-controls="machine-panel"
+          aria-controls={panelId}
           tabindex={open === t ? 0 : -1}
           class={cn(
             '-mb-px border-b-2 px-2.5 py-1.5 outline-none',
@@ -134,39 +192,10 @@
       {/each}
     </div>
 
-    <!-- The parts were the stacked sections of a card: the first one needs no rule above it. -->
-    <div
-      id="machine-panel"
-      role="tabpanel"
-      aria-labelledby={tabId(open)}
-      class="grid min-w-0 gap-2 [&>:first-child]:border-t-0 [&>:first-child]:pt-0"
-    >
+    <div id={panelId} role="tabpanel" aria-labelledby={tabId(open)} class={partsClass}>
       <!-- Each machine's parts are their own: nothing typed or loaded for one shows for another. -->
       {#key m.id}
-        {#if open === 'connection'}
-          <MachineConnection machine={m} {drafts} {onRemove} />
-        {:else if open === 'power'}
-          {#if isPhone}
-            <PlugCard machine={m} />
-          {:else}
-            <PowerSettings machine={m} />
-          {/if}
-        {:else if open === 'updates'}
-          {#if m.version}
-            <p class="text-muted-foreground text-xs break-words">
-              <span>Threadgarden {m.version}{hostSuffix(m)}</span>
-              {#if machineUpdates.behind(m) && machineUpdates.latest}
-                <span>· {machineUpdates.latest} available</span>
-              {/if}
-            </p>
-          {/if}
-          <MachineUpdate machine={m} />
-        {:else if open === 'chats'}
-          <AutoResumeSetting machine={m} />
-        {:else}
-          <!-- The desktop listens for the phone: the phone itself has nothing to offer here. -->
-          <PhoneAccess {onStartAtSignIn} {startOnLogin} />
-        {/if}
+        {@render part(open)}
       {/key}
     </div>
   {/if}

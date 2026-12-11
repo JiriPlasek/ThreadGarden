@@ -13,12 +13,18 @@ export const showCategory = async (dialog: HTMLElement, name: string): Promise<v
 };
 
 /**
- * Selects a machine in Settings → Machines' list (`name`: its row's) and
- * returns its detail, the group named after it.
+ * Selects a machine in Settings → Machines' list (`name`: its row's; on the
+ * phone, opens its page) and returns its detail, the group named after it.
  */
 export const selectMachine = async (container: HTMLElement, name: string): Promise<HTMLElement> => {
-  const list = within(container).getByRole('listbox', { name: 'Machines' });
-  await fireEvent.click(within(list).getByRole('option', { name }));
+  const list = within(container).queryByRole('listbox', { name: 'Machines' });
+  await fireEvent.click(
+    list
+      ? within(list).getByRole('option', { name })
+      : within(within(container).getByRole('list', { name: 'Machines' })).getByRole('button', {
+          name,
+        }),
+  );
   return within(container).getByRole('group', { name });
 };
 

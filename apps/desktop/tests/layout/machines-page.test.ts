@@ -177,6 +177,17 @@ describe('Settings → Machines: the list', () => {
     expect(document.activeElement).toBe(connection);
   });
 
+  it("the tabs' and the panel's ids are the machine's own", async () => {
+    const { section, option } = await open();
+    await userEvent.click(option(/^Ubuntu PC/));
+    const detail = within(section).getByRole('group', { name: 'Ubuntu PC' });
+    const tab = within(detail).getByRole('tab', { name: 'Connection' });
+    const panel = within(detail).getByRole('tabpanel');
+    expect(tab.id).toBe(`machine-${M1}-tab-connection`);
+    expect(panel.id).toBe(`machine-${M1}-panel`);
+    expect(tab.getAttribute('aria-controls')).toBe(panel.id);
+  });
+
   it('removing the selected machine selects This PC', async () => {
     const { section, option } = await open();
     await userEvent.click(option(/^Ubuntu PC/));

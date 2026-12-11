@@ -1,11 +1,13 @@
 <script lang="ts">
   import { panelHeadingClass } from '#lib/settings/classes.js';
+  import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
   import PlusIcon from '@lucide/svelte/icons/plus';
+  import { tick } from 'svelte';
   import AddMachineDialog from '#lib/components/AddMachineDialog.svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import { ConnectionDrafts } from '#lib/components/machines/MachineConnection.svelte';
   import MachineDetail from '#lib/components/machines/MachineDetail.svelte';
-  import MachineList from '#lib/components/machines/MachineList.svelte';
+  import MachineList, { machineRowId } from '#lib/components/machines/MachineList.svelte';
   import type { MachineTab } from '#lib/components/machines/tabs.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { isPhone } from '#lib/native.js';
@@ -22,6 +24,11 @@
    * reached. The phone has no This PC to list, and keeps its own plug details
    * (`PlugCard`): the desktop's power card, which hands the plug's settings to
    * the machine, isn't on the phone.
+   *
+   * On the phone the list is the page, as Settings is a list of pages: a
+   * machine opens its own page, its parts stacked (no tabs), with a back
+   * control ("Machines") that Android's Back also takes (`back`). Removing
+   * the open machine goes back to the list.
    */
   let {
     onStartAtSignIn,
@@ -39,13 +46,36 @@
   /** The phone's own entry is its core: not a machine to list. */
   const listed = $derived(isPhone ? paired : machines.list);
 
-  /** The machine chosen in the list; one that is gone falls back to the first (This PC). */
+  /**
+   * The machine chosen in the list; one that is gone falls back to the first
+   * (This PC). On the phone, the machine whose page is open: none is the list.
+   */
   let chosen = $state<string | null>(null);
-  const selected = $derived(listed.find((m) => m.id === chosen) ?? listed[0] ?? null);
+  const selected = $derived(
+    listed.find((m) => m.id === chosen) ?? (isPhone ? null : (listed[0] ?? null)),
+  );
   let tab = $state<MachineTab>('connection');
 
+  /** The phone's Back from a machine's page: the list again, with the focus on the row just left. */
+  const backToList = (): void => {
+    const left = selected?.id;
+    chosen = null;
+    if (left) void tick().then(() => document.getElementById(machineRowId(left))?.focus());
+  };
+
+  /**
+   * Android's Back (Settings hands it here first): a machine's page goes back
+   * to the list. False when there is no page to leave.
+   */
+  export const back = (): boolean => {
+    if (!isPhone || !selected) return false;
+    backToList();
+    return true;
+  };
+
   // Asked for by the opener ("Open settings" on a machine that needs attention):
-  // that machine on its Connection tab. One that is not listed leaves the selection alone.
+  // that machine on its Connection tab (on the phone, its page). One that is not
+  // listed leaves the selection alone.
   $effect(() => {
     const id = interaction.settingsMachine;
     if (id === null) return;
@@ -77,12 +107,29 @@
 <section class="grid gap-3" aria-labelledby="settings-machines">
   <div class="flex items-center justify-between gap-2">
     <h3 id="settings-machines" class={panelHeadingClass} tabindex="-1">Machines</h3>
-    <Button variant="outline" size="sm" onclick={() => (interaction.addMachineOpen = true)}>
-      <PlusIcon aria-hidden="true" /> Add machine…
-    </Button>
+    {#if isPhone && selected}
+      <!-- A machine's page: back to the list, as Settings' own page header goes back to Settings. -->
+      <button
+        type="button"
+        class="hover:bg-accent -ml-3 flex h-9 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1 text-sm"
+        aria-label="Back to machines"
+        onclick={backToList}
+      >
+        <ChevronLeftIcon class="size-5" aria-hidden="true" />
+        Machines
+      </button>
+    {:else}
+      <Button variant="outline" size="sm" onclick={() => (interaction.addMachineOpen = true)}>
+        <PlusIcon aria-hidden="true" /> Add machine…
+      </Button>
+    {/if}
   </div>
 
-  {#if listed.length > 0}
+  {#if isPhone}
+    {#if !selected && listed.length > 0}
+      <MachineList items={listed} onOpen={(id) => (chosen = id)} />
+    {/if}
+  {:else if listed.length > 0}
     <MachineList items={listed} bind:selected={() => selected?.id ?? null, (id) => (chosen = id)} />
   {/if}
 
@@ -99,6 +146,7 @@
       machine={selected}
       {drafts}
       bind:tab
+      stacked={isPhone}
       onRemove={(m) => {
         removing = m;
         removeOpen = true;
