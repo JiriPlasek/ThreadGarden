@@ -263,6 +263,10 @@ describe('a running /loop', () => {
     expect(await ok('update.start', { version: '99.0.0', force: false })).toEqual({
       started: true,
     });
+    // It goes on by itself and writes under the data dir: done with it before the dir goes.
+    await eventually(
+      async () => (await ok<{ state: string }>('update.status', {})).state === 'failed',
+    );
   });
 });
 
