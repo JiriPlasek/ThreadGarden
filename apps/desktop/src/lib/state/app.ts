@@ -22,6 +22,7 @@ import { lifecycle } from './lifecycle.svelte';
 import { machineUpdates } from './machine-updates.svelte';
 import { machineNameOf, machines, relayUrl } from './machines.svelte';
 import { places } from './places.svelte';
+import { machineStats } from './machine-stats.svelte';
 import { power } from './power.svelte';
 import { client, createScope, scopes, wireScope } from './scope';
 import { settings } from './settings.svelte';
@@ -107,6 +108,8 @@ const wire = (): void => {
   power.init(client, machines);
   // Updating machines: likewise, so it hears each one open.
   machineUpdates.init({ api: client, machines, power });
+  // Each machine's usage reading, likewise.
+  machineStats.init(machines, client);
   machines.init(client, client, {
     relayUrl: (id) => relayUrl(current?.port ?? 0, id),
     localToken: () => current?.token ?? '',
