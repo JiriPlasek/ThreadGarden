@@ -4,6 +4,7 @@ import {
   type ChatTask,
   type TimelineBlock,
 } from '@threadgarden/protocol';
+import { WORKFLOW, WORKFLOW_AGENT, transcriptId } from './tasks.js';
 import { timelineActivity, type TimelineObservation } from './timeline-activity.js';
 
 const record = (v: unknown): Record<string, unknown> =>
@@ -176,16 +177,24 @@ export const projectTimeline = (
     const agentId = notification.taskId;
     if (agentId) out.agents.set(block.id, agentId);
   }
+  /** Agent blocks by the id their transcript is read by: the first block of each. */
+  const byAgent = new Map<string, TimelineBlock>();
+  const plainId = (id: string): string => id.replace(/^codex-agent-/, '');
+  const named = (block: TimelineBlock, agentId: string): void => {
+    out.agents.set(block.id, agentId);
+    if (block.kind === 'agent' && !byAgent.has(plainId(agentId)))
+      byAgent.set(plainId(agentId), block);
+  };
+  for (const b of out.blocks) {
+    const agentId = out.agents.get(b.id);
+    if (agentId !== undefined) named(b, agentId);
+  }
   for (const task of tasks) {
-    if (task.kind !== 'agent') continue;
-    let block = task.toolUseId
-      ? calls.get(task.toolUseId)
-      : out.blocks.find(
-          (b) =>
-            b.kind === 'agent' &&
-            out.agents.get(b.id)?.replace(/^codex-agent-/, '') ===
-              task.taskId.replace(/^codex-agent-/, ''),
-        );
+    // A workflow is listed with the agents though its kind is `other`.
+    if (task.kind !== 'agent' && task.taskType !== WORKFLOW) continue;
+    // A queued agent of a workflow has not started: nothing to draw yet.
+    if (task.taskType === WORKFLOW_AGENT && task.status === 'pending') continue;
+    let block = task.toolUseId ? calls.get(task.toolUseId) : byAgent.get(plainId(task.taskId));
     if (!block) {
       block = {
         id: `task:${task.taskId}`,
@@ -209,7 +218,8 @@ export const projectTimeline = (
     block.model = task.model ?? block.model;
     block.toolCount = task.toolUses ?? block.toolCount;
     block.tokens = tokenCount(task.tokens) ?? block.tokens;
-    out.agents.set(block.id, task.taskId);
+    const agentId = transcriptId(task);
+    if (agentId !== undefined) named(block, agentId);
   }
   if (working && turn && turn.status === 'unknown') turn.status = 'running';
   // Bad clocks must not turn a block into a negative duration.

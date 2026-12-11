@@ -203,6 +203,71 @@ describe('timeline projection', () => {
     expect(p.blocks[1]?.endedAt).toBeUndefined();
   });
 
+  it("gives a workflow's agents their own blocks, read from their agent ids", () => {
+    const base = { kind: 'agent', status: 'running', startedAt: T + 1000 } as const;
+    const tasks: ChatTask[] = [
+      // A workflow's kind stays `other` on the wire.
+      {
+        ...base,
+        kind: 'other',
+        taskId: 'w1',
+        toolUseId: 'wf',
+        taskType: 'local_workflow',
+        description: 'Probe',
+      },
+      {
+        ...base,
+        taskId: 'w1-1',
+        taskType: 'workflow_agent',
+        agentId: 'ag1',
+        parentTaskId: 'w1',
+        description: 'Build: a1',
+      },
+      {
+        ...base,
+        taskId: 'w1-2',
+        taskType: 'workflow_agent',
+        parentTaskId: 'w1',
+        description: 'Build: a2',
+        status: 'pending',
+      },
+    ];
+    const p = projectTimeline([user('u')], tasks);
+    // A queued agent has not started: it gets no block, so it is not drawn as running.
+    expect(p.blocks.map((b) => b.title)).toEqual(['Prompt u', 'Probe', 'Build: a1']);
+    // Only a started agent has a transcript; the workflow has none of its own.
+    expect([...p.agents.entries()]).toEqual([['task:w1-1', 'ag1']]);
+  });
+
+  it('matches a thousand tasks to their blocks in linear time', () => {
+    const n = 1_000;
+    const tasks: ChatTask[] = Array.from({ length: n }, (_, i) => ({
+      kind: 'agent',
+      taskId: `w1-${i}`,
+      taskType: 'workflow_agent',
+      agentId: `ag${i}`,
+      parentTaskId: 'w1',
+      description: `a${i}`,
+      status: 'completed',
+      startedAt: T + i,
+      endedAt: T + i + 1,
+    }));
+    // Each task's id is read a few times; matching every task against every block reads it ~n times.
+    let reads = 0;
+    const counted = tasks.map(
+      (t) =>
+        new Proxy(t, {
+          get: (target, key, receiver) => {
+            if (key === 'taskId') reads++;
+            return Reflect.get(target, key, receiver) as unknown;
+          },
+        }),
+    );
+    const p = projectTimeline([user('u')], counted);
+    expect(p.blocks).toHaveLength(n + 1);
+    expect(reads).toBeLessThan(10 * n);
+  });
+
   it('keeps a prompt queued mid-turn in that turn instead of splitting it', () => {
     const p = projectTimeline(
       [

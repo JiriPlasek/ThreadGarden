@@ -20,10 +20,11 @@
    * subagents (Agents) and background shells, monitors and other tasks
    * (Processes), from the service's task list. Each section lists what has
    * not ended first, then the ended tasks, latest first; a task launched by
-   * another task of the section sits indented under it. Elapsed times tick
-   * once a second while the panel is shown and a task has not ended. Every
-   * row expands to its details; a process can be stopped (after a
-   * confirmation); an agent's description shows the call that started it.
+   * another task of the section sits indented under it (a workflow's agents
+   * under the workflow). Elapsed times tick once a second while the panel is
+   * shown and a task has not ended. Every row expands to its details; a
+   * process or a workflow can be stopped (after a confirmation); an agent's
+   * description shows the call that started it.
    */
   let {
     chat,
@@ -53,9 +54,15 @@
   const PROMPT_LINES = 4;
 
   const tasks = $derived(chat.tasks);
-  const agents = $derived(taskRows(tasks.filter((t) => t.kind === 'agent')));
+  /**
+   * Agents, and a workflow (its kind is `other`, as older apps know it), so its
+   * agents sit under it.
+   */
+  const listedWithAgents = (t: ChatTask): boolean =>
+    t.kind === 'agent' || t.taskType === 'local_workflow';
+  const agents = $derived(taskRows(tasks.filter(listedWithAgents)));
   /** Shells, monitors and task types Threadgarden does not know (shown with their raw type). */
-  const processes = $derived(taskRows(tasks.filter((t) => t.kind !== 'agent')));
+  const processes = $derived(taskRows(tasks.filter((t) => !listedWithAgents(t))));
   /** Paused tasks keep the time they had when first seen paused, so they do not tick. */
   const ticking = $derived(tasks.some((t) => !taskEnded(t) && t.status !== 'paused'));
   const pausedFor = new Map<string, number>();
@@ -122,6 +129,9 @@
   const clock = (ms: number): string => new Date(ms).toLocaleTimeString();
 
   // ── stopping a process ──────────────────────────────────────────────────
+
+  /** Processes, and a workflow (listed with the agents, but a runaway one has no other stop). */
+  const stoppable = (t: ChatTask): boolean => t.kind !== 'agent' || t.taskType === 'local_workflow';
 
   let stopping = $state<ChatTask | null>(null);
   let confirmStop = $state(false);
@@ -199,7 +209,7 @@
         {/if}
       </dd>
     {/if}
-    {#if t.kind !== 'agent'}
+    {#if !listedWithAgents(t)}
       {@render field('Command', t.description, true)}
     {/if}
     {@render field('Type', typeLabel(t))}
@@ -239,14 +249,14 @@
 {#snippet row(r: TaskRow)}
   {@const t = r.task}
   {@const open = expanded.has(keyOf(t))}
-  {@const extra = t.kind === 'agent' ? stats(t) : null}
+  {@const extra = listedWithAgents(t) ? stats(t) : null}
   <li class={cn(taskEnded(t) && 'opacity-60')} data-depth={r.depth || undefined}>
     <div
       class="flex w-full items-start gap-1.5 py-1.5 pr-1.5"
       style:padding-left="{0.75 + r.depth * 0.875}rem"
     >
       <span class="pt-[0.1875rem]"><TaskStatusIcon task={t} id="{detailsId(t)}-status" /></span>
-      {#if t.kind === 'agent' && t.toolUseId}
+      {#if listedWithAgents(t) && t.toolUseId}
         {@const toolUseId = t.toolUseId}
         <button
           type="button"
@@ -260,7 +270,7 @@
       {:else}
         <span class="flex min-w-0 flex-1 px-1">{@render summary(t, extra)}</span>
       {/if}
-      {#if t.kind !== 'agent' && !taskEnded(t) && chat.ownedLive}
+      {#if stoppable(t) && !taskEnded(t) && chat.ownedLive}
         <button
           type="button"
           class="bg-background hover:bg-muted mt-0.5 h-6 shrink-0 rounded border px-2 text-xs"

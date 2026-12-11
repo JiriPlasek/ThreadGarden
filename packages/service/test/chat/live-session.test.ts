@@ -1810,6 +1810,53 @@ describe('LiveSession turn ends and activity (v1.1)', () => {
     expect(finished(ctx.events)).toHaveLength(1);
   });
 
+  it("a workflow of 250 agents holds the turn end until the workflow ends, not its agents' (#156 with #158)", async () => {
+    const ctx = setup();
+    const s = LiveSession.create('/p', { text: 'run the workflow' }, ctx.opts);
+    const fake = ctx.adapter.lastSession();
+    const phase = { type: 'workflow_phase', index: 1, title: 'Build' };
+    const agents = (state: (i: number) => Record<string, unknown>) =>
+      Array.from({ length: 250 }, (_, k) => ({
+        type: 'workflow_agent',
+        index: k + 1,
+        label: `a${k + 1}`,
+        phaseIndex: 1,
+        phaseTitle: 'Build',
+        queuedAt: 500,
+        ...state(k + 1),
+      }));
+    const snapshot = (state: (i: number) => Record<string, unknown>) =>
+      progress('w1', { run_id: 'r1', workflow_progress: [phase, ...agents(state)] });
+    fake.emit(started('w1', { task_type: 'local_workflow', is_backgrounded: true, run_id: 'r1' }));
+    fake.emit(
+      snapshot((i) =>
+        i <= 100 ? { state: 'progress', agentId: `ag${i}`, startedAt: 600 } : { state: 'start' },
+      ),
+    );
+    fake.emit(result('r1'));
+    await settle();
+    expect(s.runningAgents).toBeGreaterThan(1);
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toEqual([]);
+
+    // Every agent is done, but the workflow is not: its agents' ends wake nobody.
+    fake.emit(snapshot((i) => ({ state: 'done', agentId: `ag${i}`, startedAt: 600 })));
+    await settle();
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toEqual([]);
+
+    // The workflow ends; Claude Code wakes the main thread, which answers once.
+    fake.emit(notification('w1', 'completed', { run_id: 'r1' }));
+    fake.emit(init('s'));
+    fake.emit(assistantText('a2', 'The workflow is done.'));
+    fake.emit(result('r2'));
+    await settle();
+    expect(finished(ctx.events)).toHaveLength(1);
+    ctx.timers.advance(AGENT_WAKE_GRACE_MS * 2);
+    expect(finished(ctx.events)).toHaveLength(1);
+    expect(s.runningAgents).toBe(0);
+  });
+
   it('a turn end that waits still counts as a turn end; only "Your turn" waits', async () => {
     const ends: { at: number; ok: boolean; yourTurn: boolean }[] = [];
     const later: number[] = [];

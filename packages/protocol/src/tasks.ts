@@ -59,5 +59,10 @@ export const ChatTaskSchema = z.object({
   spawnDepth: z.number().optional(),
   /** The workflow script's name, for workflow tasks. */
   workflowName: z.string().optional(),
+  /**
+   * The id of the agent's transcript when it is not `taskId`: an agent of a
+   * workflow, once it started (its task id is `<workflow's task id>-<index>`).
+   */
+  agentId: z.string().optional(),
 });
 export type ChatTask = z.infer<typeof ChatTaskSchema>;
