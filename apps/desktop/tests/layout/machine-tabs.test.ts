@@ -14,7 +14,10 @@ const entry = (
     port: 47380,
     local: o.local ?? false,
     status: 'on',
-    info: { ...machineInfo('m', 'ubuntu-pc', o.caps ?? ['remote']), platform: o.platform ?? 'linux' },
+    info: {
+      ...machineInfo('m', 'ubuntu-pc', o.caps ?? ['remote']),
+      platform: o.platform ?? 'linux',
+    },
     version: '0.17.1',
     canUpdate: true,
   }) as unknown as MachineEntry;
