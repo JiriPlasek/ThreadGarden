@@ -93,6 +93,7 @@ import {
   RepoSchema,
 } from './projects.js';
 import { ChatTaskSchema } from './tasks.js';
+import { MachineStatsSchema } from './machine-stats.js';
 import { RegenerateTitleResultSchema } from './titles.js';
 import { TimelineBlockSchema } from './timeline.js';
 import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
@@ -147,6 +148,8 @@ export const methods = {
   ),
   /** v1.4: this machine's identity. */
   'machine.get': def(empty, MachineInfoSchema),
+  /** `machine-stats` capability: the machine's usage right now. */
+  'machine.stats': def(empty, MachineStatsSchema),
   'machine.rename': def(z.object({ name: z.string().trim().min(1).max(40) }), MachineInfoSchema),
   /** v1.4, local only: a one-time code (`XXXX-XXXX-XXXX`, 5 minutes) that pairs one device. */
   'pairing.create': def(empty, z.object({ code: z.string(), expiresAt: z.number() })),

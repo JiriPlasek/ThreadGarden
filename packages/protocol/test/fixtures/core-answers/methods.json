@@ -127,6 +127,7 @@
     "github.status",
     "machine.get",
     "machine.rename",
+    "machine.stats",
     "mcp.act",
     "mcp.add",
     "mcp.approve",

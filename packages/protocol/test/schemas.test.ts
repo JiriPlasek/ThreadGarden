@@ -197,6 +197,7 @@ describe('protocol schemas', () => {
       // v1.4: machines
       'machine.get',
       'machine.rename',
+      'machine.stats',
       'pairing.create',
       'devices.list',
       'devices.revoke',
@@ -342,6 +343,7 @@ describe('protocol schemas', () => {
         'chat.continuation',
         'files.changed',
         'git.changed',
+        'machine.stats',
         // Let my phone connect
         'phoneAccess.changed',
       ].sort(),

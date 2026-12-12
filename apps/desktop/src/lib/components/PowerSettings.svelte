@@ -1,9 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { POWER_CAPABILITY } from '@threadgarden/protocol';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import PowerLineFields from '#lib/components/PowerLineFields.svelte';
   import PowerSetupDialog from '#lib/components/PowerSetupDialog.svelte';
+  import { hasPowerControl } from '#lib/components/machines/tabs.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import {
     failureText,
@@ -30,13 +30,7 @@
   const { power } = useApp();
 
   const config = $derived(power.config(machine.id));
-  // Before the machine has answered this session its capabilities are not known: a stored
-  // configuration shows it has them (as the ⏻ menu assumes).
-  const capable = $derived(
-    machine.info
-      ? machine.info.capabilities.includes(POWER_CAPABILITY)
-      : config !== null || power.pendingRemoval(machine.id),
-  );
+  const capable = $derived(hasPowerControl(machine, power));
   const reading = $derived(power.reading(machine.id));
   const isOn = $derived(machine.status === 'on');
 

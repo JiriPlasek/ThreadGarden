@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { setupTwoMachines } from '../layout/harness';
-import { showCategory } from '../settings/category';
+import { selectMachine, showCategory } from '../settings/category';
 
 vi.mock('../../src/lib/native', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/native')>()),
@@ -22,7 +22,8 @@ describe('Let my phone connect on the phone', () => {
     env.app.interaction.settingsOpen = true;
     const dialog = await screen.findByRole('dialog', { name: /^settings$/i });
     await showCategory(dialog, 'Machines');
-    await within(dialog).findByRole('group', { name: 'Ubuntu PC' });
+    await within(dialog).findByRole('button', { name: 'Ubuntu PC' });
+    await selectMachine(dialog, 'Ubuntu PC');
     expect(within(dialog).queryByText('Let my phone connect')).toBeNull();
     expect(env.server.calls('phoneAccess.get')).toHaveLength(0);
   });

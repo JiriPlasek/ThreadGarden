@@ -21,6 +21,7 @@ import { InteractionState } from '../../src/lib/state/interaction.svelte';
 import { LifecycleState } from '../../src/lib/state/lifecycle.svelte';
 import { APP_CONTEXT, type AppState } from '../../src/lib/state/context';
 import { MachineUpdatesState } from '../../src/lib/state/machine-updates.svelte';
+import { MachineStatsState } from '../../src/lib/state/machine-stats.svelte';
 import { machineNameOf, MachinesState } from '../../src/lib/state/machines.svelte';
 import { PlacesState } from '../../src/lib/state/places.svelte';
 import { PowerState } from '../../src/lib/state/power.svelte';
@@ -206,6 +207,7 @@ const wire = (
     updates: new UpdatesState(),
     machines,
     machineUpdates: new MachineUpdatesState(),
+    machineStats: new MachineStatsState(),
     claudeAccounts: new ClaudeAccounts(machines),
     power: new PowerState(),
     away: new AwayState(),
@@ -247,6 +249,7 @@ const wire = (
   );
   app.away.init(client);
   app.power.init(client, app.machines, { passwords });
+  app.machineStats.init(machines, client);
   app.machines.init(client, client, {
     relayUrl: (id) => `ws://fake:1/relay?machine=${id}`,
     localToken: () => 't',
@@ -291,7 +294,7 @@ export const setupTwoMachines = async (
     /** Power switch passwords in the fake keychain, by machine id. */
     powerPasswords?: Record<string, string>;
     /** More paired machines after M1, each with a fake service of its own (in `others`). */
-    more?: { id: string; name: string }[];
+    more?: { id: string; name: string; capabilities?: string[] }[];
   } = {},
 ) => {
   const server = new FakeServer();
@@ -305,7 +308,7 @@ export const setupTwoMachines = async (
   const others: Record<string, FakeServer> = {};
   for (const m of more) {
     others[m.id] = new FakeServer();
-    serve(others[m.id]!, machineInfo(m.id, m.name.toLowerCase()));
+    serve(others[m.id]!, machineInfo(m.id, m.name.toLowerCase(), m.capabilities));
   }
   server.handlers['machines.list'] = () => [
     pairedMachine(M1, 'Ubuntu PC'),

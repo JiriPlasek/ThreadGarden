@@ -2669,6 +2669,24 @@ unlock or an opened link looks fast again), for each machine with rows waiting:
   Schedule is hidden meanwhile. A new chat on an away machine opens at once
   under its final id, with "Starting ‹machine›…".
 
+### Machine usage
+
+Each machine's memory, processor and disk use is shown beside it (design:
+[`2026-12-11-machine-usage-design.md`](superpowers/specs/2026-12-11-machine-usage-design.md)).
+The service samples itself (`machine/stats.ts`, with Node's `os` and `fs`: no
+child processes) every 5 s, but only while at least one client is connected,
+whether the local window, a relayed one or a paired device; with none, the
+timer is stopped and nothing is read. `machine.stats` returns the latest reading and the same reading is
+pushed as an event; both sit behind the `machine-stats` capability, and the
+protocol stays at 17. A Linux service also reports its `distro` (from
+`/etc/os-release`) in `hello`. The desktop keeps the latest reading per machine
+(`state/machine-stats.svelte.ts`): the places column shows RAM beside the
+machine's state, and Settings → Machines shows RAM, CPU and disk as meters
+(amber from 80 %, red from 90 %; the figure is always written out). Nothing is
+ever limited or disabled because a machine is busy. In WSL the reading is
+WSL's own share, not the Windows PC's; macOS counts cached memory as used, so
+it reads fuller than Activity Monitor.
+
 ### Updating a machine
 
 **Update** brings a headless machine to the newest release from Settings →
