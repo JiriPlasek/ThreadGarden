@@ -1,6 +1,14 @@
 import { expect, test } from '@playwright/test';
 import { REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
-import { chatRow, markAllSeen, openApp, remoteCall, resetTabs, serviceCall } from './helpers';
+import {
+  chatRow,
+  markAllSeen,
+  openApp,
+  openMachine,
+  remoteCall,
+  resetTabs,
+  serviceCall,
+} from './helpers';
 
 /**
  * Remote machines (v1.4) end to end: This PC (the mock service) pairs with a
@@ -74,7 +82,7 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
   await expect(settings).toBeVisible();
-  const entry = settings.getByRole('group', { name: MACHINE });
+  const entry = await openMachine(settings, MACHINE);
   await expect(entry.getByText('On', { exact: true })).toBeVisible();
   await expect(entry.getByLabel('Address')).toHaveValue('127.0.0.1');
   await page.keyboard.press('Escape');
@@ -111,6 +119,7 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   await places.getByRole('button', { name: 'Settings' }).click();
   await expect(settings).toBeVisible();
   await settings.getByRole('tab', { name: 'Machines' }).click();
+  await openMachine(settings, MACHINE, 'Connection');
   const remove = settings.getByRole('button', { name: `Remove ${MACHINE}` });
   await remove.click();
   const confirm = page.getByRole('alertdialog', { name: `Remove ${MACHINE}?` });
@@ -124,6 +133,7 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   await remove.click();
   await confirm.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(confirm).toBeHidden();
+  await expect(settings.getByRole('option', { name: MACHINE })).toHaveCount(0);
   await expect(settings.getByRole('group', { name: MACHINE })).toHaveCount(0);
   await expect(settings.getByText("couldn't be reached")).toHaveCount(0);
   await expect(settings.getByRole('heading', { name: 'Machines' })).toBeFocused();
@@ -155,7 +165,7 @@ test('a machine with a long name does not make Settings scroll sideways', async 
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
 
-  const entry = settings.getByRole('group', { name: MACHINE });
+  const entry = await openMachine(settings, MACHINE, 'Connection');
   await entry.getByLabel('Name').fill(name);
   await entry.getByRole('button', { name: `Save ${MACHINE}` }).click();
   // Its buttons still name the machine to assistive technology.

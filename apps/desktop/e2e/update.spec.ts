@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
-import { markAllSeen, openApp, remoteCall, resetTabs, serviceCall } from './helpers';
+import { markAllSeen, openApp, openMachine, remoteCall, resetTabs, serviceCall } from './helpers';
 
 /**
  * Updating a machine from Settings (protocol 10) end to end: This PC (the mock
@@ -49,16 +49,15 @@ const pairUbuntu = async (page: Page): Promise<void> => {
   await add.getByLabel('Pairing code').fill(REMOTE_PAIRING_CODE);
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
-  await expect(
-    settings.getByRole('group', { name: MACHINE }).getByText('On', { exact: true }),
-  ).toBeVisible();
+  const entry = await openMachine(settings, MACHINE);
+  await expect(entry.getByText('On', { exact: true })).toBeVisible();
 };
 
 test("Settings shows Ubuntu's version, the dot, and Update to 0.99.0", async ({ page }) => {
   await openApp(page);
   await pairUbuntu(page);
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  const card = settings.getByRole('group', { name: MACHINE });
+  const card = await openMachine(settings, MACHINE, 'Updates');
   await expect(card.getByText(/^Threadgarden \d+\.\d+\.\d+$/)).toBeVisible();
   await expect(card.getByText(`· ${LATEST} available`)).toBeVisible();
   await expect(card.getByRole('button', { name: UPDATE_BUTTON })).toBeEnabled();
@@ -76,7 +75,11 @@ test('busy asks first', async ({ page }) => {
   await openApp(page);
   await pairUbuntu(page);
   await remoteCall('mock.setBusy', { count: 1 });
-  const card = page.getByRole('dialog', { name: 'Settings' }).getByRole('group', { name: MACHINE });
+  const card = await openMachine(
+    page.getByRole('dialog', { name: 'Settings' }),
+    MACHINE,
+    'Updates',
+  );
   await card.getByRole('button', { name: UPDATE_BUTTON }).click();
   const ask = page.getByRole('alertdialog', { name: `Update ${MACHINE} now?` });
   await expect(ask).toContainText(`Claude is working in 1 chat on ${MACHINE}`);
@@ -93,7 +96,7 @@ test('updating shows the stages and ends with Threadgarden 0.99.0 ✓ and no dot
   await openApp(page);
   await pairUbuntu(page);
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  const card = settings.getByRole('group', { name: MACHINE });
+  const card = await openMachine(settings, MACHINE, 'Updates');
   await card.getByRole('button', { name: UPDATE_BUTTON }).click();
   await expect(card.getByRole('status')).toHaveText(`Downloading ${LATEST}…`);
   await expect(card.getByRole('status')).toHaveText(`Threadgarden ${LATEST} ✓`);
@@ -113,7 +116,11 @@ test('a checksum failure shows its line', async ({ page }) => {
   await openApp(page);
   await pairUbuntu(page);
   await remoteCall('mock.failNextUpdate', { reason: 'checksum' });
-  const card = page.getByRole('dialog', { name: 'Settings' }).getByRole('group', { name: MACHINE });
+  const card = await openMachine(
+    page.getByRole('dialog', { name: 'Settings' }),
+    MACHINE,
+    'Updates',
+  );
   await card.getByRole('button', { name: UPDATE_BUTTON }).click();
   await expect(card.getByRole('alert')).toHaveText("The download's checksum didn't match");
   // Still behind: it can be tried again.
@@ -127,11 +134,13 @@ test("a 40-character unbroken machine name doesn't widen Settings or overflow th
   await openApp(page);
   await pairUbuntu(page);
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  await settings.getByRole('group', { name: MACHINE }).getByLabel('Name').fill(name);
+  const connection = await openMachine(settings, MACHINE, 'Connection');
+  await connection.getByLabel('Name').fill(name);
   await settings.getByRole('button', { name: `Save ${MACHINE}` }).click();
   // Exact: the machine's own card, not any other group whose name mentions the machine.
   const card = settings.getByRole('group', { name, exact: true });
   await expect(card).toBeVisible();
+  await openMachine(settings, name, 'Updates');
   const widthBefore = (await settings.boundingBox())!.width;
 
   // An install failure's line names the machine and the version it fell back to.

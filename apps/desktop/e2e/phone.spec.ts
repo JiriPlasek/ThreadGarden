@@ -997,6 +997,10 @@ test('a chat the limit cut off says when it continues, with Cancel and the setti
     await page.getByRole('button', { name: 'Settings' }).tap();
     const settings = page.getByRole('dialog', { name: 'Settings' });
     await settings.getByRole('button', { name: 'Machines' }).tap();
+    await settings
+      .getByRole('list', { name: 'Machines' })
+      .getByRole('button', { name: MACHINE, exact: true })
+      .tap();
     const box = settings.getByRole('checkbox', { name: 'Continue chats after a usage limit' });
     await expect(box).toBeChecked();
     await box.scrollIntoViewIfNeeded();

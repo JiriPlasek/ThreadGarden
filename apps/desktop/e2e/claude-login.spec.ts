@@ -1,6 +1,14 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
-import { chatRow, markAllSeen, openApp, remoteCall, resetTabs, serviceCall } from './helpers';
+import {
+  chatRow,
+  markAllSeen,
+  openApp,
+  openMachine,
+  remoteCall,
+  resetTabs,
+  serviceCall,
+} from './helpers';
 
 /**
  * Signing in to Claude (protocol 14) end to end, against the mock's fake
@@ -73,9 +81,8 @@ const pairUbuntu = async (page: Page): Promise<void> => {
   await add.getByLabel('Pairing code').fill(REMOTE_PAIRING_CODE);
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
-  await expect(
-    settings.getByRole('group', { name: MACHINE }).getByText('On', { exact: true }),
-  ).toBeVisible();
+  const entry = await openMachine(settings, MACHINE);
+  await expect(entry.getByText('On', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(settings).toBeHidden();
 };
