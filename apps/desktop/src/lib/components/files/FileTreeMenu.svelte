@@ -241,8 +241,14 @@
         </div>
       {/snippet}
     </ContextMenu.Trigger>
+    <!--
+      Inert once closed: while it fades out, its items would still take the
+      focus when the mouse passes over them (and leaving one focuses the menu),
+      from the name field the action just opened, whose blur cancels it.
+    -->
     <ContextMenu.Content
       class="min-w-52"
+      inert={!menuOpen}
       onCloseAutoFocus={(e) => {
         // An action puts the focus where it belongs (a name field, an editor).
         e.preventDefault();
