@@ -6,7 +6,15 @@ import {
   REMOTE_MOCK_PORT,
   REMOTE_PAIRING_CODE,
 } from './env';
-import { chatRow, markAllSeen, openApp, remoteCall, resetTabs, serviceCall } from './helpers';
+import {
+  chatRow,
+  markAllSeen,
+  openApp,
+  openMachine,
+  remoteCall,
+  resetTabs,
+  serviceCall,
+} from './helpers';
 
 /**
  * A machine that's away (away machine spec) end to end: This PC pairs with the
@@ -91,10 +99,11 @@ const pairUbuntu = async (page: Page, o: { power?: boolean } = {}): Promise<stri
   await add.getByLabel('Pairing code').fill(REMOTE_PAIRING_CODE);
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
-  const entry = settings.getByRole('group', { name: MACHINE });
+  const entry = await openMachine(settings, MACHINE);
   await expect(entry.getByText('On', { exact: true })).toBeVisible();
   if (o.power) {
     // Power control with the fake switch's plug, as power.spec.ts sets it up.
+    await openMachine(settings, MACHINE, 'Power');
     const power = entry.getByRole('group', { name: 'Power control' });
     await power.getByRole('button', { name: 'Set up power control…' }).click();
     const setup = page.getByRole('dialog', { name: 'Set up power control' });

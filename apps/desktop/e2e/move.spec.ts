@@ -1,6 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
 import { REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
-import { MOCK_CHATS, chatRow, markAllSeen, openApp, resetTabs, serviceCall } from './helpers';
+import {
+  MOCK_CHATS,
+  chatRow,
+  markAllSeen,
+  openApp,
+  openMachine,
+  resetTabs,
+  serviceCall,
+} from './helpers';
 
 /**
  * Move a chat to another machine (protocol 9) end to end: This PC (the mock
@@ -57,9 +65,8 @@ const pairUbuntu = async (page: Page): Promise<string> => {
   await add.getByLabel('Pairing code').fill(REMOTE_PAIRING_CODE);
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
-  await expect(
-    settings.getByRole('group', { name: MACHINE }).getByText('On', { exact: true }),
-  ).toBeVisible();
+  const entry = await openMachine(settings, MACHINE);
+  await expect(entry.getByText('On', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(settings).toBeHidden();
   const paired = await serviceCall<{ id: string; name: string }[]>('machines.list', {});

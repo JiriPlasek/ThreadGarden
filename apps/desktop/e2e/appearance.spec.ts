@@ -241,7 +241,8 @@ const expectStickyEnds = async (page: Page, dialog: Locator): Promise<void> => {
   const title = dialog.getByRole('heading', { name: 'Settings' });
   const close = dialog.getByRole('button', { name: 'Close' });
   const save = dialog.getByRole('button', { name: 'Save', exact: true });
-  const body = dialog.getByRole('tabpanel');
+  // The category's panel (Machines has a machine's tab panel inside its own).
+  const body = dialog.getByRole('tabpanel').and(dialog.locator('[id^="settings-panel-"]'));
   const before = { title: await title.boundingBox(), save: await save.boundingBox() };
   // The middle scrolls (more than fits), the dialog itself doesn't.
   expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
@@ -292,7 +293,8 @@ test('picking a look or an accent leaves the Settings header and buttons where t
     expect((await save.boundingBox())!.y).toBe(before.save);
   }
   // Once more with the middle scrolled, and by keyboard.
-  const body = dialog.getByRole('tabpanel');
+  // The category's panel (Machines has a machine's tab panel inside its own).
+  const body = dialog.getByRole('tabpanel').and(dialog.locator('[id^="settings-panel-"]'));
   await body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
   await dialog.getByText('Nord', { exact: true }).first().click();
   await page.keyboard.press('ArrowRight');
@@ -305,7 +307,8 @@ test('pictures of the Settings dialog scrolled to its middle', async ({ page }) 
   await openApp(page);
   const dialog = await openSettings(page);
   await opened(dialog);
-  const body = dialog.getByRole('tabpanel');
+  // The category's panel (Machines has a machine's tab panel inside its own).
+  const body = dialog.getByRole('tabpanel').and(dialog.locator('[id^="settings-panel-"]'));
   const middle = () =>
     body.evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) / 2));
   await middle();
@@ -432,7 +435,8 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
   await opened(dialog);
   const box = await dialog.boundingBox();
   expect(box!.width).toBeGreaterThanOrEqual(900);
-  const body = dialog.getByRole('tabpanel');
+  // The category's panel (Machines has a machine's tab panel inside its own).
+  const body = dialog.getByRole('tabpanel').and(dialog.locator('[id^="settings-panel-"]'));
   const sideways = async () =>
     Math.max(
       await dialog.evaluate((d) => d.scrollWidth - d.clientWidth),

@@ -260,3 +260,27 @@ export const sectionHeader = (page: Page, kind: string): Promise<Locator> =>
       .first(),
     `chat list section header ${kind}`,
   );
+
+/**
+ * Settings → Machines (open in `settings`): selects the machine `name` in the
+ * list and, given one, opens its `tab` (Connection, Power, Updates, Chats or
+ * Phone). Returns the machine's detail under the list.
+ */
+export const openMachine = async (
+  settings: Locator,
+  name: string,
+  tab?: 'Connection' | 'Power' | 'Updates' | 'Chats' | 'Phone',
+): Promise<Locator> => {
+  const option = settings
+    .getByRole('listbox', { name: 'Machines' })
+    .getByRole('option', { name, exact: true });
+  await option.click();
+  await expect(option).toHaveAttribute('aria-selected', 'true');
+  const detail = settings.getByRole('group', { name, exact: true });
+  if (tab) {
+    const t = detail.getByRole('tab', { name: tab, exact: true });
+    await t.click();
+    await expect(t).toHaveAttribute('aria-selected', 'true');
+  }
+  return detail;
+};

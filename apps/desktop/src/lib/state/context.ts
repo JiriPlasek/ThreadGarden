@@ -12,6 +12,7 @@ import { claudeAccounts, type ClaudeAccounts } from './claude-accounts.svelte';
 import { connection, type ConnectionState } from './connection.svelte';
 import { interaction, type InteractionState } from './interaction.svelte';
 import { lifecycle, type LifecycleState } from './lifecycle.svelte';
+import { machineStats, type MachineStatsState } from './machine-stats.svelte';
 import { machineUpdates, type MachineUpdatesState } from './machine-updates.svelte';
 import { machines, type MachinesState } from './machines.svelte';
 import { places, type PlacesState } from './places.svelte';
@@ -50,6 +51,8 @@ export type AppState = {
   machines: MachinesState;
   /** Updating paired machines: the latest release, who is behind it, each update's stage and outcome. */
   machineUpdates: MachineUpdatesState;
+  /** Each machine's latest usage reading (memory, CPU, disk, uptime). */
+  machineStats: MachineStatsState;
   /** Signing a machine in to Claude and out of it (`/login`, `/logout`). */
   claudeAccounts: ClaudeAccounts;
   /** Power control of paired machines: plug readings, power status, Off / Starting… / Shutting down. */
@@ -85,6 +88,7 @@ const singletons: AppState = {
   updates,
   machines,
   machineUpdates,
+  machineStats,
   claudeAccounts,
   power,
   away,

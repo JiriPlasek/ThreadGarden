@@ -147,7 +147,8 @@ describe("the phone's Settings: a list, then a page", () => {
     render(SettingsDialog, { context: env.context });
     env.app.interaction.settingsSection = 'machines';
     const dialog = await open(env);
-    expect(await within(dialog).findByRole('group', { name: 'Ubuntu PC' })).toBeTruthy();
+    const machines = await within(dialog).findByRole('list', { name: 'Machines' });
+    expect(within(machines).getByRole('button', { name: 'Ubuntu PC' })).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: 'Back to settings' })).toBeTruthy();
   });
 });

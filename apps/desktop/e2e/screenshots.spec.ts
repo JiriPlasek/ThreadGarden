@@ -1,7 +1,15 @@
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
-import { chatRow, markAllSeen, openApp, remoteCall, resetTabs, serviceCall } from './helpers';
+import {
+  chatRow,
+  markAllSeen,
+  openApp,
+  openMachine,
+  remoteCall,
+  resetTabs,
+  serviceCall,
+} from './helpers';
 
 /**
  * Writes the README's pictures to docs/images/ from the mock build, which holds
@@ -56,9 +64,8 @@ const pairUbuntu = async (page: Page): Promise<void> => {
   await add.getByLabel('Pairing code').fill(REMOTE_PAIRING_CODE);
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
-  await expect(
-    settings.getByRole('group', { name: MACHINE }).getByText('On', { exact: true }),
-  ).toBeVisible();
+  const entry = await openMachine(settings, MACHINE);
+  await expect(entry.getByText('On', { exact: true })).toBeVisible();
 };
 
 test('the pictures', async ({ page }) => {
@@ -101,17 +108,16 @@ test('the pictures', async ({ page }) => {
   await page.reload();
   await pairUbuntu(page);
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  const card = settings.getByRole('group', { name: MACHINE });
+  const card = await openMachine(settings, MACHINE, 'Updates');
   await expect(
     card.getByRole('button', { name: `Update to ${LATEST} on ${MACHINE}` }),
   ).toBeVisible();
-  // Just the Machines section, from its heading to the Add machine… button.
+  // Just the Machines section, from its heading to the bottom of Ubuntu's Updates tab.
   const heading = settings.getByRole('heading', { name: 'Machines' });
   await heading.scrollIntoViewIfNeeded();
-  const add = settings.getByRole('button', { name: 'Add machine…' });
-  await add.scrollIntoViewIfNeeded();
+  await card.scrollIntoViewIfNeeded();
   const box = async (l: Locator) => (await l.boundingBox())!;
-  const [dBox, hBox, aBox] = await Promise.all([box(settings), box(heading), box(add)]);
+  const [dBox, hBox, aBox] = await Promise.all([box(settings), box(heading), box(card)]);
   await page.screenshot({
     path: `${OUT}settings-machines.png`,
     animations: 'disabled',

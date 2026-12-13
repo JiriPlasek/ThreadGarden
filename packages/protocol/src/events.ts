@@ -3,6 +3,7 @@ import { ClaudeAccountSchema } from './claude-login.js';
 import { ContinuationLinksSchema } from './continuation.js';
 import { FileChangedEventSchema } from './files.js';
 import { GitChangedEventSchema } from './git.js';
+import { MachineStatsSchema } from './machine-stats.js';
 import { McpStateSchema } from './mcp.js';
 import { ShellRunSchema } from './shell.js';
 import { ProcessRunSchema } from './processes.js';
@@ -160,6 +161,8 @@ export const events = {
   'git.changed': GitChangedEventSchema,
   /** Protocol 16: a chat's continuation links changed (`chat.continue` started its target). */
   'chat.continuation': z.object({ sessionId: z.string(), links: ContinuationLinksSchema }),
+  /** `machine-stats` capability: a fresh reading, every few seconds while a client is connected. */
+  'machine.stats': MachineStatsSchema,
 } as const;
 
 export type EventName = keyof typeof events;

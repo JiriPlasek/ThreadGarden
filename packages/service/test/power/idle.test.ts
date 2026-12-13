@@ -442,6 +442,7 @@ describe('power on a service', () => {
       'files-manage',
       'git',
       'power',
+      'machine-stats',
     ]);
     await h.close();
     await rm(join(dir, 'data'), { recursive: true, force: true });
@@ -465,6 +466,7 @@ describe('power on a service', () => {
       'files-blame',
       'files-manage',
       'git',
+      'machine-stats',
     ]);
     await d.close();
   });
@@ -523,6 +525,7 @@ describe('power on a service', () => {
         'files-blame',
         'files-manage',
         'git',
+        'machine-stats',
       ]);
       const power = await svc.router.dispatch(
         { id: 2, method: 'power.status', params: {} },

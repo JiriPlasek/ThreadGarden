@@ -42,6 +42,10 @@ without deleting its data.
   answer permissions, stop), and through them of what Claude Code can do on
   that machine. Pairing can be revoked from either side. (A Windows PC's
   chats reach further: see [Things to know](#things-to-know).)
+- Each machine's memory, processor and disk use is shown beside it in the
+  places column (RAM) and in Settings → Machines (all three), amber from 80 %
+  and red from 90 %. It only informs; nothing is ever blocked because a
+  machine is busy.
 - Optionally, Threadgarden turns the PC on and shuts it down through a
   Tasmota smart plug on your network: see [Power control](#4-power-control).
   Without it the PC simply stays on.

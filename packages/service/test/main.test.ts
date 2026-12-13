@@ -4,7 +4,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { PROTOCOL_VERSION } from '@threadgarden/protocol';
+import { MachineStatsSchema, PROTOCOL_VERSION } from '@threadgarden/protocol';
 import { acquireInstanceLock, readDiscovery } from '../src/discovery.js';
 import { openDb } from '../src/history/db.js';
 import { PairedMachines } from '../src/machine/paired-machines.js';
@@ -122,6 +122,7 @@ describe('startService', () => {
         'files-blame',
         'files-manage',
         'git',
+        'machine-stats',
       ],
     });
     const renamed = (await rpc(svc.port, svc.token, 'machine.rename', { name: ' Den ' })) as {
@@ -140,6 +141,18 @@ describe('startService', () => {
       { clientId: 'd', origin: 'remote', deviceId: 'dev' },
     )) as { result: { machine: { home: string } } };
     expect(asDevice.result.machine.home).toBe(homedir());
+    await svc.close();
+  });
+
+  it('answers machine.stats with a reading', async () => {
+    const svc = await startService({
+      dataDir: join(dir, 'data'),
+      claudeConfigDir: join(dir, 'claude-missing'),
+      installSignalHandlers: false,
+    });
+    const res = (await rpc(svc.port, svc.token, 'machine.stats', {})) as { result: unknown };
+    const stats = MachineStatsSchema.parse(res.result);
+    expect(stats.memory.total).toBeGreaterThan(0);
     await svc.close();
   });
 

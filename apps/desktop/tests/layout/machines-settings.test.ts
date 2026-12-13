@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import MachineHeading from '../../src/lib/components/layout/MachineHeading.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { appVersion } from '../../src/lib/native';
 import { RpcFail } from '../service/fake-ws';
 import { M1, pairedMachine, setup, setupTwoMachines } from './harness';
-import { showCategory } from '../settings/category';
+import { selectMachine, showCategory } from '../settings/category';
 
 const TOKEN = 'ab'.repeat(32);
 const M2 = 'machine-2';
@@ -46,8 +47,10 @@ describe('Settings → Machines', () => {
     const env = await setupTwoMachines();
     const settings = await openSettings(env);
     const section = within(settings).getByRole('region', { name: 'Machines' });
-    expect(within(section).getByText(/^This PC · Threadgarden /)).toBeTruthy();
-    const card = within(section).getByRole('group', { name: 'Ubuntu PC' });
+    expect(within(section).getByRole('option', { name: 'This PC' }).textContent).toContain(
+      `· ${appVersion}`,
+    );
+    const card = await selectMachine(section, 'Ubuntu PC');
     expect(within(card).getByText('On')).toBeTruthy();
     expect((within(card).getByLabelText('Address') as HTMLInputElement).value).toBe('192.168.1.5');
     expect((within(card).getByLabelText('Port') as HTMLInputElement).value).toBe('47380');
@@ -57,14 +60,16 @@ describe('Settings → Machines', () => {
     const env = await setup();
     const settings = await openSettings(env);
     const section = within(settings).getByRole('region', { name: 'Machines' });
-    expect(within(section).getByText(/^This PC · Threadgarden /)).toBeTruthy();
+    expect(within(section).getByRole('option', { name: 'This PC' }).textContent).toContain(
+      `· ${appVersion}`,
+    );
     expect(within(section).getByRole('button', { name: /add machine/i })).toBeTruthy();
   });
 
   it('says a different machine answers at the address (needs attention)', async () => {
     const env = await setupTwoMachines({ m1Status: 'mismatch' });
     const settings = await openSettings(env);
-    const card = within(settings).getByRole('group', { name: 'Ubuntu PC' });
+    const card = await selectMachine(settings, 'Ubuntu PC');
     expect(within(card).getByText('Needs attention')).toBeTruthy();
     expect(within(card).getByText('This address answers as a different machine')).toBeTruthy();
   });
@@ -88,7 +93,7 @@ describe('Settings → Machines', () => {
     ]);
     expect(env.app.machines.get(M2)?.name).toBe('Fedora PC');
     const settings = screen.getByRole('dialog', { name: /^settings$/i });
-    expect(within(settings).getByRole('group', { name: 'Fedora PC' })).toBeTruthy();
+    expect(await selectMachine(settings, 'Fedora PC')).toBeTruthy();
   });
 
   it.each([
@@ -259,7 +264,7 @@ describe('Settings → Machines', () => {
   it('refreshes edits from machines.changed, except the field being typed in', async () => {
     const env = await setupTwoMachines();
     const settings = await openSettings(env);
-    const card = within(settings).getByRole('group', { name: 'Ubuntu PC' });
+    const card = await selectMachine(settings, 'Ubuntu PC');
     const name = within(card).getByLabelText('Name') as HTMLInputElement;
     const address = within(card).getByLabelText('Address') as HTMLInputElement;
     await userEvent.type(address, 'x');
@@ -289,7 +294,7 @@ describe('Settings → Machines', () => {
       ...(p as { address: string; port: number }),
     });
     const settings = await openSettings(env);
-    const card = within(settings).getByRole('group', { name: 'Ubuntu PC' });
+    const card = await selectMachine(settings, 'Ubuntu PC');
     const address = within(card).getByLabelText('Address');
     await userEvent.clear(address);
     await userEvent.type(address, 'ubuntu-pc.local');
@@ -310,7 +315,7 @@ describe('Settings → Machines', () => {
       ...(p as { name: string }),
     });
     const settings = await openSettings(env);
-    const card = within(settings).getByRole('group', { name: 'Ubuntu PC' });
+    const card = await selectMachine(settings, 'Ubuntu PC');
     const name = within(card).getByLabelText('Name');
     await userEvent.clear(name);
     await userEvent.type(name, 'Workstation');
@@ -330,6 +335,7 @@ describe('Settings → Machines', () => {
     ).tokens;
     const clear = vi.spyOn(tokens, 'clear');
     const settings = await openSettings(env);
+    await selectMachine(settings, 'Ubuntu PC');
     await userEvent.click(within(settings).getByRole('button', { name: /remove ubuntu pc/i }));
     const confirm = await screen.findByRole('alertdialog', { name: 'Remove Ubuntu PC?' });
     expect(
@@ -358,6 +364,7 @@ describe('Settings → Machines', () => {
       configure: (s) => (s.handlers['machines.remove'] = () => ({ revoked: false })),
     });
     const settings = await openSettings(env);
+    await selectMachine(settings, 'Ubuntu PC');
     await userEvent.click(within(settings).getByRole('button', { name: /remove ubuntu pc/i }));
     const confirm = await screen.findByRole('alertdialog');
     await userEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));

@@ -32,6 +32,11 @@ export const MachineInfoSchema = z.object({
    * update itself. Absent from machines that predate it.
    */
   arch: z.string().optional(),
+  /**
+   * The Linux distribution's name (`Ubuntu`), for the Machines page. Absent
+   * elsewhere, and from machines that predate it.
+   */
+  distro: z.string().max(64).optional().catch(undefined),
 });
 export type MachineInfo = z.infer<typeof MachineInfoSchema>;
 

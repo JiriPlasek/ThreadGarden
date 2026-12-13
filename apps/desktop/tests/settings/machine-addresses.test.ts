@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { M1, pairedMachine, setupTwoMachines } from '../layout/harness';
-import { showCategory } from './category';
+import { selectMachine, showCategory } from './category';
 
 const ALSO = /also reachable at/i;
 /** An extra address row: Address 2, Address 3… (Address itself is the first). */
@@ -36,7 +36,7 @@ const start = async (addresses: string[] | null) => {
   env.app.interaction.settingsOpen = true;
   const settings = await screen.findByRole('dialog', { name: /^settings$/i });
   await showCategory(settings, 'Machines');
-  const card = within(settings).getByRole('group', { name: 'wobble' });
+  const card = await selectMachine(settings, 'wobble');
   const save = () => userEvent.click(within(card).getByRole('button', { name: /^save wobble$/i }));
   const updates = () => env.server.calls('machines.update').map((c) => c.params);
   return { env, card, save, updates };

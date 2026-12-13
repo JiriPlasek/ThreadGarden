@@ -6,7 +6,7 @@ import {
   REMOTE_MOCK_PORT,
   REMOTE_PAIRING_CODE,
 } from './env';
-import { markAllSeen, openApp, resetTabs, serviceCall } from './helpers';
+import { markAllSeen, openApp, openMachine, resetTabs, serviceCall } from './helpers';
 
 /**
  * Power control (plan 4) end to end: This PC pairs with the headless mock
@@ -53,10 +53,11 @@ test('set up power control against a fake switch: the ⏻ button and the plug’
   await add.getByLabel('Pairing code').fill(REMOTE_PAIRING_CODE);
   await add.getByRole('button', { name: 'Pair' }).click();
   await expect(add).toBeHidden();
-  const entry = settings.getByRole('group', { name: MACHINE });
+  const entry = await openMachine(settings, MACHINE);
   await expect(entry.getByText('On', { exact: true })).toBeVisible();
 
   // Power → Set up power control…: Connect, Choose the plug, Check, Save.
+  await openMachine(settings, MACHINE, 'Power');
   const power = entry.getByRole('group', { name: 'Power control' });
   await power.getByRole('button', { name: 'Set up power control…' }).click();
   const setup = page.getByRole('dialog', { name: 'Set up power control' });
