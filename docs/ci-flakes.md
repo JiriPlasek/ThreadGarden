@@ -162,9 +162,10 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 
 ## Windows: `windows-updater.test.ts` failure record
 
-- **Test and job:** "records failure and removes pending state", in the
-  Windows `check` job of a PR run (2026-12-01).
-- **Status:** open; seen once, passed on re-run.
+- **Test and job:** "records failure and removes pending state"
+  (`{"detachFails":true}`), in the Windows `check` job of PR runs (2026-12-01;
+  again 2026-12-11 on #169, `expected false to be true`).
+- **Status:** open; seen twice, passed on re-run.
 - **Do:** rerun the failed job.
 
 ## Windows: `pty.real-module.test.ts` real command
@@ -466,3 +467,19 @@ SHA256SUMS...`, 5007 ms against a 5000 ms limit, in `check (windows-latest)`.
 - **Cause (likely):** a busy runner; the test measures wall-clock time.
 - **Status:** open; seen once.
 - **Do:** rerun the failed job. If it repeats, give "at once" more room on CI.
+
+## Service `check.test.ts`: temp folder left behind
+
+- **Test and job:** `test/move/check.test.ts` "an update does not ask about a
+  chat that only waits for its /loop", in `check` (seen on `macos-latest`; also
+  on Linux during the 0.17.0 release).
+- **Symptom:** every test passes, then vitest's teardown fails with "Temp
+  folders the tests left behind (make them with tempDir or tempDb of
+  test/temp.ts): threadgarden-check-…".
+- **Cause:** an update test's background work still writes into its temp dir
+  after the test removed it (a race).
+- **Seen on:** 2026-12-11 (0.17.0 tag run), 2026-12-12 (run 48971947011 on
+  `main`, passed on rerun).
+- **Status:** fixed by #169: the test waits until its update has failed (its
+  download is refused on purpose) before the temp dir goes.
+- **What to do:** if it fails again, the cause is new: treat it as real.
