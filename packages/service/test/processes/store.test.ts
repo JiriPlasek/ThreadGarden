@@ -85,6 +85,67 @@ describe('ProcessStore commands', () => {
   });
 });
 
+describe('ProcessStore order', () => {
+  const names = (store: ProcessStore) => store.commands('/p/app').map((c) => c.name);
+
+  it('orders the commands as given; the ones left out follow in their order', () => {
+    const { store } = open();
+    const a = store.saveCommand('/p/app', { name: 'a', command: 'echo a' });
+    const b = store.saveCommand('/p/app', { name: 'b', command: 'echo b' });
+    const c = store.saveCommand('/p/app', { name: 'c', command: 'echo c' });
+    store.orderCommands('/p/app', [c.id, a.id]);
+    expect(names(store)).toEqual(['c', 'a', 'b']);
+    store.orderCommands('/p/app', [b.id]);
+    expect(names(store)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('puts a new command last once an order is set; A to Z before that', () => {
+    const { store } = open();
+    store.saveCommand('/p/app', { name: 'm', command: 'x' });
+    store.saveCommand('/p/app', { name: 'b', command: 'x' });
+    expect(names(store)).toEqual(['b', 'm']);
+    const m = store.commands('/p/app').find((c) => c.name === 'm')!;
+    store.orderCommands('/p/app', [m.id]);
+    store.saveCommand('/p/app', { name: 'a', command: 'x' });
+    expect(names(store)).toEqual(['m', 'b', 'a']);
+  });
+
+  it('keeps a command in its place when it is edited', () => {
+    const { store } = open();
+    const a = store.saveCommand('/p/app', { name: 'a', command: 'x' });
+    const b = store.saveCommand('/p/app', { name: 'b', command: 'x' });
+    store.orderCommands('/p/app', [b.id, a.id]);
+    store.saveCommand('/p/app', { id: b.id, name: 'b', command: 'y' });
+    expect(names(store)).toEqual(['b', 'a']);
+  });
+
+  it("refuses an id that isn't this folder's, and changes nothing", () => {
+    const { store } = open();
+    const a = store.saveCommand('/p/app', { name: 'a', command: 'x' });
+    const b = store.saveCommand('/p/app', { name: 'b', command: 'x' });
+    const other = store.saveCommand('/p/other', { name: 'o', command: 'x' });
+    expect(() => store.orderCommands('/p/app', [b.id, other.id])).toThrow(ServiceError);
+    expect(() => store.orderCommands('/p/app', [b.id, b.id])).toThrow(ServiceError);
+    expect(names(store)).toEqual(['a', 'b']);
+    void a;
+  });
+
+  it('adds its column to a database made before it', () => {
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw);
+    raw
+      .prepare(
+        "INSERT INTO process_commands (id, folder_key, folder, name, command, at) VALUES ('x', '/p/app', '/p/app', 'old', 'echo', 1)",
+      )
+      .run();
+    const store = new ProcessStore(raw, 'linux');
+    expect(store.commands('/p/app').map((c) => c.name)).toEqual(['old']);
+    const n = store.saveCommand('/p/app', { name: 'new', command: 'x' });
+    store.orderCommands('/p/app', [n.id]);
+    expect(store.commands('/p/app').map((c) => c.name)).toEqual(['new', 'old']);
+  });
+});
+
 describe('ProcessStore runs', () => {
   it('putRun replaces by key, dropRun removes', () => {
     const { store } = open();

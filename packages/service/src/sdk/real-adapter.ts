@@ -22,9 +22,9 @@ import {
 import {
   CLAUDE_APPEND,
   createTgServer,
-  isThreadgardenTool,
+  isTgReadTool,
   TG_SERVER,
-  TG_TOOL_NAMES,
+  TG_READ_TOOLS,
   type ThreadgardenContext,
 } from '../chat/tg-tools.js';
 import type {
@@ -202,9 +202,11 @@ const promptGate =
 /**
  * A chat Threadgarden runs (spec "Claude in Threadgarden"): the preset gets the
  * Threadgarden `append`, and the process its own `threadgarden` SDK server.
- * Its tools change nothing, so they never ask: `allowedTools` lets them run in
- * every permission mode, and `canUseTool` allows them too should Claude Code
- * ask anyway (a managed setting that drops allow rules from the command line).
+ * Its read-only tools never ask: `allowedTools` lets them run in every
+ * permission mode, and `canUseTool` allows them too should Claude Code ask
+ * anyway (a managed setting that drops allow rules from the command line).
+ * The ones that change something (saved commands, follow-ups) ask as any
+ * other tool does.
  */
 const inThreadgarden = (
   opts: Options,
@@ -213,10 +215,17 @@ const inThreadgarden = (
   canUseTool: CanUseTool,
 ): void => {
   opts.systemPrompt = { type: 'preset', preset: 'claude_code', append: CLAUDE_APPEND };
-  opts.mcpServers = { [TG_SERVER]: createTgServer({ cwd, openTabs: () => tg.openTabs() }) };
-  opts.allowedTools = [...TG_TOOL_NAMES];
+  opts.mcpServers = {
+    [TG_SERVER]: createTgServer({
+      cwd,
+      openTabs: () => tg.openTabs(),
+      processes: tg.processes,
+      followUps: tg.followUps,
+    }),
+  };
+  opts.allowedTools = [...TG_READ_TOOLS];
   opts.canUseTool = (toolName, input, options) =>
-    isThreadgardenTool(toolName)
+    isTgReadTool(toolName)
       ? Promise.resolve({ behavior: 'allow', updatedInput: input })
       : canUseTool(toolName, input, options);
 };

@@ -412,6 +412,17 @@ describe('ProcessManager dismiss and saved commands', () => {
     expect(events).toEqual([{ event: 'processes.changed', data: {} }]);
     expect((await m.list(chat)).entries.some((e) => e.kind === 'saved')).toBe(false);
   });
+
+  it('orders the saved commands, lists them in that order and emits processes.changed', async () => {
+    const { m, events } = setup();
+    const a = m.saveCommand(chat, { name: 'a', command: 'echo a' });
+    const b = m.saveCommand(chat, { name: 'b', command: 'echo b' });
+    events.length = 0;
+    m.orderCommands(chat, [b.id, a.id]);
+    expect(events).toEqual([{ event: 'processes.changed', data: {} }]);
+    const saved = (await m.list(chat)).entries.filter((e) => e.kind === 'saved');
+    expect(saved.map((e) => e.name)).toEqual(['b', 'a']);
+  });
 });
 
 describe('ProcessManager persistence and close', () => {

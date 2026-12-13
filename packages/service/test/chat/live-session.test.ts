@@ -216,6 +216,28 @@ describe('LiveSession', () => {
     expect(asked).toEqual([s.sessionId]);
   });
 
+  it("hands its tools the chat's Processes panel and follow-ups, for its id and folder", () => {
+    const asked: [string, string][] = [];
+    const processes = {
+      list: async () => ({ entries: [], notes: [], runs: [] }),
+      save: () => ({ kind: 'saved' as const, id: 'c', name: 'n', command: 'x' }),
+      remove: () => {},
+      order: () => {},
+    };
+    const followUps = { pending: () => 0, schedule: () => {} };
+    const { adapter, opts } = setup({
+      tgTools: (id, cwd) => {
+        asked.push([id, cwd]);
+        return { processes, followUps };
+      },
+    });
+    const s = LiveSession.create('/work/proj', { text: 'hi', images: [] }, opts);
+    const tg = adapter.lastSession().options.threadgarden;
+    expect(tg!.processes).toBe(processes);
+    expect(tg!.followUps).toBe(followUps);
+    expect(asked).toEqual([[s.sessionId, '/work/proj']]);
+  });
+
   it('sends text-only input without an empty image list and images-only without an empty text block', () => {
     const { adapter, opts } = setup();
     LiveSession.create('/p', { text: 'just text' }, opts);

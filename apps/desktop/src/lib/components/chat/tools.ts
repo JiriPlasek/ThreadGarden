@@ -177,6 +177,36 @@ export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): T
       };
     case 'mcp__threadgarden_app__open_tabs':
       return { verb: 'Open tabs', target: '', detail: 'which files you have open' };
+    case 'mcp__threadgarden_app__list_processes':
+      return { verb: 'Processes', target: '', detail: 'what the Processes panel holds' };
+    case 'mcp__threadgarden_app__save_process':
+      return {
+        verb: input.replace === true ? 'Change process' : 'Save process',
+        target: `${str(input.name)}: ${str(input.command)}`,
+      };
+    case 'mcp__threadgarden_app__delete_process':
+      return { verb: 'Delete process', target: str(input.name) };
+    case 'mcp__threadgarden_app__order_processes':
+      return {
+        verb: 'Order processes',
+        target: Array.isArray(input.names) ? input.names.map(str).join(', ') : '',
+      };
+    case 'mcp__threadgarden_app__schedule_followup': {
+      const m = typeof input.minutes === 'number' ? Math.round(input.minutes) : null;
+      const span =
+        m === null
+          ? undefined
+          : m < 60
+            ? `in ${m} min`
+            : m % 60 === 0
+              ? `in ${m / 60} h`
+              : `in ${Math.floor(m / 60)} h ${m % 60} min`;
+      return {
+        verb: 'Schedule follow-up',
+        target: firstLine(str(input.message)),
+        ...(span ? { detail: span } : {}),
+      };
+    }
     default:
       return { verb: item.name, target: compactJson(item.input) };
   }

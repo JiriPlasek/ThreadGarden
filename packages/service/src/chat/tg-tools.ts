@@ -11,6 +11,13 @@
  * are checked like `files.*` (inside the chat's folder, symlinks resolved).
  * They change nothing, so they run without a permission prompt.
  *
+ * Since 0.17.2 (design 2026-12-14-claude-processes-followups-design.md) Claude
+ * may also read and edit the Processes panel's saved commands, and schedule a
+ * message in its own chat. Only `list_processes` reads; the others change
+ * something, so they go through the chat's permission prompt like any other
+ * tool. Nothing here starts, stops or reads a process, and nothing changes a
+ * project file: the scanned scripts always stay.
+ *
  * Codex chats get the same text without the tools as developer instructions:
  * its app-server takes MCP servers per thread only as processes or URLs it
  * starts itself, not as an in-process server (docs/architecture.md).
@@ -18,7 +25,14 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { FILE_TEXT_MAX, FILES_ERRORS } from '@threadgarden/protocol';
+import {
+  FILE_TEXT_MAX,
+  FILES_ERRORS,
+  PROCESS_NAME_MAX,
+  SHELL_COMMAND_MAX,
+  type ProcessList,
+  type SavedCommand,
+} from '@threadgarden/protocol';
 import { z } from 'zod';
 import { ServiceError } from '../errors.js';
 import { resolveInProject, transcriptRel } from '../files/project-path.js';
@@ -29,20 +43,34 @@ import { resolveInProject, transcriptRel } from '../files/project-path.js';
  */
 export const TG_SERVER = 'threadgarden_app';
 const PREFIX = `mcp__${TG_SERVER}__`;
-/** The tools' names as Claude Code calls them (and as `allowedTools` lists them). */
-export const TG_TOOL_NAMES = [
+/** The tools that change nothing, as Claude Code calls them: `allowedTools` lists these. */
+export const TG_READ_TOOLS = [
   `${PREFIX}suggest_open`,
   `${PREFIX}suggest_diff`,
   `${PREFIX}open_tabs`,
+  `${PREFIX}list_processes`,
+] as const;
+
+/** Every tool's name as Claude Code calls it; the ones after `TG_READ_TOOLS` ask first. */
+export const TG_TOOL_NAMES = [
+  ...TG_READ_TOOLS,
+  `${PREFIX}save_process`,
+  `${PREFIX}delete_process`,
+  `${PREFIX}order_processes`,
+  `${PREFIX}schedule_followup`,
 ] as const;
 
 const TOOL_SET: ReadonlySet<string> = new Set(TG_TOOL_NAMES);
+const READ_SET: ReadonlySet<string> = new Set(TG_READ_TOOLS);
 
 /**
- * One of Threadgarden's own three tools, by its exact name: a project server
+ * One of Threadgarden's own tools, by its exact name: a project server
  * named `threadgarden_app__x` makes names that start the same.
  */
 export const isThreadgardenTool = (name: string): boolean => TOOL_SET.has(name);
+
+/** One of Threadgarden's tools that change nothing (they never ask). */
+export const isTgReadTool = (name: string): boolean => READ_SET.has(name);
 
 const LINKS =
   'When you mention a file, write its path relative to the working folder, with a line or ' +
@@ -57,15 +85,43 @@ export const CLAUDE_APPEND =
   'files open in tabs beside it. To point the user at a file, use the threadgarden tools: ' +
   'suggest_open shows a button that opens a file at the lines you give, suggest_diff one ' +
   'that opens what changed in a file. Nothing opens unless the user clicks it. open_tabs ' +
-  `lists the files the user has open. ${LINKS}`;
+  'lists the files the user has open. list_processes, save_process, delete_process and ' +
+  "order_processes manage the saved commands in the chat's Processes panel (the scripts " +
+  "found in the project's files always stay), and schedule_followup sends a message in " +
+  `this chat later. The user sees each change. ${LINKS}`;
 
 /** A Codex chat's developer instructions (no tools there). */
 export const CODEX_INSTRUCTIONS =
   'You are running inside Threadgarden, an app where the user reads this chat with its ' +
   `files open in tabs beside it. ${LINKS}`;
 
-/** What a chat's tools may know of Threadgarden: the paths its connections have open. */
-export type ThreadgardenContext = { openTabs(): readonly string[] };
+/** The Processes panel of the chat's folder, as its tools may use it (`ProcessManager`). */
+export type TgProcesses = {
+  list(): Promise<ProcessList>;
+  /** Adds a saved command, or with `id` changes that one. */
+  save(c: { id?: string; name: string; command: string }): SavedCommand;
+  remove(id: string): void;
+  /** The saved commands in this order, the rest after them. */
+  order(ids: string[]): void;
+};
+
+/** The chat's scheduled sends, as `schedule_followup` may use them (`ScheduledSends`). */
+export type TgFollowUps = {
+  /** This chat's sends still waiting. */
+  pending(): number;
+  schedule(text: string, sendAt: number): void;
+};
+
+/**
+ * What a chat's tools may know of and do in Threadgarden: the paths its
+ * connections have open, and (where wired) its folder's Processes panel and
+ * its scheduled sends.
+ */
+export type ThreadgardenContext = {
+  openTabs(): readonly string[];
+  processes?: TgProcesses | undefined;
+  followUps?: TgFollowUps | undefined;
+};
 
 export type TgToolDeps = ThreadgardenContext & {
   /** The chat's folder. */
@@ -73,6 +129,31 @@ export type TgToolDeps = ThreadgardenContext & {
   platform?: NodeJS.Platform;
   /** Tests: how a path's real name is looked up (default `fs.realpath`). */
   realpath?: (p: string) => Promise<string>;
+  /** Tests: the clock (default `Date.now`). */
+  now?: () => number;
+};
+
+/** A follow-up is at least this many minutes away, and at most a week. */
+export const FOLLOWUP_MIN_MINUTES = 1;
+export const FOLLOWUP_MAX_MINUTES = 7 * 24 * 60;
+/** A chat with this many sends waiting gets no more follow-ups. */
+export const FOLLOWUPS_MAX_PENDING = 5;
+
+const NOT_HERE_PROCESSES = 'The Processes panel is not available for this chat here.';
+const NOT_HERE_FOLLOWUPS = 'Scheduling a follow-up is not available for this chat here.';
+
+/** "20 minutes", "1 hour", "2 hours 5 minutes", "3 days". */
+const duration = (minutes: number): string => {
+  const unit = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const mins = minutes % 60;
+  const parts = [
+    days ? unit(days, 'day') : '',
+    hours ? unit(hours, 'hour') : '',
+    mins ? unit(mins, 'minute') : '',
+  ].filter(Boolean);
+  return parts.join(' ');
 };
 
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
@@ -230,15 +311,182 @@ export const tgHandlers = (deps: TgToolDeps) => {
     );
   };
 
-  return { suggestOpen, suggestDiff, openTabs };
+  // ── the Processes panel ──────────────────────────────────────────────────
+
+  /** A refusal with the service's own words (e.g. "Stop dev first."). */
+  const refusedBy = (err: unknown): Result => {
+    if (err instanceof ServiceError) return refused(err.message);
+    throw err;
+  };
+
+  const savedOf = (l: ProcessList): SavedCommand[] =>
+    l.entries.filter((e): e is SavedCommand => e.kind === 'saved');
+
+  /** The file a scanned script of this name comes from, if any. */
+  const scannedFile = (l: ProcessList, name: string): string | undefined =>
+    l.entries.find(
+      (e): e is Extract<ProcessList['entries'][number], { kind: 'script' }> =>
+        e.kind === 'script' && e.name === name,
+    )?.file;
+
+  const staysText = (name: string, file: string): string =>
+    `${name} comes from ${file}. Threadgarden never changes the project's files, so it stays.`;
+
+  const listProcesses = async (): Promise<Result> => {
+    const p = deps.processes;
+    if (!p) return refused(NOT_HERE_PROCESSES);
+    const l = await p.list();
+    const saved = savedOf(l);
+    const out: string[] = [
+      "Saved commands, in the panel's order (you may add, change, delete and order these):",
+    ];
+    out.push(...(saved.length ? saved.map((c) => `- ${c.name}: ${c.command}`) : ['(none)']));
+    const byFile = new Map<string, string[]>();
+    for (const e of l.entries) {
+      if (e.kind !== 'script') continue;
+      const list = byFile.get(e.file) ?? [];
+      list.push(`- ${e.name}: ${e.command}`);
+      byFile.set(e.file, list);
+    }
+    out.push('', "Found in the project's files (they always stay; never changed or deleted):");
+    if (byFile.size === 0) out.push('(none)');
+    for (const [file, lines] of byFile) out.push(`${file}:`, ...lines);
+    const runs = l.runs.map(
+      (r) =>
+        `- ${r.name}${r.folder ? ` (in ${r.folder})` : ''}: ${r.state === 'ended' ? 'finished' : r.state}`,
+    );
+    out.push('', 'Running and finished:', ...(runs.length ? runs : ['(none)']));
+    return ok(out.join('\n'));
+  };
+
+  const saveProcess = async (a: {
+    name: string;
+    command: string;
+    replace?: boolean;
+  }): Promise<Result> => {
+    const p = deps.processes;
+    if (!p) return refused(NOT_HERE_PROCESSES);
+    const name = a.name.trim();
+    const command = a.command.trim();
+    if (name === '' || command === '') return refused('Give a name and a command.');
+    const same = savedOf(await p.list()).find((c) => c.name === name);
+    if (same && a.replace !== true) {
+      return refused(
+        `${name} is already a saved command (${same.command}). Pass replace: true to change it.`,
+      );
+    }
+    try {
+      const c = p.save({ ...(same ? { id: same.id } : {}), name, command });
+      return ok(`Saved ${c.name}: ${c.command}. It shows in the Processes panel; nothing was run.`);
+    } catch (err) {
+      return refusedBy(err);
+    }
+  };
+
+  const deleteProcess = async (a: { name: string }): Promise<Result> => {
+    const p = deps.processes;
+    if (!p) return refused(NOT_HERE_PROCESSES);
+    const name = a.name.trim();
+    const l = await p.list();
+    const c = savedOf(l).find((x) => x.name === name);
+    if (!c) {
+      const file = scannedFile(l, name);
+      return refused(file ? staysText(name, file) : `No saved command is named ${name}.`);
+    }
+    try {
+      p.remove(c.id);
+      return ok(`Deleted the saved command ${name}.`);
+    } catch (err) {
+      return refusedBy(err);
+    }
+  };
+
+  const orderProcesses = async (a: { names: string[] }): Promise<Result> => {
+    const p = deps.processes;
+    if (!p) return refused(NOT_HERE_PROCESSES);
+    const names = a.names.map((n) => n.trim());
+    const l = await p.list();
+    const saved = savedOf(l);
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const name of names) {
+      if (seen.has(name)) return refused(`${name} is named twice. Nothing changed.`);
+      seen.add(name);
+      const c = saved.find((x) => x.name === name);
+      if (!c) {
+        const file = scannedFile(l, name);
+        return refused(
+          file
+            ? `${name} comes from ${file}: only saved commands can be ordered. Nothing changed.`
+            : `No saved command is named ${name}. Nothing changed.`,
+        );
+      }
+      ids.push(c.id);
+    }
+    try {
+      p.order(ids);
+    } catch (err) {
+      return refusedBy(err);
+    }
+    const now = savedOf(await p.list()).map((c) => c.name);
+    return ok(`The saved commands now go: ${now.join(', ')}.`);
+  };
+
+  // ── follow-ups ───────────────────────────────────────────────────────────
+
+  const scheduleFollowup = (a: { message: string; minutes: number }): Promise<Result> => {
+    const f = deps.followUps;
+    if (!f) return Promise.resolve(refused(NOT_HERE_FOLLOWUPS));
+    const text = a.message.trim();
+    if (text === '') return Promise.resolve(refused('Write the message to send.'));
+    const minutes = Math.round(a.minutes);
+    if (!(minutes >= FOLLOWUP_MIN_MINUTES && minutes <= FOLLOWUP_MAX_MINUTES)) {
+      return Promise.resolve(
+        refused(`minutes must be from ${FOLLOWUP_MIN_MINUTES} to ${FOLLOWUP_MAX_MINUTES}.`),
+      );
+    }
+    if (f.pending() >= FOLLOWUPS_MAX_PENDING) {
+      return Promise.resolve(
+        refused(
+          `This chat already has ${FOLLOWUPS_MAX_PENDING} scheduled messages waiting. ` +
+            'Wait for one to send, or ask the user to cancel one.',
+        ),
+      );
+    }
+    const sendAt = (deps.now ?? Date.now)() + minutes * 60_000;
+    try {
+      f.schedule(text, sendAt);
+    } catch (err) {
+      return Promise.resolve(refusedBy(err));
+    }
+    return Promise.resolve(
+      ok(
+        `Scheduled to send in this chat in ${duration(minutes)} (${new Date(sendAt).toISOString()}). ` +
+          "It shows in the chat's scheduled messages, where the user can change it, send it now or cancel it.",
+      ),
+    );
+  };
+
+  return {
+    suggestOpen,
+    suggestDiff,
+    openTabs,
+    listProcesses,
+    saveProcess,
+    deleteProcess,
+    orderProcesses,
+    scheduleFollowup,
+  };
 };
 
 /** Read-only and closed-world: they look at nothing outside the folder and change nothing. */
 const ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+/** They change Threadgarden's own lists, never a file: they ask first. */
+const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
 /**
  * The `threadgarden` SDK server for one process (a server instance serves one
- * connection, so each start makes its own). Its tools are always loaded: three
+ * connection, so each start makes its own). Its tools are always loaded: a few
  * small ones, never worth a tool search.
  */
 export const createTgServer = (deps: TgToolDeps) => {
@@ -291,6 +539,71 @@ export const createTgServer = (deps: TgToolDeps) => {
         {},
         () => h.openTabs(),
         { annotations: ANNOTATIONS },
+      ),
+      tool(
+        'list_processes',
+        "List what this chat's Processes panel holds: the saved commands in their order, the " +
+          "scripts found in the project's files (package.json, Makefile…), and what runs. " +
+          'Names and commands only, never output.',
+        {},
+        () => h.listProcesses(),
+        { annotations: ANNOTATIONS },
+      ),
+      tool(
+        'save_process',
+        "Add a saved command to this chat's Processes panel (a name and the command line it " +
+          'runs in the chat folder), or with replace: true change the one of that name. It ' +
+          'is only saved, never run. To keep a script from package.json at hand, save it as ' +
+          'a command.',
+        {
+          name: z.string().max(PROCESS_NAME_MAX).describe('A short name, unique in the panel.'),
+          command: z.string().max(SHELL_COMMAND_MAX).describe('The command line it runs.'),
+          replace: z
+            .boolean()
+            .optional()
+            .describe('Change the saved command of that name instead of refusing.'),
+        },
+        (a) => h.saveProcess(a),
+        { annotations: CHANGES },
+      ),
+      tool(
+        'delete_process',
+        "Delete a saved command from this chat's Processes panel. Only saved commands: the " +
+          "scripts found in the project's files are never deleted.",
+        { name: z.string().max(PROCESS_NAME_MAX).describe('The saved command to delete.') },
+        (a) => h.deleteProcess(a),
+        { annotations: { ...CHANGES, destructiveHint: true } },
+      ),
+      tool(
+        'order_processes',
+        "Set the order of the saved commands in this chat's Processes panel. The names given " +
+          'come first, in that order; the others follow as they were.',
+        {
+          names: z
+            .array(z.string().max(PROCESS_NAME_MAX))
+            .min(1)
+            .max(200)
+            .describe('Saved command names, first to last.'),
+        },
+        (a) => h.orderProcesses(a),
+        { annotations: CHANGES },
+      ),
+      tool(
+        'schedule_followup',
+        'Schedule a message to be sent in this chat later, as if the user sent it: use it to ' +
+          'come back to something (check a build, a deploy). Write it as a note to yourself. ' +
+          'The user sees it in the chat and can change or cancel it.',
+        {
+          message: z.string().max(10_000).describe('What to send.'),
+          minutes: z
+            .number()
+            .int()
+            .min(FOLLOWUP_MIN_MINUTES)
+            .max(FOLLOWUP_MAX_MINUTES)
+            .describe('How many minutes from now (1 to 10080, a week).'),
+        },
+        (a) => h.scheduleFollowup(a),
+        { annotations: CHANGES },
       ),
     ],
   });

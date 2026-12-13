@@ -1278,6 +1278,31 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         readableDirs: (id) => handoffs.readableDirs(id),
         // The `threadgarden` tools' `open_tabs`: what the chat's connections have open.
         openTabs: (id) => fileWatches.openPaths(id),
+        // The rest of the `threadgarden` tools: the chat folder's saved commands, and its
+        // scheduled sends (made later below; looked up when a tool runs).
+        tgTools: (id, cwd) => {
+          const pm = processes;
+          return {
+            ...(pm
+              ? {
+                  processes: {
+                    list: () => pm.list(cwd),
+                    save: (c) => pm.saveCommand(cwd, c),
+                    remove: (cmd) => pm.deleteCommand(cwd, cmd),
+                    order: (ids) => pm.orderCommands(cwd, ids),
+                  },
+                }
+              : {}),
+            followUps: {
+              pending: () => scheduled?.list(id).filter((x) => x.state !== 'failed').length ?? 0,
+              schedule: (text, sendAt) => {
+                if (!scheduled)
+                  throw new ServiceError('UNAVAILABLE', 'Scheduling is not ready yet.');
+                scheduled.create({ sessionId: id, text, sendAt });
+              },
+            },
+          };
+        },
         registry: opened,
         claudePath: () => {
           const c = claude.current;

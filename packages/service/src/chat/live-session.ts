@@ -91,6 +91,7 @@ import { Normalizer, deriveStatus, type PushResult } from './normalize.js';
 import { ScheduleTracker, type ScheduleChange } from './schedule.js';
 import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, agentRunning, runningCount, taskEnded, taskRunning } from './tasks.js';
+import type { ThreadgardenContext } from './tg-tools.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
 export interface LiveRegistry {
@@ -269,6 +270,14 @@ export type LiveSessionDeps = {
    * `files.watch` sets), for the `threadgarden` tools' `open_tabs`.
    */
   openTabs?: (sessionId: string) => readonly string[];
+  /**
+   * What else the chat's `threadgarden` tools may use: its folder's Processes
+   * panel and its scheduled sends (`ThreadgardenContext`), asked at each start.
+   */
+  tgTools?: (
+    sessionId: string,
+    cwd: string,
+  ) => Pick<ThreadgardenContext, 'processes' | 'followUps'>;
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -1205,7 +1214,10 @@ export class LiveSession {
       env,
       claudePath,
       canUseTool: this.canUseTool,
-      threadgarden: { openTabs: () => this.deps.openTabs?.(this.id) ?? [] },
+      threadgarden: {
+        openTabs: () => this.deps.openTabs?.(this.id) ?? [],
+        ...this.deps.tgTools?.(this.id, this.dir),
+      },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
       ...(guarded ? { mayRun: this.mayRun } : {}),
