@@ -115,6 +115,22 @@ const exitStatus = (item: ToolCallItem, input: Rec): string | undefined => {
  * The collapsed one-liner for a tool call (spec §6.4: "Bash · npm test · exit 0").
  * `stats: false` skips diffing edits (previews that only need the target).
  */
+/** A follow-up's distance: "20 min", "2 h 5 min", "7 days", "1 day 3 h". */
+const followupSpan = (m: number): string => {
+  const days = Math.floor(m / 1440);
+  const h = Math.floor((m % 1440) / 60);
+  const min = m % 60;
+  return (
+    [
+      days ? `${days} ${days === 1 ? 'day' : 'days'}` : '',
+      h ? `${h} h` : '',
+      min ? `${min} min` : '',
+    ]
+      .filter(Boolean)
+      .join(' ') || '0 min'
+  );
+};
+
 export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): ToolSummary => {
   const input = rec(item.input);
   switch (item.name) {
@@ -177,6 +193,29 @@ export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): T
       };
     case 'mcp__threadgarden_app__open_tabs':
       return { verb: 'Open tabs', target: '', detail: 'which files you have open' };
+    case 'mcp__threadgarden_app__list_processes':
+      return { verb: 'Processes', target: '', detail: 'what the Processes panel holds' };
+    case 'mcp__threadgarden_app__save_process':
+      return {
+        verb: input.replace === true ? 'Change process' : 'Save process',
+        target: `${str(input.name)}: ${str(input.command)}`,
+      };
+    case 'mcp__threadgarden_app__delete_process':
+      return { verb: 'Delete process', target: str(input.name) };
+    case 'mcp__threadgarden_app__order_processes':
+      return {
+        verb: 'Order processes',
+        target: Array.isArray(input.names) ? input.names.map(str).join(', ') : '',
+      };
+    case 'mcp__threadgarden_app__schedule_followup': {
+      const m = typeof input.minutes === 'number' ? Math.round(input.minutes) : null;
+      const span = m === null ? undefined : `in ${followupSpan(m)}`;
+      return {
+        verb: 'Schedule follow-up',
+        target: firstLine(str(input.message)),
+        ...(span ? { detail: span } : {}),
+      };
+    }
     default:
       return { verb: item.name, target: compactJson(item.input) };
   }

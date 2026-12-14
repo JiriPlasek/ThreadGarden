@@ -2088,7 +2088,7 @@ call, and links and Add to chat are UI only.
 
 - **The tools** (`packages/service/src/chat/tg-tools.ts`): every Claude chat
   the service runs gets an in-process SDK MCP server, `threadgarden_app`
-  (`mcpServers`, `sdk/real-adapter.ts`), with three tools:
+  (`mcpServers`, `sdk/real-adapter.ts`), with these tools:
   - `suggest_open(path, line?, endLine?, reason?)` and
     `suggest_diff(path, source?)` check the path as `files.*` do (inside the
     chat's folder, symlinks resolved) and answer that a button is shown,
@@ -2099,10 +2099,26 @@ call, and links and Add to chat are UI only.
   - `open_tabs()` lists the chat's files open in Threadgarden: the paths in
     the connections' `files.watch` sets, never their text, unsaved edits or
     selection.
-- **No permission prompt:** the tools change nothing. `allowedTools` lists
-  exactly the three names (`mcp__threadgarden_app__suggest_open` and so on),
-  and `canUseTool` allows them too, in case Claude Code asks anyway (a managed
-  setting can drop allow rules). Only those exact names: a project server
+  - Since 0.17.2 (design `2026-12-14-claude-processes-followups-design.md`):
+    `list_processes()` lists the chat folder's Processes panel (saved
+    commands in their order, the scripts found in the project's files, the
+    runs by name and state, never output). `save_process(name, command,
+    replace?)`, `delete_process(name)` and `order_processes(names)` edit
+    only the saved commands (`ProcessManager`; the order is the nullable
+    `process_commands.position`, added by `ProcessStore` at every open). A
+    scanned script is refused and stays: nothing changes a project file.
+    `schedule_followup(message, minutes)` makes a normal scheduled send in
+    the chat (`ScheduledSends`), 1 minute to 7 days away, refused while the
+    chat has 5 waiting. `main.ts` hands these to each chat through
+    `SessionHost` (`tgTools`); without them the tools say they aren't
+    available.
+- **Permission prompt only for changes:** `suggest_open`, `suggest_diff`,
+  `open_tabs` and `list_processes` change nothing. `allowedTools` lists
+  exactly those names (`TG_READ_TOOLS`), and `canUseTool` allows them too, in
+  case Claude Code asks anyway (a managed setting can drop allow rules). The
+  tools that change something go through the chat's `canUseTool` like any
+  other tool, so the user sees the usual permission card (in the chat's
+  permission mode). Only those exact names: a project server
   named `threadgarden_app__x` makes names that start the same, and is asked
   about as usual. The server isn't called `threadgarden`, so a project's own
   `threadgarden` server in `.mcp.json` isn't hidden. Ours is left out of the

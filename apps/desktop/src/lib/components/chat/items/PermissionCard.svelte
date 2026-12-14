@@ -29,7 +29,10 @@
   );
   const command = $derived(item.toolName === 'Bash' ? str(input.command) : '');
   const diffs = $derived(editDiffs(call));
-  const target = $derived(summarize(call, { stats: false }).target);
+  const summary = $derived(summarize(call, { stats: false }));
+  const target = $derived(summary.target);
+  /** Short facts about the call (a follow-up's "in 20 min"), shown before Allow. */
+  const detail = $derived(summary.detail);
   const suggestions = $derived(item.suggestions.slice(0, MAX_SUGGESTIONS));
 
   let busy = $state(false);
@@ -101,6 +104,9 @@
       {:else}
         {#if target}
           <p class="font-mono text-xs break-all">{target}</p>
+        {/if}
+        {#if detail}
+          <p class="text-muted-foreground text-xs">{detail}</p>
         {/if}
         <details class="text-xs">
           <summary class="text-muted-foreground cursor-pointer">Input</summary>

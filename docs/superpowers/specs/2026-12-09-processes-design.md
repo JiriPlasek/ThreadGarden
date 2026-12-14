@@ -18,7 +18,7 @@ The owner wants to start a project's **dev server** (and similar scripts) withou
 
 ## Non-goals
 
-- Claude reading or starting processes on its own (no tool, no MCP server).
+- Claude starting processes or reading their output on its own. (Since 0.17.2 Claude may list the panel and edit its saved commands and their order: `2026-12-14-claude-processes-followups-design.md`.)
 - Reaching a server on another machine from This PC: that's the separate "Port forwarding" item in the vault.
 - Starting processes automatically: not at app start, not after a service restart, not when a chat opens.
 - A general terminal panel; `!` already covers one-off commands in a chat.

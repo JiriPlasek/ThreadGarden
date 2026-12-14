@@ -124,6 +124,8 @@ export type SessionHostDeps = {
   readableDirs?: LiveSessionDeps['readableDirs'];
   /** Handed to every session (see `LiveSessionDeps.openTabs`). */
   openTabs?: LiveSessionDeps['openTabs'];
+  /** Handed to every session (see `LiveSessionDeps.tgTools`). */
+  tgTools?: LiveSessionDeps['tgTools'];
   /** Handed to every session (see `LiveSessionDeps.onMcpChange`). */
   onMcpChange?: LiveSessionDeps['onMcpChange'];
   /** Handed to every session (see `LiveSessionDeps.machineName`). */
@@ -614,6 +616,7 @@ export class SessionHost {
       onReturned,
       readableDirs,
       openTabs,
+      tgTools,
       onMcpChange,
       machineName,
       onLogin,
@@ -655,6 +658,7 @@ export class SessionHost {
       ...(onReturned ? { onReturned } : {}),
       ...(readableDirs ? { readableDirs } : {}),
       ...(openTabs ? { openTabs } : {}),
+      ...(tgTools ? { tgTools } : {}),
       ...(onMcpChange ? { onMcpChange } : {}),
       ...(machineName ? { machineName } : {}),
       ...(onLogin ? { onLogin } : {}),

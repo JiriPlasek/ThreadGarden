@@ -48,17 +48,59 @@ const toSaved = (r: CommandRow): SavedCommand => ({
   command: r.command,
 });
 
+/**
+ * The saved commands' order (`position`, Claude's `order_processes`): null
+ * until an order is set, and those sort by name after the ordered ones.
+ * Added here at every open rather than by a counted migration step, so a
+ * database of any build since gets it.
+ */
+const ORDER_COLUMN = 'position';
+const ORDERED = `ORDER BY ${ORDER_COLUMN} IS NULL, ${ORDER_COLUMN}, name`;
+
 export class ProcessStore {
   constructor(
     private readonly raw: DatabaseSync,
     private readonly platform: NodeJS.Platform,
-  ) {}
+  ) {
+    const columns = raw.prepare('PRAGMA table_info(process_commands)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === ORDER_COLUMN)) {
+      raw.exec(`ALTER TABLE process_commands ADD COLUMN ${ORDER_COLUMN} INTEGER`);
+    }
+  }
 
+  /** The folder's saved commands in the panel's order. */
   commands(folder: string): SavedCommand[] {
     const rows = this.raw
-      .prepare('SELECT id, name, command FROM process_commands WHERE folder_key = ? ORDER BY name')
+      .prepare(`SELECT id, name, command FROM process_commands WHERE folder_key = ? ${ORDERED}`)
       .all(folderKey(folder, this.platform)) as CommandRow[];
     return rows.map(toSaved);
+  }
+
+  /**
+   * Sets the order: `ids` first, as given, then the folder's other commands in
+   * their order. An id that isn't this folder's, or one given twice, is refused
+   * and nothing changes.
+   */
+  orderCommands(folder: string, ids: string[]): void {
+    const current = this.commands(folder).map((c) => c.id);
+    const known = new Set(current);
+    if (new Set(ids).size !== ids.length) {
+      throw new ServiceError('INVALID_PARAMS', 'A command is named twice.');
+    }
+    if (ids.some((id) => !known.has(id))) {
+      throw new ServiceError('NOT_FOUND', "That command isn't saved here.");
+    }
+    const first = new Set(ids);
+    const order = [...ids, ...current.filter((id) => !first.has(id))];
+    const set = this.raw.prepare(`UPDATE process_commands SET ${ORDER_COLUMN} = ? WHERE id = ?`);
+    this.raw.exec('BEGIN');
+    try {
+      order.forEach((id, i) => set.run(i, id));
+      this.raw.exec('COMMIT');
+    } catch (err) {
+      this.raw.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   command(folder: string, id: string): SavedCommand | undefined {
@@ -86,11 +128,28 @@ export class ProcessStore {
       return { kind: 'saved', id: c.id!, name: c.name, command: c.command };
     }
     const id = randomUUID();
+    // Last, once an order is set; else among the others by name. Commands an
+    // older build added since (no position) take theirs first, in list order,
+    // so the new one really is last.
+    let last = this.raw
+      .prepare(`SELECT MAX(${ORDER_COLUMN}) AS p FROM process_commands WHERE folder_key = ?`)
+      .get(key) as { p: number | null };
+    if (last.p !== null) {
+      const loose = this.raw
+        .prepare(
+          `SELECT id FROM process_commands WHERE folder_key = ? AND ${ORDER_COLUMN} IS NULL ORDER BY name`,
+        )
+        .all(key) as { id: string }[];
+      const set = this.raw.prepare(`UPDATE process_commands SET ${ORDER_COLUMN} = ? WHERE id = ?`);
+      let p = last.p;
+      for (const r of loose) set.run(++p, r.id);
+      last = { p };
+    }
     this.raw
       .prepare(
-        'INSERT INTO process_commands (id, folder_key, folder, name, command, at) VALUES (?, ?, ?, ?, ?, ?)',
+        `INSERT INTO process_commands (id, folder_key, folder, name, command, at, ${ORDER_COLUMN}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, key, folder, c.name, c.command, at);
+      .run(id, key, folder, c.name, c.command, at, last.p === null ? null : last.p + 1);
     return { kind: 'saved', id, name: c.name, command: c.command };
   }
 

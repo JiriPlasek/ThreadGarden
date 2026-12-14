@@ -6,7 +6,7 @@ import {
   buildSessionEnv,
   WINDOWS_API_KEY_VARIABLE,
 } from '../../src/sdk/real-adapter.js';
-import { CLAUDE_APPEND, TG_TOOL_NAMES } from '../../src/chat/tg-tools.js';
+import { CLAUDE_APPEND, TG_READ_TOOLS } from '../../src/chat/tg-tools.js';
 
 const canUseTool: CanUseTool = async () => ({ behavior: 'allow' });
 
@@ -95,11 +95,11 @@ describe('buildQueryOptions', () => {
       });
     });
 
-    it('adds the threadgarden SDK server, its tools always loaded and allowed', () => {
+    it('adds the threadgarden SDK server, its read-only tools always loaded and allowed', () => {
       const o = buildQueryOptions(start({ threadgarden: tg }));
       const server = o.mcpServers?.threadgarden_app as { type: string; name: string } | undefined;
       expect(server).toMatchObject({ type: 'sdk', name: 'threadgarden_app' });
-      expect(o.allowedTools).toEqual(TG_TOOL_NAMES);
+      expect(o.allowedTools).toEqual(TG_READ_TOOLS);
       // Each start gets its own server: one MCP server instance serves one process.
       const again = buildQueryOptions(start({ threadgarden: tg }));
       expect(again.mcpServers?.threadgarden_app).not.toBe(o.mcpServers?.threadgarden_app);
@@ -117,7 +117,23 @@ describe('buildQueryOptions', () => {
       await expect(
         o.canUseTool!('mcp__threadgarden_app__suggest_open', input, opts as never),
       ).resolves.toEqual({ behavior: 'allow', updatedInput: input });
+      await expect(
+        o.canUseTool!('mcp__threadgarden_app__list_processes', {}, opts as never),
+      ).resolves.toMatchObject({ behavior: 'allow' });
       expect(asked).toEqual([]);
+      // The tools that change something ask, as any other tool does.
+      for (const name of [
+        'mcp__threadgarden_app__save_process',
+        'mcp__threadgarden_app__delete_process',
+        'mcp__threadgarden_app__order_processes',
+        'mcp__threadgarden_app__schedule_followup',
+      ]) {
+        await expect(o.canUseTool!(name, {}, opts as never)).resolves.toMatchObject({
+          behavior: 'deny',
+        });
+      }
+      expect(asked).toHaveLength(4);
+      asked.length = 0;
       await expect(o.canUseTool!('Bash', {}, opts as never)).resolves.toMatchObject({
         behavior: 'deny',
       });

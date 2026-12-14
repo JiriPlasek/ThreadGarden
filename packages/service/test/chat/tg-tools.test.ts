@@ -1,14 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
+import type { ProcessList, SavedCommand } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
+import { ServiceError } from '../../src/errors.js';
 import {
   CLAUDE_APPEND,
   CODEX_INSTRUCTIONS,
   TG_SERVER,
+  TG_READ_TOOLS,
   TG_TOOL_NAMES,
   createTgServer,
   isThreadgardenTool,
+  isTgReadTool,
   tgHandlers,
 } from '../../src/chat/tg-tools.js';
 import { put, tmpProject } from '../files/helpers.js';
@@ -257,7 +261,23 @@ describe('threadgarden tools: server and prompt', () => {
       'mcp__threadgarden_app__suggest_open',
       'mcp__threadgarden_app__suggest_diff',
       'mcp__threadgarden_app__open_tabs',
+      'mcp__threadgarden_app__list_processes',
+      'mcp__threadgarden_app__save_process',
+      'mcp__threadgarden_app__delete_process',
+      'mcp__threadgarden_app__order_processes',
+      'mcp__threadgarden_app__schedule_followup',
     ]);
+    // Only the ones that change nothing run without asking.
+    expect(TG_READ_TOOLS).toEqual([
+      'mcp__threadgarden_app__suggest_open',
+      'mcp__threadgarden_app__suggest_diff',
+      'mcp__threadgarden_app__open_tabs',
+      'mcp__threadgarden_app__list_processes',
+    ]);
+    expect(isTgReadTool('mcp__threadgarden_app__list_processes')).toBe(true);
+    expect(isTgReadTool('mcp__threadgarden_app__save_process')).toBe(false);
+    expect(isTgReadTool('mcp__threadgarden_app__schedule_followup')).toBe(false);
+    expect(isThreadgardenTool('mcp__threadgarden_app__schedule_followup')).toBe(true);
     expect(isThreadgardenTool('mcp__threadgarden_app__suggest_open')).toBe(true);
     // Only these three: not a project server named threadgarden_app__x or threadgarden.
     expect(isThreadgardenTool('mcp__threadgarden_app__x__suggest_open')).toBe(false);
@@ -267,7 +287,7 @@ describe('threadgarden tools: server and prompt', () => {
     expect(isThreadgardenTool('Bash')).toBe(false);
   });
 
-  it('makes an SDK server with the three tools', () => {
+  it('makes an SDK server with its tools', () => {
     const server = createTgServer({ cwd: project(), openTabs: () => [] });
     expect(server.type).toBe('sdk');
     expect(server.name).toBe('threadgarden_app');
@@ -278,15 +298,249 @@ describe('threadgarden tools: server and prompt', () => {
     expect(CLAUDE_APPEND).toMatch(/Threadgarden/);
     expect(CLAUDE_APPEND).toMatch(/suggest_open/);
     expect(CLAUDE_APPEND).toMatch(/open_tabs/);
+    expect(CLAUDE_APPEND).toMatch(/list_processes/);
+    expect(CLAUDE_APPEND).toMatch(/schedule_followup/);
     expect(CLAUDE_APPEND).toMatch(/:42/);
     expect(CLAUDE_APPEND).toMatch(
       /always write the full path from the working folder, even right after naming a folder/i,
     );
     // Codex has no tools: the same text without them.
     expect(CODEX_INSTRUCTIONS).toMatch(/Threadgarden/);
-    expect(CODEX_INSTRUCTIONS).not.toMatch(/suggest_open|open_tabs/);
+    expect(CODEX_INSTRUCTIONS).not.toMatch(/suggest_open|open_tabs|process|schedule_followup/);
     expect(CODEX_INSTRUCTIONS).toMatch(
       /always write the full path from the working folder, even right after naming a folder/i,
     );
+  });
+});
+
+// ── Processes and follow-ups ────────────────────────────────────────────────
+
+/** A folder's processes as the manager keeps them, in memory. */
+const fakeProcesses = (
+  o: { scripts?: [file: string, name: string][]; running?: string[] } = {},
+) => {
+  let saved: SavedCommand[] = [];
+  let n = 0;
+  const calls: string[] = [];
+  const running = new Set(o.running ?? []);
+  return {
+    calls,
+    saved: () => saved.map((c) => `${c.name}: ${c.command}`),
+    api: {
+      list: async (): Promise<ProcessList> => ({
+        entries: [
+          ...(o.scripts ?? []).map(([file, name]) => ({
+            kind: 'script' as const,
+            source: file === 'Makefile' ? ('make' as const) : ('npm' as const),
+            file: file as 'package.json',
+            name,
+            command: file === 'Makefile' ? `make ${name}` : `pnpm run ${name}`,
+          })),
+          ...saved,
+        ],
+        notes: [],
+        runs: [...running].map((name, i) => ({
+          runId: `r${i}`,
+          key: `k${i}`,
+          name,
+          command: 'x',
+          runFolder: '/p',
+          folder: '',
+          entry: { kind: 'saved' as const, id: 'x' },
+          cols: 80,
+          rows: 24,
+          startedAt: 1,
+          state: 'running' as const,
+        })),
+      }),
+      save: (c: { id?: string; name: string; command: string }): SavedCommand => {
+        calls.push(`save ${c.id ?? 'new'} ${c.name}`);
+        if (c.id) {
+          saved = saved.map((x) => (x.id === c.id ? { ...x, command: c.command } : x));
+          return saved.find((x) => x.id === c.id)!;
+        }
+        const made = { kind: 'saved' as const, id: `c${++n}`, name: c.name, command: c.command };
+        saved.push(made);
+        return made;
+      },
+      remove: (id: string): void => {
+        const c = saved.find((x) => x.id === id)!;
+        if (running.has(c.name)) throw new ServiceError('INVALID_PARAMS', `Stop ${c.name} first.`);
+        calls.push(`remove ${c.name}`);
+        saved = saved.filter((x) => x.id !== id);
+      },
+      order: (ids: string[]): void => {
+        calls.push(`order ${ids.join(',')}`);
+        const first = ids.map((id) => saved.find((x) => x.id === id)!);
+        saved = [...first, ...saved.filter((x) => !ids.includes(x.id))];
+      },
+    },
+  };
+};
+
+describe('threadgarden tools: processes', () => {
+  it('lists the saved commands in order, the scanned scripts by file, and what runs', async () => {
+    const f = fakeProcesses({
+      scripts: [
+        ['package.json', 'dev'],
+        ['package.json', 'build'],
+        ['Makefile', 'release'],
+      ],
+      running: ['compose'],
+    });
+    f.api.save({ name: 'compose', command: 'docker compose up' });
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], processes: f.api });
+    const out = text((await h.listProcesses()) as Result);
+    expect(out).toContain('compose: docker compose up');
+    expect(out).toMatch(/package\.json[\s\S]*dev: pnpm run dev[\s\S]*build: pnpm run build/);
+    expect(out).toContain('release: make release');
+    expect(out).toMatch(/never changed|stay/i);
+    expect(out).toMatch(/Running[\s\S]*compose/);
+  });
+
+  it('adds a saved command, and refuses a name taken unless replace is set', async () => {
+    const f = fakeProcesses();
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], processes: f.api });
+    const r = (await h.saveProcess({ name: 'dev', command: 'pnpm dev' })) as Result;
+    expect(r.isError).toBeFalsy();
+    expect(text(r)).toMatch(/Saved dev/);
+    expect(text(r)).toMatch(/nothing (ran|was run|started)/i);
+    const taken = (await h.saveProcess({ name: 'dev', command: 'vite' })) as Result;
+    expect(taken.isError).toBe(true);
+    expect(text(taken)).toMatch(/replace/);
+    expect(f.saved()).toEqual(['dev: pnpm dev']);
+    const replaced = (await h.saveProcess({
+      name: 'dev',
+      command: 'vite',
+      replace: true,
+    })) as Result;
+    expect(replaced.isError).toBeFalsy();
+    expect(f.saved()).toEqual(['dev: vite']);
+  });
+
+  it('deletes a saved command; a scanned script is refused and stays, nothing deleted', async () => {
+    const f = fakeProcesses({ scripts: [['package.json', 'lint']] });
+    f.api.save({ name: 'old', command: 'echo' });
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], processes: f.api });
+    const scanned = (await h.deleteProcess({ name: 'lint' })) as Result;
+    expect(scanned.isError).toBe(true);
+    expect(text(scanned)).toMatch(/lint comes from package\.json/);
+    expect(text(scanned)).toMatch(/never changes the project's files/);
+    const missing = (await h.deleteProcess({ name: 'nope' })) as Result;
+    expect(missing.isError).toBe(true);
+    expect(f.calls.filter((c) => c.startsWith('remove'))).toEqual([]);
+    const ok = (await h.deleteProcess({ name: 'old' })) as Result;
+    expect(ok.isError).toBeFalsy();
+    expect(f.saved()).toEqual([]);
+  });
+
+  it("passes on the manager's refusal of a running command", async () => {
+    const f = fakeProcesses({ running: ['dev'] });
+    f.api.save({ name: 'dev', command: 'pnpm dev' });
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], processes: f.api });
+    const r = (await h.deleteProcess({ name: 'dev' })) as Result;
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe('Stop dev first.');
+  });
+
+  it('orders the saved commands by name; an unknown or scanned name changes nothing', async () => {
+    const f = fakeProcesses({ scripts: [['package.json', 'build']] });
+    for (const name of ['a', 'b', 'c']) f.api.save({ name, command: `echo ${name}` });
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], processes: f.api });
+    const scanned = (await h.orderProcesses({ names: ['c', 'build'] })) as Result;
+    expect(scanned.isError).toBe(true);
+    expect(text(scanned)).toMatch(/build comes from package\.json/);
+    const twice = (await h.orderProcesses({ names: ['c', 'c'] })) as Result;
+    expect(twice.isError).toBe(true);
+    expect(f.calls.some((c) => c.startsWith('order'))).toBe(false);
+    const ok = (await h.orderProcesses({ names: ['c', 'a'] })) as Result;
+    expect(ok.isError).toBeFalsy();
+    expect(f.saved().map((s) => s.split(':')[0])).toEqual(['c', 'a', 'b']);
+    expect(text(ok)).toMatch(/c, a, b/);
+  });
+
+  it('says the processes are not available where none are wired', async () => {
+    const h = tgHandlers({ cwd: project(), openTabs: () => [] });
+    for (const r of [
+      await h.listProcesses(),
+      await h.saveProcess({ name: 'x', command: 'y' }),
+      await h.deleteProcess({ name: 'x' }),
+      await h.orderProcesses({ names: ['x'] }),
+    ] as Result[]) {
+      expect(r.isError).toBe(true);
+      expect(text(r)).toMatch(/not available/i);
+    }
+  });
+});
+
+describe('threadgarden tools: schedule_followup', () => {
+  const followUps = (pending = 0) => {
+    const made: { text: string; sendAt: number }[] = [];
+    return {
+      made,
+      api: {
+        pending: () => pending + made.length,
+        schedule: (t: string, sendAt: number) => void made.push({ text: t, sendAt }),
+      },
+    };
+  };
+
+  it('schedules a message in this chat that many minutes from now', async () => {
+    const f = followUps();
+    const h = tgHandlers({
+      cwd: project(),
+      openTabs: () => [],
+      followUps: f.api,
+      now: () => Date.UTC(2026, 11, 14, 10, 0),
+    });
+    const r = (await h.scheduleFollowup({ message: 'Check the build.', minutes: 20 })) as Result;
+    expect(r.isError).toBeFalsy();
+    expect(f.made).toEqual([{ text: 'Check the build.', sendAt: Date.UTC(2026, 11, 14, 10, 20) }]);
+    expect(text(r)).toMatch(/in 20 minutes/);
+    expect(text(r)).toMatch(/cancel/i);
+  });
+
+  it('refuses an empty message and a chat with 5 waiting', async () => {
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], followUps: followUps().api });
+    expect(((await h.scheduleFollowup({ message: '  ', minutes: 5 })) as Result).isError).toBe(
+      true,
+    );
+    const full = tgHandlers({ cwd: project(), openTabs: () => [], followUps: followUps(5).api });
+    const r = (await full.scheduleFollowup({ message: 'Hi', minutes: 5 })) as Result;
+    expect(r.isError).toBe(true);
+    expect(text(r)).toMatch(/5 scheduled messages/);
+  });
+
+  it("passes on the store's refusal", async () => {
+    const h = tgHandlers({
+      cwd: project(),
+      openTabs: () => [],
+      followUps: {
+        pending: () => 0,
+        schedule: () => {
+          throw new ServiceError('NOT_FOUND', 'Unknown chat x');
+        },
+      },
+    });
+    const r = (await h.scheduleFollowup({ message: 'Hi', minutes: 5 })) as Result;
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe('Unknown chat x');
+  });
+
+  it('says it is not available where no follow-ups are wired', async () => {
+    const h = tgHandlers({ cwd: project(), openTabs: () => [] });
+    const r = (await h.scheduleFollowup({ message: 'Hi', minutes: 5 })) as Result;
+    expect(r.isError).toBe(true);
+    expect(text(r)).toMatch(/not available/i);
+  });
+});
+
+describe('threadgarden tools: names', () => {
+  it('refuses a saved command name with a line break, so the list stays one line each', async () => {
+    const f = fakeProcesses();
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], processes: f.api });
+    const r = (await h.saveProcess({ name: 'a\n- b', command: 'x' })) as Result;
+    expect(r.isError).toBe(true);
+    expect(f.saved()).toEqual([]);
   });
 });

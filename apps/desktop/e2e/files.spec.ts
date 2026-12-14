@@ -278,6 +278,24 @@ test("the side panel's edge drags, and a double-click puts it back", async ({ pa
   }
 });
 
+test("the menu's New file field stays when the mouse moves on over the closing menu", async ({
+  page,
+}) => {
+  const panel = await openFiles(page);
+  await panel.getByRole('treeitem', { name: 'src' }).click({ button: 'right' });
+  const item = page.getByRole('menuitem', { name: /^New file/ });
+  const box = (await item.boundingBox())!;
+  await item.click();
+  // The mouse goes on down over the items below, as the menu fades: none takes the focus.
+  for (let k = 0; k < 10; k++) await page.mouse.move(box.x + 10 + k * 3, box.y + 20 + k * 8);
+  const field = panel.getByRole('textbox', { name: 'Name of the new file' });
+  await expect(field).toBeFocused();
+  await page.waitForTimeout(500);
+  await expect(field).toBeFocused();
+  await field.press('Escape');
+  await expect(field).toHaveCount(0);
+});
+
 test('a file is made from the header, renamed with its tab following, and deleted with its tab closing', async ({
   page,
 }) => {

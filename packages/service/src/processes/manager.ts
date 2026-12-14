@@ -248,6 +248,12 @@ export class ProcessManager {
     }
   }
 
+  /** The saved commands in this order (the rest after them); see `ProcessStore.orderCommands`. */
+  orderCommands(chatFolder: string, ids: string[]): void {
+    this.deps.store.orderCommands(path.resolve(chatFolder), ids);
+    this.deps.emit({ event: 'processes.changed', data: {} });
+  }
+
   runningCount(): number {
     let n = 0;
     for (const { run } of this.byKey.values()) if (run.state !== 'ended') n++;
