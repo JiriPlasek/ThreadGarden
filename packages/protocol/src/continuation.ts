@@ -4,6 +4,8 @@ import { z } from 'zod';
  * Advertised in `hello` by a service that can continue a chat with the other
  * agent (`chat.continue`, protocol 16); added at runtime, like `shell`.
  */
+export const TEAM_CHOICES_CAPABILITY = 'agent-team-choices';
+export const SMART_TEAM_CAPABILITY = 'agent-team-split';
 export const AGENT_TEAM_CAPABILITY = 'agent-team';
 export const AGENT_SWITCH_CAPABILITY = 'agent-switch';
 export const CONTINUATION_CAPABILITY = 'continuation';

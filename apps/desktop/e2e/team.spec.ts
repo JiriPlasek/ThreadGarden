@@ -40,6 +40,12 @@ test('a paired chat takes turns with both agents, then switches back with both r
     const second = page.getByText('Claude completed its team turn.', { exact: true }).last();
     await expect(second).toBeVisible();
     await expect(mode).toBeVisible();
+    await mode.selectOption('smart');
+    await composer.fill('Split the implementation and tests.');
+    await composer.press('Enter');
+    await expect(page.getByText('Claude completed its team turn.', { exact: true })).toHaveCount(2);
+    await expect(page.getByText('Codex completed its team turn.', { exact: true })).toHaveCount(2);
+    await expect(mode).toBeVisible();
     await expect(page.getByText(/\[Threadgarden team ·/)).toHaveCount(0);
     await page.getByRole('button', { name: 'Switch agent' }).click();
     await expect(page.getByRole('button', { name: 'Switch agent' })).toHaveAttribute(
@@ -48,6 +54,26 @@ test('a paired chat takes turns with both agents, then switches back with both r
     );
     await expect(reply).toBeVisible();
     await expect(second).toBeVisible();
+    await mode.selectOption('both');
+    const model = team.getByRole('combobox', { name: 'Codex model' });
+    const effort = team.getByRole('combobox', { name: 'Codex effort' });
+    await model.selectOption('codex:fast');
+    await effort.selectOption('high');
+    await expect(model).toHaveValue('codex:fast');
+    await expect(effort).toHaveValue('high');
+    const active = await serviceCall<{ summary: { agentPair: { peerId: string } } }>('chat.open', {
+      sessionId,
+      tail: 1,
+    });
+    await expect
+      .poll(async () => {
+        const other = await serviceCall<{ header: unknown }>('chat.open', {
+          sessionId: active.summary.agentPair.peerId,
+          tail: 1,
+        });
+        return other.header;
+      })
+      .toMatchObject({ model: 'codex:fast', effort: 'high' });
   } finally {
     await serviceCall('chat.teamStop', { sessionId });
     const { items } = await serviceCall<{ items: { agentPair?: { peerId: string } }[] }>(

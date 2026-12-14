@@ -391,7 +391,7 @@ export const methods = {
       sessionId: z.string(),
       text: z.string().trim().min(1),
       images: z.array(ImageRefSchema).optional(),
-      mode: z.enum(['both', 'mentions', 'delegate']),
+      mode: z.enum(['both', 'mentions', 'delegate', 'smart']),
       rounds: z.number().int().min(1).max(10),
       claudeRole: z.string().max(500).optional(),
       codexRole: z.string().max(500).optional(),
@@ -403,6 +403,7 @@ export const methods = {
     z.object({
       running: z.boolean(),
       current: z.enum(['claude', 'codex']).optional(),
+      parallel: z.array(z.enum(['claude', 'codex'])).optional(),
       stopped: z.array(z.enum(['claude', 'codex'])).optional(),
       round: z.number().int().optional(),
       error: z.string().optional(),

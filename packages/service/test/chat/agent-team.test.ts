@@ -21,6 +21,7 @@ function setup() {
     turns.at(-1)?.finish('');
   });
   const deps = {
+    cwd: () => process.cwd(),
     pair: (id: string) => ({ activeId: claude, peerId: id === claude ? codex : claude }),
     busy: vi.fn(() => false),
     interrupt,
@@ -37,6 +38,95 @@ function setup() {
   return { team, turns, deps, done, count };
 }
 describe('agent team', () => {
+  const split = '@split {"claude":["src/a.ts"],"codex":["test/a.ts"]}';
+  it('starts both assignments and retains the reservation after one fails', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'smart' });
+    expect(turns[0]?.text).toContain('Plan only');
+    turns[0]?.finish(split);
+    await count(3);
+    expect(team.status(codex).parallel).toEqual(['claude', 'codex']);
+    expect(turns[1]?.text).toContain('only writable files are ["src/a.ts"]');
+    expect(turns[2]?.text).toContain('only writable files are ["test/a.ts"]');
+    turns[1]?.fail(new Error('failed'));
+    await vi.waitFor(() => expect(team.status(claude).parallel).toEqual(['codex']));
+    expect(() => team.checkSend(claude)).toThrow();
+    turns[2]?.finish('done');
+    await done();
+    expect(team.status(codex).error).toBeTruthy();
+  });
+  it('stops both workers and waits for both replies before releasing the team', async () => {
+    const { team, turns, count, done, deps } = setup();
+    await team.send({ ...request, mode: 'smart' });
+    turns[0]?.finish(split);
+    await count(3);
+    await team.stop({ sessionId: codex });
+    expect(deps.interrupt.mock.calls).toEqual([[claude], [codex]]);
+    expect(team.status(claude).running).toBe(true);
+    turns[1]?.finish('');
+    await done();
+    expect(team.status(codex)).toEqual({ running: false });
+  });
+  it('honours a direct mention without planning or automatic delegation', async () => {
+    const { team, turns, done } = setup();
+    await team.send({ ...request, mode: 'smart', text: '@Codex review' });
+    expect(turns[0]?.id).toBe(codex);
+    expect(turns[0]?.text).not.toContain('Plan only');
+    turns[0]?.finish('@Claude change it');
+    await done();
+    expect(turns).toHaveLength(1);
+  });
+  it('interrupts only the requested parallel worker', async () => {
+    const { team, turns, count, done, deps } = setup();
+    await team.send({ ...request, mode: 'smart' });
+    turns[0]?.finish(split);
+    await count(3);
+    await team.stop({ sessionId: claude, agent: 'codex' });
+    expect(deps.interrupt.mock.calls).toEqual([[codex]]);
+    expect(team.status(claude).running).toBe(true);
+    turns[1]?.finish('done');
+    await done();
+  });
+  it('accepts route files and spaces and keeps planning separate from editing', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'smart' });
+    expect(turns[0]?.text).not.toContain('Complete your part now');
+    expect(turns[0]?.text).not.toContain('Peer role:');
+    turns[0]?.finish(
+      split
+        .replace('src/a.ts', 'apps/desktop/src/routes/[id]/+page.svelte')
+        .replace('test/a.ts', 'my tests/file.ts'),
+    );
+    await count(3);
+    expect(turns[1]?.text).toContain('Complete your part now');
+    turns[1]?.finish('done');
+    turns[2]?.finish('done');
+    await done();
+  });
+  it.each([
+    'src//a',
+    'a:b',
+    'a\\b',
+    'a\tb',
+    '.git/config',
+    'NUL.txt',
+    'src/chat',
+    'SRC/a.ts',
+    'src',
+    '../bad',
+    '/tmp/x',
+    'src/*',
+    'src/./b',
+  ])('falls back to one editor for %s', async (path) => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'smart' });
+    turns[0]?.finish(split.replace('test/a.ts', path));
+    await count(2);
+    expect(turns[1]?.id).toBe(claude);
+    expect(turns[1]?.text).toContain('Complete the original request alone');
+    turns[1]?.finish('done');
+    await done();
+  });
   it('reserves both sessions and yields the workspace only after completion', async () => {
     const { team, turns, count, done } = setup();
     await team.send({ ...request, claudeRole: 'Implement', codexRole: 'Review' });

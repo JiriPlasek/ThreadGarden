@@ -1605,7 +1605,7 @@ a fork of the whole chat while a turn runs stops at the newest finished turn.
 Enable **Claude and Codex together** in Settings under Agents on desktop or
 This phone on mobile. This preference starts off on each device. Switch agents
 once in a chat to pair its two native sessions. The team selector then offers
-solo, both answer, by mention, or a lead who can delegate. Start a message
+solo, both answer, by mention, a lead who can delegate, or Smart split. Start a message
 with `@Claude`, `@Codex` or `@both` to override the initial recipient. In mention
 mode an unaddressed message goes to the active provider and there are no
 automatic follow-ups. In lead mode the peer joins only when asked. Once invited,
@@ -1619,12 +1619,26 @@ the team coordinator can send to the inactive agent during a reserved turn.
 
 The machine hosting the pair advertises `agent-team`. It owns the run, so a
 phone disconnect does not abandon the second turn. A run reserves both session
-IDs. The service hands the workspace to one agent at a time, waiting for the
+IDs. In sequential modes the service hands the workspace to one agent at a time, waiting for the
 turn and tracked background agents to finish. This coordinates turns within
 the pair. Other chats, external editors and detached shell processes can
 still change files. Both providers see the same working folder and receive
 the paired conversation's incremental history, including trimmed tool calls
 and results. Both accounts can incur usage. Each retains its own permissions.
+
+The team rows offer each provider's model and effort independently. Changes
+during a run apply from that agent's next turn. Hosts advertising
+`agent-team-choices` also save choices for a paired agent between processes
+without waking it. Older hosts offer changes only for running sessions.
+
+Smart split requires the host capability `agent-team-split`. Without a leading
+mention the active agent first plans without editing. Its final line can assign
+each provider a list of relative files. Missing, invalid or overlapping lists
+leave implementation to the planner. Otherwise both work concurrently once,
+with no further delegation. The reservation lasts until both turns settle.
+These assignments are cooperative instructions. Neither provider is sandboxed
+to its file list. Shared dependencies and commands can still cause conflicts.
+Use sequential modes when strict turn ordering matters.
 
 A role entered in the team controls supplements the provider's repository
 instructions for this run. For example, assign implementation to Claude and

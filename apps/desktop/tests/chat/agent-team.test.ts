@@ -28,6 +28,23 @@ const configure = (server: FakeServer): void => {
       hasMore: false,
       seq: 1,
     }),
+    'chat.models': () => [
+      {
+        value: 'opus',
+        displayName: 'Opus',
+        description: '',
+        supportedEffortLevels: ['low'],
+        isDefault: true,
+      },
+      {
+        value: 'codex:fast',
+        displayName: 'Fast',
+        description: '',
+        supportedEffortLevels: ['high'],
+      },
+    ],
+    'chat.setModel': () => ({}),
+    'chat.setEffort': () => ({}),
     'chat.send': () => ({ queued: false }),
     'chat.teamSend': () => {
       running = true;
@@ -44,13 +61,17 @@ const configure = (server: FakeServer): void => {
   });
 };
 
-const open = async (enabled = true) => {
-  const env = await setup(configure);
+const open = async (enabled = true, pausedPeerChoices?: boolean) => {
+  const env = await setup((server) => {
+    configure(server);
+    if (pausedPeerChoices) advertise(server, 'agent-team-choices');
+  });
   env.app.settings.agentTeam = enabled;
   env.app.tabs.openTab('a');
   render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: 'a' } }, context: env.context });
   await waitFor(() => expect(env.app.chats.get('a')?.loaded).toBe(true));
   await waitFor(() => expect(env.app.chats.get('a')?.peer?.loaded).toBe(true));
+  if (pausedPeerChoices !== undefined) env.app.chats.get('a')!.peer!.status = 'paused';
   return env;
 };
 
@@ -106,6 +127,32 @@ it('saves the experiment in the device UI settings', async () => {
     value: true,
   });
   expect(env.server.calls('settings.set')).toHaveLength(0);
+});
+
+it.each([true, false])('gates paused peer controls on host support (%s)', async (supported) => {
+  await open(true, supported);
+  await userEvent.selectOptions(await mode(), 'both');
+  const model = screen.getByRole('combobox', { name: 'Codex model' }) as HTMLSelectElement;
+  await waitFor(() => expect(model.disabled).toBe(!supported));
+});
+
+it('shows provider-specific team controls and changes the peer during a run', async () => {
+  const { server } = await open();
+  await userEvent.selectOptions(await mode(), 'both');
+  const picker = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
+  await waitFor(() => expect(picker('Claude model').value).toBe('opus'));
+  expect(picker('Claude effort').disabled).toBe(false);
+  expect(within(picker('Claude model')).queryByText('Fast')).toBeNull();
+  await fill(message(), 'Work together');
+  await userEvent.keyboard('{Enter}');
+  await screen.findByText('Team · Round 2');
+  await userEvent.selectOptions(picker('Codex model'), 'codex:fast');
+  await userEvent.selectOptions(picker('Codex effort'), 'high');
+  expect(server.calls('chat.setModel')[0]?.params).toEqual({
+    sessionId: peer,
+    value: 'codex:fast',
+  });
+  expect(server.calls('chat.setEffort')[0]?.params).toEqual({ sessionId: peer, value: 'high' });
 });
 
 it('sends bounded delegation with roles, shows individual usage, and supports individual and team stop', async () => {
