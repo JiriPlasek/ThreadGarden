@@ -1498,17 +1498,17 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const choices = { ...db.agentChoices(id), [field]: value };
     if (codex) {
       const current = choices.model ?? header?.model;
-      const level = choices.effort ?? header?.effort;
       const selected = models?.find((m) =>
         current && current !== 'codex:default'
           ? m.value === current
           : m.isDefault || m.value === 'codex:default',
       );
-      if (!selected || (level && !selected.supportedEffortLevels?.includes(level)))
-        throw new ServiceError(
-          'INVALID_PARAMS',
-          'Choose an available Codex model and a supported effort.',
-        );
+      if (!selected) throw new ServiceError('INVALID_PARAMS', 'Choose an available Codex model.');
+      const supported = (level: string) => !!selected.supportedEffortLevels?.includes(level);
+      if (field === 'effort' && !supported(value))
+        throw new ServiceError('INVALID_PARAMS', 'This Codex model does not offer that effort.');
+      // A new model drops a saved effort it lacks, so the model's default applies.
+      if (field === 'model' && choices.effort && !supported(choices.effort)) delete choices.effort;
     }
     db.saveAgentChoices(id, choices);
     changed([id]);

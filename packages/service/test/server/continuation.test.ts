@@ -138,6 +138,41 @@ it.each(['claude', 'codex'])(
     expect(adapter.lastSession().options).toMatchObject({ model, effort: 'high' });
   },
 );
+it('drops a paused Codex peer’s saved effort that its new model lacks', async () => {
+  const adapter = Object.assign(readyAdapter(), {
+    getSessionHeader: async () => ({ model: 'codex:deep' }),
+    models: async () => [
+      {
+        value: 'codex:deep',
+        displayName: 'Deep',
+        description: '',
+        supportedEffortLevels: ['high', 'xhigh'],
+        isDefault: true,
+      },
+      {
+        value: 'codex:mini',
+        displayName: 'Mini',
+        description: '',
+        supportedEffortLevels: ['high'],
+      },
+    ],
+  });
+  const source = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: randomUUID() });
+  await ok('chat.setEffort', { sessionId: source, value: 'xhigh' });
+  await ok('chat.setModel', { sessionId: source, value: 'codex:mini' });
+  const { header } = await ok<{ header: { model?: string; effort?: string } }>('chat.open', {
+    sessionId: source,
+    tail: 20,
+  });
+  expect(header).toMatchObject({ model: 'codex:mini' });
+  expect(header.effort).toBeUndefined();
+  expect((await call('chat.setEffort', { sessionId: source, value: 'xhigh' })).error?.code).toBe(
+    'INVALID_PARAMS',
+  );
+});
 it.each(['claude', 'codex'])(
   'switches from %s in one sidebar entry, syncing only new turns',
   async (provider) => {
