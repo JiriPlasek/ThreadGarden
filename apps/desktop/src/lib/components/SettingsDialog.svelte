@@ -330,8 +330,8 @@
                   machine.
                 </p>
                 {#each machines.list.filter((m) => !(isPhone && m.local)) as machine (machine.id)}
-                  {#if machine.status !== 'on'}<p>{machineLabel(machine)} is offline.</p>
-                  {:else if supportsCodexLogin(machine)}<CodexAccountPanel {machine} />
+                  {#if supportsCodexLogin(machine)}<CodexAccountPanel {machine} />
+                  {:else if machine.status !== 'on'}<p>{machineLabel(machine)} is offline.</p>
                   {:else}<p>Update {machineLabel(machine)} to manage its Codex login.</p>{/if}
                 {:else}<p>Connect a machine to manage its Codex login.</p>{/each}
               </div>

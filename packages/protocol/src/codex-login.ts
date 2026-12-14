@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { UsageAccountSchema } from './usage.js';
 
 export const CODEX_LOGIN_CAPABILITY = 'codex-login';
+export const CODEX_LOGIN_ERRORS = {
+  busy: 'LOGIN_BUSY',
+  missing: 'CODEX_MISSING',
+  failed: 'LOGIN_FAILED',
+  forbidden: 'FORBIDDEN',
+} as const;
 export const CodexAccountSchema = z.object({
   account: UsageAccountSchema.nullable(),
   signingIn: z.boolean(),

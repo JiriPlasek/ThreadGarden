@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  CODEX_LOGIN_ERRORS,
   CodexChallengeSchema,
   type CodexAccount,
   type CodexChallenge,
@@ -34,9 +35,12 @@ const safe = async <T>(run: () => Promise<T>): Promise<T> => {
   } catch (error) {
     if (error instanceof ServiceError) throw error;
     if (error instanceof CodexNotFoundError)
-      throw new ServiceError('CODEX_MISSING', 'Install the Codex CLI on this machine first.');
+      throw new ServiceError(
+        CODEX_LOGIN_ERRORS.missing,
+        'Install the Codex CLI on this machine first.',
+      );
     throw new ServiceError(
-      'LOGIN_FAILED',
+      CODEX_LOGIN_ERRORS.failed,
       'Codex could not complete the request. Check the CLI version and sign-in settings on this machine.',
     );
   }
@@ -45,14 +49,23 @@ const safe = async <T>(run: () => Promise<T>): Promise<T> => {
 export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
   let active: Attempt | undefined;
   let busy = false;
-  let previous: { id: string; status: 'success' | 'failed' } | undefined;
+  const outcomes = new Map<string, { status: 'success' | 'failed'; expires: number }>();
+  const prune = () => {
+    const now = Date.now();
+    for (const [id, result] of outcomes) if (result.expires <= now) outcomes.delete(id);
+  };
   const connect = deps.connect ?? connectCodex;
 
   const finish = (attempt: Attempt, success: boolean): void => {
     if (active !== attempt) return;
     clearTimeout(attempt.timer);
     active = undefined;
-    previous = { id: attempt.id, status: success ? 'success' : 'failed' };
+    prune();
+    outcomes.set(attempt.id, {
+      status: success ? 'success' : 'failed',
+      expires: Date.now() + 60_000,
+    });
+    if (outcomes.size > 8) outcomes.delete(outcomes.keys().next().value!);
     attempt.client.close();
     if (success) deps.changed();
   };
@@ -71,7 +84,7 @@ export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
   const exclusive = async <T>(run: () => Promise<T>): Promise<T> => {
     if (active || busy)
       throw new ServiceError(
-        'LOGIN_BUSY',
+        CODEX_LOGIN_ERRORS.busy,
         'A Codex account change is already in progress on this machine.',
       );
     busy = true;
@@ -111,7 +124,7 @@ export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
                 ...(str(account.planType) ? { plan: str(account.planType) } : {}),
               }
             : { runtime: 'codex', kind: account.type === 'apiKey' ? 'apiKey' : 'provider' },
-        signingIn: !!active || busy,
+        signingIn: !!active,
       };
     }),
   );
@@ -121,7 +134,10 @@ export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
       exclusive(async (): Promise<CodexChallenge> => {
         const browser = method === 'browser';
         if (browser && ctx.origin !== 'local')
-          throw new ServiceError('FORBIDDEN', 'Use a device code to sign in on another machine.');
+          throw new ServiceError(
+            CODEX_LOGIN_ERRORS.forbidden,
+            'Use a device code to sign in on another machine.',
+          );
         const id = randomUUID();
         let early: RpcMessage | undefined;
         const complete = (message: RpcMessage) => {
@@ -170,12 +186,19 @@ export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
     ),
   );
 
-  router.register('codex.signInStatus', async ({ attempt }) => ({
-    status:
-      active?.id === attempt ? 'pending' : previous?.id === attempt ? previous.status : 'failed',
-  }));
-  router.register('codex.signInCancel', async ({ attempt }) => {
-    if (active?.id === attempt) cancel(active);
+  router.register('codex.signInStatus', async ({ attempt }) => {
+    prune();
+    return {
+      status: active?.id === attempt ? 'pending' : (outcomes.get(attempt)?.status ?? 'failed'),
+    };
+  });
+  router.register('codex.signInCancel', async ({ attempt }, ctx) => {
+    if (attempt === undefined && ctx.origin !== 'local')
+      throw new ServiceError(
+        CODEX_LOGIN_ERRORS.forbidden,
+        'Only the local desktop can cancel another sign-in.',
+      );
+    if (active && (attempt === undefined || active.id === attempt)) cancel(active);
     return {};
   });
 

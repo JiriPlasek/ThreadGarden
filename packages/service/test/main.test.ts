@@ -9,6 +9,8 @@ import { acquireInstanceLock, readDiscovery } from '../src/discovery.js';
 import { openDb } from '../src/history/db.js';
 import { PairedMachines } from '../src/machine/paired-machines.js';
 import { createLogger } from '../src/logger.js';
+import * as codexClient from '../src/sdk/codex-client.js';
+import { UsageTracker } from '../src/usage/usage.js';
 import { SessionHost } from '../src/chat/session-host.js';
 import { AlreadyRunningError, startService, type ServiceHandle } from '../src/main.js';
 import type { ClaudeFound } from '../src/sdk/claude-path.js';
@@ -83,6 +85,64 @@ describe('startService', () => {
     expect(counts).toMatchObject({ result: { all: 5, needsYou: 0, running: 0 } });
     expect(await readdir(join(dir, 'data'))).toContain('threadgarden.db');
     await svc.close();
+  });
+
+  it('clears usage and restarts Codex chats after login changes, cancelling unfinished logins on a home change', async () => {
+    const changed = vi.spyOn(UsageTracker.prototype, 'forgetAccount');
+    const restart = vi.spyOn(SessionHost.prototype, 'restartCodexAfterLogin');
+    const request = vi.fn(async (method: string) =>
+      method === 'account/login/start'
+        ? {
+            type: 'chatgptDeviceCode',
+            loginId: 'id',
+            verificationUrl: 'https://auth.openai.com/codex/device',
+            userCode: 'ABC-DEF',
+          }
+        : {},
+    );
+    const connect = vi.spyOn(codexClient, 'connectCodex').mockImplementation(() => ({
+      request,
+      notify: () => {},
+      reply: () => {},
+      reject: () => {},
+      close: () => {},
+    }));
+    const adapter = Object.assign(
+      generateCorpus({ sessions: 1, projects: 1, bigSessionMessages: 0 }),
+      { codexLoginEnv: () => ({}) },
+    );
+    let svc: ServiceHandle | undefined;
+    try {
+      svc = await startService({
+        dataDir: join(dir, 'data'),
+        claudeConfigDir: join(dir, 'claude'),
+        adapter,
+        installSignalHandlers: false,
+      });
+      const { port, token } = svc;
+      expect(
+        await rpc(port, token, 'hello', { protocolVersion: PROTOCOL_VERSION, client: 't' }),
+      ).toMatchObject({
+        result: { machine: { capabilities: expect.arrayContaining(['codex-login']) } },
+      });
+      expect(await rpc(port, token, 'codex.signOut', {})).toMatchObject({ result: {} });
+      expect(changed).toHaveBeenCalledOnce();
+      expect(restart).toHaveBeenCalledOnce();
+      expect(await rpc(port, token, 'codex.signIn', { method: 'device' })).toMatchObject({
+        result: { code: 'ABC-DEF' },
+      });
+      expect(
+        await rpc(port, token, 'settings.set', { codexHome: join(dir, 'next') }),
+      ).toMatchObject({ result: { codexHome: join(dir, 'next') } });
+      expect(request).toHaveBeenCalledWith('account/login/cancel', { loginId: 'id' });
+      expect(changed).toHaveBeenCalledOnce();
+      expect(restart).toHaveBeenCalledOnce();
+    } finally {
+      await svc?.close();
+      changed.mockRestore();
+      restart.mockRestore();
+      connect.mockRestore();
+    }
   });
 
   it('carries the machine in hello when there is a database', async () => {

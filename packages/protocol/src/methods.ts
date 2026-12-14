@@ -1133,7 +1133,8 @@ export const methods = {
   // Behind the `git` capability; open to paired devices. Paths are relative to
   // the repository's top. Errors: `GIT_ERRORS` (see `git.ts`).
   ...gitMethods,
-  // ── sign in to Claude (protocol 14) ────────────────────────────────────────
+  // ── sign in to Codex (no protocol bump) ────────────────────────────────────
+  // Behind the `codex-login` capability. Errors: `CODEX_LOGIN_ERRORS`.
   'codex.account': def(empty, CodexAccountSchema),
   'codex.signIn': def(z.object({ method: z.enum(['browser', 'device']) }), CodexChallengeSchema),
   'codex.signInKey': def(z.object({ apiKey: z.string().trim().min(1).max(4096) }), empty),
@@ -1141,9 +1142,10 @@ export const methods = {
     z.object({ attempt: z.string().uuid() }),
     z.object({ status: z.enum(['pending', 'success', 'failed']) }),
   ),
-  'codex.signInCancel': def(z.object({ attempt: z.string().uuid() }), empty),
+  'codex.signInCancel': def(z.object({ attempt: z.string().uuid().optional() }).strict(), empty),
   'codex.signOut': def(empty, empty),
 
+  // ── sign in to Claude (protocol 14) ────────────────────────────────────────
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),
   /** Starts a sign-in; `sessionId` runs it on that chat's process. */

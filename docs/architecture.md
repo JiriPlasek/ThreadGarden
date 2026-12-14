@@ -365,8 +365,11 @@ an API key (`codex.signInKey`). Paired clients including the phone sign in
 with a device code and may sign out after confirmation. A single app-server
 process holds a browser or device login open. Only the requesting client
 receives the OpenAI URL and any device code. The client polls by an opaque
-attempt ID. Leaving the panel cancels the attempt, and abandoned attempts
-expire after 15 minutes. A successful account change clears cached usage and
+attempt ID. A transient connection failure keeps the challenge open and retries
+status checks with bounded backoff. Leaving the panel cancels the attempt.
+The local desktop can cancel an abandoned sign-in without the attempt ID.
+Attempts expire after 15 minutes. The last eight outcomes remain available
+for one minute. A successful account change clears cached usage and
 restarts live Codex chats between turns.
 
 **Signing in to Claude** (protocol 14; the design is

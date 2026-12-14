@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     CodexChallengeSchema,
     type CodexAccount,
@@ -43,6 +43,7 @@
   );
   const cancel = (attempt = challenge?.attempt) => {
     clearTimeout(pollTimer);
+    note = '';
     challenge = undefined;
     if (attempt) quietly(client.request('codex.signInCancel', { attempt }));
   };
@@ -76,11 +77,17 @@
         ? 'Codex still reports an account. Check its environment settings.'
         : 'Signed out.';
   };
-  const poll = (attempt: string) => {
+  const cancelCurrent = () =>
+    run(async () => {
+      await client.request('codex.signInCancel', {});
+      await refresh();
+    });
+  const poll = (attempt: string, delay = 1500) => {
     pollTimer = setTimeout(async () => {
       try {
         const { status } = await client.request('codex.signInStatus', { attempt });
         if (disposed || challenge?.attempt !== attempt) return;
+        note = '';
         if (status === 'pending') {
           poll(attempt);
           return;
@@ -88,12 +95,17 @@
         challenge = undefined;
         if (status === 'success') await run(() => done(true));
         else error = 'Sign-in failed or expired. Start again.';
-      } catch {
-        if (challenge?.attempt !== attempt) return;
+      } catch (e) {
+        if (disposed || challenge?.attempt !== attempt) return;
+        if (e instanceof RequestError && (e.code === 'DISCONNECTED' || e.code === 'TIMEOUT')) {
+          note = 'Waiting for the connection. Sign-in will be checked again.';
+          poll(attempt, Math.min(delay * 2, 12000));
+          return;
+        }
         cancel();
-        error = 'Connection lost. Refresh the account before trying again.';
+        error = 'Could not check the sign-in. Refresh the account before trying again.';
       }
-    }, 1500);
+    }, delay);
   };
   const begin = (method: 'browser' | 'device') =>
     run(async () => {
@@ -131,9 +143,14 @@
       await client.request('codex.signOut', {});
       await done(false);
     });
+  $effect(() => {
+    if (machine.status === 'on')
+      untrack(() => {
+        if (!challenge && !busy) void run(refresh);
+      });
+  });
   onMount(() => {
     mode = action;
-    void run(refresh);
     return () => {
       disposed = true;
       key = '';
@@ -185,9 +202,18 @@
         >{/if}
       <Button type="button" size="sm" variant="ghost" onclick={() => cancel()}>Cancel</Button>
     </div>
+  {:else if machine.status !== 'on'}
+    <p>{name} is offline.</p>
   {:else if reading?.signingIn}
     <p>Another sign-in is in progress on {name}.</p>
-  {:else if reading && mode === 'logout'}
+    {#if machine.local}<Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onclick={() => void cancelCurrent()}>Cancel current sign-in</Button
+      >{/if}
+  {:else if reading && account && mode === 'logout'}
     <p>
       Sign out of Codex on {name}? This affects the saved Codex login on this machine. Running chats
       pick up the change between turns.
@@ -296,7 +322,7 @@
         >{/if}
     </div>
   {/if}
-  {#if !challenge && (!reading || mode === 'account' || reading.signingIn)}
+  {#if machine.status === 'on' && !challenge && (!reading || mode === 'account' || reading.signingIn || (mode === 'logout' && !account))}
     <Button
       type="button"
       size="sm"

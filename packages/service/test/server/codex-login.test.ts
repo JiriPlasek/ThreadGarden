@@ -8,6 +8,7 @@ const setup = (unsafe = false) => {
   const changed = vi.fn();
   const log = vi.fn();
   const router = new Router({ error: log });
+  let exit: (error: Error) => void = () => {};
   let send: (message: RpcMessage) => void = () => {};
   const close = vi.fn();
   const request = vi.fn(
@@ -37,7 +38,8 @@ const setup = (unsafe = false) => {
   const dispose = registerCodexLoginHandlers(router, {
     changed,
     env: () => ({}),
-    connect: (_, onMessage) => {
+    connect: (_, onMessage, onExit) => {
+      exit = onExit;
       send = onMessage;
       return { request, notify: () => {}, reply: () => {}, reject: () => {}, close };
     },
@@ -56,6 +58,7 @@ const setup = (unsafe = false) => {
     dispose,
     call,
     start,
+    exit: () => exit(new Error('closed')),
     complete: (loginId: string) =>
       send({ method: 'account/login/completed', params: { loginId, success: true } }),
   };
@@ -115,6 +118,85 @@ it('expires an abandoned login, releases the client and permits a retry', async 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('allows only local clients to cancel without the attempt ID', async () => {
+  const { start, call, close } = setup();
+  const { attempt } = await start();
+  expect(await call('signInCancel', {}, 'remote')).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  expect(await call('signInCancel', { attemptId: attempt })).toMatchObject({
+    error: { code: 'INVALID_PARAMS' },
+  });
+  expect(await call('signInStatus', { attempt })).toMatchObject({ result: { status: 'pending' } });
+  expect(await call('signInCancel')).toMatchObject({ result: {} });
+  expect(close).toHaveBeenCalledOnce();
+  expect(await call('signInStatus', { attempt })).toMatchObject({ result: { status: 'failed' } });
+  const next = await start();
+  expect(await call('signInCancel', { attempt: next.attempt }, 'remote')).toMatchObject({
+    result: {},
+  });
+  expect(close).toHaveBeenCalledTimes(2);
+});
+
+it('preserves a completed result across subsequent attempts until expiry', async () => {
+  vi.useFakeTimers();
+  try {
+    const { start, call, complete } = setup();
+    const { attempt } = await start();
+    complete('id');
+    await start();
+    await call('signInCancel');
+    expect(await call('signInStatus', { attempt })).toMatchObject({
+      result: { status: 'success' },
+    });
+    vi.advanceTimersByTime(60_000);
+    expect(await call('signInStatus', { attempt })).toMatchObject({ result: { status: 'failed' } });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('applies an early completion after receiving the matching login ID', async () => {
+  const { request, start, complete, call, changed } = setup();
+  request.mockResolvedValueOnce({}).mockImplementationOnce(async () => {
+    complete('id');
+    return {
+      type: 'chatgptDeviceCode',
+      loginId: 'id',
+      verificationUrl: 'https://auth.openai.com/codex/device',
+      userCode: 'ABC-DEF',
+    };
+  });
+  const { attempt } = await start();
+  expect(changed).toHaveBeenCalledOnce();
+  expect(await call('signInStatus', { attempt })).toMatchObject({ result: { status: 'success' } });
+});
+
+it('allows a retry after the app-server exits mid-attempt', async () => {
+  const { start, exit, call, changed, dispose } = setup();
+  const { attempt } = await start();
+  exit();
+  expect(await call('signInStatus', { attempt })).toMatchObject({ result: { status: 'failed' } });
+  expect((await start()).attempt).not.toBe(attempt);
+  expect(changed).not.toHaveBeenCalled();
+  dispose();
+});
+
+it('disposes a pending login/start and ignores the late challenge', async () => {
+  const { request, call, dispose, close, changed, start } = setup();
+  let resolve!: (result: Record<string, unknown>) => void;
+  request.mockResolvedValueOnce({}).mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+  const result = call('signIn', { method: 'browser' });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith('account/login/start', { type: 'chatgpt' }),
+  );
+  dispose();
+  resolve({ type: 'chatgpt', loginId: 'id', authUrl: 'https://auth.openai.com/authorize' });
+  expect(await result).toMatchObject({ error: { code: 'LOGIN_FAILED' } });
+  expect(close).toHaveBeenCalledOnce();
+  expect(changed).not.toHaveBeenCalled();
+  await start();
+  dispose();
 });
 
 it('keeps credentials out of failures, logs and redirects', async () => {

@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
-import { it, expect } from 'vitest';
+import { RpcFail } from '../service/fake-ws';
+import { it, expect, vi } from 'vitest';
 import CodexAccountPanel from '../../src/lib/components/CodexAccountPanel.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
-import { LOCAL, setupTwoMachines, setup } from '../layout/harness';
+import { LOCAL, M1, setupTwoMachines, setup } from '../layout/harness';
 
 it('manages a paired account in Settings and cancels the device flow on leaving', async () => {
   const attempt = crypto.randomUUID();
@@ -55,6 +56,129 @@ it('rejects non-HTTPS links with a misleading origin and cancels the malformed c
   await waitFor(() =>
     expect(env.server.calls('codex.signInCancel')[0]?.params).toEqual({ attempt }),
   );
+});
+
+it('keeps the paired device challenge across disconnect and timeout, then checks the same attempt', async () => {
+  const attempt = crypto.randomUUID();
+  let calls = 0;
+  const env = await setupTwoMachines({
+    m1Capabilities: ['remote', 'codex-login'],
+    configureRemote: (s) => {
+      s.handlers['codex.account'] = () => ({
+        account: calls > 2 ? { kind: 'login', email: 'signed@example.test' } : null,
+        signingIn: false,
+      });
+      s.handlers['codex.signIn'] = () => ({
+        attempt,
+        url: 'https://auth.openai.com/codex/device',
+        code: 'ABCD-1234',
+      });
+      s.handlers['codex.signInStatus'] = () => {
+        calls++;
+        if (calls === 1) throw new RpcFail('DISCONNECTED');
+        if (calls === 2) throw new RpcFail('TIMEOUT');
+        return { status: 'success' };
+      };
+      s.handlers['codex.signInCancel'] = () => ({});
+    },
+  });
+  render(SettingsDialog, { context: env.context });
+  env.app.interaction.settingsOpen = true;
+  await userEvent.click(await screen.findByRole('tab', { name: 'Accounts' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+  const device = screen.getByText('Use device code');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await fireEvent.click(device);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(calls).toBe(1);
+    const machine = env.app.machines.get(M1)!;
+    machine.status = 'unreachable';
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(calls).toBe(1);
+    expect(screen.getByText('ABCD-1234')).toBeTruthy();
+    machine.status = 'on';
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(2);
+    expect(screen.getByText('ABCD-1234')).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(screen.getByText('Signed in.')).toBeTruthy();
+    expect(env.remote.calls('codex.signInStatus').map((c) => c.params)).toEqual([
+      { attempt },
+      { attempt },
+      { attempt },
+    ]);
+    expect(env.remote.calls('codex.signInCancel')).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('cancels the challenge on a non-transient poll failure', async () => {
+  const attempt = crypto.randomUUID();
+  const env = await setup((s) => {
+    s.handlers['codex.account'] = () => ({ account: null, signingIn: false });
+    s.handlers['codex.signIn'] = () => ({ attempt, url: 'https://auth.openai.com/authorize' });
+    s.handlers['codex.signInStatus'] = () => {
+      throw new RpcFail('LOGIN_FAILED');
+    };
+    s.handlers['codex.signInCancel'] = () => ({});
+  });
+  render(CodexAccountPanel, {
+    context: env.context,
+    props: { machine: env.app.machines.get(LOCAL)!, action: 'login' },
+  });
+  const browser = await screen.findByText('Sign in with ChatGPT');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await fireEvent.click(browser);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(screen.getByRole('alert').textContent).toContain('Could not check');
+    expect(env.server.calls('codex.signInCancel')[0]?.params).toEqual({ attempt });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('only lets the local desktop cancel an abandoned sign-in and refreshes the account', async () => {
+  let signingIn = true;
+  const env = await setupTwoMachines({
+    m1Capabilities: ['remote', 'codex-login'],
+    configure: (s) => {
+      s.handlers['codex.account'] = () => ({ account: null, signingIn });
+      s.handlers['codex.signInCancel'] = () => {
+        signingIn = false;
+        return {};
+      };
+    },
+    configureRemote: (s) => {
+      s.handlers['codex.account'] = () => ({ account: null, signingIn: true });
+    },
+  });
+  for (const id of [LOCAL, M1])
+    render(CodexAccountPanel, {
+      context: env.context,
+      props: { machine: env.app.machines.get(id)! },
+    });
+  expect(await screen.findByText(/Another sign-in is in progress on Ubuntu PC/)).toBeTruthy();
+  await userEvent.click(await screen.findByText('Cancel current sign-in'));
+  expect(await screen.findByText('Sign in')).toBeTruthy();
+  expect(env.server.calls('codex.signInCancel')[0]?.params).toEqual({});
+  expect(env.remote.calls('codex.signInCancel')).toHaveLength(0);
+  expect(screen.queryByText('Cancel current sign-in')).toBeNull();
+});
+
+it('does not ask to sign out again when the machine is signed out', async () => {
+  const env = await setup((s) => {
+    s.handlers['codex.account'] = () => ({ account: null, signingIn: false });
+  });
+  render(CodexAccountPanel, {
+    context: env.context,
+    props: { machine: env.app.machines.get(LOCAL)!, action: 'logout' },
+  });
+  expect(await screen.findByText('Signed out')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
 });
 
 it('uses a masked local key field, sends the key once and refreshes the account', async () => {
