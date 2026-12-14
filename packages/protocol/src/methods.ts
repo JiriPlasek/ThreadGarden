@@ -385,6 +385,34 @@ export const methods = {
     }),
     z.object({ sessionId: z.string() }),
   ),
+  'chat.teamSend': def(
+    z.object({
+      sessionId: z.string(),
+      text: z.string().trim().min(1),
+      images: z.array(ImageRefSchema).optional(),
+      mode: z.enum(['both', 'mentions', 'delegate']),
+      rounds: z.number().int().min(1).max(10),
+      claudeRole: z.string().max(500).optional(),
+      codexRole: z.string().max(500).optional(),
+    }),
+    empty,
+  ),
+  'chat.teamStatus': def(
+    sessionIdOnly,
+    z.object({
+      running: z.boolean(),
+      current: z.enum(['claude', 'codex']).optional(),
+      round: z.number().int().optional(),
+      error: z.string().optional(),
+    }),
+  ),
+  'chat.teamStop': def(
+    z.object({
+      sessionId: z.string(),
+      agent: z.enum(['claude', 'codex']).optional(),
+    }),
+    empty,
+  ),
   'chat.send': def(
     z.object({
       sessionId: z.string(),

@@ -16,6 +16,7 @@
  * `UNKNOWN_TASK`, `STOP_FAILED`, `INVALID_PARAMS`; for `chat.continue` also
  * `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT` (`CONTINUATION_ERRORS`).
  */
+import { AgentTeams, teamReply, teamBusy } from '../../chat/agent-team.js';
 import { stat } from 'node:fs/promises';
 import { continuationPrompt, continuationTranscript } from '../../chat/continuation.js';
 import type { Handoffs } from '../../chat/handoffs.js';
@@ -1125,6 +1126,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     text: string;
     images?: ImageRef[] | undefined;
     messageId?: string | undefined;
+    team?: true;
     wanted?: () => boolean;
     quiet?: true;
   }) => {
@@ -1142,12 +1144,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     }
     const away = deps.awayTo?.(p.sessionId);
     if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
+    teams.checkSend(p.sessionId, p.team);
     const input = toInput(p);
     const s = await resumedOrLive(p.sessionId, p.wanted);
     // The resume above awaits: a move or continuation may have taken the chat meanwhile.
     if (deps.isMoving?.(p.sessionId))
       throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
     // So may the user have stopped it. Nothing awaits between here and the hand-over.
+    teams.checkSend(p.sessionId, p.team);
     if (p.wanted && !p.wanted()) throw withdrawn();
     // Nothing gets lost in the archive or on hold: a chat being sent a message
     // (and perhaps running now) is active, even if the send itself then fails.
@@ -1209,6 +1213,38 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     }
     return s;
   };
+  const teams = new AgentTeams({
+    pair: (id) => db.agentPair(id),
+    busy: (id) => teamBusy(host.get(id)),
+    interrupt: async (id) => {
+      deps.autoResume?.off(id);
+      const session = host.get(id);
+      if (session?.live) await session.interrupt();
+    },
+    start: async (sessionId, text, images, wanted) => {
+      const submit = () =>
+        send({
+          sessionId,
+          text,
+          images,
+          team: true,
+          wanted: () => wanted() && !teamBusy(host.get(sessionId)),
+        });
+      await (deps.autoResume ? deps.autoResume.whileWriting(sessionId, submit) : submit());
+      const session = host.get(sessionId);
+      if (!session) throw new ServiceError('NOT_LIVE', 'The team session ended.');
+      return { reply: teamReply(session) };
+    },
+  });
+  router.register('chat.teamSend', async (p) => {
+    await teams.send(p);
+    return {};
+  });
+  router.register('chat.teamStatus', async (p) => teams.status(p.sessionId));
+  router.register('chat.teamStop', async (p) => {
+    await teams.stop(p);
+    return {};
+  });
   router.register('chat.send', (p) =>
     deps.autoResume ? deps.autoResume.whileWriting(p.sessionId, () => send(p)) : send(p),
   );
@@ -1229,6 +1265,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   });
 
   router.register('chat.interrupt', async (p) => {
+    if (teams.status(p.sessionId).running) {
+      await teams.stop(p);
+      return {};
+    }
     deps.autoResume?.off(p.sessionId);
     const s = host.get(p.sessionId);
     if (s?.live) await s.interrupt();

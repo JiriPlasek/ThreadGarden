@@ -524,6 +524,11 @@ export class LiveSession {
   private lifecycleFrames = false;
   /** The user stopped the turn in progress from Threadgarden (Stop, Esc): its result is not a finish. */
   private interruptRequested = false;
+  private completedTurn: { success: boolean } | undefined;
+
+  get lastCompletedTurn() {
+    return this.completedTurn;
+  }
   private published = '';
   /**
    * The newest user message or handoff of this run, and whether the next
@@ -1923,6 +1928,7 @@ export class LiveSession {
     const userAgents = this.userTurnAgents;
     this.userTurnAgents = undefined;
     const interrupted = this.interruptRequested;
+    this.completedTurn = { success: worked && !interrupted };
     this.interruptRequested = false;
     this.heldOpen.clear();
     this.holding = this.lifecycleFrames && this.waiting.size > 0;

@@ -1,0 +1,128 @@
+﻿import { describe, expect, it, vi } from 'vitest';
+import { methods, type Params } from '@threadgarden/protocol';
+import { AgentTeams } from '../../src/chat/agent-team.js';
+
+const claude = '10000000-0000-4000-8000-000000000001';
+const codex = 'codex-10000000-0000-4000-8000-000000000002';
+const request: Params<'chat.teamSend'> = {
+  sessionId: claude,
+  mode: 'both',
+  text: 'Write tests',
+  rounds: 2,
+};
+function setup() {
+  const turns: {
+    id: string;
+    text: string;
+    finish: (text: string) => void;
+    fail: (error: Error) => void;
+  }[] = [];
+  const interrupt = vi.fn(async () => {
+    turns.at(-1)?.finish('');
+  });
+  const deps = {
+    pair: (id: string) => ({ activeId: claude, peerId: id === claude ? codex : claude }),
+    busy: vi.fn(() => false),
+    interrupt,
+    start: vi.fn(async (id: string, text: string) => ({
+      reply: new Promise<string>((finish, fail) => {
+        turns.push({ id, text, finish, fail });
+      }),
+    })),
+  };
+  const team = new AgentTeams(deps);
+  const done = () =>
+    vi.waitFor(() => expect(team.status(claude).running).toBe(false), { interval: 1 });
+  const count = (n: number) => vi.waitFor(() => expect(turns).toHaveLength(n), { interval: 1 });
+  return { team, turns, deps, done, count };
+}
+describe('agent team', () => {
+  it('reserves both sessions and yields the workspace only after completion', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, claudeRole: 'Implement', codexRole: 'Review' });
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.text).toContain('Your role: Implement');
+    expect(team.status(codex)).toEqual({ running: true, current: 'claude', round: 1 });
+    expect(() => team.checkSend(codex)).toThrow(/Wait/);
+    await expect(team.send(request)).rejects.toThrow(/Wait/);
+    turns[0]?.finish('Done.');
+    await count(2);
+    expect(turns[1]?.id).toBe(codex);
+    expect(turns[1]?.text).toContain('Your role: Review');
+    turns[1]?.finish('Approved');
+    await done();
+    expect(() => team.checkSend(claude)).not.toThrow();
+  });
+  it('routes explicit mentions and ignores delegated instructions in mentions mode', async () => {
+    const { team, turns, done } = setup();
+    await team.send({ ...request, mode: 'mentions', text: '@CoDeX please review' });
+    expect(turns[0]?.id).toBe(codex);
+    turns[0]?.finish('@Claude change this');
+    await done();
+    expect(turns).toHaveLength(1);
+  });
+  it('supports either primary and hard stops a delegation loop after the selected rounds', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'delegate', text: '@Codex lead' });
+    for (let i = 0; i < 4; i++) {
+      await count(i + 1);
+      expect(turns[i]?.id).toBe(i % 2 === 0 ? codex : claude);
+      if (i) expect(turns[i]?.text).toContain('review changes');
+      turns[i]?.finish(i % 2 === 0 ? 'Finished.\n@Claude review changes' : '@Codex review changes');
+    }
+    await done();
+    expect(turns).toHaveLength(4);
+  });
+  it('does not interpret mentions in the body as handoffs', async () => {
+    const { team, turns, done } = setup();
+    await team.send({ ...request, mode: 'delegate' });
+    turns[0]?.finish('@Codex change this\nAll done.');
+    await done();
+    expect(turns).toHaveLength(1);
+  });
+  it('can cancel the waiting member without interrupting the active one', async () => {
+    const { team, turns, done, deps } = setup();
+    await team.send(request);
+    await team.stop({ sessionId: codex, agent: 'codex' });
+    expect(deps.interrupt).not.toHaveBeenCalled();
+    turns[0]?.finish('@Codex do this');
+    await done();
+    expect(turns).toHaveLength(1);
+  });
+  it('interrupts only the requested member and can then stop all', async () => {
+    const { team, count, done, deps } = setup();
+    await team.send(request);
+    await team.stop({ sessionId: claude, agent: 'claude' });
+    await count(2);
+    await team.stop({ sessionId: claude });
+    await done();
+    expect(deps.interrupt.mock.calls).toEqual([[claude], [codex]]);
+  });
+  it('fails closed on a failed turn and reports the failure on both devices', async () => {
+    const { team, turns, done } = setup();
+    await team.send(request);
+    turns[0]?.fail(new Error('sensitive provider output'));
+    await done();
+    expect(team.status(codex).error).toMatch(/did not finish/);
+    expect(turns).toHaveLength(1);
+  });
+  it('rejects stale clients and busy sessions before starting', async () => {
+    const { team, deps } = setup();
+    await expect(team.send({ ...request, sessionId: codex })).rejects.toThrow(/active paired/);
+    deps.busy.mockReturnValue(true);
+    await expect(team.send(request)).rejects.toThrow(/Wait/);
+    expect(deps.start).not.toHaveBeenCalled();
+  });
+  it('validates limits on the wire', () => {
+    for (const invalid of [
+      { rounds: 11 },
+      { rounds: 0 },
+      { rounds: 1.5 },
+      { text: ' ' },
+      { claudeRole: 'x'.repeat(501) },
+    ])
+      expect(methods['chat.teamSend'].params.safeParse({ ...request, ...invalid }).success).toBe(
+        false,
+      );
+  });
+});
