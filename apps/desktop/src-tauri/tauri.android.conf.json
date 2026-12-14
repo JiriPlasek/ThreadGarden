@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "identifier": "dev.threadgarden.phone",
   "bundle": {
     "android": {
