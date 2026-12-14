@@ -45,7 +45,7 @@ function prompt(
   request: Request,
   run: Run,
   task: string,
-  canDelegate: boolean,
+  canDelegate: boolean | 'planning',
   generated: boolean,
   instruction?: string,
   agent = run.current,
@@ -60,9 +60,13 @@ function prompt(
     `[Threadgarden team · ${name(agent)} · round ${run.round}]`,
     `Work as ${name(agent)} with ${peer} in this repository. Follow your repository instructions and assigned role. ${instruction ?? 'You have the current editing turn. Finish all edits and background work before handing off.'}`,
     ...(role ? [`Your role: ${escapeMarker(role)}`] : []),
-    canDelegate
-      ? `To ask ${peer} to do something, end your answer with a single line "@${peer} <specific request>". Only delegate within the user's task. Otherwise finish normally.`
-      : 'Complete your part now. No further delegation is available for this turn.',
+    ...(canDelegate === 'planning'
+      ? []
+      : [
+          canDelegate
+            ? `To ask ${peer} to do something, end your answer with a single line "@${peer} <specific request>". Only delegate within the user's task. Otherwise finish normally.`
+            : 'Complete your part now. No further delegation is available for this turn.',
+        ]),
     ...(original !== request.text || message !== task ? [CLAUDE_QUOTING_NOTE] : []),
     ...(generated
       ? [`Original user request: ${escapeMarker(original)}`, 'Threadgarden handoff']
@@ -86,7 +90,8 @@ function splitFiles(reply: string): Record<Agent, string[]> | undefined {
   const valid = (list: unknown): list is string[] => {
     if (!Array.isArray(list) || !list.length || list.length > 32) return false;
     for (const file of list) {
-      if (typeof file !== 'string' || !/^[a-zA-Z0-9_./-]+$/.test(file)) return false;
+      if (typeof file !== 'string' || /[\\:*?"<>|]/.test(file) || /\p{Cc}/u.test(file))
+        return false;
       const path = file.toLowerCase();
       if (
         path
@@ -94,6 +99,7 @@ function splitFiles(reply: string): Record<Agent, string[]> | undefined {
           .some(
             (part) =>
               !part ||
+              part.endsWith(' ') ||
               part.endsWith('.') ||
               part === '.git' ||
               /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/.test(part),
@@ -230,7 +236,15 @@ export class AgentTeams {
       try {
         const { reply } = await this.deps.start(
           id,
-          prompt(request, run, task ?? request.text, false, task !== undefined, instruction, agent),
+          prompt(
+            request,
+            run,
+            task ?? request.text,
+            task === undefined ? 'planning' : false,
+            task !== undefined,
+            instruction,
+            agent,
+          ),
           request.images,
           wanted,
           () => run.stopped.size === 2,
@@ -246,18 +260,16 @@ export class AgentTeams {
         run.parallel?.delete(agent);
       }
     };
+    const peerRole = (peer === 'claude' ? request.claudeRole : request.codexRole)?.trim();
     const plan = await turn(
       lead,
       [
         'Plan only. Inspect read-only, make no edits and start no background work.',
         'If independent changes are possible, explain the division briefly and end with one line like @split {"claude":["src/a.ts"],"codex":["tests/a.ts"]}. Use exact repository-relative file paths with forward slashes. Respect both roles.',
         'Otherwise end with @solo. Execution follows automatically.',
-        'Peer role: ' +
-          escapeMarker(
-            lead === 'claude'
-              ? quoteForClaude(request.codexRole ?? '')
-              : (request.claudeRole ?? ''),
-          ),
+        ...(peerRole
+          ? ['Peer role: ' + escapeMarker(lead === 'claude' ? quoteForClaude(peerRole) : peerRole)]
+          : []),
       ].join(' '),
     );
     if (run.stopped.has(lead)) return;

@@ -87,19 +87,46 @@ describe('agent team', () => {
     turns[1]?.finish('done');
     await done();
   });
-  it.each(['src/chat', 'SRC/a.ts', 'src', '../bad', '/tmp/x', 'src/*', 'src/./b'])(
-    'falls back to one editor for %s',
-    async (path) => {
-      const { team, turns, count, done } = setup();
-      await team.send({ ...request, mode: 'smart' });
-      turns[0]?.finish(split.replace('test/a.ts', path));
-      await count(2);
-      expect(turns[1]?.id).toBe(claude);
-      expect(turns[1]?.text).toContain('Complete the original request alone');
-      turns[1]?.finish('done');
-      await done();
-    },
-  );
+  it('accepts route files and spaces and keeps planning separate from editing', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'smart' });
+    expect(turns[0]?.text).not.toContain('Complete your part now');
+    expect(turns[0]?.text).not.toContain('Peer role:');
+    turns[0]?.finish(
+      split
+        .replace('src/a.ts', 'apps/desktop/src/routes/[id]/+page.svelte')
+        .replace('test/a.ts', 'my tests/file.ts'),
+    );
+    await count(3);
+    expect(turns[1]?.text).toContain('Complete your part now');
+    turns[1]?.finish('done');
+    turns[2]?.finish('done');
+    await done();
+  });
+  it.each([
+    'src//a',
+    'a:b',
+    'a\\b',
+    'a\tb',
+    '.git/config',
+    'NUL.txt',
+    'src/chat',
+    'SRC/a.ts',
+    'src',
+    '../bad',
+    '/tmp/x',
+    'src/*',
+    'src/./b',
+  ])('falls back to one editor for %s', async (path) => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'smart' });
+    turns[0]?.finish(split.replace('test/a.ts', path));
+    await count(2);
+    expect(turns[1]?.id).toBe(claude);
+    expect(turns[1]?.text).toContain('Complete the original request alone');
+    turns[1]?.finish('done');
+    await done();
+  });
   it('reserves both sessions and yields the workspace only after completion', async () => {
     const { team, turns, count, done } = setup();
     await team.send({ ...request, claudeRole: 'Implement', codexRole: 'Review' });
