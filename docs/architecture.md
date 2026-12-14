@@ -895,20 +895,25 @@ To schedule work for that agent again, switch back to it first.
 permissions, models and effort settings independent. The first switch starts
 an idle session with no user message. The pending row survives history scans
 until the first send. Only the active ID appears in the sidebar. Both remain
-addressable by ID. The tab, colour, file workspace and draft follow the switch.
+readable by ID. Sends, wakes and loop resumes targeting the inactive ID are refused.
+The tab, colour, file workspace and draft follow the switch.
 Chat and Turns combine the two streams by user turn time, with provider marks.
 Native actions such as forking, timeline detail and controls use the selected
 agent. Moving the pair to another machine is unavailable.
 
 On a normal send, the service appends the other agent's new context using the
-recipient's stored cursor. A changed history that no longer matches the cursor
+recipient's stored cursor. The cursor matches the last two shared items by
+content near the saved offset, even when disk history has different item IDs.
+A changed history that no longer matches the cursor
 gets a fresh bounded extract. The extract includes the title, folder, messages,
 completed tool calls and task lists. For long gaps it adds an extractive summary
 of selected messages and tool outcomes alongside the recent transcript. Images,
 thinking and permission prompts stay with the original provider. To prevent
 Claude Code from expanding file references or changing its thinking mode, the
-service replaces `@` with `＠` and `ultrathink` with `ultra-think` in quoted
-history sent to Claude. The user's own text stays intact. Slash commands
+service replaces `@` with `＠` only at the start of a token followed by non-space
+text, and `ultrathink` with `ultra-think` in quoted history sent to Claude. A note
+explains how to restore the original spelling. Email addresses and embedded
+`@` characters stay intact. The direct user prompt stays intact. Slash commands
 keep their original input. The context remains in the receiving provider's
 history. Threadgarden strips the marked suffix from the displayed prompt and
 future handoffs. A queued prompt may be withdrawn, so its cursor is left

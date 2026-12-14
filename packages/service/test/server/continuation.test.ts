@@ -148,6 +148,29 @@ it.each(['claude', 'codex'])(
   },
 );
 
+it('rejects stale sends, loops and wakes before starting or feeding an inactive agent', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  for (const text of ['Stale tab', '/loop 1m check']) {
+    const stale = await call('chat.send', { sessionId: source, text });
+    expect(stale.error?.code).toBe('INACTIVE_AGENT');
+  }
+  expect((await call('chat.wake', { sessionId: source })).error?.code).toBe('INACTIVE_AGENT');
+  expect(adapter.started).toHaveLength(1);
+  const codex = adapter.lastSession();
+  await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+  expect((await call('chat.send', { sessionId: target, text: 'Old tab' })).error?.code).toBe(
+    'INACTIVE_AGENT',
+  );
+  expect(codex.sent).toHaveLength(0);
+  await ok('chat.send', { sessionId: source, text: 'Active again' });
+  expect(promptOf(adapter.lastSession())).toContain('Active again');
+});
+
 it('interrupts only on request, then keeps the original native session and its choices', async () => {
   const adapter = readyAdapter();
   await start(adapter);
