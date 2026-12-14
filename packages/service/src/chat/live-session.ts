@@ -899,12 +899,13 @@ export class LiveSession {
     onSubmitted?.(); // the message is with Claude; what follows is only our bookkeeping
     this.promptSuggestion = null;
     this.awaitingSuggestion = false;
-    this.firstText ??= withoutTeamInstructions(input.text);
+    const visibleText = withoutTeamInstructions(input.text);
+    this.firstText ??= visibleText;
     // Under the uuid sent to the SDK, the id Claude Code keeps for it in the transcript.
     const item: UserItem & { ts: number } = {
       kind: 'user',
       id: uuid,
-      text: input.text,
+      text: visibleText,
       ...(images.length > 0 ? { images } : {}),
       ts: this.deps.now(),
     };

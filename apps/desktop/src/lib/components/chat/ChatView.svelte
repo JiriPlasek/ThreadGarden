@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    AGENT_TEAM_CAPABILITY,
     CLAUDE_LOGIN_ERRORS,
     messagePreview,
     SHELL_DEFAULT_SIZE,
@@ -217,7 +218,7 @@
     !readOnly &&
       !movedTo &&
       !chat?.fromQueue &&
-      entry?.info?.capabilities.includes('agent-team') === true,
+      entry?.info?.capabilities.includes(AGENT_TEAM_CAPABILITY) === true,
   );
   const teamSelected = $derived(settings.agentTeam && team !== undefined && team.mode !== 'solo');
   const teamRunning = $derived(team?.status.running === true);

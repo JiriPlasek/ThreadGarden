@@ -1,4 +1,4 @@
-﻿import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { methods, type Params } from '@threadgarden/protocol';
 import { AgentTeams } from '../../src/chat/agent-team.js';
 
@@ -83,6 +83,53 @@ describe('agent team', () => {
     await done();
     expect(turns).toHaveLength(1);
   });
+  it('delivers the original task to the other member if the first is stopped while resuming', async () => {
+    const { team, deps, turns, done } = setup();
+    let withdraw!: () => void;
+    deps.start.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          withdraw = () => reject(new Error('WITHDRAWN'));
+        }),
+    );
+    const accepted = team.send(request);
+    await team.stop({ sessionId: claude, agent: 'claude' });
+    withdraw();
+    await accepted;
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.id).toBe(codex);
+    expect(turns[0]?.text).toContain('Write tests');
+    expect(turns[0]?.text).not.toContain('Threadgarden handoff');
+    expect(deps.interrupt).not.toHaveBeenCalled();
+    turns[0]?.finish('Done.');
+    await done();
+  });
+
+  it('keeps the reservation after an interrupt fails until the active agent finishes', async () => {
+    const { team, deps, turns, done } = setup();
+    deps.interrupt.mockRejectedValueOnce(new Error('interrupt failed'));
+    await team.send(request);
+    await expect(team.stop({ sessionId: claude })).rejects.toThrow('interrupt failed');
+    expect(team.status(claude).running).toBe(true);
+    expect(() => team.checkSend(codex)).toThrow(/Wait/);
+    turns[0]?.finish('@Codex should not run');
+    await done();
+    expect(turns).toHaveLength(1);
+  });
+
+  it('ends a run if its second member fails and releases both reservations', async () => {
+    const { team, turns, done, count } = setup();
+    await team.send(request);
+    turns[0]?.finish('Ready');
+    await count(2);
+    turns[1]?.fail(new Error('private output'));
+    await done();
+    expect(team.status(claude).error).toMatch(/did not finish/);
+    expect(team.status(codex)).toEqual(team.status(claude));
+    expect(() => team.checkSend(codex)).not.toThrow();
+    expect(() => team.checkSend(claude)).not.toThrow();
+  });
+
   it('can cancel the waiting member without interrupting the active one', async () => {
     const { team, turns, done, deps } = setup();
     await team.send(request);

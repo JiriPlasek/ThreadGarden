@@ -1570,7 +1570,9 @@ once in a chat to pair its two native sessions. The team selector then offers
 solo, both answer, by mention, or a lead who can delegate. Start a message
 with `@Claude`, `@Codex` or `@both` to override the initial recipient. In mention
 mode an unaddressed message goes to the active provider and there are no
-automatic follow-ups.
+automatic follow-ups. In lead mode the peer joins only when asked. Once invited,
+either agent can hand the task back within the round limit. Both-answer mode
+always schedules the first two turns unless interrupted.
 
 The machine hosting the pair advertises `agent-team`. It owns the run, so a
 phone disconnect does not abandon the second turn. A run reserves both session
