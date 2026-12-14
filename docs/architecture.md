@@ -882,6 +882,32 @@ search ranks archived matches after all others and flags them, keeping up to
 3 places for them (at most half the results), and the UI lists them in their
 own group.
 
+**Switch agent in this chat** (capability `agent-switch`). Desktop and phone
+offer the provider beside the model picker on a connected machine. The first
+switch explains what will be shared. During a turn you can interrupt or wait.
+Waiting is local to the open chat view and can be cancelled. A running shell,
+background task or loop must finish or be stopped before switching.
+
+`chat.switchAgent` links two native session IDs in `agent_pairs`, keeping their
+permissions, models and effort settings independent. The first switch starts
+an idle session with no user message. The pending row survives history scans
+until the first send. Only the active ID appears in the sidebar. Both remain
+addressable by ID. The tab, colour, file workspace and draft follow the switch.
+Chat and Turns combine the two streams by user turn time, with provider marks.
+Native actions such as forking, timeline detail and controls use the selected
+agent. Moving the pair to another machine is unavailable.
+
+On a normal send, the service appends the other agent's new context using the
+recipient's stored cursor. A changed history that no longer matches the cursor
+gets a fresh bounded extract. The extract includes the title, folder, messages,
+completed tool calls and task lists. For long gaps it adds an extractive summary
+of selected messages and tool outcomes alongside the recent transcript. Images,
+thinking and permission prompts stay with the original provider. Slash commands
+keep their original input. The context remains in the receiving provider's
+history. Threadgarden strips the marked suffix from the displayed prompt and
+future handoffs. A queued prompt may be withdrawn, so its cursor is left
+unchanged and the next send may repeat some context.
+
 **Continue with another agent** (protocol 16, capability `continuation`). A
 chat's state menu offers **Continue in Codex** or **Continue in Claude**, on its
 own connected machine and only when that machine's `hello` lists `continuation`;

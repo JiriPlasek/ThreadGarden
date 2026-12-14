@@ -1229,9 +1229,11 @@ export class Db implements LiveRegistry {
    * Threadgarden title or image tag survives a transcript that reappears).
    */
   deleteSession(sessionId: string): void {
-    if (this.agentPending(sessionId)) return;
     this.raw.exec('BEGIN');
     try {
+      this.raw
+        .prepare('DELETE FROM agent_pairs WHERE session_id = ? OR peer_id = ?')
+        .run(sessionId, sessionId);
       this.raw.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM turn_state WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM sidebar_order WHERE session_id = ?').run(sessionId);
