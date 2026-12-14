@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { AGENT_SWITCH_CAPABILITY } from '@threadgarden/protocol';
@@ -48,6 +49,27 @@ it('switches in the same tab, reuses both sessions and keeps their turns ordered
   expect([...codex.providers!.values()]).toEqual(['claude', 'codex']);
   expect(await app.chats.switchAgent(target!)).toBe('a');
   expect(server.calls('chat.send')).toHaveLength(0);
+});
+
+it('cancels a pending agent switch before the turn ends', async () => {
+  const { app, server, context } = await setup((s) => {
+    advertise(s, AGENT_SWITCH_CAPABILITY);
+    s.handlers['chat.open'] = () => view('a', undefined, '');
+  });
+  await app.chats.open('a');
+  app.tabs.openTab(here('a'));
+  const chat = app.chats.get('a')!;
+  chat.status = 'working';
+  render(ChatHeader, { context, props: { chat } });
+  await userEvent.click(screen.getByRole('button', { name: 'Switch agent' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Wait for this turn' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Cancel agent switch' }));
+  chat.status = 'idle';
+  await tick();
+  expect(screen.getByRole('button', { name: 'Switch agent' })).toBeTruthy();
+  expect(server.calls('chat.switchAgent')).toHaveLength(0);
+  expect(server.calls('chat.interrupt')).toHaveLength(0);
+  expect(app.tabs.active).toBe(here('a'));
 });
 
 it.each([true, false])(

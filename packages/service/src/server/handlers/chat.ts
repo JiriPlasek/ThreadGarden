@@ -104,6 +104,8 @@ export type ChatHandlerDeps = {
   };
   /** The user ended the chat: its `/loop` doesn't come back (`Loops`). */
   endLoop?: (sessionId: string) => void;
+  hasLoop: (sessionId: string) => boolean;
+  hasScheduledSend: (sessionId: string) => boolean;
   host: SessionHost;
   /** The history files `chat.continue` hands to its targets (`<dataDir>/handoffs`). */
   handoffs: Handoffs;
@@ -1122,7 +1124,17 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           'RESUME_BLOCKED',
           'Stop the other process using this conversation before switching.',
         );
-      const checkTarget = () => {
+      const checkSwitch = () => {
+        if (deps.hasLoop(id))
+          throw new ServiceError(
+            CONTINUATION_ERRORS.busy,
+            'End this chat’s /loop before switching agents.',
+          );
+        if (deps.hasScheduledSend(id))
+          throw new ServiceError(
+            CONTINUATION_ERRORS.busy,
+            'Cancel scheduled messages or wait for them to finish before switching agents.',
+          );
         if (!pair && (knownCwd(target) !== undefined || db.agentPair(target)))
           throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
         if (
@@ -1134,7 +1146,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
             'The other agent’s session is unavailable in this folder.',
           );
       };
-      checkTarget();
+      checkSwitch();
       const source = host.get(id);
       if (source?.live) {
         refuseBusy(source);
@@ -1153,7 +1165,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
             await new Promise((resolve) => setTimeout(resolve, 40));
           if (source.live && BUSY.has(source.status))
             throw new ServiceError('STOP_FAILED', 'The turn is still stopping. Please try again.');
-          checkTarget();
+          checkSwitch();
           refuseBusy(source);
         }
       }
@@ -1165,6 +1177,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         );
       }
       db.switchAgent(id, target);
+      deps.autoResume?.off(id);
       if (source) db.saveAgentChoices(id, source.choices);
       db.setAutoTitle(target, summary.title);
       db.raiseSortAt(target, clock());
