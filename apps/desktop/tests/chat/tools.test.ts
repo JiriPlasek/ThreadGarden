@@ -55,3 +55,43 @@ describe('Threadgarden tools that change something', () => {
     expect(tg('schedule_followup', { message: 'Later', minutes: 125 }).detail).toBe('in 2 h 5 min');
   });
 });
+
+describe('Threadgarden tools that change something: odd input', () => {
+  const tg = (name: string, input: Record<string, unknown>) =>
+    summarize(tool('t1', `mcp__threadgarden_app__${name}`, input), { stats: false });
+
+  it('never throws on missing or mistyped fields', () => {
+    expect(tg('save_process', {})).toEqual({ verb: 'Save process', target: ': ' });
+    expect(tg('delete_process', { name: 7 })).toEqual({ verb: 'Delete process', target: '' });
+    expect(tg('order_processes', { names: 'dev' })).toEqual({
+      verb: 'Order processes',
+      target: '',
+    });
+    expect(tg('order_processes', { names: ['dev', 3, null] }).target).toBe('dev, , ');
+    expect(tg('schedule_followup', { message: 'x', minutes: '20' })).toEqual({
+      verb: 'Schedule follow-up',
+      target: 'x',
+    });
+    expect(tg('schedule_followup', {})).toEqual({ verb: 'Schedule follow-up', target: '' });
+  });
+
+  it('shows the first line of a long message, and the span at the edges', () => {
+    expect(tg('schedule_followup', { message: 'Check\nthe build', minutes: 1 })).toEqual({
+      verb: 'Schedule follow-up',
+      target: 'Check …',
+      detail: 'in 1 min',
+    });
+    expect(tg('schedule_followup', { message: 'x', minutes: 59 }).detail).toBe('in 59 min');
+    expect(tg('schedule_followup', { message: 'x', minutes: 60 }).detail).toBe('in 1 h');
+    expect(tg('schedule_followup', { message: 'x', minutes: 10080 }).detail).toBe('in 168 h');
+  });
+
+  it('a replace shows as a change only when replace is exactly true', () => {
+    expect(tg('save_process', { name: 'a', command: 'b', replace: 'true' }).verb).toBe(
+      'Save process',
+    );
+    expect(tg('save_process', { name: 'a', command: 'b', replace: false }).verb).toBe(
+      'Save process',
+    );
+  });
+});
