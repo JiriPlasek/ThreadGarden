@@ -14,7 +14,8 @@
  * client's seq is not replayable → `chat.open` again), `CLAUDE_MISSING`,
  * `RESUME_BLOCKED` (§4.4, with the reason to show), `FORK_FAILED`,
  * `UNKNOWN_TASK`, `STOP_FAILED`, `INVALID_PARAMS`; for `chat.continue` also
- * `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT` (`CONTINUATION_ERRORS`).
+ * `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT` (`CONTINUATION_ERRORS`); any
+ * send, wake or shell for the hidden agent of a switched chat gets `INACTIVE_AGENT`.
  */
 import { AgentTeams, teamReply, teamBusy } from '../../chat/agent-team.js';
 import { stat } from 'node:fs/promises';
@@ -1237,8 +1238,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const pair = db.agentPair(sessionId);
     if (pair && pair.activeId !== sessionId && !(team && teams.status(sessionId).running))
       throw new ServiceError(
-        'INACTIVE_AGENT',
-        'This chat switched agents. Send from its current tab or switch back first.',
+        CONTINUATION_ERRORS.inactive,
+        'This chat now continues with the other agent. Open it from the sidebar.',
       );
     return pair;
   };
