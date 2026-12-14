@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { ChatItem } from '@threadgarden/protocol';
-import { agentContext, withoutAgentContext } from '../../src/chat/agent-context.js';
+import { agentContext, quoteForClaude, withoutAgentContext } from '../../src/chat/agent-context.js';
 
 const source = { sessionId: 'a', title: 'Review', cwd: '/work', agent: 'Claude' } as const;
 
@@ -83,6 +83,28 @@ it('resumes after the same streamed reply is read from disk with new identifiers
   expect(agentContext(source, [user('changed')], first.cursor)?.text).toContain('changed');
 });
 
+it('matches the previous turn across a shorter disk view with repeated replies', () => {
+  const done: ChatItem = { kind: 'assistantText', id: 'a', streaming: false, markdown: 'Done.' };
+  const shared = [user('fix it'), done];
+  const { cursor } = agentContext(source, [user('x'), user('y'), ...shared])!;
+  const disk = [...shared, user('also rename foo'), { ...done, id: 'b' }];
+  const next = agentContext(source, disk, cursor)!;
+  expect(next.text).toContain('also rename foo');
+  expect(next.text).not.toContain('fix it');
+  expect(agentContext(source, disk, next.cursor)).toBeUndefined();
+  // Losing the anchor altogether must replay rather than dropping the new request.
+  expect(agentContext(source, disk.slice(2), cursor)?.text).toContain('also rename foo');
+});
+
+it('prefers the closest complete anchor when the same pair occurs again', () => {
+  const pair = [user('continue'), user('done')];
+  const { cursor } = agentContext(source, [user('x'), user('y'), ...pair])!;
+  const disk = [...pair, user('older-marker'), ...pair, user('newer-marker')];
+  const next = agentContext(source, disk, cursor)!;
+  expect(next.text).toContain('newer-marker');
+  expect(next.text).not.toContain('older-marker');
+});
+
 it('summarizes only the omitted items, including gaps caused by transcript limits', () => {
   for (const [length, size] of [
     [70, 0],
@@ -119,12 +141,21 @@ it('cleans control codes and never splits a non-BMP character at the summary bou
   expect(Buffer.from(text).toString('utf8')).toBe(text);
 });
 
+it('only escapes file mentions at a token boundary in quoted Claude input', () => {
+  const literal = 'me@example.com /srv/app@v2 "@types/node" (@Component) @ alone';
+  expect(quoteForClaude(literal)).toBe(literal);
+  expect(quoteForClaude('@file.ts and @src/test.ts\n@another.ts')).toBe(
+    '＠file.ts and ＠src/test.ts\n＠another.ts',
+  );
+});
+
 it('quotes Claude CLI triggers in history while preserving the new message and Codex input', () => {
   const triggers = '@sample.txt ULTRATHINK';
   const history = [user(triggers)];
   const team = agentContext({ ...source, agent: 'Codex' }, history)!;
   expect(team.text).not.toMatch(/@|ultrathink/i);
-  expect(team.text).toContain('sample.txt');
+  expect(team.text).toContain('＠sample.txt');
+  expect(team.text).toContain('ASCII at sign');
   expect(withoutAgentContext(triggers + team.text)).toBe(triggers);
   expect(agentContext(source, history)?.text).toContain(triggers);
 });

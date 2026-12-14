@@ -1224,6 +1224,16 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return { sessionId: s.sessionId };
   });
 
+  const requireActiveAgent = (sessionId: string) => {
+    const pair = db.agentPair(sessionId);
+    if (pair && pair.activeId !== sessionId)
+      throw new ServiceError(
+        'INACTIVE_AGENT',
+        'This chat switched agents. Send from its current tab or switch back first.',
+      );
+    return pair;
+  };
+
   /**
    * `chat.send`, also the path scheduled sends (v1.3 B) go out by: resumes
    * the chat when Threadgarden is not running it (behind the resume-safety check).
@@ -1251,7 +1261,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const away = deps.awayTo?.(p.sessionId);
     if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
     const input = toInput(p);
-    const pair = db.agentPair(p.sessionId);
+    const pair = requireActiveAgent(p.sessionId);
     let cursor: string | undefined;
     if (pair && !p.text.trimStart().startsWith('/')) {
       const peer = catalog.summary(pair.peerId);
@@ -1274,6 +1284,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     // The resume above awaits: a move or continuation may have taken the chat meanwhile.
     if (deps.isMoving?.(p.sessionId))
       throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
+    requireActiveAgent(p.sessionId);
     // So may the user have stopped it. Nothing awaits between here and the hand-over.
     if (p.wanted && !p.wanted()) throw withdrawn();
     // Nothing gets lost in the archive or on hold: a chat being sent a message
@@ -1309,6 +1320,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    * (`wanted`: unless it isn't wanted any more once the checks are through).
    */
   const resumedOrLive = async (sessionId: string, wanted?: () => boolean): Promise<LiveSession> => {
+    // Includes loop resumes, explicit wakes and shell commands.
+    requireActiveAgent(sessionId);
     const p = { sessionId };
     let s = host.get(p.sessionId);
     if (!s?.live) {
@@ -1328,6 +1341,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       forget(p.sessionId); // the resumed process's view starts from a fresh read
       if (deps.isMoving?.(p.sessionId))
         throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
+      // A switch can finish while the resume safety check is in flight.
+      requireActiveAgent(sessionId);
       if (wanted && !wanted()) throw withdrawn();
       const saved = db.agentChoices(p.sessionId);
       const choices = {

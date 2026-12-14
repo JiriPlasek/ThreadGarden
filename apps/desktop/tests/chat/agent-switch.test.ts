@@ -63,7 +63,10 @@ it('cancels a pending agent switch before the turn ends', async () => {
   render(ChatHeader, { context, props: { chat } });
   await userEvent.click(screen.getByRole('button', { name: 'Switch agent' }));
   await userEvent.click(await screen.findByRole('button', { name: 'Wait for this turn' }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Cancel agent switch' }));
+  const cancel = await screen.findByRole('button', { name: 'Cancel agent switch' });
+  // The dialog releases its body pointer lock after the exit transition.
+  await waitFor(() => expect(getComputedStyle(document.body).pointerEvents).not.toBe('none'));
+  await userEvent.click(cancel);
   chat.status = 'idle';
   await tick();
   expect(screen.getByRole('button', { name: 'Switch agent' })).toBeTruthy();
