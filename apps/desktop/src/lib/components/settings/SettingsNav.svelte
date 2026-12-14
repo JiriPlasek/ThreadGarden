@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import UserIcon from '@lucide/svelte/icons/user';
   import BellIcon from '@lucide/svelte/icons/bell';
   import BotIcon from '@lucide/svelte/icons/bot';
   import InfoIcon from '@lucide/svelte/icons/info';
@@ -14,6 +15,7 @@
   export const CATEGORY_ICONS: Record<SettingsCategory, typeof SlidersHorizontalIcon> = {
     general: SlidersHorizontalIcon,
     agents: BotIcon,
+    accounts: UserIcon,
     editor: SquareCodeIcon,
     notifications: BellIcon,
     appearance: PaletteIcon,

@@ -352,17 +352,39 @@ background shells), and shows in **Running**. The PTY module loads at start; if
 it can't, the service omits the capability `shell` and the window doesn't offer
 `!` there ("Update ‹machine› to run ! commands here.").
 
+**Signing in to Codex** (capability `codex-login`). Settings → Accounts shows
+one Codex account per machine and its last known usage. In a Codex chat,
+`/login` and `/logout` open the controls for that machine. The service uses
+[Codex app-server](https://developers.openai.com/codex/app-server/) with the
+configured executable and home. A login replaces the saved credentials for that
+home. Imported chats that still use another Codex home retain its login.
+
+The local desktop supports ChatGPT browser sign-in, device codes and API keys.
+Browser callbacks target the local machine. Only the local client may submit
+an API key (`codex.signInKey`). Paired clients including the phone sign in
+with a device code and may sign out after confirmation. A single app-server
+process holds a browser or device login open. Only the requesting client
+receives the OpenAI URL and any device code. The client polls by an opaque
+attempt ID. A transient connection failure keeps the challenge open and retries
+status checks with bounded backoff. Leaving the panel cancels the attempt.
+The local desktop can cancel an abandoned sign-in without the attempt ID.
+The panel clears the code and stops polling after 15 minutes even while offline.
+The service expires pending attempts after 15 minutes and retains the last eight
+outcomes for 15 minutes each. A failed or forgotten attempt prompts a fresh
+account check so a new login is visible after reconnecting.
+A successful account change clears cached usage and
+restarts live Codex chats between turns.
+
 **Signing in to Claude** (protocol 14; the design is
 `docs/superpowers/specs/2026-11-27-claude-sign-in-design.md`, with what the spike
 found in [the spike results](superpowers/specs/2026-11-27-claude-sign-in-spike-results.md)).
-Signing in and out happens only from a Claude chat, for that chat's machine, on
+Claude sign-in and sign-out happen only from a Claude chat, for that chat's machine, on
 the desktop and on the phone. `/login` (or **Sign in to Claude** under a turn
 that failed on login) opens the sign-in dialog: Claude Code's own link, then the
 pasted code, as running `claude` in a terminal on a machine that isn't logged
 in. `/logout` asks first ("Sign out of Claude on ‹machine›?") and then signs
 Claude Code out there. Switching account is `/logout`, then `/login`. Both
-commands are Threadgarden's own in Claude chats even when the SDK reports them;
-a Codex chat sends them as text. A machine with the capability `claude-login`
+commands open Threadgarden controls even when the SDK reports them. A machine with the capability `claude-login`
 answers `claude.account` (the account its chats last reported, read from
 usage's stored account, and whether its sign-in has expired or is in progress)
 and sends the event `claude.account` when that changes. It never starts Claude

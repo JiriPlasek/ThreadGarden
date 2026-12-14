@@ -1096,7 +1096,20 @@ describe('SessionHost.restartWhenIdle', () => {
     ctx.host.dispose();
   });
 
-  it('a Codex chat is never restarted', async () => {
+  it('waits for the Codex turn before restarting after a Codex account change', async () => {
+    const ctx = setup();
+    const id = 'codex-cccccccc-cccc-cccc-cccc-cccccccccccc';
+    ctx.host.create('/proj', { text: 'hi' }, { model: 'codex:default' }, id);
+    const fake = ctx.adapter.lastSession();
+    ctx.host.restartCodexAfterLogin();
+    expect(fake.closed).toBe(false);
+    fake.emit(result('r1'));
+    await settle();
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+  });
+
+  it('a Codex chat is never restarted for Claude changes', async () => {
     const ctx = setup();
     const id = 'codex-cccccccc-cccc-cccc-cccc-cccccccccccc';
     ctx.host.create('/proj', { text: 'hi' }, { model: 'codex:default' }, id);

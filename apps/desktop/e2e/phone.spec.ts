@@ -355,6 +355,7 @@ test('Settings shows nothing that needs a keyboard, and no tooltip stays after a
     'General',
     'Notifications',
     'Appearance',
+    'Accounts',
     'Machines',
     'This phone',
   ]);

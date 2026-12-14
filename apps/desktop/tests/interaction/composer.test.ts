@@ -492,6 +492,7 @@ describe('/login', () => {
       // The SDK reports /login too: Threadgarden's own sign-in wins.
       commands: [{ name: 'login', description: 'Sign in', argumentHint: '' }],
       configure: (s) => {
+        s.handlers['codex.account'] = () => ({ account: null, signingIn: false });
         s.handlers['claude.signIn'] = () => ({ url: 'https://claude.ai/oauth/authorize?x' });
         s.handlers['claude.signInCancel'] = () => ({});
         if (o.apiKey) {
@@ -519,7 +520,7 @@ describe('/login', () => {
     }
   });
 
-  it('/login is intercepted for a Claude chat and not for a Codex chat', async () => {
+  it('/login opens the matching account controls for Claude and Codex', async () => {
     const claude = await loginChat();
     await userEvent.type(field(), '/login{Escape}{Enter}');
     expect(await screen.findByRole('dialog', { name: 'Sign in to Claude (This PC)' })).toBeTruthy();
@@ -528,10 +529,11 @@ describe('/login', () => {
     await waitFor(() => expect(claude.server.calls('claude.signIn')).toHaveLength(1));
     cleanup();
 
-    const codex = await loginChat('codex-1');
+    const codex = await loginChat('codex-1', { capabilities: ['remote', 'codex-login'] });
     await userEvent.type(field(), '/login{Escape}{Enter}');
-    await waitFor(() => expect(codex.server.calls('chat.send')).toHaveLength(1));
-    expect(codex.server.calls('chat.send')[0]!.params).toMatchObject({ text: '/login' });
+    expect(await screen.findByRole('dialog', { name: 'Codex account' })).toBeTruthy();
+    expect(codex.server.calls('chat.send')).toHaveLength(0);
+    expect(await screen.findByRole('button', { name: 'Sign in with ChatGPT' })).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: /Sign in to Claude/ })).toBeNull();
     expect(codex.server.calls('claude.signIn')).toHaveLength(0);
   });
@@ -550,10 +552,12 @@ describe('/logout', () => {
   const logoutChat = (o: { sessionId?: string; apiKey?: boolean; signOut?: () => unknown } = {}) =>
     renderMcpChat({
       ...(o.sessionId ? { sessionId: o.sessionId } : {}),
-      capabilities: ['remote', CLAUDE_LOGIN_CAPABILITY],
+      capabilities: ['remote', CLAUDE_LOGIN_CAPABILITY, 'codex-login'],
       // The SDK reports /logout too: Threadgarden's own sign-out wins.
       commands: [{ name: 'logout', description: 'Sign out', argumentHint: '' }],
       configure: (s) => {
+        s.handlers['codex.account'] = () => ({ account: { kind: 'apiKey' }, signingIn: false });
+        s.handlers['codex.signOut'] = () => ({});
         s.handlers['claude.signOut'] = o.signOut ?? (() => ({}));
         if (o.apiKey) {
           const open = s.handlers['chat.open']!;
@@ -565,7 +569,7 @@ describe('/logout', () => {
       },
     });
 
-  it('/logout is intercepted for a Claude chat and not for a Codex chat', async () => {
+  it('/logout opens the matching account controls for Claude and Codex', async () => {
     const claude = await logoutChat();
     await userEvent.type(field(), '/logout{Escape}{Enter}');
     expect(await screen.findByRole('alertdialog', { name: ASK })).toBeTruthy();
@@ -575,8 +579,11 @@ describe('/logout', () => {
 
     const codex = await logoutChat({ sessionId: 'codex-1' });
     await userEvent.type(field(), '/logout{Escape}{Enter}');
-    await waitFor(() => expect(codex.server.calls('chat.send')).toHaveLength(1));
-    expect(codex.server.calls('chat.send')[0]!.params).toMatchObject({ text: '/logout' });
+    expect(await screen.findByRole('dialog', { name: 'Codex account' })).toBeTruthy();
+    expect(codex.server.calls('chat.send')).toHaveLength(0);
+    expect(codex.server.calls('codex.signOut')).toHaveLength(0);
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(codex.server.calls('codex.signOut')).toHaveLength(1));
     expect(screen.queryByRole('alertdialog', { name: /Sign out of Claude/ })).toBeNull();
     expect(codex.server.calls('claude.signOut')).toHaveLength(0);
   });

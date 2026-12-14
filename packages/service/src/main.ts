@@ -7,6 +7,7 @@ import {
   AUTO_RESUME_CAPABILITY,
   AWAY_CAPABILITY,
   CODEX_FORK_CAPABILITY,
+  CODEX_LOGIN_CAPABILITY,
   CAPABILITIES,
   CLAUDE_LOGIN_CAPABILITY,
   CONTINUATION_CAPABILITY,
@@ -84,6 +85,7 @@ import { AwayQueue } from './away/queue.js';
 import { registerAwayHandlers } from './server/handlers/away.js';
 import { registerCopyHandlers } from './server/handlers/copies.js';
 import { registerChatHandlers, type ChatHandlers } from './server/handlers/chat.js';
+import { registerCodexLoginHandlers } from './server/handlers/codex-login.js';
 import { registerClaudeLoginHandlers } from './server/handlers/claude-login.js';
 import { registerMcpHandlers } from './server/handlers/mcp.js';
 import { claudeCliRunner, cliMcpConfig, type McpConfig } from './mcp/config.js';
@@ -512,6 +514,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...CAPABILITIES,
             AWAY_CAPABILITY,
             CODEX_FORK_CAPABILITY,
+            ...(opts.adapter?.codexLoginEnv ? [CODEX_LOGIN_CAPABILITY] : []),
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
@@ -529,6 +532,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...CAPABILITIES,
             AWAY_CAPABILITY,
             CODEX_FORK_CAPABILITY,
+            ...(opts.adapter?.codexLoginEnv ? [CODEX_LOGIN_CAPABILITY] : []),
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
@@ -1482,6 +1486,16 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onError,
       });
       loginRef.current = claudeLogin;
+      const disposeCodexLogin = adapter.codexLoginEnv
+        ? registerCodexLoginHandlers(router, {
+            env: () => adapter.codexLoginEnv!(),
+            changed: () => {
+              codexUsageTracker.forgetAccount();
+              adapter.configure?.(opened.getSettings());
+              sessionHost.restartCodexAfterLogin();
+            },
+          })
+        : undefined;
       // v1.3 B: the meter keeps up by itself, from a running chat's usage reading.
       usageTracker.autoRefresh(() => sessionHost.usageReader());
       codexUsageTracker.autoRefresh(() => sessionHost.usageReader('codex'));
@@ -1711,6 +1725,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onSettingsChanged: (patch) => {
           if (patch.claudePath !== undefined && opts.locateClaude) relocate();
           if (patch.codexPath !== undefined || patch.codexHome !== undefined) {
+            disposeCodexLogin?.();
             adapter.configure?.(opened.getSettings());
             startSync?.();
           }
@@ -1905,6 +1920,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           fileWatches.close();
           claudeWatcher?.close();
           claudeLogin.dispose();
+          disposeCodexLogin?.();
           handoffs.dispose();
           clearInterval(codexTimer);
           codexUsageTracker.dispose();

@@ -9,6 +9,7 @@ import { IDLE_MINUTES_MAX } from '#lib/state/settings.svelte.js';
 export type SettingsCategory =
   | 'general'
   | 'agents'
+  | 'accounts'
   | 'editor'
   | 'notifications'
   | 'appearance'
@@ -44,6 +45,7 @@ const DESKTOP: { id: SettingsCategory; label: string }[] = [
   { id: 'editor', label: 'Editor' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
+  { id: 'accounts', label: 'Accounts' },
   { id: 'machines', label: 'Machines' },
   { id: 'updates', label: 'Updates' },
   { id: 'about', label: 'About' },
@@ -53,6 +55,7 @@ const PHONE: { id: SettingsCategory; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
+  { id: 'accounts', label: 'Accounts' },
   { id: 'machines', label: 'Machines' },
   { id: 'phone', label: 'This phone' },
 ];

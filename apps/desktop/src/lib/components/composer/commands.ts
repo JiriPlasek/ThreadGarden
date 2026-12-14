@@ -16,8 +16,6 @@ export type MenuCommand = SlashCommand & {
   control?: Control;
   /** Not available in Threadgarden; the reason shown. */
   unavailable?: string;
-  /** Threadgarden's own only in Claude chats: elsewhere it is neither listed nor intercepted. */
-  claudeOnly?: true;
 };
 
 const mapped: MenuCommand[] = [
@@ -50,14 +48,12 @@ const mapped: MenuCommand[] = [
     argumentHint: '',
     description: 'Sign in to Claude (opens the sign-in for this machine)',
     control: 'login',
-    claudeOnly: true,
   },
   {
     name: 'logout',
     argumentHint: '',
     description: 'Sign out of Claude (on this machine, after asking)',
     control: 'logout',
-    claudeOnly: true,
   },
 ];
 
@@ -101,9 +97,14 @@ export const LOCAL_COMMANDS: readonly MenuCommand[] = [
   })),
 ];
 
-/** The table for a chat: without the Claude-only entries outside Claude chats. */
 const tableFor = (claude: boolean): readonly MenuCommand[] =>
-  claude ? LOCAL_COMMANDS : LOCAL_COMMANDS.filter((c) => !c.claudeOnly);
+  claude
+    ? LOCAL_COMMANDS
+    : LOCAL_COMMANDS.map((c) =>
+        c.control === 'login' || c.control === 'logout'
+          ? { ...c, description: c.description.replace('Claude', 'Codex') }
+          : c,
+      );
 
 /** Whether Threadgarden takes `name` over from the SDK in this chat. */
 const alwaysLocal = (name: string, claude: boolean): boolean =>
@@ -111,7 +112,6 @@ const alwaysLocal = (name: string, claude: boolean): boolean =>
 
 /**
  * The menu: what the SDK reports first, then table entries it does not report.
- * `claude`: a Claude chat (false: Codex, which has no Claude-only entries).
  */
 export const menuCommands = (reported: readonly SlashCommand[], claude = true): MenuCommand[] => {
   const shown = reported.filter((c) => !alwaysLocal(c.name, claude));

@@ -29,6 +29,7 @@
   import { isThreadgardenNote } from '#lib/move/note.js';
   import {
     supportsClaudeLogin,
+    supportsCodexLogin,
     supportsMcp,
     supportsMcpConfig,
     supportsCodexFork,
@@ -90,6 +91,8 @@
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
+  import CodexAccountPanel from '#lib/components/CodexAccountPanel.svelte';
+  import * as AccountDialog from '#lib/components/ui/dialog/index.js';
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import LimitNotice from './LimitNotice.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
@@ -1397,6 +1400,7 @@
 
   // ── Sign in to Claude (the sign-in line, /login) ────────────────────────
 
+  let codexAction = $state<'login' | 'logout'>();
   /** A Claude chat on a machine that signs in from here, and is run from here. */
   const signInOn = $derived(!isCodexChat(sessionId) && supportsClaudeLogin(entry) && !readOnly);
   let signInOpen = $state(false);
@@ -1456,8 +1460,13 @@
       mcpOpen = true;
       return null;
     }
+    if ((control === 'login' || control === 'logout') && isCodexChat(sessionId)) {
+      if (readOnly) return `Connect ${machineName} to manage the Codex account.`;
+      if (!supportsCodexLogin(entry)) return `Update ${machineName} to manage the Codex account.`;
+      codexAction = control;
+      return null;
+    }
     if (control === 'login') {
-      if (isCodexChat(sessionId)) return 'Signing in to Claude is for Claude chats.';
       // Also on a machine that offers no sign-in at all (the API-key-only build).
       if (chat?.header.auth?.kind === 'apiKey') return apiKeySignInNotice(machineName);
       if (!supportsClaudeLogin(entry)) return `Update ${machineName} to sign in from here.`;
@@ -1466,7 +1475,6 @@
       return null;
     }
     if (control === 'logout') {
-      if (isCodexChat(sessionId)) return 'Signing out of Claude is for Claude chats.';
       if (chat?.header.auth?.kind === 'apiKey') return apiKeyNotice(machineName);
       if (!supportsClaudeLogin(entry)) return `Update ${machineName} to sign out from here.`;
       if (readOnly) return `Signing out of Claude needs ${machineName} connected.`;
@@ -2134,6 +2142,27 @@
     {machineName}
     onWake={wakeChat}
   />
+{/if}
+
+{#if codexAction && entry}
+  <AccountDialog.Root
+    open
+    onOpenChange={(open) => {
+      if (!open) codexAction = undefined;
+    }}
+  >
+    <AccountDialog.Content
+      class="grid-cols-[minmax(0,1fr)] max-h-[85vh] overflow-y-auto sm:max-w-md"
+    >
+      <AccountDialog.Header>
+        <AccountDialog.Title>Codex account</AccountDialog.Title>
+        <AccountDialog.Description
+          >Manage the saved login on {machineName}.</AccountDialog.Description
+        >
+      </AccountDialog.Header>
+      <CodexAccountPanel machine={entry} action={codexAction} />
+    </AccountDialog.Content>
+  </AccountDialog.Root>
 {/if}
 
 {#if signInOn}

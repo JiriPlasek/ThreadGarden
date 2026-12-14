@@ -96,6 +96,9 @@ export class MultiAdapter implements AgentAdapter {
   async requireCodex(): Promise<void> {
     findCodex(this.runtimeEnv());
   }
+  codexLoginEnv(): NodeJS.ProcessEnv {
+    return this.runtimeEnv();
+  }
   codexInfo() {
     const env = this.runtimeEnv();
     return {
