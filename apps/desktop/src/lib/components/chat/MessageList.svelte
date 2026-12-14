@@ -13,6 +13,8 @@
   import ItemView from './items/ItemView.svelte';
   import ShellBlock from './items/ShellBlock.svelte';
   import ToolGroup from './items/ToolGroup.svelte';
+  import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
+  import { agentNameOf, type Runtime } from '#lib/runtime.js';
   import UnknownItem from './items/UnknownItem.svelte';
   import UserItem from './items/UserItem.svelte';
   import { buildRows, quietTail, withShell, type Row, type ShellRow } from './rows';
@@ -65,6 +67,7 @@
 
   let {
     items,
+    providers,
     agentName = 'Claude',
     concise = false,
     queued = [],
@@ -86,6 +89,7 @@
     shell,
   }: {
     items: readonly ChatItem[];
+    providers?: ReadonlyMap<string, Runtime> | undefined;
     agentName?: string;
     concise?: boolean;
     /** Messages sent while Claude worked that it has not read yet, oldest first. */
@@ -589,6 +593,16 @@
       }}
     />
   {:else if row.kind === 'item'}
+    {@const provider = providers?.get(row.item.id)}
+    {#if provider && row.item.kind === 'user' && !row.item.parentToolUseId}
+      <div
+        class="mb-1 flex items-center gap-1.5 text-xs font-medium {provider === 'codex'
+          ? 'text-teal-700 dark:text-teal-300'
+          : 'text-orange-700 dark:text-orange-300'}"
+      >
+        <ProviderIcon codex={provider === 'codex'} decorative /> To {agentNameOf(provider)}
+      </div>
+    {/if}
     <ItemView item={row.item} children={row.children} />
   {:else if row.kind === 'unknownGroup'}
     <ItemBoundary item={row.items}><UnknownItem items={row.items} /></ItemBoundary>

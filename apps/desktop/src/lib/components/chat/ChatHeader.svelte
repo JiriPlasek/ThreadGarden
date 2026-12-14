@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { PERMISSION_MODE_OPTIONS } from '@threadgarden/protocol';
+  import { untrack } from 'svelte';
+  import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
+  import { AGENT_SWITCH_CAPABILITY, PERMISSION_MODE_OPTIONS } from '@threadgarden/protocol';
   import ActivityIcon from '@lucide/svelte/icons/activity';
   import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
   import ArchiveIcon from '@lucide/svelte/icons/archive';
@@ -139,7 +141,6 @@
   const machineName = $derived(machines.several ? machineNameOf(machines, machineId) : null);
 
   const sessionId = $derived(chat.sessionId);
-  /** A conversation keeps its runtime: Claude Code's or Codex's. */
   const codex = $derived(runtimeOfChat(sessionId) === 'codex');
   const agent = $derived(agentNameOf(runtimeOfChat(sessionId)));
   /** Codex names bypass after what it does there: it never asks. */
@@ -206,7 +207,7 @@
       ? [{ value: current, label: current }, ...options]
       : options;
 
-  /** Only the chat's own runtime: switching between Claude and Codex needs a new chat. */
+  /** Each native session keeps its own model selection. */
   const ownModels = $derived((chat.models ?? []).filter((m) => isCodexModel(m.value) === codex));
   /**
    * The model shown: the chat's own, else (none named, or Claude's `default`)
@@ -373,6 +374,59 @@
   /** Background agents and processes that ending the session stops with the process. */
   const runningTasks = $derived(chat.tasks.filter(taskRunning));
   const busy = $derived(status === 'working' || status === 'needsYou');
+  const canSwitch = $derived(
+    !readOnly &&
+      !chat.movedTo &&
+      !external &&
+      summary?.cwd &&
+      machines.get(machineId)?.info?.capabilities.includes(AGENT_SWITCH_CAPABILITY),
+  );
+  let confirmSwitch = $state(false);
+  let switching = $state(false);
+  let waitingToSwitch = $state(false);
+
+  const switchNow = async (interrupt: boolean): Promise<void> => {
+    switching = true;
+    error = null;
+    const source = sessionId;
+    try {
+      const target = await chats.switchAgent(source, interrupt);
+      tabs.retarget({ machineId, sessionId: source }, { machineId, sessionId: target });
+    } finally {
+      switching = false;
+    }
+  };
+  const switchWhenIdle = () => {
+    switchNow(false).catch((err: unknown) => {
+      error = err instanceof Error ? err.message : String(err);
+    });
+  };
+  export const switchAgent = (): void => {
+    if (!canSwitch || switching) return;
+    if (waitingToSwitch) {
+      waitingToSwitch = false;
+      return;
+    }
+    if (!summary?.agentPair || busy) confirmSwitch = true;
+    else switchWhenIdle();
+  };
+  $effect(() => {
+    if (waitingToSwitch && !busy && canSwitch) {
+      waitingToSwitch = false;
+      untrack(switchWhenIdle);
+    }
+  });
+  $effect(() => {
+    const target = summary?.agentPair?.activeId;
+    if (
+      target &&
+      target !== sessionId &&
+      !readOnly &&
+      !switching &&
+      chat.peer?.summary?.agentPair?.activeId === target
+    )
+      untrack(() => tabs.retarget({ machineId, sessionId }, { machineId, sessionId: target }));
+  });
   /** A `!` command that ending the session stops. */
   const command = $derived(
     chat.shell && chat.shell.state !== 'ended' ? chat.shell.command : undefined,
@@ -534,7 +588,7 @@
             </p>
           {/if}
         {/if}
-        {#if machines.several && !chat.movedTo && !codex && supportsMove(machines.get(machineId))}
+        {#if machines.several && !chat.movedTo && !summary.agentPair && !codex && supportsMove(machines.get(machineId))}
           <DropdownMenu.Separator />
           <DropdownMenu.Item
             class="py-1 text-xs"
@@ -661,6 +715,22 @@
 {/snippet}
 
 {#snippet pickers()}
+  {#if canSwitch}
+    <button
+      type="button"
+      class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center gap-1.5 rounded border px-1.5 text-xs disabled:opacity-60"
+      aria-label={waitingToSwitch ? 'Cancel agent switch' : 'Switch agent'}
+      title={waitingToSwitch
+        ? 'Cancel switch after this turn'
+        : `Switch to ${nextAgent} in this chat`}
+      disabled={switching}
+      onclick={switchAgent}
+    >
+      <ProviderIcon {codex} decorative />
+      {waitingToSwitch ? 'Cancel switch' : agent}
+      <ArrowRightLeftIcon class="size-3" aria-hidden="true" />
+    </button>
+  {/if}
   <select
     aria-label="Model"
     class={selectClass}
@@ -736,7 +806,7 @@
   <!-- The phone: one row under its bar, which shows the title; the rest is in the menu. -->
   <header class="shrink-0 border-b">
     <h1 class="sr-only">{summary?.title ?? 'Loading…'}</h1>
-    <div class="flex min-w-0 items-center gap-1.5 px-2 py-1">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5 px-2 py-1">
       {#if chat.loaded}
         <StatusIcon {status} raw={rawStatus(summary)} />
       {/if}
@@ -1043,6 +1113,18 @@
   description={END_OTHER_DESCRIPTION}
   confirmLabel="End process"
   onConfirm={stopNow}
+/>
+
+<ConfirmDialog
+  bind:open={confirmSwitch}
+  title="Switch to {nextAgent} in this chat?"
+  description="Both agents keep their own model, effort and permissions. When you send a message, the other agent’s new messages and trimmed tool inputs and outputs are shared with the selected provider. Long history is summarized. Images stay with the original agent."
+  confirmLabel={busy ? 'Interrupt and switch' : `Switch to ${nextAgent}`}
+  alternativeLabel={busy ? 'Wait for this turn' : undefined}
+  onAlternative={() => {
+    waitingToSwitch = true;
+  }}
+  onConfirm={() => switchNow(busy)}
 />
 
 <ConfirmDialog

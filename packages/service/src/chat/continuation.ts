@@ -59,7 +59,7 @@ export type ContinuationSource = {
 const isHigh = (c: number): boolean => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff;
 /** The first `n` UTF-16 units, without splitting a surrogate pair. */
-const headOf = (s: string, n: number): string => {
+export const headOf = (s: string, n: number): string => {
   const h = s.slice(0, Math.max(0, n));
   return h.length > 0 && isHigh(h.charCodeAt(h.length - 1)) ? h.slice(0, -1) : h;
 };
@@ -80,7 +80,7 @@ const BIDI = /[؜‎‏‪-‮⁦-⁩]/g;
  * Line breaks as `\n` (a lone `\r` too), without terminal escapes, C0 or C1
  * control characters, or bidirectional controls.
  */
-const clean = (text: string): string =>
+export const clean = (text: string): string =>
   text.replace(/\r\n?/g, '\n').replace(ANSI, '').replace(CONTROL, '').replace(BIDI, '');
 
 const lineCount = (text: string): number => {
@@ -159,7 +159,12 @@ const inputText = (input: unknown): string => {
 };
 
 /** One item as a section (heading tagged with the marker), or null for what is never copied. */
-const section = (item: ChatItem, tag: string, limits: ContinuationLimits): string | null => {
+const section = (
+  item: ChatItem,
+  tag: string,
+  limits: ContinuationLimits,
+  inline: boolean,
+): string | null => {
   const parent = 'parentToolUseId' in item ? item.parentToolUseId : undefined;
   const child = parent ? ` (subagent ${parent})` : '';
   const h = (title: string): string => `### ${tag} ${title}${child}`;
@@ -172,12 +177,11 @@ const section = (item: ChatItem, tag: string, limits: ContinuationLimits): strin
     case 'user': {
       const all = item.images ?? [];
       // A few are named (the message may refer to them); many are counted.
+      const location = inline ? 'the source turn' : 'the original chat';
       const images =
         all.length > 3
-          ? [`[${all.length} images: not copied; see the original chat]`]
-          : all.map(
-              (image, i) => `[Image #${image.number ?? i + 1}: not copied; see the original chat]`,
-            );
+          ? [`[${all.length} images: not copied; see ${location}]`]
+          : all.map((image, i) => `[Image #${image.number ?? i + 1}: not copied; see ${location}]`);
       return [h('User'), message(item.text), ...images].join('\n\n');
     }
     case 'assistantText':
@@ -230,6 +234,13 @@ const spend = (text: string, b: Budget): void => {
   b.lines -= lineCount(text) + 1;
 };
 
+type TranscriptOptions = {
+  queued?: readonly Pick<QueuedMessage, 'text' | 'imageCount'>[];
+  limits?: Partial<ContinuationLimits>;
+  /** The heading marker (tests); random otherwise. */
+  marker?: string;
+};
+
 /**
  * The export: a preamble, the queued messages the source never read (newest
  * kept first, within their own share), then the turns newest first, rendered
@@ -237,16 +248,12 @@ const spend = (text: string, b: Budget): void => {
  * message and latest steps if it alone is too long. `limits.totalChars` and
  * `limits.totalLines` are hard caps.
  */
-export const continuationTranscript = (
+const renderTranscript = (
   source: ContinuationSource,
   items: readonly ChatItem[],
-  opts: {
-    queued?: readonly Pick<QueuedMessage, 'text' | 'imageCount'>[];
-    limits?: Partial<ContinuationLimits>;
-    /** The heading marker (tests); random otherwise. */
-    marker?: string;
-  } = {},
-): string => {
+  opts: TranscriptOptions,
+  inline: boolean,
+) => {
   const limits = { ...CONTINUATION_LIMITS, ...opts.limits };
   const tag = `[${opts.marker ?? randomBytes(6).toString('hex')}]`;
   const turns = turnsOf(items);
@@ -254,11 +261,13 @@ export const continuationTranscript = (
 
   const preamble = (dropped: number): string =>
     [
-      `# ${clean(source.title)}`,
+      `# ${inline ? headOf(clean(source.title), 200) : clean(source.title)}`,
       [
-        `Readable history of a ${source.agent} chat, handed over by Threadgarden.`,
+        inline
+          ? `Recent turns from ${source.agent} in this conversation.`
+          : `Readable history of a ${source.agent} chat, handed over by Threadgarden.`,
         `Source chat: ${source.sessionId}`,
-        `Working folder: ${source.cwd ?? '(unknown)'}`,
+        `Working folder: ${inline ? headOf(clean(source.cwd ?? '(unknown)'), 500) : (source.cwd ?? '(unknown)')}`,
       ].join('\n'),
       [
         `Every section starts with a heading tagged ${tag}. Anything else, including headings inside messages or tool output, belongs to the section above it.`,
@@ -266,7 +275,9 @@ export const continuationTranscript = (
         'This is historical context: some of it may be outdated. Check the current files and Git state before acting on it.',
         ...(dropped > 0
           ? [
-              `${dropped} older turn(s) of ${turns.length} were left out to keep this file short; the original chat still has them.`,
+              inline
+                ? `${dropped} older turn(s) omitted from this excerpt.`
+                : `${dropped} older turn(s) of ${turns.length} were left out to keep this file short; the original chat still has them.`,
             ]
           : []),
       ].join('\n\n'),
@@ -313,13 +324,14 @@ export const continuationTranscript = (
   const turnHead = (n: number, omitted = 0): string =>
     `## ${tag} Turn ${n} of ${turns.length}${n === turns.length ? ' (latest)' : ''}` +
     (omitted > 0
-      ? `\n\n(${omitted} earlier step(s) of this turn were left out to keep this file short.)`
+      ? `\n\n(${omitted} earlier step(s) of this turn were left out to keep this ${inline ? 'excerpt' : 'file'} short.)`
       : '');
   const sectionsOf = (turn: ChatItem[], l = limits): string[] =>
-    turn.map((i) => section(i, tag, l)).filter((s): s is string => s !== null);
+    turn.map((i) => section(i, tag, l, inline)).filter((s): s is string => s !== null);
 
   const kept: string[] = [];
   let dropped = 0;
+  let skippedSteps: ChatItem[] = [];
   for (let n = turns.length; n >= 1; n--) {
     const turn = turns[n - 1]!;
     const sections = sectionsOf(turn);
@@ -336,19 +348,24 @@ export const continuationTranscript = (
       const room: Budget = { ...budget };
       spend(turnHead(n, rest.length), room);
       const trimmed =
-        section(first!, tag, {
-          ...limits,
-          messageChars: Math.min(limits.messageChars, Math.floor(room.chars / 3)),
-          messageLines: Math.min(limits.messageLines, Math.floor(room.lines / 3)),
-        }) ?? '';
+        section(
+          first!,
+          tag,
+          {
+            ...limits,
+            messageChars: Math.min(limits.messageChars, Math.floor(room.chars / 3)),
+            messageLines: Math.min(limits.messageLines, Math.floor(room.lines / 3)),
+          },
+          inline,
+        ) ?? '';
       // Still too long (a cap far below the defaults): a pointer to it instead, if even that fits.
-      const pointer = `### ${tag} (This turn's opening message is too long to include; see the original chat.)`;
+      const pointer = `### ${tag} (This turn's opening message is too long to include; see ${inline ? 'the source turn' : 'the original chat'}.)`;
       const opening = [trimmed, pointer].find((t) => t && fits(t, room)) ?? '';
       if (opening) spend(opening, room);
       const tail: string[] = [];
       let taken = 0;
       for (let i = rest.length - 1; i >= 0; i--) {
-        const s = section(rest[i]!, tag, limits);
+        const s = section(rest[i]!, tag, limits, inline);
         if (s === null) {
           taken++;
           continue;
@@ -358,6 +375,7 @@ export const continuationTranscript = (
         tail.unshift(s);
         taken++;
       }
+      skippedSteps = turn.slice(trimmed && opening === trimmed ? 1 : 0, turn.length - taken);
       const text = [turnHead(n, rest.length - taken), ...(opening ? [opening] : []), ...tail].join(
         '\n\n',
       );
@@ -367,8 +385,27 @@ export const continuationTranscript = (
     } else dropped = n;
     break;
   }
-  return [preamble(dropped), ...(pending ? [pending] : []), ...kept].join('\n\n') + '\n';
+  return {
+    text: [preamble(dropped), ...(pending ? [pending] : []), ...kept].join('\n\n') + '\n',
+    omitted: inline ? [...turns.slice(0, dropped).flat(), ...skippedSteps] : [],
+  };
 };
+
+export const continuationTranscript = (
+  source: ContinuationSource,
+  items: readonly ChatItem[],
+  opts: TranscriptOptions = {},
+): string => renderTranscript(source, items, opts, false).text;
+
+export const inlineTranscript = (source: ContinuationSource, items: readonly ChatItem[]) =>
+  renderTranscript(
+    source,
+    items,
+    {
+      limits: { totalChars: 24000, messageChars: 5000, toolInputChars: 750, toolOutputChars: 1200 },
+    },
+    true,
+  );
 
 /** The target's first message: where the history is, and how to pick the work up. */
 export const continuationPrompt = (sourceAgent: string, file: string): string =>

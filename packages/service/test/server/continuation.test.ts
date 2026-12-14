@@ -10,7 +10,14 @@ import { FakeAdapter, type FakeSession } from '../../src/testing/fake-adapter.js
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import type { EventMsg } from '@threadgarden/protocol';
 import { TestClient, eventually } from '../e2e/ws-client.js';
-import { sdk, settle, started as taskStarted, ManualTimers } from '../chat/live-helpers.js';
+import {
+  sdk,
+  result as turnResult,
+  assistantText,
+  settle,
+  started as taskStarted,
+  ManualTimers,
+} from '../chat/live-helpers.js';
 
 let dir: string;
 let svc: ServiceHandle | undefined;
@@ -90,6 +97,208 @@ const promptOf = (session: FakeSession): string => {
     ? content
     : content.map((b) => ('text' in b ? b.text : '')).join('');
 };
+it.each(['claude', 'codex'])(
+  'switches from %s in one sidebar entry, syncing only new turns',
+  async (provider) => {
+    const adapter = readyAdapter();
+    const source = (provider === 'codex' ? 'codex-' : '') + randomUUID();
+    const target = (provider === 'claude' ? 'codex-' : '') + randomUUID();
+    history(adapter, source);
+    await start(adapter);
+    const params = { sessionId: source, targetSessionId: target };
+    const sidebar = async () => {
+      const list = await ok<{ items: { sessionId: string }[] }>('sessions.list', {
+        place: { kind: 'all' },
+        limit: 20,
+      });
+      return list.items.map((i) => i.sessionId);
+    };
+    await ok('chat.switchAgent', params);
+    await ok('chat.switchAgent', params);
+    expect(await sidebar()).toEqual([target]);
+    expect(await ok('places.counts', {})).toMatchObject({ all: 1 });
+    expect(await ok('chat.open', { sessionId: target, tail: 20 })).toMatchObject({
+      summary: { agentPair: { peerId: source, activeId: target } },
+      items: [],
+    });
+    const session = adapter.lastSession();
+    expect(session.sent).toHaveLength(0);
+    await ok('chat.send', { sessionId: target, text: 'Please review' });
+    expect(promptOf(session)).toContain('callback loses returnUrl');
+    expect(await ok('chat.open', { sessionId: target, tail: 20 })).toMatchObject({
+      items: [{ text: 'Please review' }],
+    });
+    const back = { sessionId: target, targetSessionId: source };
+    expect((await call('chat.switchAgent', back)).error?.code).toBe('TURN_BUSY');
+    expect(session.interrupted).toBe(0);
+    session.emit(turnResult('done'));
+    await settle();
+    await ok('chat.switchAgent', back);
+    expect(await sidebar()).toEqual([source]);
+    await ok('chat.send', { sessionId: source, text: 'Ready?' });
+    const resumed = adapter.lastSession();
+    expect(promptOf(resumed)).toContain('Please review');
+    expect(promptOf(resumed)).not.toContain('callback loses returnUrl');
+    resumed.emit(turnResult('again'));
+    await settle();
+    await ok('chat.switchAgent', params);
+    await ok('chat.send', { sessionId: target, text: 'Continue' });
+    expect(JSON.stringify(session.sent[1])).toContain('Ready?');
+    expect(JSON.stringify(session.sent[1])).not.toContain('callback loses returnUrl');
+  },
+);
+
+it('rejects stale sends, loops and wakes before starting or feeding an inactive agent', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  for (const text of ['Stale tab', '/loop 1m check']) {
+    const stale = await call('chat.send', { sessionId: source, text });
+    expect(stale.error?.code).toBe('INACTIVE_AGENT');
+  }
+  expect((await call('chat.wake', { sessionId: source })).error?.code).toBe('INACTIVE_AGENT');
+  const shell = { sessionId: source, command: 'ls', cols: 80, rows: 24 };
+  expect((await call('shell.start', shell)).error?.code).toBe('INACTIVE_AGENT');
+  expect(adapter.started).toHaveLength(1);
+  const codex = adapter.lastSession();
+  await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+  expect((await call('chat.send', { sessionId: target, text: 'Old tab' })).error?.code).toBe(
+    'INACTIVE_AGENT',
+  );
+  expect(codex.sent).toHaveLength(0);
+  await ok('chat.send', { sessionId: source, text: 'Active again' });
+  expect(promptOf(adapter.lastSession())).toContain('Active again');
+});
+
+it('interrupts only on request, then keeps the original native session and its choices', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const target = 'codex-' + randomUUID();
+  const { sessionId: source } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'First',
+    model: 'sonnet',
+    permissionMode: 'plan',
+  });
+  const session = adapter.lastSession();
+  const params = { sessionId: source, targetSessionId: target };
+  expect((await call('chat.switchAgent', params)).error?.code).toBe('TURN_BUSY');
+  const switching = ok('chat.switchAgent', { ...params, interrupt: true });
+  await eventually(() => session.interrupted === 1);
+  session.emit(turnResult('stopped'));
+  await switching;
+  expect(adapter.lastSession().options.permissionMode).not.toBe('plan');
+  await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+  await ok('chat.send', { sessionId: source, text: 'Continue now' });
+  expect(session.sent).toHaveLength(2);
+  expect(adapter.started).toHaveLength(2);
+});
+
+it('blocks a switch with a user send pending and refuses stale scheduling or moving after a switch', async () => {
+  const adapter = readyAdapter();
+  const sessionId = randomUUID();
+  const targetSessionId = 'codex-' + randomUUID();
+  history(adapter, sessionId);
+  await start(adapter);
+  const scheduled = { sessionId, text: 'Later', sendAt: Date.now() + 3600000 };
+  const { id } = await ok<{ id: string }>('scheduled.create', scheduled);
+  const params = { sessionId, targetSessionId };
+  expect((await call('chat.switchAgent', params)).error).toMatchObject({
+    code: 'TASKS_RUNNING',
+    message: expect.stringContaining('scheduled messages'),
+  });
+  expect(adapter.started).toHaveLength(0);
+  expect(await ok('scheduled.list', { sessionId })).toMatchObject({
+    items: [{ id, state: 'pending' }],
+  });
+  await ok('scheduled.cancel', { id });
+  await ok('chat.switchAgent', params);
+  expect((await call('scheduled.create', scheduled)).error?.code).toBe('INACTIVE_AGENT');
+  for (const method of ['move.check', 'move.exportBegin', 'move.commit']) {
+    const result = await call(method, {
+      sessionId,
+      exportId: randomUUID(),
+      importId: randomUUID(),
+      cwd: dir,
+      from: { machineId: 'origin', name: 'Origin' },
+    });
+    expect(result.error).toMatchObject({
+      code: 'NOT_SUPPORTED',
+      message: expect.stringContaining('switched agents'),
+    });
+  }
+});
+
+it('syncs only the new turns when an ended peer reopens with different history IDs', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.send', { sessionId: source, text: 'Investigate this callback' });
+  const peer = adapter.lastSession();
+  peer.emit(assistantText('stream-block', 'Already shared investigation'));
+  peer.emit(turnResult('done'));
+  await settle();
+  const params = { sessionId: source, targetSessionId: target };
+  await ok('chat.switchAgent', params);
+  await ok('chat.send', { sessionId: target, text: 'Review it' });
+  const receiver = adapter.lastSession();
+  expect(promptOf(receiver)).toContain('Already shared investigation');
+  receiver.emit(turnResult('reviewed'));
+  await settle();
+  adapter.sessions.get(source)!.messages.push(
+    ...([
+      {
+        type: 'user',
+        uuid: 'saved-user',
+        session_id: source,
+        message: { role: 'user', content: 'Investigate this callback' },
+        parent_tool_use_id: null,
+      },
+      {
+        type: 'assistant',
+        uuid: 'saved-reply',
+        session_id: source,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Already shared investigation' }],
+        },
+        parent_tool_use_id: null,
+      },
+    ] as SessionMessage[]),
+  );
+  await ok('chat.end', { sessionId: source });
+  await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+  await ok('chat.send', { sessionId: source, text: 'New work after reopening' });
+  const resumed = adapter.lastSession();
+  expect(resumed).not.toBe(peer);
+  resumed.emit(turnResult('new-work'));
+  await settle();
+  await ok('chat.switchAgent', params);
+  await ok('chat.send', { sessionId: target, text: 'Review latest' });
+  const second = JSON.stringify(receiver.sent[1]);
+  expect(second).toContain('New work after reopening');
+  expect(second).not.toContain('Already shared investigation');
+  expect(second).not.toContain('callback loses returnUrl');
+});
+
+it('does not pair a chat to an unrelated existing session', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  history(adapter, target);
+  await start(adapter);
+  expect(
+    (await call('chat.switchAgent', { sessionId: source, targetSessionId: target })).error?.code,
+  ).toBe('INVALID_PARAMS');
+  expect(adapter.started).toHaveLength(0);
+});
+
 const handoff = (target: string) => join(dir, 'data', 'handoffs', target, 'history.md');
 const exists = async (p: string) => (await stat(p).catch(() => null)) !== null;
 

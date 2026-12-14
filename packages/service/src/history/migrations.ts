@@ -54,6 +54,19 @@ const SIDEBAR_ORDER = `
     LEFT JOIN turn_state t ON t.session_id = s.session_id;
 `;
 
+const AGENT_PAIRS = `
+  CREATE TABLE IF NOT EXISTS agent_pairs (
+    session_id TEXT PRIMARY KEY,
+    peer_id TEXT NOT NULL UNIQUE,
+    active_id TEXT NOT NULL,
+    first_id TEXT NOT NULL,
+    sync_cursor TEXT,
+    pending INTEGER NOT NULL DEFAULT 0,
+    model TEXT,
+    effort TEXT
+  );
+`;
+
 const EXTERNAL_ARCHIVES = `
   CREATE TABLE IF NOT EXISTS external_archives (
     session_id TEXT PRIMARY KEY,
@@ -683,6 +696,7 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   // Loops that outlive a restart (see `ensured`).
   CHAT_LOOPS,
   ENDED_JOBS,
+  AGENT_PAIRS,
 ];
 
 /**
@@ -704,6 +718,7 @@ const ensured: string[] = [
   AUTO_RESUMES,
   CHAT_LOOPS,
   ENDED_JOBS,
+  AGENT_PAIRS,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
