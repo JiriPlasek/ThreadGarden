@@ -1,3 +1,5 @@
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CLAUDE_QUOTING_NOTE, quoteForClaude } from './agent-context.js';
 import type { LiveSession } from './live-session.js';
@@ -13,9 +15,11 @@ type Run = {
   current: Agent;
   round: number;
   stopped: Set<Agent>;
-  submitted: boolean;
+  submitted: Set<Agent>;
+  parallel?: Set<Agent>;
 };
 type Dependencies = {
+  cwd: (id: string) => string | null | undefined;
   released?: () => void;
   pair: (id: string) => { peerId: string; activeId: string } | undefined;
   busy: (id: string) => boolean;
@@ -43,8 +47,9 @@ function prompt(
   task: string,
   canDelegate: boolean,
   generated: boolean,
+  instruction?: string,
+  agent = run.current,
 ) {
-  const agent = run.current;
   const peer = name(other(agent));
   // A peer's request is quoted context. Claude Code expands file mentions even in text blocks.
   const quote = generated && agent === 'claude';
@@ -53,7 +58,7 @@ function prompt(
   const role = (agent === 'claude' ? request.claudeRole : request.codexRole)?.trim();
   return [
     `[Threadgarden team · ${name(agent)} · round ${run.round}]`,
-    `Work as ${name(agent)} with ${peer} in this repository. Follow your repository instructions and assigned role. You have the current editing turn. Finish all edits and background work before handing off.`,
+    `Work as ${name(agent)} with ${peer} in this repository. Follow your repository instructions and assigned role. ${instruction ?? 'You have the current editing turn. Finish all edits and background work before handing off.'}`,
     ...(role ? [`Your role: ${escapeMarker(role)}`] : []),
     canDelegate
       ? `To ask ${peer} to do something, end your answer with a single line "@${peer} <specific request>". Only delegate within the user's task. Otherwise finish normally.`
@@ -65,6 +70,65 @@ function prompt(
     '[/Threadgarden team]',
     message,
   ].join('\n');
+}
+
+function splitFiles(reply: string): Record<Agent, string[]> | undefined {
+  const line = reply.trim().split('\n').at(-1);
+  if (!line?.startsWith('@split ') || line.length > 4096) return;
+  let plan: unknown;
+  try {
+    plan = JSON.parse(line.slice(7));
+  } catch {
+    return;
+  }
+  if (!plan || typeof plan !== 'object' || !('claude' in plan) || !('codex' in plan)) return;
+  const paths = new Set<string>();
+  const valid = (list: unknown): list is string[] => {
+    if (!Array.isArray(list) || !list.length || list.length > 32) return false;
+    for (const file of list) {
+      if (typeof file !== 'string' || !/^[a-zA-Z0-9_./-]+$/.test(file)) return false;
+      const path = file.toLowerCase();
+      if (
+        path
+          .split('/')
+          .some(
+            (part) =>
+              !part ||
+              part.endsWith('.') ||
+              part === '.git' ||
+              /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/.test(part),
+          )
+      )
+        return false;
+      for (const taken of paths) {
+        if (taken === path || taken.startsWith(path + '/') || path.startsWith(taken + '/'))
+          return false;
+      }
+      paths.add(path);
+    }
+    return true;
+  };
+  if (valid(plan.claude) && valid(plan.codex)) return { claude: plan.claude, codex: plan.codex };
+}
+
+// Check existing components without following links. New files are allowed.
+async function regularTargets(cwd: string, files: string[]) {
+  for (const file of files) {
+    let path = cwd;
+    const parts = file.split('/');
+    for (const [index, part] of parts.entries()) {
+      path = join(path, part);
+      try {
+        const stat = await lstat(path);
+        if (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
+          return false;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export class AgentTeams {
@@ -83,7 +147,7 @@ export class AgentTeams {
     return run
       ? {
           running: true,
-          current: run.current,
+          ...(run.parallel ? { parallel: [...run.parallel] } : { current: run.current }),
           round: run.round,
           ...(run.stopped.size ? { stopped: [...run.stopped] } : {}),
         }
@@ -98,8 +162,11 @@ export class AgentTeams {
       run.stopped.add('claude');
       run.stopped.add('codex');
     }
-    if (run.submitted && run.stopped.has(run.current))
-      await this.deps.interrupt(run.ids[run.current]);
+    await Promise.all(
+      [...run.submitted]
+        .filter((a) => !agent || agent === a)
+        .map((a) => this.deps.interrupt(run.ids[a])),
+    );
   }
 
   async send(request: Request) {
@@ -121,7 +188,7 @@ export class AgentTeams {
     const mention = /^@(claude|codex|both)(?=\s|$)/i.exec(request.text)?.[1]?.toLowerCase();
     const first = mention === 'claude' || mention === 'codex' ? mention : active;
     const both = mention ? mention === 'both' : request.mode === 'both';
-    const run: Run = { ids, current: first, round: 1, stopped: new Set(), submitted: false };
+    const run: Run = { ids, current: first, round: 1, stopped: new Set(), submitted: new Set() };
     for (const id of Object.values(ids)) {
       this.runs.set(id, run);
       this.errors.delete(id);
@@ -134,7 +201,7 @@ export class AgentTeams {
     });
     void this.execute(request, run, both, acknowledge)
       .catch((error: unknown) => {
-        if (!run.stopped.has(run.current)) {
+        if (run.parallel || !run.stopped.has(run.current)) {
           const message =
             error instanceof ServiceError
               ? error.message
@@ -152,7 +219,82 @@ export class AgentTeams {
     return accepted;
   }
 
+  private async smart(request: Request, run: Run, acknowledge: () => void) {
+    const lead = run.current;
+    const peer = other(lead);
+    const turn = async (agent: Agent, instruction: string, task?: string) => {
+      const id = run.ids[agent];
+      const wanted = () =>
+        !run.stopped.has(agent) && this.deps.pair(id)?.peerId === run.ids[other(agent)];
+      if (!wanted()) return '';
+      try {
+        const { reply } = await this.deps.start(
+          id,
+          prompt(request, run, task ?? request.text, false, task !== undefined, instruction, agent),
+          request.images,
+          wanted,
+          () => run.stopped.size === 2,
+        );
+        run.submitted.add(agent);
+        acknowledge();
+        return await reply;
+      } catch (error) {
+        if (!run.stopped.has(agent)) throw error;
+        return '';
+      } finally {
+        run.submitted.delete(agent);
+        run.parallel?.delete(agent);
+      }
+    };
+    const plan = await turn(
+      lead,
+      [
+        'Plan only. Inspect read-only, make no edits and start no background work.',
+        'If independent changes are possible, explain the division briefly and end with one line like @split {"claude":["src/a.ts"],"codex":["tests/a.ts"]}. Use exact repository-relative file paths with forward slashes. Respect both roles.',
+        'Otherwise end with @solo. Execution follows automatically.',
+        'Peer role: ' +
+          escapeMarker(
+            lead === 'claude'
+              ? quoteForClaude(request.codexRole ?? '')
+              : (request.claudeRole ?? ''),
+          ),
+      ].join(' '),
+    );
+    if (run.stopped.has(lead)) return;
+    const files = splitFiles(plan);
+    const cwd = this.deps.cwd(run.ids[lead]);
+    const safe = files && cwd && (await regularTargets(cwd, [...files.claude, ...files.codex]));
+    if (run.stopped.has(lead)) return;
+    if (Object.values(run.ids).some(this.deps.busy)) throw busy();
+    if (!files || !safe || run.stopped.has(peer)) {
+      await turn(
+        lead,
+        'You have the sole editing turn.',
+        'No independent split. Complete the original request alone now.',
+      );
+      return;
+    }
+    run.parallel = new Set([lead, peer]);
+    const results = await Promise.allSettled(
+      [lead, peer].map((agent) =>
+        turn(
+          agent,
+          'Work concurrently in the same folder. Edit only your assigned files. Do not change shared state, run broad formatters, commit, undo peer changes or start background jobs. Report any needed out-of-scope change instead.',
+          'Within the original request, your only writable files are ' +
+            JSON.stringify(files[agent]) +
+            '. Your peer owns ' +
+            JSON.stringify(files[other(agent)]) +
+            '. Finish your part and report checks and remaining work.',
+        ),
+      ),
+    );
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  }
+
   private async execute(request: Request, run: Run, both: boolean, acknowledge: () => void) {
+    if (request.mode === 'smart' && !/^@(claude|codex|both)(?=\s|$)/i.test(request.text)) {
+      return this.smart(request, run, acknowledge);
+    }
     let task = request.text;
     let sent = false;
     for (let turn = 0; turn < request.rounds * 2; turn++) {
@@ -165,7 +307,10 @@ export class AgentTeams {
       if (!wanted()) return;
       if (Object.values(run.ids).some(this.deps.busy)) throw busy();
       const canDelegate =
-        request.mode !== 'mentions' && turn + 1 < request.rounds * 2 && !run.stopped.has(next);
+        request.mode !== 'mentions' &&
+        request.mode !== 'smart' &&
+        turn + 1 < request.rounds * 2 &&
+        !run.stopped.has(next);
       let response: string;
       try {
         const { reply } = await this.deps.start(
@@ -175,7 +320,7 @@ export class AgentTeams {
           wanted,
           () => run.stopped.size === 2,
         );
-        run.submitted = true;
+        run.submitted.add(current);
         sent = true;
         acknowledge();
         response = await reply;
@@ -183,7 +328,7 @@ export class AgentTeams {
         if (!run.stopped.has(current)) throw error;
         response = '';
       } finally {
-        run.submitted = false;
+        run.submitted.delete(current);
       }
       if (run.stopped.has(next)) return;
       const last = response.trim().split('\n').at(-1) ?? '';

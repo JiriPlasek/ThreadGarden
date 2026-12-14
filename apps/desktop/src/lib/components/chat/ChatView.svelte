@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     AGENT_TEAM_CAPABILITY,
+    SMART_TEAM_CAPABILITY,
     CLAUDE_LOGIN_ERRORS,
     messagePreview,
     SHELL_DEFAULT_SIZE,
@@ -1992,6 +1993,7 @@
           {#if teamAvailable && !timelineShown && !conciseShown}
             {#if team && claude && codex && (settings.agentTeam || teamRunning)}
               <TeamControls
+                smart={entry?.info?.capabilities.includes(SMART_TEAM_CAPABILITY) === true}
                 {team}
                 {claude}
                 {codex}

@@ -1390,6 +1390,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return s;
   };
   const teams = new AgentTeams({
+    cwd: knownCwd,
     released: () => deps.onTeamReleased?.(),
     pair: (id) => db.agentPair(id),
     busy: (id) => !!deps.isMoving?.(id) || teamBusy(host.get(id)),

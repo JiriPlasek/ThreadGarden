@@ -374,7 +374,7 @@
               </label>
               <p class="text-muted-foreground pl-6 text-xs" id="agent-team-hint">
                 On this device, show team controls in chats that support both agents. They can share
-                context and take turns editing the same files. Both accounts may incur usage.
+                context and split work across files. Both accounts may incur usage.
               </p>
             </div>
           {/if}

@@ -7,6 +7,7 @@
   import { estimateText, estimateTitle, tokens, usd } from './format';
 
   let {
+    smart,
     team,
     claude,
     codex,
@@ -15,6 +16,7 @@
     locked,
     stop,
   }: {
+    smart: boolean;
     team: AgentTeam;
     claude: ChatState;
     codex: ChatState;
@@ -57,6 +59,7 @@
         Team
         <select class={control} disabled={locked} bind:value={team.mode}>
           <option value="solo">{agentNameOf(active)} only</option>
+          {#if smart}<option value="smart">Smart split</option>{/if}
           <option value="both">Both answer</option>
           <option value="mentions">By @mention</option>
           <option value="delegate">{agentNameOf(active)} leads</option>
@@ -66,7 +69,7 @@
     {#if selected && !running}
       <details class="min-w-0 flex-1 basis-32 open:basis-full">
         <summary class="hover:bg-muted min-h-7 cursor-pointer rounded-md px-1 py-1.5 font-medium">
-          Roles{team.mode === 'mentions'
+          Roles{team.mode === 'smart' || team.mode === 'mentions'
             ? ''
             : ` · ${team.rounds} round${team.rounds === 1 ? '' : 's'} max`}
         </summary>
@@ -74,7 +77,7 @@
           class="mt-1 grid max-h-[34vh] gap-2 overflow-auto rounded-md border p-2"
           disabled={locked}
         >
-          {#if team.mode !== 'mentions'}
+          {#if team.mode !== 'smart' && team.mode !== 'mentions'}
             <label class="flex flex-wrap items-center gap-2">
               Max rounds
               <select class={control} bind:value={team.rounds}>
@@ -114,7 +117,8 @@
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       {#each agents as agent (agent.runtime)}
         {@const name = agentNameOf(agent.runtime)}
-        {@const current = team.status.current === agent.runtime}
+        {@const current =
+          team.status.parallel?.includes(agent.runtime) ?? team.status.current === agent.runtime}
         {@const stopped = team.status.stopped?.includes(agent.runtime)}
         {@const header = agent.chat.header}
         {@const summary = agent.chat.summary}
@@ -162,7 +166,10 @@
     </div>
     {#if selected && !running}
       <p class="text-muted-foreground">
-        {#if team.mode === 'mentions'}
+        {#if team.mode === 'smart'}
+          {agentNameOf(active)} plans first. Both can work in parallel on separate files, otherwise the
+          planner works alone. File boundaries rely on both agents following instructions.
+        {:else if team.mode === 'mentions'}
           Start with @Claude, @Codex or @both. Without a mention, only {agentNameOf(active)} answers.
         {:else if team.mode === 'delegate'}
           {agentNameOf(active)} starts and can ask the other agent for help.

@@ -851,7 +851,9 @@ class ScriptedSession extends FakeSession {
       return;
     }
     this.out(this.adapter.rateLimitEvent(this.id));
-    if (text.includes('[/Threadgarden team]'))
+    if (text.includes('Plan only. Inspect read-only') && text.includes('[/Threadgarden team]'))
+      await this.say('@split {"claude":["src/a.ts"],"codex":["tests/a.ts"]}');
+    else if (text.includes('[/Threadgarden team]'))
       await this.say(
         this.id.startsWith('codex-')
           ? 'Codex completed its team turn.'

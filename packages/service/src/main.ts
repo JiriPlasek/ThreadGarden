@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   AGENT_SWITCH_CAPABILITY,
   AGENT_TEAM_CAPABILITY,
+  SMART_TEAM_CAPABILITY,
   AUTO_RESUME_CAPABILITY,
   AWAY_CAPABILITY,
   CODEX_FORK_CAPABILITY,
@@ -522,6 +523,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
             AGENT_TEAM_CAPABILITY,
+            SMART_TEAM_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
             ...claudeLoginCapability,
@@ -542,6 +544,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
             AGENT_TEAM_CAPABILITY,
+            SMART_TEAM_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
             ...claudeLoginCapability,

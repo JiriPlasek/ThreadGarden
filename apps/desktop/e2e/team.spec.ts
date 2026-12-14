@@ -40,6 +40,12 @@ test('a paired chat takes turns with both agents, then switches back with both r
     const second = page.getByText('Claude completed its team turn.', { exact: true }).last();
     await expect(second).toBeVisible();
     await expect(mode).toBeVisible();
+    await mode.selectOption('smart');
+    await composer.fill('Split the implementation and tests.');
+    await composer.press('Enter');
+    await expect(page.getByText('Claude completed its team turn.', { exact: true })).toHaveCount(2);
+    await expect(page.getByText('Codex completed its team turn.', { exact: true })).toHaveCount(2);
+    await expect(mode).toBeVisible();
     await expect(page.getByText(/\[Threadgarden team ·/)).toHaveCount(0);
     await page.getByRole('button', { name: 'Switch agent' }).click();
     await expect(page.getByRole('button', { name: 'Switch agent' })).toHaveAttribute(
