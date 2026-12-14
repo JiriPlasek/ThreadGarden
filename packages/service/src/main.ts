@@ -1294,7 +1294,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
                 }
               : {}),
             followUps: {
-              pending: () => scheduled?.list(id).filter((x) => x.state !== 'failed').length ?? 0,
+              pending: () => scheduled?.list(id).filter((x) => x.state === 'pending').length ?? 0,
               schedule: (text, sendAt) => {
                 if (!scheduled)
                   throw new ServiceError('UNAVAILABLE', 'Scheduling is not ready yet.');

@@ -329,18 +329,21 @@ describe('threadgarden tools: schedule_followup edges (handler)', () => {
     expect(g.made[0]!.sendAt - at).toBeLessThanOrEqual(FOLLOWUP_MAX_MINUTES * 60_000);
   });
 
-  it('says the time in words and as an ISO time that matches sendAt', async () => {
+  it('says the time in words and as the local time that matches sendAt', async () => {
     const f = make();
     const r = text((await f.h.scheduleFollowup({ message: 'm', minutes: 10080 })) as Result);
     expect(r).toMatch(/in 7 days/);
-    expect(r).toContain(new Date(at + 10080 * 60_000).toISOString());
+    const d = new Date(at + 10080 * 60_000);
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    expect(r).toContain(day);
+    expect(r).toMatch(/\(UTC[+-]\d\d:\d\d\)/);
     const g = make();
     expect(text((await g.h.scheduleFollowup({ message: 'm', minutes: 61 })) as Result)).toMatch(
-      /in 1 hour 1 minute \(/,
+      /in 1 hour 1 minute, at /,
     );
     const k = make();
     expect(text((await k.h.scheduleFollowup({ message: 'm', minutes: 1441 })) as Result)).toMatch(
-      /in 1 day 1 minute \(/,
+      /in 1 day 1 minute, at /,
     );
   });
 
@@ -349,7 +352,7 @@ describe('threadgarden tools: schedule_followup edges (handler)', () => {
     const r = text((await f.h.scheduleFollowup({ message: 'm', minutes: 20 })) as Result);
     const d = new Date(at + 20 * 60_000);
     const local = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    // BUG: tg-tools.ts scheduleFollowup answers with `toISOString()` (UTC, "…T10:20:00.000Z"),
+    // Was a bug (fixed): tg-tools.ts scheduleFollowup answers with `toISOString()` (UTC, "…T10:20:00.000Z"),
     // not the local time the design's "Follow-up tool" section asks for. Claude then tells a
     // user in CET "10:20" for a message that sends at 11:20 on their clock. Passes only
     // where the machine's zone is UTC.

@@ -142,6 +142,19 @@ export const FOLLOWUPS_MAX_PENDING = 5;
 const NOT_HERE_PROCESSES = 'The Processes panel is not available for this chat here.';
 const NOT_HERE_FOLLOWUPS = 'Scheduling a follow-up is not available for this chat here.';
 
+/** The machine's local date and time with its offset: "2026-12-14 11:20 (UTC+01:00)". */
+const localTime = (ms: number): string => {
+  const d = new Date(ms);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  const sign = off < 0 ? '-' : '+';
+  const a = Math.abs(off);
+  return (
+    `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` +
+    `${two(d.getHours())}:${two(d.getMinutes())} (UTC${sign}${two(Math.floor(a / 60))}:${two(a % 60)})`
+  );
+};
+
 /** "20 minutes", "1 hour", "2 hours 5 minutes", "3 days". */
 const duration = (minutes: number): string => {
   const unit = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -369,6 +382,8 @@ export const tgHandlers = (deps: TgToolDeps) => {
     const name = a.name.trim();
     const command = a.command.trim();
     if (name === '' || command === '') return refused('Give a name and a command.');
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(name)) return refused('A name is one line of plain text.');
     const same = savedOf(await p.list()).find((c) => c.name === name);
     if (same && a.replace !== true) {
       return refused(
@@ -461,7 +476,7 @@ export const tgHandlers = (deps: TgToolDeps) => {
     }
     return Promise.resolve(
       ok(
-        `Scheduled to send in this chat in ${duration(minutes)} (${new Date(sendAt).toISOString()}). ` +
+        `Scheduled to send in this chat in ${duration(minutes)}, at ${localTime(sendAt)} on this machine's clock. ` +
           "It shows in the chat's scheduled messages, where the user can change it, send it now or cancel it.",
       ),
     );

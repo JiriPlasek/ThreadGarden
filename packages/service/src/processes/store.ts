@@ -128,10 +128,23 @@ export class ProcessStore {
       return { kind: 'saved', id: c.id!, name: c.name, command: c.command };
     }
     const id = randomUUID();
-    // Last, once an order is set; else among the others by name.
-    const last = this.raw
+    // Last, once an order is set; else among the others by name. Commands an
+    // older build added since (no position) take theirs first, in list order,
+    // so the new one really is last.
+    let last = this.raw
       .prepare(`SELECT MAX(${ORDER_COLUMN}) AS p FROM process_commands WHERE folder_key = ?`)
       .get(key) as { p: number | null };
+    if (last.p !== null) {
+      const loose = this.raw
+        .prepare(
+          `SELECT id FROM process_commands WHERE folder_key = ? AND ${ORDER_COLUMN} IS NULL ORDER BY name`,
+        )
+        .all(key) as { id: string }[];
+      const set = this.raw.prepare(`UPDATE process_commands SET ${ORDER_COLUMN} = ? WHERE id = ?`);
+      let p = last.p;
+      for (const r of loose) set.run(++p, r.id);
+      last = { p };
+    }
     this.raw
       .prepare(
         `INSERT INTO process_commands (id, folder_key, folder, name, command, at, ${ORDER_COLUMN}) VALUES (?, ?, ?, ?, ?, ?, ?)`,

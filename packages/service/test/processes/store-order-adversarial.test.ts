@@ -78,7 +78,7 @@ describe('ProcessStore order: adversarial', () => {
     store.orderCommands('/p/app', [a.id]);
     oldInsert(raw, 'old', 'old');
     store.saveCommand('/p/app', { name: 'new', command: 'x' });
-    // BUG: the design says a new command goes last (max(position) + 1), but a null-position
+    // Was a bug (fixed): the design says a new command goes last (max(position) + 1), but a null-position
     // command (left by an older build, e.g. after a downgrade and upgrade) sorts after every
     // positioned one, so "new" lands before "old". Store: saveCommand's MAX(position) + 1,
     // with `ORDER BY position IS NULL, position, name`. Low impact: only after a downgrade.

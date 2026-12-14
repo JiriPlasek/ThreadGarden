@@ -534,3 +534,13 @@ describe('threadgarden tools: schedule_followup', () => {
     expect(text(r)).toMatch(/not available/i);
   });
 });
+
+describe('threadgarden tools: names', () => {
+  it('refuses a saved command name with a line break, so the list stays one line each', async () => {
+    const f = fakeProcesses();
+    const h = tgHandlers({ cwd: project(), openTabs: () => [], processes: f.api });
+    const r = (await h.saveProcess({ name: 'a\n- b', command: 'x' })) as Result;
+    expect(r.isError).toBe(true);
+    expect(f.saved()).toEqual([]);
+  });
+});

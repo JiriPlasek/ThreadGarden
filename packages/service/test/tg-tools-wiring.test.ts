@@ -150,7 +150,7 @@ it('a follow-up going out (its turn running) is not counted as one waiting', asy
     // One is going out, its turn running (Claude is in it, calling the tool); 4 wait.
     expect(states.filter((s) => s === 'pending')).toHaveLength(4);
     expect(states.filter((s) => s === 'sending')).toHaveLength(1);
-    // BUG: main.ts's `pending()` counts every send not failed, the one going out included
+    // Was a bug (fixed): main.ts's `pending()` counts every send not failed, the one going out included
     // (`scheduled.list(id).filter((x) => x.state !== 'failed')`), so with 4 waiting the tool
     // refuses, saying "already has 5 scheduled messages waiting". The design limits *pending*
     // sends. It bites exactly when a follow-up's own turn schedules the next.
