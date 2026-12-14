@@ -338,6 +338,55 @@ export class Db implements LiveRegistry {
     this.raw.close();
   }
 
+  agentPair(sessionId: string): { peerId: string; activeId: string } | undefined {
+    const row = this.stmt('SELECT peer_id, active_id FROM agent_pairs WHERE session_id = ?').get(sessionId);
+    return row && { peerId: String(row.peer_id), activeId: String(row.active_id) };
+  }
+
+  inactiveAgents(): string[] {
+    return this.stmt('SELECT session_id FROM agent_pairs WHERE session_id != active_id')
+      .all().map(row => String(row.session_id));
+  }
+
+  switchAgent(source: string, target: string): void {
+    this.inTransaction(() => {
+      const insert = this.stmt(`INSERT INTO agent_pairs(session_id, peer_id, active_id, pending)
+        VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET active_id = excluded.active_id`);
+      insert.run(source, target, target, 0);
+      insert.run(target, source, target, 1);
+      const meta = this.metaOf(source);
+      this.setSessionPinned(target, meta.pinned);
+      this.setCustomTitle(target, meta.customTitle);
+      this.setBucketRows([target], meta.bucket, meta.holdUntil, meta.holdNote);
+    });
+  }
+
+  agentPending(id: string): boolean {
+    return this.stmt('SELECT pending FROM agent_pairs WHERE session_id = ?').get(id)?.pending === 1;
+  }
+
+  agentCursor(id: string): string | undefined {
+    return this.stmt('SELECT sync_cursor FROM agent_pairs WHERE session_id = ?').get(id)?.sync_cursor as string | undefined;
+  }
+
+  agentSubmitted(id: string, cursor?: string): void {
+    this.stmt('UPDATE agent_pairs SET pending = 0, sync_cursor = COALESCE(?, sync_cursor) WHERE session_id = ?')
+      .run(cursor ?? null, id);
+  }
+
+  saveAgentChoices(id: string, choices: {model?: string; effort?: string}): void {
+    this.stmt('UPDATE agent_pairs SET model = ?, effort = ? WHERE session_id = ?')
+      .run(choices.model ?? null, choices.effort ?? null, id);
+  }
+
+  agentChoices(id: string): { model?: string; effort?: string } {
+    const row = this.stmt('SELECT model, effort FROM agent_pairs WHERE session_id = ?').get(id);
+    return {
+      ...(row?.model ? {model: String(row.model)} : {}),
+      ...(row?.effort ? {effort: String(row.effort)} : {}),
+    };
+  }
+
   /** Local links between distinct native sessions continued with another agent. */
   continuationSource(sessionId: string): string | undefined {
     return this.raw
@@ -512,6 +561,7 @@ export class Db implements LiveRegistry {
     const where: string[] = [];
     const params: string[] = [];
     where.push(NOT_AWAY);
+    notIn('s.session_id', this.inactiveAgents(), where, params);
     notIn('s.project_id', excludeProjectIds, where, params);
     const rows = this.raw
       .prepare(
@@ -1164,6 +1214,7 @@ export class Db implements LiveRegistry {
    * Threadgarden title or image tag survives a transcript that reappears).
    */
   deleteSession(sessionId: string): void {
+    if (this.agentPending(sessionId)) return;
     this.raw.exec('BEGIN');
     try {
       this.raw.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);

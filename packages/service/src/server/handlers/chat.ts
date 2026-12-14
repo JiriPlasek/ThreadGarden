@@ -17,6 +17,7 @@
  * `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT` (`CONTINUATION_ERRORS`).
  */
 import { stat } from 'node:fs/promises';
+import { agentContext } from '../../chat/agent-context.js';
 import { continuationPrompt, continuationTranscript } from '../../chat/continuation.js';
 import type { Handoffs } from '../../chat/handoffs.js';
 import type { MoveLocks } from './move.js';
@@ -366,6 +367,7 @@ const storedCommands = (value: unknown): Command[] | undefined => {
 };
 
 export type ChatHandlers = {
+  switchAgent: (p: {sessionId: string; targetSessionId: string; interrupt?: boolean | undefined}) => Promise<{sessionId: string}>;
   /** Main user/assistant text from the same merged view the chat displays. */
   conversation: (sessionId: string) => Promise<TitleMessage[]>;
   /** The same of the first `entries` of its history only, read past the cache of open chats. */
@@ -520,6 +522,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       historyCache.set(sessionId, hit);
       return hit;
     }
+    if (db.agentPending(sessionId)) return {items: [], lastReply: undefined};
     const messages = await adapter.getSessionMessages(sessionId, historyOf(sessionId));
     deps.onHistoryRead?.(sessionId, messages);
     const normalizer = new Normalizer({
@@ -565,7 +568,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    * there is one that fits.
    */
   const historyHeader = (sessionId: string, last: LastReply | undefined): ChatHeaderInfo => {
-    const permissions = { permissionMode: host.permissionModeOf(sessionId) };
+    const permissions = { ...db.agentChoices(sessionId), permissionMode: host.permissionModeOf(sessionId) };
     if (!last) return permissions;
     const max = db.contextWindow(sessionId, last.model);
     const used = last.contextTokens;
@@ -1084,6 +1087,65 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     }
   });
 
+  const switchAgent: ChatHandlers['switchAgent'] = async ({ sessionId: id, targetSessionId: target, interrupt }) => {
+    const pair = db.agentPair(id);
+    const toCodex = isCodexSession(target);
+    if (toCodex === isCodexSession(id) || (pair && pair.peerId !== target))
+      throw new ServiceError('INVALID_PARAMS', 'Choose the other agent in this conversation.');
+    if (pair?.activeId === target) return {sessionId: target};
+    const summary = catalog.summary(id);
+    const cwd = knownCwd(id);
+    if (!summary || !cwd || deps.awayTo?.(id))
+      throw new ServiceError('NOT_FOUND', 'Open this conversation on its own machine.');
+    if (deps.isMoving?.(id) || deps.isMoving?.(target))
+      throw new ServiceError(MOVE_ERRORS.moving, 'This conversation is being transferred.');
+    deps.transferLocks.lock(id, target);
+    try {
+      await requireRunnable(target);
+      const problem = deps.signInProblem?.(toCodex ? 'codex' : 'claude');
+      if (problem) throw new ServiceError(CONTINUATION_ERRORS.signedOut, problem);
+      if (!(await stat(cwd).catch(() => null))?.isDirectory())
+        throw new ServiceError('NOT_FOUND', 'This conversation’s folder is missing.');
+      if (!host.get(id)?.live && (await deps.resumeCheck(id)).status === 'blocked')
+        throw new ServiceError('RESUME_BLOCKED', 'Stop the other process using this conversation before switching.');
+      const source = host.get(id);
+      if (source?.live) {
+        refuseBusy(source);
+        if (source.command()) throw new ServiceError('SHELL_BUSY', 'Stop the running shell command before switching.');
+        if (BUSY.has(source.status)) {
+          if (!interrupt) throw new ServiceError('TURN_BUSY', 'Wait for this turn or interrupt it before switching.');
+          if (!(await within(source.interrupt(), STOP_WAIT_MS)))
+            throw new ServiceError('STOP_FAILED', 'The turn did not stop in time.');
+          const deadline = Date.now() + STOP_WAIT_MS;
+          while (source.live && BUSY.has(source.status) && Date.now() < deadline)
+            await new Promise(resolve => setTimeout(resolve, 40));
+          if (source.live && BUSY.has(source.status))
+            throw new ServiceError('STOP_FAILED', 'The turn is still stopping. Please try again.');
+        }
+      }
+      if (!pair) {
+        if (knownCwd(target) !== undefined || db.agentPair(target))
+          throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
+        host.create(cwd, undefined, toCodex ? {model: 'codex:default'} : {}, target);
+        db.upsertSession({sessionId:target,cwd,summary:summary.title,lastModified: clock()},summary.projectId);
+      } else if (knownCwd(target) !== cwd || deps.awayTo?.(target)) {
+        throw new ServiceError('NOT_FOUND', 'The other agent’s session is unavailable in this folder.');
+      }
+      db.switchAgent(id, target);
+      if (source) db.saveAgentChoices(id, source.choices);
+      db.setAutoTitle(target,summary.title);
+      db.raiseSortAt(target, clock());
+      catalog.invalidate();
+      markSeen(id);
+      changed([id,target]);
+      return {sessionId:target};
+    } finally {
+      deps.transferLocks.unlock(id);
+    }
+  };
+
+  router.register('chat.switchAgent', switchAgent);
+
   router.register('chat.create', async (p) => {
     if (
       p.sessionId &&
@@ -1143,6 +1205,21 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const away = deps.awayTo?.(p.sessionId);
     if (away) throw new ServiceError(MOVE_ERRORS.moved, `This chat moved to ${away.name}`);
     const input = toInput(p);
+    const pair = db.agentPair(p.sessionId);
+    let cursor: string | undefined;
+    if (pair && !p.text.trimStart().startsWith('/')) {
+      const peer = catalog.summary(pair.peerId);
+      if (!peer || knownCwd(pair.peerId) !== knownCwd(p.sessionId))
+        throw new ServiceError('NOT_FOUND','The other agent’s history is unavailable in this folder.');
+      const context = agentContext(
+        {...peer,agent:isCodexSession(pair.peerId) ? 'Codex' : 'Claude'},
+        (await view(pair.peerId)).items,
+        db.agentCursor(p.sessionId));
+      if (context) {
+        input.agentContext = context.text;
+        cursor = context.cursor;
+      }
+    }
     const s = await resumedOrLive(p.sessionId, p.wanted);
     // The resume above awaits: a move or continuation may have taken the chat meanwhile.
     if (deps.isMoving?.(p.sessionId))
@@ -1158,8 +1235,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     let submitted = false;
     let sent: { queued: boolean };
     try {
+      const sentQueued = BUSY.has(s.status);
       sent = s.send(input, () => {
         submitted = true;
+        if (pair) db.agentSubmitted(p.sessionId, sentQueued ? undefined : cursor);
       });
     } catch (err) {
       // Not with Claude: forget the id, so the retry is a first try. (A crash between the
@@ -1200,10 +1279,18 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       if (deps.isMoving?.(p.sessionId))
         throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
       if (wanted && !wanted()) throw withdrawn();
-      s = host.ensureLive(
+      const saved = db.agentChoices(p.sessionId);
+      const choices = {
+        ...(saved.model ? {model:saved.model} : {}),
+        ...(saved.effort ? {effort:saved.effort as Effort} : {}),
+      };
+      s = db.agentPending(p.sessionId) ?
+        host.create(cwd,undefined,{...(isCodexSession(p.sessionId) ? {model:'codex:default'}:{}),...choices,permissionMode:host.permissionModeOf(p.sessionId)},p.sessionId)
+        : host.ensureLive(
         p.sessionId,
         cwd,
         history.sessionStore === undefined ? {} : { sessionStore: history.sessionStore },
+        choices,
       );
       changed([p.sessionId]);
     }
@@ -1264,7 +1351,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.setModel', async (p) => {
     const value = model(p.value)!;
-    await requireLive(p.sessionId).setModel(value);
+    const live = requireLive(p.sessionId);
+    await live.setModel(value);
+    db.saveAgentChoices(p.sessionId, live.choices);
     return {};
   });
 
@@ -1276,7 +1365,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.setEffort', async (p) => {
     const value = effort(p.value, isCodexSession(p.sessionId))!;
-    await requireLive(p.sessionId).setEffort(value);
+    const live = requireLive(p.sessionId);
+    await live.setEffort(value);
+    db.saveAgentChoices(p.sessionId, live.choices);
     return {};
   });
 
@@ -1403,5 +1494,5 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return [...(lastModels ?? []), ...codex];
   });
 
-  return { send, requireRunnable, release, resumedOrLive, activate, conversation, opening };
+  return { switchAgent, send, requireRunnable, release, resumedOrLive, activate, conversation, opening };
 };

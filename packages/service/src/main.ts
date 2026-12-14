@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  AGENT_SWITCH_CAPABILITY,
   AUTO_RESUME_CAPABILITY,
   AWAY_CAPABILITY,
   CODEX_FORK_CAPABILITY,
@@ -515,6 +516,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
+            AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
             ...claudeLoginCapability,
             ...shellCapability,
@@ -532,6 +534,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
+            AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
             ...claudeLoginCapability,
             ...shellCapability,
