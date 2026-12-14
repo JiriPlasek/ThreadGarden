@@ -338,11 +338,17 @@ export class Db implements LiveRegistry {
     this.raw.close();
   }
 
-  agentPair(sessionId: string): { peerId: string; activeId: string; firstId:string } | undefined {
-    const row = this.stmt('SELECT peer_id, active_id, first_id FROM agent_pairs WHERE session_id = ?').get(
-      sessionId,
+  agentPair(sessionId: string): { peerId: string; activeId: string; firstId: string } | undefined {
+    const row = this.stmt(
+      'SELECT peer_id, active_id, first_id FROM agent_pairs WHERE session_id = ?',
+    ).get(sessionId);
+    return (
+      row && {
+        peerId: String(row.peer_id),
+        activeId: String(row.active_id),
+        firstId: String(row.first_id),
+      }
     );
-    return row && { peerId: String(row.peer_id), activeId: String(row.active_id),firstId:String(row.first_id) };
   }
 
   inactiveAgents(): string[] {
@@ -353,10 +359,11 @@ export class Db implements LiveRegistry {
 
   switchAgent(source: string, target: string): void {
     this.inTransaction(() => {
-      const insert = this.stmt(`INSERT INTO agent_pairs(session_id, peer_id, active_id, pending, first_id)
+      const insert = this
+        .stmt(`INSERT INTO agent_pairs(session_id, peer_id, active_id, pending, first_id)
         VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET active_id = excluded.active_id`);
-      insert.run(source, target, target, 0,source);
-      insert.run(target, source, target, 1,source);
+      insert.run(source, target, target, 0, source);
+      insert.run(target, source, target, 1, source);
       const meta = this.metaOf(source);
       this.setSessionPinned(target, meta.pinned);
       this.setCustomTitle(target, meta.customTitle);

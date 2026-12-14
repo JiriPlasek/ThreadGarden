@@ -347,8 +347,11 @@
   const forkOn = $derived(!readOnly && (!isCodexChat(sessionId) || supportsCodexFork(entry)));
   const forkableOf = $derived.by(() => (isCodexChat(sessionId) ? forkableMessages() : undefined));
   const codexForkable = $derived(chat && forkableOf?.(chat.items));
-  const canFork = $derived(chat?.peer || codexForkable ?
-      (id:string) => !id.startsWith('peer:') && (!codexForkable || codexForkable.has(id)) : undefined);
+  const canFork = $derived(
+    chat?.peer || codexForkable
+      ? (id: string) => !id.startsWith('peer:') && (!codexForkable || codexForkable.has(id))
+      : undefined,
+  );
 
   const requests: RequestActions = {
     respond: (p, answers) => chats.respond(sessionId, p, answers),

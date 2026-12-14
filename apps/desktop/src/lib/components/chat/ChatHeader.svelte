@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {untrack} from 'svelte';
+  import { untrack } from 'svelte';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
   import { AGENT_SWITCH_CAPABILITY, PERMISSION_MODE_OPTIONS } from '@threadgarden/protocol';
   import ActivityIcon from '@lucide/svelte/icons/activity';
@@ -374,40 +374,58 @@
   /** Background agents and processes that ending the session stops with the process. */
   const runningTasks = $derived(chat.tasks.filter(taskRunning));
   const busy = $derived(status === 'working' || status === 'needsYou');
-  const canSwitch=$derived(!readOnly && !chat.movedTo && !external && summary?.cwd &&
-    machines.get(machineId)?.info?.capabilities.includes(AGENT_SWITCH_CAPABILITY));
-  let confirmSwitch=$state(false);
-  let switching=$state(false);
-  let waitingToSwitch=$state(false);
+  const canSwitch = $derived(
+    !readOnly &&
+      !chat.movedTo &&
+      !external &&
+      summary?.cwd &&
+      machines.get(machineId)?.info?.capabilities.includes(AGENT_SWITCH_CAPABILITY),
+  );
+  let confirmSwitch = $state(false);
+  let switching = $state(false);
+  let waitingToSwitch = $state(false);
 
-  const switchNow=async(interrupt:boolean):Promise<void>=>{
-    switching=true;
-    error=null;
-    const source=sessionId;
-    try{
-      const target=await chats.switchAgent(source,interrupt);
-      tabs.retarget({machineId,sessionId:source},{machineId,sessionId:target});
-    } finally {switching=false;}
+  const switchNow = async (interrupt: boolean): Promise<void> => {
+    switching = true;
+    error = null;
+    const source = sessionId;
+    try {
+      const target = await chats.switchAgent(source, interrupt);
+      tabs.retarget({ machineId, sessionId: source }, { machineId, sessionId: target });
+    } finally {
+      switching = false;
+    }
   };
-  const switchWhenIdle=()=> {
-    switchNow(false).catch((err:unknown)=>{error=err instanceof Error ? err.message : String(err);});
+  const switchWhenIdle = () => {
+    switchNow(false).catch((err: unknown) => {
+      error = err instanceof Error ? err.message : String(err);
+    });
   };
-  export const switchAgent=():void=>{
-    if(!canSwitch || switching)return;
-    if(waitingToSwitch){ waitingToSwitch=false; return; }
-    if(!summary?.agentPair || busy)confirmSwitch=true;
+  export const switchAgent = (): void => {
+    if (!canSwitch || switching) return;
+    if (waitingToSwitch) {
+      waitingToSwitch = false;
+      return;
+    }
+    if (!summary?.agentPair || busy) confirmSwitch = true;
     else switchWhenIdle();
   };
-  $effect(()=>{
-    if(waitingToSwitch && !busy && canSwitch){
-      waitingToSwitch=false;
+  $effect(() => {
+    if (waitingToSwitch && !busy && canSwitch) {
+      waitingToSwitch = false;
       untrack(switchWhenIdle);
     }
   });
-  $effect(()=>{
-    const target=summary?.agentPair?.activeId;
-    if(target && target!==sessionId && !readOnly && !switching && chat.peer?.summary?.agentPair?.activeId===target)
-      untrack(()=>tabs.retarget({machineId,sessionId},{machineId,sessionId:target}));
+  $effect(() => {
+    const target = summary?.agentPair?.activeId;
+    if (
+      target &&
+      target !== sessionId &&
+      !readOnly &&
+      !switching &&
+      chat.peer?.summary?.agentPair?.activeId === target
+    )
+      untrack(() => tabs.retarget({ machineId, sessionId }, { machineId, sessionId: target }));
   });
   /** A `!` command that ending the session stops. */
   const command = $derived(
@@ -698,13 +716,19 @@
 
 {#snippet pickers()}
   {#if canSwitch}
-    <button type="button" class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center gap-1.5 rounded border px-1.5 text-xs disabled:opacity-60"
-      aria-label={waitingToSwitch?'Cancel agent switch':'Switch agent'}
-      title={waitingToSwitch ? 'Cancel switch after this turn' : `Switch to ${nextAgent} in this chat`}
-      disabled={switching} onclick={switchAgent}>
-      <ProviderIcon {codex} decorative/>
+    <button
+      type="button"
+      class="bg-background hover:bg-muted inline-flex h-6 shrink-0 items-center gap-1.5 rounded border px-1.5 text-xs disabled:opacity-60"
+      aria-label={waitingToSwitch ? 'Cancel agent switch' : 'Switch agent'}
+      title={waitingToSwitch
+        ? 'Cancel switch after this turn'
+        : `Switch to ${nextAgent} in this chat`}
+      disabled={switching}
+      onclick={switchAgent}
+    >
+      <ProviderIcon {codex} decorative />
       {waitingToSwitch ? 'Cancel switch' : agent}
-      <ArrowRightLeftIcon class="size-3" aria-hidden="true"/>
+      <ArrowRightLeftIcon class="size-3" aria-hidden="true" />
     </button>
   {/if}
   <select
@@ -1097,8 +1121,10 @@
   description="Both agents keep their own model, effort and permissions. When you send a message, the other agent’s new messages and trimmed tool inputs and outputs are shared with the selected provider. Long history is summarized. Images stay with the original agent."
   confirmLabel={busy ? 'Interrupt and switch' : `Switch to ${nextAgent}`}
   alternativeLabel={busy ? 'Wait for this turn' : undefined}
-  onAlternative={()=>{waitingToSwitch=true;}}
-  onConfirm={()=>switchNow(busy)}
+  onAlternative={() => {
+    waitingToSwitch = true;
+  }}
+  onConfirm={() => switchNow(busy)}
 />
 
 <ConfirmDialog
