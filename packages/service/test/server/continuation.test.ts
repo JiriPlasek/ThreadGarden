@@ -160,6 +160,8 @@ it('rejects stale sends, loops and wakes before starting or feeding an inactive 
     expect(stale.error?.code).toBe('INACTIVE_AGENT');
   }
   expect((await call('chat.wake', { sessionId: source })).error?.code).toBe('INACTIVE_AGENT');
+  const shell = { sessionId: source, command: 'ls', cols: 80, rows: 24 };
+  expect((await call('shell.start', shell)).error?.code).toBe('INACTIVE_AGENT');
   expect(adapter.started).toHaveLength(1);
   const codex = adapter.lastSession();
   await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });

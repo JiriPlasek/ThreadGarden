@@ -28,6 +28,7 @@ import {
   UPDATE_CAPABILITY,
   MACHINE_STATS_CAPABILITY,
   draftWithReturned,
+  CONTINUATION_ERRORS,
   type ChatStatus,
   type EventMsg,
   type MachineInfo,
@@ -1098,7 +1099,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const requireScheduledAgent = (id: string): void => {
         if (inactiveAgent(id))
           throw new ServiceError(
-            'INACTIVE_AGENT',
+            CONTINUATION_ERRORS.inactive,
             'Switch back to this agent before scheduling messages for it.',
           );
       };

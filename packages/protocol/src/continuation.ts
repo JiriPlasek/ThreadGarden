@@ -14,6 +14,8 @@ export const CONTINUATION_ERRORS = {
   noHistory: 'NO_HISTORY',
   /** The target agent is installed but not signed in on this machine. */
   signedOut: 'SIGNED_OUT',
+  /** The chat switched agents and this session is the hidden one; work goes to the active one. */
+  inactive: 'INACTIVE_AGENT',
 } as const;
 
 /**
