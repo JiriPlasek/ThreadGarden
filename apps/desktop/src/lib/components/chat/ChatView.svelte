@@ -90,8 +90,6 @@
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
-  import { teamFor } from '#lib/state/agent-team.svelte.js';
-  import TeamControls from './TeamControls.svelte';
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import LimitNotice from './LimitNotice.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
@@ -106,6 +104,8 @@
   import { forkableMessages } from './forkable';
   import RequestCard from './items/RequestCard.svelte';
   import MessageList from './MessageList.svelte';
+  import { teamFor } from '#lib/state/agent-team.svelte.js';
+  import TeamControls from './TeamControls.svelte';
   import TimelineView from './TimelineView.svelte';
   import ScheduledSends from './ScheduledSends.svelte';
 
