@@ -1,4 +1,4 @@
-/** One native continuation in disposable history; no inference from the source provider. */
+/** Native continuation and switching in disposable history, with a fixture source. */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,9 +14,11 @@ import { eventually } from '../e2e/ws-client.js';
 import { useThrowawayCodexHome } from './codex-home.js';
 
 useThrowawayCodexHome();
-it.skipIf(process.env.THREADGARDEN_TEST_CODEX_INFERENCE !== '1')(
-  'Codex reads an exported Claude history outside the project and continues its last task',
-  async () => {
+it
+  .skipIf(process.env.THREADGARDEN_TEST_CODEX_INFERENCE !== '1')
+  .each(['continue', 'switchAgent'] as const)(
+  'Codex receives Claude history through chat.%s',
+  async (method) => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'tg-continue-real-'));
     const project = path.join(root, 'project');
     const dataDir = path.join(root, 'data');
@@ -47,7 +49,9 @@ it.skipIf(process.env.THREADGARDEN_TEST_CODEX_INFERENCE !== '1')(
             message: {
               role: 'user',
               content:
-                'The remaining task is to read proof.txt in the working folder and reply with exactly its contents. Do not change any files.',
+                method === 'switchAgent'
+                  ? `Remember the proof phrase ${marker}`
+                  : 'The remaining task is to read proof.txt in the working folder and reply with exactly its contents. Do not change any files.',
             },
             parent_tool_use_id: null,
           },
@@ -93,7 +97,19 @@ it.skipIf(process.env.THREADGARDEN_TEST_CODEX_INFERENCE !== '1')(
         10_000,
       );
       const target = 'codex-' + randomUUID();
-      await call('chat.continue', { sessionId: source, targetSessionId: target, stopSource: true });
+      if (method === 'switchAgent') {
+        await call('chat.switchAgent', { sessionId: source, targetSessionId: target });
+        expect(service.host!.get(target)!.status).toBe('idle');
+        await call('chat.send', {
+          sessionId: target,
+          text: 'What proof phrase did the user mention in the previous conversation? Reply with only that phrase. Do not use any tools.',
+        });
+      } else
+        await call('chat.continue', {
+          sessionId: source,
+          targetSessionId: target,
+          stopSource: true,
+        });
       targetSession = service.host!.get(target);
       await eventually(
         () => ['idle', 'failed', 'needsYou'].includes(service.host!.get(target)!.status),
