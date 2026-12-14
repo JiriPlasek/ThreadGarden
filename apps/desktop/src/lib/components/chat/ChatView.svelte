@@ -90,7 +90,7 @@
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
-  import { teamFor, teamItems, withoutTeamInstructions } from '#lib/state/agent-team.svelte.js';
+  import { teamFor } from '#lib/state/agent-team.svelte.js';
   import TeamControls from './TeamControls.svelte';
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import LimitNotice from './LimitNotice.svelte';
@@ -209,7 +209,7 @@
    */
   const readOnly = $derived(copiedAt !== null || machineAway);
   const pair = $derived(chat?.summary?.agentPair);
-  const teammate = $derived(pair && chats.get(pair.peerId));
+  const teammate = $derived(chat?.peer ?? undefined);
   const claude = $derived(isCodexChat(sessionId) ? teammate : chat);
   const codex = $derived(isCodexChat(sessionId) ? chat : teammate);
   const team = $derived(claude && codex && teamFor(claude));
@@ -342,6 +342,7 @@
     }
   };
 
+  let headerView = $state<ReturnType<typeof ChatHeader> | null>(null);
   let root = $state<HTMLDivElement | null>(null);
   let composerBox = $state<HTMLDivElement | HTMLTextAreaElement | null>(null);
   let list = $state<ReturnType<typeof MessageList> | null>(null);
@@ -806,7 +807,7 @@
           const imageCount = (item as { imageCount?: number }).imageCount;
           return {
             id: item.id,
-            text: pair ? withoutTeamInstructions(item.text) : item.text,
+            text: item.text,
             images: item.images,
             ...(imageCount ? { imageCount } : {}),
           };
@@ -910,16 +911,16 @@
     const first = pending[0];
     return !readOnly && first?.kind === 'permissionRequest' ? first : undefined;
   });
-  /**
-   * Stop (and Esc) can end the turn: while Claude works, and while a request
-   * waits in the composer's place. The chat then reads `needsYou`, not
-   * `working`, but its turn is still running; stopping cancels the request.
-   */
   const requestOwner = $derived(
     teammate && docked && teammate.pendingRequests.includes(docked)
       ? teammate.sessionId
       : sessionId,
   );
+  /**
+   * Stop (and Esc) can end the turn: while Claude works, and while a request
+   * waits in the composer's place. The chat then reads `needsYou`, not
+   * `working`, but its turn is still running; stopping cancels the request.
+   */
   const stoppable = $derived(
     working ||
       (!readOnly && teamRunning) ||
@@ -1604,6 +1605,7 @@
 <div class="flex min-h-0 flex-1 flex-col" bind:this={root} {onkeydown} {onfocusin}>
   {#if chat}
     <ChatHeader
+      bind:this={headerView}
       {chat}
       {readOnly}
       activityOpen={activityShown}
@@ -1737,7 +1739,7 @@
           <MessageList
             concise={conciseShown}
             bind:this={list}
-            items={pair ? teamItems(chat.conversationItems) : chat.conversationItems}
+            items={chat.conversationItems}
             providers={chat.providers}
             {agentName}
             queued={chat.queuedMessages}
@@ -1989,10 +1991,14 @@
                 locked={checkingResume || sendingMessage || confirmOpen || editing !== undefined}
                 stop={(agent) => void team?.stop(scope.api, sessionId, agent)}
               />
-            {:else if settings.agentTeam && !pair}
-              <p class="text-muted-foreground text-xs">
-                Use Switch agent to pair Claude and Codex and enable team controls.
-              </p>
+            {:else if settings.agentTeam && !pair && !chat.summary?.external && chat.summary?.cwd}
+              <button
+                type="button"
+                class="text-muted-foreground hover:text-foreground text-xs underline underline-offset-2"
+                onclick={() => headerView?.switchAgent()}
+              >
+                Pair Claude and Codex by switching agents
+              </button>
             {/if}
           {/if}
           {#if sendError}
@@ -2049,10 +2055,11 @@
             <Composer
               bind:this={composer}
               bind:editorElement={composerBox}
-              draftKey={chat.summary?.agentPair?.firstId ?? sessionId}
+              draftKey={chat?.summary?.agentPair?.firstId ?? sessionId}
               cwd={chat.summary?.cwd ?? ''}
               commandScope={{ sessionId }}
               {agentName}
+              teamMentions={teamSelected}
               placeholder={teamSelected ? 'Message the team…' : `Message ${agentName}...`}
               working={working && !teamRunning}
               queued={chat.queuedMessages.length}

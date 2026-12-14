@@ -1,6 +1,6 @@
 <script lang="ts">
   import SquareIcon from '@lucide/svelte/icons/square';
-  import { providerMarks } from '#lib/assets/provider-marks.js';
+  import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
   import { agentNameOf, type Runtime } from '#lib/runtime.js';
   import type { AgentTeam } from '#lib/state/agent-team.svelte.js';
   import type { ChatState } from '#lib/state/chats.svelte.js';
@@ -30,13 +30,11 @@
     {
       runtime: 'claude',
       chat: claude,
-      mark: providerMarks.claude,
       accent: 'text-orange-800 dark:text-orange-300',
     },
     {
       runtime: 'codex',
       chat: codex,
-      mark: providerMarks.openai,
       accent: 'text-teal-800 dark:text-teal-300',
     },
   ] as const);
@@ -122,9 +120,7 @@
         {@const summary = agent.chat.summary}
         <div class="flex flex-wrap items-center gap-1">
           <span class="inline-flex items-center gap-1 font-medium {agent.accent}">
-            <svg viewBox="0 0 24 24" class="size-3.5" fill="currentColor" aria-hidden="true">
-              <path d={agent.mark} />
-            </svg>
+            <ProviderIcon codex={agent.runtime === 'codex'} decorative />
             {name}
           </span>
           {#if stopped}

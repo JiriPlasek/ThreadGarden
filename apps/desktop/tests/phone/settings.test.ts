@@ -119,6 +119,25 @@ describe("the phone's Settings: a list, then a page", () => {
     expect(ops).toEqual(['push places dialog', 'push places dialog']);
   });
 
+  it('enables team controls on this phone independently of the paired machines', async () => {
+    const env = await start();
+    render(SettingsDialog, { context: env.context });
+    const dialog = within(await open(env));
+    await userEvent.click(dialog.getByRole('button', { name: 'This phone' }));
+    const option = dialog.getByRole('checkbox', {
+      name: /Claude and Codex together/,
+    }) as HTMLInputElement;
+    expect(option.checked).toBe(false);
+    await userEvent.click(option);
+    await userEvent.click(dialog.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(env.app.settings.agentTeam).toBe(true));
+    expect(env.server.calls('uiState.set').map((c) => c.params)).toContainEqual({
+      key: 'experimental.agentTeam',
+      value: true,
+    });
+    expect(env.remote.calls('uiState.set')).toHaveLength(0);
+  });
+
   it('Save on a page saves and closes', async () => {
     const env = await start();
     render(SettingsDialog, { context: env.context });

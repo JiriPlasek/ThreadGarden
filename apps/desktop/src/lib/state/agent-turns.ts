@@ -1,4 +1,4 @@
-import type { ChatItem } from '@threadgarden/protocol';
+import { withoutTeamInstructions, type ChatItem } from '@threadgarden/protocol';
 import { runtimeOfChat, type Runtime } from '../runtime';
 
 type Session = { sessionId: string; items: readonly ChatItem[] };
@@ -10,7 +10,11 @@ export const agentTurns = (active: Session, peer: Session, firstId?: string) => 
   const append = (session: Session) => {
     let turn: Turn | undefined;
     for (const original of session.items) {
-      const item = session === active ? original : { ...original, id: `peer:${original.id}` };
+      let item = session === active ? original : { ...original, id: 'peer:' + original.id };
+      if (item.kind === 'user') {
+        const text = withoutTeamInstructions(item.text);
+        if (text !== item.text) item = { ...item, text };
+      }
       const user = item.kind === 'user' && !item.parentToolUseId;
       if (!turn || user) {
         turn = { at: user ? (item.ts ?? turn?.at ?? 0) : 0, items: [] };

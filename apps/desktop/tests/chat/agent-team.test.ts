@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { AGENT_TEAM_KEY } from '../../src/lib/state/settings.svelte';
-import { withoutTeamInstructions } from '../../src/lib/state/agent-team.svelte';
+import { withoutTeamInstructions } from '@threadgarden/protocol';
 import { SCOPE_CONTEXT } from '../../src/lib/state/context';
 import { advertise, LOCAL, M1, setup, setupTwoMachines, summary } from '../layout/harness';
 import { bashRequest, fill } from '../interaction/helpers';
@@ -49,7 +49,7 @@ const open = async (enabled = true) => {
   env.app.tabs.openTab('a');
   render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: 'a' } }, context: env.context });
   await waitFor(() => expect(env.app.chats.get('a')?.loaded).toBe(true));
-  await env.app.chats.open(peer);
+  await waitFor(() => expect(env.app.chats.get('a')?.peer?.loaded).toBe(true));
   return env;
 };
 
@@ -125,7 +125,7 @@ it('sends a mention to the paired machine and routes a peer permission to its na
   env.context.set(SCOPE_CONTEXT, scope);
   render(ChatView, { props: { ref: { machineId: M1, sessionId: 'a' } }, context: env.context });
   await waitFor(() => expect(scope.chats.get('a')?.loaded).toBe(true));
-  await scope.chats.open(peer);
+  await waitFor(() => expect(scope.chats.get('a')?.peer?.loaded).toBe(true));
   await userEvent.selectOptions(await mode(), 'mentions');
   await fill(message(), '@Codex review this');
   await userEvent.keyboard('{Enter}');
@@ -167,6 +167,8 @@ it('keeps the draft when the peer cannot resume', async () => {
 it('removes a complete team instruction envelope only at the start of a message', () => {
   const prefix = '[Threadgarden team · Codex · round 2]\nrole\n[/Threadgarden team]\n';
   expect(withoutTeamInstructions(prefix + 'Hello')).toBe('Hello');
+  const generated = prefix.replace('role', 'task with\nmany lines\nThreadgarden handoff');
+  expect(withoutTeamInstructions(generated + 'Review it')).toBe('[Threadgarden] Review it');
   expect(withoutTeamInstructions('Quote: ' + prefix)).toBe('Quote: ' + prefix);
   expect(withoutTeamInstructions(prefix.split('[/')[0]!)).toBe(prefix.split('[/')[0]!);
 });

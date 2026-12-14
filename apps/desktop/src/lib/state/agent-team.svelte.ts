@@ -1,23 +1,10 @@
-import type { ChatItem, ImageRef, Params, Result } from '@threadgarden/protocol';
+import type { ImageRef, Params, Result } from '@threadgarden/protocol';
 import type { Api } from './api';
 import type { ChatState } from './chats.svelte';
 import type { Runtime } from '../runtime';
 
 type TeamMessage = Params<'chat.teamSend'>;
 type TeamStatus = Result<'chat.teamStatus'>;
-
-export const withoutTeamInstructions = (text: string): string => {
-  if (!/^\[Threadgarden team · (Claude|Codex) · round (?:[1-9]|10)\]\r?\n/.test(text)) return text;
-  const end = /\r?\n\[\/Threadgarden team\]\r?\n/.exec(text);
-  return end ? text.slice(end.index + end[0].length) : text;
-};
-
-export const teamItems = (items: ChatItem[]): ChatItem[] =>
-  items.map((item) => {
-    if (item.kind !== 'user') return item;
-    const text = withoutTeamInstructions(item.text);
-    return text === item.text ? item : { ...item, text };
-  });
 
 export class AgentTeam {
   mode = $state<TeamMessage['mode'] | 'solo'>('solo');

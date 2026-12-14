@@ -133,6 +133,7 @@
     working = false,
     queued = 0,
     agentName = 'Claude',
+    teamMentions = false,
     placeholder = 'Message Claude…',
     label = 'Message',
     autofocus = false,
@@ -164,6 +165,7 @@
     /** Messages sent while working that Claude has not read yet. */
     queued?: number;
     agentName?: string;
+    teamMentions?: boolean;
     placeholder?: string;
     label?: string;
     autofocus?: boolean;
@@ -462,6 +464,8 @@
     if (selection && selection.end !== selection.start) return closePicker();
     const slash = commandMode ? null : slashAt(text, caret);
     const mention = slash ? null : mentionAt(text, caret);
+    if (teamMentions && mention?.start === 0 && /^(claude|codex|both)$/i.test(mention.query))
+      return closePicker();
     const prev = picker;
     if (slash) {
       picker = { kind: 'slash', token: slash };
