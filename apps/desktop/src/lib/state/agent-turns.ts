@@ -15,9 +15,9 @@ export const agentTurns = (active: Session, peer: Session, firstId?: string) => 
         const text = withoutTeamInstructions(item.text);
         if (text !== item.text) item = { ...item, text };
       }
-      const user = item.kind === 'user' && !item.parentToolUseId;
+      const user = original.kind === 'user' && !original.parentToolUseId;
       if (!turn || user) {
-        turn = { at: user ? (item.ts ?? turn?.at ?? 0) : 0, items: [] };
+        turn = { at: user ? (original.ts ?? turn?.at ?? 0) : 0, items: [] };
         turns.push(turn);
       }
       turn.items.push(item);
