@@ -102,6 +102,21 @@ it('cancels the matching attempt, ignores stale cancellation and disposes pendin
   expect(close).toHaveBeenCalledTimes(2);
   expect(changed).not.toHaveBeenCalled();
 });
+it('expires an abandoned login, releases the client and permits a retry', async () => {
+  vi.useFakeTimers();
+  try {
+    const { call, start, close, dispose } = setup();
+    const { attempt } = await start();
+    vi.advanceTimersByTime(15 * 60_000);
+    expect(close).toHaveBeenCalledOnce();
+    expect(await call('signInStatus', { attempt })).toMatchObject({ result: { status: 'failed' } });
+    await start();
+    dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('keeps credentials out of failures, logs and redirects', async () => {
   const { call, log, close } = setup(true);
   const r = await call('signInKey', { apiKey: 'private-token' });

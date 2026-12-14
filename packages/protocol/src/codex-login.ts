@@ -14,7 +14,12 @@ export const CodexChallengeSchema = z.object({
     .refine((value) => {
       try {
         const url = new URL(value);
-        return url.origin === 'https://auth.openai.com' && !url.username && !url.password;
+        return (
+          url.protocol === 'https:' &&
+          url.origin === 'https://auth.openai.com' &&
+          !url.username &&
+          !url.password
+        );
       } catch {
         return false;
       }

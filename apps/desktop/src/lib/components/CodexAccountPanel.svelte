@@ -102,6 +102,8 @@
         !CodexChallengeSchema.safeParse(result).success ||
         (method === 'device' && !result.code)
       ) {
+        if (CodexChallengeSchema.shape.attempt.safeParse(result?.attempt).success)
+          cancel(result.attempt);
         error = 'Codex returned an invalid sign-in link.';
         return;
       }
@@ -112,6 +114,11 @@
       challenge = result;
       poll(result.attempt);
     });
+  const openLink = async () => {
+    if (!challenge) return;
+    if (!(await openExternal(challenge.url).catch(() => false)))
+      error = 'Could not open the browser.';
+  };
   const submit = () =>
     run(async () => {
       const apiKey = key.trim();
@@ -169,13 +176,7 @@
       <p>Finish signing in using the browser on {name}. Keep this panel open.</p>
     {/if}
     <div class="flex flex-wrap gap-2">
-      <Button
-        type="button"
-        size="sm"
-        onclick={() =>
-          void openExternal(challenge!.url).catch(() => (error = 'Could not open the browser.'))}
-        >Open OpenAI</Button
-      >
+      <Button type="button" size="sm" onclick={() => void openLink()}>Open OpenAI</Button>
       {#if challenge.code}<Button
           type="button"
           size="sm"

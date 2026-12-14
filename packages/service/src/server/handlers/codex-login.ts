@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { CodexAccount, CodexChallenge } from '@threadgarden/protocol';
+import {
+  CodexChallengeSchema,
+  type CodexAccount,
+  type CodexChallenge,
+} from '@threadgarden/protocol';
 import {
   CodexNotFoundError,
   connectCodex,
@@ -143,20 +147,21 @@ export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
           const type = browser ? 'chatgpt' : 'chatgptDeviceCode';
           const challenge = await client.request('account/login/start', { type });
           attempt.loginId = str(challenge.loginId);
-          const url = new URL(str(browser ? challenge.authUrl : challenge.verificationUrl));
           const code = str(challenge.userCode);
           if (
             active !== attempt ||
             challenge.type !== type ||
             !attempt.loginId ||
-            (!browser && !code) ||
-            url.origin !== 'https://auth.openai.com' ||
-            url.username ||
-            url.password
+            (!browser && !code)
           )
             throw new Error();
+          const result = CodexChallengeSchema.parse({
+            attempt: id,
+            url: browser ? challenge.authUrl : challenge.verificationUrl,
+            ...(!browser ? { code } : {}),
+          });
           if (early) complete(early);
-          return { attempt: id, url: url.href, ...(!browser ? { code } : {}) };
+          return result;
         } catch (error) {
           if (active === attempt) cancel(attempt);
           throw error;

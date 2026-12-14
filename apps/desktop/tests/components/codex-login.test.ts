@@ -38,6 +38,25 @@ it('manages a paired account in Settings and cancels the device flow on leaving'
   );
 });
 
+it('rejects non-HTTPS links with a misleading origin and cancels the malformed challenge', async () => {
+  const attempt = crypto.randomUUID();
+  const env = await setup((s) => {
+    s.handlers['codex.account'] = () => ({ account: null, signingIn: false });
+    s.handlers['codex.signIn'] = () => ({ attempt, url: 'blob:https://auth.openai.com/test' });
+    s.handlers['codex.signInCancel'] = () => ({});
+  });
+  render(CodexAccountPanel, {
+    context: env.context,
+    props: { machine: env.app.machines.get(LOCAL)!, action: 'login' },
+  });
+  await userEvent.click(await screen.findByText('Sign in with ChatGPT'));
+  expect(await screen.findByText('Codex returned an invalid sign-in link.')).toBeTruthy();
+  expect(screen.queryByText('Open OpenAI')).toBeNull();
+  await waitFor(() =>
+    expect(env.server.calls('codex.signInCancel')[0]?.params).toEqual({ attempt }),
+  );
+});
+
 it('uses a masked local key field, sends the key once and refreshes the account', async () => {
   let signedIn = false;
   const env = await setup((s) => {
