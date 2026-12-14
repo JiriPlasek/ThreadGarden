@@ -58,6 +58,10 @@ it.skipIf(process.env.THREADGARDEN_TEST_TEAM !== '1')(
         text: 'Remember ' + marker + '. Reply only READY. Do not use any tools.',
       });
       await eventually(() => service.host!.get(source)?.status === 'idle', 90000);
+      expect(
+        service.host!.get(source)?.lastCompletedTurn?.success,
+        'The initial Claude turn failed before switching agents. Check the isolated login.',
+      ).toBe(true);
       await call('chat.switchAgent', { sessionId: source, targetSessionId: target });
       await call('chat.teamSend', {
         sessionId: target,

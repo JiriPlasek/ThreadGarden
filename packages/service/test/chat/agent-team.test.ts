@@ -76,6 +76,17 @@ describe('agent team', () => {
     await done();
     expect(turns).toHaveLength(4);
   });
+  it('quotes transferred file mentions for Claude while preserving the original prompt', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'delegate', text: '@Codex review @original.txt' });
+    expect(turns[0]?.text).toContain('@original.txt');
+    turns[0]?.finish('@Claude compare @peer.txt');
+    await count(2);
+    expect(turns[1]?.text).toContain('＠original.txt');
+    expect(turns[1]?.text).toContain('＠peer.txt');
+    turns[1]?.finish('Done');
+    await done();
+  });
   it('does not interpret mentions in the body as handoffs', async () => {
     const { team, turns, done } = setup();
     await team.send({ ...request, mode: 'delegate' });

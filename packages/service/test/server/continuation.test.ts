@@ -1111,6 +1111,9 @@ it.each(['chat.interrupt', 'chat.end'])(
     const { target, codex, claude } = await startPeerTurn();
     await ok(method, { sessionId: target });
     expect(claude.interrupted).toBe(1);
+    // Allow a reply poll while the interrupted provider is still working.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await ok('chat.teamStatus', { sessionId: target })).toMatchObject({ running: true });
     claude.emit(turnResult('stopped'));
     await eventually(
       async () =>
