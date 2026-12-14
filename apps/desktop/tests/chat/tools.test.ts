@@ -83,7 +83,7 @@ describe('Threadgarden tools that change something: odd input', () => {
     });
     expect(tg('schedule_followup', { message: 'x', minutes: 59 }).detail).toBe('in 59 min');
     expect(tg('schedule_followup', { message: 'x', minutes: 60 }).detail).toBe('in 1 h');
-    expect(tg('schedule_followup', { message: 'x', minutes: 10080 }).detail).toBe('in 168 h');
+    expect(tg('schedule_followup', { message: 'x', minutes: 10080 }).detail).toBe('in 7 days');
   });
 
   it('a replace shows as a change only when replace is exactly true', () => {
@@ -93,5 +93,17 @@ describe('Threadgarden tools that change something: odd input', () => {
     expect(tg('save_process', { name: 'a', command: 'b', replace: false }).verb).toBe(
       'Save process',
     );
+  });
+});
+
+describe('a follow-up in days', () => {
+  it('says days, as the service does', () => {
+    const at = (minutes: number) =>
+      summarize(tool('t1', 'mcp__threadgarden_app__schedule_followup', { message: 'x', minutes }), {
+        stats: false,
+      }).detail;
+    expect(at(10080)).toBe('in 7 days');
+    expect(at(1440 + 180)).toBe('in 1 day 3 h');
+    expect(at(45)).toBe('in 45 min');
   });
 });

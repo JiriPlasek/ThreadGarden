@@ -36,7 +36,7 @@ describe('permission card of the Threadgarden tools', () => {
     expect(card().textContent).toContain('old');
   });
 
-  // BUG: the card renders only `summarize().target` (PermissionCard.svelte:32, the
+  // Was a bug (fixed): the card renders only `summarize().target` (PermissionCard.svelte:32, the
   // `{#if target}` block), never its `detail`: a schedule_followup request shows the
   // message's first line but not when it will be sent ("in 20 min"), which the design
   // promises on the card. The time is only in the folded "Input" JSON.
