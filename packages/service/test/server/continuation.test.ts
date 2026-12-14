@@ -10,7 +10,7 @@ import { FakeAdapter, type FakeSession } from '../../src/testing/fake-adapter.js
 import type { SessionMessage } from '../../src/sdk/adapter.js';
 import type { EventMsg } from '@threadgarden/protocol';
 import { TestClient, eventually } from '../e2e/ws-client.js';
-import { sdk, settle, started as taskStarted, ManualTimers } from '../chat/live-helpers.js';
+import { sdk, result as turnResult, settle, started as taskStarted, ManualTimers } from '../chat/live-helpers.js';
 
 let dir: string;
 let svc: ServiceHandle | undefined;
@@ -90,6 +90,61 @@ const promptOf = (session: FakeSession): string => {
     ? content
     : content.map((b) => ('text' in b ? b.text : '')).join('');
 };
+it.each(['claude', 'codex'])('switches from %s in one sidebar entry, syncing only new turns', async provider => {
+  const adapter = readyAdapter();
+  const source = (provider === 'codex' ? 'codex-' : '') + randomUUID();
+  const target = (provider === 'claude' ? 'codex-' : '') + randomUUID();
+  history(adapter,source);
+  await start(adapter);
+  const params = {sessionId:source,targetSessionId:target};
+  const sidebar = async () => {
+    const list = await ok<{items:{sessionId:string}[]}>('sessions.list',{place:{kind:'all'},limit:20});
+    return list.items.map(i => i.sessionId);
+  };
+  await ok('chat.switchAgent',params);
+  await ok('chat.switchAgent',params);
+  expect(await sidebar()).toEqual([target]);
+  expect(await ok('places.counts',{})).toMatchObject({all:1});
+  expect(await ok('chat.open',{sessionId:target,tail:20})).toMatchObject({
+    summary:{agentPair:{peerId:source,activeId:target}}, items:[]
+  });
+  const session = adapter.lastSession();
+  expect(session.sent).toHaveLength(0);
+  await ok('chat.send',{sessionId:target,text:'Please review'});
+  expect(promptOf(session)).toContain('callback loses returnUrl');
+  expect(await ok('chat.open',{sessionId:target,tail:20})).toMatchObject({
+    items:[{text:'Please review'}],
+  });
+  const back = {sessionId:target,targetSessionId:source};
+  expect((await call('chat.switchAgent',back)).error?.code).toBe('TURN_BUSY');
+  expect(session.interrupted).toBe(0);
+  session.emit(turnResult('done'));
+  await settle();
+  await ok('chat.switchAgent',back);
+  expect(await sidebar()).toEqual([source]);
+  await ok('chat.send',{sessionId:source,text:'Ready?'});
+  const resumed = adapter.lastSession();
+  expect(promptOf(resumed)).toContain('Please review');
+  expect(promptOf(resumed)).not.toContain('callback loses returnUrl');
+  resumed.emit(turnResult('again'));
+  await settle();
+  await ok('chat.switchAgent',params);
+  await ok('chat.send',{sessionId:target,text:'Continue'});
+  expect(JSON.stringify(session.sent[1])).toContain('Ready?');
+  expect(JSON.stringify(session.sent[1])).not.toContain('callback loses returnUrl');
+});
+
+it('does not pair a chat to an unrelated existing session',async()=>{
+  const adapter=readyAdapter();
+  const source=randomUUID();
+  const target='codex-'+randomUUID();
+  history(adapter,source);
+  history(adapter,target);
+  await start(adapter);
+  expect((await call('chat.switchAgent',{sessionId:source,targetSessionId:target})).error?.code).toBe('INVALID_PARAMS');
+  expect(adapter.started).toHaveLength(0);
+});
+
 const handoff = (target: string) => join(dir, 'data', 'handoffs', target, 'history.md');
 const exists = async (p: string) => (await stat(p).catch(() => null)) !== null;
 

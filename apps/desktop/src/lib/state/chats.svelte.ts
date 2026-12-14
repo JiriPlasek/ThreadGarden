@@ -1,4 +1,6 @@
 import { messagePreview } from '@threadgarden/protocol';
+import { agentTurns } from './agent-turns';
+import { isCodexChat } from '../runtime';
 import { newChatSessionId } from './refs';
 import {
   AWAY_ERROR,
@@ -122,6 +124,12 @@ export const upsertItems = (items: ChatItem[], incoming: ChatItem[]): ChatItem[]
 export class ChatState {
   items = $state.raw<ChatItem[]>([]);
   summary = $state.raw<ChatSummary | null>(null);
+  peer = $state.raw<ChatState | null>(null);
+  switchTarget: string | null = null;
+  private turns = $derived(this.peer ? agentTurns(this,this.peer,this.summary?.agentPair?.firstId) : undefined);
+  conversationItems = $derived(this.turns?.items ?? this.items);
+  providers = $derived(this.turns?.providers);
+  moreTurns = $derived(this.hasMore || !!this.peer?.hasMore);
   header = $state.raw<ChatHeaderInfo>({});
   status = $state<ChatStatus>('unknown');
   waitingFor = $state<string | undefined>(undefined);
@@ -351,6 +359,10 @@ export class ChatsState {
    */
   sync = (sessionIds: readonly string[], shown: readonly string[]): void => {
     const wanted = new Set(sessionIds);
+    for (const id of sessionIds) {
+      const pair = this.byId.get(id)?.summary?.agentPair;
+      if (pair) wanted.add(pair.peerId);
+    }
     this.wanted = wanted;
     for (const id of [...this.byId.keys()]) if (!wanted.has(id)) this.drop(id);
     for (const id of [...this.peeks.keys()]) if (!wanted.has(id)) this.peeks.delete(id);
@@ -450,6 +462,16 @@ export class ChatsState {
       const buffered = chat.buffered.sort((a, b) => a.seq - b.seq);
       chat.buffered = [];
       for (const e of buffered) this.dispatch(chat, e);
+      const pair=r.summary.agentPair;
+      if(pair && pair.peerId !== sessionId && chat.copiedAt===null){
+        const id=pair.peerId;
+        if(!this.byId.has(id) && !this.opening.has(id)) await this.open(id);
+        const peer=this.byId.get(id);
+        if(peer && peer.summary?.agentPair?.peerId===sessionId) {
+          chat.peer=peer;
+          peer.peer=chat;
+        }
+      }
     } catch (err) {
       // A chat only in the queue isn't on the machine yet: it stays as it is
       // until its first message has gone out. After that (`made`), a failure is
@@ -508,6 +530,11 @@ export class ChatsState {
   };
 
   loadOlder = async (sessionId: string): Promise<void> => {
+    const peer=this.byId.get(sessionId)?.peer;
+    await Promise.all([this.loadNativeOlder(sessionId),peer ? this.loadNativeOlder(peer.sessionId) : undefined]);
+  };
+
+  private loadNativeOlder = async (sessionId: string): Promise<void> => {
     const chat = this.byId.get(sessionId);
     if (chat?.olderRequest) return chat.olderRequest;
     const api = this.api;
@@ -621,6 +648,21 @@ export class ChatsState {
   withdraw = async (sessionId: string, messageId: string): Promise<ReturnedMessage> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     return this.api.request('chat.withdraw', { sessionId, messageId });
+  };
+
+  switchAgent = async (sessionId: string, interrupt=false): Promise<string> => {
+    const source=this.byId.get(sessionId);
+    if (!source || !this.api || this.api.status!=='open')
+      throw new Error("Connect to this chat’s machine before switching agents.");
+    source.switchTarget ??= source.summary?.agentPair?.peerId ?? newChatSessionId(isCodexChat(sessionId) ? undefined : 'codex:default');
+    const result=await this.api.request('chat.switchAgent',{sessionId,targetSessionId:source.switchTarget,interrupt});
+    source.switchTarget=null;
+    const target=result.sessionId;
+    if(source.summary) source.summary={...source.summary,agentPair:{peerId:target,activeId:target,firstId:source.summary.agentPair?.firstId??sessionId}};
+    const existing = this.byId.get(target);
+    if(existing?.summary)existing.summary={...existing.summary,agentPair:{peerId:sessionId,activeId:target,firstId:source.summary?.agentPair?.firstId??sessionId}};
+    if(!existing) await this.open(target);
+    return target;
   };
 
   /** A confirmed, same-machine handoff; never queue it while the service is offline. */

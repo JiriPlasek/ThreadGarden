@@ -59,6 +59,7 @@ const AGENT_PAIRS = `
     session_id TEXT PRIMARY KEY,
     peer_id TEXT NOT NULL UNIQUE,
     active_id TEXT NOT NULL,
+    first_id TEXT NOT NULL,
     sync_cursor TEXT,
     pending INTEGER NOT NULL DEFAULT 0,
     model TEXT,
