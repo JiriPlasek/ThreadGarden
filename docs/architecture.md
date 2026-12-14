@@ -368,8 +368,11 @@ receives the OpenAI URL and any device code. The client polls by an opaque
 attempt ID. A transient connection failure keeps the challenge open and retries
 status checks with bounded backoff. Leaving the panel cancels the attempt.
 The local desktop can cancel an abandoned sign-in without the attempt ID.
-Attempts expire after 15 minutes. The last eight outcomes remain available
-for one minute. A successful account change clears cached usage and
+The panel clears the code and stops polling after 15 minutes even while offline.
+The service expires pending attempts after 15 minutes and retains the last eight
+outcomes for 15 minutes each. A failed or forgotten attempt prompts a fresh
+account check so a new login is visible after reconnecting.
+A successful account change clears cached usage and
 restarts live Codex chats between turns.
 
 **Signing in to Claude** (protocol 14; the design is

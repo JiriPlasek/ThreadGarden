@@ -114,6 +114,83 @@ it('keeps the paired device challenge across disconnect and timeout, then checks
   }
 });
 
+it.each([
+  { before: null, after: 'new@example.test', success: true },
+  { before: null, after: null, success: false },
+  { before: 'old@example.test', after: 'old@example.test', success: false },
+])('rechecks a forgotten outcome from $before to $after', async ({ before, after, success }) => {
+  let email = before;
+  const env = await setup((s) => {
+    s.handlers['codex.account'] = () => ({
+      account: email ? { runtime: 'codex', kind: 'login', email } : null,
+      signingIn: false,
+    });
+    s.handlers['codex.signIn'] = () => ({
+      attempt: crypto.randomUUID(),
+      url: 'https://auth.openai.com/codex/device',
+      code: 'ABCD-1234',
+    });
+    s.handlers['codex.signInStatus'] = () => {
+      email = after;
+      return { status: 'failed' };
+    };
+  });
+  render(CodexAccountPanel, {
+    context: env.context,
+    props: { machine: env.app.machines.get(LOCAL)!, action: 'login' },
+  });
+  const button = await screen.findByText('Use device code');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await fireEvent.click(button);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(screen.queryByText('ABCD-1234')).toBeNull();
+    expect(screen.getByText(after ?? 'Signed out')).toBeTruthy();
+    expect(
+      screen.getByText(success ? 'Signed in.' : 'Sign-in failed or expired. Start again.'),
+    ).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retires an offline device code at 15 minutes and stops retrying', async () => {
+  const env = await setupTwoMachines({
+    m1Capabilities: ['remote', 'codex-login'],
+    configureRemote: (s) => {
+      s.handlers['codex.account'] = () => ({ account: null, signingIn: false });
+      s.handlers['codex.signIn'] = () => ({
+        attempt: crypto.randomUUID(),
+        url: 'https://auth.openai.com/codex/device',
+        code: 'ABCD-1234',
+      });
+      s.handlers['codex.signInStatus'] = () => {
+        throw new RpcFail('DISCONNECTED');
+      };
+    },
+  });
+  const machine = env.app.machines.get(M1)!;
+  render(CodexAccountPanel, { context: env.context, props: { machine, action: 'login' } });
+  const button = await screen.findByText('Use device code');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    await fireEvent.click(button);
+    await vi.advanceTimersByTimeAsync(1500);
+    machine.status = 'unreachable';
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1501);
+    expect(screen.getByText('ABCD-1234')).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(screen.queryByText('ABCD-1234')).toBeNull();
+    expect(screen.getByText('Sign-in expired. Start again.')).toBeTruthy();
+    const calls = env.remote.calls('codex.signInStatus').length;
+    expect(calls).toBeGreaterThan(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.remote.calls('codex.signInStatus')).toHaveLength(calls);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('cancels the challenge on a non-transient poll failure', async () => {
   const attempt = crypto.randomUUID();
   const env = await setup((s) => {

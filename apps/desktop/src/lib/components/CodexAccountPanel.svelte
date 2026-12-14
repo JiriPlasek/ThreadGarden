@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import {
+    CODEX_LOGIN_LIFETIME_MS,
     CodexChallengeSchema,
     type CodexAccount,
     type CodexChallenge,
@@ -30,6 +31,7 @@
   let mode = $state<'account' | 'login' | 'logout' | 'key'>('account');
   let disposed = false;
   let pollTimer: ReturnType<typeof setTimeout>;
+  let expiryTimer: ReturnType<typeof setTimeout>;
   const account = $derived(reading?.account);
   const windows = $derived(
     listedWindows(
@@ -41,10 +43,14 @@
       )?.windows ?? [],
     ),
   );
-  const cancel = (attempt = challenge?.attempt) => {
+  const clearChallenge = () => {
     clearTimeout(pollTimer);
+    clearTimeout(expiryTimer);
     note = '';
     challenge = undefined;
+  };
+  const cancel = (attempt = challenge?.attempt) => {
+    clearChallenge();
     if (attempt) quietly(client.request('codex.signInCancel', { attempt }));
   };
   const run = async (work: () => Promise<void>) => {
@@ -82,8 +88,30 @@
       await client.request('codex.signInCancel', {});
       await refresh();
     });
+  // A service restart or a later attempt can evict a completed result. An unchanged
+  // account from before a replacement attempt does not prove that sign-in succeeded.
+  const reconcile = (message: string) =>
+    run(async () => {
+      const previous = account;
+      await refresh();
+      if (
+        account?.kind === 'login' &&
+        (previous?.kind !== 'login' || previous.email !== account.email)
+      ) {
+        mode = 'account';
+        note = 'Signed in.';
+      } else error = message;
+    });
+  const expire = (attempt: string) => {
+    if (disposed || challenge?.attempt !== attempt) return;
+    clearChallenge();
+    const message = 'Sign-in expired. Start again.';
+    if (machine.status === 'on') void reconcile(message);
+    else error = message;
+  };
   const poll = (attempt: string, delay = 1500) => {
     pollTimer = setTimeout(async () => {
+      if (disposed || challenge?.attempt !== attempt) return;
       try {
         const { status } = await client.request('codex.signInStatus', { attempt });
         if (disposed || challenge?.attempt !== attempt) return;
@@ -92,9 +120,9 @@
           poll(attempt);
           return;
         }
-        challenge = undefined;
+        clearChallenge();
         if (status === 'success') await run(() => done(true));
-        else error = 'Sign-in failed or expired. Start again.';
+        else await reconcile('Sign-in failed or expired. Start again.');
       } catch (e) {
         if (disposed || challenge?.attempt !== attempt) return;
         if (e instanceof RequestError && (e.code === 'DISCONNECTED' || e.code === 'TIMEOUT')) {
@@ -109,6 +137,7 @@
   };
   const begin = (method: 'browser' | 'device') =>
     run(async () => {
+      const deadline = Date.now() + CODEX_LOGIN_LIFETIME_MS;
       const result = await client.request('codex.signIn', { method });
       if (
         !CodexChallengeSchema.safeParse(result).success ||
@@ -124,6 +153,8 @@
         return;
       }
       challenge = result;
+      // The poll itself can be waiting on a half-open connection at expiry.
+      expiryTimer = setTimeout(() => expire(result.attempt), Math.max(0, deadline - Date.now()));
       poll(result.attempt);
     });
   const openLink = async () => {

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { UsageAccountSchema } from './usage.js';
 
 export const CODEX_LOGIN_CAPABILITY = 'codex-login';
+export const CODEX_LOGIN_LIFETIME_MS = 15 * 60_000;
 export const CODEX_LOGIN_ERRORS = {
   busy: 'LOGIN_BUSY',
   missing: 'CODEX_MISSING',

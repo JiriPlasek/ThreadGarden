@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   CODEX_LOGIN_ERRORS,
+  CODEX_LOGIN_LIFETIME_MS,
   CodexChallengeSchema,
   type CodexAccount,
   type CodexChallenge,
@@ -63,7 +64,7 @@ export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
     prune();
     outcomes.set(attempt.id, {
       status: success ? 'success' : 'failed',
-      expires: Date.now() + 60_000,
+      expires: Date.now() + CODEX_LOGIN_LIFETIME_MS,
     });
     if (outcomes.size > 8) outcomes.delete(outcomes.keys().next().value!);
     attempt.client.close();
@@ -154,7 +155,7 @@ export const registerCodexLoginHandlers = (router: Router, deps: LoginDeps) => {
         });
         const timer = setTimeout(() => {
           if (active?.id === id) cancel(active);
-        }, 15 * 60_000);
+        }, CODEX_LOGIN_LIFETIME_MS);
         timer.unref();
         const attempt = { id, client, timer, loginId: '' };
         active = attempt;

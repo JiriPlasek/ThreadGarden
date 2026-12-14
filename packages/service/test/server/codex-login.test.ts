@@ -149,7 +149,11 @@ it('preserves a completed result across subsequent attempts until expiry', async
     expect(await call('signInStatus', { attempt })).toMatchObject({
       result: { status: 'success' },
     });
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(15 * 60_000 - 1);
+    expect(await call('signInStatus', { attempt })).toMatchObject({
+      result: { status: 'success' },
+    });
+    vi.advanceTimersByTime(1);
     expect(await call('signInStatus', { attempt })).toMatchObject({ result: { status: 'failed' } });
   } finally {
     vi.useRealTimers();
