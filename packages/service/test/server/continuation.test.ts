@@ -970,6 +970,9 @@ it('runs a team on a paired conversation from a remote client and passes the fin
     running: true,
     current: 'claude',
   });
+  expect(await ok('sessions.list', { place: { kind: 'all' }, limit: 20 })).toMatchObject({
+    items: [{ sessionId: target, status: 'working' }],
+  });
   finish(source, 'Confirmed by Claude.');
   await eventually(
     async () => !(await ok<{ running: boolean }>('chat.teamStatus', { sessionId: target })).running,
