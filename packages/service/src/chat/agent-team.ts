@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { quoteForClaude } from './agent-context.js';
+import { CLAUDE_QUOTING_NOTE, quoteForClaude } from './agent-context.js';
 import type { LiveSession } from './live-session.js';
 import type { Params, Result } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
@@ -47,7 +47,9 @@ function prompt(
   const agent = run.current;
   const peer = name(other(agent));
   // A peer's request is quoted context. Claude Code expands file mentions even in text blocks.
-  const quoted = (text: string) => (agent === 'claude' ? quoteForClaude(text) : text);
+  const quote = generated && agent === 'claude';
+  const original = quote ? quoteForClaude(request.text) : request.text;
+  const message = quote ? quoteForClaude(task) : task;
   const role = (agent === 'claude' ? request.claudeRole : request.codexRole)?.trim();
   return [
     `[Threadgarden team · ${name(agent)} · round ${run.round}]`,
@@ -56,11 +58,12 @@ function prompt(
     canDelegate
       ? `To ask ${peer} to do something, end your answer with a single line "@${peer} <specific request>". Only delegate within the user's task. Otherwise finish normally.`
       : 'Complete your part now. No further delegation is available for this turn.',
+    ...(original !== request.text || message !== task ? [CLAUDE_QUOTING_NOTE] : []),
     ...(generated
-      ? [`Original user request: ${escapeMarker(quoted(request.text))}`, 'Threadgarden handoff']
+      ? [`Original user request: ${escapeMarker(original)}`, 'Threadgarden handoff']
       : []),
     '[/Threadgarden team]',
-    generated ? quoted(task) : task,
+    message,
   ].join('\n');
 }
 

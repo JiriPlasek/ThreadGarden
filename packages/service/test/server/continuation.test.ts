@@ -1110,8 +1110,20 @@ const startPeerTurn = async () => {
   const claude = adapter.lastSession();
   expect(promptOf(claude)).toContain('review this');
   expect(codex.sent).toHaveLength(0);
-  return { target, codex, claude };
+  return { source, target, codex, claude };
 };
+
+it('only lets the coordinator deliver a team turn to the inactive peer', async () => {
+  const { source, target, claude } = await startPeerTurn();
+  const stale = { sessionId: source, text: 'Old tab', team: true };
+  expect((await call('chat.send', stale)).error?.code).toBe('TEAM_BUSY');
+  claude.emit(turnResult('done'));
+  await eventually(
+    async () => !(await ok<{ running: boolean }>('chat.teamStatus', { sessionId: target })).running,
+  );
+  expect((await call('chat.send', stale)).error?.code).toBe('INACTIVE_AGENT');
+  expect(claude.sent).toHaveLength(1);
+});
 
 it('holds a scheduled send on the reserved idle partner until the team finishes', async () => {
   const { target, codex, claude } = await startPeerTurn();

@@ -78,12 +78,20 @@ describe('agent team', () => {
   });
   it('quotes transferred file mentions for Claude while preserving the original prompt', async () => {
     const { team, turns, count, done } = setup();
-    await team.send({ ...request, mode: 'delegate', text: '@Codex review @original.txt' });
+    await team.send({
+      ...request,
+      mode: 'delegate',
+      text: '@Codex review @original.txt for me@example.test',
+    });
     expect(turns[0]?.text).toContain('@original.txt');
-    turns[0]?.finish('@Claude compare @peer.txt');
+    expect(turns[0]?.text).not.toContain('ASCII at sign');
+    turns[0]?.finish('@Claude compare @peer.txt in /srv/app@v2');
     await count(2);
     expect(turns[1]?.text).toContain('＠original.txt');
     expect(turns[1]?.text).toContain('＠peer.txt');
+    expect(turns[1]?.text).toContain('ASCII at sign');
+    expect(turns[1]?.text).toContain('me@example.test');
+    expect(turns[1]?.text).toContain('/srv/app@v2');
     turns[1]?.finish('Done');
     await done();
   });

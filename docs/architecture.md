@@ -1590,6 +1590,11 @@ automatic follow-ups. In lead mode the peer joins only when asked. Once invited,
 either agent can hand the task back within the round limit. Both-answer mode
 always schedules the first two turns unless interrupted.
 
+The first recipient gets the user's direct prompt unchanged. For a handoff to
+Claude, the copy of the original request and the peer's suggested task are quoted
+like switched history. The header explains the substitutions when used. Only
+the team coordinator can send to the inactive agent during a reserved turn.
+
 The machine hosting the pair advertises `agent-team`. It owns the run, so a
 phone disconnect does not abandon the second turn. A run reserves both session
 IDs. The service hands the workspace to one agent at a time, waiting for the
