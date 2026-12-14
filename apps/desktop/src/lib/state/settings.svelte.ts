@@ -37,6 +37,7 @@ export const WRAP_KEY = 'files.wrap';
 export const SIDE_PANEL_KEY = 'sidePanel.width';
 /** `uiState` key of "Format files on save". */
 export const FORMAT_ON_SAVE_KEY = 'files.formatOnSave';
+export const AGENT_TEAM_KEY = 'experimental.agentTeam';
 /** `uiState` key of "Show blame on the current line". */
 export const BLAME_INLINE_KEY = 'files.blameInline';
 /** `uiState` key of the file tab's Blame toggle (the gutter), for the whole app. */
@@ -112,6 +113,7 @@ export class SettingsState {
    * (spec "Format on save"); on until turned off. Remembered in `uiState`.
    */
   formatOnSave = $state(true);
+  agentTeam = $state(false);
   /** Blame at the end of the cursor's line in the file editor; on until turned off. */
   blameInline = $state(true);
   /** The file editor's blame gutter (the Blame toggle), in every file tab. */
@@ -174,6 +176,12 @@ export class SettingsState {
     if (!this.api) return;
     this.value = { ...settingsDefaults, ...(await this.api.request('settings.set', patch)) };
     cacheAppearance(this.value);
+  };
+
+  setAgentTeam = async (on: boolean): Promise<void> => {
+    if (on === this.agentTeam || !this.api) return;
+    await this.api.request('uiState.set', { key: AGENT_TEAM_KEY, value: on });
+    this.agentTeam = on;
   };
 
   restoreColumns = async (): Promise<void> => {
@@ -247,7 +255,7 @@ export class SettingsState {
   private restoreFiles = async (): Promise<void> => {
     if (!this.api) return;
     try {
-      const [open, hidden, wrap, format, blameInline, blameGutter, git, history, processes] =
+      const [open, hidden, wrap, format, blameInline, blameGutter, git, history, processes, team] =
         await Promise.all([
           this.api.request('uiState.get', { key: FILES_KEY }),
           this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
@@ -258,6 +266,7 @@ export class SettingsState {
           this.api.request('uiState.get', { key: GIT_KEY }),
           this.api.request('uiState.get', { key: GIT_HISTORY_KEY }),
           this.api.request('uiState.get', { key: PROCESSES_KEY }),
+          this.api.request('uiState.get', { key: AGENT_TEAM_KEY }),
         ]);
       // One panel at a time: Activity wins a tie (it was there first), then Files.
       if (open.value === true && !this.activityOpen) this.filesOpen = true;
@@ -265,6 +274,7 @@ export class SettingsState {
       if (processes.value === true && !this.activityOpen && !this.filesOpen && !this.gitOpen) {
         this.processesOpen = true;
       }
+      this.agentTeam = team.value === true;
       if (typeof history.value === 'boolean') this.gitHistoryOpen = history.value;
       if (typeof hidden.value === 'boolean') this.showHiddenFiles = hidden.value;
       if (typeof wrap.value === 'boolean') this.wrapLines = wrap.value;

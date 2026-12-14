@@ -1600,6 +1600,43 @@ included, so only messages of turns that ended without an error (a stopped
 turn too) offer it;
 a fork of the whole chat while a turn runs stops at the newest finished turn.
 
+## Experimental Claude and Codex teams
+
+Enable **Claude and Codex together** in Settings under Agents on desktop or
+This phone on mobile. This preference starts off on each device. Switch agents
+once in a chat to pair its two native sessions. The team selector then offers
+solo, both answer, by mention, or a lead who can delegate. Start a message
+with `@Claude`, `@Codex` or `@both` to override the initial recipient. In mention
+mode an unaddressed message goes to the active provider and there are no
+automatic follow-ups. In lead mode the peer joins only when asked. Once invited,
+either agent can hand the task back within the round limit. Both-answer mode
+always schedules the first two turns unless interrupted.
+
+The first recipient gets the user's direct prompt unchanged. For a handoff to
+Claude, the copy of the original request and the peer's suggested task are quoted
+like switched history. The header explains the substitutions when used. Only
+the team coordinator can send to the inactive agent during a reserved turn.
+
+The machine hosting the pair advertises `agent-team`. It owns the run, so a
+phone disconnect does not abandon the second turn. A run reserves both session
+IDs. The service hands the workspace to one agent at a time, waiting for the
+turn and tracked background agents to finish. This coordinates turns within
+the pair. Other chats, external editors and detached shell processes can
+still change files. Both providers see the same working folder and receive
+the paired conversation's incremental history, including trimmed tool calls
+and results. Both accounts can incur usage. Each retains its own permissions.
+
+A role entered in the team controls supplements the provider's repository
+instructions for this run. For example, assign implementation to Claude and
+review to Codex. In both-answer and lead modes a final line such as
+`@Codex review the changes for missing tests` requests another turn. Only a
+final line from the top-level assistant addressed to its peer can trigger
+a handoff. A round permits at most one turn per provider. The default is
+three rounds and the service enforces a maximum of ten. Individual Stop
+excludes that member for the rest of the run. Stop all cancels pending
+handoffs and interrupts the current member. A failed turn ends the run.
+Runs live in memory and do not restart with the service.
+
 ## Files in a chat
 
 A chat's project files, in the chat (protocol 17, `files` capability). Design:

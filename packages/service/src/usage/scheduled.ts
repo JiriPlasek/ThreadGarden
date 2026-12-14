@@ -556,6 +556,8 @@ export class ScheduledSends {
     } catch (err) {
       if (this.inFlight.get(r.session_id) === out) this.inFlight.delete(r.session_id);
       if (!this.disposed) {
+        // A team may have reserved the chat while its history was loading.
+        if (err instanceof ServiceError && err.code === 'TEAM_BUSY') out.yielded = true;
         // A withdrawn one has no row left, so it fails nowhere.
         this.deps.raw
           .prepare('UPDATE scheduled_sends SET state = ?, error = ? WHERE id = ?')

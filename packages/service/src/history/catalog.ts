@@ -2,7 +2,9 @@ import {
   STABLE_ORDER,
   compareChats,
   compareChatsByStatus,
+  hasTeamHeader,
   messagePreview,
+  withoutTeamInstructions,
   sidebarTime,
   type Bucket,
   type ChatStatus,
@@ -39,7 +41,13 @@ export const UNTITLED_TITLE = 'Untitled chat';
 
 const clean = (s: string | null | undefined): string => (s ?? '').trim();
 
-/** Non-custom titles are whitespace-collapsed and cut to 80 chars; a custom title is kept as typed. */
+/** Hide generated handoffs and native previews truncated before the team header closes. */
+const visible = (text: string | null | undefined) => {
+  const cleaned = withoutTeamInstructions(clean(text));
+  return hasTeamHeader(cleaned) || cleaned.startsWith('[Threadgarden] ') ? '' : cleaned;
+};
+
+/** Collapse whitespace and limit non-custom titles to 80 characters. */
 const short = (s: string): string => s.replace(/\s+/g, ' ').slice(0, FIRST_PROMPT_MAX);
 
 /**
@@ -56,13 +64,13 @@ const short = (s: string): string => s.replace(/\s+/g, ' ').slice(0, FIRST_PROMP
 export const titleFor = (s: TitleParts): string => {
   const custom = clean(s.customTitle);
   if (custom) return custom;
-  const prompt = short(messagePreview(clean(s.firstPrompt)));
-  const summary = short(messagePreview(clean(s.summary)));
+  const prompt = short(messagePreview(visible(s.firstPrompt)));
+  const summary = short(messagePreview(visible(s.summary)));
   for (const t of [s.generatedTitle, s.sdkTitle]) {
-    const title = short(clean(t));
+    const title = short(visible(t));
     if (title) return title;
   }
-  const auto = short(clean(s.autoTitle));
+  const auto = short(visible(s.autoTitle));
   if (summary && summary !== prompt && !auto) return summary;
   return auto || prompt || UNTITLED_TITLE;
 };
@@ -263,7 +271,7 @@ const isRunning = (s: ChatSummary): boolean =>
 
 const PREVIEW_MAX = 140;
 const previewOf = (r: SessionRow): string =>
-  messagePreview(clean(r.firstPrompt) || clean(r.summary))
+  messagePreview(visible(r.firstPrompt) || visible(r.summary))
     .replace(/\s+/g, ' ')
     .slice(0, PREVIEW_MAX);
 
@@ -664,9 +672,17 @@ export class Catalog {
    */
   private overlay(turns: Turns, includeInactive = false): Map<string, Entry> {
     const inactive = new Set(includeInactive ? [] : this.db.inactiveAgents());
-    const owned = this.live
-      .list()
-      .filter((l) => !this.isAway(l.sessionId) && !inactive.has(l.sessionId));
+    const sessions = this.live.list().filter((l) => !this.isAway(l.sessionId));
+    const owned = sessions.filter((l) => !inactive.has(l.sessionId));
+    for (const peer of sessions) {
+      if (!inactive.has(peer.sessionId) || !peer.live || !BUSY.has(peer.status)) continue;
+      const activeId = this.db.agentPair(peer.sessionId)?.activeId;
+      if (!activeId || this.isAway(activeId)) continue;
+      const slot = owned.findIndex((l) => l.sessionId === activeId);
+      const entry = { ...peer, sessionId: activeId };
+      if (slot < 0) owned.push(entry);
+      else if (owned[slot]?.status !== 'needsYou') owned[slot] = entry;
+    }
     const liveIds = new Set(owned.filter((l) => l.live).map((l) => l.sessionId));
     // Only sessions with an id can be listed (and opened); the rest are visible via the poller.
     const ext = this.externals().flatMap((e) =>

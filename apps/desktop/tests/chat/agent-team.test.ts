@@ -1,0 +1,196 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
+import { expect, it } from 'vitest';
+import ChatView from '../../src/lib/components/chat/ChatView.svelte';
+import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { AgentTeam } from '../../src/lib/state/agent-team.svelte';
+import { AGENT_TEAM_KEY } from '../../src/lib/state/settings.svelte';
+import { withoutTeamInstructions } from '@threadgarden/protocol';
+import { SCOPE_CONTEXT } from '../../src/lib/state/context';
+import { advertise, LOCAL, M1, setup, setupTwoMachines, summary } from '../layout/harness';
+import { bashRequest, fill } from '../interaction/helpers';
+import type { FakeServer } from '../service/fake-ws';
+
+const peer = 'codex-peer';
+const configure = (server: FakeServer): void => {
+  advertise(server, 'agent-team');
+  let running = false;
+  Object.assign(server.handlers, {
+    'chat.open': (p: { sessionId: string }) => ({
+      summary: summary(p.sessionId, {
+        live: true,
+        status: 'idle',
+        totalTokens: p.sessionId === peer ? 2600 : 1400,
+        agentPair: { peerId: p.sessionId === peer ? 'a' : peer, activeId: 'a' },
+      }),
+      header: {},
+      items: [],
+      hasMore: false,
+      seq: 1,
+    }),
+    'chat.send': () => ({ queued: false }),
+    'chat.teamSend': () => {
+      running = true;
+      return {};
+    },
+    'chat.teamStatus': () => (running ? { running, current: 'codex', round: 2 } : { running }),
+    'chat.teamStop': (p: { agent?: string }) => {
+      if (!p.agent) running = false;
+      return {};
+    },
+    'chat.respond': () => ({}),
+    'chat.commands': () => [],
+    'files.suggest': () => [],
+  });
+};
+
+const open = async (enabled = true) => {
+  const env = await setup(configure);
+  env.app.settings.agentTeam = enabled;
+  env.app.tabs.openTab('a');
+  render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: 'a' } }, context: env.context });
+  await waitFor(() => expect(env.app.chats.get('a')?.loaded).toBe(true));
+  await waitFor(() => expect(env.app.chats.get('a')?.peer?.loaded).toBe(true));
+  return env;
+};
+
+const mode = () => screen.findByRole('combobox', { name: 'Team' });
+const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+
+it('does not discard a slow status reply when the next poll is due', async () => {
+  const { client, server } = await setup();
+  const team = new AgentTeam();
+  server.silent.add('chat.teamStatus');
+  team.poll(client, 'a');
+  team.poll(client, 'a');
+  expect(server.calls('chat.teamStatus')).toHaveLength(1);
+  const first = server.calls('chat.teamStatus')[0]!;
+  server.live!.deliver({ id: first.id, result: { running: true, current: 'codex' } });
+  await waitFor(() => expect(team.status.current).toBe('codex'));
+  team.poll(client, 'a');
+  const second = server.calls('chat.teamStatus')[1]!;
+  const explicit = team.refresh(client, 'a');
+  const latest = server.calls('chat.teamStatus')[2]!;
+  server.live!.deliver({ id: latest.id, result: { running: false } });
+  await explicit;
+  server.live!.deliver({ id: second.id, result: { running: true } });
+  await Promise.resolve();
+  expect(team.status.running).toBe(false);
+});
+
+it('keeps teams opt-in on this device and uses the ordinary send path by default', async () => {
+  const env = await open(false);
+  expect(screen.queryByRole('combobox', { name: 'Team' })).toBeNull();
+  await fill(message(), 'Solo task');
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() => expect(env.server.calls('chat.send')).toHaveLength(1));
+  expect(env.server.calls('chat.teamSend')).toHaveLength(0);
+});
+
+it('saves the experiment in the device UI settings', async () => {
+  const env = await setup();
+  render(SettingsDialog, { context: env.context });
+  env.app.interaction.settingsOpen = true;
+  const dialog = within(await screen.findByRole('dialog', { name: /settings/i }));
+  await userEvent.click(dialog.getByRole('tab', { name: 'Agents' }));
+  const box = dialog.getByRole('checkbox', {
+    name: /Claude and Codex together/,
+  }) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  await userEvent.click(box);
+  expect(env.app.settings.agentTeam).toBe(false);
+  await userEvent.click(dialog.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(env.app.settings.agentTeam).toBe(true));
+  expect(env.server.calls('uiState.set').map((c) => c.params)).toContainEqual({
+    key: AGENT_TEAM_KEY,
+    value: true,
+  });
+  expect(env.server.calls('settings.set')).toHaveLength(0);
+});
+
+it('sends bounded delegation with roles, shows individual usage, and supports individual and team stop', async () => {
+  const env = await open();
+  await userEvent.selectOptions(await mode(), 'delegate');
+  await userEvent.click(screen.getByText(/Roles.*rounds max/));
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Max rounds' }), '5');
+  await userEvent.type(screen.getByRole('textbox', { name: 'Codex role' }), 'Review changes');
+  expect(screen.getByText('2.6k tokens')).toBeTruthy();
+  expect(screen.getByText('1.4k tokens')).toBeTruthy();
+  await fill(message(), 'Build a calculator');
+  await userEvent.keyboard('{Enter}');
+  await screen.findByText('Team · Round 2');
+  expect(env.server.calls('chat.teamSend')[0]?.params).toEqual({
+    sessionId: 'a',
+    text: 'Build a calculator',
+    mode: 'delegate',
+    rounds: 5,
+    codexRole: 'Review changes',
+  });
+  expect(env.server.calls('chat.send')).toHaveLength(0);
+  await userEvent.click(screen.getByRole('button', { name: 'Stop Claude' }));
+  await waitFor(() =>
+    expect(env.server.calls('chat.teamStop')[0]?.params).toEqual({
+      sessionId: 'a',
+      agent: 'claude',
+    }),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Stop all' }));
+  await mode();
+  expect(env.server.calls('chat.teamStop')[1]?.params).toEqual({ sessionId: 'a' });
+});
+
+it('sends a mention to the paired machine and routes a peer permission to its native session', async () => {
+  const env = await setupTwoMachines({ configureRemote: configure });
+  const scope = env.app.scopes.get(M1)!;
+  env.app.settings.agentTeam = true;
+  env.app.tabs.openTab({ machineId: M1, sessionId: 'a' });
+  env.context.set(SCOPE_CONTEXT, scope);
+  render(ChatView, { props: { ref: { machineId: M1, sessionId: 'a' } }, context: env.context });
+  await waitFor(() => expect(scope.chats.get('a')?.loaded).toBe(true));
+  await waitFor(() => expect(scope.chats.get('a')?.peer?.loaded).toBe(true));
+  await userEvent.selectOptions(await mode(), 'mentions');
+  await fill(message(), '@Codex review this');
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() =>
+    expect(env.remote.calls('chat.teamSend')[0]?.params).toMatchObject({
+      mode: 'mentions',
+      text: '@Codex review this',
+    }),
+  );
+  expect(env.server.calls('chat.teamSend')).toHaveLength(0);
+  env.remote.push('chat.items', { sessionId: peer, seq: 2, items: [bashRequest()] });
+  await screen.findByText('Codex needs your answer');
+  await userEvent.click(screen.getByRole('button', { name: 'Allow' }));
+  await waitFor(() =>
+    expect(env.remote.calls('chat.respond')[0]?.params).toMatchObject({
+      sessionId: peer,
+      requestId: 'r1',
+      decision: 'allow',
+    }),
+  );
+});
+
+it('keeps the draft when the peer cannot resume', async () => {
+  const env = await open();
+  env.app.chats.get(peer)!.status = 'history';
+  env.server.handlers['chat.resumeCheck'] = () => ({
+    status: 'blocked',
+    reason: 'Open in terminal',
+    recentlyModified: false,
+  });
+  await userEvent.selectOptions(await mode(), 'both');
+  await fill(message(), 'Check this');
+  await userEvent.keyboard('{Enter}');
+  await screen.findByText(/Codex cannot resume/);
+  expect(message().textContent).toContain('Check this');
+  expect(env.server.calls('chat.teamSend')).toHaveLength(0);
+});
+
+it('removes a complete team instruction envelope only at the start of a message', () => {
+  const prefix = '[Threadgarden team · Codex · round 2]\nrole\n[/Threadgarden team]\n';
+  expect(withoutTeamInstructions(prefix + 'Hello')).toBe('Hello');
+  const generated = prefix.replace('role', 'task with\nmany lines\nThreadgarden handoff');
+  expect(withoutTeamInstructions(generated + 'Review it')).toBe('[Threadgarden] Review it');
+  expect(withoutTeamInstructions('Quote: ' + prefix)).toBe('Quote: ' + prefix);
+  expect(withoutTeamInstructions(prefix.split('[/')[0]!)).toBe(prefix.split('[/')[0]!);
+});

@@ -37,6 +37,7 @@
  */
 import {
   imageTagNumbers,
+  withoutTeamInstructions,
   taskNotificationFields,
   type ChatItem,
   type ChatStatus,
@@ -602,7 +603,7 @@ export class Normalizer {
     return {
       kind: 'user',
       id,
-      text: withoutAgentContext(text),
+      text: withoutTeamInstructions(withoutAgentContext(text)),
       ...(images.length > 0 ? { images } : {}),
       // History saved without a timestamp has no known time (live: when it was pushed).
       ...(Number.isNaN(parsed) ? (this.turnEnds ? {} : { ts: this.now() }) : { ts: parsed }),

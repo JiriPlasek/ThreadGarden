@@ -83,3 +83,38 @@ describe('titleFor', () => {
     expect(titleFor({ autoTitle: long }).length).toBeLessThanOrEqual(80);
   });
 });
+
+it('preserves ordinary titles that begin with the team prefix', () => {
+  const text = '[Threadgarden team meeting] Review login';
+  expect(titleFor({ firstPrompt: text })).toBe(text);
+  expect(titleFor({ summary: text })).toBe(text);
+});
+
+it('keeps team instructions out of titles even for truncated native prompts', () => {
+  const prefix = '[Threadgarden team \u00B7 Codex \u00B7 round 1]\nRole: reviewer';
+  expect(titleFor({ firstPrompt: prefix + '\n[/Threadgarden team]\nReview login' })).toBe(
+    'Review login',
+  );
+  expect(
+    titleFor({ firstPrompt: prefix, summary: prefix, sdkTitle: prefix, autoTitle: 'My project' }),
+  ).toBe('My project');
+});
+
+it('reads team prompts in the flattened form the Claude SDK stores', () => {
+  // The SDK turns every newline into a space and cuts the first prompt at 200 characters.
+  const native = (raw: string) => {
+    const flat = raw.replaceAll('\n', ' ').trim();
+    return flat.length > 200 ? flat.slice(0, 200).trim() + '\u2026' : flat;
+  };
+  const header = '[Threadgarden team \u00B7 Claude \u00B7 round 1]\nRole: reviewer';
+  expect(titleFor({ firstPrompt: native(header + '\n[/Threadgarden team]\nReview login') })).toBe(
+    'Review login',
+  );
+  const long = header + '\n' + 'Work with Codex. '.repeat(20) + '\n[/Threadgarden team]\nReview';
+  expect(titleFor({ firstPrompt: native(long), autoTitle: 'My project' })).toBe('My project');
+  const handoff = header + '\nThreadgarden handoff\n[/Threadgarden team]\nCheck the tests';
+  expect(titleFor({ firstPrompt: native(handoff), autoTitle: 'My project' })).toBe('My project');
+  expect(titleFor({ firstPrompt: '[Threadgarden team meeting] Review login' })).toBe(
+    '[Threadgarden team meeting] Review login',
+  );
+});

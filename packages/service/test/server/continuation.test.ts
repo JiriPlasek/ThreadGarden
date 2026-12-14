@@ -1032,3 +1032,138 @@ it('once the target runs, a later failure neither fails the request nor breaks a
   });
   expect(opened.continuationLinks.to).toEqual([target]);
 });
+
+it('runs a team on a paired conversation from a remote client and passes the finished reply to its peer', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const result = await svc!.router.dispatch(
+    {
+      id: 9,
+      method: 'chat.teamSend',
+      params: { sessionId: target, mode: 'both', rounds: 1, text: 'Check the redirect' },
+    },
+    { clientId: 'phone', origin: 'remote', deviceId: 'phone' },
+  );
+  expect(result).toMatchObject({ result: {} });
+  expect(promptOf(adapter.lastSession())).toContain('Check the redirect');
+  expect((await call('chat.send', { sessionId: source, text: 'race' })).error?.code).toBe(
+    'TEAM_BUSY',
+  );
+  expect(
+    (await call('chat.switchAgent', { sessionId: target, targetSessionId: source })).error?.code,
+  ).toBe('TEAM_BUSY');
+  const finish = (sessionId: string, text: string) => {
+    adapter.lastSession().emit(
+      sdk({
+        type: 'assistant',
+        uuid: randomUUID(),
+        session_id: sessionId,
+        message: { role: 'assistant', content: [{ type: 'text', text }] },
+      }),
+    );
+    adapter.lastSession().emit(
+      sdk({
+        type: 'result',
+        subtype: 'success',
+        uuid: randomUUID(),
+        session_id: sessionId,
+        is_error: false,
+        duration_ms: 2,
+        total_cost_usd: 0,
+      }),
+    );
+  };
+  finish(target, 'Codex checked the redirect.');
+  await eventually(async () => adapter.started.length === 2);
+  expect(promptOf(adapter.lastSession())).toContain('Codex checked the redirect.');
+  expect(promptOf(adapter.lastSession())).not.toContain('Threadgarden team \u00B7 Codex');
+  expect(await ok('chat.teamStatus', { sessionId: source })).toMatchObject({
+    running: true,
+    current: 'claude',
+  });
+  expect(await ok('sessions.list', { place: { kind: 'all' }, limit: 20 })).toMatchObject({
+    items: [{ sessionId: target, status: 'working' }],
+  });
+  finish(source, 'Confirmed by Claude.');
+  await eventually(
+    async () => !(await ok<{ running: boolean }>('chat.teamStatus', { sessionId: target })).running,
+  );
+  expect(await ok('chat.teamStatus', { sessionId: target })).toEqual({ running: false });
+});
+
+const startPeerTurn = async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const codex = adapter.lastSession();
+  await ok('chat.teamSend', {
+    sessionId: target,
+    mode: 'delegate',
+    rounds: 1,
+    text: '@Claude review this',
+  });
+  const claude = adapter.lastSession();
+  expect(promptOf(claude)).toContain('review this');
+  expect(codex.sent).toHaveLength(0);
+  return { source, target, codex, claude };
+};
+
+it('only lets the coordinator deliver a team turn to the inactive peer', async () => {
+  const { source, target, claude } = await startPeerTurn();
+  const stale = { sessionId: source, text: 'Old tab', team: true };
+  expect((await call('chat.send', stale)).error?.code).toBe('TEAM_BUSY');
+  claude.emit(turnResult('done'));
+  await eventually(
+    async () => !(await ok<{ running: boolean }>('chat.teamStatus', { sessionId: target })).running,
+  );
+  expect((await call('chat.send', stale)).error?.code).toBe('INACTIVE_AGENT');
+  expect(claude.sent).toHaveLength(1);
+});
+
+it('holds a scheduled send on the reserved idle partner until the team finishes', async () => {
+  const { target, codex, claude } = await startPeerTurn();
+  const pending = async () =>
+    (await ok<{ items: unknown[] }>('scheduled.list', { sessionId: target })).items;
+  // create returns the row immediately after checking due sends. If the busy guard
+  // is missing, it already says "sending" before TEAM_BUSY puts it back to pending.
+  const created = await ok('scheduled.create', {
+    sessionId: target,
+    text: 'Follow up',
+    sendAt: Date.now(),
+  });
+  expect(created).toMatchObject({ state: 'pending' });
+  await settle();
+  expect(await pending()).toMatchObject([{ state: 'pending' }]);
+  expect(codex.sent).toHaveLength(0);
+  claude.emit(turnResult('done'));
+  await eventually(() => codex.sent.length === 1);
+  expect(promptOf(codex)).toContain('Follow up');
+  codex.emit(turnResult('done'));
+  await eventually(async () => (await pending()).length === 0);
+});
+
+it.each(['chat.interrupt', 'chat.end'])(
+  '%s on the idle partner stops the working agent',
+  async (method) => {
+    const { target, codex, claude } = await startPeerTurn();
+    await ok(method, { sessionId: target });
+    expect(claude.interrupted).toBe(1);
+    // Allow a reply poll while the interrupted provider is still working.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await ok('chat.teamStatus', { sessionId: target })).toMatchObject({ running: true });
+    claude.emit(turnResult('stopped'));
+    await eventually(
+      async () =>
+        !(await ok<{ running: boolean }>('chat.teamStatus', { sessionId: target })).running,
+    );
+    expect(codex.sent).toHaveLength(0);
+    expect(codex.closed).toBe(method === 'chat.end');
+  },
+);

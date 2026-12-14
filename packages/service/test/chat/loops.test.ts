@@ -12,6 +12,7 @@ import {
 } from '../../src/chat/loops.js';
 import { WAKE_GRACE_MS } from '../../src/chat/schedule.js';
 import { realTimers } from '../../src/chat/live-session.js';
+import { ServiceError } from '../../src/errors.js';
 import { openDb, type Db } from '../../src/history/db.js';
 
 const MIN = 60_000;
@@ -607,6 +608,27 @@ describe('Loops', () => {
       expect(r.live.size).toBe(0);
     });
 
+    it('does not charge a retry if a team takes the chat before handoff', async () => {
+      const r = await restart((f) => {
+        f.wake('a', T0 + 10 * MIN);
+        f.ends('a', { own: true });
+      }, MIN);
+      let release!: () => void;
+      r.gates.set('a', new Promise((done) => (release = done)));
+      await pass(9 * MIN);
+      r.busy.add('a');
+      r.failing.set('a', new ServiceError('TEAM_BUSY', 'Reserved'));
+      release();
+      await pass(0);
+      expect(r.errors).toEqual([]);
+      expect(db.raw.prepare('SELECT tries FROM chat_loops').get()).toMatchObject({ tries: 0 });
+      r.busy.delete('a');
+      r.failing.clear();
+      r.loops.check();
+      await pass(0);
+      expect(r.sent).toEqual(['a: ' + LOOP]);
+    });
+
     it('while its prompt is on the way: it is withdrawn', async () => {
       const r = await restart((f) => {
         f.wake('a', T0 + 10 * MIN);
@@ -803,6 +825,23 @@ describe('Loops', () => {
       await pass(0);
       expect(r.sent).toEqual([`a: ${LOOP}`]);
       expect(r.loops.waiting()).toBe(false);
+    });
+
+    it('preserves a loop when a team holds its chat past the retry window', async () => {
+      const r = await restart(
+        (f) => f.wake('a', T0 + 10 * MIN),
+        HOUR,
+        (n) => n.failing.set('a', new ServiceError('TEAM_BUSY', 'Reserved')),
+      );
+      await pass(RESUME_GIVE_UP_MS);
+      r.loops.tick();
+      await pass(0);
+      expect(r.loops.waiting()).toBe(true);
+      expect(r.errors).toEqual([]);
+      r.failing.clear();
+      r.loops.tick();
+      await pass(0);
+      expect(r.sent).toEqual(['a: ' + LOOP]);
     });
 
     it('is given up in the end', async () => {

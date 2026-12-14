@@ -113,6 +113,7 @@ export const dirtyCategories = (
     savedFormatOnSave: boolean;
     savedBlameInline: boolean;
     apiKeyTyped?: boolean;
+    teamChanged?: boolean;
   },
   phone = false,
 ): Set<SettingsCategory> => {
@@ -125,6 +126,7 @@ export const dirtyCategories = (
   }
   if (extra.formatOnSave !== extra.savedFormatOnSave) dirty.add(phone ? 'general' : 'editor');
   if (extra.blameInline !== extra.savedBlameInline) dirty.add('editor');
+  if (extra.teamChanged) dirty.add(phone ? 'phone' : 'agents');
   if (extra.apiKeyTyped) dirty.add('agents');
   return dirty;
 };

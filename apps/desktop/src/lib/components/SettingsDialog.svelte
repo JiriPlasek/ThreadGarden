@@ -63,6 +63,7 @@
   let formatOnSave = $state(settings.formatOnSave);
   /** "Show blame on the current line": this device's (`uiState`) too. */
   let blameInline = $state(settings.blameInline);
+  let agentTeam = $state(settings.agentTeam);
   let saving = $state(false);
   let error = $state<string | null>(null);
   /** An API key typed but not stored yet (Save key stores it, not Save). */
@@ -89,6 +90,7 @@
       form = formFromSettings(settings.value);
       formatOnSave = settings.formatOnSave;
       blameInline = settings.blameInline;
+      agentTeam = settings.agentTeam;
       error = null;
       keyInput = '';
       // The phone's core has no Claude Code and no API key to check.
@@ -135,6 +137,7 @@
         blameInline,
         savedFormatOnSave: settings.formatOnSave,
         savedBlameInline: settings.blameInline,
+        teamChanged: agentTeam !== settings.agentTeam,
         apiKeyTyped: keyInput.trim() !== '',
       },
       isPhone,
@@ -192,6 +195,7 @@
       if (Object.keys(patch).length > 0) await settings.update(patch);
       settings.setFormatOnSave(formatOnSave);
       settings.setBlameInline(blameInline);
+      await settings.setAgentTeam(agentTeam);
       // The service looks for Claude Code again at the new path.
       if ('claudePath' in patch || 'codexPath' in patch || 'codexHome' in patch)
         interaction.loadStatus().catch(() => {});
@@ -357,6 +361,22 @@
             <AboutSettings />
           {:else if c.id === 'phone'}
             <PhoneSettings />
+          {/if}
+          {#if c.id === (isPhone ? 'phone' : 'agents')}
+            <div class="mt-4 grid gap-1 border-t pt-4 text-sm">
+              <label class="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  bind:checked={agentTeam}
+                  aria-describedby="agent-team-hint"
+                />
+                Claude and Codex together (experimental)
+              </label>
+              <p class="text-muted-foreground pl-6 text-xs" id="agent-team-hint">
+                On this device, show team controls in chats that support both agents. They can share
+                context and take turns editing the same files. Both accounts may incur usage.
+              </p>
+            </div>
           {/if}
         </div>
       {/each}

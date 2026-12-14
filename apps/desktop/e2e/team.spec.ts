@@ -1,0 +1,66 @@
+import { expect, test } from '@playwright/test';
+import { chatRow, markAllSeen, openApp, resetTabs, serviceCall } from './helpers';
+
+test('a paired chat takes turns with both agents, then switches back with both replies visible', async ({
+  page,
+}) => {
+  const { path: cwd } = await serviceCall<{ path: string }>('mock.sampleProject', {});
+  const sessionId = crypto.randomUUID();
+  const key = 'experimental.agentTeam';
+  await resetTabs();
+  await serviceCall('mock.agentTeam', { enabled: true });
+  try {
+    await openApp(page);
+    await serviceCall('chat.create', { sessionId, cwd, text: 'Read the project folder' });
+    await markAllSeen();
+    await (await chatRow(page, sessionId)).click();
+    await expect(page.getByRole('region', { name: 'Agent team' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await settings.getByRole('tab', { name: 'Agents' }).click();
+    await settings.getByRole('checkbox', { name: /Claude and Codex together/ }).check();
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(settings).toHaveCount(0);
+
+    const team = page.getByRole('region', { name: 'Agent team' });
+    const pair = page.getByRole('button', { name: 'Pair Claude and Codex by switching agents' });
+    await pair.click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Switch to Codex' }).click();
+    const mode = team.getByRole('combobox', { name: 'Team' });
+    await mode.selectOption('both');
+    const composer = page.getByRole('textbox', { name: 'Message' });
+    await composer.fill('Check the workspace together.');
+    await composer.press('Enter');
+    const confirm = page.getByRole('alertdialog', { name: 'Continue this chat here?' });
+    const reply = page.getByText('Codex completed its team turn.', { exact: true }).last();
+    await expect(confirm.or(reply)).toBeVisible();
+    if (await confirm.isVisible())
+      await confirm.getByRole('button', { name: 'Continue here' }).click();
+    await expect(reply).toBeVisible();
+    const second = page.getByText('Claude completed its team turn.', { exact: true }).last();
+    await expect(second).toBeVisible();
+    await expect(mode).toBeVisible();
+    await expect(page.getByText(/\[Threadgarden team ·/)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Switch agent' }).click();
+    await expect(page.getByRole('button', { name: 'Switch agent' })).toHaveAttribute(
+      'title',
+      'Switch to Codex in this chat',
+    );
+    await expect(reply).toBeVisible();
+    await expect(second).toBeVisible();
+  } finally {
+    await serviceCall('chat.teamStop', { sessionId });
+    const { items } = await serviceCall<{ items: { agentPair?: { peerId: string } }[] }>(
+      'sessions.summaries',
+      { sessionIds: [sessionId] },
+    );
+    const peer = items[0]?.agentPair?.peerId;
+    const ids = peer ? [sessionId, peer] : [sessionId];
+    for (const id of ids) await serviceCall('chat.end', { sessionId: id });
+    await serviceCall('chat.setBucket', { sessionIds: ids, bucket: 'archived' });
+    await serviceCall('mock.agentTeam', { enabled: false });
+    await serviceCall('uiState.set', { key, value: false });
+    await resetTabs();
+    await markAllSeen();
+  }
+});

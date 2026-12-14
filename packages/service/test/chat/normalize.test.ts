@@ -1,3 +1,4 @@
+import { projectTimeline } from '../../src/chat/timeline.js';
 import { describe, expect, it } from 'vitest';
 import { parseTaskNotification, type ChatItem } from '@threadgarden/protocol';
 import {
@@ -1534,4 +1535,18 @@ describe('Normalizer: timeline timing', () => {
     const [live] = run(new Normalizer({ now: () => 42 }), [user('u', 'Hello')]);
     expect(live).toMatchObject({ kind: 'user', ts: 42 });
   });
+});
+
+it('keeps the team header and peer context out of normalized messages and timeline titles', () => {
+  const token = '00000000-0000-4000-8000-000000000001';
+  const hidden = '[Threadgarden team · Claude · round 1]\nRole: reviewer\n[/Threadgarden team]\n';
+  const context =
+    '\n\n<threadgarden-context id="' +
+    token +
+    '">\nprior task\n</threadgarden-context id="' +
+    token +
+    '">';
+  const items = new Normalizer().push(user('u', hidden + 'Review the parser' + context)).items;
+  expect(items).toMatchObject([{ kind: 'user', text: 'Review the parser' }]);
+  expect(projectTimeline(items, []).blocks[0]?.title).toBe('Review the parser');
 });

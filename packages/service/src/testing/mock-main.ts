@@ -851,7 +851,13 @@ class ScriptedSession extends FakeSession {
       return;
     }
     this.out(this.adapter.rateLimitEvent(this.id));
-    if (lower.includes('perm')) await this.permissionTurn();
+    if (text.includes('[/Threadgarden team]'))
+      await this.say(
+        this.id.startsWith('codex-')
+          ? 'Codex completed its team turn.'
+          : 'Claude completed its team turn.',
+      );
+    else if (lower.includes('perm')) await this.permissionTurn();
     else if (lower.includes('ask')) await this.questionTurn();
     else if (lower.includes('plan')) await this.planTurn();
     else if (lower.includes('agent')) await this.agentTurn();
@@ -1397,6 +1403,7 @@ const mockTopics = (prompt: string): string => {
 
 /** FakeAdapter whose sessions follow the script and leave a history behind. */
 class ScriptedAdapter extends FakeAdapter {
+  requireCodex?: () => Promise<void>;
   /** The mock account's 5-hour window (v1.3 B): used fraction and reset time. */
   private fiveHour = MOCK_USAGE_START;
   private windowResets = Date.now() + MOCK_WINDOW_MS;
@@ -1902,6 +1909,7 @@ const addMockMethods = (
   resetMcp: () => void,
   resetLimit: () => void,
   login: MockClaudeLogin,
+  adapter: ScriptedAdapter,
   sample?: { path: string; sessionIds: string[] },
 ): void => {
   const dispatch = svc.router.dispatch.bind(svc.router);
@@ -1947,6 +1955,11 @@ const addMockMethods = (
     }
     if (ctx.origin !== 'local') return dispatch(req, ctx);
     switch (req.method) {
+      case 'mock.agentTeam':
+        if ((req.params as { enabled?: unknown } | undefined)?.enabled === true)
+          adapter.requireCodex = async () => {};
+        else delete adapter.requireCodex;
+        return { id: req.id, result: {} };
       case MOCK_CLAUDE_LOGIN_RESET:
         login.reset();
         return { id: req.id, result: {} };
@@ -2276,6 +2289,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       },
       () => svc.usage?.observeEvent('mock', adapter.resetLimit()),
       adapter.login,
+      adapter,
       sampleProject ? { path: sampleProject, sessionIds: sampleEditors } : undefined,
     );
     const ownDispatch = phone ? answerLikeThePhone(svc) : undefined;
