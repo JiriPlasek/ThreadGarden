@@ -27,13 +27,15 @@ export const ContinuationLinksSchema = z.object({
 });
 export type ContinuationLinks = z.infer<typeof ContinuationLinksSchema>;
 
+// Whitespace, not only newlines: the Claude SDK stores a session's first prompt with
+// every newline turned into a space (and cut at 200 characters).
 export const hasTeamHeader = (text: string): boolean =>
-  /^\[Threadgarden team \u00B7 (Claude|Codex) \u00B7 round (?:[1-9]|10)\]\r?\n/.test(text);
+  /^\[Threadgarden team \u00B7 (Claude|Codex) \u00B7 round (?:[1-9]|10)\](?:\s|$)/.test(text);
 
 export const withoutTeamInstructions = (text: string): string => {
   if (!hasTeamHeader(text)) return text;
-  const end = /\r?\n\[\/Threadgarden team\]\r?\n/.exec(text);
+  const end = /(?:\r?\n| )\[\/Threadgarden team\](?:\r?\n| |$)/.exec(text);
   if (!end) return text;
-  const handoff = /\r?\nThreadgarden handoff$/.test(text.slice(0, end.index));
+  const handoff = /(?:\r?\n| )Threadgarden handoff$/.test(text.slice(0, end.index));
   return (handoff ? '[Threadgarden] ' : '') + text.slice(end.index + end[0].length);
 };
