@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AGENT_SWITCH_CAPABILITY,
+  AGENT_TEAM_CAPABILITY,
   AUTO_RESUME_CAPABILITY,
   AWAY_CAPABILITY,
   CODEX_FORK_CAPABILITY,
@@ -516,7 +517,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
-            'agent-team',
+            AGENT_TEAM_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
             ...claudeLoginCapability,
@@ -535,7 +536,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             MCP_CAPABILITY,
             MCP_CONFIG_CAPABILITY,
             CONTINUATION_CAPABILITY,
-            'agent-team',
+            AGENT_TEAM_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
             ...claudeLoginCapability,
@@ -1153,7 +1154,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         free: (id) => {
           const s = host?.get(id);
           if (!s?.live || s.status !== 'idle' || s.pendingRequests().length > 0) return false;
-          return !moveLocks.isLocked(id);
+          return !moveLocks.isLocked(id) && !chatHandlersRef.current?.teamRunning(id);
         },
         limited: (id) => resumesRef.current?.holds(id) ?? false,
         signedOut: () => loginRef.current?.state().expired === true,
@@ -1727,6 +1728,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
         // Ended or moved: no files of it stay watched.
         onReleased: (id) => releaseFiles(id),
+        // The idle partner has no status change of its own to wake the schedulers.
+        onTeamReleased: () => {
+          setImmediate(() => {
+            scheduledRef.current?.check();
+            chatLoops.check();
+          });
+        },
         autoResume: {
           off: (id) => resumesRef.current?.off(id),
           whileWriting: (id, send) => resumesRef.current?.whileWriting(id, send) ?? send(),
@@ -1836,7 +1844,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         needsYou: (id) => sessionHost.get(id)?.status === 'needsYou',
         busy: (id) => {
           // A chat being moved, or moved away, keeps its sends pending: they move with it.
-          if (moveLocks.isLocked(id) || chatStore.isAway(id)) return true;
+          if (moveLocks.isLocked(id) || chatStore.isAway(id) || chatHandlers.teamRunning(id))
+            return true;
           const s = sessionHost.get(id);
           return s !== undefined && s.live && IN_TURN.has(s.status);
         },

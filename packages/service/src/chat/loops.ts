@@ -24,6 +24,7 @@
  * the process asks, before anything reaches the model.
  */
 import type { DatabaseSync } from 'node:sqlite';
+import { ServiceError } from '../errors.js';
 import { nextCron } from './cron.js';
 import type { Timers } from './live-session.js';
 import { CRON_MAX_MS, WAKE_GRACE_MS, type ScheduleChange } from './schedule.js';
@@ -582,7 +583,8 @@ export class Loops {
       })
       .catch((err: unknown) => {
         c.out = undefined;
-        if (withdrawn) this.addTry(sessionId, c, -1);
+        if (withdrawn || (err instanceof ServiceError && err.code === 'TEAM_BUSY'))
+          this.addTry(sessionId, c, -1);
         else deps.onError(err, `loop of ${sessionId}`);
       })
       .finally(() => {
@@ -638,6 +640,10 @@ export class Loops {
         this.resuming.delete(id);
       } catch (err) {
         if (!this.resuming.has(id)) continue;
+        if (err instanceof ServiceError && err.code === 'TEAM_BUSY') {
+          this.resuming.set(id, { since: this.deps.now(), note });
+          continue;
+        }
         if (this.disposed || this.deps.now() - since < RESUME_GIVE_UP_MS) continue;
         this.deps.onError(err, `the loop of ${id} ends: its chat can't be resumed`);
         this.end(id);

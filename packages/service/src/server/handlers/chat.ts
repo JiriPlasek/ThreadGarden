@@ -98,6 +98,7 @@ export type ChatHandlerDeps = {
   onHistoryRead?: (sessionId: string, messages: readonly SessionMessage[]) => void;
   /** A chat was let go of (`chat.end`, a move): what else is held for it can go too. */
   onReleased?: (sessionId: string) => void;
+  onTeamReleased?: () => void;
   /** Continuing after a usage limit (`AutoResumes`): what the user does in the chat wins over it. */
   autoResume?: {
     /** The user stopped or ended the chat. */
@@ -369,6 +370,7 @@ const storedCommands = (value: unknown): Command[] | undefined => {
 };
 
 export type ChatHandlers = {
+  teamRunning: (id: string) => boolean;
   switchAgent: (p: {
     sessionId: string;
     targetSessionId: string;
@@ -1353,6 +1355,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return s;
   };
   const teams = new AgentTeams({
+    released: () => deps.onTeamReleased?.(),
     pair: (id) => db.agentPair(id),
     busy: (id) => !!deps.isMoving?.(id) || teamBusy(host.get(id)),
     interrupt: async (id) => {
@@ -1589,6 +1592,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   return {
     switchAgent,
+    teamRunning: (id) => teams.status(id).running,
     send,
     requireRunnable,
     release,

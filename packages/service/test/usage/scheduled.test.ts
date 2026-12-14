@@ -1,5 +1,6 @@
 import { LIMIT_RESET_MARGIN_MS, type EventMsg, type ImageRef } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ServiceError } from '../../src/errors.js';
 import { openDb, type Db } from '../../src/history/db.js';
 import {
   CHAT_STOPPED,
@@ -64,6 +65,27 @@ describe('ScheduledSends', () => {
   afterEach(() => {
     vi.useRealTimers();
     db.close();
+  });
+
+  it('keeps a send pending when a team reserves the chat during handoff', async () => {
+    let release!: () => void;
+    const s = make(undefined, new Promise<void>((done) => (release = done)));
+    s.start();
+    s.create({ sessionId: 'a', text: 'Follow up', sendAt: T0 + MIN });
+    await tick(MIN);
+    expect(s.list('a')[0]?.state).toBe('sending');
+    busy.add('a');
+    sendError = new ServiceError('TEAM_BUSY', 'Reserved');
+    release();
+    await tick(0);
+    expect(s.list('a')[0]?.state).toBe('pending');
+    expect(s.list('a')[0]?.error).toBeUndefined();
+    busy.delete('a');
+    sendError = undefined;
+    s.check();
+    await tick(0);
+    expect(sent).toEqual([{ sessionId: 'a', text: 'Follow up', images: [] }]);
+    s.dispose();
   });
 
   it('does not delay a Codex scheduled send behind a Claude account limit', async () => {

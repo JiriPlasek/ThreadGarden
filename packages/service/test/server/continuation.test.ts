@@ -979,3 +979,54 @@ it('runs a team on a paired conversation from a remote client and passes the fin
   );
   expect(await ok('chat.teamStatus', { sessionId: target })).toEqual({ running: false });
 });
+
+const startPeerTurn = async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const codex = adapter.lastSession();
+  await ok('chat.teamSend', {
+    sessionId: target,
+    mode: 'delegate',
+    rounds: 1,
+    text: '@Claude review this',
+  });
+  const claude = adapter.lastSession();
+  expect(promptOf(claude)).toContain('review this');
+  expect(codex.sent).toHaveLength(0);
+  return { target, codex, claude };
+};
+
+it('holds a scheduled send on the reserved idle partner until the team finishes', async () => {
+  const { target, codex, claude } = await startPeerTurn();
+  const pending = async () =>
+    (await ok<{ items: unknown[] }>('scheduled.list', { sessionId: target })).items;
+  await ok('scheduled.create', { sessionId: target, text: 'Follow up', sendAt: Date.now() });
+  await settle();
+  expect(await pending()).toMatchObject([{ state: 'pending' }]);
+  expect(codex.sent).toHaveLength(0);
+  claude.emit(turnResult('done'));
+  await eventually(() => codex.sent.length === 1);
+  expect(promptOf(codex)).toContain('Follow up');
+  codex.emit(turnResult('done'));
+  await eventually(async () => (await pending()).length === 0);
+});
+
+it.each(['chat.interrupt', 'chat.end'])(
+  '%s on the idle partner stops the working agent',
+  async (method) => {
+    const { target, codex, claude } = await startPeerTurn();
+    await ok(method, { sessionId: target });
+    expect(claude.interrupted).toBe(1);
+    claude.emit(turnResult('stopped'));
+    await eventually(
+      async () =>
+        !(await ok<{ running: boolean }>('chat.teamStatus', { sessionId: target })).running,
+    );
+    expect(codex.sent).toHaveLength(0);
+    expect(codex.closed).toBe(method === 'chat.end');
+  },
+);
