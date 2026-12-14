@@ -93,7 +93,8 @@
   const reconcile = (message: string) =>
     run(async () => {
       const previous = account;
-      await refresh();
+      // A failed read leaves the old account, so the attempt's own message stands.
+      await refresh().catch(() => {});
       if (
         account?.kind === 'login' &&
         (previous?.kind !== 'login' || previous.email !== account.email)

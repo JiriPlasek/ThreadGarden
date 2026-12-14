@@ -154,6 +154,37 @@ it.each([
   }
 });
 
+it('expires an online device code with its own message when the account read fails', async () => {
+  let reads = 0;
+  const env = await setup((s) => {
+    s.handlers['codex.account'] = () => {
+      if (reads++ > 0) throw new RpcFail('TIMEOUT');
+      return { account: null, signingIn: false };
+    };
+    s.handlers['codex.signIn'] = () => ({
+      attempt: crypto.randomUUID(),
+      url: 'https://auth.openai.com/codex/device',
+      code: 'ABCD-1234',
+    });
+    s.handlers['codex.signInStatus'] = () => ({ status: 'pending' });
+  });
+  render(CodexAccountPanel, {
+    context: env.context,
+    props: { machine: env.app.machines.get(LOCAL)!, action: 'login' },
+  });
+  const button = await screen.findByText('Use device code');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    await fireEvent.click(button);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(screen.queryByText('ABCD-1234')).toBeNull();
+    expect(reads).toBe(2);
+    expect(screen.getByText('Sign-in expired. Start again.')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('retires an offline device code at 15 minutes and stops retrying', async () => {
   const env = await setupTwoMachines({
     m1Capabilities: ['remote', 'codex-login'],
