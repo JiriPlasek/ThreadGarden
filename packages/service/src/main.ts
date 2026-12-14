@@ -1094,7 +1094,19 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const loginRef: { current?: ClaudeLogin } = {};
       /** Continuing chats after a usage limit; set once the scheduled sends exist. */
       const resumesRef: { current?: AutoResumes } = {};
-      const canResume = (id: string): boolean => resumesRef.current?.canResume(id) ?? false;
+      const inactiveAgent = (id: string): boolean => {
+        const pair = opened.agentPair(id);
+        return pair !== undefined && pair.activeId !== id;
+      };
+      const requireScheduledAgent = (id: string): void => {
+        if (inactiveAgent(id))
+          throw new ServiceError(
+            'INACTIVE_AGENT',
+            'Switch back to this agent before scheduling messages for it.',
+          );
+      };
+      const canResume = (id: string): boolean =>
+        !inactiveAgent(id) && (resumesRef.current?.canResume(id) ?? false);
       /** First, so the state sent next already says what will continue by itself. */
       const settleResumes = (): void => {
         try {
@@ -1158,7 +1170,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         },
         limited: (id) => resumesRef.current?.holds(id) ?? false,
         signedOut: () => loginRef.current?.state().expired === true,
-        gone: (id) => chatStore.isAway(id),
+        gone: (id) => chatStore.isAway(id) || inactiveAgent(id),
         archived: (id) => opened.metaOf(id).bucket === 'archived',
         historyAt: async (id) =>
           (await adapter.getSessionInfo(id, chatStore.historyOf(id)))?.lastModified,
@@ -1304,6 +1316,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
               schedule: (text, sendAt) => {
                 if (!scheduled)
                   throw new ServiceError('UNAVAILABLE', 'Scheduling is not ready yet.');
+                requireScheduledAgent(id);
                 scheduled.create({ sessionId: id, text, sendAt });
               },
             },
@@ -1740,6 +1753,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           whileWriting: (id, send) => resumesRef.current?.whileWriting(id, send) ?? send(),
         },
         endLoop: (id) => chatLoops.end(id),
+        hasLoop: (id) => chatLoops.has(id),
+        hasScheduledSend: (id) =>
+          scheduledRef.current?.list(id).some((send) => !send.auto && send.state !== 'failed') ??
+          false,
         handoffs,
         // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
         signInProblem: (runtime) =>
@@ -1837,6 +1854,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         timers: opts.sessionTimers ?? realTimers,
         emit: (e) => broadcastRef.fn(e),
         send: async (sessionId, text, images, wanted) => {
+          requireScheduledAgent(sessionId);
           await chatHandlers.send({ sessionId, text, images, wanted });
           chatLoops.handedOver(sessionId, text);
         },
@@ -1865,7 +1883,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         raw: opened.raw,
         now: clock,
         enabled: () => opened.getSettings().autoResume,
-        parked: (id) => opened.metaOf(id).bucket !== 'active',
+        parked: (id) => inactiveAgent(id) || opened.metaOf(id).bucket !== 'active',
         usage: trackerFor,
         announce: () => {
           // Either one's announcement carries both accounts.
@@ -1879,6 +1897,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       resumesRef.current = autoResumes;
       registerClaudeLoginHandlers(router, { login: claudeLogin });
       registerUsageHandlers(router, {
+        requireScheduledAgent,
         usage: usageTracker,
         scheduled: scheduledSends,
         resumes: autoResumes,

@@ -886,7 +886,10 @@ own group.
 offer the provider beside the model picker on a connected machine. The first
 switch explains what will be shared. During a turn you can interrupt or wait.
 Waiting is local to the open chat view and can be cancelled. A running shell,
-background task or loop must finish or be stopped before switching.
+background task, user-scheduled send or loop must finish or be stopped before
+switching. A loop still counts when its process has stopped. A successful
+switch cancels the old agent’s automatic continuation after a usage limit.
+To schedule work for that agent again, switch back to it first.
 
 `chat.switchAgent` links two native session IDs in `agent_pairs`, keeping their
 permissions, models and effort settings independent. The first switch starts
@@ -902,11 +905,19 @@ recipient's stored cursor. A changed history that no longer matches the cursor
 gets a fresh bounded extract. The extract includes the title, folder, messages,
 completed tool calls and task lists. For long gaps it adds an extractive summary
 of selected messages and tool outcomes alongside the recent transcript. Images,
-thinking and permission prompts stay with the original provider. Slash commands
+thinking and permission prompts stay with the original provider. To prevent
+Claude Code from expanding file references or changing its thinking mode, the
+service replaces `@` with `＠` and `ultrathink` with `ultra-think` in quoted
+history sent to Claude. The user's own text stays intact. Slash commands
 keep their original input. The context remains in the receiving provider's
 history. Threadgarden strips the marked suffix from the displayed prompt and
 future handoffs. A queued prompt may be withdrawn, so its cursor is left
 unchanged and the next send may repeat some context.
+
+**Downgrading** to a service without `agent-switch` on this database lists both
+native chats separately. That service shows raw `<threadgarden-context>` blocks
+in the receiving chat’s history and cannot enforce the inactive agent’s schedule
+restrictions.
 
 **Continue with another agent** (protocol 16, capability `continuation`). A
 chat's state menu offers **Continue in Codex** or **Continue in Claude**, on its

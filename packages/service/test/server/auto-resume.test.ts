@@ -1,4 +1,5 @@
 /** Continuing chats after a usage limit, against the real service wiring and a fake adapter. */
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -153,6 +154,37 @@ describe('continuing after a usage limit (service)', () => {
     await eventually(async () => (await sends()).length === 0);
     expect(await refusal()).toBeUndefined();
   });
+
+  it.each([false, true])(
+    'switching agents cancels the source auto-resume, restart=%s',
+    async (restart) => {
+      Object.assign(adapter, { requireCodex: async () => {} });
+      const reset = await cutOff();
+      const source = adapter.lastSession();
+      if (restart) {
+        await stop();
+        await start();
+      }
+      expect(await sends()).toMatchObject([{ auto: true, state: 'pending' }]);
+      await ok('chat.switchAgent', { sessionId: 'h1', targetSessionId: 'codex-' + randomUUID() });
+      const target = adapter.lastSession();
+      expect(await sends()).toEqual([]);
+      const stale = await call('scheduled.create', {
+        sessionId: 'h1',
+        text: AUTO_RESUME_TEXT,
+        whenLimitResets: true,
+        auto: true,
+      });
+      expect(stale.error?.code).toBe('INACTIVE_AGENT');
+      now = reset + LIMIT_RESET_MARGIN_MS;
+      ticks[0]!();
+      await settle();
+      expect(await sends()).toEqual([]);
+      expect(source.sent).toHaveLength(1);
+      expect(target.sent).toHaveLength(0);
+      expect(adapter.started).toHaveLength(2);
+    },
+  );
 
   it('Cancel, then Continue at reset', async () => {
     await cutOff();

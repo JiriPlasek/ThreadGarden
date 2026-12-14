@@ -47,3 +47,84 @@ it('summarizes large deltas and includes the latest work without pasting images'
   expect(result.text).not.toContain('private bytes');
   expect(result.text.length).toBeLessThan(30000);
 });
+
+const user = (text: string, id = text, ts = 1): ChatItem => ({ kind: 'user', text, id, ts });
+
+it('resumes after the same streamed reply is read from disk with new identifiers and timings', () => {
+  const first = agentContext(source, [
+    user('first'),
+    { kind: 'assistantText', id: 'stream:1', markdown: 'saved answer', streaming: false },
+  ])!;
+  const reloaded: ChatItem[] = [
+    user('first', 'disk', 37),
+    { kind: 'assistantText', id: 'uuid', markdown: 'saved answer', streaming: false },
+  ];
+  for (const history of [reloaded, reloaded.slice(1), [user('restored'), ...reloaded]]) {
+    expect(agentContext(source, history, first.cursor)).toBeUndefined();
+    const next = agentContext(source, [...history, user('next task')], first.cursor)!;
+    expect(next.text).toContain('next task');
+    expect(next.text).not.toContain('saved answer');
+  }
+  const tool = {
+    kind: 'toolCall',
+    id: 't',
+    input: {},
+    name: 'Edit',
+    toolUseId: 'call',
+    status: 'ok',
+    parentToolUseId: null,
+    startedAt: 1,
+    endedAt: 2,
+  } as const;
+  const sent = agentContext(source, [tool])!;
+  expect(
+    agentContext(source, [{ ...tool, id: 'new', startedAt: 38, endedAt: 39 }], sent.cursor),
+  ).toBeUndefined();
+  expect(agentContext(source, [user('changed')], first.cursor)?.text).toContain('changed');
+});
+
+it('summarizes only the omitted items, including gaps caused by transcript limits', () => {
+  for (const [length, size] of [
+    [70, 0],
+    [12, 3500],
+  ] as const) {
+    const messages = Array.from({ length }, (_, i) => user(`unique-step-${i}:` + 'x'.repeat(size)));
+    const text = agentContext(source, messages)!.text;
+    expect(text).toContain('Brief history');
+    for (let i = 0; i < length; i++) expect(text.split(`unique-step-${i}:`)).toHaveLength(2);
+    expect(text).not.toMatch(/this file|original chat/i);
+  }
+});
+
+it('includes omitted middle steps of a single oversized turn only once', () => {
+  const replies = Array.from({ length: 10 }, (_, i): ChatItem => ({
+    kind: 'assistantText',
+    id: String(i),
+    streaming: false,
+    markdown: 'part-' + i + ':' + 'x'.repeat(3900),
+  }));
+  const text = agentContext(source, [user('opening task'), ...replies])!.text;
+  expect(text.split('opening task')).toHaveLength(2);
+  for (let i = 0; i < 10; i++) expect(text.split('part-' + i + ':')).toHaveLength(2);
+});
+
+it('cleans control codes and never splits a non-BMP character at the summary boundary', () => {
+  const text = agentContext(source, [
+    user('\u001b[31m\u202e' + 'a'.repeat(193) + '😀'),
+    ...Array.from({ length: 60 }, (_, i) => user('step ' + i)),
+  ])!.text;
+  expect(text).toContain('User: ' + 'a'.repeat(193) + '\n');
+  expect(text).not.toContain('\u202e');
+  expect(text).not.toContain('\u001b');
+  expect(Buffer.from(text).toString('utf8')).toBe(text);
+});
+
+it('quotes Claude CLI triggers in history while preserving the new message and Codex input', () => {
+  const triggers = '@sample.txt ULTRATHINK';
+  const history = [user(triggers)];
+  const team = agentContext({ ...source, agent: 'Codex' }, history)!;
+  expect(team.text).not.toMatch(/@|ultrathink/i);
+  expect(team.text).toContain('sample.txt');
+  expect(withoutAgentContext(triggers + team.text)).toBe(triggers);
+  expect(agentContext(source, history)?.text).toContain(triggers);
+});

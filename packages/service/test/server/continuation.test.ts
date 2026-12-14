@@ -13,6 +13,7 @@ import { TestClient, eventually } from '../e2e/ws-client.js';
 import {
   sdk,
   result as turnResult,
+  assistantText,
   settle,
   started as taskStarted,
   ManualTimers,
@@ -169,6 +170,95 @@ it('interrupts only on request, then keeps the original native session and its c
   await ok('chat.send', { sessionId: source, text: 'Continue now' });
   expect(session.sent).toHaveLength(2);
   expect(adapter.started).toHaveLength(2);
+});
+
+it('blocks a switch with a user send pending and refuses stale scheduling or moving after a switch', async () => {
+  const adapter = readyAdapter();
+  const sessionId = randomUUID();
+  const targetSessionId = 'codex-' + randomUUID();
+  history(adapter, sessionId);
+  await start(adapter);
+  const scheduled = { sessionId, text: 'Later', sendAt: Date.now() + 3600000 };
+  const { id } = await ok<{ id: string }>('scheduled.create', scheduled);
+  const params = { sessionId, targetSessionId };
+  expect((await call('chat.switchAgent', params)).error).toMatchObject({
+    code: 'TASKS_RUNNING',
+    message: expect.stringContaining('scheduled messages'),
+  });
+  expect(adapter.started).toHaveLength(0);
+  expect(await ok('scheduled.list', { sessionId })).toMatchObject({
+    items: [{ id, state: 'pending' }],
+  });
+  await ok('scheduled.cancel', { id });
+  await ok('chat.switchAgent', params);
+  expect((await call('scheduled.create', scheduled)).error?.code).toBe('INACTIVE_AGENT');
+  for (const method of ['move.check', 'move.exportBegin', 'move.commit']) {
+    const result = await call(method, {
+      sessionId,
+      exportId: randomUUID(),
+      importId: randomUUID(),
+      cwd: dir,
+      from: { machineId: 'origin', name: 'Origin' },
+    });
+    expect(result.error).toMatchObject({
+      code: 'NOT_SUPPORTED',
+      message: expect.stringContaining('switched agents'),
+    });
+  }
+});
+
+it('syncs only the new turns when an ended peer reopens with different history IDs', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.send', { sessionId: source, text: 'Investigate this callback' });
+  const peer = adapter.lastSession();
+  peer.emit(assistantText('stream-block', 'Already shared investigation'));
+  peer.emit(turnResult('done'));
+  await settle();
+  const params = { sessionId: source, targetSessionId: target };
+  await ok('chat.switchAgent', params);
+  await ok('chat.send', { sessionId: target, text: 'Review it' });
+  const receiver = adapter.lastSession();
+  expect(promptOf(receiver)).toContain('Already shared investigation');
+  receiver.emit(turnResult('reviewed'));
+  await settle();
+  adapter.sessions.get(source)!.messages.push(
+    ...([
+      {
+        type: 'user',
+        uuid: 'saved-user',
+        session_id: source,
+        message: { role: 'user', content: 'Investigate this callback' },
+        parent_tool_use_id: null,
+      },
+      {
+        type: 'assistant',
+        uuid: 'saved-reply',
+        session_id: source,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Already shared investigation' }],
+        },
+        parent_tool_use_id: null,
+      },
+    ] as SessionMessage[]),
+  );
+  await ok('chat.end', { sessionId: source });
+  await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+  await ok('chat.send', { sessionId: source, text: 'New work after reopening' });
+  const resumed = adapter.lastSession();
+  expect(resumed).not.toBe(peer);
+  resumed.emit(turnResult('new-work'));
+  await settle();
+  await ok('chat.switchAgent', params);
+  await ok('chat.send', { sessionId: target, text: 'Review latest' });
+  const second = JSON.stringify(receiver.sent[1]);
+  expect(second).toContain('New work after reopening');
+  expect(second).not.toContain('Already shared investigation');
+  expect(second).not.toContain('callback loses returnUrl');
 });
 
 it('does not pair a chat to an unrelated existing session', async () => {

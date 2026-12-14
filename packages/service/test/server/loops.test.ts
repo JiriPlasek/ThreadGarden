@@ -1,4 +1,5 @@
 /** Loops that outlive a restart, against the real service wiring and a fake adapter. */
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -323,6 +324,19 @@ describe('loops that outlive a restart (service)', () => {
     await settle();
     await tick();
     expect(adapter.started).toHaveLength(1);
+  });
+
+  it('refuses to hide a durable loop after its process died', async () => {
+    Object.assign(adapter, { requireCodex: async () => {} });
+    await loop();
+    adapter.lastSession().end(new Error('killed'));
+    await settle();
+    expect(svc!.host!.get('h1')?.live).toBe(false);
+    const params = { sessionId: 'h1', targetSessionId: 'codex-' + randomUUID() };
+    await expect(ok('chat.switchAgent', params)).rejects.toThrow('End this chat’s /loop');
+    expect(adapter.started).toHaveLength(1);
+    await ok('chat.end', { sessionId: 'h1' });
+    expect(await ok('chat.switchAgent', params)).toEqual({ sessionId: params.targetSessionId });
   });
 
   it('so does one an older Threadgarden archived', async () => {
