@@ -519,7 +519,23 @@ const SKILLS: SlashCommand[] = [
   },
 ];
 
-/** A fake Claude Code session that answers every message with the script above. */
+const teamModels = (): FakeSession['models'] => [
+  {
+    value: 'codex:mock',
+    displayName: 'Codex Mock',
+    description: 'Default',
+    isDefault: true,
+    supportedEffortLevels: ['low', 'high'],
+  },
+  {
+    value: 'codex:fast',
+    displayName: 'Codex Fast',
+    description: 'Fast',
+    supportedEffortLevels: ['low', 'high'],
+  },
+];
+
+/** A fake session that answers every message with the script above. */
 class ScriptedSession extends FakeSession {
   /** This chat's fake MCP servers, by name (`mock-etoro` joins once reconnected). */
   private servers = startServers();
@@ -652,6 +668,7 @@ class ScriptedSession extends FakeSession {
     this.later(() => this.setMcp(name, { status: 'connected' }));
   }
 
+  setEffort?: (effort: string) => Promise<void>;
   private turn: Promise<void> = Promise.resolve();
   private abort = new AbortController();
   /** Running "server" shell tasks: task id → command. */
@@ -668,34 +685,41 @@ class ScriptedSession extends FakeSession {
     private readonly adapter: ScriptedAdapter,
   ) {
     super(options);
+    if (this.id.startsWith('codex-')) {
+      this.setEffort = async (effort) => {
+        this.getEffort = async () => effort;
+      };
+    }
     this.commands = [
       { name: 'review', description: 'Review a pull request', argumentHint: '<pr>' },
       { name: 'compact', description: 'Compact the conversation', argumentHint: '' },
       { name: 'init', description: 'Create a CLAUDE.md for this project', argumentHint: '' },
       ...SKILLS,
     ];
-    this.models = [
-      {
-        value: 'default',
-        displayName: 'Default',
-        description: 'Recommended model',
-        resolvedModel: 'claude-opus-4-1',
-      },
-      {
-        value: 'opus',
-        displayName: 'Opus',
-        description: 'Most capable',
-        resolvedModel: 'claude-opus-4-1',
-        supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
-      },
-      {
-        value: 'sonnet',
-        displayName: 'Sonnet',
-        description: 'Fast and capable',
-        resolvedModel: 'claude-sonnet-4-5',
-        supportedEffortLevels: ['low', 'medium', 'high'],
-      },
-    ];
+    this.models = this.id.startsWith('codex-')
+      ? teamModels()
+      : [
+          {
+            value: 'default',
+            displayName: 'Default',
+            description: 'Recommended model',
+            resolvedModel: 'claude-opus-4-1',
+          },
+          {
+            value: 'opus',
+            displayName: 'Opus',
+            description: 'Most capable',
+            resolvedModel: 'claude-opus-4-1',
+            supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          },
+          {
+            value: 'sonnet',
+            displayName: 'Sonnet',
+            description: 'Fast and capable',
+            resolvedModel: 'claude-sonnet-4-5',
+            supportedEffortLevels: ['low', 'medium', 'high'],
+          },
+        ];
     this.account = { subscriptionType: 'max', apiProvider: 'firstParty' };
     this.usage = async () => this.adapter.usageReading();
     setImmediate(() => this.out(this.init()));
@@ -1405,6 +1429,7 @@ const mockTopics = (prompt: string): string => {
 
 /** FakeAdapter whose sessions follow the script and leave a history behind. */
 class ScriptedAdapter extends FakeAdapter {
+  models = async () => (this.requireCodex ? teamModels() : []);
   requireCodex?: () => Promise<void>;
   /** The mock account's 5-hour window (v1.3 B): used fraction and reset time. */
   private fiveHour = MOCK_USAGE_START;

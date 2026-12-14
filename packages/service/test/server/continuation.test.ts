@@ -98,6 +98,47 @@ const promptOf = (session: FakeSession): string => {
     : content.map((b) => ('text' in b ? b.text : '')).join('');
 };
 it.each(['claude', 'codex'])(
+  'saves choices for a paused %s peer and applies them on resume',
+  async (provider) => {
+    const adapter = Object.assign(readyAdapter(), {
+      getSessionHeader: async () => ({ model: provider === 'codex' ? 'codex:old' : 'sonnet' }),
+      models: async () => [
+        {
+          value: 'codex:fast',
+          displayName: 'Fast',
+          description: '',
+          supportedEffortLevels: ['high'],
+          isDefault: true,
+        },
+      ],
+    });
+    const codex = provider === 'codex';
+    const source = (codex ? 'codex-' : '') + randomUUID();
+    const target = (codex ? '' : 'codex-') + randomUUID();
+    const model = codex ? 'codex:fast' : 'opus';
+    history(adapter, source);
+    await start(adapter);
+    const set = (method: 'chat.setModel' | 'chat.setEffort', value: string) =>
+      call(method, { sessionId: source, value });
+    expect((await set('chat.setModel', model)).error?.code).toBe('NOT_LIVE');
+    await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+    const active = adapter.lastSession();
+    expect((await set('chat.setModel', codex ? 'opus' : 'codex:fast')).error?.code).toBe(
+      'INVALID_PARAMS',
+    );
+    expect((await set('chat.setEffort', 'bogus')).error?.code).toBe('INVALID_PARAMS');
+    await ok('chat.setModel', { sessionId: source, value: model });
+    await ok('chat.setEffort', { sessionId: source, value: 'high' });
+    expect(await ok('chat.open', { sessionId: source, tail: 20 })).toMatchObject({
+      header: { model, effort: 'high' },
+    });
+    expect(adapter.lastSession()).toBe(active);
+    await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+    await ok('chat.send', { sessionId: source, text: 'Continue' });
+    expect(adapter.lastSession().options).toMatchObject({ model, effort: 'high' });
+  },
+);
+it.each(['claude', 'codex'])(
   'switches from %s in one sidebar entry, syncing only new turns',
   async (provider) => {
     const adapter = readyAdapter();

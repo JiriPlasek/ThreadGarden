@@ -580,7 +580,6 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const historyHeader = (sessionId: string, last: LastReply | undefined): ChatHeaderInfo => {
     const permissions = {
-      ...db.agentChoices(sessionId),
       permissionMode: host.permissionModeOf(sessionId),
     };
     if (!last) return permissions;
@@ -642,15 +641,19 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     if (status !== undefined && BUSY.has(status) && history.at(-1)?.kind === 'result') {
       history = history.slice(0, -1);
     }
+    const providerHeader = await adapter.getSessionHeader?.(sessionId);
+    const choices = db.agentChoices(sessionId);
     const fallback = {
+      ...choices,
       ...historyHeader(sessionId, lastReply),
-      ...(await adapter.getSessionHeader?.(sessionId)),
+      ...providerHeader,
     };
+    const saved = !s?.live && db.agentPair(sessionId) ? choices : {};
     if (!s) {
       return {
         items: history,
         seq: host.seqOf(sessionId),
-        header: fallback,
+        header: { ...fallback, ...saved },
         tasks: [],
         queued: [],
         observations,
@@ -667,7 +670,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return {
       items: [...earlier, ...snap.items],
       seq: snap.seq,
-      header: { ...fallback, ...snap.header },
+      header: { ...fallback, ...snap.header, ...saved },
       tasks: snap.tasks,
       promptSuggestion: snap.promptSuggestion,
       queued: snap.queued,
@@ -1186,7 +1189,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       teams.checkSend(id);
       db.switchAgent(id, target);
       deps.autoResume?.off(id);
-      if (source) db.saveAgentChoices(id, source.choices);
+      if (source?.live) db.saveAgentChoices(id, source.choices);
       db.setAutoTitle(target, summary.title);
       db.raiseSortAt(target, clock());
       catalog.invalidate();
@@ -1481,8 +1484,40 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return {};
   });
 
+  // A paired peer may be between processes. Store its defaults without waking it.
+  const savePausedChoice = async (id: string, field: 'model' | 'effort', value: string) => {
+    const codex = isCodexSession(id);
+    if (!db.agentPair(id)) throw new ServiceError('NOT_LIVE', 'This chat is not running');
+    if (field === 'model' && (isCodexModel(value) !== codex || value === 'codex:'))
+      throw new ServiceError('INVALID_PARAMS', 'The chat id must match its model runtime');
+    const [models, header] = codex
+      ? await Promise.all([adapter.models?.(), adapter.getSessionHeader?.(id)])
+      : [];
+    if (host.get(id)?.live || !db.agentPair(id))
+      throw new ServiceError('TURN_BUSY', 'The chat changed. Try again.');
+    const choices = { ...db.agentChoices(id), [field]: value };
+    if (codex) {
+      const current = choices.model ?? header?.model;
+      const level = choices.effort ?? header?.effort;
+      const selected = models?.find((m) =>
+        current && current !== 'codex:default'
+          ? m.value === current
+          : m.isDefault || m.value === 'codex:default',
+      );
+      if (!selected || (level && !selected.supportedEffortLevels?.includes(level)))
+        throw new ServiceError(
+          'INVALID_PARAMS',
+          'Choose an available Codex model and a supported effort.',
+        );
+    }
+    db.saveAgentChoices(id, choices);
+    changed([id]);
+    return {};
+  };
+
   router.register('chat.setModel', async (p) => {
     const value = model(p.value)!;
+    if (!host.get(p.sessionId)?.live) return savePausedChoice(p.sessionId, 'model', value);
     const live = requireLive(p.sessionId);
     await live.setModel(value);
     db.saveAgentChoices(p.sessionId, live.choices);
@@ -1497,6 +1532,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.setEffort', async (p) => {
     const value = effort(p.value, isCodexSession(p.sessionId))!;
+    if (!host.get(p.sessionId)?.live) return savePausedChoice(p.sessionId, 'effort', value);
     const live = requireLive(p.sessionId);
     await live.setEffort(value);
     db.saveAgentChoices(p.sessionId, live.choices);

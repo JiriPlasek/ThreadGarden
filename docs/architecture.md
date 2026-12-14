@@ -1626,6 +1626,11 @@ still change files. Both providers see the same working folder and receive
 the paired conversation's incremental history, including trimmed tool calls
 and results. Both accounts can incur usage. Each retains its own permissions.
 
+The team rows offer each provider's model and effort independently. Changes
+during a run apply from that agent's next turn. Hosts advertising
+`agent-team-choices` also save choices for a paired agent between processes
+without waking it. Older hosts offer changes only for running sessions.
+
 Smart split requires the host capability `agent-team-split`. Without a leading
 mention the active agent first plans without editing. Its final line can assign
 each provider a list of relative files. Missing, invalid or overlapping lists

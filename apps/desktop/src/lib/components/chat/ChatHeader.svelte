@@ -28,14 +28,8 @@
   import { formatHoldUntil } from '#lib/format/hold.js';
   import { fullTime } from '#lib/format/time.js';
   import { baseName, rawStatus, shownStatus } from '#lib/components/layout/chat-info.js';
-  import { modelLabel } from '#lib/format/model.js';
-  import {
-    LEGACY_DEFAULT,
-    agentNameOf,
-    isCodexModel,
-    modelsByRuntime,
-    runtimeOfChat,
-  } from '#lib/runtime.js';
+  import { modelChoices, withCurrent } from './model-choices.js';
+  import { agentNameOf, modelsByRuntime, runtimeOfChat } from '#lib/runtime.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import ProjectIcon from '#lib/components/layout/ProjectIcon.svelte';
   import StatusIcon from '#lib/components/layout/StatusIcon.svelte';
@@ -200,48 +194,8 @@
     }
   });
 
-  type Option = { value: string; label: string };
-  /** The choices, plus the current value when it is not among them (shown as is). */
-  const withCurrent = (options: Option[], current: string | undefined): Option[] =>
-    current && !options.some((o) => o.value === current)
-      ? [{ value: current, label: current }, ...options]
-      : options;
-
-  /** Each native session keeps its own model selection. */
-  const ownModels = $derived((chat.models ?? []).filter((m) => isCodexModel(m.value) === codex));
-  /**
-   * The model shown: the chat's own, else (none named, or Claude's `default`)
-   * its runtime's default row; an older service's `default` row matches as is.
-   */
-  const shownModel = $derived(
-    header.model && header.model !== LEGACY_DEFAULT
-      ? header.model
-      : (ownModels.find((m) => m.isDefault)?.value ?? header.model),
-  );
-  const modelOptions = $derived(
-    withCurrent(
-      ownModels.map((m) => ({ value: m.value, label: m.displayName || m.value })),
-      shownModel,
-    ).map((option) => ({ ...option, label: modelLabel(option.label) })),
-  );
-  const effortOptions = $derived(
-    withCurrent(
-      (chat.models?.find((m) => m.value === shownModel)?.supportedEffortLevels ?? []).map((e) => ({
-        value: e,
-        label: e,
-      })),
-      header.effort,
-    ),
-  );
-  // Without a named level, what the runtime said instead; an older service says nothing.
-  const noEffortLabel = $derived(
-    header.effortState === 'off'
-      ? 'No effort'
-      : header.effortState === 'custom'
-        ? 'Custom effort'
-        : header.effortState === 'default'
-          ? 'Default effort'
-          : 'Effort (unreported)',
+  const { shownModel, modelOptions, effortOptions, noEffortLabel } = $derived(
+    modelChoices(chat, codex),
   );
   const modeOptions = $derived(
     withCurrent(PERMISSION_MODES, header.permissionMode).map((option) =>

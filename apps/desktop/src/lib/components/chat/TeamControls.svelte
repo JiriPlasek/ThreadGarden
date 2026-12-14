@@ -5,8 +5,13 @@
   import type { AgentTeam } from '#lib/state/agent-team.svelte.js';
   import type { ChatState } from '#lib/state/chats.svelte.js';
   import { estimateText, estimateTitle, tokens, usd } from './format';
+  import { useScope } from '#lib/state/context.js';
+  import { modelChoices } from './model-choices.js';
 
+  const { chats } = useScope();
   let {
+    choices,
+    readOnly,
     smart,
     team,
     claude,
@@ -16,6 +21,8 @@
     locked,
     stop,
   }: {
+    choices: boolean;
+    readOnly: boolean;
     smart: boolean;
     team: AgentTeam;
     claude: ChatState;
@@ -40,6 +47,33 @@
       accent: 'text-teal-800 dark:text-teal-300',
     },
   ] as const);
+  let problem = $state('');
+  $effect(() => {
+    if (readOnly || (!selected && !running)) return;
+    for (const { chat } of agents) {
+      if (chat.loaded && !chat.models && (chat.ownedLive || choices))
+        void chats.loadModels(chat.sessionId).catch((error: unknown) => {
+          problem = error instanceof Error ? error.message : String(error);
+        });
+    }
+  });
+  const change =
+    (chat: ChatState, field: 'model' | 'effort', previous: string) =>
+    async (e: Event & { currentTarget: HTMLSelectElement }) => {
+      const select = e.currentTarget;
+      if (!select.value) {
+        select.value = previous;
+        return;
+      }
+      problem = '';
+      try {
+        const apply = field === 'model' ? chats.setModel : chats.setEffort;
+        await apply(chat.sessionId, select.value);
+      } catch (error) {
+        select.value = previous;
+        problem = error instanceof Error ? error.message : String(error);
+      }
+    };
   const control = 'bg-background min-h-7 min-w-0 rounded-md border px-1.5 text-xs';
   const stopClass =
     'hover:bg-destructive/10 text-destructive inline-flex min-h-7 items-center gap-1 rounded-md border px-1.5 disabled:opacity-50';
@@ -120,6 +154,13 @@
         {@const current =
           team.status.parallel?.includes(agent.runtime) ?? team.status.current === agent.runtime}
         {@const stopped = team.status.stopped?.includes(agent.runtime)}
+        {@const options = modelChoices(agent.chat, agent.runtime === 'codex')}
+        {@const disabled =
+          locked ||
+          readOnly ||
+          !agent.chat.loaded ||
+          !!agent.chat.summary?.external ||
+          (!choices && !agent.chat.ownedLive)}
         {@const header = agent.chat.header}
         {@const summary = agent.chat.summary}
         <div class="flex flex-wrap items-center gap-1">
@@ -127,6 +168,28 @@
             <ProviderIcon codex={agent.runtime === 'codex'} decorative />
             {name}
           </span>
+          <select
+            class="{control} max-w-36"
+            aria-label="{name} model"
+            disabled={disabled || !options.modelOptions.length}
+            value={options.shownModel ?? ''}
+            onchange={change(agent.chat, 'model', options.shownModel ?? '')}
+          >
+            {#if !options.shownModel}<option disabled value="">Model</option>{/if}
+            {#each options.modelOptions as o (o.value)}<option value={o.value}>{o.label}</option
+              >{/each}
+          </select>
+          <select
+            class="{control} max-w-32"
+            aria-label="{name} effort"
+            disabled={disabled || !options.effortOptions.length}
+            value={header.effort ?? ''}
+            onchange={change(agent.chat, 'effort', header.effort ?? '')}
+          >
+            {#if !header.effort}<option disabled value="">{options.noEffortLabel}</option>{/if}
+            {#each options.effortOptions as o (o.value)}<option value={o.value}>{o.label}</option
+              >{/each}
+          </select>
           {#if stopped}
             <span class="text-muted-foreground">Stopped</span>
           {:else if current || agent.chat.status === 'working' || agent.chat.pendingRequests.length}
@@ -179,6 +242,10 @@
       </p>
     {/if}
   {/if}
+  {#if running}<p class="text-muted-foreground">
+      Model and effort changes apply from each agent's next turn.
+    </p>{/if}
+  {#if problem}<p class="text-destructive" role="alert">{problem}</p>{/if}
   {#if team.problem || team.status.error}
     <p class="text-destructive" role="alert">{team.problem || team.status.error}</p>
   {/if}

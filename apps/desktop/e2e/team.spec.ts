@@ -54,6 +54,26 @@ test('a paired chat takes turns with both agents, then switches back with both r
     );
     await expect(reply).toBeVisible();
     await expect(second).toBeVisible();
+    await mode.selectOption('both');
+    const model = team.getByRole('combobox', { name: 'Codex model' });
+    const effort = team.getByRole('combobox', { name: 'Codex effort' });
+    await model.selectOption('codex:fast');
+    await effort.selectOption('high');
+    await expect(model).toHaveValue('codex:fast');
+    await expect(effort).toHaveValue('high');
+    const active = await serviceCall<{ summary: { agentPair: { peerId: string } } }>('chat.open', {
+      sessionId,
+      tail: 1,
+    });
+    await expect
+      .poll(async () => {
+        const other = await serviceCall<{ header: unknown }>('chat.open', {
+          sessionId: active.summary.agentPair.peerId,
+          tail: 1,
+        });
+        return other.header;
+      })
+      .toMatchObject({ model: 'codex:fast', effort: 'high' });
   } finally {
     await serviceCall('chat.teamStop', { sessionId });
     const { items } = await serviceCall<{ items: { agentPair?: { peerId: string } }[] }>(
