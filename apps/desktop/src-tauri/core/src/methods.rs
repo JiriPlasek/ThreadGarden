@@ -499,6 +499,12 @@ pub const REFUSED: &[&str] = &[
     "claude.signInCode",
     "claude.signInCancel",
     "claude.signOut",
+    "codex.account",
+    "codex.signIn",
+    "codex.signInKey",
+    "codex.signInStatus",
+    "codex.signInCancel",
+    "codex.signOut",
     // The desktop's plug setup dialog (finding and naming a plug): the phone takes typed details.
     "power.probe",
     "power.pairPlug",

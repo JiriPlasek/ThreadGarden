@@ -97,8 +97,8 @@
       bind:value={form.codexHome}
     />
     <p class="text-muted-foreground text-xs">
-      Codex uses its own configuration and login. Run <code>codex login</code> to sign in. Path changes
-      apply to new or resumed chats.
+      Codex uses its own configuration and login. Save path changes before signing in under
+      Accounts. Path changes apply to new or resumed chats.
     </p>
   </div>
 

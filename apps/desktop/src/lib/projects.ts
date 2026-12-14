@@ -5,6 +5,7 @@
 import {
   AUTO_RESUME_CAPABILITY,
   CLAUDE_LOGIN_CAPABILITY,
+  CODEX_LOGIN_CAPABILITY,
   CONTINUATION_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   FILES_CAPABILITY,
@@ -67,7 +68,9 @@ export const supportsMcpConfig = (m: MachineEntry | undefined): boolean =>
 export const supportsAutoResume = (m: MachineEntry | null | undefined): boolean =>
   !!m?.info?.capabilities.includes(AUTO_RESUME_CAPABILITY);
 
-/** The machine's service can sign in to Claude and out of it (`/login`, `/logout`). */
+export const supportsCodexLogin = (m: MachineEntry | undefined): boolean =>
+  !!m?.info?.capabilities.includes(CODEX_LOGIN_CAPABILITY);
+
 export const supportsClaudeLogin = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(CLAUDE_LOGIN_CAPABILITY);
 

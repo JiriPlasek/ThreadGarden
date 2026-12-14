@@ -331,9 +331,17 @@ export class SessionHost {
     }
   }
 
+  restartCodexAfterLogin(): void {
+    for (const s of [...this.sessions.values()]) {
+      if (!s.live || !isCodexSession(s.sessionId)) continue;
+      this.restartDue.add(s.sessionId);
+      this.retryRestart(s.sessionId, false);
+    }
+  }
+
   private restartIfFree(sessionId: string, needQuiet: boolean): boolean {
     const s = this.sessions.get(sessionId);
-    if (!s?.live || isCodexSession(sessionId)) {
+    if (!s?.live || (isCodexSession(sessionId) && !this.restartDue.has(sessionId))) {
       this.dropRestart(sessionId);
       return false;
     }

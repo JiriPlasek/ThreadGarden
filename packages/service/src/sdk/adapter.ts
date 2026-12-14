@@ -245,6 +245,7 @@ export interface AgentAdapter {
   externalSessions?(): Promise<ExternalSession[]>;
   dispose?(): void;
   getSessionHeader?(sessionId: string): Promise<ChatHeaderInfo>;
+  codexLoginEnv?(): NodeJS.ProcessEnv;
   codexInfo?(): { path: string; home: string; historyProblem?: string };
   /** Optional provider catalog, also available before any session is running. */
   models?(): Promise<ModelInfo[]>;

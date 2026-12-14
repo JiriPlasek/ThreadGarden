@@ -1,0 +1,308 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import {
+    CodexChallengeSchema,
+    type CodexAccount,
+    type CodexChallenge,
+  } from '@threadgarden/protocol';
+  import { Button } from '#lib/components/ui/button/index.js';
+  import { openExternal, copyText } from '#lib/native.js';
+  import { quietly } from '#lib/state/api.js';
+  import { useApp } from '#lib/state/context.js';
+  import { machineLabel, type MachineEntry } from '#lib/state/machines.svelte.js';
+  import { listedWindows, windowLabel } from '#lib/state/usage.svelte.js';
+  import { percentText } from '#lib/format/usage.js';
+  import { RequestError } from '#lib/service/client.js';
+
+  let {
+    machine,
+    action = 'account',
+  }: { machine: MachineEntry; action?: 'login' | 'logout' | 'account' } = $props();
+  const { usageAccounts } = useApp();
+  const name = $derived(machineLabel(machine));
+  const client = $derived(machine.client);
+  let reading = $state<CodexAccount>();
+  let busy = $state(false);
+  let error = $state('');
+  let note = $state('');
+  let key = $state('');
+  let challenge = $state<CodexChallenge>();
+  let mode = $state<'account' | 'login' | 'logout' | 'key'>('account');
+  let disposed = false;
+  let pollTimer: ReturnType<typeof setTimeout>;
+  const account = $derived(reading?.account);
+  const windows = $derived(
+    listedWindows(
+      usageAccounts.entries.find(
+        (e) =>
+          e.account?.runtime === 'codex' &&
+          e.account.email === account?.email &&
+          e.machines.some((m) => m.machineId === machine.id),
+      )?.windows ?? [],
+    ),
+  );
+  const cancel = (attempt = challenge?.attempt) => {
+    clearTimeout(pollTimer);
+    challenge = undefined;
+    if (attempt) quietly(client.request('codex.signInCancel', { attempt }));
+  };
+  const run = async (work: () => Promise<void>) => {
+    busy = true;
+    error = '';
+    note = '';
+    try {
+      await work();
+    } catch (e) {
+      error =
+        e instanceof RequestError
+          ? e.message
+          : 'Could not reach Codex. Check the connection and try again.';
+    } finally {
+      busy = false;
+    }
+  };
+  const refresh = async () => {
+    reading = await client.request('codex.account', {});
+  };
+  const done = async (signedIn: boolean) => {
+    mode = 'account';
+    reading = undefined;
+    await refresh();
+    note = signedIn
+      ? account
+        ? 'Signed in.'
+        : 'No login found. Check the configured Codex data folder.'
+      : account
+        ? 'Codex still reports an account. Check its environment settings.'
+        : 'Signed out.';
+  };
+  const poll = (attempt: string) => {
+    pollTimer = setTimeout(async () => {
+      try {
+        const { status } = await client.request('codex.signInStatus', { attempt });
+        if (disposed || challenge?.attempt !== attempt) return;
+        if (status === 'pending') {
+          poll(attempt);
+          return;
+        }
+        challenge = undefined;
+        if (status === 'success') await run(() => done(true));
+        else error = 'Sign-in failed or expired. Start again.';
+      } catch {
+        if (challenge?.attempt !== attempt) return;
+        cancel();
+        error = 'Connection lost. Refresh the account before trying again.';
+      }
+    }, 1500);
+  };
+  const begin = (method: 'browser' | 'device') =>
+    run(async () => {
+      const result = await client.request('codex.signIn', { method });
+      if (
+        !CodexChallengeSchema.safeParse(result).success ||
+        (method === 'device' && !result.code)
+      ) {
+        error = 'Codex returned an invalid sign-in link.';
+        return;
+      }
+      if (disposed) {
+        cancel(result.attempt);
+        return;
+      }
+      challenge = result;
+      poll(result.attempt);
+    });
+  const submit = () =>
+    run(async () => {
+      const apiKey = key.trim();
+      key = '';
+      await client.request('codex.signInKey', { apiKey });
+      await done(true);
+    });
+  const logout = () =>
+    run(async () => {
+      await client.request('codex.signOut', {});
+      await done(false);
+    });
+  onMount(() => {
+    mode = action;
+    void run(refresh);
+    return () => {
+      disposed = true;
+      key = '';
+      cancel();
+    };
+  });
+</script>
+
+<section class="grid min-w-0 gap-3 rounded-lg border p-4 text-sm" aria-label={`Codex on ${name}`}>
+  <div class="grid gap-1">
+    <strong class="break-words">{name} · Codex</strong>
+    <p class="text-muted-foreground break-all" aria-live="polite">
+      {#if account}
+        {account.kind === 'login'
+          ? account.email || 'ChatGPT'
+          : account.kind === 'apiKey'
+            ? 'API key'
+            : 'External provider'}{account.plan ? ' · ' + account.plan : ''}
+      {:else if reading}Signed out
+      {:else if busy}Checking account…{/if}
+    </p>
+    {#if account?.kind === 'login'}
+      {#each windows as w (w.key)}
+        {#if w.utilization !== undefined}<p class="text-muted-foreground text-xs">
+            {windowLabel(w)} · {percentText(w.utilization)} used
+          </p>{/if}
+      {:else}
+        <p class="text-muted-foreground text-xs">No recent usage reading.</p>
+      {/each}
+    {/if}
+  </div>
+  {#if error}<p role="alert" class="text-destructive text-sm">{error}</p>{/if}
+  {#if note}<p role="status">{note}</p>{/if}
+  {#if challenge}
+    {#if challenge.code}
+      <p>Open the verification page and enter this code. Only use it to sign in on {name}.</p>
+      <p class="break-all text-xs">{challenge.url}</p>
+      <code class="text-center font-mono text-lg tracking-wide">{challenge.code}</code>
+    {:else}
+      <p>Finish signing in using the browser on {name}. Keep this panel open.</p>
+    {/if}
+    <div class="flex flex-wrap gap-2">
+      <Button
+        type="button"
+        size="sm"
+        onclick={() =>
+          void openExternal(challenge!.url).catch(() => (error = 'Could not open the browser.'))}
+        >Open OpenAI</Button
+      >
+      {#if challenge.code}<Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onclick={() => quietly(copyText(challenge!.code!))}>Copy code</Button
+        >{/if}
+      <Button type="button" size="sm" variant="ghost" onclick={() => cancel()}>Cancel</Button>
+    </div>
+  {:else if reading?.signingIn}
+    <p>Another sign-in is in progress on {name}.</p>
+  {:else if reading && mode === 'logout'}
+    <p>
+      Sign out of Codex on {name}? This affects the saved Codex login on this machine. Running chats
+      pick up the change between turns.
+    </p>
+    <div class="flex gap-2">
+      <Button
+        type="button"
+        size="sm"
+        variant="destructive"
+        disabled={busy}
+        onclick={() => void logout()}>Sign out</Button
+      >
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onclick={() => (mode = 'account')}>Cancel</Button
+      >
+    </div>
+  {:else if reading && mode === 'key' && machine.local}
+    <label class="grid gap-1"
+      >OpenAI API key
+      <input
+        class="min-w-0 rounded-md border bg-transparent px-3 py-2"
+        type="password"
+        maxlength="4096"
+        autocomplete="off"
+        spellcheck="false"
+        bind:value={key}
+        disabled={busy}
+      />
+    </label>
+    <p class="text-muted-foreground text-xs">
+      Codex stores the key on {name}. API usage is billed separately.
+    </p>
+    <div class="flex gap-2">
+      <Button type="button" size="sm" disabled={busy || !key.trim()} onclick={() => void submit()}
+        >Save key</Button
+      >
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onclick={() => {
+          mode = 'login';
+          key = '';
+        }}>Cancel</Button
+      >
+    </div>
+  {:else if reading && mode === 'login'}
+    <p class="text-muted-foreground text-xs">
+      Use the saved Codex data folder on {name}. Signing in replaces its current login. Device codes
+      may need enabling in ChatGPT security settings.
+    </p>
+    <div class="flex flex-wrap gap-2">
+      {#if machine.local}<Button
+          type="button"
+          size="sm"
+          disabled={busy}
+          onclick={() => void begin('browser')}>Sign in with ChatGPT</Button
+        >{/if}
+      <Button
+        type="button"
+        size="sm"
+        variant={machine.local ? 'outline' : 'default'}
+        disabled={busy}
+        onclick={() => void begin('device')}>Use device code</Button
+      >
+      {#if machine.local}<Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onclick={() => (mode = 'key')}>Use API key</Button
+        >{/if}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onclick={() => (mode = 'account')}>Back</Button
+      >
+    </div>
+  {:else if reading}
+    <div class="flex flex-wrap gap-2">
+      <Button
+        type="button"
+        size="sm"
+        disabled={busy}
+        onclick={() => {
+          note = '';
+          mode = 'login';
+        }}>Sign in</Button
+      >
+      {#if account}<Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onclick={() => {
+            note = '';
+            mode = 'logout';
+          }}>Sign out…</Button
+        >{/if}
+    </div>
+  {/if}
+  {#if !challenge && (!reading || mode === 'account' || reading.signingIn)}
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      class="justify-self-start"
+      disabled={busy}
+      onclick={() => void run(refresh)}>Refresh account</Button
+    >
+  {/if}
+</section>

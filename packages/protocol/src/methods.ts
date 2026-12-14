@@ -32,6 +32,7 @@ import {
   McpServerConfigSchema,
   McpStateSchema,
 } from './mcp.js';
+import { CodexAccountSchema, CodexChallengeSchema } from './codex-login.js';
 import { ClaudeAccountSchema } from './claude-login.js';
 import {
   BaselineSourceSchema,
@@ -1133,6 +1134,16 @@ export const methods = {
   // the repository's top. Errors: `GIT_ERRORS` (see `git.ts`).
   ...gitMethods,
   // ── sign in to Claude (protocol 14) ────────────────────────────────────────
+  'codex.account': def(empty, CodexAccountSchema),
+  'codex.signIn': def(z.object({ method: z.enum(['browser', 'device']) }), CodexChallengeSchema),
+  'codex.signInKey': def(z.object({ apiKey: z.string().trim().min(1).max(4096) }), empty),
+  'codex.signInStatus': def(
+    z.object({ attempt: z.string().uuid() }),
+    z.object({ status: z.enum(['pending', 'success', 'failed']) }),
+  ),
+  'codex.signInCancel': def(z.object({ attempt: z.string().uuid() }), empty),
+  'codex.signOut': def(empty, empty),
+
   // Behind the `claude-login` capability. Errors: `CLAUDE_LOGIN_ERRORS`.
   'claude.account': def(empty, ClaudeAccountSchema),
   /** Starts a sign-in; `sessionId` runs it on that chat's process. */
