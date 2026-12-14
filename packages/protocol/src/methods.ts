@@ -413,6 +413,14 @@ export const methods = {
     }),
     empty,
   ),
+  'chat.switchAgent': def(
+    z.object({
+      sessionId: z.string(),
+      targetSessionId: NewChatSessionIdSchema,
+      interrupt: z.boolean().optional(),
+    }),
+    z.object({ sessionId: z.string() }),
+  ),
   'chat.send': def(
     z.object({
       sessionId: z.string(),

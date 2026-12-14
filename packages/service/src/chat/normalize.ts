@@ -42,6 +42,7 @@ import {
   type ChatStatus,
   type ImageRef,
 } from '@threadgarden/protocol';
+import { withoutAgentContext } from './agent-context.js';
 import type { SDKMessage, SessionMessage } from '../sdk/adapter.js';
 import type { TimelineObservation } from './timeline-activity.js';
 import { TAGS_ESCAPED } from '../shell/terminal-text.js';
@@ -601,7 +602,7 @@ export class Normalizer {
     return {
       kind: 'user',
       id,
-      text,
+      text: withoutAgentContext(text),
       ...(images.length > 0 ? { images } : {}),
       // History saved without a timestamp has no known time (live: when it was pushed).
       ...(Number.isNaN(parsed) ? (this.turnEnds ? {} : { ts: this.now() }) : { ts: parsed }),

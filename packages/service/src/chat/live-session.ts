@@ -131,6 +131,7 @@ export const realTimers: Timers = {
 };
 
 export type UserInput = {
+  agentContext?: string;
   text: string;
   /** `number`: the image's `[Image #N]` tag in `text`, when it has one. */
   images?: { mediaType: string; dataBase64: string; number?: number }[];
@@ -610,12 +611,17 @@ export class LiveSession {
   }
 
   /** Starts a new chat (new SDK session) and sends its first message. */
-  static create(cwd: string, firstMessage: UserInput, opts: LiveSessionOptions): LiveSession {
+  static create(
+    cwd: string,
+    firstMessage: UserInput | undefined,
+    opts: LiveSessionOptions,
+  ): LiveSession {
     const s = new LiveSession(opts);
     s.id = opts.sessionId ?? `${isCodexModel(opts.model) ? 'codex-' : ''}${randomUUID()}`;
     s.dir = cwd;
     s.startProcess({ sessionId: s.id });
-    s.send(firstMessage);
+    if (firstMessage) s.send(firstMessage);
+    else s.setStatus('idle');
     return s;
   }
 
@@ -2339,7 +2345,8 @@ const toUserMessage = (input: UserInput, uuid: SDKUserMessage['uuid']) => {
   // Pastes arrive as `<pasted_content>` blocks; the CLI wraps them (or not) as the terminal does.
   const { text, pastes } = unwrapPastes(input.text);
   const content: unknown[] = [];
-  if (text.length > 0) content.push({ type: 'text', text });
+  if (text.length > 0 || input.agentContext)
+    content.push({ type: 'text', text: text + (input.agentContext ?? '') });
   for (const img of input.images ?? []) {
     content.push({
       type: 'image',

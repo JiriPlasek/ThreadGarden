@@ -42,6 +42,7 @@ export const HOLD_NOTE_MAX = 200;
 // ──────────────────────────────────────────────────────────────────────────────
 
 export const ChatSummarySchema = z.object({
+  agentPair: z.object({ peerId: z.string(), activeId: z.string() }).optional(),
   sessionId: z.string(),
   title: z.string(),
   projectId: z.string(),

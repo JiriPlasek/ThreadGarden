@@ -198,7 +198,7 @@ export class SessionHost {
   /** `sessionId` is the client's own id for the chat; none, and the session picks one. */
   create(
     cwd: string,
-    firstMessage: UserInput,
+    firstMessage: UserInput | undefined,
     choices: SessionChoices = {},
     sessionId?: string,
   ): LiveSession {
@@ -243,6 +243,7 @@ export class SessionHost {
     sessionId: string,
     cwd: string,
     from: { sessionStore?: SessionStore } = {},
+    saved: SessionChoices = {},
   ): LiveSession {
     const current = this.sessions.get(sessionId);
     if (current?.live) return current;
@@ -254,6 +255,7 @@ export class SessionHost {
       cwd,
       this.options({
         permissionMode: this.permissionModeOf(sessionId),
+        ...saved,
         ...current?.choices,
         ...(log ? { log } : {}),
         ...(from.sessionStore === undefined ? {} : { sessionStore: from.sessionStore }),

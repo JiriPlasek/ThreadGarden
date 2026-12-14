@@ -567,7 +567,7 @@ export const registerMoveHandlers = (
   };
 
   router.register('move.check', async (p) => {
-    if (p.sessionId.startsWith('codex-'))
+    if (p.sessionId.startsWith('codex-') || db.agentPair(p.sessionId))
       throw new ServiceError(
         'NOT_SUPPORTED',
         'Moving Codex conversations between machines is not available.',
@@ -606,7 +606,7 @@ export const registerMoveHandlers = (
   };
 
   router.register('move.exportBegin', async (p) => {
-    if (p.sessionId.startsWith('codex-'))
+    if (p.sessionId.startsWith('codex-') || db.agentPair(p.sessionId))
       throw new ServiceError(
         'NOT_SUPPORTED',
         'Moving Codex conversations between machines is not available.',
@@ -745,7 +745,7 @@ export const registerMoveHandlers = (
    * hand-off must never delete newer history).
    */
   router.register('move.commit', async (p) => {
-    if (p.sessionId.startsWith('codex-'))
+    if (p.sessionId.startsWith('codex-') || db.agentPair(p.sessionId))
       throw new ServiceError(
         'NOT_SUPPORTED',
         'Moving Codex conversations between machines is not available.',
