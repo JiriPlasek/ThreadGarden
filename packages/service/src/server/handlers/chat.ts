@@ -1122,17 +1122,23 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           'RESUME_BLOCKED',
           'Stop the other process using this conversation before switching.',
         );
-      if (!pair && (knownCwd(target) !== undefined || db.agentPair(target)))
-        throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
-      if (pair && (knownCwd(target) !== cwd || deps.awayTo?.(target)))
-        throw new ServiceError(
-          'NOT_FOUND',
-          'The other agent’s session is unavailable in this folder.',
-        );
+      const checkTarget = () => {
+        if (!pair && (knownCwd(target) !== undefined || db.agentPair(target)))
+          throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
+        if (
+          pair &&
+          (knownCwd(target) !== cwd || deps.awayTo?.(target) || db.agentPair(target)?.peerId !== id)
+        )
+          throw new ServiceError(
+            'NOT_FOUND',
+            'The other agent’s session is unavailable in this folder.',
+          );
+      };
+      checkTarget();
       const source = host.get(id);
       if (source?.live) {
         refuseBusy(source);
-        if (source.command())
+        if (source.runningCommand)
           throw new ServiceError('SHELL_BUSY', 'Stop the running shell command before switching.');
         if (BUSY.has(source.status)) {
           if (!interrupt)
@@ -1147,20 +1153,15 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
             await new Promise((resolve) => setTimeout(resolve, 40));
           if (source.live && BUSY.has(source.status))
             throw new ServiceError('STOP_FAILED', 'The turn is still stopping. Please try again.');
+          checkTarget();
+          refuseBusy(source);
         }
       }
       if (!pair) {
-        if (knownCwd(target) !== undefined || db.agentPair(target))
-          throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
         host.create(cwd, undefined, toCodex ? { model: 'codex:default' } : {}, target);
         db.upsertSession(
           { sessionId: target, cwd, summary: summary.title, lastModified: clock() },
           summary.projectId,
-        );
-      } else if (knownCwd(target) !== cwd || deps.awayTo?.(target)) {
-        throw new ServiceError(
-          'NOT_FOUND',
-          'The other agent’s session is unavailable in this folder.',
         );
       }
       db.switchAgent(id, target);

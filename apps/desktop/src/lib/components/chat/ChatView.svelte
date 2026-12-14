@@ -1926,7 +1926,7 @@
             <Composer
               bind:this={composer}
               bind:editorElement={composerBox}
-              draftKey={chat.summary?.agentPair?.firstId ?? sessionId}
+              draftKey={chat?.summary?.agentPair?.firstId ?? sessionId}
               cwd={chat.summary?.cwd ?? ''}
               commandScope={{ sessionId }}
               {agentName}

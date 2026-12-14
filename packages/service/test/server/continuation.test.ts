@@ -147,6 +147,30 @@ it.each(['claude', 'codex'])(
   },
 );
 
+it('interrupts only on request, then keeps the original native session and its choices', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const target = 'codex-' + randomUUID();
+  const { sessionId: source } = await ok<{ sessionId: string }>('chat.create', {
+    cwd: dir,
+    text: 'First',
+    model: 'sonnet',
+    permissionMode: 'plan',
+  });
+  const session = adapter.lastSession();
+  const params = { sessionId: source, targetSessionId: target };
+  expect((await call('chat.switchAgent', params)).error?.code).toBe('TURN_BUSY');
+  const switching = ok('chat.switchAgent', { ...params, interrupt: true });
+  await eventually(() => session.interrupted === 1);
+  session.emit(turnResult('stopped'));
+  await switching;
+  expect(adapter.lastSession().options.permissionMode).not.toBe('plan');
+  await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+  await ok('chat.send', { sessionId: source, text: 'Continue now' });
+  expect(session.sent).toHaveLength(2);
+  expect(adapter.started).toHaveLength(2);
+});
+
 it('does not pair a chat to an unrelated existing session', async () => {
   const adapter = readyAdapter();
   const source = randomUUID();
