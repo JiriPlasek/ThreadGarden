@@ -149,6 +149,7 @@ describe('protocol schemas', () => {
       'chat.teamSend',
       'chat.teamStatus',
       'chat.teamStop',
+      'chat.switchAgent',
       'chat.send',
       'chat.interrupt',
       'chat.withdraw',

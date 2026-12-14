@@ -379,7 +379,11 @@
   const forkOn = $derived(!readOnly && (!isCodexChat(sessionId) || supportsCodexFork(entry)));
   const forkableOf = $derived.by(() => (isCodexChat(sessionId) ? forkableMessages() : undefined));
   const codexForkable = $derived(chat && forkableOf?.(chat.items));
-  const canFork = $derived(codexForkable && ((id: string) => codexForkable.has(id)));
+  const canFork = $derived(
+    chat?.peer || codexForkable
+      ? (id: string) => !id.startsWith('peer:') && (!codexForkable || codexForkable.has(id))
+      : undefined,
+  );
 
   const requests: RequestActions = {
     respond: (p, answers) => chats.respond(requestOwner, p, answers),
@@ -792,11 +796,11 @@
     let missingPages = 0;
     while (chats.get(id) === currentChat) {
       const end = beforeId
-        ? currentChat.items.findIndex((item) => item.id === beforeId)
-        : currentChat.items.length;
+        ? currentChat.conversationItems.findIndex((item) => item.id === beforeId)
+        : currentChat.conversationItems.length;
       if (end < 0 && missingPages++ >= MISSING_RECALL_PAGES) return null;
       for (let i = end - 1; i >= 0; i--) {
-        const item = currentChat.items[i]!;
+        const item = currentChat.conversationItems[i]!;
         if (item.kind === 'user' && !item.parentToolUseId && !isThreadgardenNote(item.text)) {
           // An away or moved copy's message keeps only how many images it had.
           const imageCount = (item as { imageCount?: number }).imageCount;
@@ -808,12 +812,12 @@
           };
         }
       }
-      if (!currentChat.hasMore) return null;
-      const first = currentChat.items[0]?.id;
+      if (!currentChat.moreTurns) return null;
+      const first = currentChat.conversationItems[0]?.id;
       const error = currentChat.error;
       await chats.loadOlder(id);
-      if (currentChat.items[0]?.id === first) {
-        if (!currentChat.hasMore || chats.get(id) !== currentChat) return null;
+      if (currentChat.conversationItems[0]?.id === first) {
+        if (!currentChat.moreTurns || chats.get(id) !== currentChat) return null;
         // The page failed: the composer says so, the chat's banner would say it twice.
         currentChat.error = error;
         throw new Error("Couldn't load older messages.");
@@ -1723,7 +1727,7 @@
           detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
           onLeave={(id) => chats.timelineClose(id)}
         />
-      {:else if chat.items.length === 0 && !shellBlock && !working}
+      {:else if chat.conversationItems.length === 0 && !shellBlock && !working}
         <div class="text-muted-foreground flex min-h-0 flex-1 items-center justify-center text-sm">
           No messages yet.
         </div>
@@ -1733,12 +1737,13 @@
           <MessageList
             concise={conciseShown}
             bind:this={list}
-            items={pair ? teamItems(chat.items) : chat.items}
+            items={pair ? teamItems(chat.conversationItems) : chat.conversationItems}
+            providers={chat.providers}
             {agentName}
             queued={chat.queuedMessages}
             onWithdraw={readOnly ? undefined : removeQueued}
-            hasMore={chat.hasMore}
-            loadingOlder={chat.loadingOlder}
+            hasMore={chat.moreTurns}
+            loadingOlder={chat.loadingOlder || !!chat.peer?.loadingOlder}
             onLoadOlder={() => void chats.loadOlder(sessionId)}
             onFork={forkOn ? fork : undefined}
             {canFork}
@@ -2044,7 +2049,7 @@
             <Composer
               bind:this={composer}
               bind:editorElement={composerBox}
-              draftKey={sessionId}
+              draftKey={chat.summary?.agentPair?.firstId ?? sessionId}
               cwd={chat.summary?.cwd ?? ''}
               commandScope={{ sessionId }}
               {agentName}

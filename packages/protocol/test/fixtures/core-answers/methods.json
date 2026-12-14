@@ -70,6 +70,7 @@
     "chat.setPermissionMode",
     "chat.since",
     "chat.stopTask",
+    "chat.switchAgent",
     "chat.teamSend",
     "chat.teamStatus",
     "chat.teamStop",
