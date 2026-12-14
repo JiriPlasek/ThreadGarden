@@ -85,6 +85,7 @@ describe('agent team', () => {
     await team.send(request);
     await team.stop({ sessionId: codex, agent: 'codex' });
     expect(deps.interrupt).not.toHaveBeenCalled();
+    expect(team.status(claude).stopped).toEqual(['codex']);
     turns[0]?.finish('@Codex do this');
     await done();
     expect(turns).toHaveLength(1);

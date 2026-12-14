@@ -61,7 +61,12 @@ export class AgentTeams {
     const run = this.runs.get(id);
     const error = this.errors.get(id);
     return run
-      ? { running: true, current: run.current, round: run.round }
+      ? {
+          running: true,
+          current: run.current,
+          round: run.round,
+          ...(run.stopped.size ? { stopped: [...run.stopped] } : {}),
+        }
       : { running: false, ...(error ? { error } : {}) };
   }
 

@@ -823,3 +823,65 @@ it('once the target runs, a later failure neither fails the request nor breaks a
   });
   expect(opened.continuationLinks.to).toEqual([target]);
 });
+
+it('runs a team on a paired conversation from a remote client and passes the finished reply to its peer', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const result = await svc!.router.dispatch(
+    {
+      id: 9,
+      method: 'chat.teamSend',
+      params: { sessionId: target, mode: 'both', rounds: 1, text: 'Check the redirect' },
+    },
+    { clientId: 'phone', origin: 'remote', deviceId: 'phone' },
+  );
+  expect(result).toMatchObject({ result: {} });
+  expect(promptOf(adapter.lastSession())).toContain('Check the redirect');
+  expect((await call('chat.send', { sessionId: source, text: 'race' })).error?.code).toBe(
+    'TEAM_BUSY',
+  );
+  expect(
+    (await call('chat.switchAgent', { sessionId: target, targetSessionId: source })).error?.code,
+  ).toBe('TEAM_BUSY');
+  const finish = (sessionId: string, text: string) => {
+    adapter
+      .lastSession()
+      .emit(
+        sdk({
+          type: 'assistant',
+          uuid: randomUUID(),
+          session_id: sessionId,
+          message: { role: 'assistant', content: [{ type: 'text', text }] },
+        }),
+      );
+    adapter
+      .lastSession()
+      .emit(
+        sdk({
+          type: 'result',
+          subtype: 'success',
+          uuid: randomUUID(),
+          session_id: sessionId,
+          is_error: false,
+          duration_ms: 2,
+          total_cost_usd: 0,
+        }),
+      );
+  };
+  finish(target, 'Codex checked the redirect.');
+  await eventually(async () => adapter.started.length === 2);
+  expect(promptOf(adapter.lastSession())).toContain('Codex checked the redirect.');
+  expect(await ok('chat.teamStatus', { sessionId: source })).toMatchObject({
+    running: true,
+    current: 'claude',
+  });
+  finish(source, 'Confirmed by Claude.');
+  await eventually(
+    async () => !(await ok<{ running: boolean }>('chat.teamStatus', { sessionId: target })).running,
+  );
+  expect(await ok('chat.teamStatus', { sessionId: target })).toEqual({ running: false });
+});

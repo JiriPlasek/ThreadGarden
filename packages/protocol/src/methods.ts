@@ -402,6 +402,7 @@ export const methods = {
     z.object({
       running: z.boolean(),
       current: z.enum(['claude', 'codex']).optional(),
+      stopped: z.array(z.enum(['claude', 'codex'])).optional(),
       round: z.number().int().optional(),
       error: z.string().optional(),
     }),

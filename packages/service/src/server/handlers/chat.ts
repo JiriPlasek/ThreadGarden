@@ -1100,6 +1100,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     targetSessionId: target,
     interrupt,
   }) => {
+    teams.checkSend(id);
     const pair = db.agentPair(id);
     const toCodex = isCodexSession(target);
     if (toCodex === isCodexSession(id) || (pair && pair.peerId !== target))
@@ -1157,6 +1158,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           'The other agent’s session is unavailable in this folder.',
         );
       }
+      teams.checkSend(id);
       db.switchAgent(id, target);
       if (source) db.saveAgentChoices(id, source.choices);
       db.setAutoTitle(target, summary.title);
@@ -1423,6 +1425,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    * right after may then skip the chat as `NOT_FOUND`, which the UI reports.
    */
   router.register('chat.end', async (p) => {
+    if (teams.status(p.sessionId).running) await teams.stop(p);
     await endChat(p.sessionId);
     return {};
   });
