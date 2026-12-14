@@ -90,6 +90,8 @@
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
   import ChatHeader from './ChatHeader.svelte';
+  import { teamFor, teamItems, withoutTeamInstructions } from '#lib/state/agent-team.svelte.js';
+  import TeamControls from './TeamControls.svelte';
   import ClaudeSignInDialog from '#lib/components/ClaudeSignInDialog.svelte';
   import LimitNotice from './LimitNotice.svelte';
   import McpServersDialog from './McpServersDialog.svelte';
@@ -206,6 +208,36 @@
    * the next message), and it has no Stop, no fork and no live pickers.
    */
   const readOnly = $derived(copiedAt !== null || machineAway);
+  const pair = $derived(chat?.summary?.agentPair);
+  const teammate = $derived(pair && chats.get(pair.peerId));
+  const claude = $derived(isCodexChat(sessionId) ? teammate : chat);
+  const codex = $derived(isCodexChat(sessionId) ? chat : teammate);
+  const team = $derived(claude && codex && teamFor(claude));
+  const teamAvailable = $derived(
+    !readOnly &&
+      !movedTo &&
+      !chat?.fromQueue &&
+      entry?.info?.capabilities.includes('agent-team') === true,
+  );
+  const teamSelected = $derived(settings.agentTeam && team !== undefined && team.mode !== 'solo');
+  const teamRunning = $derived(team?.status.running === true);
+
+  $effect(() => {
+    const current = team;
+    const id = sessionId;
+    if (!current || !teamAvailable) return;
+    void chat?.status;
+    void teammate?.status;
+    untrack(() => void current.refresh(scope.api, id));
+  });
+
+  $effect(() => {
+    const current = team;
+    const id = sessionId;
+    if (!current || !teamAvailable || !teamRunning) return;
+    const timer = setInterval(() => void current.refresh(scope.api, id), 2000);
+    return () => clearInterval(timer);
+  });
   /**
    * Why a message can't wait here for the machine (too old to take one
    * exactly once, never seen, or a link that can't open), or null.
@@ -350,13 +382,13 @@
   const canFork = $derived(codexForkable && ((id: string) => codexForkable.has(id)));
 
   const requests: RequestActions = {
-    respond: (p, answers) => chats.respond(sessionId, p, answers),
-    decision: (requestId) => chats.get(sessionId)?.decisions.get(requestId),
+    respond: (p, answers) => chats.respond(requestOwner, p, answers),
+    decision: (requestId) => chat?.decisions.get(requestId) ?? teammate?.decisions.get(requestId),
   };
   // For the request card docked in the composer's place (the list sets its own).
   setChatActions({
     get agentName() {
-      return agentName;
+      return agentNameOf(runtimeOfChat(requestOwner));
     },
     get requests() {
       return readOnly ? undefined : requests;
@@ -433,12 +465,16 @@
   };
 
   /** Resolves once the user confirmed (and `run` went through) or cancelled. */
-  const askToResume = (check: ResumeCheck, run: () => Promise<boolean>): Promise<boolean> =>
+  const askToResume = (
+    check: ResumeCheck,
+    run: () => Promise<boolean>,
+    prefix = '',
+  ): Promise<boolean> =>
     new Promise((resolve) => {
       settle?.(false);
       settle = resolve;
       pendingRun = run;
-      confirmText = describe(check);
+      confirmText = prefix + describe(check);
       confirmOpen = true;
     });
 
@@ -493,8 +529,56 @@
     return run();
   };
 
-  const submit = (text: string, images: ImageRef[]): Promise<boolean> =>
-    withResumeCheck(() => deliver(text, images));
+  const submit = async (text: string, images: ImageRef[]): Promise<boolean> => {
+    if (!teamSelected || !team) return withResumeCheck(() => deliver(text, images));
+    const selected = team;
+    const id = sessionId;
+    const peer = teammate;
+    const active = chat;
+    sendError = null;
+    if (!teamAvailable || !peer?.loaded || !active?.loaded || heldBack)
+      throw new Error('Wait for both agents to connect before sending a team message.');
+    const message = selected.message(id, text, images);
+    const send = async (): Promise<boolean> => {
+      if (
+        !teamAvailable ||
+        !teamSelected ||
+        team !== selected ||
+        sessionId !== id ||
+        teammate !== peer
+      )
+        return false;
+      sendingMessage = true;
+      try {
+        chats.stickToBottom(id);
+        await selected.send(scope.api, message);
+        return true;
+      } finally {
+        sendingMessage = false;
+      }
+    };
+    checkingResume = true;
+    try {
+      const warnings: string[] = [];
+      let warning: ResumeCheck | undefined;
+      for (const member of [active, peer]) {
+        if (member.ownedLive) continue;
+        const check = await chats.resumeCheck(member.sessionId);
+        const name = agentNameOf(runtimeOfChat(member.sessionId));
+        if (check.status === 'blocked') throw new Error(`${name} cannot resume. ${check.reason}`);
+        if (check.status === 'unverified' || check.recentlyModified) {
+          warnings.push(name);
+          warning = check;
+        }
+      }
+      blocked = null;
+      return warning
+        ? askToResume(warning, send, `Check ${warnings.join(' and ')} before starting the team. `)
+        : send();
+    } finally {
+      checkingResume = false;
+    }
+  };
 
   // ── ! commands ──────────────────────────────────────────────────────────
 
@@ -676,7 +760,11 @@
   );
 
   const interrupt = (): void => {
-    chats.interrupt(sessionId).catch((err: unknown) => {
+    if (teamRunning && team) {
+      void team.stop(scope.api, sessionId);
+      return;
+    }
+    chats.interrupt(requestOwner).catch((err: unknown) => {
       sendError = err instanceof Error ? err.message : String(err);
     });
   };
@@ -714,7 +802,7 @@
           const imageCount = (item as { imageCount?: number }).imageCount;
           return {
             id: item.id,
-            text: item.text,
+            text: pair ? withoutTeamInstructions(item.text) : item.text,
             images: item.images,
             ...(imageCount ? { imageCount } : {}),
           };
@@ -759,7 +847,10 @@
 
   // ── needs-you focus ─────────────────────────────────────────────────────
 
-  const pending = $derived(chat?.pendingRequests ?? []);
+  const pending = $derived([
+    ...(chat?.pendingRequests ?? []),
+    ...(teammate?.pendingRequests ?? []),
+  ]);
   let seen = new Set<string>();
   let primed = false;
 
@@ -820,7 +911,16 @@
    * waits in the composer's place. The chat then reads `needsYou`, not
    * `working`, but its turn is still running; stopping cancels the request.
    */
-  const stoppable = $derived(working || (docked !== undefined && chat?.ownedLive === true));
+  const requestOwner = $derived(
+    teammate && docked && teammate.pendingRequests.includes(docked)
+      ? teammate.sessionId
+      : sessionId,
+  );
+  const stoppable = $derived(
+    working ||
+      (!readOnly && teamRunning) ||
+      (docked !== undefined && chats.get(requestOwner)?.ownedLive === true),
+  );
 
   // The next waiting request takes focus once the previous one is answered; when
   // the last is answered the composer comes back with focus, as in the terminal.
@@ -1633,7 +1733,7 @@
           <MessageList
             concise={conciseShown}
             bind:this={list}
-            items={chat.items}
+            items={pair ? teamItems(chat.items) : chat.items}
             {agentName}
             queued={chat.queuedMessages}
             onWithdraw={readOnly ? undefined : removeQueued}
@@ -1873,12 +1973,30 @@
               </div>
             </div>
           {/each}
+          {#if teamAvailable && !timelineShown && !conciseShown}
+            {#if team && claude && codex && (settings.agentTeam || teamRunning)}
+              <TeamControls
+                {team}
+                {claude}
+                {codex}
+                active={runtimeOfChat(sessionId)}
+                enabled={settings.agentTeam}
+                locked={checkingResume || sendingMessage || confirmOpen || editing !== undefined}
+                stop={(agent) => void team?.stop(scope.api, sessionId, agent)}
+              />
+            {:else if settings.agentTeam && !pair}
+              <p class="text-muted-foreground text-xs">
+                Use Switch agent to pair Claude and Codex and enable team controls.
+              </p>
+            {/if}
+          {/if}
           {#if sendError}
             <p class="text-destructive text-xs" role="alert">{sendError}</p>
           {/if}
           {#if checkingResume || sendingMessage}
             <p class="text-muted-foreground text-xs" role="status">
-              {checkingResume ? `Connecting to ${agentName}…` : `Sending to ${agentName}…`}
+              {checkingResume ? 'Connecting to' : 'Sending to'}
+              {teamSelected ? 'the team' : agentName}…
             </p>
           {/if}
           {#if machineAway && queueRefusal}
@@ -1895,10 +2013,15 @@
                 </p>
               {/if}
               <!-- A fresh card per request: nothing of the previous one's state carries over. -->
-              {#key docked.requestId}
+              {#if pair}
+                <p class="text-muted-foreground mb-1 text-xs">
+                  {agentNameOf(runtimeOfChat(requestOwner))} needs your answer
+                </p>
+              {/if}
+              {#key requestOwner + '/' + docked.requestId}
                 <RequestCard item={docked} docked />
               {/key}
-              {#if stoppable}
+              {#if stoppable && !teamRunning}
                 <!-- The turn runs on while a request waits: Stop stays in reach (Esc too). -->
                 <div class="mt-1.5 flex justify-end">
                   <button
@@ -1925,10 +2048,10 @@
               cwd={chat.summary?.cwd ?? ''}
               commandScope={{ sessionId }}
               {agentName}
-              placeholder={`Message ${agentName}...`}
-              {working}
+              placeholder={teamSelected ? 'Message the team…' : `Message ${agentName}...`}
+              working={working && !teamRunning}
               queued={chat.queuedMessages.length}
-              suggestion={chat.status === 'idle' ? chat.promptSuggestion : null}
+              suggestion={!teamSelected && chat.status === 'idle' ? chat.promptSuggestion : null}
               onDismissSuggestion={chat.dismissSuggestion}
               onSubmit={submit}
               onInterrupt={interrupt}
@@ -1937,12 +2060,18 @@
               {onControl}
               onCommand={commandsOn ? runCommand : undefined}
               {commandLabel}
-              onSchedule={machineAway || heldBack ? undefined : schedule}
+              onSchedule={machineAway || heldBack || teamSelected || teamRunning
+                ? undefined
+                : schedule}
               {resetAt}
               limited={refusal !== undefined}
               {editing}
               autofocus={focusComposer}
-              disabled={timelineShown || conciseShown || (machineAway && queueRefusal !== null)}
+              disabled={timelineShown ||
+                conciseShown ||
+                teamRunning ||
+                (teamSelected && !teamAvailable) ||
+                (machineAway && queueRefusal !== null)}
               {cacheNotice}
             />
           </div>

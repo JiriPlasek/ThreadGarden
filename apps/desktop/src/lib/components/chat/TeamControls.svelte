@@ -1,0 +1,182 @@
+<script lang="ts">
+  import SquareIcon from '@lucide/svelte/icons/square';
+  import { providerMarks } from '#lib/assets/provider-marks.js';
+  import { agentNameOf, type Runtime } from '#lib/runtime.js';
+  import type { AgentTeam } from '#lib/state/agent-team.svelte.js';
+  import type { ChatState } from '#lib/state/chats.svelte.js';
+  import { estimateText, estimateTitle, tokens, usd } from './format';
+
+  let {
+    team,
+    claude,
+    codex,
+    active,
+    enabled,
+    locked,
+    stop,
+  }: {
+    team: AgentTeam;
+    claude: ChatState;
+    codex: ChatState;
+    active: Runtime;
+    enabled: boolean;
+    locked: boolean;
+    stop: (agent?: Runtime) => void;
+  } = $props();
+
+  const running = $derived(team.status.running);
+  const selected = $derived(enabled && team.mode !== 'solo');
+  const agents = $derived([
+    {
+      runtime: 'claude',
+      chat: claude,
+      mark: providerMarks.claude,
+      accent: 'text-orange-800 dark:text-orange-300',
+    },
+    {
+      runtime: 'codex',
+      chat: codex,
+      mark: providerMarks.openai,
+      accent: 'text-teal-800 dark:text-teal-300',
+    },
+  ] as const);
+  const control = 'bg-background min-h-7 min-w-0 rounded-md border px-1.5 text-xs';
+  const stopClass =
+    'hover:bg-destructive/10 text-destructive inline-flex min-h-7 items-center gap-1 rounded-md border px-1.5 disabled:opacity-50';
+</script>
+
+<section class="grid min-w-0 gap-1 text-xs" aria-label="Agent team">
+  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+    {#if running}
+      <span class="font-medium" role="status"
+        >Team{team.status.round ? ` · Round ${team.status.round}` : ''}</span
+      >
+      <button type="button" class={stopClass} disabled={team.stopping} onclick={() => stop()}>
+        <SquareIcon class="size-3 fill-current" aria-hidden="true" /> Stop all
+      </button>
+    {:else if enabled}
+      <label class="flex min-w-0 items-center gap-1.5">
+        Team
+        <select class={control} disabled={locked} bind:value={team.mode}>
+          <option value="solo">{agentNameOf(active)} only</option>
+          <option value="both">Both answer</option>
+          <option value="mentions">By @mention</option>
+          <option value="delegate">{agentNameOf(active)} leads</option>
+        </select>
+      </label>
+    {/if}
+    {#if selected && !running}
+      <details class="min-w-0 flex-1 basis-32 open:basis-full">
+        <summary class="hover:bg-muted min-h-7 cursor-pointer rounded-md px-1 py-1.5 font-medium">
+          Roles{team.mode === 'mentions'
+            ? ''
+            : ` · ${team.rounds} round${team.rounds === 1 ? '' : 's'} max`}
+        </summary>
+        <fieldset
+          class="mt-1 grid max-h-[34vh] gap-2 overflow-auto rounded-md border p-2"
+          disabled={locked}
+        >
+          {#if team.mode !== 'mentions'}
+            <label class="flex flex-wrap items-center gap-2">
+              Max rounds
+              <select class={control} bind:value={team.rounds}>
+                {#each Array.from({ length: 10 }, (_, i) => i + 1) as n (n)}
+                  <option value={n}>{n}</option>
+                {/each}
+              </select>
+            </label>
+            <p class="text-muted-foreground">
+              Agents can ask each other for help. Each gets up to one turn per round. Only one edits
+              at a time.
+            </p>
+          {/if}
+          <label class="grid gap-1"
+            >Claude role
+            <textarea
+              rows="2"
+              maxlength="500"
+              class="{control} p-1.5"
+              placeholder="Use repository instructions"
+              bind:value={team.claudeRole}></textarea>
+          </label>
+          <label class="grid gap-1"
+            >Codex role
+            <textarea
+              rows="2"
+              maxlength="500"
+              class="{control} p-1.5"
+              placeholder="Use repository instructions"
+              bind:value={team.codexRole}></textarea>
+          </label>
+        </fieldset>
+      </details>
+    {/if}
+  </div>
+  {#if selected || running}
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {#each agents as agent (agent.runtime)}
+        {@const name = agentNameOf(agent.runtime)}
+        {@const current = team.status.current === agent.runtime}
+        {@const stopped = team.status.stopped?.includes(agent.runtime)}
+        {@const header = agent.chat.header}
+        {@const summary = agent.chat.summary}
+        <div class="flex flex-wrap items-center gap-1">
+          <span class="inline-flex items-center gap-1 font-medium {agent.accent}">
+            <svg viewBox="0 0 24 24" class="size-3.5" fill="currentColor" aria-hidden="true">
+              <path d={agent.mark} />
+            </svg>
+            {name}
+          </span>
+          {#if stopped}
+            <span class="text-muted-foreground">Stopped</span>
+          {:else if current || agent.chat.status === 'working' || agent.chat.pendingRequests.length}
+            <span class="inline-flex items-center gap-1">
+              <span
+                class="size-1.5 rounded-full bg-current motion-safe:animate-pulse {agent.accent}"
+              ></span>
+              {agent.chat.pendingRequests.length ? 'Needs you' : 'Working'}
+            </span>
+          {:else}
+            <span class="text-muted-foreground">Idle</span>
+          {/if}
+          {#if summary?.totalTokens !== undefined}
+            <span class="text-muted-foreground">{tokens(summary.totalTokens)} tokens</span>
+          {/if}
+          {#if header.auth?.kind === 'apiKey' && header.costUsd !== undefined}
+            <span title="Session cost (API billing)">{usd(header.costUsd)}</span>
+          {:else if summary?.estimatedCost}
+            <span title={estimateTitle(summary.estimatedCost.unpricedModels)}
+              >{estimateText(summary.estimatedCost.usd)}</span
+            >
+          {/if}
+          {#if running && !stopped}
+            <button
+              type="button"
+              class={stopClass}
+              aria-label="Stop {name}"
+              title="Stop {name} for this run"
+              disabled={team.stopping}
+              onclick={() => stop(agent.runtime)}
+            >
+              <SquareIcon class="size-3 fill-current" aria-hidden="true" /> Stop
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+    {#if selected && !running}
+      <p class="text-muted-foreground">
+        {#if team.mode === 'mentions'}
+          Start with @Claude, @Codex or @both. Without a mention, only {agentNameOf(active)} answers.
+        {:else if team.mode === 'delegate'}
+          {agentNameOf(active)} starts and can ask the other agent for help.
+        {:else}
+          Both answer in turn, starting with {agentNameOf(active)}.
+        {/if}
+      </p>
+    {/if}
+  {/if}
+  {#if team.problem || team.status.error}
+    <p class="text-destructive" role="alert">{team.problem || team.status.error}</p>
+  {/if}
+</section>
