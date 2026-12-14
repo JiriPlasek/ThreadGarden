@@ -131,12 +131,12 @@ export class ChatState {
   );
   conversationItems = $derived(this.turns?.items ?? this.items);
   providers = $derived(this.turns?.providers);
-  moreTurns = $derived(this.hasMore || !!this.peer?.hasMore);
   header = $state.raw<ChatHeaderInfo>({});
   status = $state<ChatStatus>('unknown');
   waitingFor = $state<string | undefined>(undefined);
   seq = $state(0);
   hasMore = $state(false);
+  moreTurns = $derived(this.hasMore || !!this.peer?.hasMore);
   loaded = $state(false);
   /** True while `chat.since` is in flight: live events are buffered until it is merged. */
   resyncing = false;
@@ -334,7 +334,12 @@ export class ChatsState {
           for (const s of items) {
             const chat = this.byId.get(s.sessionId);
             if (chat?.summary) {
-              if (!sameShown(chat.summary, s)) chat.summary = s;
+              if (!sameShown(chat.summary, s)) {
+                chat.summary = s;
+                if (s.agentPair && !chat.peer && !this.opening.has(s.agentPair.peerId))
+                  quietly(this.open(s.agentPair.peerId));
+                if (!s.agentPair) chat.peer = null;
+              }
             } else {
               const peek = this.peeks.get(s.sessionId);
               if (peek && !sameShown(peek, s)) this.peeks.set(s.sessionId, s);
@@ -659,8 +664,9 @@ export class ChatsState {
     const source = this.byId.get(sessionId);
     if (!source || !this.api || this.api.status !== 'open')
       throw new Error('Connect to this chat’s machine before switching agents.');
-    source.switchTarget ??=
+    source.switchTarget =
       source.summary?.agentPair?.peerId ??
+      source.switchTarget ??
       newChatSessionId(isCodexChat(sessionId) ? undefined : 'codex:default');
     const result = await this.api.request('chat.switchAgent', {
       sessionId,
@@ -688,7 +694,7 @@ export class ChatsState {
           firstId: source.summary?.agentPair?.firstId ?? sessionId,
         },
       };
-    if (!existing) await this.open(target);
+    if ((!existing || !existing.loaded) && !this.opening.has(target)) await this.open(target);
     return target;
   };
 
@@ -837,6 +843,7 @@ export class ChatsState {
   resync = async (): Promise<void> => {
     const api = this.api;
     if (!api) return;
+    this.refreshSummaries([...this.byId.keys()]);
     await Promise.all(
       [...this.byId.values()].map(async (chat) => {
         // An open already under way (e.g. started by a sync on this open) brings it

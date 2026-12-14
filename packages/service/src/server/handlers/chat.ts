@@ -1122,6 +1122,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           'RESUME_BLOCKED',
           'Stop the other process using this conversation before switching.',
         );
+      if (!pair && (knownCwd(target) !== undefined || db.agentPair(target)))
+        throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
+      if (pair && (knownCwd(target) !== cwd || deps.awayTo?.(target)))
+        throw new ServiceError(
+          'NOT_FOUND',
+          'The other agent’s session is unavailable in this folder.',
+        );
       const source = host.get(id);
       if (source?.live) {
         refuseBusy(source);

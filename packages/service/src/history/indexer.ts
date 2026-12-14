@@ -866,7 +866,7 @@ export class Indexer {
     const live = new Set(this.db.listLive().map((l) => l.sessionId));
     const removed: string[] = [];
     for (const id of this.db.allSessionIds()) {
-      if (!owns(id) || listed.has(id) || live.has(id)) continue;
+      if (!owns(id) || listed.has(id) || live.has(id) || this.db.agentPending(id)) continue;
       try {
         this.db.deleteSession(id);
         removed.push(id);

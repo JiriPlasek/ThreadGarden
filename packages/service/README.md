@@ -11,6 +11,7 @@ Native workers advertise no power capability and register no idle shutdown.
 
 Cross-agent continuation:
 
+- **Switch agent** (`chat.switchAgent`, capability `agent-switch`) keeps two native sessions in the same folder and a single sidebar entry. The next ordinary send includes the other agent's new context. `src/chat/agent-context.ts` bounds the transcript, summarizes long gaps and skips thinking and image bytes.
 - **Continue in Codex/Claude** (`chat.continue`, protocol 16) starts the other agent in the same folder on a readable export of the chat, with links between both chats and no inference from the source agent. Every check (runtime, sign-in where known, folder, other processes, background tasks and `/loop` wake-ups, the history read) runs before the source stops; the source then ends the way `chat.end` ends a chat. The export (`src/chat/continuation.ts`) keeps messages, trims tool input and output to their first and last lines, lists turns newest first within a size cap and fences tool output so it can't pass for a turn; images, thinking and opaque records are not copied. `src/chat/handoffs.ts` keeps it in a folder per target (a Claude target may read just that folder), deletes it after the target's first successful turn (a failed one keeps it for the retry) and sweeps leftovers hourly.
 
 Codex support:
