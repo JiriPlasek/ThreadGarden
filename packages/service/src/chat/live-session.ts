@@ -606,7 +606,11 @@ export class LiveSession {
   }
 
   /** Starts a new chat (new SDK session) and sends its first message. */
-  static create(cwd: string, firstMessage: UserInput | undefined, opts: LiveSessionOptions): LiveSession {
+  static create(
+    cwd: string,
+    firstMessage: UserInput | undefined,
+    opts: LiveSessionOptions,
+  ): LiveSession {
     const s = new LiveSession(opts);
     s.id = opts.sessionId ?? `${isCodexModel(opts.model) ? 'codex-' : ''}${randomUUID()}`;
     s.dir = cwd;
@@ -2335,7 +2339,8 @@ const toUserMessage = (input: UserInput, uuid: SDKUserMessage['uuid']) => {
   // Pastes arrive as `<pasted_content>` blocks; the CLI wraps them (or not) as the terminal does.
   const { text, pastes } = unwrapPastes(input.text);
   const content: unknown[] = [];
-  if (text.length > 0 || input.agentContext) content.push({ type: 'text', text: text + (input.agentContext ?? '') });
+  if (text.length > 0 || input.agentContext)
+    content.push({ type: 'text', text: text + (input.agentContext ?? '') });
   for (const img of input.images ?? []) {
     content.push({
       type: 'image',

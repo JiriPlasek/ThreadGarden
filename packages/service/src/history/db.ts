@@ -339,13 +339,16 @@ export class Db implements LiveRegistry {
   }
 
   agentPair(sessionId: string): { peerId: string; activeId: string } | undefined {
-    const row = this.stmt('SELECT peer_id, active_id FROM agent_pairs WHERE session_id = ?').get(sessionId);
+    const row = this.stmt('SELECT peer_id, active_id FROM agent_pairs WHERE session_id = ?').get(
+      sessionId,
+    );
     return row && { peerId: String(row.peer_id), activeId: String(row.active_id) };
   }
 
   inactiveAgents(): string[] {
     return this.stmt('SELECT session_id FROM agent_pairs WHERE session_id != active_id')
-      .all().map(row => String(row.session_id));
+      .all()
+      .map((row) => String(row.session_id));
   }
 
   switchAgent(source: string, target: string): void {
@@ -366,24 +369,29 @@ export class Db implements LiveRegistry {
   }
 
   agentCursor(id: string): string | undefined {
-    return this.stmt('SELECT sync_cursor FROM agent_pairs WHERE session_id = ?').get(id)?.sync_cursor as string | undefined;
+    return this.stmt('SELECT sync_cursor FROM agent_pairs WHERE session_id = ?').get(id)
+      ?.sync_cursor as string | undefined;
   }
 
   agentSubmitted(id: string, cursor?: string): void {
-    this.stmt('UPDATE agent_pairs SET pending = 0, sync_cursor = COALESCE(?, sync_cursor) WHERE session_id = ?')
-      .run(cursor ?? null, id);
+    this.stmt(
+      'UPDATE agent_pairs SET pending = 0, sync_cursor = COALESCE(?, sync_cursor) WHERE session_id = ?',
+    ).run(cursor ?? null, id);
   }
 
-  saveAgentChoices(id: string, choices: {model?: string; effort?: string}): void {
-    this.stmt('UPDATE agent_pairs SET model = ?, effort = ? WHERE session_id = ?')
-      .run(choices.model ?? null, choices.effort ?? null, id);
+  saveAgentChoices(id: string, choices: { model?: string; effort?: string }): void {
+    this.stmt('UPDATE agent_pairs SET model = ?, effort = ? WHERE session_id = ?').run(
+      choices.model ?? null,
+      choices.effort ?? null,
+      id,
+    );
   }
 
   agentChoices(id: string): { model?: string; effort?: string } {
     const row = this.stmt('SELECT model, effort FROM agent_pairs WHERE session_id = ?').get(id);
     return {
-      ...(row?.model ? {model: String(row.model)} : {}),
-      ...(row?.effort ? {effort: String(row.effort)} : {}),
+      ...(row?.model ? { model: String(row.model) } : {}),
+      ...(row?.effort ? { effort: String(row.effort) } : {}),
     };
   }
 

@@ -369,15 +369,18 @@ export class Catalog {
     const snap = this.snapshot();
     const q = query?.trim();
     const keep = q ? this.matcher(q, snap) : undefined;
-    const page = order === 'stable' ? this.stablePage(place, snap, limit, cursor, keep) : keep
-      ? this.statusSearch(place, keep, snap, limit, cursor)
-      : this.statusPage(place, snap, limit, cursor);
-    return {...page, items: page.items.map(item => this.withPair(item))};
+    const page =
+      order === 'stable'
+        ? this.stablePage(place, snap, limit, cursor, keep)
+        : keep
+          ? this.statusSearch(place, keep, snap, limit, cursor)
+          : this.statusPage(place, snap, limit, cursor);
+    return { ...page, items: page.items.map((item) => this.withPair(item)) };
   }
 
   private withPair(summary: ChatSummary): ChatSummary {
     const agentPair = this.db.agentPair(summary.sessionId);
-    return agentPair ? {...summary, agentPair} : summary;
+    return agentPair ? { ...summary, agentPair } : summary;
   }
 
   /**
@@ -494,12 +497,14 @@ export class Catalog {
   private summariesOf(sessionIds: readonly string[]): ChatSummary[] {
     const turns = this.db.unreadTurns();
     const overlay = this.overlay(turns, true);
-    return sessionIds.flatMap((id) => {
-      const o = overlay.get(id);
-      if (o) return [o.summary];
-      const row = this.db.getSession(id);
-      return row ? [fromRow(row, turns.has(id))] : [];
-    }).map(item => this.withPair(item));
+    return sessionIds
+      .flatMap((id) => {
+        const o = overlay.get(id);
+        if (o) return [o.summary];
+        const row = this.db.getSession(id);
+        return row ? [fromRow(row, turns.has(id))] : [];
+      })
+      .map((item) => this.withPair(item));
   }
 
   /**
@@ -624,7 +629,9 @@ export class Catalog {
     const projects = this.db.listProjects();
     const names = new Map(projects.map((p) => [p.projectId, p.displayName]));
     const rows = this.db
-      .listSessions({excludeIds:this.db.inactiveAgents()}, 1_000_000, undefined, { tokens: false })
+      .listSessions({ excludeIds: this.db.inactiveAgents() }, 1_000_000, undefined, {
+        tokens: false,
+      })
       .items.map((r) => ({
         sessionId: r.sessionId,
         title: titleFor(r),
@@ -657,11 +664,16 @@ export class Catalog {
    */
   private overlay(turns: Turns, includeInactive = false): Map<string, Entry> {
     const inactive = new Set(includeInactive ? [] : this.db.inactiveAgents());
-    const owned = this.live.list().filter((l) => !this.isAway(l.sessionId) && !inactive.has(l.sessionId));
+    const owned = this.live
+      .list()
+      .filter((l) => !this.isAway(l.sessionId) && !inactive.has(l.sessionId));
     const liveIds = new Set(owned.filter((l) => l.live).map((l) => l.sessionId));
     // Only sessions with an id can be listed (and opened); the rest are visible via the poller.
     const ext = this.externals().flatMap((e) =>
-      e.sessionId !== undefined && !inactive.has(e.sessionId) && !liveIds.has(e.sessionId) && !this.isAway(e.sessionId)
+      e.sessionId !== undefined &&
+      !inactive.has(e.sessionId) &&
+      !liveIds.has(e.sessionId) &&
+      !this.isAway(e.sessionId)
         ? [{ ...e, sessionId: e.sessionId }]
         : [],
     );
@@ -816,7 +828,7 @@ export class Catalog {
         ? { projectId: place.projectId }
         : { excludeProjectIds: hidden }),
       ...(buckets ? { buckets } : {}),
-      excludeIds: [...excludeIds,...this.db.inactiveAgents()],
+      excludeIds: [...excludeIds, ...this.db.inactiveAgents()],
     };
   }
 
@@ -828,7 +840,8 @@ export class Catalog {
   private matcher(q: string, snap: Snapshot): Keep {
     const needle = q.toLowerCase();
     const fts = new Set(this.db.searchFts(q, CONTENT_HIT_CAP).map((h) => h.sessionId));
-    for (const id of this.db.inactiveAgents()) if (fts.has(id)) fts.add(this.db.agentPair(id)!.activeId);
+    for (const id of this.db.inactiveAgents())
+      if (fts.has(id)) fts.add(this.db.agentPair(id)!.activeId);
     return (id, title, projectId) =>
       title.toLowerCase().includes(needle) ||
       (snap.names.get(projectId) ?? '').toLowerCase().includes(needle) ||
