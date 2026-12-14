@@ -15,6 +15,7 @@ export class AgentTeam {
   stopping = $state(false);
   problem = $state('');
   private generation = 0;
+  private refreshing = false;
 
   message = (sessionId: string, text: string, images: ImageRef[]): TeamMessage => {
     if (this.mode === 'solo') throw new Error('Choose a team mode first.');
@@ -30,20 +31,26 @@ export class AgentTeam {
     };
   };
 
+  poll = (api: Api, sessionId: string): void => {
+    if (!this.refreshing) void this.refresh(api, sessionId);
+  };
+
   refresh = async (api: Api, sessionId: string): Promise<void> => {
+    this.refreshing = true;
     const generation = ++this.generation;
     try {
       const status = await api.request('chat.teamStatus', { sessionId });
       if (generation === this.generation) this.status = status;
     } catch {
       // The next status event or reconnect refreshes the controls.
+    } finally {
+      if (generation === this.generation) this.refreshing = false;
     }
   };
 
   send = async (api: Api, message: TeamMessage): Promise<void> => {
     this.problem = '';
     await api.request('chat.teamSend', message);
-    ++this.generation;
     this.status = { running: true };
     void this.refresh(api, message.sessionId);
   };

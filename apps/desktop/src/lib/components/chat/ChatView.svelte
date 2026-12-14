@@ -235,7 +235,7 @@
     const current = team;
     const id = sessionId;
     if (!current || !teamAvailable || !teamRunning) return;
-    const timer = setInterval(() => void current.refresh(scope.api, id), 2000);
+    const timer = setInterval(() => current.poll(scope.api, id), 2000);
     return () => clearInterval(timer);
   });
   /**

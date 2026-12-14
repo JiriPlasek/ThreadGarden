@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { AgentTeam } from '../../src/lib/state/agent-team.svelte';
 import { AGENT_TEAM_KEY } from '../../src/lib/state/settings.svelte';
 import { withoutTeamInstructions } from '@threadgarden/protocol';
 import { SCOPE_CONTEXT } from '../../src/lib/state/context';
@@ -55,6 +56,27 @@ const open = async (enabled = true) => {
 
 const mode = () => screen.findByRole('combobox', { name: 'Team' });
 const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+
+it('does not discard a slow status reply when the next poll is due', async () => {
+  const { client, server } = await setup();
+  const team = new AgentTeam();
+  server.silent.add('chat.teamStatus');
+  team.poll(client, 'a');
+  team.poll(client, 'a');
+  expect(server.calls('chat.teamStatus')).toHaveLength(1);
+  const first = server.calls('chat.teamStatus')[0]!;
+  server.live!.deliver({ id: first.id, result: { running: true, current: 'codex' } });
+  await waitFor(() => expect(team.status.current).toBe('codex'));
+  team.poll(client, 'a');
+  const second = server.calls('chat.teamStatus')[1]!;
+  const explicit = team.refresh(client, 'a');
+  const latest = server.calls('chat.teamStatus')[2]!;
+  server.live!.deliver({ id: latest.id, result: { running: false } });
+  await explicit;
+  server.live!.deliver({ id: second.id, result: { running: true } });
+  await Promise.resolve();
+  expect(team.status.running).toBe(false);
+});
 
 it('keeps teams opt-in on this device and uses the ordinary send path by default', async () => {
   const env = await open(false);
