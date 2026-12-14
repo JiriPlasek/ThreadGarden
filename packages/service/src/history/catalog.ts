@@ -2,6 +2,7 @@ import {
   STABLE_ORDER,
   compareChats,
   compareChatsByStatus,
+  hasTeamHeader,
   messagePreview,
   withoutTeamInstructions,
   sidebarTime,
@@ -40,14 +41,13 @@ export const UNTITLED_TITLE = 'Untitled chat';
 
 const clean = (s: string | null | undefined): string => (s ?? '').trim();
 
-/** Non-custom titles are whitespace-collapsed and cut to 80 chars; a custom title is kept as typed. */
+/** Hide generated handoffs and native previews truncated before the team header closes. */
 const visible = (text: string | null | undefined) => {
   const cleaned = withoutTeamInstructions(clean(text));
-  return cleaned.startsWith('[Threadgarden team ') || cleaned.startsWith('[Threadgarden] ')
-    ? ''
-    : cleaned;
+  return hasTeamHeader(cleaned) || cleaned.startsWith('[Threadgarden] ') ? '' : cleaned;
 };
 
+/** Collapse whitespace and limit non-custom titles to 80 characters. */
 const short = (s: string): string => s.replace(/\s+/g, ' ').slice(0, FIRST_PROMPT_MAX);
 
 /**

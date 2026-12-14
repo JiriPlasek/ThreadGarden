@@ -1094,7 +1094,14 @@ it('holds a scheduled send on the reserved idle partner until the team finishes'
   const { target, codex, claude } = await startPeerTurn();
   const pending = async () =>
     (await ok<{ items: unknown[] }>('scheduled.list', { sessionId: target })).items;
-  await ok('scheduled.create', { sessionId: target, text: 'Follow up', sendAt: Date.now() });
+  // create returns the row immediately after checking due sends. If the busy guard
+  // is missing, it already says "sending" before TEAM_BUSY puts it back to pending.
+  const created = await ok('scheduled.create', {
+    sessionId: target,
+    text: 'Follow up',
+    sendAt: Date.now(),
+  });
+  expect(created).toMatchObject({ state: 'pending' });
   await settle();
   expect(await pending()).toMatchObject([{ state: 'pending' }]);
   expect(codex.sent).toHaveLength(0);

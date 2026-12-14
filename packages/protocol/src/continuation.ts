@@ -27,9 +27,11 @@ export const ContinuationLinksSchema = z.object({
 });
 export type ContinuationLinks = z.infer<typeof ContinuationLinksSchema>;
 
+export const hasTeamHeader = (text: string): boolean =>
+  /^\[Threadgarden team \u00B7 (Claude|Codex) \u00B7 round (?:[1-9]|10)\]\r?\n/.test(text);
+
 export const withoutTeamInstructions = (text: string): string => {
-  if (!/^\[Threadgarden team \u00B7 (Claude|Codex) \u00B7 round (?:[1-9]|10)\]\r?\n/.test(text))
-    return text;
+  if (!hasTeamHeader(text)) return text;
   const end = /\r?\n\[\/Threadgarden team\]\r?\n/.exec(text);
   if (!end) return text;
   const handoff = /\r?\nThreadgarden handoff$/.test(text.slice(0, end.index));

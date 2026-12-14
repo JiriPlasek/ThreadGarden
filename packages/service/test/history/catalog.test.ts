@@ -84,6 +84,12 @@ describe('titleFor', () => {
   });
 });
 
+it('preserves ordinary titles that begin with the team prefix', () => {
+  const text = '[Threadgarden team meeting] Review login';
+  expect(titleFor({ firstPrompt: text })).toBe(text);
+  expect(titleFor({ summary: text })).toBe(text);
+});
+
 it('keeps team instructions out of titles even for truncated native prompts', () => {
   const prefix = '[Threadgarden team \u00B7 Codex \u00B7 round 1]\nRole: reviewer';
   expect(titleFor({ firstPrompt: prefix + '\n[/Threadgarden team]\nReview login' })).toBe(
