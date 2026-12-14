@@ -3,6 +3,7 @@ import {
   compareChats,
   compareChatsByStatus,
   messagePreview,
+  withoutTeamInstructions,
   sidebarTime,
   type Bucket,
   type ChatStatus,
@@ -40,6 +41,13 @@ export const UNTITLED_TITLE = 'Untitled chat';
 const clean = (s: string | null | undefined): string => (s ?? '').trim();
 
 /** Non-custom titles are whitespace-collapsed and cut to 80 chars; a custom title is kept as typed. */
+const visible = (text: string | null | undefined) => {
+  const cleaned = withoutTeamInstructions(clean(text));
+  return cleaned.startsWith('[Threadgarden team ') || cleaned.startsWith('[Threadgarden] ')
+    ? ''
+    : cleaned;
+};
+
 const short = (s: string): string => s.replace(/\s+/g, ' ').slice(0, FIRST_PROMPT_MAX);
 
 /**
@@ -56,13 +64,13 @@ const short = (s: string): string => s.replace(/\s+/g, ' ').slice(0, FIRST_PROMP
 export const titleFor = (s: TitleParts): string => {
   const custom = clean(s.customTitle);
   if (custom) return custom;
-  const prompt = short(messagePreview(clean(s.firstPrompt)));
-  const summary = short(messagePreview(clean(s.summary)));
+  const prompt = short(messagePreview(visible(s.firstPrompt)));
+  const summary = short(messagePreview(visible(s.summary)));
   for (const t of [s.generatedTitle, s.sdkTitle]) {
-    const title = short(clean(t));
+    const title = short(visible(t));
     if (title) return title;
   }
-  const auto = short(clean(s.autoTitle));
+  const auto = short(visible(s.autoTitle));
   if (summary && summary !== prompt && !auto) return summary;
   return auto || prompt || UNTITLED_TITLE;
 };
@@ -263,7 +271,7 @@ const isRunning = (s: ChatSummary): boolean =>
 
 const PREVIEW_MAX = 140;
 const previewOf = (r: SessionRow): string =>
-  messagePreview(clean(r.firstPrompt) || clean(r.summary))
+  messagePreview(visible(r.firstPrompt) || visible(r.summary))
     .replace(/\s+/g, ' ')
     .slice(0, PREVIEW_MAX);
 

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { ChatItem } from '@threadgarden/protocol';
+import { withoutTeamInstructions, type ChatItem } from '@threadgarden/protocol';
 import { continuationTranscript, type ContinuationSource } from './continuation.js';
 
 const marker = /\n\n<threadgarden-context id="([a-f0-9-]{36})">\n/;
@@ -43,7 +43,11 @@ export const agentContext = (
   const previous = items[Number(offset) - 1];
   const start = previous && fingerprint(previous) === digest ? Number(offset) : 0;
   if (start === items.length) return;
-  const delta = items.slice(start);
+  const delta = items
+    .slice(start)
+    .map((item) =>
+      item.kind === 'user' ? { ...item, text: withoutTeamInstructions(item.text) } : item,
+    );
   const recent = delta.slice(-60);
   const transcript = continuationTranscript(source, recent, {
     limits: { totalChars: 24000, messageChars: 5000, toolInputChars: 750, toolOutputChars: 1200 },

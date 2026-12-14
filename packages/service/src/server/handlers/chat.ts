@@ -37,6 +37,7 @@ import type {
 } from '@threadgarden/protocol';
 import {
   CONTINUATION_ERRORS,
+  withoutTeamInstructions,
   MOVE_ERRORS,
   PERMISSION_MODES,
   TITLE_ERRORS,
@@ -954,6 +955,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const continuing = new Map<string, { source: string; job: Promise<{ sessionId: string }> }>();
   router.register('chat.continue', async (p) => {
+    teams.checkSend(p.sessionId);
     const pending = continuing.get(p.targetSessionId);
     if (pending) {
       if (pending.source !== p.sessionId)
@@ -1290,7 +1292,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     }
     if (p.quiet) return sent;
     markSeen(p.sessionId); // replying means the last turn was seen
-    if (nameChat(p.sessionId, s.cwd, p.text, true)) changed([p.sessionId]);
+    const titleText = p.team ? withoutTeamInstructions(p.text) : p.text;
+    if (!titleText.startsWith('[Threadgarden] ') && nameChat(p.sessionId, s.cwd, titleText, true))
+      changed([p.sessionId]);
     return sent;
   };
 
@@ -1349,13 +1353,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   };
   const teams = new AgentTeams({
     pair: (id) => db.agentPair(id),
-    busy: (id) => teamBusy(host.get(id)),
+    busy: (id) => !!deps.isMoving?.(id) || teamBusy(host.get(id)),
     interrupt: async (id) => {
       deps.autoResume?.off(id);
       const session = host.get(id);
       if (session?.live) await session.interrupt();
     },
-    start: async (sessionId, text, images, wanted) => {
+    start: async (sessionId, text, images, wanted, cancelled) => {
       const submit = () =>
         send({
           sessionId,
@@ -1367,7 +1371,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       await (deps.autoResume ? deps.autoResume.whileWriting(sessionId, submit) : submit());
       const session = host.get(sessionId);
       if (!session) throw new ServiceError('NOT_LIVE', 'The team session ended.');
-      return { reply: teamReply(session) };
+      return { reply: teamReply(session, wanted, cancelled) };
     },
   });
   router.register('chat.teamSend', async (p) => {
@@ -1587,7 +1591,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     send,
     requireRunnable,
     release,
-    resumedOrLive,
+    resumedOrLive: async (id, wanted) => {
+      teams.checkSend(id);
+      const session = await resumedOrLive(id, wanted);
+      teams.checkSend(id);
+      return session;
+    },
     activate,
     conversation,
     opening,

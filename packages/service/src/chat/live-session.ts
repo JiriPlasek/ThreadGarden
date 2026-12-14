@@ -52,6 +52,7 @@ import {
   type ChatPermissionMode,
   type ChatStatus,
   type ChatTask,
+  withoutTeamInstructions,
   type EventMsg,
   type PromptSuggestion,
   type QueuedMessage,
@@ -898,7 +899,7 @@ export class LiveSession {
     onSubmitted?.(); // the message is with Claude; what follows is only our bookkeeping
     this.promptSuggestion = null;
     this.awaitingSuggestion = false;
-    this.firstText ??= input.text;
+    this.firstText ??= withoutTeamInstructions(input.text);
     // Under the uuid sent to the SDK, the id Claude Code keeps for it in the transcript.
     const item: UserItem & { ts: number } = {
       kind: 'user',

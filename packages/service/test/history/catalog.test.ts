@@ -83,3 +83,13 @@ describe('titleFor', () => {
     expect(titleFor({ autoTitle: long }).length).toBeLessThanOrEqual(80);
   });
 });
+
+it('keeps team instructions out of titles even for truncated native prompts', () => {
+  const prefix = '[Threadgarden team \u00B7 Codex \u00B7 round 1]\nRole: reviewer';
+  expect(titleFor({ firstPrompt: prefix + '\n[/Threadgarden team]\nReview login' })).toBe(
+    'Review login',
+  );
+  expect(
+    titleFor({ firstPrompt: prefix, summary: prefix, sdkTitle: prefix, autoTitle: 'My project' }),
+  ).toBe('My project');
+});

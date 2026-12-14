@@ -48,6 +48,9 @@ describe('agent team', () => {
     turns[0]?.finish('Done.');
     await count(2);
     expect(turns[1]?.id).toBe(codex);
+    expect(turns[1]?.text).toContain(
+      'Original user request: Write tests\nThreadgarden handoff\n[/Threadgarden team]',
+    );
     expect(turns[1]?.text).toContain('Your role: Review');
     turns[1]?.finish('Approved');
     await done();

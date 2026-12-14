@@ -918,33 +918,30 @@ it('runs a team on a paired conversation from a remote client and passes the fin
     (await call('chat.switchAgent', { sessionId: target, targetSessionId: source })).error?.code,
   ).toBe('TEAM_BUSY');
   const finish = (sessionId: string, text: string) => {
-    adapter
-      .lastSession()
-      .emit(
-        sdk({
-          type: 'assistant',
-          uuid: randomUUID(),
-          session_id: sessionId,
-          message: { role: 'assistant', content: [{ type: 'text', text }] },
-        }),
-      );
-    adapter
-      .lastSession()
-      .emit(
-        sdk({
-          type: 'result',
-          subtype: 'success',
-          uuid: randomUUID(),
-          session_id: sessionId,
-          is_error: false,
-          duration_ms: 2,
-          total_cost_usd: 0,
-        }),
-      );
+    adapter.lastSession().emit(
+      sdk({
+        type: 'assistant',
+        uuid: randomUUID(),
+        session_id: sessionId,
+        message: { role: 'assistant', content: [{ type: 'text', text }] },
+      }),
+    );
+    adapter.lastSession().emit(
+      sdk({
+        type: 'result',
+        subtype: 'success',
+        uuid: randomUUID(),
+        session_id: sessionId,
+        is_error: false,
+        duration_ms: 2,
+        total_cost_usd: 0,
+      }),
+    );
   };
   finish(target, 'Codex checked the redirect.');
   await eventually(async () => adapter.started.length === 2);
   expect(promptOf(adapter.lastSession())).toContain('Codex checked the redirect.');
+  expect(promptOf(adapter.lastSession())).not.toContain('Threadgarden team \u00B7 Codex');
   expect(await ok('chat.teamStatus', { sessionId: source })).toMatchObject({
     running: true,
     current: 'claude',

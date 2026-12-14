@@ -22,6 +22,7 @@ type Dependencies = {
     text: string,
     images: Request['images'],
     wanted: () => boolean,
+    cancelled: () => boolean,
   ) => Promise<{ reply: Promise<string> }>;
   interrupt: (id: string) => Promise<void>;
 };
@@ -31,17 +32,29 @@ const name = (agent: Agent) => (agent === 'claude' ? 'Claude' : 'Codex');
 const busy = () =>
   new ServiceError('TEAM_BUSY', 'Wait for the agents to finish or stop the team first.');
 
-function prompt(request: Request, run: Run, task: string, canDelegate: boolean) {
+const escapeMarker = (text: string) =>
+  text.replaceAll('[/Threadgarden team]', '[ /Threadgarden team]');
+
+function prompt(
+  request: Request,
+  run: Run,
+  task: string,
+  canDelegate: boolean,
+  generated: boolean,
+) {
   const agent = run.current;
   const peer = name(other(agent));
   const role = (agent === 'claude' ? request.claudeRole : request.codexRole)?.trim();
   return [
     `[Threadgarden team · ${name(agent)} · round ${run.round}]`,
     `Work as ${name(agent)} with ${peer} in this repository. Follow your repository instructions and assigned role. You have the current editing turn. Finish all edits and background work before handing off.`,
-    ...(role ? [`Your role: ${role}`] : []),
+    ...(role ? [`Your role: ${escapeMarker(role)}`] : []),
     canDelegate
       ? `To ask ${peer} to do something, end your answer with a single line "@${peer} <specific request>". Only delegate within the user's task. Otherwise finish normally.`
       : 'Complete your part now. No further delegation is available for this turn.',
+    ...(generated
+      ? [`Original user request: ${escapeMarker(request.text)}`, 'Threadgarden handoff']
+      : []),
     '[/Threadgarden team]',
     task,
   ].join('\n');
@@ -146,9 +159,10 @@ export class AgentTeams {
         request.mode !== 'mentions' && turn + 1 < request.rounds * 2 && !run.stopped.has(next);
       const { reply } = await this.deps.start(
         id,
-        prompt(request, run, task, canDelegate),
+        prompt(request, run, task, canDelegate, turn > 0),
         turn === 0 || (both && turn === 1) ? request.images : undefined,
         wanted,
+        () => run.stopped.size === 2,
       );
       run.submitted = true;
       acknowledge();
@@ -183,12 +197,33 @@ export class AgentTeams {
 export function teamBusy(session: LiveSession | undefined) {
   return (
     !!session?.live &&
-    (session.status === 'working' || session.status === 'needsYou' || session.runningAgents > 0)
+    (session.status !== 'idle' ||
+      session.runningTasks > 0 ||
+      session.runningAgents > 0 ||
+      session.hasLoop)
   );
 }
 
-export async function teamReply(session: LiveSession) {
-  while (teamBusy(session)) await delay(250, undefined, { ref: false });
+export async function teamReply(
+  session: LiveSession,
+  wanted: () => boolean,
+  cancelled: () => boolean,
+) {
+  let stopDeadline: number | undefined;
+  while (
+    session.live &&
+    (session.status === 'working' ||
+      session.status === 'needsYou' ||
+      session.status === 'unknown' ||
+      session.runningAgents > 0)
+  ) {
+    if (cancelled()) return '';
+    if (!wanted()) {
+      stopDeadline ??= Date.now() + 10000;
+      if (Date.now() >= stopDeadline) throw busy();
+    }
+    await delay(250, undefined, { ref: false });
+  }
   if (!session.live || session.status !== 'idle' || !session.lastCompletedTurn?.success) {
     throw new ServiceError(
       'TEAM_ENDED',
