@@ -15,6 +15,7 @@ import {
   type CodexTiming,
 } from '../../src/sdk/codex-adapter.js';
 import { OUTPUT_CUT_MARKER } from '../../src/sdk/codex-partials.js';
+import { CodexSkills } from '../../src/sdk/codex-skills.js';
 import { RESULT_TEXT_LIMIT } from '../../src/chat/normalize.js';
 import { rec } from '../../src/sdk/codex-events.js';
 import { TurnUsage } from '../../src/sdk/codex-usage.js';
@@ -188,6 +189,30 @@ describe('Codex skills', () => {
     result = { data: [] };
     c.event('skills/changed');
     expect((await session.supportedCommands()).some((command) => command.skill)).toBe(false);
+  });
+
+  it('lists skills of the chat folder spelled with a trailing separator', async () => {
+    const h = harness({
+      'skills/list': () => ({ data: [{ cwd: dir + path.sep, skills: [skill] }] }),
+    });
+    const session = h.create();
+    await h.running();
+    expect((await session.supportedCommands()).filter((command) => command.skill)).toEqual([
+      { name: 'compact', skill: 'compact', description: 'My skill', argumentHint: '' },
+    ]);
+  });
+
+  it('matches a Windows folder whatever its drive letter case and separators', async () => {
+    const client = {
+      request: vi.fn(async () => ({
+        data: [
+          { cwd: 'C:\\Repo\\other', skills: [{ ...skill, name: 'other' }] },
+          { cwd: 'c:/Repo/App/', skills: [skill] },
+        ],
+      })),
+    } as unknown as CodexConnection;
+    const skills = new CodexSkills(client, 'C:\\Repo\\app', Promise.resolve(), 'win32');
+    expect((await skills.commands()).map((command) => command.name)).toEqual(['compact']);
   });
 
   it('resolves a typed skill for a new turn and a steer with the original text and attachments', async () => {

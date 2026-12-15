@@ -2,6 +2,7 @@
 import type { SDKUserMessage, SlashCommand } from './adapter.js';
 import type { CodexConnection } from './codex-client.js';
 import { rec, str, type Rec } from './codex-events.js';
+import { sameFolder } from '../history/projects.js';
 
 type Skill = { name: string; path: string; description: string };
 
@@ -24,6 +25,7 @@ export class CodexSkills {
     private readonly client: CodexConnection,
     private readonly cwd: string,
     private readonly ready: Promise<void>,
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {}
 
   invalidate(): void {
@@ -37,7 +39,9 @@ export class CodexSkills {
     const skills = new Map<string, Skill>();
     for (const value of Array.isArray(result.data) ? result.data : []) {
       const row = rec(value);
-      if (row.cwd !== this.cwd || !Array.isArray(row.skills)) continue;
+      // Codex may spell the folder its own way (drive letter case, a trailing separator).
+      const cwd = str(row.cwd);
+      if (!cwd || !sameFolder(cwd, this.cwd, this.platform) || !Array.isArray(row.skills)) continue;
       for (const value of row.skills) {
         const skill = rec(value);
         const name = str(skill.name);
