@@ -4786,6 +4786,7 @@ dependencies = [
  "threadgarden-core",
  "tokio",
  "tokio-tungstenite",
+ "webkit2gtk",
  "windows-sys 0.61.2",
 ]
 

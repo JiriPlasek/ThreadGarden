@@ -55,6 +55,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2", features = ["v2_4"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

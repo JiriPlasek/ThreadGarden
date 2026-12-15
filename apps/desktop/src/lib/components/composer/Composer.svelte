@@ -18,13 +18,14 @@
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import PickerKeyHints from '#lib/components/PickerKeyHints.svelte';
   import { clockTime } from '#lib/format/usage.js';
-  import { isPhone, readDroppedImage } from '#lib/native.js';
+  import { dictation, isPhone, readDroppedImage } from '#lib/native.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { useApp, useScope } from '#lib/state/context.js';
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import type { FileSuggestion, SlashCommand } from '#lib/state/interaction.svelte.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import Attachments from './Attachments.svelte';
+  import Dictation from './Dictation.svelte';
   import ChipEditor from './ChipEditor.svelte';
   import PlainEditor from './PlainEditor.svelte';
   import { pasteLabel } from '@threadgarden/protocol';
@@ -271,6 +272,8 @@
     await replaceSelection(0, text.length, text.split(label).join(''));
   };
   let imageError = $state<string | null>(null);
+  let dictating = $state(false);
+  let voiceError = $state<string | null>(null);
   let sending = $state(false);
   /** A message is on its way: the send button spins (`sending` also covers taking a queued one back). */
   let submitting = $state(false);
@@ -390,14 +393,15 @@
   };
 
   /** Inserts `insert` at the caret (or the end), separated from the text before it. */
-  const insertText = async (insert: string): Promise<void> => {
+  const insertText = async (insert: string, separateAfter = false): Promise<void> => {
     const el = editorElement;
     const focused = !!el && el.contains(document.activeElement);
     const start = focused ? (editor?.selection().start ?? text.length) : text.length;
     const end = focused ? (editor?.selection().end ?? start) : text.length;
     const before = text.slice(0, start);
     const pad = before && !/\s$/.test(before) ? ' ' : '';
-    await replaceSelection(start, end, pad + insert);
+    const suffix = separateAfter && /[\p{L}\p{N}]/u.test(text.charAt(end)) ? ' ' : '';
+    await replaceSelection(start, end, pad + insert + suffix);
   };
 
   const replaceSelection = async (start: number, end: number, insert: string): Promise<void> => {
@@ -529,6 +533,7 @@
     }
     text = value;
     if (typed) {
+      voiceError = null;
       notice = null;
       onDismissSuggestion?.();
     }
@@ -790,7 +795,7 @@
   ): Promise<void> => {
     const prepared = outgoing(text, attachments);
     const value = prepared.text.trim();
-    if ((!value && images.length === 0) || sending || disabled) return;
+    if ((!value && images.length === 0) || sending || dictating || disabled) return;
     sending = true;
     submitting = true;
     // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
@@ -1322,6 +1327,9 @@
   {/if}
   <!-- Which sent message Up/Down brought back; seeing the box says it already. -->
   <p class="sr-only" aria-live="polite">{recallStatus}</p>
+  {#if voiceError}
+    <p class="text-destructive px-3 pb-1 text-xs" role="alert">{voiceError}</p>
+  {/if}
   {#if notice}
     <p
       class="px-3 pb-1 text-xs text-amber-900 dark:text-amber-200"
@@ -1360,7 +1368,17 @@
       aria-hidden="true"
       onchange={onPickFiles}
     />
-    {#if skills.length > 0}
+    {#if dictation.available}
+      {#key draftKey}
+        <Dictation
+          bind:busy={dictating}
+          disabled={disabled || sending || commandMode}
+          onText={(value) => void insertText(value, true)}
+          onError={(error) => (voiceError = error)}
+        />
+      {/key}
+    {/if}
+    {#if skills.length > 0 && !dictating}
       <SkillsButton
         {skills}
         anchor={root}
@@ -1414,7 +1432,7 @@
         type="button"
         class="hover:bg-muted flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs disabled:opacity-40"
         title="Send this message once the usage limit resets ({clockTime(resetAt)})"
-        disabled={sending || empty}
+        disabled={dictating || sending || empty}
         onclick={() =>
           void submit(
             async (v, imgs) => (await onSchedule?.(v, imgs, { whenLimitResets: true })) ?? false,
@@ -1444,7 +1462,7 @@
             aria-label={sendLabel}
             aria-busy={submitting || undefined}
             aria-keyshortcuts={ariaKeyShortcuts(sendKeys)}
-            disabled={sending || empty || disabled || sendBlocked}
+            disabled={dictating || sending || empty || disabled || sendBlocked}
             onclick={() => void submit()}
           >
             {#if submitting}
@@ -1472,7 +1490,7 @@
           <DropdownMenu.Content align="end" side="top" class="min-w-44">
             <DropdownMenu.Item
               class="py-1 text-xs"
-              disabled={empty || commandMode}
+              disabled={dictating || empty || commandMode}
               onSelect={() => (scheduleOpen = true)}
             >
               <CalendarClockIcon /> Schedule send…
