@@ -27,6 +27,15 @@ test('Analytics: open from the places column, read a chart, filter to a project 
     await expect(view.getByRole('figure', { name })).toBeVisible();
   }
 
+  await expect(view.getByRole('combobox', { name: 'Machine' })).toHaveValue('');
+  const usage = view.getByRole('region', { name: 'Usage by chat' });
+  await expect(usage.getByRole('table')).toBeVisible();
+  await usage.getByRole('combobox').selectOption('tokens');
+  await usage.getByRole('searchbox').fill('no matching test chat 23456789');
+  await expect(usage.getByText('No matching chats.')).toBeVisible();
+  await usage.getByRole('searchbox').clear();
+  await expect(usage.getByRole('table')).toBeVisible();
+
   // Keyboard: the activity chart reads out a day.
   const activity = view.getByRole('group', { name: /Messages and chats started per day/ });
   await activity.focus();

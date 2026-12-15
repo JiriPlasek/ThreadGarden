@@ -448,6 +448,7 @@ describe('power on a service', () => {
       'files-blame',
       'files-manage',
       'git',
+      'github-pull-requests',
       'power',
       'machine-stats',
     ]);
@@ -480,6 +481,7 @@ describe('power on a service', () => {
       'files-blame',
       'files-manage',
       'git',
+      'github-pull-requests',
       'machine-stats',
     ]);
     await d.close();
@@ -546,6 +548,7 @@ describe('power on a service', () => {
         'files-blame',
         'files-manage',
         'git',
+        'github-pull-requests',
         'machine-stats',
       ]);
       const power = await svc.router.dispatch(

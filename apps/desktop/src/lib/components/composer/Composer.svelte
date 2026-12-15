@@ -615,6 +615,18 @@
     return true;
   };
 
+  /** Add a prompt from the Git panel without replacing any draft or attachment. */
+  export const appendPrompt = async (prompt: string): Promise<void> => {
+    await draftLoaded;
+    if (disabled || editing || sending || !editor) return;
+    if (commandMode || text.trimStart().startsWith('/')) {
+      notice = 'Finish your command before adding a review prompt.';
+      return;
+    }
+    await replaceSelection(text.length, text.length, (text ? '\n' : '') + prompt);
+    editorElement?.focus();
+  };
+
   /** Shows `text` as the command notice (a control that finished later, e.g. `/logout`). */
   export const say = (text: string): void => {
     notice = text;

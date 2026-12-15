@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { GIT_ERRORS, type MachineInfo } from '@threadgarden/protocol';
+  import {
+    GIT_ERRORS,
+    PULL_REQUESTS_CAPABILITY,
+    type ChatItem,
+    type MachineInfo,
+  } from '@threadgarden/protocol';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import XIcon from '@lucide/svelte/icons/x';
   import { untrack } from 'svelte';
@@ -14,6 +19,7 @@
   import CommitBox from './CommitBox.svelte';
   import HistoryList from './HistoryList.svelte';
   import InProgressBar from './InProgressBar.svelte';
+  import PullRequestList from './PullRequestList.svelte';
   import StashList from './StashList.svelte';
   import { STASH_STALE_TEXT, switchStashMessage, type GitDiffTarget } from './changes';
   import { GitPanelState, commitDraft } from './panel-state.svelte';
@@ -38,6 +44,8 @@
     overlay = false,
     sheet = false,
     element = $bindable(null),
+    items = [],
+    onReview,
     onOpenDiff,
     onClose,
   }: {
@@ -49,7 +57,9 @@
     statuses?: GitStatuses;
     machineName: string;
     /** The chat's machine (its bin's name). */
-    machine?: Pick<MachineInfo, 'platform' | 'host'>;
+    machine?: Pick<MachineInfo, 'platform' | 'host' | 'capabilities'>;
+    items?: readonly ChatItem[];
+    onReview?: (url: string) => void;
     /** The chat's folder. */
     cwd?: string;
     /** The chat's agent is mid-turn. */
@@ -231,6 +241,9 @@
     <div class="min-h-0 flex-1 overflow-y-auto" data-testid="git-scroll" onscroll={onScroll}>
       {#if status.state !== 'none'}
         <InProgressBar {ctl} {status} chatPath={store.chatPath} {onOpenDiff} />
+      {/if}
+      {#if api && machine?.capabilities.includes(PULL_REQUESTS_CAPABILITY)}
+        <PullRequestList {api} sessionId={store.sessionId} {status} {items} {onReview} />
       {/if}
       <ChangesList
         {ctl}

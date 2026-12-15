@@ -65,6 +65,69 @@ export const AnalyticsTopicsSchema = z.object({
 });
 export type AnalyticsTopics = z.infer<typeof AnalyticsTopicsSchema>;
 
+const runtime = z.enum(['claude', 'codex']);
+const usage = {
+  messages: count,
+  tokens: count,
+  outputTokens: count,
+  /** Estimated list price for the priced models, null without any priced tokens. */
+  costUsd: usd.nullable(),
+};
+const calls = z.object({ name: z.string(), calls: count });
+const agent = z.object({ type: z.string(), calls: count });
+const word = z.object({ word: z.string(), chats: count });
+export const AnalyticsChatSchema = z.object({
+  sessionId: z.string(),
+  title: z.string(),
+  projectId: z.string(),
+  projectName: z.string(),
+  runtime,
+  ...usage,
+  userMessages: count,
+  assistantMessages: count,
+  activeDays: count,
+  /** Last main conversation activity (epoch ms), if in the range. */
+  lastAt: z.number().nullable(),
+  toolCalls: count,
+  /** Most-used tool in the range. Counts alone cannot prove that a tool is looping. */
+  topTool: calls.optional(),
+});
+export type AnalyticsChat = z.infer<typeof AnalyticsChatSchema>;
+export const AnalyticsRuntimeSchema = z.object({ runtime, chats: count, ...usage });
+export type AnalyticsRuntime = z.infer<typeof AnalyticsRuntimeSchema>;
+export const AnalyticsProjectSchema = z.object({
+  projectId: z.string(),
+  name: z.string(),
+  chats: count,
+  ...usage,
+});
+export type AnalyticsProject = z.infer<typeof AnalyticsProjectSchema>;
+
+/** Unfolded data for combining machines. Only sent when requested by a newer client. */
+export const AnalyticsDetailsSchema = z.object({
+  /** Actual local calendar days with messages, even when the charts use weeks. */
+  activeDays: z.array(z.string()),
+  /** Includes all usage, even when the per-chat list is truncated. */
+  runtimes: z.array(AnalyticsRuntimeSchema),
+  /** Sessions with messages or tokens. Only those with messages count toward chat KPIs. */
+  chats: z.array(AnalyticsChatSchema),
+  chatsTruncated: z.boolean(),
+  projects: z.array(AnalyticsProjectSchema),
+  tools: z.array(calls),
+  agents: z.array(agent),
+  /** Raw document frequencies before filtering common and rare title words. */
+  topics: z.array(word),
+  titles: count,
+  /** Sparse daily series for individual models, before folding the local top four. */
+  modelDays: z.array(
+    z.object({ day: z.string(), model: z.string(), output: count, costUsd: usd.nullable() }),
+  ),
+  modelDaysTruncated: z.boolean().optional(),
+  /** At least one rollup hit a response limit, independent of chatsTruncated. */
+  truncated: z.boolean(),
+});
+export type AnalyticsDetails = z.infer<typeof AnalyticsDetailsSchema>;
+
 export const AnalyticsSchema = z.object({
   range: AnalyticsRangeSchema,
   projectId: z.string().optional(),
@@ -143,16 +206,18 @@ export const AnalyticsSchema = z.object({
     z.object({ projectId: z.string(), name: z.string(), messages: count, chats: count }),
   ),
   /** Tool calls by tool name, at most 10. */
-  tools: z.array(z.object({ name: z.string(), calls: count })),
+  tools: z.array(calls),
   /** Agent (Task) tool calls by subagent type, at most 10. */
-  agents: z.array(z.object({ type: z.string(), calls: count })),
+  agents: z.array(agent),
   /** Messages per weekday (0 = Monday … 6 = Sunday) and hour (0–23): 7 rows of 24. */
   heatmap: z.array(z.array(count)),
   /** Most frequent meaningful words of the titles of the chats in the range (≤ 20). */
-  topics: z.array(z.object({ word: z.string(), chats: count })),
+  topics: z.array(word),
   /** Cost, tokens and chats by topic; absent from a service that can't sort chats. */
   byTopic: AnalyticsTopicsSchema.optional(),
   /** Indexed chats whose statistics are still being gathered (the background backfill). */
   pending: count,
+  /** Optional for older services and the lightweight default query. */
+  details: AnalyticsDetailsSchema.optional(),
 });
 export type Analytics = z.infer<typeof AnalyticsSchema>;

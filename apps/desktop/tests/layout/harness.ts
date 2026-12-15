@@ -231,7 +231,7 @@ const wire = (
     await client.connect(`ws://fake:${conn.port}`, conn.token);
   });
   app.usage.init(client);
-  app.analytics.init(client);
+  app.analytics.init(client, machines);
   app.places.follow(scopes);
   app.agents.follow(scopes);
   scopes.follow(app.machines, tabs, (m) =>
