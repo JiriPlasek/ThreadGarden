@@ -84,7 +84,7 @@ const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLD
 it('routes /goal through the team with a separate turn budget', async () => {
   const { server } = await open();
   await userEvent.selectOptions(await mode(), 'both');
-  await userEvent.click(screen.getByText(/Roles.*rounds max/));
+  await userEvent.click(screen.getByRole('button', { name: 'Team settings' }));
   const budget = screen.getByRole('combobox', { name: 'Goal turn budget' }) as HTMLSelectElement;
   expect(budget.value).toBe('20');
   expect([...budget.options].map((option) => Number(option.value))).toEqual([
