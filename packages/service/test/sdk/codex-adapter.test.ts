@@ -17,6 +17,7 @@ import {
 import { OUTPUT_CUT_MARKER } from '../../src/sdk/codex-partials.js';
 import { RESULT_TEXT_LIMIT } from '../../src/chat/normalize.js';
 import { rec } from '../../src/sdk/codex-events.js';
+import { TurnUsage } from '../../src/sdk/codex-usage.js';
 import {
   CodexRpcError,
   type CodexConnection,
@@ -501,6 +502,79 @@ describe('Codex provider', () => {
         }),
       }),
     );
+  });
+
+  it('counts cumulative and last-only reports once, including cache reads and writes', () => {
+    const usage = new TurnUsage();
+    const last = {
+      inputTokens: 90,
+      cachedInputTokens: 60,
+      cacheWriteInputTokens: 10,
+      outputTokens: 10,
+    };
+    const report = { total: { totalTokens: 100, ...last }, last };
+    usage.add(report);
+    usage.add({ total: { totalTokens: 100 }, last });
+    usage.add(report);
+    usage.add({ last });
+    const extra = { inputTokens: 5, outputTokens: 5 };
+    usage.add({ last: extra });
+    usage.add({ last: extra });
+    usage.add({
+      total: { ...report.total, totalTokens: 110, inputTokens: 95, outputTokens: 15 },
+      last: extra,
+    });
+    expect(usage.tokens).toEqual({
+      input_tokens: 25,
+      output_tokens: 15,
+      cache_read_input_tokens: 60,
+      cache_creation_input_tokens: 10,
+    });
+    usage.nextTurn();
+    usage.add({ last: extra });
+    expect(usage.tokens).toMatchObject({ input_tokens: 5, output_tokens: 5 });
+  });
+
+  it('counts the last request after a counter reset and uses the new baseline immediately', () => {
+    const usage = new TurnUsage();
+    const report = (total: number, last: number) =>
+      usage.add({
+        total: { totalTokens: total, inputTokens: total },
+        last: { inputTokens: last },
+      });
+    report(1000, 10);
+    report(30, 10);
+    report(30, 10);
+    report(45, 5);
+    expect(usage.tokens?.input_tokens).toBe(10 + 10 + 15);
+  });
+
+  it('isolates usage when Codex starts a follow-up turn without another turn/start request', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    const turn = (id: string, total: number, last: number) => {
+      c.event('turn/started', { turn: { id } });
+      c.event('thread/tokenUsage/updated', {
+        tokenUsage: {
+          total: { totalTokens: total, inputTokens: total },
+          last: { inputTokens: last },
+        },
+      });
+      c.event('item/completed', {
+        item: { type: 'agentMessage', id: id + '-reply', text: 'Done' },
+      });
+      c.event('turn/completed', { turn: { id, status: 'completed' } });
+    };
+    turn('turn-1', 100, 100);
+    turn('turn-auto', 135, 35);
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const stats = new StatsCollector(0);
+    stats.add(await h.adapter.getSessionMessages(session.sessionId));
+    expect(stats.result().replies.map((r) => [r.id, r.inputTokens])).toEqual([
+      ['turn-1', 100],
+      ['turn-auto', 35],
+    ]);
   });
 
   it("records each agent's token usage per turn, apart from the chat's own", async () => {
@@ -998,6 +1072,126 @@ describe('Codex provider', () => {
     expect(shown.resultText.length).toBeLessThanOrEqual(RESULT_TEXT_LIMIT);
   });
 
+  it('tracks a foreground command immediately and promotes one row to a stoppable terminal', async () => {
+    let terminals: Rec[] = [];
+    const h = harness({
+      'thread/backgroundTerminals/list': () => ({ data: terminals }),
+      'thread/backgroundTerminals/terminate': () => {
+        terminals = [];
+        return { terminated: true };
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'watch' } });
+    await vi.waitFor(() =>
+      expect(session.tasks()).toMatchObject([
+        { toolUseId: 'shell', description: 'watch', status: 'running', backgrounded: false },
+      ]),
+    );
+    terminals = [{ itemId: 'shell', processId: '42', command: 'watch' }];
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() =>
+      expect(session.tasks()).toMatchObject([
+        { toolUseId: 'shell', status: 'running', backgrounded: true },
+      ]),
+    );
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({
+        toolUseId: 'shell',
+        resultText: 'Running in the background.',
+        status: 'ok',
+      }),
+    );
+    await session.stopTask(session.tasks()[0]!.taskId);
+    expect(c.calls).toContainEqual({
+      method: 'thread/backgroundTerminals/terminate',
+      params: { threadId: 'thread-123', processId: '42' },
+    });
+    await vi.waitFor(() => expect(session.tasks()[0]?.status).toBe('stopped'));
+  });
+
+  it('settles a missing command end when a confirmed terminal disappears mid-turn', async () => {
+    let terminals: Rec[] = [];
+    const h = harness({ 'thread/backgroundTerminals/list': () => ({ data: terminals }) });
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'watch' } });
+    const refresh = (id: string) =>
+      c.event('item/completed', {
+        item: { id, type: 'collabAgentToolCall', tool: 'wait' },
+      });
+    terminals = [{ itemId: 'shell', processId: '42', command: 'watch' }];
+    refresh('poll-1');
+    await vi.waitFor(() => expect(session.tasks()[0]?.backgrounded).toBe(true));
+    terminals = [];
+    refresh('poll-2');
+    await vi.waitFor(() =>
+      expect(session.tasks()[0]).toMatchObject({
+        status: 'unknown',
+        endedAt: expect.any(Number),
+      }),
+    );
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({ toolUseId: 'shell', status: 'error' }),
+    );
+    expect(session.status).toBe('working');
+  });
+
+  it('takes the real end of a command that came after its terminal was gone', async () => {
+    let terminals: Rec[] = [];
+    const h = harness({ 'thread/backgroundTerminals/list': () => ({ data: terminals }) });
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'watch' } });
+    const refresh = (id: string) =>
+      c.event('item/completed', { item: { id, type: 'collabAgentToolCall', tool: 'wait' } });
+    terminals = [{ itemId: 'shell', processId: '42', command: 'watch' }];
+    refresh('poll-1');
+    await vi.waitFor(() => expect(session.tasks()[0]?.backgrounded).toBe(true));
+    terminals = [];
+    refresh('poll-2');
+    await vi.waitFor(() => expect(session.tasks()[0]?.status).toBe('unknown'));
+    c.event('item/completed', {
+      item: {
+        id: 'shell',
+        type: 'commandExecution',
+        command: 'watch',
+        aggregatedOutput: 'all good',
+        status: 'completed',
+      },
+    });
+    await vi.waitFor(() => expect(session.tasks()[0]?.status).toBe('completed'));
+    const rows = session
+      .snapshot(100)
+      .items.filter((item) => item.kind === 'toolCall' && item.toolUseId === 'shell');
+    expect(rows).toMatchObject([{ resultText: 'all good', status: 'ok' }]);
+  });
+
+  it('says Stopped, not a missing result, for a terminal stopped mid-turn', async () => {
+    let terminals: Rec[] = [];
+    const h = harness({
+      'thread/backgroundTerminals/list': () => ({ data: terminals }),
+      'thread/backgroundTerminals/terminate': () => {
+        terminals = [];
+        return { terminated: true };
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'watch' } });
+    terminals = [{ itemId: 'shell', processId: '42', command: 'watch' }];
+    c.event('item/completed', {
+      item: { id: 'poll-1', type: 'collabAgentToolCall', tool: 'wait' },
+    });
+    await vi.waitFor(() => expect(session.tasks()[0]?.backgrounded).toBe(true));
+    await session.stopTask(session.tasks()[0]!.taskId);
+    await vi.waitFor(() => expect(session.tasks()[0]?.status).toBe('stopped'));
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({ toolUseId: 'shell', resultText: 'Stopped' }),
+    );
+  });
+
   it('forgets the text of items a turn left unfinished, after showing its last state', async () => {
     const h = harness();
     const session = h.create();
@@ -1007,14 +1201,19 @@ describe('Codex provider', () => {
     c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'sleep' } });
     c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'first ' });
     c.event('item/commandExecution/outputDelta', { itemId: 'shell', delta: 'second' });
+    c.event('item/started', { item: { id: 'silent', type: 'commandExecution', command: 'sleep' } });
     c.event('item/reasoning/summaryTextDelta', { itemId: 'think', delta: 'pondering' });
     expect(partials().size).toBe(2);
     c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
     expect(partials().size).toBe(0);
     await vi.waitFor(() => expect(session.status).toBe('idle'));
     expect(session.snapshot(100).items).toContainEqual(
-      expect.objectContaining({ toolUseId: 'shell', resultText: 'first second' }),
+      expect.objectContaining({ toolUseId: 'shell', resultText: 'first second', status: 'error' }),
     );
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({ toolUseId: 'silent', resultText: 'Stopped', status: 'error' }),
+    );
+    expect(session.tasks().map((t) => t.status)).toEqual(['stopped', 'stopped']);
   });
 
   it('nests early child and grandchild content beneath their native spawn calls without ending the main turn', async () => {
@@ -1115,6 +1314,35 @@ describe('Codex provider', () => {
     expect(runtime.historyInfo()?.lastTurnId).toBe('turn-2');
   });
 
+  it.each([true, false])(
+    'shows one notice for both child end events (child first: %s)',
+    async (childFirst) => {
+      const h = harness();
+      const session = h.create();
+      const c = await h.running();
+      const activity = (kind: string) =>
+        c.event('item/completed', {
+          item: { id: kind, type: 'subAgentActivity', kind, agentThreadId: 'child' },
+        });
+      const end = () =>
+        c.event('turn/completed', {
+          threadId: 'child',
+          turn: { id: 'child-1', status: 'completed' },
+        });
+      activity('started');
+      if (childFirst) end();
+      activity('completed');
+      if (!childFirst) end();
+      c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+      await vi.waitFor(() => expect(session.status).toBe('idle'));
+      const items = session.snapshot(100).items;
+      expect(
+        items.filter((i) => i.kind === 'system' && i.text.startsWith('Task completed')),
+      ).toHaveLength(1);
+      expect(items).toContainEqual(expect.objectContaining({ toolUseId: 'started', status: 'ok' }));
+    },
+  );
+
   it('maps modern sub-agent activity to its child conversation and completes the original call', async () => {
     const h = harness();
     const session = h.create();
@@ -1143,6 +1371,10 @@ describe('Codex provider', () => {
       threadId: 'child',
       item: { id: 'shared', type: 'agentMessage', text: 'child note' },
     });
+    c.event('item/started', {
+      threadId: 'child',
+      item: { id: 'child-command', type: 'commandExecution', command: 'sleep' },
+    });
     c.event('item/completed', {
       threadId: 'thread-123',
       item: {
@@ -1168,6 +1400,13 @@ describe('Codex provider', () => {
         toolUseId: 'native-spawn',
         name: 'Agent',
         status: 'ok',
+      }),
+    );
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({
+        toolUseId: 'child:child-command',
+        parentToolUseId: 'native-spawn',
+        status: 'error',
       }),
     );
     const messages = await h.adapter.getSessionMessages(session.sessionId);

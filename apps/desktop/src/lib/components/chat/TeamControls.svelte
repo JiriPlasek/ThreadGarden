@@ -1,6 +1,7 @@
 <script lang="ts">
   import SquareIcon from '@lucide/svelte/icons/square';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
+  import { volumeTitle } from '#lib/components/layout/chat-info.js';
   import { agentNameOf, type Runtime } from '#lib/runtime.js';
   import type { AgentTeam } from '#lib/state/agent-team.svelte.js';
   import type { ChatState } from '#lib/state/chats.svelte.js';
@@ -203,7 +204,9 @@
             <span class="text-muted-foreground">Idle</span>
           {/if}
           {#if summary?.totalTokens !== undefined}
-            <span class="text-muted-foreground">{tokens(summary.totalTokens)} tokens</span>
+            <span class="text-muted-foreground" title={volumeTitle(summary.totalTokens)}
+              >{tokens(summary.totalTokens)} tokens</span
+            >
           {/if}
           {#if header.auth?.kind === 'apiKey' && header.costUsd !== undefined}
             <span title="Session cost (API billing)">{usd(header.costUsd)}</span>

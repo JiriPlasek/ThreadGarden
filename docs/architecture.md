@@ -483,6 +483,15 @@ agent starts, so the row reads Running (with the elapsed time) until the task
 ends; without a task (an old chat) a background launch reads "Started in
 background", never Done.
 
+Codex command items appear immediately as foreground shells. A terminal
+listed by the thread's app-server joins the same row by item ID, and only
+then offers Stop, using its native process ID. A turn ending without a
+command result settles the timeline with the last output. Interrupted commands
+are marked stopped. Finished foreground commands leave Activity, while
+confirmed background terminals keep their rows. For a paired
+chat, Activity combines both sessions' tasks, scopes parent links to each
+session and routes Stop to the owner.
+
 ## Protocol
 
 `packages/protocol` types every message with zod schemas shared by the
@@ -1131,7 +1140,11 @@ written) is what the chat lists show beside a chat's age
 over every chat that never show it (the catalog's corpus, analytics titles)
 leave it out.
 
-*Tokens of every reply.* A chat's tokens and cost include its subagents'
+*Tokens of every reply.* Both providers count input, cache reads and writes,
+and output once each. Codex reports cumulative usage per thread. The adapter
+records the differences by turn, falling back to the last request when
+there is no baseline or the counter resets. These totals measure tokens processed across requests,
+including repeated context. A chat's tokens and cost include its subagents'
 replies and those from before a compaction. `stats_replies` keeps each API
 reply of a chat once, by message id (Claude Code writes one entry per content
 block, each repeating the id and usage; a forked subagent repeats its

@@ -73,6 +73,7 @@ const start = async (
   adapter: FakeAdapter,
   externalRun: () => Promise<string> = async () => '[]',
   overrides: Partial<StartOptions> = {},
+  listed = adapter.sessions.size,
 ) => {
   await mkdir(join(dir, 'claude'), { recursive: true });
   svc = await startService({
@@ -85,7 +86,7 @@ const start = async (
     ...overrides,
   });
   await eventually(
-    async () => (await ok<{ all: number }>('places.counts', {})).all === adapter.sessions.size,
+    async () => (await ok<{ all: number }>('places.counts', {})).all === listed,
   );
 };
 const readyAdapter = () =>
@@ -691,6 +692,31 @@ it('keeps reciprocal links and retry identity after a service restart', async ()
     tail: 1,
   });
   expect(continued.continuationLinks.from).toBe('source');
+});
+
+it('keeps a pair usable when the peer’s history writes its folder in another form', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+  await ok('chat.end', { sessionId: target });
+  await svc!.close();
+  svc = undefined;
+  const next = readyAdapter();
+  history(next, source);
+  history(next, target);
+  // Codex records C:\ where Claude Code records c:\ on Windows: still one folder.
+  const flip = (d: string) => (d === d.toLowerCase() ? d.toUpperCase() : d.toLowerCase());
+  next.sessions.get(target)!.info.cwd =
+    process.platform === 'win32' ? dir.replace(/^[a-z]:/i, flip) : dir + '/';
+  await start(next, undefined, {}, 1); // the pair is one conversation
+  await ok('chat.send', { sessionId: source, text: 'Continue' });
+  next.lastSession().emit(turnResult('done'));
+  await settle();
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
 });
 
 it('hands queued messages to the target as pending instructions', async () => {

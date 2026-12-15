@@ -1426,7 +1426,9 @@
 
   /** Shows the tool call that started an agent, when it is among the loaded items. */
   const showAgent = async (toolUseId: string): Promise<void> => {
-    const item = chat?.items.find((i) => i.kind === 'toolCall' && i.toolUseId === toolUseId);
+    const item = chat?.conversationItems.find(
+      (i) => i.kind === 'toolCall' && i.toolUseId === toolUseId,
+    );
     if (!item) return;
     // Turns shows a finished agent as its summary: that is revealed where it is.
     // A running one, or any other call, is only in Chat.
@@ -1763,7 +1765,7 @@
             onSignIn={signInOn ? () => (signInOpen = true) : undefined}
             requests={readOnly ? undefined : requests}
             requestsDocked={!readOnly}
-            tasks={machineAway ? [] : chat.tasks}
+            tasks={machineAway ? [] : chat.conversationTasks}
             {working}
             memory={conciseShown ? chat.conciseView : chat.view}
             stickRequests={chat.stickRequests}

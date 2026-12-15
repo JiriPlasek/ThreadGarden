@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatStatus } from '@threadgarden/protocol';
 import { Catalog, type LiveChat } from '../../src/history/catalog.js';
+import type { ExternalSession } from '../../src/external/poller.js';
 import { openDb } from '../../src/history/db.js';
 import { Indexer } from '../../src/history/indexer.js';
 import { createQuickSearch } from '../../src/history/search.js';
@@ -22,7 +23,13 @@ const setup = async () => {
   const adapter = generateCorpus({ sessions: 12, projects: 3, bigSessionMessages: 0 });
   await new Indexer(adapter, db, () => {}, opts).fullSync();
   let live: LiveChat[] = [];
-  const catalog = new Catalog({ db, live: { list: () => live }, ...opts });
+  let externals: ExternalSession[] = [];
+  const catalog = new Catalog({
+    db,
+    live: { list: () => live },
+    externals: () => externals,
+    ...opts,
+  });
   const router = new Router();
   registerHistoryHandlers(router, { db, catalog, quickSearch: createQuickSearch(db, catalog) });
   const call = async (method: string, params: unknown = {}): Promise<Any> => {
@@ -41,7 +48,14 @@ const setup = async () => {
         ...(query ? { query } : {}),
       })
     ).items;
-  return { db, catalog, call, running, setLive: (l: LiveChat[]) => (live = l) };
+  return {
+    db,
+    catalog,
+    call,
+    running,
+    setLive: (l: LiveChat[]) => (live = l),
+    setExternals: (e: ExternalSession[]) => (externals = e),
+  };
 };
 
 const lc = (
@@ -51,7 +65,62 @@ const lc = (
   extra: Partial<LiveChat> = {},
 ): LiveChat => ({ sessionId, cwd, status, live: status !== 'paused', ...extra });
 
+/** The pair's row in the full list. */
+const row = async (t: Awaited<ReturnType<typeof setup>>, id: string): Promise<Any | undefined> =>
+  (await t.call('sessions.list', { place: { kind: 'all' }, limit: 50 })).items.find(
+    (s: Any) => s.sessionId === id,
+  );
+
 describe('Running place with background tasks (R29)', () => {
+  it.each(['idle', 'working'] as const)(
+    'counts both members once with a %s peer, keeping native summaries separate',
+    async (status) => {
+      const t = await setup();
+      t.db.switchAgent('session-3', 'session-0');
+      t.setLive([
+        lc('session-0', '/work/proj-0', 'idle', { runningTasks: 1, backgroundAgents: 1 }),
+        lc('session-3', '/work/proj-0', status, { runningTasks: 2, backgroundAgents: 1 }),
+      ]);
+      expect(await t.running()).toMatchObject([
+        { sessionId: 'session-0', status, runningTasks: 3, backgroundAgents: 2 },
+      ]);
+      expect(t.catalog.summaries(['session-0', 'session-3']).map((s) => s.runningTasks)).toEqual([
+        1, 2,
+      ]);
+      t.db.close();
+    },
+  );
+
+  it('keeps a failed member’s row when its idle peer only has tasks', async () => {
+    const t = await setup();
+    t.db.switchAgent('session-3', 'session-0');
+    t.setLive([
+      { ...lc('session-0', '/work/proj-0', 'failed'), live: false },
+      lc('session-3', '/work/proj-0', 'idle', { runningTasks: 2 }),
+    ]);
+    expect(await row(t, 'session-0')).toMatchObject({ status: 'failed' });
+    t.db.close();
+  });
+
+  it('keeps a member running in a terminal listed when its idle peer only has tasks', async () => {
+    const t = await setup();
+    t.db.switchAgent('session-3', 'session-0');
+    t.setLive([lc('session-3', '/work/proj-0', 'idle', { runningTasks: 2 })]);
+    t.setExternals([
+      {
+        sessionId: 'session-0',
+        cwd: '/work/proj-0',
+        kind: 'interactive',
+        startedAt: 1,
+        pid: 7,
+        raw: {},
+        status: 'busy',
+      },
+    ]);
+    expect(await row(t, 'session-0')).toMatchObject({ external: expect.anything() });
+    t.db.close();
+  });
+
   it('lists an idle live chat with running tasks under Running, its status still idle', async () => {
     const t = await setup();
     t.setLive([

@@ -11,7 +11,7 @@
  *
  * A model missing here still counts its tokens; it stays out of the dollars.
  */
-export const PRICES_CHECKED = '2026-12-10';
+export const PRICES_CHECKED = '2026-12-15';
 
 /** `cacheWrite`: the shortest cache's price (Anthropic's 5-minute). */
 export type ModelPrice = { input: number; output: number; cacheWrite: number; cacheRead: number };
@@ -50,7 +50,7 @@ const TABLE: [string[], ModelPrice][] = [
   [['claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-sonnet-4'], p(3, 3.75, 0.3, 15)],
   [['claude-haiku-5-5'], p(0.1, 0.125, 0.01, 0.5)],
   [['claude-haiku-4-5'], p(1, 1.25, 0.1, 5)],
-  [['gpt-6.2-astra'], p(8, 10, 0.4, 40)],
+  [['gpt-6.3-astra', 'gpt-6.2-astra'], p(8, 10, 0.4, 40)],
   [['gpt-6.2-sol', 'gpt-6.1-sol'], p(2, 2.5, 0.1, 10)],
   [['gpt-6.1-terra'], p(1, 1.25, 0.05, 5)],
   [['gpt-6-astra'], p(10, 12.5, 1, 50)],

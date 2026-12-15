@@ -201,7 +201,11 @@ export const buildConciseRows = (
     for (const id of ids) aliases.set(id, entry);
     return entry;
   };
-  const rootTasks = tasks.filter((t) => !t.parentTaskId);
+  // Foreground commands belong in Activity while running. Keep ordinary tool
+  // calls out of Turns even when the provider also reports them as tasks.
+  const rootTasks = tasks.filter(
+    (t) => !t.parentTaskId && !(t.kind === 'shell' && t.backgrounded === false),
+  );
   /** Live notification lines by item id, and the tasks folded into summaries. */
   const liveNotes = new Map<string, { status: string; summary?: string; at: number }>();
   const folded: { task: ChatTask; entry: Completion }[] = [];

@@ -3,6 +3,12 @@ import { costOf, priceOf } from '../../src/history/prices.js';
 
 describe('priceOf', () => {
   it('prices every family', () => {
+    expect(priceOf('gpt-6.3-astra')).toEqual({
+      input: 8,
+      output: 40,
+      cacheWrite: 10,
+      cacheRead: 0.4,
+    });
     expect(priceOf('claude-opus-5-5')).toEqual({
       input: 4,
       output: 20,
