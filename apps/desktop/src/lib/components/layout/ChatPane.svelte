@@ -1,5 +1,6 @@
 <script lang="ts">
   import MessagesSquareIcon from '@lucide/svelte/icons/messages-square';
+  import ChatGPTView from '#lib/components/chatgpt/ChatGPTView.svelte';
   import AnalyticsView from '#lib/components/analytics/AnalyticsView.svelte';
   import ChatView from '#lib/components/chat/ChatView.svelte';
   import InScope from '#lib/components/InScope.svelte';
@@ -7,7 +8,7 @@
   import { useApp } from '#lib/state/context.js';
   import type { Group, Layout } from '#lib/state/layout.svelte.js';
   import { parseChatKey } from '#lib/state/refs.js';
-  import { ANALYTICS_TAB, type TopTab } from '#lib/state/tabs.svelte.js';
+  import { ANALYTICS_TAB, CHATGPT_TAB, type TopTab } from '#lib/state/tabs.svelte.js';
   import { formatShortcut, shortcut } from '#lib/shortcuts.js';
   import { ANALYTICS_TAB_ID, tabId } from './chat-info';
   import GroupView from './GroupView.svelte';
@@ -100,9 +101,13 @@
           data-focused={(!single && focused) || undefined}
           class="flex min-h-0 flex-1 flex-col outline-none"
         >
-          {#key g.active}
-            {@render chat(g.active)}
-          {/key}
+          {#if g.active === CHATGPT_TAB}
+            <ChatGPTView />
+          {:else}
+            {#key g.active}
+              {@render chat(g.active)}
+            {/key}
+          {/if}
         </div>
       {:else}
         <div
