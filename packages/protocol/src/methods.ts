@@ -90,6 +90,7 @@ import {
   CloneJobSchema,
   FolderListingSchema,
   GithubStatusSchema,
+  PullRequestsSchema,
   ProjectNameSchema,
   RepoSchema,
 } from './projects.js';
@@ -806,6 +807,8 @@ export const methods = {
   'github.status': def(empty, GithubStatusSchema),
   /** The signed-in account's repositories, most recently updated first. Errors: `GH_NOT_READY`, `GH_FAILED`. */
   'github.repos': def(empty, z.object({ repos: z.array(RepoSchema) })),
+  /** Open PRs on the chat's GitHub remote, most recently updated first (github-pull-requests). */
+  'github.pullRequests': def(z.object({ sessionId: z.string() }), PullRequestsSchema),
   // ── move (protocol 9) ──────────────────────────────────────────────────────
   // Open to paired devices; the desktop drives the move. Errors: `MOVE_ERRORS`.
   /** The chat's folder: its git state and whether the chat is busy. */
