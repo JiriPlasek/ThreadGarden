@@ -4,7 +4,13 @@
  * end today and are made of local calendar days; "all time" starts at the
  * first day with a message or a reply's tokens and, past 120 days, is bucketed by week.
  */
-import type { Analytics, AnalyticsRange, AnalyticsTopics } from '@threadgarden/protocol';
+import type {
+  Analytics,
+  AnalyticsChat,
+  AnalyticsRange,
+  AnalyticsTopics,
+} from '@threadgarden/protocol';
+import { analyticsDetails, RANK_LIMIT } from './analytics-details.js';
 import { topicName, TOPICS_VERSION, type TopicsSnapshot } from '../chat/topics.js';
 import { isCodexSession } from '../sdk/providers.js';
 import { baseName, titleFor, UNTITLED_TITLE } from './catalog.js';
@@ -36,6 +42,7 @@ export type ChatTitle = {
 export type AnalyticsQuery = {
   range: AnalyticsRange;
   projectId?: string | undefined;
+  detailed?: boolean | undefined;
   /** The current time; "today" is its local day. */
   now: number;
   /**
@@ -88,6 +95,114 @@ const tokensOf = (c: {
   cacheCreation: number;
 }): number => c.input + c.output + c.cacheRead + c.cacheCreation;
 
+/**
+ * The primary keys start with the calendar day. Stream one day's rows at a
+ * time, avoiding a separate SQLite-to-JS object allocation for each message
+ * category or tool. No transcript or prompt is read to build the breakdown.
+ */
+const readChatUsage = (db: Db, where: string, params: string[]): Map<string, AnalyticsChat> => {
+  const chats = new Map<string, AnalyticsChat>();
+  const days = db.raw.prepare(
+    `SELECT json_group_array(json_array(
+       d.session_id, d.model, d.user_messages, d.assistant_messages, d.input_tokens,
+       d.output_tokens, d.cache_read_tokens, d.cache_creation_tokens, d.cache_creation_1h_tokens,
+       CASE WHEN s.last_day = d.day THEN s.last_at END)) AS entries
+     FROM stats_days d JOIN stats_sessions s ON s.session_id = d.session_id
+     WHERE ${where} GROUP BY d.day`,
+  );
+  for (const day of days.iterate(...params)) {
+    const active = new Set<string>();
+    const entries = JSON.parse(day.entries as string) as [
+      string,
+      string,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number | null,
+    ][];
+    for (const [
+      id,
+      model,
+      users,
+      assistants,
+      input,
+      output,
+      cacheRead,
+      cacheCreation,
+      cacheCreation1h,
+      lastAt,
+    ] of entries) {
+      const counts = { input, output, cacheRead, cacheCreation, cacheCreation1h };
+      const tokens = tokensOf(counts);
+      if (!users && !assistants && !tokens) continue;
+      let c = chats.get(id);
+      if (!c) {
+        c = {
+          sessionId: id,
+          runtime: isCodexSession(id) ? 'codex' : 'claude',
+          // Filled from the same catalog as the project and title charts below.
+          title: '',
+          projectId: '',
+          projectName: '',
+          messages: 0,
+          userMessages: 0,
+          assistantMessages: 0,
+          activeDays: 0,
+          lastAt: null,
+          toolCalls: 0,
+          tokens: 0,
+          outputTokens: 0,
+          costUsd: null,
+        };
+        chats.set(id, c);
+      }
+      if (users + assistants > 0) {
+        if (!active.has(id)) c.activeDays++;
+        active.add(id);
+        if (lastAt !== null) c.lastAt = lastAt;
+        c.userMessages += users;
+        c.assistantMessages += assistants;
+        c.messages += users + assistants;
+      }
+      c.tokens += tokens;
+      c.outputTokens += output;
+      if (tokens) {
+        const cost = costOf(model, counts);
+        if (cost !== undefined) c.costUsd = (c.costUsd ?? 0) + cost;
+      }
+    }
+  }
+
+  const tools = db.raw.prepare(
+    `SELECT json_group_array(json_array(d.session_id, d.tool, d.calls)) AS entries
+     FROM stats_tools d WHERE ${where} GROUP BY d.day`,
+  );
+  const perTool = new Map<string, Map<string, number>>();
+  for (const day of tools.iterate(...params)) {
+    const entries = JSON.parse(day.entries as string) as [string, string, number][];
+    for (const [id, name, n] of entries) {
+      const c = chats.get(id);
+      if (!c) continue;
+      let totals = perTool.get(name);
+      if (!totals) perTool.set(name, (totals = new Map()));
+      const calls = (totals.get(id) ?? 0) + n;
+      totals.set(id, calls);
+      c.toolCalls += n;
+      if (
+        !c.topTool ||
+        calls > c.topTool.calls ||
+        (calls === c.topTool.calls && name < c.topTool.name)
+      )
+        c.topTool = { name, calls };
+    }
+  }
+  return chats;
+};
+
 /** Local midnight of a `YYYY-MM-DD` day (calendar arithmetic, DST-safe). */
 const dateOf = (day: string): Date => {
   const [y, m, d] = day.split('-').map(Number) as [number, number, number];
@@ -104,11 +219,11 @@ const daysBetween = (from: string, to: string): number =>
   Math.round((dateOf(to).getTime() - dateOf(from).getTime()) / 86_400_000);
 
 /**
- * Every project: the `stats_all_*` sums, which have no session column; one
- * project: its sessions' rows. Both read as `d` with the same columns.
+ * The precomputed `stats_all_*` sums have no session column. Filtering by
+ * project or excluding moved chats requires the original sessions' rows.
  */
-const sources = (one: boolean) =>
-  one
+const sources = (perSession: boolean) =>
+  perSession
     ? {
         days: `(SELECT day, model, user_messages + assistant_messages AS messages, input_tokens,
             output_tokens, cache_read_tokens, cache_creation_tokens, cache_creation_1h_tokens,
@@ -132,11 +247,15 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
   const raw = db.raw;
   const to = localDay(q.now);
   const one = q.projectId !== undefined;
-  const src = sources(one);
-  /** Limits a table aliased `d` with a `session_id` column to the project. */
-  const project = one
-    ? 'AND d.session_id IN (SELECT session_id FROM sessions WHERE project_id = ?)'
+  // A move leaves a readable copy and its statistics on the source. Only
+  // count the destination, including in the headline numbers and charts.
+  const away = raw.prepare("SELECT 1 FROM moved_chats WHERE state = 'away' LIMIT 1").get()
+    ? "AND d.session_id NOT IN (SELECT session_id FROM moved_chats WHERE state = 'away')"
     : '';
+  const src = sources(one || !!away);
+  const project = one
+    ? `AND d.session_id IN (SELECT session_id FROM sessions WHERE project_id = ?) ${away}`
+    : away;
   const projectParams = one ? [q.projectId as string] : [];
 
   let from: string;
@@ -275,19 +394,22 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
   }
 
   // ── the chats in the range: the chats KPI, projects and topics (their titles) ──
-  // A chat wholly inside the range counts with its total; only the few that
-  // cross the range's start are summed from their days.
-  const chatRows = raw
-    .prepare(
-      `SELECT d.session_id AS id, d.messages AS messages FROM stats_sessions d
+  // Reuse the detailed scan when requested. Otherwise only chats overlapping
+  // a range boundary need their individual days scanned.
+  const usage = q.detailed ? readChatUsage(db, where, params) : undefined;
+  const chatRows = usage
+    ? Array.from(usage, ([id, c]) => ({ id, messages: c.messages }))
+    : raw
+        .prepare(
+          `SELECT d.session_id AS id, d.messages AS messages FROM stats_sessions d
        WHERE d.first_day >= ? AND d.last_day <= ? AND d.messages > 0 ${project}
        UNION ALL
        SELECT d.session_id AS id, SUM(d.user_messages + d.assistant_messages) AS messages
        FROM stats_days d WHERE ${where} AND d.session_id IN (SELECT session_id FROM stats_sessions
          WHERE first_day <= ? AND last_day >= ? AND (first_day < ? OR last_day > ?))
        GROUP BY d.session_id HAVING messages > 0`,
-    )
-    .all(...([...params, ...params, to, from, from, to] as string[]));
+        )
+        .all(...([...params, ...params, to, from, from, to] as string[]));
   const known = chatIndex(q.chats?.() ?? chatsFromDb(db));
   // Chats the corpus does not know yet (indexed a moment ago) are read from the database.
   const unknown = chatRows.map((r) => r.id as string).filter((id) => !known.has(id));
@@ -297,15 +419,26 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
   const byProject = new Map<string, ProjectTotal>();
   const titles: string[] = [];
   const counted: string[] = [];
+  const detailedChats: AnalyticsChat[] = [];
   for (const r of chatRows) {
     const chat = known.get(r.id as string) ?? late.get(r.id as string);
     if (!chat) continue;
     const id = chat.projectId;
-    let p = byProject.get(id);
-    if (!p) {
-      p = { projectId: id, name: names.get(id) ?? chat.projectName, messages: 0, chats: 0 };
-      byProject.set(id, p);
+    const p = byProject.get(id) ?? {
+      projectId: id,
+      name: names.get(id) ?? chat.projectName,
+      messages: 0,
+      chats: 0,
+    };
+    const details = usage?.get(chat.sessionId);
+    if (details) {
+      details.title = chat.title.slice(0, 240);
+      details.projectId = id;
+      details.projectName = p.name;
+      detailedChats.push(details);
+      if (!details.messages) continue; // tokens from a subagent or an older, compacted reply
     }
+    if (!p.chats) byProject.set(id, p);
     p.messages += num(r.messages);
     p.chats++;
     titles.push(chat.title);
@@ -317,13 +450,14 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
     .slice(0, TOP);
 
   // ── tools, subagents ──
+  const rankLimit = q.detailed ? RANK_LIMIT + 1 : TOP;
   const tools = all(
     `SELECT d.tool AS name, SUM(d.calls) AS calls FROM ${src.tools} d WHERE ${where}
-     GROUP BY d.tool HAVING calls > 0 ORDER BY calls DESC, name LIMIT ${TOP}`,
+     GROUP BY d.tool HAVING calls > 0 ORDER BY calls DESC, name LIMIT ${rankLimit}`,
   ).map((r) => ({ name: r.name as string, calls: num(r.calls) }));
   const agents = all(
     `SELECT d.agent_type AS type, SUM(d.calls) AS calls FROM ${src.agents} d WHERE ${where}
-     GROUP BY d.agent_type HAVING calls > 0 ORDER BY calls DESC, type LIMIT ${TOP}`,
+     GROUP BY d.agent_type HAVING calls > 0 ORDER BY calls DESC, type LIMIT ${rankLimit}`,
   ).map((r) => ({ type: r.type as string, calls: num(r.calls) }));
 
   // ── weekday × hour ──
@@ -369,6 +503,24 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
   };
 
   const busiest = projects[0];
+  const words = titleWords(titles);
+  const details =
+    q.detailed &&
+    analyticsDetails(detailedChats, {
+      activeDays: [...activeDays].sort(),
+      tools,
+      agents,
+      topics: rankedWords(words, Infinity, true),
+      titles: words.titles,
+      modelDays: perDay
+        .filter((r) => r.model !== '' && tokensOf(countsOf(r)) > 0)
+        .map((r) => ({
+          day: r.day as string,
+          model: r.model as string,
+          output: num(r.output),
+          costUsd: rowCost.get(r) ?? null,
+        })),
+    });
   return {
     range: q.range,
     ...(q.projectId === undefined ? {} : { projectId: q.projectId }),
@@ -390,12 +542,13 @@ export const queryAnalytics = (db: Db, q: AnalyticsQuery): Analytics => {
     activity,
     tokens: { models, days: tokenDays, costDays, totals },
     projects,
-    tools,
-    agents,
+    tools: tools.slice(0, TOP),
+    agents: agents.slice(0, TOP),
     heatmap,
-    topics: topicWords(titles, TOPICS),
+    topics: rankedWords(words, TOPICS),
     ...(byTopic ? { byTopic } : {}),
-    pending: pendingStats(db),
+    pending: pendingStats(db, away),
+    ...(details ? { details } : {}),
   };
 };
 
@@ -470,11 +623,11 @@ const topicRows = (
  * note: two counts instead of `countSessionsNeedingStats`'s join (statistics
  * exist only for indexed sessions, and go with them).
  */
-const pendingStats = (db: Db): number => {
+const pendingStats = (db: Db, away: string): number => {
   const r = db.raw
     .prepare(
-      `SELECT (SELECT COUNT(*) FROM sessions WHERE indexed_modified IS NOT NULL)
-         - (SELECT COUNT(*) FROM stats_sessions WHERE version >= ?) AS n`,
+      `SELECT (SELECT COUNT(*) FROM sessions d WHERE indexed_modified IS NOT NULL ${away})
+         - (SELECT COUNT(*) FROM stats_sessions d WHERE version >= ? ${away}) AS n`,
     )
     .get(STATS_VERSION);
   return Math.max(0, num(r?.n));
@@ -524,6 +677,28 @@ const wordsOf = (title: string): readonly string[] => {
   return out;
 };
 
+const titleWords = (titles: readonly string[]) => {
+  const real = titles.filter((t) => t && t !== UNTITLED_TITLE);
+  const counts = new Map<string, number>();
+  for (const title of real) {
+    for (const w of wordsOf(title)) counts.set(w, (counts.get(w) ?? 0) + 1);
+  }
+  return { titles: real.length, counts };
+};
+
+const rankedWords = (
+  { titles, counts }: ReturnType<typeof titleWords>,
+  limit: number,
+  raw = false,
+) => {
+  const min = titles >= 10 ? 2 : 1;
+  return [...counts]
+    .filter(([, n]) => raw || (n >= min && !(titles >= 5 && n === titles)))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([word, chats]) => ({ word, chats }));
+};
+
 /**
  * The words that appear in the most titles (each counted once per title),
  * best first. Function words, numbers and words under 3 letters are left
@@ -531,16 +706,5 @@ const wordsOf = (title: string): readonly string[] => {
  * prefix tells nothing apart). With 10 titles or more, a word must appear
  * in at least two.
  */
-export const topicWords = (titles: readonly string[], limit = TOPICS) => {
-  const real = titles.filter((t) => t && t !== UNTITLED_TITLE);
-  const counts = new Map<string, number>();
-  for (const title of real) {
-    for (const w of wordsOf(title)) counts.set(w, (counts.get(w) ?? 0) + 1);
-  }
-  const min = real.length >= 10 ? 2 : 1;
-  return [...counts]
-    .filter(([, n]) => n >= min && !(real.length >= 5 && n === real.length))
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, limit)
-    .map(([word, chats]) => ({ word, chats }));
-};
+export const topicWords = (titles: readonly string[], limit = TOPICS) =>
+  rankedWords(titleWords(titles), limit);

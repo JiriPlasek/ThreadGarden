@@ -199,8 +199,8 @@
     }),
   );
   const showProviders = $derived(
-    items.some((chat) => isCodexChat(chat.sessionId)) &&
-      items.some((chat) => !isCodexChat(chat.sessionId)),
+    items.some((chat) => chat.agentPair || isCodexChat(chat.sessionId)) &&
+      items.some((chat) => chat.agentPair || !isCodexChat(chat.sessionId)),
   );
 
   /** The keyboard cursor (a row key) follows the active tab until the user moves it. */

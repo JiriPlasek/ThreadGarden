@@ -11,15 +11,17 @@
   import { compact, full, hourLabel, longDay, shortDay, usd, WEEKDAYS_LONG } from './format';
   import Heatmap from './Heatmap.svelte';
   import TopicsCard from './TopicsCard.svelte';
+  import ChatUsage from './ChatUsage.svelte';
+  import PlanLimits from './PlanLimits.svelte';
 
   /**
    * The Analytics view (v1.3 §4), in the main pane like a chat: one row of
-   * controls (range, project) scoping everything below, KPI tiles, then the
+   * controls (range, machine, project) scoping everything below, KPI tiles, then the
    * charts. Every chart has a table view; colors are the validated
    * categorical slots and one sequential ramp, stepped for light and dark.
    * A refetch keeps the previous numbers on screen, dimmed.
    */
-  const { analytics, places } = useApp();
+  const { analytics, scopes } = useApp();
 
   onMount(() => analytics.watch());
 
@@ -27,16 +29,48 @@
   const week = $derived(data?.bucket === 'week');
   const days = $derived(data?.activity.map((a) => a.day) ?? []);
 
-  const projects = $derived(
-    [...places.projects].sort((a, b) => a.displayName.localeCompare(b.displayName)),
+  const connected = $derived(analytics.sources.filter((s) => s.connected));
+  const omitted = $derived(analytics.sources.filter((s) => !s.connected).map((s) => s.machineName));
+  const qualify = $derived(
+    analytics.machineIds.length > 1 || (connected.length > 1 && analytics.machineId === null),
+  );
+  const projectKey = (machineId: string, projectId: string) =>
+    qualify ? JSON.stringify([machineId, projectId]) : projectId;
+  const label = (name: string, machineId: string) =>
+    qualify
+      ? `${name} · ${connected.find((s) => s.machineId === machineId)?.machineName ?? machineId}`
+      : name;
+  const projects = $derived.by(() => {
+    const choices = new Map<
+      string,
+      { key: string; projectId: string; machineId: string; name: string }
+    >();
+    const add = (machineId: string, projectId: string, name: string) => {
+      const key = projectKey(machineId, projectId);
+      choices.set(key, { key, machineId, projectId, name: label(name, machineId) });
+    };
+    // Include unlisted projects found in history. Current display names take precedence.
+    for (const p of [...(data?.projects ?? []), ...(data?.projectTokens ?? [])])
+      add(p.machineId, p.projectId, p.name);
+    for (const { machineId } of connected) {
+      if (analytics.machineId && machineId !== analytics.machineId) continue;
+      for (const p of scopes.get(machineId)?.places.projects ?? [])
+        add(machineId, p.projectId, p.displayName);
+    }
+    return [...choices.values()].sort((a, b) => a.name.localeCompare(b.name));
+  });
+  const selected = $derived(
+    analytics.projectId && analytics.projectMachineId
+      ? projectKey(analytics.projectMachineId, analytics.projectId)
+      : null,
   );
   const projectName = $derived(
-    analytics.projectId === null
-      ? null
-      : (places.projects.find((p) => p.projectId === analytics.projectId)?.displayName ??
-          data?.projects.find((p) => p.projectId === analytics.projectId)?.name ??
-          analytics.projectId),
+    selected && analytics.projectId && analytics.projectMachineId
+      ? (projects.find((p) => p.key === selected)?.name ??
+          label(analytics.projectId, analytics.projectMachineId))
+      : null,
   );
+  const busiest = $derived(data?.projects[0]);
 
   const rangeText = $derived.by(() => {
     if (!data) return '';
@@ -145,10 +179,16 @@
             value: priced ? `≈ ${usd(data.kpis.estimatedCostUsd ?? 0)}` : '—',
             title: costTitle,
           },
-          { label: 'Active days', value: String(data.kpis.activeDays), title: '' },
+          {
+            label: 'Active days',
+            value: data.activeDaysKnown ? String(data.kpis.activeDays) : '—',
+            title: data.activeDaysKnown
+              ? 'Distinct calendar days with messages'
+              : 'Some machines only reported weekly activity.',
+          },
           {
             label: 'Busiest project',
-            value: data.kpis.busiestProject?.name ?? '—',
+            value: busiest ? label(busiest.name, busiest.machineId) : '—',
             title: data.kpis.busiestProject
               ? `${full(data.kpis.busiestProject.messages)} messages`
               : '',
@@ -158,8 +198,13 @@
   );
 
   const dayName = (day: string): string => (week ? longDay(day, true) : longDay(day));
-  const filterTo = (projectId: string): void =>
-    analytics.setProject(analytics.projectId === projectId ? null : projectId);
+  const filterTo = (key: string): void => {
+    const project = projects.find((p) => p.key === key);
+    if (!project || key === selected) analytics.setProject(null);
+    else analytics.setProject(project.projectId, project.machineId);
+  };
+  const runtimeName = (runtime: 'codex' | 'claude') => (runtime === 'codex' ? 'Codex' : 'Claude');
+  const price = (cost: number | null) => (cost === null ? '—' : usd(cost));
 </script>
 
 <section
@@ -192,18 +237,31 @@
         {/each}
       </div>
       <label class="text-muted-foreground flex items-center gap-2 text-xs">
+        Machine
+        <select
+          class="bg-background text-foreground focus-visible:ring-ring/50 h-7 max-w-56 rounded-md border px-2 text-xs outline-none focus-visible:ring-2"
+          value={analytics.machineId ?? ''}
+          onchange={(e) => analytics.setMachine(e.currentTarget.value || null)}
+        >
+          <option value="">All connected machines</option>
+          {#each connected as machine (machine.machineId)}
+            <option value={machine.machineId}>{machine.machineName}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="text-muted-foreground flex items-center gap-2 text-xs">
         Project
         <select
           class="bg-background text-foreground focus-visible:ring-ring/50 h-7 max-w-56 rounded-md border px-2 text-xs outline-none focus-visible:ring-2"
-          value={analytics.projectId ?? ''}
-          onchange={(e) => analytics.setProject(e.currentTarget.value || null)}
+          value={selected ?? ''}
+          onchange={(e) => filterTo(e.currentTarget.value)}
         >
           <option value="">All projects</option>
-          {#each projects as p (p.projectId)}
-            <option value={p.projectId}>{p.displayName}</option>
+          {#each projects as p (p.key)}
+            <option value={p.key}>{p.name}</option>
           {/each}
-          {#if analytics.projectId !== null && !projects.some((p) => p.projectId === analytics.projectId)}
-            <option value={analytics.projectId}>{projectName}</option>
+          {#if selected && !projects.some((p) => p.key === selected)}
+            <option value={selected}>{projectName}</option>
           {/if}
         </select>
       </label>
@@ -220,8 +278,28 @@
       {/if}
     </div>
 
+    {#if omitted.length}
+      <p class="text-muted-foreground text-xs">
+        Disconnected machines excluded · {omitted.join(', ')}
+      </p>
+    {/if}
     {#if analytics.error}
-      <p role="alert" class="text-destructive text-sm">{analytics.error}</p>
+      <p role="alert" class="text-destructive text-sm">
+        {analytics.error}
+        {#if connected.length}
+          <button type="button" class="ml-1 underline" onclick={() => void analytics.load()}
+            >Retry</button
+          >
+        {/if}
+      </p>
+    {/if}
+    {#if analytics.limited.length}
+      <p class="text-muted-foreground text-xs">
+        Some rankings and breakdowns are incomplete for {analytics.limited.join(', ')}.
+      </p>
+    {/if}
+    {#if analytics.loading && data}
+      <p class="text-muted-foreground text-xs" role="status">Updating analytics…</p>
     {/if}
     {#if data && data.pending > 0}
       <p role="status" class="text-muted-foreground text-xs">
@@ -246,6 +324,8 @@
             </div>
           {/each}
         </dl>
+
+        <PlanLimits machineIds={analytics.machineIds} />
 
         <ChartCard
           id="an-activity"
@@ -348,7 +428,84 @@
           {/snippet}
         </ChartCard>
 
-        {#if data.byTopic}<TopicsCard topics={data.byTopic} {unpriced} />{/if}
+        {#if analytics.chats.length}
+          <ChatUsage chats={analytics.chats} truncated={analytics.chatsTruncated} />
+        {/if}
+
+        {#if data.byTopic}
+          {#if analytics.machineIds.length > 1}
+            <p class="text-muted-foreground text-xs">Topic grouping covers This PC only.</p>
+          {/if}
+          <TopicsCard topics={data.byTopic} unpriced={analytics.localUnpriced} />
+        {/if}
+
+        {#if data.runtimes.length || data.projectTokens.length}
+          <div class="grid gap-4 lg:grid-cols-2">
+            <ChartCard
+              id="an-runtimes"
+              title="Usage by runtime"
+              description="All tokens, including input and cache reads and writes"
+              empty={data.runtimes.length ? null : 'No runtime usage in this range.'}
+            >
+              <BarList
+                label="Tokens by runtime"
+                unit="tokens"
+                items={data.runtimes.map((r) => ({
+                  key: r.runtime,
+                  label: runtimeName(r.runtime),
+                  value: r.tokens,
+                }))}
+              />
+              {#snippet table()}
+                <DataTable
+                  caption="Usage by runtime"
+                  columns={['Runtime', 'Chats', 'Messages', 'Tokens', 'Output', 'Est. cost']}
+                  rows={data.runtimes.map((r) => [
+                    runtimeName(r.runtime),
+                    r.chats,
+                    r.messages,
+                    r.tokens,
+                    r.outputTokens,
+                    price(r.costUsd),
+                  ])}
+                />
+              {/snippet}
+            </ChartCard>
+
+            <ChartCard
+              id="an-project-tokens"
+              title="Tokens by project"
+              description="Top 10 by all tokens · Select a project to filter"
+              empty={data.projectTokens.length ? null : 'No project usage in this range.'}
+            >
+              <BarList
+                label="Projects by tokens"
+                unit="tokens"
+                items={data.projectTokens.slice(0, 10).map((p) => ({
+                  key: projectKey(p.machineId, p.projectId),
+                  label: label(p.name, p.machineId),
+                  value: p.tokens,
+                }))}
+                onSelect={filterTo}
+                {selected}
+              />
+              {#snippet table()}
+                <DataTable
+                  caption="Tokens by project"
+                  columns={['Project', 'Chats', 'Messages', 'Tokens', 'Output', 'Est. cost']}
+                  rows={data.projectTokens.map((p) => [
+                    label(p.name, p.machineId),
+                    p.chats,
+                    p.messages,
+                    p.tokens,
+                    p.outputTokens,
+                    price(p.costUsd),
+                  ])}
+                />
+              {/snippet}
+            </ChartCard>
+          </div>
+        {/if}
 
         <div class="grid gap-4 lg:grid-cols-2">
           <ChartCard
@@ -361,18 +518,18 @@
               label="Projects by messages"
               unit="messages"
               items={data.projects.map((p) => ({
-                key: p.projectId,
-                label: p.name,
+                key: projectKey(p.machineId, p.projectId),
+                label: label(p.name, p.machineId),
                 value: p.messages,
               }))}
               onSelect={filterTo}
-              selected={analytics.projectId}
+              {selected}
             />
             {#snippet table()}
               <DataTable
                 caption="Top projects"
                 columns={['Project', 'Messages', 'Chats']}
-                rows={data.projects.map((p) => [p.name, p.messages, p.chats])}
+                rows={data.projects.map((p) => [label(p.name, p.machineId), p.messages, p.chats])}
               />
             {/snippet}
           </ChartCard>
@@ -445,7 +602,7 @@
         <ChartCard
           id="an-hours"
           title="When you work"
-          description="Messages per weekday and hour, in this computer's time zone"
+          description="Messages by weekday and hour in each machine’s local time"
           empty={data.kpis.messages === 0 ? 'No messages in this range.' : null}
         >
           <Heatmap label="Messages per weekday and hour" values={data.heatmap} />

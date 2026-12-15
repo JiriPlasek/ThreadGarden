@@ -416,6 +416,7 @@ pub const REFUSED: &[&str] = &[
     "folders.create",
     "github.status",
     "github.repos",
+    "github.pullRequests",
     // Screens the phone doesn't show: analytics says so itself, the rest show the error.
     "analytics.get",
     "analytics.setTopics",

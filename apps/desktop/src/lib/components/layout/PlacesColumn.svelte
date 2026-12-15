@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Project } from '@threadgarden/protocol';
   import ArchiveIcon from '@lucide/svelte/icons/archive';
+  import MessageCircleIcon from '@lucide/svelte/icons/message-circle';
+  import { CHATGPT_TAB } from '#lib/state/tabs.svelte.js';
   import ChartColumnIcon from '@lucide/svelte/icons/chart-column';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import EyeIcon from '@lucide/svelte/icons/eye';
@@ -334,6 +336,17 @@
           >
             <ChartColumnIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
             <span class="truncate">Analytics</span>
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            class={itemClass(tabs.layout.active === CHATGPT_TAB)}
+            aria-current={tabs.layout.active === CHATGPT_TAB ? 'page' : undefined}
+            onclick={() => tabs.openTab(CHATGPT_TAB)}
+          >
+            <MessageCircleIcon class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+            <span class="truncate">ChatGPT</span>
           </button>
         </li>
       {:else}

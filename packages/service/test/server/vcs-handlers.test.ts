@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   FILES_ERRORS,
   GIT_CAPABILITY,
+  PULL_REQUESTS_CAPABILITY,
   GIT_ERRORS,
   GIT_METHODS,
   PROTOCOL_VERSION,
@@ -57,6 +58,9 @@ describe.skipIf(!hasGit)('git.* handlers', () => {
     const root = makeRepo({ 'a.txt': 'a\n' });
     put(root, 'a.txt', 'b\n');
     const { call, events } = setup({ s1: root });
+    expect((await call('github.pullRequests', { sessionId: 's1' })).error?.code).toBe(
+      'NO_GITHUB_REMOTE',
+    );
     const status = await call('git.status', { sessionId: 's1' });
     expect(status.result).toMatchObject({ branch: 'main', entries: [{ path: 'a.txt' }] });
     expect(events).toEqual([]);
@@ -126,5 +130,6 @@ describe.skipIf(!hasGit)('the git capability', () => {
       client: 't',
     });
     expect(hello.machine.capabilities).toContain(GIT_CAPABILITY);
+    expect(hello.machine.capabilities).toContain(PULL_REQUESTS_CAPABILITY);
   });
 });
