@@ -1056,8 +1056,12 @@
     teamAvailable && !timelineShown && !conciseShown && (teamSelected || teamRunning),
   );
   // An explicit per-chat choice pins Activity, even when its task list is empty.
+  // Without one, Activity shows once the chat has work, and then stays: each
+  // Codex command is a short task, and the panel coming and going with them
+  // would keep changing the transcript's width.
   const defaultPanel = (key: string): Side => {
     if (settings.lastPanel !== 'activity') return settings.lastPanel;
+    if (workspaces.find(key)?.activityLatched) return 'activity';
     const target = parseChatKey(key);
     const state = target && app.scopes.get(target.machineId)?.chats.get(target.sessionId);
     return [state, state?.peer].some(
@@ -1067,7 +1071,11 @@
       ? 'activity'
       : null;
   };
-  const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), defaultPanel(chatKey(ref))));
+  const fallbackPanel = $derived(defaultPanel(chatKey(ref)));
+  $effect(() => {
+    if (fallbackPanel === 'activity') workspaces.of(chatKey(ref)).activityLatched = true;
+  });
+  const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), fallbackPanel));
   const sidePanel = $derived<Side>(
     chat?.loaded !== true
       ? null

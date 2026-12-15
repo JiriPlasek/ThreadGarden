@@ -1,6 +1,7 @@
 import type { ChatItem, ChatStatus, ChatTask, ShellRun } from '@threadgarden/protocol';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
@@ -264,6 +265,39 @@ describe('activity panel', () => {
     expect(region.textContent).not.toContain('running');
     expect(region.textContent).not.toContain('npm run dev');
     expect(region.textContent).not.toContain('sleep');
+  });
+
+  it('keeps the panel open after a short Codex command ends, so the transcript keeps its width', async () => {
+    const id = 'codex-latch';
+    const { server, app, panel } = await renderChat({ sessionId: id });
+    expect(panel()).toBeNull();
+
+    server.push('chat.tasks', { sessionId: id, seq: 2, tasks: [shell({ backgrounded: false })] });
+    await waitFor(() => expect(panel()?.textContent).toContain('npm run dev'));
+    server.push('chat.tasks', {
+      sessionId: id,
+      seq: 3,
+      tasks: [shell({ backgrounded: false, status: 'completed', endedAt: Date.now() })],
+    });
+    await waitFor(() => expect(app.chats.get(id)!.tasks[0]?.status).toBe('completed'));
+    await tick();
+    expect(panel()).not.toBeNull();
+    expect(panel()!.textContent).not.toContain('npm run dev');
+
+    // Closing it is the user's choice, and it stays closed through the next command.
+    await userEvent.click(screen.getByRole('button', { name: 'Activity panel' }));
+    expect(panel()).toBeNull();
+    server.push('chat.tasks', {
+      sessionId: id,
+      seq: 4,
+      tasks: [shell({ taskId: 'b2', description: 'ls', backgrounded: false })],
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Activity panel' }).getAttribute('aria-pressed'),
+      ).toBe('false'),
+    );
+    expect(panel()).toBeNull();
   });
 
   it('lists agents and processes from chat.open', async () => {

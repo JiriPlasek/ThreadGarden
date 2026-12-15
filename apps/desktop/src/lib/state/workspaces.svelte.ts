@@ -269,6 +269,12 @@ export class Workspace {
   readonly jumps = new JumpHistory();
   /** Its side panel (`WorkspacesState.panelOf`); undefined until it has one. */
   panel = $state<SidePanel | undefined>(undefined);
+  /**
+   * Its default panel came out as Activity once (`ChatView`): it stays so,
+   * however its work comes and goes, until the chat has a panel of its own.
+   * Not saved.
+   */
+  activityLatched = $state(false);
   /** The Processes panel's config files, watched while it shows; `onChange` hears of a change. */
   private processFiles: { paths: readonly string[]; onChange: () => void } | null = null;
 
