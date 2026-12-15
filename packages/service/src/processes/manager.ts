@@ -27,7 +27,7 @@ import { PtyCore } from '../shell/pty-core.js';
 import type { PtyFactory } from '../shell/pty.js';
 import type { ShellLine } from '../shell/shell-line.js';
 import { AgentProcesses, type CheckCommand } from './agent.js';
-import { detectFile, detectFolder } from './detect.js';
+import { detectFile, detectFolder, scriptBody } from './detect.js';
 import { findAddress } from './ports.js';
 import { folderKey, type ProcessStore } from './store.js';
 
@@ -151,6 +151,7 @@ export class ProcessManager {
       restart: (run, check) => this.restart(run.runId, { cols: run.cols, rows: run.rows }, check),
       stop: (id) => this.stop(id),
       view: (id) => this.view(id),
+      body: (file, name) => scriptBody(base, file, name),
     });
   }
 
@@ -353,8 +354,13 @@ export class ProcessManager {
     const info = await stat(runFolder).catch(() => undefined);
     if (!info?.isDirectory()) throw invalid("That folder doesn't exist.");
     const { name, command } = await this.commandOf(runFolder, entry);
+    // An agent's approval covers the script it was shown, so read it again here.
+    const body =
+      check && entry.kind === 'script'
+        ? await scriptBody(runFolder, entry.file, entry.name)
+        : undefined;
     this.assertOpen();
-    check?.({ name, command });
+    check?.({ name, command, body });
     const run: ProcessRun = {
       runId: this.deps.newId?.() ?? randomUUID(),
       key,

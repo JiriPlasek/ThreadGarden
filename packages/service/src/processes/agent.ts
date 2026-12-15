@@ -19,7 +19,8 @@ export type ProcessGuard = {
     signal: AbortSignal,
   ): Promise<boolean>;
 };
-export type CheckCommand = (command: { name: string; command: string }) => void;
+/** `body` is what a script runs (see `scriptBody`), read again right before the spawn. */
+export type CheckCommand = (command: { name: string; command: string; body?: string }) => void;
 type Panel = {
   accessSignal(): AbortSignal;
   list(): Promise<ProcessList>;
@@ -27,6 +28,7 @@ type Panel = {
   restart(run: ProcessRun, check: CheckCommand): Promise<ProcessRun>;
   stop(runId: string): void;
   view(runId: string): ProcessView;
+  body(file: string, name: string): Promise<string | undefined>;
 };
 
 const maxChars = 12_000;
@@ -104,6 +106,10 @@ export class AgentProcesses {
       throw invalid('That process is not running.');
 
     const target = run && (read || action === 'stop_process') ? run : entry;
+    const bodyOf = (e: ProcessList['entries'][number]) =>
+      e.kind === 'script' ? this.panel.body(e.file, e.name) : Promise.resolve(undefined);
+    // A launcher line ("pnpm run dev") says nothing of what it runs: show the script itself.
+    const body = target === entry ? await bodyOf(entry) : undefined;
     const allowed = await guard.approve(
       action,
       {
@@ -111,6 +117,7 @@ export class AgentProcesses {
         name: target.name,
         command: target.command,
         cwd: this.cwd,
+        ...(body === undefined ? {} : { body }),
         ...(run ? { runId: run.runId, state: run.state } : {}),
         ...(read ? { maxChars } : {}),
       },
@@ -133,12 +140,13 @@ export class AgentProcesses {
     // stop and command lookup, immediately before spawning the new PTY.
     const checkCommand: CheckCommand = (now) => {
       check();
-      if (entry.command !== now.command || entry.name !== now.name) throw changed();
+      if (entry.command !== now.command || entry.name !== now.name || body !== now.body)
+        throw changed();
     };
     const latest = await this.panel.list();
     const current = latest.entries.find((e) => idOf(e) === id);
     if (!current || here(latest).get(id)?.runId !== run?.runId) throw changed();
-    checkCommand(current);
+    checkCommand({ ...current, body: await bodyOf(current) });
     const ref: EntryRef =
       entry.kind === 'saved'
         ? { kind: 'saved', id: entry.id }

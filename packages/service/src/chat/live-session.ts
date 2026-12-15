@@ -1827,7 +1827,7 @@ export class LiveSession {
           decisionReason:
             action === 'process_output'
               ? 'Terminal output may contain secrets. The agent will receive this excerpt in the chat.'
-              : 'This affects the process in Threadgarden, outside the agent sandbox.',
+              : "This affects the process in Threadgarden. It runs code from this folder that the agent can edit, outside the agent's sandbox.",
         });
         // This approval covers only the resolved target. No updated input or permission rule.
         if (answer?.behavior === 'deny') throw new ServiceError('INVALID_PARAMS', answer.message);

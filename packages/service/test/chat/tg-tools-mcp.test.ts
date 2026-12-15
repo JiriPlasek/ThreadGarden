@@ -493,6 +493,11 @@ describe('Claude process controls over MCP', () => {
         input: { id, command: 'npm run dev', name: 'dev', cwd: chat },
         suggestions: [],
       });
+      // The script itself, not only its launcher line, and where it runs.
+      if (name === 'start_process') expect(req.input).toMatchObject({ body: 'vite' });
+      else expect(req.input).not.toHaveProperty('body');
+      if (name !== 'process_output')
+        expect(req.decisionReason).toMatch(/code from this folder that the agent can edit/);
       expect(JSON.stringify(req)).not.toContain('private log');
       session.respond(
         req.requestId,

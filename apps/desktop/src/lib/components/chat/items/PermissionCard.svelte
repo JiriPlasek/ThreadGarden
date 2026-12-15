@@ -37,6 +37,8 @@
     ),
   );
   const readsOutput = $derived(item.toolName === 'mcp__threadgarden_app__process_output');
+  /** What a detected script runs: its launcher line ("pnpm run dev") doesn't say. */
+  const scriptBody = $derived(processRequest ? str(input.body) : '');
   /** Short facts about the call (a follow-up's "in 20 min"), shown before Allow. */
   const detail = $derived(summary.detail);
   const suggestions = $derived(item.suggestions.slice(0, MAX_SUGGESTIONS));
@@ -115,6 +117,11 @@
         {/if}
         {#if detail}
           <p class="text-muted-foreground text-xs break-all">{detail}</p>
+        {/if}
+        {#if scriptBody}
+          <p class="text-muted-foreground text-xs">Script body (what it runs):</p>
+          <pre
+            class="bg-background max-h-48 overflow-auto rounded-md border px-2 py-1.5 font-mono text-xs whitespace-pre-wrap">{scriptBody}</pre>
         {/if}
         {#if readsOutput && !item.decisionReason}
           <p class="text-xs">
