@@ -348,7 +348,11 @@ export class CodexHistory {
       });
       native.push(...this.agentResults(id, turns));
       const byId = new Map<string, SessionMessage>();
-      for (const message of [...native, ...journal]) byId.set(message.uuid, message);
+      for (const message of [...native, ...journal]) {
+        // A missing live command result may be available from native history.
+        if (rec(message).codex_fallback === true && byId.has(message.uuid)) continue;
+        byId.set(message.uuid, message);
+      }
       return [...byId.values()].sort(
         (a, b) => Date.parse(str(rec(a).timestamp)) - Date.parse(str(rec(b).timestamp)),
       );

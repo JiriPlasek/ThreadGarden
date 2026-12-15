@@ -780,6 +780,37 @@
     chat && !working && !readOnly ? cacheWarning(chat.header, cacheClock) : null,
   );
 
+  const canClearGoal = $derived(
+    !isCodexChat(sessionId) && !teamSelected && !teamRunning && !readOnly && !movedTo,
+  );
+
+  /**
+   * A /goal Stop hook can start another model call indefinitely, without a
+   * tool step or turn boundary where Claude would read a queued /goal clear.
+   * Stop first. Its acknowledgement can arrive before the interrupted result,
+   * so wait for idle on the same live chat before sending the command.
+   */
+  const clearGoal = async (): Promise<void> => {
+    const id = sessionId;
+    const running = chat;
+    const current = () =>
+      canClearGoal && running?.ownedLive && running === chat && id === sessionId;
+    if (!running || !current()) throw new Error('The Claude chat changed. Try again.');
+    sendError = null;
+    sendingMessage = true;
+    try {
+      await chats.interrupt(id);
+      const deadline = Date.now() + 10_000;
+      while (current() && running.status === 'working' && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      if (!current() || running.status !== 'idle')
+        throw new Error('Wait for Claude to stop, then try /goal clear again.');
+      await chats.send(id, '/goal clear');
+    } finally {
+      sendingMessage = false;
+    }
+  };
+
   const interrupt = (): void => {
     if (teamRunning && team) {
       void team.stop(scope.api, sessionId);
@@ -1436,7 +1467,9 @@
 
   /** Shows the tool call that started an agent, when it is among the loaded items. */
   const showAgent = async (toolUseId: string): Promise<void> => {
-    const item = chat?.items.find((i) => i.kind === 'toolCall' && i.toolUseId === toolUseId);
+    const item = chat?.conversationItems.find(
+      (i) => i.kind === 'toolCall' && i.toolUseId === toolUseId,
+    );
     if (!item) return;
     // Turns shows a finished agent as its summary: that is revealed where it is.
     // A running one, or any other call, is only in Chat.
@@ -1857,7 +1890,7 @@
             onSignIn={signInOn ? () => (signInOpen = true) : undefined}
             requests={readOnly ? undefined : requests}
             requestsDocked={!readOnly}
-            tasks={machineAway ? [] : chat.tasks}
+            tasks={machineAway ? [] : chat.conversationTasks}
             {working}
             memory={conciseShown ? chat.conciseView : chat.view}
             stickRequests={chat.stickRequests}
@@ -2175,6 +2208,7 @@
               onDismissSuggestion={chat.dismissSuggestion}
               onSubmit={submit}
               onInterrupt={interrupt}
+              onClearGoal={working && canClearGoal ? clearGoal : undefined}
               onRecall={recallQueued}
               onRecallPrevious={recallPrevious}
               {onControl}

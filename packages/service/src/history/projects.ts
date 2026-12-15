@@ -34,6 +34,22 @@ export const normalizeCwd = (cwd: string, platform: NodeJS.Platform = process.pl
   return out;
 };
 
+/**
+ * Whether two recorded folders name one folder, without touching the disk. On win32
+ * case does not matter: Codex records `C:\Repo` where Claude Code records `c:\Repo`.
+ */
+export const sameFolder = (
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean => {
+  const key = (p: string) => {
+    const out = stripTrailing(flavor(platform).normalize(p), platform);
+    return platform === 'win32' ? out.toLowerCase() : out;
+  };
+  return key(a) === key(b);
+};
+
 /** Project path (case preserved) for `cwd`, after worktree mapping. */
 export const projectPathFor = (
   cwd: string,

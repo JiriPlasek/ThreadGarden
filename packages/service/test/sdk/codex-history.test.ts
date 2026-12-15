@@ -586,6 +586,7 @@ describe('native Codex history', () => {
                         type: 'userMessage',
                         content: [{ type: 'text', text: 'hello' }],
                       },
+                      { id: 'shell', type: 'commandExecution', aggregatedOutput: 'actual result' },
                       { id: 'reply', type: 'agentMessage', text: 'Done' },
                     ],
                   },
@@ -601,8 +602,17 @@ describe('native Codex history', () => {
       uuid: 'own-user',
       message: { role: 'user', content: 'hello' },
     } as never);
+    h.store.append(h.store.read(OWN)!, {
+      type: 'user',
+      uuid: 'shell-result',
+      codex_fallback: true,
+      message: { role: 'user', content: 'missing result' },
+    } as never);
     await h.history.list();
     const messages = await h.history.messages(OWN);
+    expect(messages.find((message) => message.uuid === 'shell-result')).toMatchObject({
+      message: { content: [{ content: 'actual result' }] },
+    });
     expect(messages.filter((message) => message.uuid === 'own-user')).toHaveLength(1);
     expect(messages.filter((message) => message.uuid === 'reply')).toHaveLength(1);
     expect(h.calls.some((call) => call.method === 'thread/turns/list')).toBe(false);

@@ -48,6 +48,7 @@ const shell = (over: Partial<ChatTask> = {}): ChatTask => ({
 });
 
 type Options = {
+  sessionId?: string;
   status?: ChatStatus;
   external?: boolean;
   tasks?: ChatTask[];
@@ -55,14 +56,15 @@ type Options = {
   configure?: (server: FakeServer) => void;
 };
 
-/** Renders chat `s1` (live by default) with the given tasks in `chat.open`. */
+/** Renders a chat (live by default) with the given tasks in `chat.open`. */
 const renderChat = async (o: Options = {}) => {
+  const sessionId = o.sessionId ?? SID;
   const status = o.status ?? 'working';
   const live = ['needsYou', 'working', 'idle'].includes(status);
   const env = await setup((server) => {
     Object.assign(server.handlers, {
       'chat.open': () => ({
-        summary: summary(SID, {
+        summary: summary(sessionId, {
           status,
           live,
           external: o.external ? { kind: 'terminal', pid: 1 } : null,
@@ -79,12 +81,12 @@ const renderChat = async (o: Options = {}) => {
     });
     o.configure?.(server);
   });
-  env.app.tabs.openTab(SID);
+  env.app.tabs.openTab(sessionId);
   const view = render(ChatView, {
-    props: { ref: { machineId: LOCAL, sessionId: SID } },
+    props: { ref: { machineId: LOCAL, sessionId } },
     context: env.context,
   });
-  await waitFor(() => expect(env.app.chats.get(SID)?.loaded).toBe(true));
+  await waitFor(() => expect(env.app.chats.get(sessionId)?.loaded).toBe(true));
   const panel = () => screen.queryByRole('region', { name: 'Activity' });
   return { ...env, view, panel };
 };
@@ -179,6 +181,89 @@ describe('chat state: tasks', () => {
 });
 
 describe('activity panel', () => {
+  it('shows a live Codex peer and stops only the peer’s background terminal', async () => {
+    const peer = 'codex-peer';
+    const { server, app, panel, context } = await renderChat({
+      configure: (server) => {
+        server.handlers['chat.open'] = (params) => {
+          const { sessionId } = params as { sessionId: string };
+          return {
+            summary: summary(sessionId, {
+              status: sessionId === peer ? 'working' : 'history',
+              live: sessionId === peer,
+              agentPair: { activeId: SID, peerId: sessionId === peer ? SID : peer },
+            }),
+            header: {},
+            items: [],
+            hasMore: false,
+            seq: 1,
+            tasks: [],
+          };
+        };
+      },
+    });
+    await waitFor(() => expect(app.chats.get(SID)?.peer?.ownedLive).toBe(true));
+    const tabs = render(TabsBar, { context });
+    expect(panel()!.textContent).toContain('No agents or background processes yet');
+    server.push('chat.tasks', {
+      sessionId: peer,
+      seq: 2,
+      tasks: [
+        shell(),
+        shell({ taskId: 'foreground', description: 'pnpm test', backgrounded: false }),
+      ],
+    });
+    await waitFor(() => expect(panel()!.textContent).toContain('2 running'));
+    expect(within(tabs.container).getByRole('tab').textContent).toContain('2 running');
+    expect(panel()!.textContent).toContain('pnpm test');
+    expect(within(panel()!).queryByRole('button', { name: 'Stop pnpm test' })).toBeNull();
+    await userEvent.click(within(panel()!).getByRole('button', { name: 'Stop npm run dev' }));
+    await userEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Stop process' }),
+    );
+    await waitFor(() =>
+      expect(server.calls('chat.stopTask')[0]?.params).toEqual({ sessionId: peer, taskId: 'b1' }),
+    );
+    app.tabs.openTab(peer);
+    await waitFor(() => expect(within(tabs.container).getAllByRole('tab')).toHaveLength(2));
+    expect(tabs.container.querySelector(`[data-tab="${SID}"]`)?.textContent).not.toContain(
+      'running',
+    );
+    expect(tabs.container.querySelector(`[data-tab="${peer}"]`)?.textContent).toContain(
+      '2 running',
+    );
+  });
+
+  it('removes ended Codex foreground commands while keeping terminal history', async () => {
+    const id = 'codex-solo';
+    const { server, panel } = await renderChat({
+      sessionId: id,
+      tasks: [shell({ backgrounded: false })],
+    });
+    const region = panel()!;
+    expect(region.textContent).toContain('1 running');
+    expect(region.textContent).toContain('npm run dev');
+    server.push('chat.tasks', {
+      sessionId: id,
+      seq: 2,
+      tasks: [
+        shell({ backgrounded: false, status: 'completed', endedAt: Date.now() }),
+        shell({
+          taskId: 'silent',
+          description: 'sleep',
+          backgrounded: undefined,
+          status: 'unknown',
+          endedAt: Date.now(),
+        }),
+        shell({ taskId: 'watcher', description: 'watch', status: 'stopped', endedAt: Date.now() }),
+      ],
+    });
+    await waitFor(() => expect(region.textContent).toContain('watch'));
+    expect(region.textContent).not.toContain('running');
+    expect(region.textContent).not.toContain('npm run dev');
+    expect(region.textContent).not.toContain('sleep');
+  });
+
   it('lists agents and processes from chat.open', async () => {
     const { panel } = await renderChat({ tasks: [agent(), shell()] });
     const region = panel()!;

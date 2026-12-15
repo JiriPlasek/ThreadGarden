@@ -59,6 +59,7 @@ import { titleMessages } from '../../chat/title-context.js';
 import type { ResumeCheck } from '../../external/resume-safety.js';
 import type { Catalog } from '../../history/catalog.js';
 import type { Db } from '../../history/db.js';
+import { sameFolder } from '../../history/projects.js';
 import type {
   AgentAdapter,
   Effort,
@@ -874,6 +875,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return live?.cwd ?? row?.cwd ?? moved?.cwd ?? null;
   };
 
+  /** Whether two chats this machine knows are in one folder (as `knownCwd` tells it). */
+  const sameKnownFolder = (a: string, b: string): boolean => {
+    const ca = knownCwd(a);
+    const cb = knownCwd(b);
+    return ca === cb || (typeof ca === 'string' && typeof cb === 'string' && sameFolder(ca, cb));
+  };
+
   /** Waits for `p` at most `ms`; false when the time ran out first. */
   const within = async (p: Promise<unknown>, ms: number): Promise<boolean> => {
     const timers = deps.timers ?? realTimers;
@@ -1150,7 +1158,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
         if (
           pair &&
-          (knownCwd(target) !== cwd || deps.awayTo?.(target) || db.agentPair(target)?.peerId !== id)
+          (!sameKnownFolder(target, id) ||
+            deps.awayTo?.(target) ||
+            db.agentPair(target)?.peerId !== id)
         )
           throw new ServiceError(
             'NOT_FOUND',
@@ -1281,7 +1291,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     let cursor: string | undefined;
     if (pair && !p.text.trimStart().startsWith('/')) {
       const peer = catalog.summary(pair.peerId);
-      if (!peer || knownCwd(pair.peerId) !== knownCwd(p.sessionId))
+      if (!peer || !sameKnownFolder(pair.peerId, p.sessionId))
         throw new ServiceError(
           'NOT_FOUND',
           'The other agent’s history is unavailable in this folder.',

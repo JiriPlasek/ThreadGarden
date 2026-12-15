@@ -11,7 +11,7 @@
   import { useApp } from '#lib/state/context.js';
   import type { Edge } from '#lib/state/layout.svelte.js';
   import { machineAway } from '#lib/state/machines.svelte.js';
-  import { parseChatKey } from '#lib/state/refs.js';
+  import { chatKey, parseChatKey } from '#lib/state/refs.js';
   import { TAB_COLORS } from '#lib/state/tab-colors.svelte.js';
   import { ANALYTICS_TAB } from '#lib/state/tabs.svelte.js';
   import { cn } from '#lib/utils.js';
@@ -97,6 +97,10 @@
     const summary = listedSummary ?? chat?.summary ?? peek ?? null;
     // Not connected to the machine (the chat view's read-only signal): nothing runs there (R10).
     const away = ref ? machineAway(machines, ref.machineId) : false;
+    // Switching normally retargets the same tab. A restored layout can still
+    // have both IDs open before the inactive tab has been shown.
+    const separate =
+      ref && chat?.peer && tabs.layout.has(chatKey({ ...ref, sessionId: chat.peer.sessionId }));
     return {
       sessionId,
       title: summary?.title ?? 'Loading…',
@@ -106,7 +110,7 @@
       ),
       raw: rawStatus(summary),
       // Tasks are known for loaded chats only; closed or unseen tabs are never asked.
-      running: away ? 0 : (chat?.running ?? 0),
+      running: away || !chat ? 0 : separate ? chat.ownRunning : chat.running,
       scheduled: scope?.scheduled.forChat(sessionId) ?? [],
     };
   };

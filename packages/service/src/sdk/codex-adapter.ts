@@ -210,6 +210,10 @@ export class CodexSession implements AgentSession {
   private resent = new Set<SDKUserMessage>();
   private streamed = new Map<string, string>();
   private tools = new Set<string>();
+  /** Open command item IDs and the thread whose turn can settle them. */
+  private commands = new Map<string, string>();
+  /** Command items settled with an unknown outcome: a late item/completed still gives the real one. */
+  private guessed = new Set<string>();
   /**
    * Running items' growing text (tool output, reasoning), by item id, with the
    * thread it belongs to: sent throttled, dropped when the item or its turn ends.
@@ -351,6 +355,7 @@ export class CodexSession implements AgentSession {
       this.client,
       () => this.record.threadId!,
       (message) => this.emit(message),
+      (id, outcome) => this.finishCommand(id, outcome),
     );
     this.taskSource.start();
   }
@@ -1165,10 +1170,12 @@ export class CodexSession implements AgentSession {
         }
         if (message.method === 'turn/completed') {
           this.childUsage(threadId, child);
-          child.terminal = true;
           this.finishStreams(str(p.threadId));
-          this.endPartials(str(p.threadId));
           const status = str(rec(p.turn).status);
+          this.endPartials(threadId, status);
+          // The parent also reports this run ending via subAgentActivity.
+          if (child.terminal) return;
+          child.terminal = true;
           this.emit({
             type: 'system',
             subtype: 'task_notification',
@@ -1288,7 +1295,7 @@ export class CodexSession implements AgentSession {
             this.compacting = false;
             this.activeTurn = undefined;
             this.finishStreams();
-            this.endPartials(this.record.threadId!);
+            this.endPartials(this.record.threadId!, str(rec(p.turn).status));
             void this.drain().catch((error: unknown) => this.fail(error));
             break;
           }
@@ -1296,8 +1303,9 @@ export class CodexSession implements AgentSession {
           this.review = undefined;
           this.completedWhileStarting = this.starting;
           this.finishStreams();
-          this.endPartials(this.record.threadId!);
           const turn = rec(p.turn);
+          const poll = this.taskSource?.refresh(true);
+          this.endPartials(this.record.threadId!, str(turn.status), poll);
           this.endedTurns.set(str(turn.id), str(turn.status));
           for (const old of this.endedTurns.keys()) {
             if (this.endedTurns.size <= 8) break;
@@ -1310,6 +1318,9 @@ export class CodexSession implements AgentSession {
           const usage = this.usageOfTurn.tokens;
           if (this.lastAssistant && usage)
             this.assistant(this.lastAssistant.id, this.lastAssistant.content, true, usage);
+          // Codex can start the next turn itself to read a steer, bypassing startTurn.
+          this.usageOfTurn.nextTurn();
+          this.lastAssistant = undefined;
           const error = rec(turn.error);
           if (
             failed &&
@@ -1335,7 +1346,6 @@ export class CodexSession implements AgentSession {
           );
           this.activeTurn = undefined;
           if (this.unreadSteers.length) this.running();
-          void this.taskSource?.refresh();
           void this.drain().catch((error: unknown) => this.fail(error));
           break;
         }
@@ -1399,7 +1409,6 @@ export class CodexSession implements AgentSession {
     if (item.type === 'subAgentActivity' && item.kind !== 'started') {
       const child = this.children.get(str(item.agentThreadId));
       if (completed && child?.toolId && item.kind !== 'interacted') {
-        child.terminal = true;
         this.emit(
           {
             type: 'user',
@@ -1420,6 +1429,17 @@ export class CodexSession implements AgentSession {
           },
           true,
         );
+        if (child.terminal) return;
+        child.terminal = true;
+        // The parent can be the only thread to report the child's end.
+        const previous = this.context;
+        const threadId = str(item.agentThreadId);
+        this.context = { parent_tool_use_id: child.toolId, parent_agent_id: threadId };
+        try {
+          this.endPartials(threadId, str(item.kind));
+        } finally {
+          this.context = previous;
+        }
         this.emit({
           type: 'system',
           subtype: 'task_notification',
@@ -1464,6 +1484,27 @@ export class CodexSession implements AgentSession {
     if (isTool) {
       if (completed) this.tools.delete(id);
       else this.tools.add(id);
+    }
+    if (item.type === 'commandExecution') {
+      if (!completed) {
+        const parent = this.context?.parent_agent_id;
+        this.commands.set(id, parent ?? this.record.threadId!);
+        this.emit({
+          type: 'system',
+          subtype: 'task_started',
+          task_type: 'local_bash',
+          task_id: `codex-shell-${id}`,
+          tool_use_id: id,
+          description: str(item.command) || 'Codex command',
+          is_backgrounded: this.taskSource?.backgrounded(id) ?? false,
+          ...(parent ? { parent_task_id: `codex-agent-${parent}` } : {}),
+        });
+      } else if (this.commands.delete(id) || this.guessed.delete(id)) {
+        this.commandEnded(
+          id,
+          item.status === 'declined' || item.error != null ? 'failed' : str(item.status),
+        );
+      }
     }
     if (item.type === 'subAgentActivity' && item.kind === 'started') {
       const child = this.child(
@@ -1647,15 +1688,82 @@ export class CodexSession implements AgentSession {
     this.partials.delete(id);
   }
 
+  private commandEnded(id: string, status: string): void {
+    this.emit({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: `codex-shell-${id}`,
+      status,
+      skip_transcript: true,
+    });
+  }
+
+  /** A missing item/completed must not leave the last partial spinning forever. */
+  private finishCommand(
+    id: string,
+    outcome: 'background' | 'stopped' | 'unknown' = 'unknown',
+  ): void {
+    if (!this.commands.delete(id)) return;
+    if (outcome === 'unknown') this.guessed.add(id);
+    const text = this.partials.get(id)?.text.text();
+    this.dropPartial(id);
+    this.tools.delete(id);
+    this.emit(
+      {
+        type: 'user',
+        uuid: `${id}-result`,
+        codex_fallback: true,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: id,
+              content:
+                text ||
+                (outcome === 'background'
+                  ? 'Running in the background.'
+                  : outcome === 'stopped'
+                    ? 'Stopped'
+                    : 'Codex did not report a command result.'),
+              is_error: outcome !== 'background',
+            },
+          ],
+        },
+      },
+      true,
+    );
+    if (outcome !== 'background') this.commandEnded(id, outcome);
+  }
+
   /**
    * A turn ended (finished, interrupted, failed): its items that never
    * completed show their last text and are forgotten.
    */
-  private endPartials(threadId: string): void {
+  private endPartials(threadId: string, status: string, poll?: Promise<void>): void {
+    for (const [id, thread] of this.commands) {
+      if (thread !== threadId) continue;
+      const finish = () => {
+        if (this.closed) return;
+        this.finishCommand(
+          id,
+          this.taskSource?.backgrounded(id)
+            ? 'background'
+            : status === 'interrupted'
+              ? 'stopped'
+              : 'unknown',
+        );
+      };
+      if (poll && status === 'completed') {
+        // A short turn can yield before the first poll. Share the turn-end
+        // refresh, without blocking the next turn or losing the last output.
+        void poll.then(finish).catch((error: unknown) => this.fail(error));
+      } else finish();
+    }
     for (const [id, partial] of [...this.partials]) {
       if (partial.thread !== threadId) continue;
       if (partial.timer) this.sendPartial(id);
-      this.dropPartial(id);
+      if (!this.commands.has(id)) this.dropPartial(id);
     }
   }
 

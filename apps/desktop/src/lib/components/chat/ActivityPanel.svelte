@@ -7,6 +7,7 @@
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import { fullTime } from '#lib/format/time.js';
   import { shortcut } from '#lib/shortcuts.js';
+  import { agentNameOf, isCodexChat, runtimeOfChat } from '#lib/runtime.js';
   import { taskEnded, type ChatState } from '#lib/state/chats.svelte.js';
   import { useApp, useScope } from '#lib/state/context.js';
   import { machineAway } from '#lib/state/machines.svelte.js';
@@ -53,7 +54,34 @@
   const PROMPT_CHARS = 240;
   const PROMPT_LINES = 4;
 
-  const tasks = $derived(chat.tasks);
+  // Task and parent IDs are local to one process. Keep the native IDs for Stop.
+  const entries = $derived.by(() => {
+    const entries = new Map<string, { owner: ChatState; task: ChatTask }>();
+    for (const owner of [chat, chat.peer]) {
+      if (!owner) continue;
+      for (const task of owner.tasks) {
+        // A terminal seen in the background list keeps its backgrounded flag
+        // after it exits. Ordinary Codex commands only belong here while live.
+        if (
+          isCodexChat(owner.sessionId) &&
+          task.kind === 'shell' &&
+          !task.backgrounded &&
+          taskEnded(task)
+        )
+          continue;
+        entries.set(`${owner.sessionId}:${task.taskId}`, { owner, task });
+      }
+    }
+    return entries;
+  });
+  const tasks = $derived(
+    Array.from(entries, ([taskId, { owner, task }]) => ({
+      ...task,
+      taskId,
+      ...(task.parentTaskId ? { parentTaskId: `${owner.sessionId}:${task.parentTaskId}` } : {}),
+    })),
+  );
+  const ownerOf = (t: ChatTask) => entries.get(t.taskId)!.owner;
   /**
    * Agents, and a workflow (its kind is `other`, as older apps know it), so its
    * agents sit under it.
@@ -90,6 +118,7 @@
     pausedFor.delete(t.taskId);
     return elapsed(now - t.startedAt);
   };
+  // Both chats of a pair list the same tasks: a panel's own chat keeps their ids apart.
   const detailsId = (t: ChatTask): string => `activity-${chat.sessionId}-${t.taskId}`;
 
   const typeLabel = (t: ChatTask): string => {
@@ -117,7 +146,7 @@
    */
   const expanded = new SvelteSet<string>();
   const promptsShown = new SvelteSet<string>();
-  const keyOf = (t: ChatTask): string => `${chat.sessionId}\u0000${t.taskId}`;
+  const keyOf = (t: ChatTask): string => t.taskId;
   const flip = (set: SvelteSet<string>, key: string): void => {
     if (set.has(key)) set.delete(key);
     else set.add(key);
@@ -131,16 +160,21 @@
   // ── stopping a process ──────────────────────────────────────────────────
 
   /** Processes, and a workflow (listed with the agents, but a runaway one has no other stop). */
-  const stoppable = (t: ChatTask): boolean => t.kind !== 'agent' || t.taskType === 'local_workflow';
+  const stoppable = (t: ChatTask): boolean =>
+    ownerOf(t).ownedLive &&
+    (isCodexChat(ownerOf(t).sessionId)
+      ? t.kind === 'shell' && t.backgrounded === true
+      : t.kind !== 'agent' || t.taskType === 'local_workflow');
 
-  let stopping = $state<ChatTask | null>(null);
+  let stopping = $state.raw<{ sessionId: string; task: ChatTask } | null>(null);
   let confirmStop = $state(false);
   const askStop = (t: ChatTask): void => {
-    stopping = t;
+    const { owner, task } = entries.get(t.taskId)!;
+    stopping = { sessionId: owner.sessionId, task };
     confirmStop = true;
   };
   const stopNow = async (): Promise<void> => {
-    if (stopping) await chats.stopTask(chat.sessionId, stopping.taskId);
+    if (stopping) await chats.stopTask(stopping.sessionId, stopping.task.taskId);
   };
 
   const sectionHeading =
@@ -153,6 +187,9 @@
       >{t.description}</span
     >
     <span class="text-muted-foreground flex min-w-0 gap-1.5 text-[0.6875rem] leading-4">
+      {#if chat.peer}
+        <span>{agentNameOf(runtimeOfChat(ownerOf(t).sessionId))}</span>
+      {/if}
       <span class="truncate">{typeLabel(t)}</span>
       {#if t.model}
         <span aria-hidden="true">·</span>
@@ -270,7 +307,7 @@
       {:else}
         <span class="flex min-w-0 flex-1 px-1">{@render summary(t, extra)}</span>
       {/if}
-      {#if stoppable(t) && !taskEnded(t) && chat.ownedLive}
+      {#if stoppable(t) && !taskEnded(t)}
         <button
           type="button"
           class="bg-background hover:bg-muted mt-0.5 h-6 shrink-0 rounded border px-2 text-xs"
@@ -341,9 +378,9 @@
   <div class="min-h-0 flex-1 overflow-y-auto">
     {#if tasks.length === 0}
       <p class="text-muted-foreground px-3 py-4 text-xs">
-        {#if chat.ownedLive}
-          No agents or background processes yet. Subagents and commands Claude runs in the
-          background (a dev server, a watcher) show up here.
+        {#if chat.ownedLive || chat.peer?.ownedLive}
+          No agents or background processes yet. Subagents, Codex commands and background processes
+          show up here.
         {:else}
           Activity is available for chats running in Threadgarden.
         {/if}
@@ -378,7 +415,7 @@
   bind:open={confirmStop}
   title="Stop this process?"
   description={stopping
-    ? `“${stopping.description}” will be stopped. Claude is told it was stopped; the chat keeps running.`
+    ? `“${stopping.task.description}” will be stopped. The chat keeps running.`
     : undefined}
   confirmLabel="Stop process"
   destructive

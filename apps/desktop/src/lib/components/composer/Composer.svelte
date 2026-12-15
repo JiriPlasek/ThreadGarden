@@ -18,13 +18,14 @@
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import PickerKeyHints from '#lib/components/PickerKeyHints.svelte';
   import { clockTime } from '#lib/format/usage.js';
-  import { isPhone, readDroppedImage } from '#lib/native.js';
+  import { dictation, isPhone, readDroppedImage } from '#lib/native.js';
   import { ariaKeyShortcuts, formatCombos, shortcut } from '#lib/shortcuts.js';
   import { useApp, useScope } from '#lib/state/context.js';
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import type { FileSuggestion, SlashCommand } from '#lib/state/interaction.svelte.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import Attachments from './Attachments.svelte';
+  import Dictation from './Dictation.svelte';
   import ChipEditor from './ChipEditor.svelte';
   import PlainEditor from './PlainEditor.svelte';
   import { pasteLabel } from '@threadgarden/protocol';
@@ -140,6 +141,7 @@
     autofocus = false,
     onSubmit,
     onInterrupt,
+    onClearGoal,
     onRecall,
     onRecallPrevious,
     onControl,
@@ -175,6 +177,8 @@
     /** Sends; resolves true when the message went out (the box clears) or false to keep it. */
     onSubmit: (text: string, images: ImageRef[]) => Promise<boolean>;
     onInterrupt?: () => void;
+    /** A working solo Claude chat can stop its current turn before clearing the goal. */
+    onClearGoal?: () => Promise<void>;
     /** Up in an empty box while messages are queued: takes the last one back (null: none). */
     onRecall?: () => Promise<ReturnedMessage | null>;
     /** Previous sent message, before this id; omitting the id starts at the newest. */
@@ -269,6 +273,8 @@
     await replaceSelection(0, text.length, text.split(label).join(''));
   };
   let imageError = $state<string | null>(null);
+  let dictating = $state(false);
+  let voiceError = $state<string | null>(null);
   let sending = $state(false);
   /** A message is on its way: the send button spins (`sending` also covers taking a queued one back). */
   let submitting = $state(false);
@@ -430,14 +436,15 @@
   };
 
   /** Inserts `insert` at the caret (or the end), separated from the text before it. */
-  const insertText = async (insert: string): Promise<void> => {
+  const insertText = async (insert: string, separateAfter = false): Promise<void> => {
     const el = editorElement;
     const focused = !!el && el.contains(document.activeElement);
     const start = focused ? (editor?.selection().start ?? text.length) : text.length;
     const end = focused ? (editor?.selection().end ?? start) : text.length;
     const before = text.slice(0, start);
     const pad = before && !/\s$/.test(before) ? ' ' : '';
-    await replaceSelection(start, end, pad + insert);
+    const suffix = separateAfter && /[\p{L}\p{N}]/u.test(text.charAt(end)) ? ' ' : '';
+    await replaceSelection(start, end, pad + insert + suffix);
   };
 
   const replaceSelection = async (start: number, end: number, insert: string): Promise<void> => {
@@ -586,6 +593,7 @@
     }
     text = value;
     if (typed) {
+      voiceError = null;
       notice = null;
       onDismissSuggestion?.();
     }
@@ -780,6 +788,12 @@
       // The phone's registry only grows: see `keepNumbers`.
       if (!isPhone) attachments = start.attachments;
     }
+    // Stop can return unread messages before /goal clear has finished. The
+    // returned draft must not include the command that triggered the stop.
+    if (text === clearingText) {
+      text = '';
+      clearingText = null;
+    }
     const fit = fitImages(
       images,
       messages.flatMap((m) => m.images ?? []),
@@ -822,6 +836,10 @@
     }
   };
 
+  const clearsGoal = $derived(
+    !!onClearGoal && !editing && images.length === 0 && text.trim() === '/goal clear',
+  );
+  let clearingText: string | null = null;
   let scheduleOpen = $state(false);
 
   /** Schedules what is in the box (`when`, or the limit's reset). */
@@ -882,7 +900,7 @@
   ): Promise<void> => {
     const prepared = outgoing(text, attachments);
     const value = prepared.text.trim();
-    if ((!value && images.length === 0) || sending || disabled) return;
+    if ((!value && images.length === 0) || sending || dictating || disabled) return;
     sending = true;
     submitting = true;
     // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
@@ -894,7 +912,8 @@
         if ((await runCommand(onCommand)) && recalledMessage) onDismissSuggestion?.();
         return;
       }
-      if (value.startsWith('/')) {
+      const clearGoal = clearsGoal && send === onSubmit ? onClearGoal : undefined;
+      if (!clearGoal && value.startsWith('/')) {
         const reported = commands ?? (await interaction.commands(commandScope).catch(() => []));
         if (commandKey !== forKey || text !== draft) return;
         commands ??= reported;
@@ -919,7 +938,11 @@
       const sentAttachments = attachments;
       let sent: boolean;
       try {
-        sent = await send(value, sentImages);
+        if (clearGoal) {
+          clearingText = sentText;
+          await clearGoal();
+          sent = true;
+        } else sent = await send(value, sentImages);
       } catch (err) {
         if (rethrow) throw err;
         notice = err instanceof Error ? err.message : String(err);
@@ -929,7 +952,7 @@
         stopRecalling();
         if (recalledMessage) onDismissSuggestion?.();
         // Text typed while the message was on its way stays in the box.
-        if (text === sentText) {
+        if (text === sentText && (!clearGoal || clearingText !== null)) {
           text = '';
           attachments = emptyAttachments();
           interaction.clearDraft(draftKey);
@@ -953,6 +976,7 @@
         await tick();
       }
     } finally {
+      clearingText = null;
       sending = false;
       submitting = false;
     }
@@ -1250,7 +1274,7 @@
   );
 
   const hint = $derived(
-    working && text.trim() && !editing && !commandMode
+    working && text.trim() && !editing && !commandMode && !clearsGoal
       ? `${agentName} is working: this message is queued, and ${agentName} reads it ${agentName === 'Codex' ? 'when the current turn ends' : 'at its next step'}.`
       : null,
   );
@@ -1263,9 +1287,11 @@
         : 'Sending…'
       : editing
         ? 'Save scheduled message'
-        : working && !commandMode
-          ? 'Queue message'
-          : 'Send',
+        : clearsGoal
+          ? 'Stop and clear goal'
+          : working && !commandMode
+            ? 'Queue message'
+            : 'Send',
   );
   const sendLabel = $derived(
     localAction && codexEntry && !editing
@@ -1407,11 +1433,19 @@
     </div>
   </div>
 
+  {#if clearsGoal && !submitting}
+    <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">
+      Sending stops Claude’s current turn and clears the goal. Unread messages return to this draft.
+    </p>
+  {/if}
   {#if imageError}
     <p class="text-destructive px-3 pb-1 text-xs" role="alert">{imageError}</p>
   {/if}
   <!-- Which sent message Up/Down brought back; seeing the box says it already. -->
   <p class="sr-only" aria-live="polite">{recallStatus}</p>
+  {#if voiceError}
+    <p class="text-destructive px-3 pb-1 text-xs" role="alert">{voiceError}</p>
+  {/if}
   {#if notice}
     <p
       class="max-h-36 overflow-y-auto px-3 pb-1 text-xs wrap-anywhere whitespace-pre-line text-amber-900 dark:text-amber-200"
@@ -1469,7 +1503,17 @@
       aria-hidden="true"
       onchange={onPickFiles}
     />
-    {#if skills.length > 0}
+    {#if dictation.available}
+      {#key draftKey}
+        <Dictation
+          bind:busy={dictating}
+          disabled={disabled || sending || commandMode}
+          onText={(value) => void insertText(value, true)}
+          onError={(error) => (voiceError = error)}
+        />
+      {/key}
+    {/if}
+    {#if skills.length > 0 && !dictating}
       <SkillsButton
         {skills}
         anchor={root}
@@ -1523,7 +1567,7 @@
         type="button"
         class="hover:bg-muted flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs disabled:opacity-40"
         title="Send this message once the usage limit resets ({clockTime(resetAt)})"
-        disabled={sending || empty}
+        disabled={dictating || sending || empty}
         onclick={() =>
           void submit(
             async (v, imgs) => (await onSchedule?.(v, imgs, { whenLimitResets: true })) ?? false,
@@ -1555,7 +1599,7 @@
             aria-label={sendLabel}
             aria-busy={submitting || undefined}
             aria-keyshortcuts={ariaKeyShortcuts(sendKeys)}
-            disabled={sending || empty || disabled || sendBlocked}
+            disabled={dictating || sending || empty || disabled || sendBlocked}
             onclick={() => void submit()}
           >
             {#if submitting}
@@ -1583,7 +1627,7 @@
           <DropdownMenu.Content align="end" side="top" class="min-w-44">
             <DropdownMenu.Item
               class="py-1 text-xs"
-              disabled={empty || commandMode}
+              disabled={dictating || empty || commandMode}
               onSelect={() => (scheduleOpen = true)}
             >
               <CalendarClockIcon /> Schedule send…

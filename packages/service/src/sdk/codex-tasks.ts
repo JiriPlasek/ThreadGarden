@@ -1,26 +1,29 @@
 import type { CodexConnection } from './codex-client.js';
 import { rec, str, type Rec } from './codex-events.js';
 
+type NativeTask = {
+  kind: 'shell' | 'agent';
+  nativeId: string;
+  itemId?: string;
+  description: string;
+  model?: string;
+};
+
 /** Only tasks owned by this thread may be listed or stopped. */
 export class CodexTasks {
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
   private refreshing?: Promise<void>;
-  private tasks = new Map<
-    string,
-    {
-      kind: 'shell' | 'agent';
-      nativeId: string;
-      turnId?: string;
-      description: string;
-      model?: string;
-    }
-  >();
+  private tasks = new Map<string, NativeTask>();
   constructor(
     private readonly client: CodexConnection,
     private readonly threadId: () => string,
     private readonly emit: (message: Rec) => void,
+    private readonly terminalEnded?: (itemId: string, outcome?: 'stopped') => void,
   ) {}
+  backgrounded(itemId: string): boolean {
+    return this.tasks.get(`codex-shell-${itemId}`)?.itemId === itemId;
+  }
   start(): void {
     this.timer = setInterval(() => {
       void this.refresh();
@@ -31,7 +34,9 @@ export class CodexTasks {
     this.closed = true;
     clearInterval(this.timer);
   }
-  refresh(): Promise<void> {
+  refresh(afterCurrent = false): Promise<void> {
+    // A poll already in flight can predate a terminal yielded by the ending turn.
+    if (afterCurrent && this.refreshing) return this.refreshing.then(() => this.refresh());
     this.refreshing ??= this.read()
       .catch(() => {})
       .finally(() => {
@@ -41,16 +46,7 @@ export class CodexTasks {
   }
   private async read(): Promise<void> {
     if (this.closed) return;
-    const next = new Map<
-      string,
-      {
-        kind: 'shell' | 'agent';
-        nativeId: string;
-        turnId?: string;
-        description: string;
-        model?: string;
-      }
-    >();
+    const next = new Map<string, NativeTask>();
     let cursor: string | undefined;
     const seen = new Set<string>();
     do {
@@ -62,10 +58,12 @@ export class CodexTasks {
       for (const value of Array.isArray(result.data) ? result.data : []) {
         const terminal = rec(value);
         const id = str(terminal.processId);
+        const itemId = str(terminal.itemId);
         if (id)
-          next.set(`codex-shell-${id}`, {
+          next.set(`codex-shell-${itemId || id}`, {
             kind: 'shell',
             nativeId: id,
+            itemId,
             description: str(terminal.command) || 'Codex terminal',
           });
       }
@@ -101,6 +99,23 @@ export class CodexTasks {
       if (cursor) seen.add(cursor);
     } while (cursor);
     if (this.closed) return;
+    for (const [id, task] of this.tasks) {
+      if (task.itemId && !next.has(id)) this.terminalEnded?.(task.itemId);
+    }
+    // A fast turn can end the foreground row before the first poll sees the
+    // yielded terminal. Reopen it once, retaining its item ID for the timeline.
+    for (const [id, task] of next) {
+      if (!task.itemId || this.tasks.has(id)) continue;
+      this.emit({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: id,
+        task_type: 'local_bash',
+        tool_use_id: task.itemId,
+        description: task.description,
+        is_backgrounded: true,
+      });
+    }
     // A missing task has an unknown outcome. The level reconciles that absence
     // without replacing an authoritative failed/stopped/completed native edge.
     this.tasks = next;
@@ -140,6 +155,7 @@ export class CodexTasks {
         });
     }
     this.tasks.delete(id);
+    if (task.itemId) this.terminalEnded?.(task.itemId, 'stopped');
     this.emit({
       type: 'system',
       subtype: 'task_notification',

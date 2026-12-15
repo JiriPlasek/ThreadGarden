@@ -212,6 +212,16 @@ them on every interrupt. End session ends them with the process.
 **Stop all work** interrupts and closes every live Threadgarden session; the service
 keeps running.
 
+**Clearing a stuck Claude goal.** A goal waiting on a person can run
+consecutive evaluations without the tool step or turn end that would let
+Claude read the queue. Sending `/goal clear` by itself in a working solo
+Claude chat on desktop or phone offers **Stop and clear goal**. The composer
+uses the normal Stop action, which returns unread messages to the draft.
+It waits for the interrupt acknowledgement and the same chat to go idle
+before sending the command. If the chat ends or stays busy for ten seconds
+after acknowledgement, the app asks the user to retry. Scheduled sends,
+messages with images, team sends and Codex chats keep their usual behavior.
+
 **Loops** (`src/chat/loops.ts`; design
 `docs/superpowers/specs/2026-12-10-loops-survive-design.md`). Claude Code keeps a
 chat's timers in its process: the wake-up of a `/loop` that paces itself
@@ -482,6 +492,15 @@ task's `toolUseId`: a background agent's Agent call returns as soon as the
 agent starts, so the row reads Running (with the elapsed time) until the task
 ends; without a task (an old chat) a background launch reads "Started in
 background", never Done.
+
+Codex command items appear immediately as foreground shells. A terminal
+listed by the thread's app-server joins the same row by item ID, and only
+then offers Stop, using its native process ID. A turn ending without a
+command result settles the timeline with the last output. Interrupted commands
+are marked stopped. Finished foreground commands leave Activity, while
+confirmed background terminals keep their rows. For a paired
+chat, Activity combines both sessions' tasks, scopes parent links to each
+session and routes Stop to the owner.
 
 ## Protocol
 
@@ -1131,7 +1150,11 @@ written) is what the chat lists show beside a chat's age
 over every chat that never show it (the catalog's corpus, analytics titles)
 leave it out.
 
-*Tokens of every reply.* A chat's tokens and cost include its subagents'
+*Tokens of every reply.* Both providers count input, cache reads and writes,
+and output once each. Codex reports cumulative usage per thread. The adapter
+records the differences by turn, falling back to the last request when
+there is no baseline or the counter resets. These totals measure tokens processed across requests,
+including repeated context. A chat's tokens and cost include its subagents'
 replies and those from before a compaction. `stats_replies` keeps each API
 reply of a chat once, by message id (Claude Code writes one entry per content
 block, each repeating the id and usage; a forked subagent repeats its
