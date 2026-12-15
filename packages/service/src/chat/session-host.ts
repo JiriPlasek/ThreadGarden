@@ -15,7 +15,13 @@
  * reported through `onError` and the remaining sessions carry on.
  */
 import { resolve } from 'node:path';
-import type { ChatPermissionMode, ChatStatus, EventMsg, Settings } from '@threadgarden/protocol';
+import type {
+  ChatPermissionMode,
+  ChatStatus,
+  EventMsg,
+  ReturnedMessage,
+  Settings,
+} from '@threadgarden/protocol';
 import { OTHERS_PICK_UP, type LoginChange } from '../claude-login/login.js';
 import type { AgentAdapter, SessionStore } from '../sdk/adapter.js';
 import { isCodexSession } from '../sdk/providers.js';
@@ -161,6 +167,15 @@ export class SessionHost {
   constructor(private readonly deps: SessionHostDeps) {
     this.timers = deps.timers ?? realTimers;
     this.seqBase = deps.seqBase ?? 0;
+  }
+
+  returnMessages(sessionId: string, messages: ReturnedMessage[]): void {
+    try {
+      this.deps.onReturned?.(sessionId, messages);
+    } catch (error) {
+      this.report(error, 'return queued messages');
+    }
+    this.deps.emit({ event: 'messagesReturned', data: { sessionId, messages } });
   }
 
   /** Starts the reclaim pass every `RECLAIM_INTERVAL_MS`. */

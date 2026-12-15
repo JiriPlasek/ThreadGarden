@@ -22,8 +22,10 @@ function setup() {
   });
   const deps = {
     cwd: () => process.cwd(),
+    returnMessages: vi.fn(),
     pair: (id: string) => ({ activeId: claude, peerId: id === claude ? codex : claude }),
-    busy: vi.fn(() => false),
+    busy: vi.fn<(id: string) => boolean>(() => false),
+    existingTurn: vi.fn<(id: string) => (() => boolean) | undefined>(),
     interrupt,
     start: vi.fn(async (id: string, text: string) => ({
       reply: new Promise<string>((finish, fail) => {
@@ -39,6 +41,71 @@ function setup() {
 }
 describe('agent team', () => {
   const split = '@split {"claude":["src/a.ts"],"codex":["test/a.ts"]}';
+  it('waits for an existing solo turn before starting a new team', async () => {
+    const { team, turns, deps, count, done } = setup();
+    let working = true;
+    deps.busy.mockImplementation((id) => id === codex && working);
+    deps.existingTurn.mockReturnValue(() => !working);
+    await team.send({ ...request, mode: 'delegate' });
+    expect(team.status(claude).queued).toMatchObject([{ text: request.text }]);
+    expect(turns).toHaveLength(0);
+    working = false;
+    await count(1);
+    expect(turns[0]!.id).toBe(claude);
+    turns[0]!.finish('done');
+    await done();
+  });
+
+  it('queues whole team turns in order across handoffs and allows withdrawal from either session', async () => {
+    const { team, turns, deps, count, done } = setup();
+    const images = [{ mediaType: 'image/png', data: 'abcd' }];
+    await team.send(request);
+    await team.send({ ...request, text: '@Codex review', images });
+    await team.send({ ...request, text: 'remove', images });
+    await team.send({ ...request, text: 'finish', mode: 'mentions', claudeRole: 'Writer' });
+    const queued = team.status(codex).queued!;
+    expect(queued.map((q) => q.text)).toEqual(['@Codex review', 'remove', 'finish']);
+    expect(queued[0]?.imageCount).toBe(1);
+    expect(team.withdraw(codex, queued[1]!.id)).toEqual({ text: 'remove', images });
+    expect(turns).toHaveLength(1);
+    turns[0]!.finish('done');
+    await count(2);
+    expect(turns[1]!.text).toContain('Threadgarden handoff');
+    turns[1]!.finish('done');
+    await count(3);
+    expect(turns[2]!.id).toBe(codex);
+    expect(deps.start).toHaveBeenLastCalledWith(
+      codex,
+      expect.stringContaining('@Codex review'),
+      images,
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(team.withdraw(claude, queued[0]!.id)).toBeUndefined();
+    turns[2]!.finish('done');
+    await count(4);
+    expect(turns[3]!.text).toContain('Your role: Writer');
+    turns[3]!.finish('done');
+    await done();
+    expect(deps.returnMessages).not.toHaveBeenCalled();
+  });
+
+  it.each(['stop', 'failure', 'start failure'])('returns unsent messages on %s', async (reason) => {
+    const { team, turns, deps, done } = setup();
+    await team.send({ ...request, mode: 'mentions' });
+    await team.send({ ...request, text: 'next' });
+    await team.send({ ...request, text: 'last' });
+    if (reason === 'stop') await team.stop({ sessionId: codex });
+    else if (reason === 'failure') turns[0]!.fail(new Error('failed'));
+    else {
+      deps.start.mockRejectedValueOnce(new Error('failed'));
+      turns[0]!.finish('done');
+    }
+    await done();
+    expect(turns).toHaveLength(1);
+    expect(deps.returnMessages).toHaveBeenCalledWith(claude, [{ text: 'next' }, { text: 'last' }]);
+  });
+
   it('starts both assignments and retains the reservation after one fails', async () => {
     const { team, turns, count, done } = setup();
     await team.send({ ...request, mode: 'smart' });
@@ -134,7 +201,6 @@ describe('agent team', () => {
     expect(turns[0]?.text).toContain('Your role: Implement');
     expect(team.status(codex)).toEqual({ running: true, current: 'claude', round: 1 });
     expect(() => team.checkSend(codex)).toThrow(/Wait/);
-    await expect(team.send(request)).rejects.toThrow(/Wait/);
     turns[0]?.finish('Done.');
     await count(2);
     expect(turns[1]?.id).toBe(codex);

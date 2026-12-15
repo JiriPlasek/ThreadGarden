@@ -1150,6 +1150,27 @@ it('once the target runs, a later failure neither fails the request nor breaks a
   expect(opened.continuationLinks.to).toEqual([target]);
 });
 
+it('shows a team follow-up on both sessions and withdraws it with its images', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const params = { sessionId: target, mode: 'both', rounds: 1 };
+  await ok('chat.teamSend', { ...params, text: 'Start' });
+  const followUp = { text: 'Review', images: [{ mediaType: 'image/png', data: 'abcd' }] };
+  await ok('chat.teamSend', { ...params, ...followUp });
+  const status = await ok<{ queued: { id: string }[] }>('chat.teamStatus', { sessionId: source });
+  expect(status.queued).toMatchObject([{ text: 'Review', imageCount: 1 }]);
+  expect(await ok('chat.teamStatus', { sessionId: target })).toEqual(status);
+  expect(await ok('chat.withdraw', { sessionId: target, messageId: status.queued[0]!.id })).toEqual(
+    followUp,
+  );
+  expect(await ok('chat.teamStatus', { sessionId: source })).not.toHaveProperty('queued');
+  await ok('chat.teamStop', { sessionId: target });
+});
+
 it('runs a team on a paired conversation from a remote client and passes the finished reply to its peer', async () => {
   const adapter = readyAdapter();
   const source = randomUUID();

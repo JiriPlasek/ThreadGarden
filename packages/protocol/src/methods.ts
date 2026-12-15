@@ -405,6 +405,7 @@ export const methods = {
     sessionIdOnly,
     z.object({
       running: z.boolean(),
+      queued: z.array(QueuedMessageSchema).optional(),
       current: z.enum(['claude', 'codex']).optional(),
       parallel: z.array(z.enum(['claude', 'codex'])).optional(),
       stopped: z.array(z.enum(['claude', 'codex'])).optional(),
