@@ -417,6 +417,74 @@ describe('composer', () => {
     );
   });
 
+  it('stops a stuck Claude turn and waits for idle before sending /goal clear', async () => {
+    const { server, composer } = await renderChat({ status: 'working' });
+    await fill(composer(), '/goal clear');
+    expect(screen.getByText(/stops Claude’s current turn/i)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Stop and clear goal' }));
+    await waitFor(() => expect(server.calls('chat.interrupt')).toHaveLength(1));
+    expect(server.calls('chat.interrupt')[0]!.params).toEqual({ sessionId: SID });
+    // The interrupt acknowledgement arrived before Claude's final result.
+    expect(server.calls('chat.send')).toHaveLength(0);
+    server.push('messagesReturned', {
+      sessionId: SID,
+      messages: [{ text: 'still wanted' }, { text: 'more work' }],
+    });
+    pushStatus(server, 2, 'idle');
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: '/goal clear' });
+    expect(composer().textContent).toBe('still wanted\nmore work');
+  });
+
+  it('keeps /goal clear for retry if stopping Claude fails', async () => {
+    const { server, composer } = await renderChat({ status: 'working' });
+    server.handlers['chat.interrupt'] = () => {
+      throw new RpcFail('STOP_FAILED', 'Could not stop the current turn');
+    };
+    await fill(composer(), '/goal clear');
+    await fireEvent.keyDown(composer(), { key: 'Enter' });
+    await screen.findByText('Could not stop the current turn');
+    expect(server.calls('chat.send')).toHaveLength(0);
+    expect(composer().textContent).toBe('/goal clear');
+  });
+
+  it('does not resume a session that ends while clearing a goal', async () => {
+    const { server, composer } = await renderChat({ status: 'working' });
+    await fill(composer(), '/goal clear');
+    await fireEvent.keyDown(composer(), { key: 'Enter' });
+    await waitFor(() => expect(server.calls('chat.interrupt')).toHaveLength(1));
+    pushStatus(server, 2, 'history');
+    await screen.findByText(/try \/goal clear again/i);
+    expect(server.calls('chat.send')).toHaveLength(0);
+    expect(composer().textContent).toBe('/goal clear');
+  });
+
+  it.each([
+    ['idle', '/goal clear'],
+    ['working', '/goal clear the backlog'],
+    ['working', '/goal'],
+    ['working', '/clear'],
+  ] as const)('leaves normal %s sends of %s alone', async (status, text) => {
+    const { server, composer } = await renderChat({ status });
+    await fill(composer(), text);
+    await userEvent.click(
+      screen.getByRole('button', { name: status === 'idle' ? 'Send' : 'Queue message' }),
+    );
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    expect(server.calls('chat.interrupt')).toHaveLength(0);
+    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text });
+  });
+
+  it('does not interrupt a working Codex session for /goal clear', async () => {
+    const sessionId = 'codex-1';
+    const { server } = await renderMcpChat({ sessionId });
+    server.push('chat.status', { sessionId, seq: 2, status: 'working' });
+    await fill(screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement, '/goal clear');
+    await userEvent.click(screen.getByRole('button', { name: 'Queue message' }));
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    expect(server.calls('chat.interrupt')).toHaveLength(0);
+  });
+
   it('Esc interrupts', async () => {
     const { server, composer } = await renderChat({ status: 'working' });
     await userEvent.click(composer());
