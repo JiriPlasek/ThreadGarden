@@ -128,6 +128,17 @@ export const menuCommands = (reported: readonly SlashCommand[]): MenuCommand[] =
   return [...shown, ...LOCAL_COMMANDS.filter((c) => !known.has(c.name))];
 };
 
+/** A team's `/goal`: sent to the team, never run as either agent's own goal command. */
+export const TEAM_GOAL: MenuCommand = {
+  name: 'goal',
+  argumentHint: '<objective>',
+  description: 'Alternate Claude and Codex until both confirm the shared goal',
+};
+
+/** With shared goals (`enabled`), the team's `/goal` comes first in place of any other. */
+export const withTeamGoal = (items: readonly MenuCommand[], enabled: boolean): MenuCommand[] =>
+  enabled ? [TEAM_GOAL, ...items.filter((c) => c.name !== 'goal')] : [...items];
+
 export const localCommand = (
   text: string,
   reported: readonly SlashCommand[],

@@ -56,6 +56,7 @@
     localCommand,
     menuCommands,
     unavailableNotice,
+    withTeamGoal,
     type Control,
     type MenuCommand,
   } from './commands';
@@ -136,6 +137,7 @@
     queued = 0,
     agentName = 'Claude',
     teamMentions = false,
+    teamGoals = false,
     placeholder = 'Message Claude…',
     label = 'Message',
     autofocus = false,
@@ -169,6 +171,7 @@
     queued?: number;
     agentName?: string;
     teamMentions?: boolean;
+    teamGoals?: boolean;
     placeholder?: string;
     label?: string;
     autofocus?: boolean;
@@ -358,16 +361,21 @@
     slashAsked = false;
   });
   const skills = $derived(codex && teamMentions ? [] : skillsOf(commands ?? [], codex));
+  // A team's /goal starts the shared goal: it replaces Codex's native /goal (solo Codex only),
+  // so the composer never resolves it as a Codex control.
   const catalog = $derived(
     codex
-      ? codexCommands(commands ?? [], {
-          existing: !!commandScope.sessionId,
-          team: teamMentions,
-          paired:
-            !!commandScope.sessionId &&
-            !!scope.chats.get(commandScope.sessionId)?.summary?.agentPair,
-          capabilities: machines.get(scope.machineId)?.info?.capabilities ?? [],
-        })
+      ? withTeamGoal(
+          codexCommands(commands ?? [], {
+            existing: !!commandScope.sessionId,
+            team: teamMentions,
+            paired:
+              !!commandScope.sessionId &&
+              !!scope.chats.get(commandScope.sessionId)?.summary?.agentPair,
+            capabilities: machines.get(scope.machineId)?.info?.capabilities ?? [],
+          }),
+          teamGoals,
+        )
       : [],
   );
   const codexEntry = $derived(codex ? codexCommand(text.trimStart(), catalog) : undefined);
@@ -401,7 +409,7 @@
   const commandItems = $derived.by((): MenuCommand[] => {
     if (picker?.kind !== 'slash') return [];
     const query = picker.token.query;
-    if (!codex) return filterCommands(menuCommands(commands ?? []), query);
+    if (!codex) return filterCommands(withTeamGoal(menuCommands(commands ?? []), teamGoals), query);
     const skillOnly = text.startsWith('$');
     const matches = filterCommands(
       catalog.filter((c) =>
@@ -925,7 +933,8 @@
         return;
       }
       const clearGoal = clearsGoal && send === onSubmit ? onClearGoal : undefined;
-      if (!clearGoal && value.startsWith('/')) {
+      const sharedGoal = teamMentions && /^\/goal(?:\s|$)/i.test(value);
+      if (!clearGoal && !sharedGoal && value.startsWith('/')) {
         const reported = commands ?? (await interaction.commands(commandScope).catch(() => []));
         if (commandKey !== forKey || text !== draft) return;
         commands ??= reported;

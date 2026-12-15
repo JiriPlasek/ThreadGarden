@@ -1,5 +1,6 @@
 <script lang="ts">
   import SquareIcon from '@lucide/svelte/icons/square';
+  import { DEFAULT_GOAL_TURNS } from '@threadgarden/protocol';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
   import { volumeTitle } from '#lib/components/layout/chat-info.js';
   import { agentNameOf, type Runtime } from '#lib/runtime.js';
@@ -14,6 +15,7 @@
     choices,
     readOnly,
     smart,
+    goals,
     team,
     claude,
     codex,
@@ -25,6 +27,7 @@
     choices: boolean;
     readOnly: boolean;
     smart: boolean;
+    goals: boolean;
     team: AgentTeam;
     claude: ChatState;
     codex: ChatState;
@@ -84,7 +87,11 @@
   <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
     {#if running}
       <span class="font-medium" role="status"
-        >Team{team.status.round ? ` · Round ${team.status.round}` : ''}</span
+        >{team.status.goal === 'verifying'
+          ? 'Verifying goal'
+          : team.status.goal
+            ? 'Shared goal'
+            : 'Team'}{team.status.round ? ` · Round ${team.status.round}` : ''}</span
       >
       <button type="button" class={stopClass} disabled={team.stopping} onclick={() => stop()}>
         <SquareIcon class="size-3 fill-current" aria-hidden="true" /> Stop all
@@ -112,6 +119,18 @@
           class="mt-1 grid max-h-[34vh] gap-2 overflow-auto rounded-md border p-2"
           disabled={locked}
         >
+          {#if goals}
+            <label
+              >Goal turn budget
+              <select class={control} bind:value={team.goalTurns}>
+                {#each [4, 10, 20, 40, 60, 100] as n (n)}
+                  <option value={n}
+                    >{n} turns total{n === DEFAULT_GOAL_TURNS ? ' (default)' : ''}</option
+                  >
+                {/each}
+              </select>
+            </label>
+          {/if}
           {#if team.mode !== 'smart' && team.mode !== 'mentions'}
             <label class="flex flex-wrap items-center gap-2">
               Max rounds
@@ -242,12 +261,19 @@
         {:else}
           Both answer in turn, starting with {agentNameOf(active)}.
         {/if}
+        {#if goals}
+          Start with /goal to alternate until both agree or progress stalls. Budget: {team.goalTurns}
+          turns across both accounts.
+        {/if}
       </p>
     {/if}
   {/if}
   {#if running}<p class="text-muted-foreground">
       Model and effort changes apply from each agent's next turn.
     </p>{/if}
+  {#if !running && team.status.goal}
+    <p role="status">Shared goal {team.status.goal}</p>
+  {/if}
   {#if problem}<p class="text-destructive" role="alert">{problem}</p>{/if}
   {#if team.problem || team.status.error}
     <p class="text-destructive" role="alert">{team.problem || team.status.error}</p>

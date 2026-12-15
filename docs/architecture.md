@@ -1704,6 +1704,28 @@ a handoff. A round permits at most one turn per provider. The default is
 three rounds and the service enforces a maximum of ten. Individual Stop
 excludes that member for the rest of the run. Stop all cancels pending
 handoffs and interrupts the current member. A failed turn ends the run.
+Shared goals require the host capability `agent-team-goal`. In any non-solo
+team mode, start a message with `/goal` and an objective, for example
+`/goal Fix the failing import and verify with the regression suite`.
+The composer sends a dedicated goal request. This overrides the selected
+routing mode for one run and leaves solo provider commands unchanged.
+The active agent starts. Both alternate in the same folder with their
+configured roles. The normal round limit is ignored. The goal budget in
+Roles counts individual turns across both accounts, including verification.
+It defaults to 20 turns and the service enforces a maximum of 100. A request
+without a budget gets the default. Reaching it ends the run. The budget
+cannot limit tokens or spending within a turn.
+
+A final `@progress <result and next step>` passes work to the peer.
+A final `@complete` asks the peer to verify. Two consecutive confirmations
+finish the goal. The coordinator relies on the agents to evaluate evidence.
+A blocker, missing status, or repeated progress report among the last 20
+(case and whitespace ignored) ends the run. Reworded reports can evade
+this check. Stop all interrupts the active turn. Stopping either member
+prevents further handoffs. Send a new goal to continue after a stop.
+Follow-ups sent during a goal wait until it ends, then run in order as
+ordinary team turns. Stop all or a failed goal returns them to the draft.
+
 Runs live in memory and do not restart with the service.
 
 ## Files in a chat
