@@ -2206,6 +2206,31 @@ The protocol (`packages/protocol/src/processes.ts`) names a chat by
   `apps/desktop/e2e/processes.spec.ts` against the mock, whose fake terminal
   answers `npm run dev` like Vite.
 
+### Agent requests
+
+**Processes → Agent requests** starts off for every folder. The service
+resolves the chat's folder for `processes.setAgentAccess` and stores the
+choice in `process_agent_access`, keyed like saved commands. All chats in
+that exact folder on this machine share the switch. Turning it off cancels
+outstanding requests, including a restart waiting for the old run to exit.
+It leaves running processes alone. Older services omit `agentAccess` from
+`processes.list` and the app hides the switch.
+
+With access on, `list_processes` returns the ids of saved commands and
+detected scripts in the chat's folder. The four other tools take one such
+id. `start_process`, `stop_process` and `restart_process` require a writable
+chat mode. Commands run as the machine user outside the agent sandbox.
+`process_output` returns up to 120 recent lines and 12,000 characters from
+the current or last run. This excerpt may contain secrets. Agents cannot
+send keystrokes or supply a command line, path or run id through these tools.
+
+Each action and each excerpt needs a fresh approval, including in bypass
+mode. `LiveSession` builds the card with the resolved name, command and
+folder. `AgentProcesses` checks the entry, run and grant again before
+acting. Stopping the turn cancels pending requests. Claude's existing
+saved-command tools and ability to list commands without output are
+unchanged when the switch is off.
+
 ## Claude in Threadgarden
 
 Chats that Threadgarden runs know where they run: Claude can point the user at
@@ -2240,15 +2265,16 @@ call, and links and Add to chat are UI only.
     chat has 5 waiting. `main.ts` hands these to each chat through
     `SessionHost` (`tgTools`); without them the tools say they aren't
     available.
-- **Permission prompt only for changes:** `suggest_open`, `suggest_diff`,
+- **Permissions.** `suggest_open`, `suggest_diff`,
   `open_tabs` and `list_processes` change nothing. `allowedTools` lists
   exactly those names (`TG_READ_TOOLS`), and `canUseTool` allows them too, in
   case Claude Code asks anyway (a managed setting can drop allow rules). The
-  tools that change something go through the chat's `canUseTool` like any
-  other tool, so the user sees the usual permission card (in the chat's
-  permission mode). Only those exact names: a project server
-  named `threadgarden_app__x` makes names that start the same, and is asked
-  about as usual. The server isn't called `threadgarden`, so a project's own
+  saved-command and scheduling tools follow the chat's permission mode.
+  The four process actions above request approval inside the SDK tool
+  handler after resolving the target. The outer permission check defers
+  to that handler only for those exact tools on our in-process SDK server.
+  A project server named `threadgarden_app__x` produces names with the
+  same prefix and still follows the normal permission rules. The server isn't called `threadgarden`, so a project's own
   `threadgarden` server in `.mcp.json` isn't hidden. Ours is left out of the
   chat's MCP list (`mcp/state.ts`). A project server named `threadgarden_app`,
   which ours hides, isn't shown as waiting for approval.
@@ -2262,9 +2288,11 @@ call, and links and Add to chat are UI only.
   (`CODEX_INSTRUCTIONS`) as the thread's `developerInstructions`, after the
   user's own `developer_instructions` from `config/read` (a thread's would
   replace them). An older Codex without `config/read` keeps the user's, and
-  Threadgarden adds nothing. Codex gets no tools: its app-server takes
-  per-thread MCP servers only as processes or URLs it starts itself, not as an
-  in-process server.
+  Threadgarden adds nothing to the instructions. The app-server receives
+  five `threadgarden_*` process tools as dynamic tools when a thread starts.
+  They share Claude's process handlers and approvals. Resuming a thread
+  preserves its original tool set, so a thread created before these tools
+  were available may need to be replaced with a new one.
 - **Cards** (`components/chat/items/SuggestionCard.svelte`, from
   `ToolCallRow`): a `suggest_open` call shows as a card, "Open
   src/greet.ts:12", with Claude's reason under it. It is drawn from the tool

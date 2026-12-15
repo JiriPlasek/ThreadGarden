@@ -23,7 +23,9 @@ import type { SessionMessage } from '../../src/sdk/adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { fakePtyFactory } from '../../src/testing/fake-pty.js';
 import { ScheduledSends } from '../../src/usage/scheduled.js';
-import { settle } from './live-helpers.js';
+import { MemoryRegistry, settle } from './live-helpers.js';
+import { LiveSession } from '../../src/chat/live-session.js';
+import { buildQueryOptions } from '../../src/sdk/real-adapter.js';
 import { eventually } from '../e2e/ws-client.js';
 
 // ── an MCP client, from the SDK the agent SDK itself uses ──────────────────
@@ -173,7 +175,7 @@ const wired = () => {
     sends.check();
     await settle();
   };
-  return { pm, sends, events, sent, server, advance, now: () => now, pty };
+  return { pm, sends, events, sent, server, advance, now: () => now, pty, ctx };
 };
 
 const savedNames = (l: ProcessList): string[] =>
@@ -432,6 +434,116 @@ describe('threadgarden tools over MCP: schedule_followup', () => {
   });
 });
 
+describe('Claude process controls over MCP', () => {
+  it('only delegates approval to our own SDK server, even for an identical tool name', async () => {
+    const { ctx, pm } = wired();
+    const options = buildQueryOptions({
+      cwd: chat,
+      env: {},
+      claudePath: '',
+      canUseTool: async () => ({ behavior: 'deny', message: 'external' }),
+      threadgarden: {
+        ...ctx,
+        processes: { ...ctx.processes!, agent: pm.agent(chat) },
+        processGuard: () => {
+          throw new Error('registration should not call a tool');
+        },
+      },
+    });
+    const check = (source: string, name = 'threadgarden_app') =>
+      options.canUseTool!('mcp__threadgarden_app__start_process', { id: 'saved:x' }, {
+        mcpServer: { source, name },
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        requestId: 'r',
+      } as never);
+    expect(await check('sdk')).toMatchObject({ behavior: 'allow' });
+    expect(await check('project')).toMatchObject({ behavior: 'deny' });
+    expect(await check('sdk', 'threadgarden_app_x')).toMatchObject({ behavior: 'deny' });
+    pm.close();
+  });
+
+  it('uses a fresh chat approval in bypass mode and keeps output private until allowed', async () => {
+    const { ctx, pm, pty } = wired();
+    const adapter = new FakeAdapter();
+    const session = LiveSession.create(
+      chat,
+      { text: 'test' },
+      {
+        adapter,
+        registry: new MemoryRegistry(),
+        env: {},
+        now: Date.now,
+        emit: () => {},
+        claudePath: '',
+        permissionMode: 'bypassPermissions',
+        tgTools: () => ({ processes: { ...ctx.processes!, agent: pm.agent(chat) } }),
+      },
+    );
+    const options = buildQueryOptions(adapter.lastSession().options);
+    const server = options.mcpServers?.threadgarden_app as ReturnType<typeof createTgServer>;
+    const client = await connect(server);
+    const id = 'script:package.json:dev';
+    const call = (name: string) => client.callTool({ name, arguments: { id } });
+    const answer = async (name: string, decision: 'allow' | 'deny') => {
+      await eventually(() => session.status === 'needsYou');
+      const req = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+      expect(req).toMatchObject({
+        toolName: 'mcp__threadgarden_app__' + name,
+        input: { id, command: 'npm run dev', name: 'dev', cwd: chat },
+        suggestions: [],
+      });
+      expect(JSON.stringify(req)).not.toContain('private log');
+      session.respond(
+        req.requestId,
+        decision === 'deny' ? { decision, reason: 'Ask before sharing.' } : { decision },
+      );
+      return req.requestId;
+    };
+    try {
+      expect((await call('start_process')).isError).toBe(true);
+      expect(session.pendingRequests()).toEqual([]);
+      pm.setAgentAccess(chat, true);
+      expect(text(await client.callTool({ name: 'list_processes', arguments: {} }))).toContain(id);
+      const start = call('start_process');
+      await answer('start_process', 'allow');
+      expect((await start).isError).toBeFalsy();
+      expect(pm.runningCount()).toBe(1);
+      pty.last().emit('private log');
+      await eventually(() => pm.view(pm.all()[0]!.runId).output.includes('private log'));
+      const denied = call('process_output');
+      const previous = await answer('process_output', 'deny');
+      const refusal = text(await denied);
+      expect(refusal).not.toContain('private log');
+      expect(refusal).toContain('Ask before sharing.');
+      const withdrawn = call('process_output');
+      await eventually(() => session.status === 'needsYou');
+      pm.setAgentAccess(chat, false);
+      pm.setAgentAccess(chat, true);
+      expect(session.pendingRequests()).toEqual([]);
+      expect((await withdrawn).isError).toBe(true);
+      const allowed = call('process_output');
+      expect(await answer('process_output', 'allow')).not.toBe(previous);
+      expect(text(await allowed)).toContain('private log');
+      await session.setPermissionMode('plan');
+      expect(text(await call('stop_process'))).toMatch(/plan or read-only/);
+      expect(session.pendingRequests()).toEqual([]);
+      await session.setPermissionMode('default');
+      const stop = call('stop_process');
+      await eventually(() => session.status === 'needsYou');
+      await session.interrupt();
+      expect((await stop).isError).toBe(true);
+      expect(pm.all()[0]?.state).toBe('running');
+      expect(session.pendingRequests()).toEqual([]);
+    } finally {
+      session.end();
+      await session.whenEnded();
+      await client.close();
+      pm.close();
+    }
+  });
+});
+
 // ── through the service's own wiring ───────────────────────────────────────
 
 describe('threadgarden tools over MCP: the service wiring (startService)', () => {
@@ -509,6 +621,7 @@ describe('threadgarden tools over MCP: the service wiring (startService)', () =>
       cwd: s.options.cwd,
       openTabs: () => tg.openTabs(),
       processes: tg.processes,
+      processGuard: tg.processGuard,
       followUps: tg.followUps,
     });
     return connect(server);

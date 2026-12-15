@@ -31,6 +31,12 @@
   const diffs = $derived(editDiffs(call));
   const summary = $derived(summarize(call, { stats: false }));
   const target = $derived(summary.target);
+  const processRequest = $derived(
+    /^mcp__threadgarden_app__(?:start_process|stop_process|restart_process|process_output)$/.test(
+      item.toolName,
+    ),
+  );
+  const readsOutput = $derived(item.toolName === 'mcp__threadgarden_app__process_output');
   /** Short facts about the call (a follow-up's "in 20 min"), shown before Allow. */
   const detail = $derived(summary.detail);
   const suggestions = $derived(item.suggestions.slice(0, MAX_SUGGESTIONS));
@@ -84,7 +90,9 @@
   >
     <div class="flex items-center gap-2 text-needs-you-900 dark:text-needs-you-200">
       <HandIcon class="size-4 shrink-0" aria-hidden="true" />
-      <span class="font-medium">{item.title ?? `Allow ${item.toolName}?`}</span>
+      <span class="font-medium"
+        >{item.title ?? (processRequest ? `${summary.verb}?` : `Allow ${item.toolName}?`)}</span
+      >
     </div>
 
     <div class="mt-2 space-y-1.5">
@@ -103,10 +111,15 @@
         {/each}
       {:else}
         {#if target}
-          <p class="font-mono text-xs break-all">{target}</p>
+          <p class="font-mono text-xs break-all whitespace-pre-wrap">{target}</p>
         {/if}
         {#if detail}
-          <p class="text-muted-foreground text-xs">{detail}</p>
+          <p class="text-muted-foreground text-xs break-all">{detail}</p>
+        {/if}
+        {#if readsOutput && !item.decisionReason}
+          <p class="text-xs">
+            Recent output will be shared with the agent. It may contain secrets.
+          </p>
         {/if}
         <details class="text-xs">
           <summary class="text-muted-foreground cursor-pointer">Input</summary>

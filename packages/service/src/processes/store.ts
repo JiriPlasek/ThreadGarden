@@ -3,6 +3,7 @@
  * and the runs (live or ended) the Processes list shows again after a restart.
  * The tables are made by a migration step (`PROCESS_TABLES`).
  */
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -27,6 +28,9 @@ export const PROCESS_TABLES = `
     command TEXT NOT NULL,
     at INTEGER NOT NULL,
     UNIQUE (folder_key, name)
+  );
+  CREATE TABLE IF NOT EXISTS process_agent_access (
+    folder_key TEXT PRIMARY KEY
   );
   CREATE TABLE IF NOT EXISTS process_runs (
     key TEXT PRIMARY KEY,
@@ -66,6 +70,23 @@ export class ProcessStore {
     if (!columns.some((c) => c.name === ORDER_COLUMN)) {
       raw.exec(`ALTER TABLE process_commands ADD COLUMN ${ORDER_COLUMN} INTEGER`);
     }
+  }
+
+  /** Explicit grants only. A parent folder's setting never propagates to child chats. */
+  agentEnabled(cwd: string): boolean {
+    return !!this.raw
+      .prepare('SELECT 1 FROM process_agent_access WHERE folder_key = ?')
+      .get(folderKey(resolve(cwd), this.platform));
+  }
+
+  setAgentAccess(cwd: string, enabled: boolean): void {
+    this.raw
+      .prepare(
+        enabled
+          ? 'INSERT OR IGNORE INTO process_agent_access(folder_key) VALUES (?)'
+          : 'DELETE FROM process_agent_access WHERE folder_key = ?',
+      )
+      .run(folderKey(resolve(cwd), this.platform));
   }
 
   /** The folder's saved commands in the panel's order. */

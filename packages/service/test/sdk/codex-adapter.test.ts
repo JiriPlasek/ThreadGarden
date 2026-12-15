@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { settingsDefaults, type ChatItem } from '@threadgarden/protocol';
-import { LiveSession, type LiveSessionDeps } from '../../src/chat/live-session.js';
+import { LiveSession, realTimers, type LiveSessionDeps } from '../../src/chat/live-session.js';
 import { SessionHost } from '../../src/chat/session-host.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import {
@@ -28,6 +28,11 @@ import { CODEX_INSTRUCTIONS } from '../../src/chat/tg-tools.js';
 import { MultiAdapter } from '../../src/sdk/multi-adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry } from '../chat/live-helpers.js';
+import { DatabaseSync } from 'node:sqlite';
+import { migrate } from '../../src/history/migrations.js';
+import { ProcessManager } from '../../src/processes/manager.js';
+import { ProcessStore } from '../../src/processes/store.js';
+import { fakePtyFactory } from '../../src/testing/fake-pty.js';
 
 type Rec = Record<string, unknown>;
 let dir: string;
@@ -2381,6 +2386,184 @@ it('closes a Codex title query on cancellation', async () => {
   controller.abort(new Error('cancelled'));
   await rejected;
   expect(h.connections.at(-1)!.client.close).toHaveBeenCalled();
+});
+
+describe('Codex native process tools', () => {
+  const panel = async (permissionMode: 'default' | 'bypassPermissions' | 'plan') => {
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw);
+    const pty = fakePtyFactory();
+    const pm = new ProcessManager({
+      pty: pty.factory,
+      line: (c) => ({ file: 'sh', args: ['-c', c] }),
+      env: {},
+      store: new ProcessStore(raw, 'linux'),
+      platform: 'linux',
+      now: Date.now,
+      emit: () => {},
+      timers: realTimers,
+      killTree: { platform: 'linux', signal: () => {}, run: () => {} },
+    });
+    const saved = pm.saveCommand(dir, { name: 'Check', command: 'npm test' });
+    const id = `saved:${saved.id}`;
+    const h = harness();
+    const session = h.create(permissionMode, {
+      tgTools: () => ({
+        processes: {
+          list: () => pm.list(dir),
+          save: (c) => pm.saveCommand(dir, c),
+          remove: (id) => pm.deleteCommand(dir, id),
+          order: (ids) => pm.orderCommands(dir, ids),
+          agent: pm.agent(dir),
+        },
+      }),
+    });
+    const c = await h.running();
+    const call = (n: number, name: string, params: Rec = {}) =>
+      c.event(
+        'item/tool/call',
+        {
+          threadId: 'thread-123',
+          turnId: 'turn-1',
+          callId: `call${n}`,
+          namespace: null,
+          tool: 'threadgarden_' + name,
+          arguments: name === 'list_processes' ? {} : { id },
+          ...params,
+        },
+        n,
+      );
+    const reply = async (n: number, success: boolean) => {
+      const result = () => rec(c.replies.find((r) => r.id === n)?.result);
+      await vi.waitFor(() => expect(result().success).toBe(success));
+      return JSON.stringify(result().contentItems);
+    };
+    const close = () => {
+      pm.close();
+      raw.close();
+    };
+    return { c, pm, pty, session, id, call, reply, close };
+  };
+
+  it('registers on thread creation, checks opt-in on each call and asks even in bypass mode', async () => {
+    const { c, pm, pty, session, id, call, reply, close } = await panel('bypassPermissions');
+    try {
+      const tools = c.calls.find((r) => r.method === 'thread/start')!.params.dynamicTools as Rec[];
+      expect(tools.map((tool) => tool.name)).toEqual([
+        'threadgarden_list_processes',
+        'threadgarden_start_process',
+        'threadgarden_stop_process',
+        'threadgarden_restart_process',
+        'threadgarden_process_output',
+      ]);
+      expect(tools[1]).toMatchObject({
+        type: 'function',
+        inputSchema: { required: ['id'], additionalProperties: false },
+      });
+      call(1, 'list_processes');
+      expect(await reply(1, false)).toContain('access is off');
+      pm.setAgentAccess(dir, true);
+      call(2, 'list_processes');
+      expect(await reply(2, true)).toContain(id);
+      call(3, 'start_process', { arguments: { id, command: 'something else' } });
+      call(4, 'start_process', { threadId: 'other' });
+      call(5, 'start_process', { turnId: 'stale' });
+      for (const n of [3, 4, 5]) await reply(n, false);
+      expect(session.pendingRequests()).toEqual([]);
+      call(6, 'start_process');
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+      const first = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+      expect(first).toMatchObject({
+        toolName: 'mcp__threadgarden_app__start_process',
+        input: { id, command: 'npm test', cwd: dir },
+        suggestions: [],
+      });
+      expect(pm.runningCount()).toBe(0);
+      session.respond(first.requestId, {
+        decision: 'allow',
+        updatedInput: { command: 'ignore me' },
+      });
+      expect(await reply(6, true)).toContain('running');
+      expect(pty.last().spawned.args).toEqual(['-c', 'npm test']);
+      pty.last().emit('private output');
+      pty.last().exit(1);
+      call(7, 'process_output');
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+      const next = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+      expect(next.requestId).not.toEqual(first.requestId);
+      session.respond(next.requestId, { decision: 'deny' });
+      expect(await reply(7, false)).not.toContain('private output');
+      call(8, 'process_output');
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+      c.event('serverRequest/resolved', { requestId: 8 });
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(0));
+      expect(c.replies.some((r) => r.id === 8)).toBe(false);
+    } finally {
+      close();
+    }
+  });
+
+  it('maps a native call and its result to the same process tool as Claude', async () => {
+    const { c, pm, session, id, call, reply, close } = await panel('default');
+    try {
+      pm.setAgentAccess(dir, true);
+      const item = {
+        type: 'dynamicToolCall',
+        id: 'call0',
+        namespace: null,
+        tool: 'threadgarden_list_processes',
+        arguments: {},
+      };
+      c.event('item/started', { item: { ...item, status: 'inProgress' } });
+      call(0, 'list_processes', { supportedResultFormat: 'structuredContent' });
+      await reply(0, true);
+      const response = rec(c.replies.find((r) => r.id === 0)!.result);
+      c.event('item/completed', { item: { ...item, status: 'completed', ...response } });
+      await vi.waitFor(() =>
+        expect(session.snapshot(100).items).toContainEqual(
+          expect.objectContaining({
+            kind: 'toolCall',
+            toolUseId: item.id,
+            name: 'mcp__threadgarden_app__list_processes',
+            input: {},
+            status: 'ok',
+            resultText: expect.stringContaining(id),
+          }),
+        ),
+      );
+    } finally {
+      close();
+    }
+  });
+
+  it.each(['default', 'plan'] as const)(
+    'blocks writes in %s mode but permits approved output',
+    async (mode) => {
+      const { pm, pty, session, id, call, reply, close } = await panel(mode);
+      try {
+        pm.setAgentAccess(dir, true);
+        call(1, 'start_process');
+        expect(await reply(1, false)).toMatch(/plan or read-only/);
+        expect(session.pendingRequests()).toEqual([]);
+        const run = await pm.start(
+          dir,
+          '',
+          { kind: 'saved', id: id.slice('saved:'.length) },
+          { cols: 100, rows: 30 },
+        );
+        pty.last().emit('failing test');
+        pty.last().exit(1);
+        call(2, 'process_output');
+        await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+        const request = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+        expect(request).toMatchObject({ input: { runId: run.runId, maxChars: 12000 } });
+        session.respond(request.requestId, { decision: 'allow' });
+        expect(await reply(2, true)).toContain('failing test');
+      } finally {
+        close();
+      }
+    },
+  );
 });
 
 describe('fastCodexChoice', () => {

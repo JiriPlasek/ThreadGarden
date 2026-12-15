@@ -24,6 +24,27 @@ const request = (name: string, input: Record<string, unknown>) =>
 const card = () => screen.getByRole('group', { name: /^Permission request:/ });
 
 describe('permission card of the Threadgarden tools', () => {
+  it.each(['start_process', 'stop_process', 'restart_process', 'process_output'])(
+    'shows the resolved command and folder for %s before approval',
+    (tool) => {
+      render(PermissionCard, {
+        item: request(tool, {
+          id: 'script:package.json:test',
+          name: 'test',
+          command: 'pnpm test',
+          cwd: '/work/alpha',
+          ...(tool === 'process_output' ? { maxChars: 4000 } : {}),
+        }),
+      });
+      expect(card().textContent).toContain('test: pnpm test');
+      expect(card().textContent).toContain('/work/alpha');
+      if (tool === 'process_output') {
+        expect(card().textContent).toContain('Last 4000 characters');
+        expect(card().textContent).toContain('may contain secrets');
+      }
+    },
+  );
+
   it('save_process shows the name and the full command line', () => {
     render(PermissionCard, {
       item: request('save_process', { name: 'dev', command: 'pnpm run dev --port 5173' }),

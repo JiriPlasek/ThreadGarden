@@ -33,6 +33,12 @@ import { TurnUsage, codexUsage } from './codex-usage.js';
 import { itemMessages, rec, str, type Rec } from './codex-events.js';
 import { CodexTasks } from './codex-tasks.js';
 import { CODEX_INSTRUCTIONS } from '../chat/tg-tools.js';
+import {
+  callProcessTool,
+  codexProcessTool,
+  CODEX_PROCESS_TOOLS,
+  PROCESS_INSTRUCTIONS,
+} from '../chat/process-tools.js';
 
 /** Explicit equivalents of the supported UI modes. Do not silently reinterpret Claude-only modes. */
 export const codexPermissions = (
@@ -149,6 +155,8 @@ export class CodexSession implements AgentSession {
   private ready: Promise<void>;
   private closed = false;
   private activeTurn?: string;
+  /** A custom imported sandbox may be read-only even with automatic approvals. */
+  private importedWritable = false;
   private compacting = false;
   private compactTimer?: ReturnType<typeof setTimeout>;
   /**
@@ -263,6 +271,7 @@ export class CodexSession implements AgentSession {
   private async initialize(): Promise<void> {
     await initializeCodex(this.client);
     const policy = codexPermissions(this.record.permissionMode);
+    const processTools = this.options.threadgarden?.processes?.agent;
     const developer = this.options.threadgarden
       ? await codexDeveloperInstructions(this.client, this.record.cwd)
       : undefined;
@@ -270,7 +279,16 @@ export class CodexSession implements AgentSession {
       this.record.threadId ? 'thread/resume' : 'thread/start',
       {
         ...(this.record.threadId ? { threadId: this.record.threadId } : {}),
-        ...(developer === undefined ? {} : { developerInstructions: developer }),
+        // Codex persists dynamic tools at thread/start and restores them on resume.
+        // Register even before opt-in. The manager checks the current folder setting per call.
+        ...(!this.record.threadId && processTools ? { dynamicTools: CODEX_PROCESS_TOOLS } : {}),
+        ...(developer === undefined
+          ? {}
+          : {
+              developerInstructions: processTools
+                ? `${developer}\n\n${PROCESS_INSTRUCTIONS}`
+                : developer,
+            }),
         ...(this.record.modelProvider ? { modelProvider: this.record.modelProvider } : {}),
         cwd: this.record.cwd,
         ...(codexModel(this.record.model) ? { model: codexModel(this.record.model) } : {}),
@@ -295,6 +313,8 @@ export class CodexSession implements AgentSession {
     if (this.record.preservePermissions) {
       if (result.collaborationMode) this.nativeCollaboration = rec(result.collaborationMode);
       const sandbox = rec(result.sandbox);
+      this.importedWritable =
+        sandbox.type === 'workspaceWrite' || sandbox.type === 'dangerFullAccess';
       const approval = result.approvalPolicy;
       this.record.effort = str(result.reasoningEffort) || this.record.effort;
       this.record.permissionMode =
@@ -1608,7 +1628,8 @@ export class CodexSession implements AgentSession {
     const file = message.method === 'item/fileChange/requestApproval';
     const question = message.method === 'item/tool/requestUserInput';
     const permissions = message.method === 'item/permissions/requestApproval';
-    if (!command && !file && !question && !permissions) {
+    const dynamic = message.method === 'item/tool/call';
+    if (!command && !file && !question && !permissions && !dynamic) {
       // Unknown requests must never hang a turn or implicitly grant access.
       this.client.reject(id, `Threadgarden does not support ${message.method}`);
       return;
@@ -1621,6 +1642,40 @@ export class CodexSession implements AgentSession {
       ? { questions: questions.map((q) => ({ ...q, multiSelect: false })) }
       : p;
     try {
+      if (dynamic) {
+        const tool = codexProcessTool(str(p.tool));
+        const ctx = this.options.threadgarden;
+        const eligible =
+          tool &&
+          ctx &&
+          p.namespace == null &&
+          !this.stopping &&
+          this.activeTurn &&
+          p.turnId === this.activeTurn &&
+          p.threadId === this.record.threadId &&
+          str(p.callId);
+        const read = tool === 'list_processes' || tool === 'process_output';
+        const writable = !this.record.preservePermissions || this.importedWritable;
+        const result =
+          eligible && (read || writable)
+            ? await callProcessTool(ctx, tool, p.arguments, controller.signal)
+            : {
+                isError: true,
+                content: [
+                  {
+                    text: eligible
+                      ? 'Process changes are unavailable in read-only mode.'
+                      : 'Unsupported tool or inactive Codex turn.',
+                  },
+                ],
+              };
+        if (!controller.signal.aborted && !this.closed)
+          this.client.reply(id, {
+            success: !result.isError,
+            contentItems: result.content.map(({ text }) => ({ type: 'inputText', text })),
+          });
+        return;
+      }
       const answer = await this.options.canUseTool(
         question ? 'AskUserQuestion' : command ? 'Bash' : file ? 'CodexPatch' : 'CodexPermissions',
         input,

@@ -1,5 +1,6 @@
 /** Codex wire items translated once for live output and imported history. */
 import type { SDKMessage, SessionMessage } from './adapter.js';
+import { codexProcessTool, processToolName } from '../chat/process-tools.js';
 import { OUTPUT_TAIL, TailText } from './codex-partials.js';
 
 export type Rec = Record<string, unknown>;
@@ -140,8 +141,13 @@ export const itemMessages = (
     case 'collabAgentToolCall':
     case 'dynamicToolCall':
     case 'imageView': {
-      const name =
-        item.type === 'commandExecution'
+      const process =
+        item.type === 'dynamicToolCall' && item.namespace == null
+          ? codexProcessTool(str(item.tool))
+          : undefined;
+      const name = process
+        ? processToolName(process)
+        : item.type === 'commandExecution'
           ? 'Bash'
           : item.type === 'fileChange'
             ? 'CodexPatch'
@@ -157,7 +163,7 @@ export const itemMessages = (
             id,
             role: 'assistant',
             model,
-            content: [{ type: 'tool_use', id, name, input: item }],
+            content: [{ type: 'tool_use', id, name, input: process ? rec(item.arguments) : item }],
           },
         },
         start,
@@ -165,9 +171,12 @@ export const itemMessages = (
       if (!completed) return [call];
       // A command's output keeps its end, as it did while running (`TailText`): the
       // normalizer would keep a long text's start, and the end is where it failed or finished.
-      const output = str(item.aggregatedOutput)
-        ? tailOf(str(item.aggregatedOutput))
-        : JSON.stringify(item.result ?? item.changes ?? item);
+      const output =
+        process && Array.isArray(item.contentItems)
+          ? item.contentItems.map((part) => str(rec(part).text)).join('\n')
+          : str(item.aggregatedOutput)
+            ? tailOf(str(item.aggregatedOutput))
+            : JSON.stringify(item.result ?? item.changes ?? item);
       return [
         call,
         envelope(
@@ -183,7 +192,10 @@ export const itemMessages = (
                   tool_use_id: id,
                   content: output,
                   is_error:
-                    item.status === 'failed' || item.status === 'declined' || item.error != null,
+                    item.status === 'failed' ||
+                    item.status === 'declined' ||
+                    item.error != null ||
+                    item.success === false,
                 },
               ],
             },

@@ -93,6 +93,8 @@ import { ScheduleTracker, type ScheduleChange } from './schedule.js';
 import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, agentRunning, runningCount, taskEnded, taskRunning } from './tasks.js';
 import type { ThreadgardenContext } from './tg-tools.js';
+import { processToolName } from './process-tools.js';
+import type { ProcessGuard } from '../processes/agent.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
 export interface LiveRegistry {
@@ -443,6 +445,7 @@ export class LiveSession {
   private id = '';
   private dir = '';
   private session: AgentSession | null = null;
+  private processCalls = new AbortController();
   private normalizer: Normalizer;
   /**
    * Reply timing, recorded as messages stream in (a few numbers per reply, at
@@ -957,6 +960,7 @@ export class LiveSession {
   async interrupt(): Promise<void> {
     const session = this.session;
     if (!session) return;
+    this.cancelProcessCalls();
     // Nor is a turn end waiting for the chat's agents (`resultArrived`).
     this.stopAwaitingAgents();
     const turn = BUSY.has(this.statusValue);
@@ -1222,7 +1226,7 @@ export class LiveSession {
     this.guard('loops', () => {
       guarded = !isCodexSession(this.id) && this.deps.loops?.guards(this.id) === true;
     });
-    const session = adapter.start({
+    const session: AgentSession = adapter.start({
       cwd: this.dir,
       env,
       claudePath,
@@ -1230,6 +1234,7 @@ export class LiveSession {
       threadgarden: {
         openTabs: () => this.deps.openTabs?.(this.id) ?? [],
         ...this.deps.tgTools?.(this.id, this.dir),
+        processGuard: (signal) => this.processGuard(session, signal),
       },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
@@ -1359,6 +1364,7 @@ export class LiveSession {
 
   private handle(m: SDKMessage): void {
     if (this.isAppendEcho(m) || this.isBlockedRun(m)) return;
+    if (m.type === 'result') this.cancelProcessCalls();
     if (this.deps.onMessage)
       this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
@@ -1782,6 +1788,54 @@ export class LiveSession {
 
   // ── permissions ─────────────────────────────────────────────────────────
 
+  private cancelProcessCalls(): void {
+    this.processCalls.abort();
+    this.processCalls = new AbortController();
+  }
+
+  /** Process tools always ask here, even when the SDK bypasses permission prompts. */
+  private processGuard(session: AgentSession, upstream?: AbortSignal): ProcessGuard {
+    const local =
+      this.session === session && !this.interruptRequested
+        ? this.processCalls.signal
+        : AbortSignal.abort();
+    const signal = upstream ? AbortSignal.any([local, upstream]) : local;
+    return {
+      signal,
+      writable: () => {
+        const mode = this.headerValue.permissionMode ?? 'default';
+        return (
+          (mode === 'default' && !isCodexSession(this.id)) ||
+          mode === 'acceptEdits' ||
+          mode === 'auto' ||
+          mode === 'bypassPermissions'
+        );
+      },
+      approve: async (action, input, approvalSignal) => {
+        const requestId = `process-${randomUUID()}`;
+        const verb = {
+          start_process: 'Start',
+          stop_process: 'Stop',
+          restart_process: 'Restart',
+          process_output: 'Share recent output from',
+        }[action];
+        const answer = await this.canUseTool(processToolName(action), input, {
+          requestId,
+          toolUseID: requestId,
+          signal: approvalSignal,
+          title: `${verb} ${input.name}?`,
+          decisionReason:
+            action === 'process_output'
+              ? 'Terminal output may contain secrets. The agent will receive this excerpt in the chat.'
+              : 'This affects the process in Threadgarden, outside the agent sandbox.',
+        });
+        // This approval covers only the resolved target. No updated input or permission rule.
+        if (answer?.behavior === 'deny') throw new ServiceError('INVALID_PARAMS', answer.message);
+        return answer?.behavior === 'allow' && !approvalSignal.aborted;
+      },
+    };
+  }
+
   private readonly canUseTool: CanUseTool = (toolName, input, options) => {
     const { requestId, signal } = options;
     const cancelled: PermissionResult = { behavior: 'deny', message: 'Request cancelled' };
@@ -2136,6 +2190,7 @@ export class LiveSession {
   }
 
   private cancelAllPending(): void {
+    this.cancelProcessCalls();
     for (const id of [...this.pending.keys()]) {
       this.finish(id, 'cancelled', {
         behavior: 'deny',
