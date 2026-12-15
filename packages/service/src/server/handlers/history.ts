@@ -106,6 +106,7 @@ export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps
     queryAnalytics(db, {
       range: p.range,
       projectId: p.projectId,
+      detailed: p.detailed,
       now: now(),
       chats: () => catalog.corpus(),
       topics: await topics?.snapshot(),

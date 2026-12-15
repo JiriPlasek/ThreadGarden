@@ -698,7 +698,11 @@ export const methods = {
    * from Threadgarden's own per-session statistics (design §4).
    */
   'analytics.get': def(
-    z.object({ range: AnalyticsRangeSchema, projectId: z.string().optional() }),
+    z.object({
+      range: AnalyticsRangeSchema,
+      projectId: z.string().optional(),
+      detailed: z.boolean().optional(),
+    }),
     AnalyticsSchema,
   ),
   /**
