@@ -269,6 +269,7 @@ const toCommand = (c: SlashCommand): Command => ({
   name: c.name,
   description: c.description,
   argumentHint: c.argumentHint,
+  ...(c.skill ? { skill: c.skill } : {}),
 });
 
 /**
@@ -1559,6 +1560,40 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return {};
   });
 
+  const liveSoloCodex = (sessionId: string): LiveSession => {
+    if (!isCodexSession(sessionId) || db.agentPair(sessionId))
+      throw new ServiceError('INVALID_PARAMS', 'This command requires a solo Codex chat.');
+    if (deps.isMoving?.(sessionId))
+      throw new ServiceError(MOVE_ERRORS.moving, 'This chat is busy. Try again shortly.');
+    if (deps.awayTo?.(sessionId) || historyOf(sessionId).sessionStore !== undefined)
+      throw new ServiceError(MOVE_ERRORS.moved, 'Open the Codex chat on its own machine.');
+    teams.checkSend(sessionId);
+    return requireLive(sessionId);
+  };
+
+  router.register('codex.catalog', ({ sessionId, kind }) =>
+    liveSoloCodex(sessionId).codexCatalog(kind),
+  );
+
+  router.register('codex.goal', async ({ sessionId, ...action }) => {
+    const live = liveSoloCodex(sessionId);
+    if (action.action === 'get') return live.codexGoal(action);
+    const activateGoal = action.action === 'set' || action.action === 'resume';
+    if (activateGoal && live.status !== 'idle')
+      throw new ServiceError('TURN_BUSY', 'Wait for Codex to finish before starting a goal.');
+
+    // Keep an agent switch from taking the thread during a native goal mutation.
+    deps.transferLocks.lock(sessionId, 'codex.goal');
+    try {
+      const apply = () => live.codexGoal(action);
+      const result = await (deps.autoResume?.whileWriting(sessionId, apply) ?? apply());
+      if (activateGoal && result.goal?.status === 'active') activate(sessionId);
+      return result;
+    } finally {
+      deps.transferLocks.unlock(sessionId);
+    }
+  });
+
   router.register('chat.setEffort', async (p) => {
     const value = effort(p.value, isCodexSession(p.sessionId))!;
     if (!host.get(p.sessionId)?.live) return savePausedChoice(p.sessionId, 'effort', value);
@@ -1638,7 +1673,14 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         : (host.get(p.sessionId)?.cwd ?? db.getSession(p.sessionId)?.cwd ?? undefined));
     if (p.sessionId && isCodexSession(p.sessionId)) {
       const codex = host.get(p.sessionId);
-      return (codex?.live ? await codex.supportedCommands() : CODEX_COMMANDS).map(toCommand);
+      if (codex?.live) {
+        try {
+          return (await codex.supportedCommands()).map(toCommand);
+        } catch (error) {
+          deps.onError(error, 'Codex commands');
+        }
+      }
+      return CODEX_COMMANDS.map(toCommand);
     }
     const remembered = (folder: string): Command[] | undefined =>
       commandsByCwd.get(folder) ?? storedCommands(db.getUiState(`${COMMANDS_KEY}:${folder}`));

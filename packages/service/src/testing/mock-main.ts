@@ -209,6 +209,7 @@ import type {
   SlashCommand,
   StartOptions,
 } from '../sdk/adapter.js';
+import { CODEX_COMMANDS } from '../sdk/codex-commands.js';
 import { generateCorpus } from './corpus.js';
 import { SAMPLE_PROJECT_INDEX, sampleEdits, writeSampleProject } from './sample-project.js';
 import { FakeAdapter, FakeSession } from './fake-adapter.js';
@@ -690,12 +691,22 @@ class ScriptedSession extends FakeSession {
         this.getEffort = async () => effort;
       };
     }
-    this.commands = [
-      { name: 'review', description: 'Review a pull request', argumentHint: '<pr>' },
-      { name: 'compact', description: 'Compact the conversation', argumentHint: '' },
-      { name: 'init', description: 'Create a CLAUDE.md for this project', argumentHint: '' },
-      ...SKILLS,
-    ];
+    this.commands = this.id.startsWith('codex-')
+      ? [
+          ...CODEX_COMMANDS,
+          {
+            name: 'test-skill',
+            description: 'Try a Codex skill',
+            argumentHint: '',
+            skill: 'test-skill',
+          },
+        ]
+      : [
+          { name: 'review', description: 'Review a pull request', argumentHint: '<pr>' },
+          { name: 'compact', description: 'Compact the conversation', argumentHint: '' },
+          { name: 'init', description: 'Create a CLAUDE.md for this project', argumentHint: '' },
+          ...SKILLS,
+        ];
     this.models = this.id.startsWith('codex-')
       ? teamModels()
       : [

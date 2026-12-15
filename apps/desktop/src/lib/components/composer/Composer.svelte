@@ -56,6 +56,7 @@
     localCommand,
     menuCommands,
     unavailableNotice,
+    withTeamGoal,
     type Control,
     type MenuCommand,
   } from './commands';
@@ -73,6 +74,7 @@
     slashAt,
     type Token,
   } from './input';
+  import { codexCommand, codexCommands } from './codex-commands';
   import MentionPicker from './MentionPicker.svelte';
   import ScheduleDialog from './ScheduleDialog.svelte';
   import { skillsOf, startWithSkill } from './skills';
@@ -125,7 +127,7 @@
    *
    * The Skills button lists the skills among the `/` commands and puts the one
    * picked in front of the message, unsent. It shows only when there are any:
-   * never for Codex, nor with a service that doesn't say which are skills.
+   * Codex skills use a leading $ and are scoped to a running chat.
    */
   let {
     draftKey,
@@ -184,8 +186,8 @@
     onRecall?: () => Promise<ReturnedMessage | null>;
     /** Previous sent message, before this id; omitting the id starts at the newest. */
     onRecallPrevious?: (beforeId?: string) => Promise<SentMessage | null>;
-    /** Opens a Threadgarden control for `/model`, `/effort`, `/permissions`; returns a notice when it cannot. */
-    onControl?: (control: Control) => string | null;
+    /** Opens a control, or runs a local command. Throw to keep the draft. */
+    onControl?: (control: Control, args: string) => string | null | Promise<string | null>;
     /** Runs a `!` command; resolves true when it started (the box clears), throws to say why not. */
     onCommand?: (command: string) => Promise<boolean>;
     /** What command mode's `!` chip says on hover (where the command runs). */
@@ -309,13 +311,7 @@
   };
   /** The box holds a `!` command (only where commands can run). */
   const commandMode = $derived(!!onCommand && !editing && isCommand(text));
-  /**
-   * "Send when the limit resets" shows. The cache notice makes way for it: by the
-   * reset the cache has run out anyway, and on a phone both don't fit.
-   */
-  const atReset = $derived(
-    limited && onSchedule !== undefined && resetAt !== undefined && !editing && !commandMode,
-  );
+
   let picker = $state.raw<{ kind: 'mention' | 'slash'; token: Token } | null>(null);
   const visibleSuggestion = $derived(
     !text && images.length === 0 && !working && !sending && !disabled && !editing && !picker
@@ -346,25 +342,58 @@
   let files = $state.raw<FileSuggestion[]>([]);
   let filesLoading = $state(false);
   let commands = $state.raw<SlashCommand[] | null>(null);
-  const commandKey = $derived(`${commandScope.sessionId ?? ''}\n${commandScope.cwd ?? ''}`);
-  /** Counts the chats and folders `commands` was for: an answer for an earlier one is dropped. */
+  const codex = $derived(agentName === 'Codex');
+  // A folder lookup belongs to Claude, even when the new-chat dialog offers both agents.
+  const canList = $derived(!codex || !!commandScope.sessionId);
+  const commandKey = $derived(
+    `${agentName}\n${commandScope.sessionId ?? ''}\n${commandScope.cwd ?? ''}`,
+  );
+  /** Drop replies superseded by a new lookup, chat, folder or agent. */
   let commandsFor = 0;
   /** `/` was typed here: its list was asked for afresh. */
   let slashAsked = false;
   $effect(() => {
     void commandKey;
-    commands = agentName === 'Codex' ? [] : null;
+    // Codex has a local catalog from the start. Only Claude needs to wait
+    // for the machine to determine whether a slash command is handled locally.
+    commands = codex ? [] : null;
     commandsFor++;
     slashAsked = false;
   });
-  const skills = $derived(skillsOf(commands ?? []));
+  const skills = $derived(codex && teamMentions ? [] : skillsOf(commands ?? [], codex));
+  const catalog = $derived(
+    codex
+      ? codexCommands(commands ?? [], {
+          existing: !!commandScope.sessionId,
+          team: teamMentions,
+          paired:
+            !!commandScope.sessionId &&
+            !!scope.chats.get(commandScope.sessionId)?.summary?.agentPair,
+          capabilities: machines.get(scope.machineId)?.info?.capabilities ?? [],
+        })
+      : [],
+  );
+  const codexEntry = $derived(codex ? codexCommand(text.trimStart(), catalog) : undefined);
+  const localAction = $derived(
+    !!(codexEntry?.control || codexEntry?.insert || codexEntry?.unavailable),
+  );
+  // The reset action replaces the cache notice. Local commands run immediately.
+  const atReset = $derived(
+    limited &&
+      onSchedule !== undefined &&
+      resetAt !== undefined &&
+      !editing &&
+      !commandMode &&
+      !localAction,
+  );
+
   // The Skills button needs the list before anyone types `/`. Claude Code names its skills
   // in a chat's first turn, and an updated machine connects anew: until there are any, ask then.
   $effect(() => {
     void commandKey;
     void working;
     void interaction.status;
-    if (agentName === 'Codex' || disabled) return;
+    if (!canList || disabled || (codex && teamMentions)) return;
     untrack(() => {
       if (skills.length === 0) void askCommands(commands !== null);
     });
@@ -374,16 +403,21 @@
 
   const commandItems = $derived.by((): MenuCommand[] => {
     if (picker?.kind !== 'slash') return [];
-    const items = menuCommands(commands ?? [], agentName === 'Claude');
-    const goal = {
-      name: 'goal',
-      argumentHint: '<objective>',
-      description: 'Alternate Claude and Codex until both confirm the shared goal',
-    };
-    return filterCommands(
-      teamGoals ? [goal, ...items.filter((item) => item.name !== 'goal')] : items,
-      picker.token.query,
+    const query = picker.token.query;
+    if (!codex) return filterCommands(withTeamGoal(menuCommands(commands ?? []), teamGoals), query);
+    const skillOnly = text.startsWith('$');
+    const matches = filterCommands(
+      withTeamGoal(catalog, teamGoals).filter((c) =>
+        skillOnly
+          ? c.prefix === '$'
+          : !c.unavailable || (query && c.name.startsWith(query.toLowerCase())),
+      ),
+      query,
     );
+    // An exact CLI-only name (e.g. /app) must win over a longer action (/apps).
+    const exact = matches.findIndex((c) => c.name === query.toLowerCase());
+    if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+    return matches;
   });
   const optionCount = $derived(
     picker?.kind === 'mention' ? files.length : picker ? commandItems.length : 0,
@@ -393,13 +427,15 @@
   );
 
   const closePicker = (): void => {
+    if (codex) slashAsked = false;
     picker = null;
     clearTimeout(suggestTimer);
     suggestGen++;
   };
 
-  const runControl = (control: Control): void => {
-    notice = onControl ? onControl(control) : 'This setting cannot be changed from here.';
+  const runControl = async (control: Control, args = ''): Promise<string | null> => {
+    if (!onControl) throw new Error('This setting cannot be changed from here.');
+    return onControl(control, args);
   };
 
   /** Inserts `insert` at the caret (or the end), separated from the text before it. */
@@ -424,10 +460,18 @@
    * failure, and when only it says which are skills (a process just started doesn't yet).
    */
   const askCommands = async (fresh = false): Promise<void> => {
-    if (agentName === 'Codex') return;
-    const asked = commandsFor;
-    const list = await interaction.commands(commandScope, fresh).catch(() => []);
-    if (asked !== commandsFor || list.length === 0) return;
+    if (!canList) return;
+    const asked = ++commandsFor;
+    const list = await interaction.commands(commandScope, fresh).catch(() => null);
+    if (asked !== commandsFor) return;
+    if (codex) {
+      commands = list ?? commands ?? [];
+      return;
+    }
+    if (!list || list.length === 0) {
+      commands ??= [];
+      return;
+    }
     const marked = (l: readonly SlashCommand[]) => l.some((c) => c.skill !== undefined);
     if (marked(list) || !marked(commands ?? [])) commands = list;
   };
@@ -435,15 +479,12 @@
   const loadCommands = (): void => {
     if (slashAsked) return;
     slashAsked = true;
-    const asked = commandsFor;
-    void askCommands(true).then(() => {
-      if (asked === commandsFor) commands ??= [];
-    });
+    void askCommands(true);
   };
 
   /** Puts `/name` in front of the message (in place of a skill there), the caret at its end. */
   const useSkill = async (name: string): Promise<void> => {
-    const { end, insert } = startWithSkill(text, name, skills);
+    const { end, insert } = startWithSkill(text, name, skills, codex ? '$' : '/');
     notice = null;
     await replaceSelection(0, end, insert);
     editorElement?.focus();
@@ -479,7 +520,10 @@
     const selection = editor?.selection();
     const caret = selection?.start ?? text.length;
     if (selection && selection.end !== selection.start) return closePicker();
-    const slash = commandMode ? null : slashAt(text, caret);
+    const slash = commandMode
+      ? null
+      : (slashAt(text, caret) ??
+        (codex && !teamMentions && canList ? slashAt(text, caret, '$') : null));
     const mention = slash ? null : mentionAt(text, caret);
     if (teamMentions && mention?.start === 0 && /^(claude|codex|both)$/i.test(mention.query))
       return closePicker();
@@ -512,17 +556,21 @@
         notice = unavailableNotice(c);
         return;
       }
-      if (c?.control) {
+      if (c?.control && !c.argumentHint && c.control !== 'archive') {
         closePicker();
         await replaceSelection(
           0,
           text.length,
           replaceRange(text, 0, p.token.end, '').text.trimStart(),
         );
-        runControl(c.control);
+        try {
+          notice = await runControl(c.control);
+        } catch (error) {
+          notice = error instanceof Error ? error.message : String(error);
+        }
         return;
       }
-      if (c) next = replaceRange(text, 0, p.token.end, `/${c.name} `);
+      if (c) next = replaceRange(text, 0, p.token.end, c.insert ?? `${c.prefix ?? '/'}${c.name} `);
     }
     if (!next) return;
     closePicker();
@@ -530,7 +578,12 @@
     editorElement?.focus();
     editor?.select(next.caret);
     // A folder keeps the picker open inside it.
-    if (p.kind === 'mention' && files[i]?.kind === 'dir') updatePicker();
+    if (
+      (p.kind === 'mention' && files[i]?.kind === 'dir') ||
+      next.text === '@' ||
+      next.text === '$'
+    )
+      updatePicker();
   };
 
   // ── typing ──────────────────────────────────────────────────────────────
@@ -811,8 +864,53 @@
       return onSchedule(value, imgs, when);
     }, true);
 
+  type Send = (text: string, images: ImageRef[]) => Promise<boolean>;
+
+  /** Resolve the send action. A local command that handled everything returns null. */
+  const resolveCommand = async (
+    local: MenuCommand,
+    value: string,
+    sentImages: ImageRef[],
+    send: Send,
+  ): Promise<Send | null> => {
+    if (local.unavailable) throw new Error(unavailableNotice(local));
+    const args = value.slice(local.name.length + 1).trim();
+    if (codex) {
+      if ((local.control || local.insert) && (editing || send !== onSubmit))
+        throw new Error('Use this command directly in the chat. It cannot be scheduled.');
+      if (sentImages.length && !(local.control === 'plan' && args))
+        throw new Error(`Remove the images before running /${local.name}.`);
+      if (args && !local.argumentHint) throw new Error(`Use /${local.name} without arguments.`);
+      if (local.insert) {
+        await replaceSelection(0, text.length, local.insert);
+        editorElement?.focus();
+        editor?.select(text.length);
+        updatePicker();
+        return null;
+      }
+    }
+    if (!local.control) return send;
+    if (local.control === 'plan' && sendBlocked) return null;
+    const draft = text;
+    const key = commandKey;
+    const feedback = await runControl(local.control, args);
+    if (commandKey !== key) return null;
+    // Send only the prompt after the mode change succeeds. Keep the whole
+    // command in the draft until the normal send path confirms delivery.
+    if (local.control === 'plan' && args) return () => send(args, sentImages);
+    // A control can replace the draft itself (e.g. /goal edit).
+    if (text === draft) {
+      stopRecalling();
+      text = '';
+      attachments = emptyAttachments();
+      interaction.clearDraft(draftKey);
+    }
+    notice = feedback;
+    return null;
+  };
+
   const submit = async (
-    send: (text: string, images: ImageRef[]) => Promise<boolean> = editing?.onSave ?? onSubmit,
+    send: Send = editing?.onSave ?? onSubmit,
     rethrow = false,
   ): Promise<void> => {
     const prepared = outgoing(text, attachments);
@@ -822,6 +920,8 @@
     submitting = true;
     // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
     const recalledMessage = recallIndex >= 0;
+    const forKey = commandKey;
+    const draft = text;
     try {
       if (commandMode && onCommand) {
         if ((await runCommand(onCommand)) && recalledMessage) onDismissSuggestion?.();
@@ -831,18 +931,20 @@
       const sharedGoal = teamMentions && /^\/goal(?:\s|$)/i.test(value);
       if (!clearGoal && !sharedGoal && value.startsWith('/')) {
         const reported = commands ?? (await interaction.commands(commandScope).catch(() => []));
-        commands = reported;
-        const local = localCommand(value, reported, agentName === 'Claude');
-        if (local?.unavailable) {
-          notice = unavailableNotice(local);
-          return;
-        }
-        if (local?.control) {
-          text = '';
-          attachments = emptyAttachments();
-          interaction.clearDraft(draftKey);
-          runControl(local.control);
-          return;
+        if (commandKey !== forKey || text !== draft) return;
+        commands ??= reported;
+        const local = codex ? codexCommand(value, catalog) : localCommand(value, reported);
+        if (local) {
+          closePicker();
+          try {
+            const action = await resolveCommand(local, value, prepared.images, send);
+            if (!action || commandKey !== forKey || text !== draft) return;
+            send = action;
+          } catch (error) {
+            if (rethrow) throw error;
+            notice = error instanceof Error ? error.message : String(error);
+            return;
+          }
         }
       }
       // Only a real send is blocked: a / command above still runs.
@@ -1196,7 +1298,7 @@
   );
   const empty = $derived(!text.trim() && images.length === 0);
   // A command runs at once, even while a turn runs: it is never queued.
-  const sendLabel = $derived(
+  const messageLabel = $derived(
     submitting
       ? editing
         ? 'Saving…'
@@ -1208,6 +1310,13 @@
           : working && !commandMode
             ? 'Queue message'
             : 'Send',
+  );
+  const sendLabel = $derived(
+    localAction && codexEntry && !editing
+      ? submitting
+        ? 'Running…'
+        : `Run /${codexEntry.name}`
+      : messageLabel,
   );
 </script>
 
@@ -1357,12 +1466,31 @@
   {/if}
   {#if notice}
     <p
-      class="px-3 pb-1 text-xs text-amber-900 dark:text-amber-200"
+      class="max-h-36 overflow-y-auto px-3 pb-1 text-xs wrap-anywhere whitespace-pre-line text-amber-900 dark:text-amber-200"
       role="status"
       aria-label="Command notice"
     >
       {notice}
     </p>
+  {/if}
+
+  {#if codexEntry?.control === 'goal' && !editing && !notice}
+    {@const args = text.trimStart().slice(5).trim()}
+    {#if !args}
+      <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">
+        Send to view the goal, or add an objective, edit, pause, resume or clear.
+      </p>
+    {:else if args === 'clear' || args === 'pause'}
+      <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">
+        This lets the current turn finish. Use Stop to interrupt it.
+      </p>
+    {:else if args !== 'edit' && args !== 'status'}
+      <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">
+        {args === 'resume'
+          ? 'Resuming the goal starts work immediately.'
+          : 'Sending sets the goal and starts work immediately.'}
+      </p>
+    {/if}
   {/if}
 
   <!-- Narrow (a group at its 280 px minimum): labels give way to icons, Send stays in. -->
@@ -1432,7 +1560,7 @@
             >{isPhone ? 'Use suggestion' : 'Tab to accept suggestion'}</button
           >{#if !isPhone}{' · Esc to dismiss'}{/if}
         </span>
-      {:else if hint}
+      {:else if hint && !localAction}
         {hint}
       {/if}
     </div>
@@ -1452,7 +1580,7 @@
         {/snippet}
       </ActionTooltip>
     {/if}
-    {#if limited && onSchedule && resetAt !== undefined && !editing && !commandMode}
+    {#if atReset && resetAt !== undefined}
       <button
         type="button"
         class="hover:bg-muted flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs disabled:opacity-40"
@@ -1483,7 +1611,9 @@
             type="button"
             class="bg-primary text-primary-foreground flex size-7 items-center justify-center {submitting
               ? ''
-              : 'disabled:opacity-40'} {onSchedule && !editing ? 'rounded-l-md' : 'rounded-md'}"
+              : 'disabled:opacity-40'} {onSchedule && !editing && !localAction
+              ? 'rounded-l-md'
+              : 'rounded-md'}"
             aria-label={sendLabel}
             aria-busy={submitting || undefined}
             aria-keyshortcuts={ariaKeyShortcuts(sendKeys)}
@@ -1498,7 +1628,7 @@
           </button>
         {/snippet}
       </ActionTooltip>
-      {#if onSchedule && !editing}
+      {#if onSchedule && !editing && !localAction}
         <DropdownMenu.Root>
           <DropdownMenu.Trigger>
             {#snippet child({ props })}

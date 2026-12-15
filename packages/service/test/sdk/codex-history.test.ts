@@ -170,6 +170,48 @@ describe('native Codex history', () => {
     expect(JSON.stringify(await h.history.subagentMessages(OWN, C))).toContain(`answer of ${C}`);
   });
 
+  it('keeps restored review and goal replies before their own result when native turns round to seconds', async () => {
+    const h = setup((method) => {
+      if (method === 'thread/read') return { thread: thread(A) };
+      if (method === 'thread/turns/list')
+        return {
+          data: [
+            {
+              id: 'review',
+              status: 'completed',
+              startedAt: 100,
+              completedAt: 100,
+              items: [
+                {
+                  id: 'report',
+                  type: 'exitedReviewMode',
+                  review: 'Looks good.',
+                  completedAtMs: 100123,
+                },
+              ],
+            },
+            {
+              id: 'goal',
+              status: 'completed',
+              startedAt: 100,
+              completedAt: 100,
+              items: [
+                { id: 'answer', type: 'agentMessage', text: 'Finished.', completedAtMs: 100456 },
+              ],
+            },
+          ],
+        };
+      return {};
+    });
+    h.store.save({ id: OWN, threadId: A, native: true, cwd: dir, createdAt: 1, updatedAt: 2 });
+    expect((await h.history.messages(OWN)).map((message) => message.uuid)).toEqual([
+      'report',
+      'review-result',
+      'answer',
+      'goal-result',
+    ]);
+  });
+
   it('rejects an unfinished turn before attempting a native fork', async () => {
     const h = setup((method) => {
       if (method === 'thread/read') return { thread: thread(A) };
@@ -480,7 +522,8 @@ describe('native Codex history', () => {
                       clientId: 'user-id',
                       type: 'userMessage',
                       content: [
-                        { type: 'text', text: 'hello' },
+                        { type: 'text', text: '$editor hello' },
+                        { type: 'skill', name: 'editor', path: '/private/SKILL.md' },
                         { type: 'image', url: 'data:image/png;base64,aGVsbG8=' },
                       ],
                     },
@@ -508,7 +551,7 @@ describe('native Codex history', () => {
       for (const item of normalizer.push(message).items) items.set(item.id, item);
     expect(items.get('user-id')).toMatchObject({
       kind: 'user',
-      text: 'hello',
+      text: '$editor hello',
       images: [{ mediaType: 'image/png', data: 'aGVsbG8=' }],
     });
     expect(items.get('thought')).toMatchObject({ kind: 'thinking', text: 'Summary' });

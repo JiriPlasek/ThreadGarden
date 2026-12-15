@@ -52,6 +52,10 @@ import {
   type ChatPermissionMode,
   type ChatStatus,
   type ChatTask,
+  type CodexGoalAction,
+  type CodexGoalResult,
+  type CodexCatalogKind,
+  type CodexCatalogResult,
   withoutTeamInstructions,
   type EventMsg,
   type PromptSuggestion,
@@ -519,6 +523,13 @@ export class LiveSession {
   /** While a Stop is under way: the queued messages it cancelled, given back once it is done. */
   private stopping: UserItem[] | null = null;
   /**
+   * The last message sent while nothing ran, until the runtime takes it up. It
+   * shows at once, but Codex may still be preparing its turn (starting up, say):
+   * one Stop cancels before then never reached the model and goes back as a
+   * queued one does. Its bubble stays: the transcript has no way to drop an item.
+   */
+  private sentDirect?: UserItem;
+  /**
    * This Claude Code reports when it takes up each message (`command_lifecycle`).
    * Without that (an older CLI) queued messages join the transcript at the
    * next `result`, the turn boundary where such a CLI takes them up.
@@ -894,7 +905,7 @@ export class LiveSession {
     if (sentImages && numbers.length > 0 && numbers.length === images.length) {
       this.guard('sentImages.set', () => sentImages.set(this.id, uuid, numbers));
     }
-    session.send(toUserMessage(input, uuid));
+    session.send(toUserMessage(input, uuid), queued);
     this.capEffortWait(queued);
     onSubmitted?.(); // the message is with Claude; what follows is only our bookkeeping
     this.promptSuggestion = null;
@@ -917,6 +928,7 @@ export class LiveSession {
       this.publishStatus();
     } else {
       this.userTurnAgents = this.runningAgentIds();
+      this.sentDirect = item;
       this.pushItems([item], false);
       this.setStatus('working');
     }
@@ -1168,6 +1180,38 @@ export class LiveSession {
   /** Models the running process offers (`supportedModels()`). */
   supportedModels(): Promise<ModelInfo[]> {
     return this.requireLive().supportedModels();
+  }
+
+  async codexCatalog(kind: CodexCatalogKind): Promise<CodexCatalogResult> {
+    const session = this.requireLive();
+    if (!session.codexCatalog)
+      throw new ServiceError(
+        'CODEX_CATALOG_UNSUPPORTED',
+        'This runtime does not list Codex integrations.',
+      );
+    try {
+      return await session.codexCatalog(kind);
+    } catch {
+      // Catalog errors may include a configured endpoint, command line or path.
+      throw new ServiceError(
+        'CODEX_CATALOG_FAILED',
+        'Codex could not load this list. Check the installed CLI version and try again.',
+      );
+    }
+  }
+
+  async codexGoal(action: CodexGoalAction): Promise<CodexGoalResult> {
+    const session = this.requireLive();
+    if (!session.codexGoal)
+      throw new ServiceError(
+        'CODEX_GOAL_UNSUPPORTED',
+        'This runtime does not support Codex goals.',
+      );
+    try {
+      return await session.codexGoal(action);
+    } catch (error) {
+      throw new ServiceError('CODEX_GOAL_FAILED', errorText(error));
+    }
   }
 
   /** The id of the item rendering SDK message `uuid` in this process, if seen. */
@@ -2018,6 +2062,7 @@ export class LiveSession {
         }
         return;
       }
+      if (this.sentDirect?.id === id && x.state !== 'cancelled') this.sentDirect = undefined;
       if (x.state === 'started' && this.holding && this.waiting.has(id)) this.heldOpen.add(id);
       if (x.state === 'started' || x.state === 'completed') this.takeUp([id]);
       else if (x.state === 'cancelled') this.cancelQueued(id);
@@ -2067,9 +2112,14 @@ export class LiveSession {
     this.publishStatus();
   }
 
-  /** Claude Code cancelled a queued message (Stop, or the user took it back). */
+  /**
+   * Claude Code cancelled a queued message (Stop, or the user took it back), or
+   * the runtime one sent directly before it took it up (`sentDirect`).
+   */
   private cancelQueued(id: string): void {
-    const message = this.waiting.get(id);
+    const direct = this.sentDirect?.id === id ? this.sentDirect : undefined;
+    if (direct) this.sentDirect = undefined;
+    const message = this.waiting.get(id) ?? direct;
     if (!message) return;
     this.dropQueued(id);
     if (this.withdrawing.has(id)) return; // `withdraw` hands it over

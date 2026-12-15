@@ -63,7 +63,8 @@ export const itemMessages = (
   switch (item.type) {
     case 'userMessage': {
       if (!completed) return [];
-      const content = (Array.isArray(item.content) ? item.content : []).flatMap((value): Rec[] => {
+      const blocks = Array.isArray(item.content) ? item.content : [];
+      const content = blocks.flatMap((value): Rec[] => {
         const block = rec(value);
         if (block.type === 'text') return [{ type: 'text', text: str(block.text) }];
         if (block.type === 'image') {
@@ -76,7 +77,14 @@ export const itemMessages = (
         }
         if (block.type === 'localImage')
           return [{ type: 'text', text: `[Image: ${str(block.path)}]` }];
-        if (block.type === 'mention' || block.type === 'skill')
+        if (block.type === 'skill') {
+          // A native reference normally accompanies the marker already in the text.
+          const marker = `$${str(block.name)}`;
+          return blocks.some((b) => rec(b).type === 'text' && str(rec(b).text).includes(marker))
+            ? []
+            : [{ type: 'text', text: marker }];
+        }
+        if (block.type === 'mention')
           return [{ type: 'text', text: `${str(block.name)} (${str(block.path)})` }];
         return [];
       });
@@ -89,6 +97,13 @@ export const itemMessages = (
         ),
       ];
     }
+    case 'enteredReviewMode':
+      // The command is already shown as the user's own input.
+      return [];
+    case 'exitedReviewMode':
+      return completed && str(item.review)
+        ? [assistant([{ type: 'text', text: str(item.review) }])]
+        : [];
     case 'agentMessage':
     case 'plan':
       return completed ? [assistant([{ type: 'text', text: str(item.text) }])] : [];
@@ -199,12 +214,24 @@ export const itemMessages = (
 
 export const turnMessages = (sessionId: string, turn: Rec, model?: string): SessionMessage[] => {
   const at = millis(turn.startedAt);
-  const items: SDKMessage[] = (Array.isArray(turn.items) ? turn.items : []).flatMap((item) =>
-    itemMessages(sessionId, rec(item), model, true, at).map((message) => ({
+  const native = (Array.isArray(turn.items) ? turn.items : []).map(rec);
+  // Turn timestamps have second precision. A history sort must keep the
+  // result after its reply, including a review or goal with no user row.
+  let end = millis(turn.completedAt) || at;
+  // Codex can repeat the review in a separate agentMessage with a new id.
+  const output = native.find((item) => item.type === 'exitedReviewMode')?.review;
+  const items: SDKMessage[] = native.flatMap((item) => {
+    end = Math.max(end, finite(item.completedAtMs) ?? finite(item.startedAtMs) ?? at);
+    if (turn.status === 'interrupted') {
+      // On cancellation the agentMessage explains the interruption and the
+      // review item is a generic failure produced because there was no answer.
+      if (item.type === 'exitedReviewMode') return [];
+    } else if (output && item.type === 'agentMessage' && item.text === output) return [];
+    return itemMessages(sessionId, item, model, true, at).map((message) => ({
       ...message,
       codex_turn_id: str(turn.id),
-    })),
-  );
+    }));
+  });
   if (turn.status !== 'inProgress') {
     const failed = turn.status === 'failed';
     if (failed)
@@ -223,7 +250,7 @@ export const turnMessages = (sessionId: string, turn: Rec, model?: string): Sess
               ],
             },
           },
-          millis(turn.completedAt) || at,
+          end,
         ),
       );
     items.push(
@@ -236,7 +263,7 @@ export const turnMessages = (sessionId: string, turn: Rec, model?: string): Sess
           is_error: failed,
           ...(finite(turn.durationMs) !== undefined ? { duration_ms: turn.durationMs } : {}),
         },
-        millis(turn.completedAt) || at,
+        end,
       ),
     );
   }

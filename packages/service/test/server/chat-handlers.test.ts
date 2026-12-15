@@ -662,7 +662,78 @@ const streamedReply = (adapter: FakeAdapter, text: string) => {
   fake.emit(result('r2'));
 };
 
+const codexCommands = [
+  { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
+  {
+    name: 'review',
+    description: 'Review uncommitted changes or specify a target',
+    argumentHint: '[instructions | --base <branch> | --commit <sha>]',
+  },
+];
+
 describe('chat handlers', () => {
+  it('reads only a live Codex catalog and keeps native diagnostics private', async () => {
+    const adapter = Object.assign(new FakeAdapter(), { requireCodex: async () => {} });
+    await start(adapter);
+    const { sessionId } = await ok<{ sessionId: string }>('chat.create', {
+      cwd: dir,
+      text: 'Codex',
+      model: 'codex:test-model',
+    });
+    const catalog = { items: [{ name: 'Repo', detail: 'read' }], truncated: false };
+    const codexCatalog = vi.fn(async () => catalog);
+    Object.assign(adapter.lastSession(), { codexCatalog });
+    const read = { sessionId, kind: 'mcp' };
+    expect(await code('codex.catalog', { ...read, sessionId: 'claude' })).toBe('INVALID_PARAMS');
+    expect(
+      await code('codex.catalog', {
+        ...read,
+        sessionId: 'codex-00000000-0000-4000-8000-000000000001',
+      }),
+    ).toBe('NOT_LIVE');
+    expect(await ok('codex.catalog', read)).toEqual(catalog);
+    expect(codexCatalog).toHaveBeenCalledExactlyOnceWith('mcp');
+    codexCatalog.mockRejectedValueOnce(new Error('private command /token'));
+    const { error } = await call('codex.catalog', read);
+    expect(error?.code).toBe('CODEX_CATALOG_FAILED');
+    expect(error?.message).not.toContain('private');
+    expect(adapter.started).toHaveLength(1);
+  });
+
+  it('only controls the named live solo Codex chat, including from a paired device', async () => {
+    const adapter = Object.assign(new FakeAdapter(), { requireCodex: async () => {} });
+    const cold = 'codex-00000000-0000-4000-8000-000000000001';
+    addHistory(adapter, cold, 1);
+    await start(adapter);
+    const goal = vi.fn(async () => ({ goal: null }));
+    const { sessionId } = await ok<{ sessionId: string }>('chat.create', {
+      cwd: dir,
+      text: 'Codex',
+      model: 'codex:test-model',
+    });
+    const session = Object.assign(adapter.lastSession(), { codexGoal: goal });
+    expect(await code('codex.goal', { sessionId: cold, action: 'resume' })).toBe('NOT_LIVE');
+    expect(await code('codex.goal', { sessionId, action: 'resume' })).toBe('TURN_BUSY');
+    expect(adapter.started).toHaveLength(1);
+    expect(goal).not.toHaveBeenCalled();
+    expect(await ok('codex.goal', { sessionId, action: 'pause' })).toEqual({ goal: null });
+    session.emit(result('done'));
+    await settle();
+    const claude = await ok<{ sessionId: string }>('chat.create', { cwd: dir, text: 'Claude' });
+    expect(await code('codex.goal', { ...claude, action: 'get' })).toBe('INVALID_PARAMS');
+    const remote = await svc!.router.dispatch(
+      { id: 1, method: 'codex.goal', params: { sessionId, action: 'set', objective: ' ship ' } },
+      { clientId: 'phone', origin: 'remote', deviceId: 'paired-phone' },
+    );
+    expect(remote).toEqual({ id: 1, result: { goal: null } });
+    expect(goal.mock.calls).toEqual([
+      [{ action: 'pause' }],
+      [{ action: 'set', objective: 'ship' }],
+    ]);
+    expect(session.sent).toHaveLength(1);
+    expect(adapter.started).toHaveLength(2);
+  });
+
   it('discovers Codex models cold and starts without Claude or an Anthropic key', async () => {
     const codexModels = [
       {
@@ -1175,9 +1246,25 @@ describe('chat handlers', () => {
     await start(new FakeAdapter());
     expect(
       await ok('chat.commands', { sessionId: 'codex-11111111-1111-4111-8111-111111111111' }),
-    ).toEqual([
-      { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
-    ]);
+    ).toEqual(codexCommands);
+  });
+
+  it('offers live Codex skills only for their own chat, without runtime paths', async () => {
+    const adapter = Object.assign(new FakeAdapter(), { requireCodex: async () => {} });
+    await start(adapter);
+    const { sessionId } = await ok<{ sessionId: string }>('chat.create', {
+      cwd: dir,
+      text: 'Codex',
+      model: 'codex:test-model',
+    });
+    const skill = { name: 'compact', skill: 'compact', description: 'My skill', argumentHint: '' };
+    const fake = adapter.lastSession();
+    const withPath = { ...skill, path: '/private/SKILL.md' };
+    fake.commands = [...codexCommands, withPath];
+    expect(await ok('chat.commands', { sessionId })).toEqual([...codexCommands, skill]);
+    expect(await ok('chat.commands', { cwd: dir })).toEqual([]);
+    vi.spyOn(fake, 'supportedCommands').mockRejectedValueOnce(new Error('Unavailable'));
+    expect(await ok('chat.commands', { sessionId })).toEqual(codexCommands);
   });
 
   it('chat.commands and chat.models come from a live session and are remembered', async () => {
@@ -1259,9 +1346,7 @@ describe('chat handlers', () => {
       await restart(new FakeAdapter());
       expect(
         await ok('chat.commands', { sessionId: 'codex-00000000-0000-4000-8000-000000000001' }),
-      ).toEqual([
-        { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
-      ]);
+      ).toEqual(codexCommands);
     }, 15_000);
 
     it('is empty when nothing was ever recorded', async () => {
