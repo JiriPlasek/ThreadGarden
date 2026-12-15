@@ -475,14 +475,17 @@ describe('composer', () => {
     expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text });
   });
 
+  // Codex handles /goal natively (codex-commands.test.ts); a machine without
+  // that support explains itself instead, and neither stops the turn.
   it('does not interrupt a working Codex session for /goal clear', async () => {
     const sessionId = 'codex-1';
     const { server } = await renderMcpChat({ sessionId });
     server.push('chat.status', { sessionId, seq: 2, status: 'working' });
     await fill(screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement, '/goal clear');
-    await userEvent.click(screen.getByRole('button', { name: 'Queue message' }));
-    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: 'Run /goal' }));
+    await screen.findByText(/Update the machine to manage Codex goals/);
     expect(server.calls('chat.interrupt')).toHaveLength(0);
+    expect(server.calls('chat.send')).toHaveLength(0);
   });
 
   it('Esc interrupts', async () => {
