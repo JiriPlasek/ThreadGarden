@@ -195,6 +195,26 @@ export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): T
       return { verb: 'Open tabs', target: '', detail: 'which files you have open' };
     case 'mcp__threadgarden_app__list_processes':
       return { verb: 'Processes', target: '', detail: 'what the Processes panel holds' };
+    case 'mcp__threadgarden_app__start_process':
+    case 'mcp__threadgarden_app__stop_process':
+    case 'mcp__threadgarden_app__restart_process':
+    case 'mcp__threadgarden_app__process_output': {
+      const verb = {
+        mcp__threadgarden_app__start_process: 'Start process',
+        mcp__threadgarden_app__stop_process: 'Stop process',
+        mcp__threadgarden_app__restart_process: 'Restart process',
+        mcp__threadgarden_app__process_output: 'Read process output',
+      }[item.name];
+      const name = str(input.name) || str(input.id);
+      const command = str(input.command);
+      const limit = typeof input.maxChars === 'number' ? `Last ${input.maxChars} characters` : '';
+      const detail = [str(input.cwd), limit].filter(Boolean).join(' · ');
+      return {
+        verb,
+        target: command ? `${name}: ${command}` : name,
+        ...(detail ? { detail } : {}),
+      };
+    }
     case 'mcp__threadgarden_app__save_process':
       return {
         verb: input.replace === true ? 'Change process' : 'Save process',

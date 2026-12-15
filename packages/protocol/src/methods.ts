@@ -33,6 +33,8 @@ import {
   McpStateSchema,
 } from './mcp.js';
 import { CodexAccountSchema, CodexChallengeSchema } from './codex-login.js';
+import { CodexGoalParamsSchema, CodexGoalResultSchema } from './codex-goal.js';
+import { CodexCatalogParamsSchema, CodexCatalogResultSchema } from './codex-catalog.js';
 import { ClaudeAccountSchema } from './claude-login.js';
 import {
   BaselineSourceSchema,
@@ -392,7 +394,8 @@ export const methods = {
       sessionId: z.string(),
       text: z.string().trim().min(1),
       images: z.array(ImageRefSchema).optional(),
-      mode: z.enum(['both', 'mentions', 'delegate', 'smart']),
+      mode: z.enum(['both', 'mentions', 'delegate', 'smart', 'goal']),
+      goalTurns: z.number().int().min(2).max(100).optional(),
       rounds: z.number().int().min(1).max(10),
       claudeRole: z.string().max(500).optional(),
       codexRole: z.string().max(500).optional(),
@@ -403,10 +406,12 @@ export const methods = {
     sessionIdOnly,
     z.object({
       running: z.boolean(),
+      queued: z.array(QueuedMessageSchema).optional(),
       current: z.enum(['claude', 'codex']).optional(),
       parallel: z.array(z.enum(['claude', 'codex'])).optional(),
       stopped: z.array(z.enum(['claude', 'codex'])).optional(),
       round: z.number().int().optional(),
+      goal: z.enum(['working', 'verifying', 'complete', 'stopped']).optional(),
       error: z.string().optional(),
     }),
   ),
@@ -461,6 +466,8 @@ export const methods = {
     }),
     empty,
   ),
+  'codex.goal': def(CodexGoalParamsSchema, CodexGoalResultSchema),
+  'codex.catalog': def(CodexCatalogParamsSchema, CodexCatalogResultSchema),
   'chat.fork': def(
     z.object({ sessionId: z.string(), upToItemId: z.string() }),
     z.object({ sessionId: z.string() }),
@@ -1138,6 +1145,12 @@ export const methods = {
   // Open to paired devices. `sessionId` resolves the chat's folder; `folder` is
   // relative to it. Errors: `PROCESS_ERRORS`, plus `NOT_FOUND` and `INVALID_PARAMS`.
   'processes.list': def(sessionIdOnly, ProcessListSchema),
+  // Only offered when processes.list returns agentAccess. The session, never a caller path,
+  // chooses the folder on this machine. Each agent action still needs approval.
+  'processes.setAgentAccess': def(
+    z.strictObject({ sessionId: z.string().min(1), enabled: z.boolean() }),
+    empty,
+  ),
   'processes.detect': def(
     z.object({ sessionId: z.string(), path: FilePathSchema }),
     z.object({ entries: z.array(ScriptEntrySchema) }),

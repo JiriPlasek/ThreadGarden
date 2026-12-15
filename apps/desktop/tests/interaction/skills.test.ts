@@ -254,13 +254,21 @@ describe('the Skills button', () => {
     await waitFor(() => expect((button() as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it('is not there in a Codex chat', async () => {
+  it('inserts a native $skill in a live Codex chat, including a name shared with a control', async () => {
+    const sessionId = 'codex-11111111-2222-4333-8444-555555555555';
     const { server } = await renderMcpChat({
-      sessionId: 'codex-11111111-2222-4333-8444-555555555555',
-      commands: COMMANDS,
+      sessionId,
+      commands: [row('model'), row('deploy'), row('compact', '', null)],
     });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(button()).toBeNull();
-    expect(server.calls('chat.commands')).toHaveLength(0);
+    const field = screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+    await fill(field, 'to staging');
+    const { list } = await open();
+    await userEvent.click(within(list).getByRole('option', { name: 'deploy' }));
+    await waitFor(() => expect(field.textContent).toBe('$deploy to staging'));
+    expect(server.calls('chat.commands')[0]!.params).toEqual({ sessionId });
+    const again = await open();
+    await userEvent.click(within(again.list).getByRole('option', { name: 'model' }));
+    await waitFor(() => expect(field.textContent).toBe('$model to staging'));
+    expect(server.calls('chat.send')).toHaveLength(0);
   });
 });

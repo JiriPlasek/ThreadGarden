@@ -2,11 +2,13 @@
   import {
     AGENT_TEAM_CAPABILITY,
     SMART_TEAM_CAPABILITY,
+    TEAM_GOAL_CAPABILITY,
     TEAM_CHOICES_CAPABILITY,
     CLAUDE_LOGIN_ERRORS,
     messagePreview,
     SHELL_DEFAULT_SIZE,
     type AwayItem,
+    type CodexCatalogKind,
     type ImageRef,
     type ProcessList,
     type ReturnedMessage,
@@ -94,6 +96,8 @@
   } from '#lib/side-panel.js';
   import { cn } from '#lib/utils.js';
   import { cacheExpiresAt, cacheWarning } from './cache-warning';
+  import { codexStatus, goalAction, goalNotice } from './codex-controls';
+  import CodexCatalog from './CodexCatalog.svelte';
   import ChatHeader from './ChatHeader.svelte';
   import CodexAccountPanel from '#lib/components/CodexAccountPanel.svelte';
   import * as AccountDialog from '#lib/components/ui/dialog/index.js';
@@ -108,7 +112,7 @@
   import type { Place } from '#lib/files/jump-history.js';
   import type { ChatSnippet } from '#lib/components/composer/tags.js';
   import { END_OTHER_DESCRIPTION, END_OTHER_TITLE } from './end-other';
-  import { forkableMessages } from './forkable';
+  import { codexForkTarget, forkableMessages } from './forkable';
   import RequestCard from './items/RequestCard.svelte';
   import MessageList from './MessageList.svelte';
   import { teamFor } from '#lib/state/agent-team.svelte.js';
@@ -229,6 +233,8 @@
   const teamSelected = $derived(settings.agentTeam && team !== undefined && team.mode !== 'solo');
   const teamRunning = $derived(team?.status.running === true);
   let teamSettingsOpen = $state(false);
+  const teamGoals = $derived(entry?.info?.capabilities.includes(TEAM_GOAL_CAPABILITY) === true);
+  const queuedMessages = $derived(team?.status.queued ?? chat?.queuedMessages ?? []);
 
   $effect(() => {
     const current = team;
@@ -370,14 +376,21 @@
     copied: boolean;
   } | null>(null);
 
-  const fork = (itemId: string): void => {
+  const fork = (itemId?: string): string | null => {
     forkError = null;
+    const target = isCodexChat(sessionId) ? codexForkTarget(chat?.items ?? [], itemId) : itemId;
+    if (!target) {
+      const notice = 'Wait for a completed turn before forking this chat.';
+      if (itemId) forkError = notice;
+      return notice;
+    }
     chats
-      .fork(sessionId, itemId)
+      .fork(sessionId, target)
       .then((id) => tabs.openTab({ machineId: scope.machineId, sessionId: id }))
       .catch((err: unknown) => {
         forkError = err instanceof Error ? err.message : String(err);
       });
+    return null;
   };
 
   /**
@@ -552,6 +565,8 @@
     if (!teamAvailable || !peer?.loaded || !active?.loaded || heldBack)
       throw new Error('Wait for both agents to connect before sending a team message.');
     const message = selected.message(id, text, images);
+    if (message.mode === 'goal' && !teamGoals)
+      throw new Error('Update the host to use shared goals.');
     const send = async (): Promise<boolean> => {
       if (
         !teamAvailable ||
@@ -752,6 +767,7 @@
   // ── interrupt ───────────────────────────────────────────────────────────
 
   const working = $derived(!readOnly && chat?.ownedLive === true && chat.status === 'working');
+  const teamBusy = $derived(teamRunning || working || teammate?.status === 'working');
 
   // ── cache notice ────────────────────────────────────────────────────────
 
@@ -815,10 +831,20 @@
 
   // ── queued messages: taken back before Claude reads them ────────────────
 
+  const withdrawQueued = async (messageId: string) => {
+    const current = team;
+    const id = sessionId;
+    try {
+      return await chats.withdraw(id, messageId);
+    } finally {
+      if (current?.status.queued) void current.refresh(scope.api, id);
+    }
+  };
+
   /** Up in an empty composer: the last queued message comes back to be edited. */
   const recallQueued = async (): Promise<ReturnedMessage | null> => {
-    const last = chat?.queuedMessages.at(-1);
-    return last ? chats.withdraw(sessionId, last.id) : null;
+    const last = queuedMessages.at(-1);
+    return last ? withdrawQueued(last.id) : null;
   };
 
   /**
@@ -868,7 +894,7 @@
 
   const removeQueued = (messageId: string): void => {
     sendError = null;
-    chats.withdraw(sessionId, messageId).catch((err: unknown) => {
+    withdrawQueued(messageId).catch((err: unknown) => {
       sendError = err instanceof Error ? err.message : String(err);
     });
   };
@@ -1577,6 +1603,7 @@
 
   // ── Sign in to Claude (the sign-in line, /login) ────────────────────────
 
+  let inventory = $state<{ sessionId: string; kind: CodexCatalogKind }>();
   let codexAction = $state<'login' | 'logout'>();
   /** A Claude chat on a machine that signs in from here, and is run from here. */
   const signInOn = $derived(!isCodexChat(sessionId) && supportsClaudeLogin(entry) && !readOnly);
@@ -1628,10 +1655,93 @@
     permissionMode: 'Permission mode',
   } as const;
 
-  /** Focuses (and opens, where the webview allows) the header picker; else says why not. */
-  const onControl = (control: Control): string | null => {
+  const onControl = async (control: Control, args: string): Promise<string | null> => {
+    if (
+      control === 'apps' ||
+      control === 'plugins' ||
+      control === 'hooks' ||
+      (control === 'mcp' && isCodexChat(sessionId))
+    ) {
+      if (readOnly || !chat?.ownedLive) return 'Resume this Codex chat to see its tools.';
+      inventory = { sessionId, kind: control };
+      return null;
+    }
+    switch (control) {
+      case 'archive':
+        if (readOnly || !chat?.summary) throw new Error('Connect this chat to archive it.');
+        await scope.buckets.archive([chat.summary]);
+        return null;
+      case 'plan':
+      case 'goal': {
+        if (teamSelected || teamRunning || !isCodexChat(sessionId))
+          throw new Error('Switch to solo Codex to use this command.');
+        if (readOnly || !chat?.ownedLive || heldBack)
+          throw new Error('Resume this Codex chat before using this command.');
+        if (control === 'plan') {
+          // Imported threads can report plan collaboration with a different
+          // sandbox policy. Always apply the read-only policy before the prompt.
+          await chats.setPermissionMode(sessionId, 'plan');
+          return args ? null : 'Plan mode enabled.';
+        }
+        // A pause or clear must reach the native thread even during a long turn.
+        const id = sessionId;
+        const draft = composer?.current().text;
+        const result = await scope.api.request('codex.goal', {
+          sessionId: id,
+          ...goalAction(args),
+        });
+        if (
+          args === 'edit' &&
+          result.goal &&
+          id === sessionId &&
+          draft === composer?.current().text
+        )
+          await composer?.load(`/goal ${result.goal.objective}`, []);
+        return goalNotice(result);
+      }
+      case 'diff':
+        if (!gitSupported) return gitUnsupportedText(machineName);
+        if (!gitShown) toggleGit();
+        return null;
+      case 'activity':
+        if (!activityShown) toggleActivity();
+        return null;
+      case 'status':
+        return codexStatus(sessionId, cwd, chat?.header ?? {});
+      case 'usage':
+        app.usageAccounts.open();
+        return null;
+      case 'pwd':
+        return cwd || 'No working directory reported.';
+      case 'new':
+        appInteraction.openNewChat(cwd, scope.machineId, 'codex');
+        return null;
+      case 'resume':
+        appInteraction.switcherOpen = true;
+        return null;
+      case 'rename':
+        if (readOnly || !chat?.summary) return 'Connect this chat to rename it.';
+        headerView?.openRename();
+        return null;
+      case 'fork': {
+        if (!forkOn) return 'Connect to a machine that supports Codex forks.';
+        return fork();
+      }
+      case 'copy': {
+        const reply = chat?.items.findLast(
+          (i) =>
+            i.kind === 'assistantText' &&
+            !i.streaming &&
+            !i.parentToolUseId &&
+            !i.id.startsWith('peer:'),
+        );
+        if (reply?.kind !== 'assistantText') return 'No completed Codex reply to copy.';
+        await copyText(reply.markdown);
+        return 'Copied the last reply.';
+      }
+    }
+
     if (control === 'mcp') {
-      if (isCodexChat(sessionId)) return 'MCP servers are for Claude chats.';
       if (!supportsMcp(entry)) return `Update ${machineName} to manage MCP servers from here.`;
       if (readOnly) return `MCP servers can't be managed while ${machineName} is away.`;
       mcpOpen = true;
@@ -1828,7 +1938,8 @@
             items={chat.conversationItems}
             providers={chat.providers}
             {agentName}
-            queued={chat.queuedMessages}
+            teamQueue={!!team?.status.queued?.length}
+            queued={queuedMessages}
             onWithdraw={readOnly ? undefined : removeQueued}
             hasMore={chat.moreTurns}
             loadingOlder={chat.loadingOlder || !!chat.peer?.loadingOlder}
@@ -2074,6 +2185,7 @@
                 {readOnly}
                 choices={entry?.info?.capabilities.includes(TEAM_CHOICES_CAPABILITY) === true}
                 smart={entry?.info?.capabilities.includes(SMART_TEAM_CAPABILITY) === true}
+                goals={teamGoals}
                 {team}
                 {claude}
                 {codex}
@@ -2151,13 +2263,14 @@
               commandScope={{ sessionId }}
               {agentName}
               teamMentions={teamSelected}
+              teamGoals={teamSelected && teamGoals}
               placeholder={teamSelected ? 'Message the team…' : `Message ${agentName}...`}
-              working={working && !teamRunning}
-              queued={chat.queuedMessages.length}
+              working={teamSelected ? teamBusy : working && !teamRunning}
+              queued={queuedMessages.length}
               suggestion={!teamSelected && chat.status === 'idle' ? chat.promptSuggestion : null}
               onDismissSuggestion={chat.dismissSuggestion}
               onSubmit={submit}
-              onInterrupt={interrupt}
+              onInterrupt={teamRunning || !working ? undefined : interrupt}
               onClearGoal={working && canClearGoal ? clearGoal : undefined}
               onRecall={recallQueued}
               onRecallPrevious={recallPrevious}
@@ -2173,7 +2286,7 @@
               autofocus={focusComposer}
               disabled={timelineShown ||
                 conciseShown ||
-                teamRunning ||
+                (teamRunning && (!teamSelected || team?.stopping === true)) ||
                 (teamSelected && !teamAvailable) ||
                 (machineAway && queueRefusal !== null)}
               {cacheNotice}
@@ -2370,6 +2483,15 @@
     remote={!entry?.local}
     {machineName}
     onWake={wakeChat}
+  />
+{/if}
+
+{#if inventory?.sessionId === sessionId}
+  <CodexCatalog
+    {sessionId}
+    kind={inventory.kind}
+    {machineName}
+    onClose={() => (inventory = undefined)}
   />
 {/if}
 

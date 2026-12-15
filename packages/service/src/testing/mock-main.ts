@@ -209,6 +209,7 @@ import type {
   SlashCommand,
   StartOptions,
 } from '../sdk/adapter.js';
+import { CODEX_COMMANDS } from '../sdk/codex-commands.js';
 import { generateCorpus } from './corpus.js';
 import { SAMPLE_PROJECT_INDEX, sampleEdits, writeSampleProject } from './sample-project.js';
 import { FakeAdapter, FakeSession } from './fake-adapter.js';
@@ -690,12 +691,22 @@ class ScriptedSession extends FakeSession {
         this.getEffort = async () => effort;
       };
     }
-    this.commands = [
-      { name: 'review', description: 'Review a pull request', argumentHint: '<pr>' },
-      { name: 'compact', description: 'Compact the conversation', argumentHint: '' },
-      { name: 'init', description: 'Create a CLAUDE.md for this project', argumentHint: '' },
-      ...SKILLS,
-    ];
+    this.commands = this.id.startsWith('codex-')
+      ? [
+          ...CODEX_COMMANDS,
+          {
+            name: 'test-skill',
+            description: 'Try a Codex skill',
+            argumentHint: '',
+            skill: 'test-skill',
+          },
+        ]
+      : [
+          { name: 'review', description: 'Review a pull request', argumentHint: '<pr>' },
+          { name: 'compact', description: 'Compact the conversation', argumentHint: '' },
+          { name: 'init', description: 'Create a CLAUDE.md for this project', argumentHint: '' },
+          ...SKILLS,
+        ];
     this.models = this.id.startsWith('codex-')
       ? teamModels()
       : [
@@ -877,6 +888,8 @@ class ScriptedSession extends FakeSession {
     this.out(this.adapter.rateLimitEvent(this.id));
     if (text.includes('Plan only. Inspect read-only') && text.includes('[/Threadgarden team]'))
       await this.say('@split {"claude":["src/a.ts"],"codex":["tests/a.ts"]}');
+    else if (text.includes('Shared /goal.') && text.includes('[/Threadgarden team]'))
+      await this.say('Checked the shared goal.\n@complete');
     else if (text.includes('[/Threadgarden team]'))
       await this.say(
         this.id.startsWith('codex-')

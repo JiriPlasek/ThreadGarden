@@ -458,6 +458,7 @@ pub const REFUSED: &[&str] = &[
     "processes.get",
     "processes.unwatch",
     "processes.saveCommand",
+    "processes.setAgentAccess",
     "processes.deleteCommand",
     // A chat's files: the phone's own core has no chats (the phone asks the chat's machine).
     "files.list",
@@ -510,6 +511,9 @@ pub const REFUSED: &[&str] = &[
     "codex.signInStatus",
     "codex.signInCancel",
     "codex.signOut",
+    // The phone asks the Codex chat's own machine for these controls.
+    "codex.catalog",
+    "codex.goal",
     // The desktop's plug setup dialog (finding and naming a plug): the phone takes typed details.
     "power.probe",
     "power.pairPlug",

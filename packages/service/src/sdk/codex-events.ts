@@ -1,5 +1,6 @@
 /** Codex wire items translated once for live output and imported history. */
 import type { SDKMessage, SessionMessage } from './adapter.js';
+import { codexProcessTool, processToolName } from '../chat/process-tools.js';
 import { OUTPUT_TAIL, TailText } from './codex-partials.js';
 
 export type Rec = Record<string, unknown>;
@@ -63,7 +64,8 @@ export const itemMessages = (
   switch (item.type) {
     case 'userMessage': {
       if (!completed) return [];
-      const content = (Array.isArray(item.content) ? item.content : []).flatMap((value): Rec[] => {
+      const blocks = Array.isArray(item.content) ? item.content : [];
+      const content = blocks.flatMap((value): Rec[] => {
         const block = rec(value);
         if (block.type === 'text') return [{ type: 'text', text: str(block.text) }];
         if (block.type === 'image') {
@@ -76,7 +78,14 @@ export const itemMessages = (
         }
         if (block.type === 'localImage')
           return [{ type: 'text', text: `[Image: ${str(block.path)}]` }];
-        if (block.type === 'mention' || block.type === 'skill')
+        if (block.type === 'skill') {
+          // A native reference normally accompanies the marker already in the text.
+          const marker = `$${str(block.name)}`;
+          return blocks.some((b) => rec(b).type === 'text' && str(rec(b).text).includes(marker))
+            ? []
+            : [{ type: 'text', text: marker }];
+        }
+        if (block.type === 'mention')
           return [{ type: 'text', text: `${str(block.name)} (${str(block.path)})` }];
         return [];
       });
@@ -89,6 +98,13 @@ export const itemMessages = (
         ),
       ];
     }
+    case 'enteredReviewMode':
+      // The command is already shown as the user's own input.
+      return [];
+    case 'exitedReviewMode':
+      return completed && str(item.review)
+        ? [assistant([{ type: 'text', text: str(item.review) }])]
+        : [];
     case 'agentMessage':
     case 'plan':
       return completed ? [assistant([{ type: 'text', text: str(item.text) }])] : [];
@@ -140,8 +156,13 @@ export const itemMessages = (
     case 'collabAgentToolCall':
     case 'dynamicToolCall':
     case 'imageView': {
-      const name =
-        item.type === 'commandExecution'
+      const process =
+        item.type === 'dynamicToolCall' && item.namespace == null
+          ? codexProcessTool(str(item.tool))
+          : undefined;
+      const name = process
+        ? processToolName(process)
+        : item.type === 'commandExecution'
           ? 'Bash'
           : item.type === 'fileChange'
             ? 'CodexPatch'
@@ -157,7 +178,7 @@ export const itemMessages = (
             id,
             role: 'assistant',
             model,
-            content: [{ type: 'tool_use', id, name, input: item }],
+            content: [{ type: 'tool_use', id, name, input: process ? rec(item.arguments) : item }],
           },
         },
         start,
@@ -165,9 +186,12 @@ export const itemMessages = (
       if (!completed) return [call];
       // A command's output keeps its end, as it did while running (`TailText`): the
       // normalizer would keep a long text's start, and the end is where it failed or finished.
-      const output = str(item.aggregatedOutput)
-        ? tailOf(str(item.aggregatedOutput))
-        : JSON.stringify(item.result ?? item.changes ?? item);
+      const output =
+        process && Array.isArray(item.contentItems)
+          ? item.contentItems.map((part) => str(rec(part).text)).join('\n')
+          : str(item.aggregatedOutput)
+            ? tailOf(str(item.aggregatedOutput))
+            : JSON.stringify(item.result ?? item.changes ?? item);
       return [
         call,
         envelope(
@@ -183,7 +207,10 @@ export const itemMessages = (
                   tool_use_id: id,
                   content: output,
                   is_error:
-                    item.status === 'failed' || item.status === 'declined' || item.error != null,
+                    item.status === 'failed' ||
+                    item.status === 'declined' ||
+                    item.error != null ||
+                    item.success === false,
                 },
               ],
             },
@@ -199,12 +226,24 @@ export const itemMessages = (
 
 export const turnMessages = (sessionId: string, turn: Rec, model?: string): SessionMessage[] => {
   const at = millis(turn.startedAt);
-  const items: SDKMessage[] = (Array.isArray(turn.items) ? turn.items : []).flatMap((item) =>
-    itemMessages(sessionId, rec(item), model, true, at).map((message) => ({
+  const native = (Array.isArray(turn.items) ? turn.items : []).map(rec);
+  // Turn timestamps have second precision. A history sort must keep the
+  // result after its reply, including a review or goal with no user row.
+  let end = millis(turn.completedAt) || at;
+  // Codex can repeat the review in a separate agentMessage with a new id.
+  const output = native.find((item) => item.type === 'exitedReviewMode')?.review;
+  const items: SDKMessage[] = native.flatMap((item) => {
+    end = Math.max(end, finite(item.completedAtMs) ?? finite(item.startedAtMs) ?? at);
+    if (turn.status === 'interrupted') {
+      // On cancellation the agentMessage explains the interruption and the
+      // review item is a generic failure produced because there was no answer.
+      if (item.type === 'exitedReviewMode') return [];
+    } else if (output && item.type === 'agentMessage' && item.text === output) return [];
+    return itemMessages(sessionId, item, model, true, at).map((message) => ({
       ...message,
       codex_turn_id: str(turn.id),
-    })),
-  );
+    }));
+  });
   if (turn.status !== 'inProgress') {
     const failed = turn.status === 'failed';
     if (failed)
@@ -223,7 +262,7 @@ export const turnMessages = (sessionId: string, turn: Rec, model?: string): Sess
               ],
             },
           },
-          millis(turn.completedAt) || at,
+          end,
         ),
       );
     items.push(
@@ -236,7 +275,7 @@ export const turnMessages = (sessionId: string, turn: Rec, model?: string): Sess
           is_error: failed,
           ...(finite(turn.durationMs) !== undefined ? { duration_ms: turn.durationMs } : {}),
         },
-        millis(turn.completedAt) || at,
+        end,
       ),
     );
   }

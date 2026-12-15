@@ -363,6 +363,21 @@ it('syncs only the new turns when an ended peer reopens with different history I
   expect(second).not.toContain('callback loses returnUrl');
 });
 
+it('refuses goal controls even on the active Codex side of a paired chat', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const goal = vi.fn(async () => ({ goal: null }));
+  Object.assign(adapter.lastSession(), { codexGoal: goal });
+  expect((await call('codex.goal', { sessionId: target, action: 'clear' })).error?.code).toBe(
+    'INVALID_PARAMS',
+  );
+  expect(goal).not.toHaveBeenCalled();
+});
+
 it('does not pair a chat to an unrelated existing session', async () => {
   const adapter = readyAdapter();
   const source = randomUUID();
@@ -1133,6 +1148,27 @@ it('once the target runs, a later failure neither fails the request nor breaks a
     tail: 10,
   });
   expect(opened.continuationLinks.to).toEqual([target]);
+});
+
+it('shows a team follow-up on both sessions and withdraws it with its images', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const params = { sessionId: target, mode: 'both', rounds: 1 };
+  await ok('chat.teamSend', { ...params, text: 'Start' });
+  const followUp = { text: 'Review', images: [{ mediaType: 'image/png', data: 'abcd' }] };
+  await ok('chat.teamSend', { ...params, ...followUp });
+  const status = await ok<{ queued: { id: string }[] }>('chat.teamStatus', { sessionId: source });
+  expect(status.queued).toMatchObject([{ text: 'Review', imageCount: 1 }]);
+  expect(await ok('chat.teamStatus', { sessionId: target })).toEqual(status);
+  expect(await ok('chat.withdraw', { sessionId: target, messageId: status.queued[0]!.id })).toEqual(
+    followUp,
+  );
+  expect(await ok('chat.teamStatus', { sessionId: source })).not.toHaveProperty('queued');
+  await ok('chat.teamStop', { sessionId: target });
 });
 
 it('runs a team on a paired conversation from a remote client and passes the finished reply to its peer', async () => {

@@ -30,8 +30,8 @@ export const mentionAt = (text: string, caret: number): Token | null => {
  * The `/command` being typed: only at the very start of the message (as in
  * the CLI) and while the caret is still in the command word.
  */
-export const slashAt = (text: string, caret: number): Token | null => {
-  if (!text.startsWith('/')) return null;
+export const slashAt = (text: string, caret: number, prefix: '/' | '$' = '/'): Token | null => {
+  if (!text.startsWith(prefix)) return null;
   const head = text.slice(0, caret);
   if (/\s/.test(head)) return null;
   let end = caret;

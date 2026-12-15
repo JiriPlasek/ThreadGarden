@@ -6,6 +6,7 @@ import {
   type Result,
   type ReturnedMessage,
 } from '@threadgarden/protocol';
+import type { Runtime } from '#lib/runtime.js';
 import { quietly, type Api } from './api';
 import { chatKey, type ChatRef } from './refs';
 import type { ComposerDraft } from '#lib/components/composer/tags.js';
@@ -67,7 +68,12 @@ export class InteractionState {
    * The new-chat dialog; `cwd` preselects a project folder of `machineId`'s
    * (null: the selected project's machine, else This PC).
    */
-  newChat = $state<{ open: boolean; cwd: string | null; machineId: string | null }>({
+  newChat = $state<{
+    open: boolean;
+    cwd: string | null;
+    machineId: string | null;
+    runtime?: Runtime;
+  }>({
     open: false,
     cwd: null,
     machineId: null,
@@ -287,8 +293,12 @@ export class InteractionState {
     return true;
   };
 
-  openNewChat = (cwd: string | null = null, machineId: string | null = null): void => {
-    this.newChat = { open: true, cwd, machineId };
+  openNewChat = (
+    cwd: string | null = null,
+    machineId: string | null = null,
+    runtime?: Runtime,
+  ): void => {
+    this.newChat = { open: true, cwd, machineId, ...(runtime ? { runtime } : {}) };
   };
 
   closeNewChat = (): void => {

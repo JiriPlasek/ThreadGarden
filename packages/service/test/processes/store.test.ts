@@ -25,6 +25,26 @@ const run = (key: string, over: Partial<ProcessRun> = {}): ProcessRun => ({
   ...over,
 });
 
+describe('ProcessStore agent access', () => {
+  it('persists only an explicit grant for the exact folder and can revoke it', () => {
+    const { raw, store } = open();
+    expect(store.agentEnabled('/work')).toBe(false);
+    store.setAgentAccess('/work', true);
+    const reopened = new ProcessStore(raw, 'linux');
+    expect(reopened.agentEnabled('/work/')).toBe(true);
+    expect(reopened.agentEnabled('/work/another')).toBe(false);
+    expect(reopened.agentEnabled('/other')).toBe(false);
+    reopened.setAgentAccess('/work', false);
+    expect(store.agentEnabled('/work')).toBe(false);
+  });
+
+  it('follows Windows folder matching', () => {
+    const { store } = open('win32');
+    store.setAgentAccess('/Work', true);
+    expect(store.agentEnabled('/work')).toBe(true);
+  });
+});
+
 describe('ProcessStore commands', () => {
   it('saves and lists by name', () => {
     const { store } = open();

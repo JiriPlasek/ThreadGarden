@@ -229,8 +229,13 @@
   const codexRows = $derived(pickerRows(byRuntime.codex));
   /** The machine offers Codex: its service found the Codex CLI. */
   const codexOffered = $derived(codexRows.length > 0);
-  /** The runtime the chat starts on: Codex only while the machine offers it. */
-  const shownRuntime = $derived<Runtime>(runtime === 'codex' && codexOffered ? 'codex' : 'claude');
+  // A remembered preference may fall back to Claude. An explicit /new or
+  // /clear stays on Codex until the user picks a different agent.
+  const shownRuntime = $derived<Runtime>(
+    runtime === 'codex' && (codexOffered || interaction.newChat.runtime === 'codex')
+      ? 'codex'
+      : 'claude',
+  );
   const runtimeRows = $derived(shownRuntime === 'codex' ? codexRows : claudeRows);
   /** The row shown as chosen: the pick when it is this runtime's, else the runtime's default. */
   const selected = $derived(
@@ -240,6 +245,8 @@
   const chosenModel = $derived(requestedModel(selected));
   /** The chat runs on Codex, not Claude Code. */
   const codexChosen = $derived(shownRuntime === 'codex');
+  const codexUnavailable = $derived(codexChosen && !codexOffered);
+  let loadingModels = $state(false);
   const agent = $derived(agentNameOf(shownRuntime));
   const RUNTIMES: { id: Runtime; label: string }[] = [
     { id: 'claude', label: 'Claude' },
@@ -300,9 +307,17 @@
     if (open && !wasOpen) {
       untrack(() => {
         const next = startMachine();
+        if (interaction.newChat.runtime) {
+          chooseRuntime(interaction.newChat.runtime);
+          // Retry a previous empty or failed lookup when reopening from a command.
+          if (!codexOffered) modelsFor = '';
+        }
         mode = settings.value.defaultPermissionMode;
         // A model kept from the last time is only kept on the same machine.
-        if (next !== machineId) model = '';
+        if (next !== machineId) {
+          models = [];
+          model = '';
+        }
         machineId = next;
         cwd = firstFolder();
       });
@@ -356,6 +371,7 @@
   /** The folder the models are asked for: the chosen one, else where a new project goes. */
   const modelsAt = $derived(cwd || createIn);
   let modelsFor = '';
+  let modelRequest = 0;
   $effect(() => {
     if (!interaction.newChat.open || !modelsAt) return;
     const ask = scope.interaction;
@@ -363,12 +379,17 @@
     const key = `${scope.machineId}\n${at}`;
     if (modelsFor === key) return;
     modelsFor = key;
+    const request = ++modelRequest;
+    loadingModels = true;
     ask
       .models(at)
       .then((list) => {
-        if (modelsAt === at && scope.interaction === ask) models = list;
+        if (request === modelRequest && modelsAt === at && scope.interaction === ask) models = list;
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (request === modelRequest) loadingModels = false;
+      });
   });
 
   /** A folder chosen with Browse… (or a made one) joins its machine's list, selected. */
@@ -518,6 +539,11 @@
     if (control === 'effort') {
       return 'Effort can be chosen in the chat header once the chat has started.';
     }
+    if (control === 'plan' && codexChosen) {
+      mode = 'plan';
+      return null;
+    }
+    if (control !== 'model' && control !== 'permissionMode') return 'Start the chat first.';
     const id = control === 'model' ? 'new-chat-model' : 'new-chat-mode';
     document.getElementById(id)?.focus();
     return null;
@@ -690,11 +716,16 @@
         <label for="new-chat-model" class="text-muted-foreground">Model</label>
         <select
           id="new-chat-model"
+          disabled={codexUnavailable}
           class={selectClass}
           value={selected}
           onchange={(e) => (model = e.currentTarget.value)}
         >
-          {#if runtimeRows.length === 0}
+          {#if codexUnavailable}
+            <option value=""
+              >{loadingModels ? 'Checking Codex models…' : 'Codex unavailable'}</option
+            >
+          {:else if runtimeRows.length === 0}
             <option value="">Claude Code's default</option>
           {/if}
           {#each runtimeRows as m (m.value)}
@@ -711,6 +742,13 @@
           {/each}
         </select>
       </div>
+
+      {#if codexUnavailable && !loadingModels}
+        <p role="note" class="rounded-md bg-amber-500/15 px-2 py-1.5 text-xs">
+          No Codex models are available on {machineName}. Choose another agent or machine to start a
+          chat.
+        </p>
+      {/if}
 
       {#if buildFlags.apiKeyOnly && !settings.hasApiKey && !codexChosen}
         <p role="note" class="rounded-md bg-amber-500/15 px-2 py-1.5 text-xs">
@@ -747,7 +785,7 @@
             label="First message"
             placeholder={`What should ${agent} do?`}
             autofocus={focusMessage}
-            sendBlocked={tab === 'new' && !!name && !!nameProblem(name)}
+            sendBlocked={codexUnavailable || (tab === 'new' && !!name && !!nameProblem(name))}
             onSubmit={create}
             {onControl}
           />

@@ -21,6 +21,7 @@
   import { untrack } from 'svelte';
   import IconButton from '#lib/components/layout/IconButton.svelte';
   import { relativeTime } from '#lib/format/time.js';
+  import { isCodexChat } from '#lib/runtime.js';
   import { RequestError } from '#lib/service/client.js';
   import { shortcut } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
@@ -81,6 +82,19 @@
   let filter = $state('');
   let now = $state(Date.now());
   let generation = 0;
+  let changingAccess = $state(false);
+  // A grant belongs to the folder on this machine. Never show it for a
+  // previous chat while waiting for the next processes.list.
+  $effect(() => {
+    void sessionId;
+    void processes;
+    void live;
+    generation++;
+    list = null;
+    listProblem = null;
+    problem = null;
+    changingAccess = false;
+  });
 
   const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -201,6 +215,22 @@
       await fn();
     } catch (err) {
       problem = message(err);
+    }
+  };
+
+  const toggleAccess = async (): Promise<void> => {
+    if (changingAccess || list?.agentAccess === undefined) return;
+    const owner = processes;
+    const id = sessionId;
+    changingAccess = true;
+    problem = null;
+    try {
+      await owner.setAgentAccess(id, !list.agentAccess);
+      if (id === sessionId && owner === processes) await relist();
+    } catch (error) {
+      if (id === sessionId && owner === processes) problem = message(error);
+    } finally {
+      if (id === sessionId && owner === processes) changingAccess = false;
     }
   };
 
@@ -425,6 +455,45 @@
     {/if}
     {#if listProblem}
       <p class="text-muted-foreground shrink-0 px-3 py-1 text-xs" role="status">{listProblem}</p>
+    {/if}
+    {#if list.agentAccess !== undefined}
+      <div class="shrink-0 border-b px-3 py-2">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={list.agentAccess}
+          aria-describedby="agent-process-help-{sessionId}"
+          disabled={changingAccess || !!listProblem}
+          class="focus-visible:ring-ring/50 flex w-full items-center justify-between gap-2 rounded text-left text-xs font-medium outline-none focus-visible:ring-2 disabled:opacity-50"
+          onclick={() => void toggleAccess()}
+        >
+          Agent requests
+          <span
+            aria-hidden="true"
+            class={cn(
+              'inline-flex h-4 w-7 shrink-0 rounded-full p-0.5 transition-colors',
+              list.agentAccess ? 'bg-primary' : 'bg-muted-foreground/50',
+            )}
+          >
+            <span
+              class={cn(
+                'bg-background size-3 rounded-full shadow-xs transition-transform',
+                list.agentAccess && 'translate-x-3',
+              )}
+            ></span>
+          </span>
+        </button>
+        <p
+          id="agent-process-help-{sessionId}"
+          class="text-muted-foreground mt-1 text-[0.6875rem] leading-normal"
+        >
+          Let agents in this folder ask to run, restart or stop processes and read recent output.
+          You approve each request.
+          {#if list.agentAccess && isCodexChat(sessionId)}
+            Process changes require write access. Older Codex chats may need a new thread.
+          {/if}
+        </p>
+      </div>
     {/if}
     {#if list.entries.length + runs.length > 0}
       <label class="relative mx-2 mt-2 block shrink-0">

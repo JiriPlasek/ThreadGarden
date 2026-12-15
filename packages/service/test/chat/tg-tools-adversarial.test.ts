@@ -93,7 +93,7 @@ const setup = (platform: NodeJS.Platform = 'linux') => {
       .filter((e) => e.kind === 'saved')
       .map((e) => `${e.name}: ${e.command}`);
   const before = snapshot(root);
-  return { root, raw, store, m, pty, h, saved, unchanged: () => snapshot(root), before };
+  return { root, raw, store, m, pty, h, processes, saved, unchanged: () => snapshot(root), before };
 };
 
 describe('threadgarden tools: processes against the real manager', () => {
@@ -421,12 +421,20 @@ type Registered = Record<
     annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   }
 >;
-const registered = (): Registered =>
-  (
-    createTgServer({ cwd: tmpProject('tg-srv-'), openTabs: () => [] }).instance as unknown as {
-      _registeredTools: Registered;
-    }
-  )._registeredTools;
+const registered = (): Registered => {
+  const { root, processes, m, raw } = setup();
+  const server = createTgServer({
+    cwd: root,
+    openTabs: () => [],
+    processes: { ...processes, agent: m.agent(root) },
+    processGuard: () => {
+      throw new Error('registration should not call a tool');
+    },
+  });
+  m.close();
+  raw.close();
+  return (server.instance as unknown as { _registeredTools: Registered })._registeredTools;
+};
 
 describe('threadgarden tools: the MCP server', () => {
   it('registers exactly the tools TG_TOOL_NAMES names', () => {
@@ -434,11 +442,13 @@ describe('threadgarden tools: the MCP server', () => {
     expect(names.sort()).toEqual([...TG_TOOL_NAMES].sort());
   });
 
-  it('only the tools that say readOnlyHint are auto-allowed, and they all do', () => {
+  it('only auto-allows read tools that do not access terminal output', () => {
     const tools = registered();
     for (const [n, t] of Object.entries(tools)) {
       const full = `mcp__${TG_SERVER}__${n}`;
-      expect(isTgReadTool(full)).toBe(t.annotations?.readOnlyHint === true);
+      expect(isTgReadTool(full)).toBe(
+        t.annotations?.readOnlyHint === true && n !== 'process_output',
+      );
     }
     expect(TG_READ_TOOLS.every((n) => isThreadgardenTool(n))).toBe(true);
   });

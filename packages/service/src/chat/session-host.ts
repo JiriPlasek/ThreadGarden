@@ -15,7 +15,13 @@
  * reported through `onError` and the remaining sessions carry on.
  */
 import { resolve } from 'node:path';
-import type { ChatPermissionMode, ChatStatus, EventMsg, Settings } from '@threadgarden/protocol';
+import type {
+  ChatPermissionMode,
+  ChatStatus,
+  EventMsg,
+  ReturnedMessage,
+  Settings,
+} from '@threadgarden/protocol';
 import { OTHERS_PICK_UP, type LoginChange } from '../claude-login/login.js';
 import type { AgentAdapter, SessionStore } from '../sdk/adapter.js';
 import { isCodexSession } from '../sdk/providers.js';
@@ -65,6 +71,7 @@ export type SessionHostDeps = {
   timers?: Timers;
   /** Pinned chats are never reclaimed (Ruling R1). */
   isPinned: (sessionId: string) => boolean;
+  codexRuntimeAvailable?: () => boolean;
   /** A chat being moved to another machine is not restarted until the move is over. */
   isMoving?: (sessionId: string) => boolean;
   /** Reads the new-chat permission default on creation and idle minutes on each reclaim pass. */
@@ -161,6 +168,15 @@ export class SessionHost {
   constructor(private readonly deps: SessionHostDeps) {
     this.timers = deps.timers ?? realTimers;
     this.seqBase = deps.seqBase ?? 0;
+  }
+
+  returnMessages(sessionId: string, messages: ReturnedMessage[]): void {
+    try {
+      this.deps.onReturned?.(sessionId, messages);
+    } catch (error) {
+      this.report(error, 'return queued messages');
+    }
+    this.deps.emit({ event: 'messagesReturned', data: { sessionId, messages } });
   }
 
   /** Starts the reclaim pass every `RECLAIM_INTERVAL_MS`. */
@@ -435,6 +451,7 @@ export class SessionHost {
         if (now - s.idleSince < limit) continue;
         if (s.pendingRequests().length > 0 || this.deps.isPinned(id)) continue;
         if (s.runningTasks > 0 || s.scheduled) continue;
+        if (isCodexSession(id) && !this.deps.codexRuntimeAvailable?.()) continue;
         s.reclaim();
         count++;
       } catch (err) {

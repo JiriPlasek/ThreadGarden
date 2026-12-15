@@ -192,7 +192,10 @@ chat that is idle (no turn running, nothing waiting on the user) for 15 minutes
 paused, and the next message resumes it transparently. Pinned chats, chats
 waiting on the user and chats with a running background task (Ruling R29:
 closing the process would kill it) are never reclaimed. Closing a tab never
-ends a session. A Codex chat reclaimed this way keeps a history fingerprint:
+ends a session. Idle Codex chats stay live while the external poller cannot
+reach the shared Codex runtime, including when polling is disabled. This
+avoids forcing a confirmation on the next send. A reclaimed Codex chat
+keeps a history fingerprint:
 size and modification time of its journal and Codex's rollout file, and the id
 of the last turn its own Codex process ran. The next send skips "Continue this
 chat here?" only when Codex's shared runtime (of the chat's own Codex home)
@@ -1672,6 +1675,12 @@ still change files. Both providers see the same working folder and receive
 the paired conversation's incremental history, including trimmed tool calls
 and results. Both accounts can incur usage. Each retains its own permissions.
 
+During a team run, follow-ups wait on the host in send order. Each starts a new
+team turn after all handoffs or parallel assignments finish. The queue retains
+the message, attachments, roles, mode and round limit. Use Up in an empty
+composer to edit the last queued message or Remove to discard one. Stop all
+or a failed run returns unsent messages to the shared draft.
+
 The team rows offer each provider's model and effort independently. Changes
 during a run apply from that agent's next turn. Hosts advertising
 `agent-team-choices` also save choices for a paired agent between processes
@@ -1695,6 +1704,28 @@ a handoff. A round permits at most one turn per provider. The default is
 three rounds and the service enforces a maximum of ten. Individual Stop
 excludes that member for the rest of the run. Stop all cancels pending
 handoffs and interrupts the current member. A failed turn ends the run.
+Shared goals require the host capability `agent-team-goal`. In any non-solo
+team mode, start a message with `/goal` and an objective, for example
+`/goal Fix the failing import and verify with the regression suite`.
+The composer sends a dedicated goal request. This overrides the selected
+routing mode for one run and leaves solo provider commands unchanged.
+The active agent starts. Both alternate in the same folder with their
+configured roles. The normal round limit is ignored. The goal budget in
+Roles counts individual turns across both accounts, including verification.
+It defaults to 20 turns and the service enforces a maximum of 100. A request
+without a budget gets the default. Reaching it ends the run. The budget
+cannot limit tokens or spending within a turn.
+
+A final `@progress <result and next step>` passes work to the peer.
+A final `@complete` asks the peer to verify. Two consecutive confirmations
+finish the goal. The coordinator relies on the agents to evaluate evidence.
+A blocker, missing status, or repeated progress report among the last 20
+(case and whitespace ignored) ends the run. Reworded reports can evade
+this check. Stop all interrupts the active turn. Stopping either member
+prevents further handoffs. Send a new goal to continue after a stop.
+Follow-ups sent during a goal wait until it ends, then run in order as
+ordinary team turns. Stop all or a failed goal returns them to the draft.
+
 Runs live in memory and do not restart with the service.
 
 ## Files in a chat
@@ -2253,6 +2284,31 @@ The protocol (`packages/protocol/src/processes.ts`) names a chat by
   `apps/desktop/e2e/processes.spec.ts` against the mock, whose fake terminal
   answers `npm run dev` like Vite.
 
+### Agent requests
+
+**Processes → Agent requests** starts off for every folder. The service
+resolves the chat's folder for `processes.setAgentAccess` and stores the
+choice in `process_agent_access`, keyed like saved commands. All chats in
+that exact folder on this machine share the switch. Turning it off cancels
+outstanding requests, including a restart waiting for the old run to exit.
+It leaves running processes alone. Older services omit `agentAccess` from
+`processes.list` and the app hides the switch.
+
+With access on, `list_processes` returns the ids of saved commands and
+detected scripts in the chat's folder. The four other tools take one such
+id. `start_process`, `stop_process` and `restart_process` require a writable
+chat mode. Commands run as the machine user outside the agent sandbox.
+`process_output` returns up to 120 recent lines and 12,000 characters from
+the current or last run. This excerpt may contain secrets. Agents cannot
+send keystrokes or supply a command line, path or run id through these tools.
+
+Each action and each excerpt needs a fresh approval, including in bypass
+mode. `LiveSession` builds the card with the resolved name, command and
+folder. `AgentProcesses` checks the entry, run and grant again before
+acting. Stopping the turn cancels pending requests. Claude's existing
+saved-command tools and ability to list commands without output are
+unchanged when the switch is off.
+
 ## Claude in Threadgarden
 
 Chats that Threadgarden runs know where they run: Claude can point the user at
@@ -2287,15 +2343,16 @@ call, and links and Add to chat are UI only.
     chat has 5 waiting. `main.ts` hands these to each chat through
     `SessionHost` (`tgTools`); without them the tools say they aren't
     available.
-- **Permission prompt only for changes:** `suggest_open`, `suggest_diff`,
+- **Permissions.** `suggest_open`, `suggest_diff`,
   `open_tabs` and `list_processes` change nothing. `allowedTools` lists
   exactly those names (`TG_READ_TOOLS`), and `canUseTool` allows them too, in
   case Claude Code asks anyway (a managed setting can drop allow rules). The
-  tools that change something go through the chat's `canUseTool` like any
-  other tool, so the user sees the usual permission card (in the chat's
-  permission mode). Only those exact names: a project server
-  named `threadgarden_app__x` makes names that start the same, and is asked
-  about as usual. The server isn't called `threadgarden`, so a project's own
+  saved-command and scheduling tools follow the chat's permission mode.
+  The four process actions above request approval inside the SDK tool
+  handler after resolving the target. The outer permission check defers
+  to that handler only for those exact tools on our in-process SDK server.
+  A project server named `threadgarden_app__x` produces names with the
+  same prefix and still follows the normal permission rules. The server isn't called `threadgarden`, so a project's own
   `threadgarden` server in `.mcp.json` isn't hidden. Ours is left out of the
   chat's MCP list (`mcp/state.ts`). A project server named `threadgarden_app`,
   which ours hides, isn't shown as waiting for approval.
@@ -2309,9 +2366,11 @@ call, and links and Add to chat are UI only.
   (`CODEX_INSTRUCTIONS`) as the thread's `developerInstructions`, after the
   user's own `developer_instructions` from `config/read` (a thread's would
   replace them). An older Codex without `config/read` keeps the user's, and
-  Threadgarden adds nothing. Codex gets no tools: its app-server takes
-  per-thread MCP servers only as processes or URLs it starts itself, not as an
-  in-process server.
+  Threadgarden adds nothing to the instructions. The app-server receives
+  five `threadgarden_*` process tools as dynamic tools when a thread starts.
+  They share Claude's process handlers and approvals. Resuming a thread
+  preserves its original tool set, so a thread created before these tools
+  were available may need to be replaced with a new one.
 - **Cards** (`components/chat/items/SuggestionCard.svelte`, from
   `ToolCallRow`): a `suggest_open` call shows as a card, "Open
   src/greet.ts:12", with Claude's reason under it. It is drawn from the tool
@@ -3635,20 +3694,40 @@ Decisions made during the build that change behaviour described in the design:
   (relative to the chat's folder when inside it, else the quoted absolute
   path). Pasted text that is an absolute path inside the chat's folder becomes
   an `@` mention.
-- **Terminal-only slash commands** (§6.4). `/model`, `/permissions` and
+- **Claude Code slash commands** (§6.4). `/model`, `/permissions` and
   `/effort` open the matching header picker. A fixed list of other
   terminal-only commands (`/config`, `/login`, `/logout`, `/doctor`, `/vim`,
   `/terminal-setup`, `/ide`, `/resume`, `/exit`, `/theme`, `/status-line`, …)
   is shown greyed out with a reason and never sent as text. The list needs
   upkeep as Claude Code changes.
+- **Codex slash commands** (§6.4). The composer combines session-scoped
+  `chat.commands` with Threadgarden controls. A folder lookup belongs to Claude.
+  `/compact` is available in existing Codex chats even during discovery.
+  `/review` starts an inline review of local changes, a base branch, a commit
+  or a custom request. The `codex-review` capability also enables it as the
+  first message. Compaction and review wait behind a running turn.
+  `/plan` switches permission mode before sending an optional prompt.
+  `/status`, `/diff`, `/fork`, `/new`, account commands and other shortcuts use
+  the app's own controls. `/init` and `/recap` prepare editable prompts.
+  Known [CLI-only commands](https://developers.openai.com/codex/cli/slash-commands/)
+  show guidance when searched. Other text, including absolute paths, stays text.
+- **Live Codex controls.** In an unpaired solo chat, machines advertising
+  `codex-goal` support `/goal` to inspect, edit, set, pause, resume or clear the
+  thread goal. These operations go directly to the app-server through
+  `codex.goal`. Setting or resuming a goal can start work immediately. Pausing
+  or clearing lets the current turn finish. Use Stop to interrupt it.
+  With `codex-catalog`, `/mcp`, `/apps`, `/plugins` and `/hooks` show searchable,
+  read-only lists. The service returns bounded display metadata through
+  `codex.catalog`. Both methods require a live chat.
 - **Skills button.** Next to Attach images, the composer lists the chat's
   skills with their descriptions (`SkillsButton.svelte`, `composer/skills.ts`)
-  and puts the one picked in front of the message as `/name `, unsent. What was
+  and puts the one picked in front of the message, unsent. Claude uses
+  `/name ` and Codex uses `$name `. What was
   typed stays as its arguments; a skill already in front gives way. It reads
   the same `chat.commands` as the `/` menu, so it works for any machine and on
   the phone. Each command there carries `skill`: its full name
   (`plugin:skill`), `null` for a command that isn't a skill, absent when that
-  isn't known. The service takes it from the `skills` of the session's
+  isn't known. For Claude the service takes it from the `skills` of the session's
   `system/init`, matched by name or alias (2.1.335 lists `/pdf` as
   `anthropic-skills:pdf`). The SDK's `builtin` can't tell: bundled skills
   (`/simplify`) have it, and so does `/model`. `init` comes only with a
@@ -3658,8 +3737,12 @@ Decisions made during the build that change behaviour described in the design:
   starts or ends and when the machine connects. Opening the list asks for a fresh
   one. Skills are grouped only by what their full name has before the colon.
   The button is off while the box holds a `!` command, and works in a
-  scheduled message being edited. Codex reports no skills, so its chats have
-  no button.
+  scheduled message being edited.
+  Live solo Codex chats list enabled skills for the working directory via
+  `skills/list`. Both the slash menu and the `$` picker insert `$name `. The
+  service resolves a leading skill name to its native path on the machine
+  for a new turn or a steer. If lookup fails the typed text goes through
+  unchanged. A `skills/changed` event invalidates the lookup.
 - **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
   also saves the pick as the model's default and it outlives a restart, an
   update, a fork or a move. The command waits behind the running turn,

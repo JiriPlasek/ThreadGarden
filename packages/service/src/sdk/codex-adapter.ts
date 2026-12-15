@@ -1,6 +1,7 @@
 /** Codex's thread/turn protocol translated at the existing chat event boundary. */
+import { CodexSkills, leadingSkill } from './codex-skills.js';
 import { codexOneShot } from './codex-one-shot.js';
-import { CODEX_COMMANDS, codexCommand, isBareCompact } from './codex-commands.js';
+import { CODEX_COMMANDS, codexCommand, isBareCompact, reviewTarget } from './codex-commands.js';
 import { OUTPUT_TAIL, PARTIAL_MS, SummaryText, TailText } from './codex-partials.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -29,10 +30,24 @@ import {
 import { CodexStore, type CodexRecord } from './codex-store.js';
 import { codexModel } from './providers.js';
 import { CodexHistory } from './codex-history.js';
+import { requestCodexGoal } from './codex-goal.js';
+import { readCodexCatalog } from './codex-catalog.js';
+import type {
+  CodexGoalAction,
+  CodexGoalResult,
+  CodexCatalogKind,
+  CodexCatalogResult,
+} from '@threadgarden/protocol';
 import { TurnUsage, codexUsage } from './codex-usage.js';
 import { itemMessages, rec, str, type Rec } from './codex-events.js';
 import { CodexTasks } from './codex-tasks.js';
 import { CODEX_INSTRUCTIONS } from '../chat/tg-tools.js';
+import {
+  callProcessTool,
+  codexProcessTool,
+  CODEX_PROCESS_TOOLS,
+  PROCESS_INSTRUCTIONS,
+} from '../chat/process-tools.js';
 
 /** Explicit equivalents of the supported UI modes. Do not silently reinterpret Claude-only modes. */
 export const codexPermissions = (
@@ -146,9 +161,14 @@ type ChildContext = { parent_tool_use_id: string; parent_agent_id: string; codex
 export class CodexSession implements AgentSession {
   readonly messages = new MessageQueue();
   private client: CodexConnection;
+  private readonly skills: CodexSkills;
   private ready: Promise<void>;
   private closed = false;
+  private activatingGoal = false;
+  private goalStarted?: () => void;
   private activeTurn?: string;
+  /** A custom imported sandbox may be read-only even with automatic approvals. */
+  private importedWritable = false;
   private compacting = false;
   private compactTimer?: ReturnType<typeof setTimeout>;
   /**
@@ -163,14 +183,18 @@ export class CodexSession implements AgentSession {
   private starting = false;
   private stopping = false;
   private steeringBlockedTurn?: string;
+  /** Inline reviews have their own input and may report a nested turn id while running. */
+  private review?: { output?: string };
   /**
-   * The model, effort and mode the running turn started with. `turn/steer`
+   * The model, effort and mode last applied to the thread. `turn/steer`
    * carries none of them, so a message sent after one changed waits for a turn
    * of its own instead of joining this one.
    */
   private turnSettings?: string;
   private completedWhileStarting = false;
-  private inputs: SDKUserMessage[] = [];
+  private inputs: { message: SDKUserMessage; queued: boolean }[] = [];
+  /** Preparation may still be cancelled. No turn request has left this adapter yet. */
+  private preparing = false;
   /**
    * Messages sent to a running turn (`turn/steer`), from the request until
    * Codex echoes them or their turn ends. The first of the echo and Codex's
@@ -257,12 +281,14 @@ export class CodexSession implements AgentSession {
       (error) => this.fail(error),
     );
     this.ready = this.initialize();
+    this.skills = new CodexSkills(this.client, this.record.cwd, this.ready);
     void this.ready.catch((error: unknown) => this.fail(error));
   }
 
   private async initialize(): Promise<void> {
     await initializeCodex(this.client);
     const policy = codexPermissions(this.record.permissionMode);
+    const processTools = this.options.threadgarden?.processes?.agent;
     const developer = this.options.threadgarden
       ? await codexDeveloperInstructions(this.client, this.record.cwd)
       : undefined;
@@ -270,7 +296,16 @@ export class CodexSession implements AgentSession {
       this.record.threadId ? 'thread/resume' : 'thread/start',
       {
         ...(this.record.threadId ? { threadId: this.record.threadId } : {}),
-        ...(developer === undefined ? {} : { developerInstructions: developer }),
+        // Codex persists dynamic tools at thread/start and restores them on resume.
+        // Register even before opt-in. The manager checks the current folder setting per call.
+        ...(!this.record.threadId && processTools ? { dynamicTools: CODEX_PROCESS_TOOLS } : {}),
+        ...(developer === undefined
+          ? {}
+          : {
+              developerInstructions: processTools
+                ? `${developer}\n\n${PROCESS_INSTRUCTIONS}`
+                : developer,
+            }),
         ...(this.record.modelProvider ? { modelProvider: this.record.modelProvider } : {}),
         cwd: this.record.cwd,
         ...(codexModel(this.record.model) ? { model: codexModel(this.record.model) } : {}),
@@ -295,6 +330,8 @@ export class CodexSession implements AgentSession {
     if (this.record.preservePermissions) {
       if (result.collaborationMode) this.nativeCollaboration = rec(result.collaborationMode);
       const sandbox = rec(result.sandbox);
+      this.importedWritable =
+        sandbox.type === 'workspaceWrite' || sandbox.type === 'dangerFullAccess';
       const approval = result.approvalPolicy;
       this.record.effort = str(result.reasoningEffort) || this.record.effort;
       this.record.permissionMode =
@@ -313,6 +350,9 @@ export class CodexSession implements AgentSession {
     if (!this.record.model || this.record.model === 'codex:default') {
       this.record.model = result.model ? `codex:${str(result.model)}` : 'codex:default';
     }
+    // Imported threads retain Codex's own settings. For our threads the first
+    // turn applies the full sandbox policy, effort and collaboration mode.
+    if (this.record.preservePermissions) this.turnSettings = this.settings();
     this.store.save(this.record);
     if (this.record.effort && !this.record.preservePermissions) {
       const models = await readCodexModels(this.client);
@@ -340,15 +380,27 @@ export class CodexSession implements AgentSession {
     this.taskSource.start();
   }
 
-  send(message: SDKUserMessage): void {
+  send(message: SDKUserMessage, queued = false): void {
     if (this.closed) throw new Error('Codex session is closed');
-    this.inputs.push(message);
+    this.inputs.push({ message, queued });
     void this.drain().catch((error: unknown) => this.fail(error));
+  }
+
+  private waitsForTurn(message: SDKUserMessage): boolean {
+    return (
+      !!this.activeTurn &&
+      (!!this.review ||
+        this.compacting ||
+        this.steeringBlockedTurn === this.activeTurn ||
+        !!codexCommand(message) ||
+        this.turnSettings !== this.settings())
+    );
   }
 
   private async drain(): Promise<void> {
     if (
       this.starting ||
+      this.activatingGoal ||
       this.stopping ||
       this.compacting ||
       this.closed ||
@@ -356,24 +408,26 @@ export class CodexSession implements AgentSession {
       !this.inputs.length
     )
       return;
-    if (
-      this.activeTurn &&
-      (this.steeringBlockedTurn === this.activeTurn ||
-        codexCommand(this.inputs[0]!) ||
-        this.turnSettings !== this.settings())
-    )
-      return;
+    const next = this.inputs[0]!;
+    if (this.waitsForTurn(next.message)) return;
     this.starting = true;
-    // Capture before initialization; later inputs steer as soon as the first turn is active.
-    const messages = this.inputs.splice(0, 1);
+    this.preparing = true;
+    const messages = [next.message];
     const shown = new Set<SDKUserMessage>();
     let steering = false;
     try {
       await this.ready;
-      if (this.closed) return;
-      // Requests are serialized so one message can never be sent to two turns.
-      if (messages.length === 0) return;
+      if (this.closed || this.inputs[0] !== next || this.waitsForTurn(next.message)) return;
       try {
+        const target =
+          codexCommand(next.message) === 'review' ? reviewTarget(next.message) : undefined;
+        if (target) await this.applyPendingSettings();
+        else if (leadingSkill(next.message)) await this.skills.discover();
+        // Stop, withdraw, or a native turn can intervene while preparing. Only
+        // claim the same message when we are ready to hand it over to Codex.
+        if (this.closed || this.inputs[0] !== next || this.waitsForTurn(next.message)) return;
+        this.inputs.shift();
+        this.preparing = false;
         if (this.activeTurn) {
           steering = true;
           const expectedTurnId = this.activeTurn;
@@ -414,7 +468,7 @@ export class CodexSession implements AgentSession {
               } else {
                 for (const message of unshown)
                   if (message.uuid) this.lifecycle(message.uuid, 'queued');
-                this.inputs.unshift(...unshown);
+                this.inputs.unshift(...unshown.map((message) => ({ message, queued: true })));
               }
               return;
             }
@@ -436,11 +490,15 @@ export class CodexSession implements AgentSession {
           } finally {
             this.steersInFlight--;
           }
-        } else await this.startTurn(messages, shown);
+        } else await this.startTurn(messages, shown, target);
       } catch (error) {
         // One turn failing (rejected, timed out, unsupported input) leaves the thread usable;
         // a dead app-server fails the whole session through onExit instead.
         if (this.closed) return;
+        if (this.preparing) {
+          if (this.inputs[0] !== next) return;
+          this.inputs.shift();
+        }
         if (!steering) for (const message of messages) if (!shown.has(message)) this.show(message);
         const text = error instanceof Error ? error.message : String(error);
         const id = randomUUID();
@@ -458,6 +516,7 @@ export class CodexSession implements AgentSession {
         );
       }
     } finally {
+      this.preparing = false;
       this.starting = false;
       if (this.inputs.length && !this.closed && !this.stopping)
         void this.drain().catch((error: unknown) => this.fail(error));
@@ -567,7 +626,7 @@ export class CodexSession implements AgentSession {
   private resend(messages: SDKUserMessage[]): void {
     for (const message of messages) this.resent.add(message);
     this.running();
-    this.inputs.unshift(...messages);
+    this.inputs.unshift(...messages.map((message) => ({ message, queued: false })));
     void this.drain().catch((error: unknown) => this.fail(error));
   }
 
@@ -644,12 +703,19 @@ export class CodexSession implements AgentSession {
           });
         } else throw new Error(`Unsupported Codex input: ${str(b.type)}`);
       }
+      const skill = this.skills.input(message);
+      if (skill) input.push(skill);
     }
     return input;
   }
 
-  private async startTurn(messages: SDKUserMessage[], shown: Set<SDKUserMessage>): Promise<void> {
-    if (messages.some((message) => codexCommand(message))) {
+  private async startTurn(
+    messages: SDKUserMessage[],
+    shown: Set<SDKUserMessage>,
+    target?: ReturnType<typeof reviewTarget>,
+  ): Promise<void> {
+    const command = codexCommand(messages[0]!);
+    if (command === 'compact') {
       if (messages.length !== 1 || !isBareCompact(messages[0]!))
         throw new Error('Send /compact alone, without arguments or attachments.');
       this.completedWhileStarting = false;
@@ -676,11 +742,54 @@ export class CodexSession implements AgentSession {
         );
       return;
     }
-    const input = this.input(messages);
+    if (target) this.record.firstPrompt ??= textOf(messages[0]!.message.content);
+    const input = target ? undefined : this.input(messages);
     for (const message of messages) {
       if (!this.resent.delete(message)) this.show(message);
       shown.add(message);
     }
+    this.completedWhileStarting = false;
+    this.usageOfTurn.nextTurn();
+    this.lastAssistant = undefined;
+    let result: Rec;
+    if (target) {
+      this.review = {};
+      try {
+        result = await this.client.request('review/start', {
+          threadId: this.record.threadId,
+          delivery: 'inline',
+          target,
+        });
+        if (result.reviewThreadId && result.reviewThreadId !== this.record.threadId)
+          throw new Error(
+            'Codex started the review in another thread. Open it in Codex to see the result.',
+          );
+        if (!str(rec(result.turn).id)) throw new Error('Codex returned no review turn id.');
+      } catch (error) {
+        if (!this.activeTurn) this.review = undefined;
+        throw error;
+      }
+    } else {
+      const settings = this.settings();
+      // If the request times out, we cannot assume the old policy is still in effect.
+      this.turnSettings = undefined;
+      result = await this.client.request('turn/start', {
+        threadId: this.record.threadId,
+        input,
+        ...(messages[0]?.uuid ? { clientUserMessageId: messages[0].uuid } : {}),
+        ...this.turnOptions(),
+      });
+      this.turnSettings = settings;
+    }
+    // A review can already be running under its nested turn/started id. Stop
+    // needs that id even though the review response names the root turn.
+    if (!this.completedWhileStarting && !this.activeTurn)
+      this.activeTurn = str(rec(result.turn).id) || undefined;
+    this.lateCompaction = false;
+    this.lastTurn = this.activeTurn || str(rec(result.turn).id) || this.lastTurn;
+  }
+
+  private turnOptions(): Rec {
     const policy = codexPermissions(this.record.permissionMode);
     const model = codexModel(this.record.model);
     const collaborationMode = this.record.preservePermissions
@@ -700,15 +809,8 @@ export class CodexSession implements AgentSession {
             developer_instructions: null,
           },
         };
-    this.completedWhileStarting = false;
-    this.usageOfTurn.nextTurn();
-    this.lastAssistant = undefined;
-    this.turnSettings = this.settings();
-    const result = await this.client.request('turn/start', {
-      threadId: this.record.threadId,
-      input,
-      ...(messages[0]?.uuid ? { clientUserMessageId: messages[0].uuid } : {}),
-      ...(codexModel(this.record.model) ? { model: codexModel(this.record.model) } : {}),
+    return {
+      ...(model ? { model } : {}),
       ...(this.record.effort ? { effort: this.record.effort } : {}),
       ...(!this.record.preservePermissions
         ? {
@@ -718,23 +820,51 @@ export class CodexSession implements AgentSession {
           }
         : {}),
       ...(collaborationMode ? { collaborationMode } : {}),
-    });
-    if (!this.completedWhileStarting) this.activeTurn = str(rec(result.turn).id) || undefined;
-    // Codex took a turn of ours: no compaction is pending behind it any more.
-    this.lateCompaction = false;
-    this.lastTurn = str(rec(result.turn).id) || this.lastTurn;
+    };
+  }
+
+  /** Native reviews and goals take no policy overrides. Apply changes first,
+   * or fail the command instead of running with stale sandbox permissions. */
+  private async applyPendingSettings(): Promise<void> {
+    const settings = this.settings();
+    if (this.turnSettings === settings) return;
+    this.turnSettings = undefined;
+    try {
+      await this.client.request('thread/settings/update', {
+        threadId: this.record.threadId,
+        ...this.turnOptions(),
+      });
+    } catch (error) {
+      if (error instanceof CodexRpcError && error.code === -32601)
+        throw new Error(
+          'Codex cannot apply these settings to the command. Update Codex or send a regular message first.',
+          { cause: error },
+        );
+      throw error;
+    }
+    this.turnSettings = settings;
   }
 
   /** As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn. */
   async interrupt(): Promise<void> {
     this.stopping = true;
     try {
-      for (const message of this.inputs.splice(0))
+      const pending = this.inputs.splice(0);
+      for (const { message } of pending) {
+        this.resent.delete(message);
         if (message.uuid) this.lifecycle(message.uuid, 'cancelled');
+      }
+      // A direct send already put the chat into working state. If cancelled
+      // before dispatch, Codex will never send the result that ends that state.
+      if (!this.activeTurn && pending.some(({ queued }) => !queued))
+        this.emit({ type: 'result', subtype: 'success', is_error: false, result: '' });
       await this.ready;
       // A click while turn/start is pending still interrupts the turn it creates. An
       // in-flight turn/steer is not waited for: its answer is settled against this stop.
-      while (this.starting && !this.steersInFlight && !this.closed)
+      while (
+        (this.activatingGoal || (this.starting && !this.preparing && !this.steersInFlight)) &&
+        !this.closed
+      )
         await new Promise((resolve) => setTimeout(resolve, 10));
       clearTimeout(this.unreadTimer);
       this.unreadTimer = undefined;
@@ -757,7 +887,7 @@ export class CodexSession implements AgentSession {
   }
 
   async cancelQueued(uuid: string): Promise<boolean> {
-    const i = this.inputs.findIndex((message) => message.uuid === uuid);
+    const i = this.inputs.findIndex(({ message }) => message.uuid === uuid);
     if (i < 0) return false;
     this.inputs.splice(i, 1);
     this.lifecycle(uuid, 'cancelled');
@@ -806,7 +936,7 @@ export class CodexSession implements AgentSession {
   async setPermissionMode(mode: PermissionMode): Promise<void> {
     codexPermissions(mode);
     await this.ready;
-    if (this.activeTurn || this.starting)
+    if (this.activeTurn || this.starting || this.activatingGoal)
       throw new Error('Wait for the current turn to finish before changing Codex permissions.');
     this.record.permissionMode = mode;
     this.record.preservePermissions = false;
@@ -819,8 +949,51 @@ export class CodexSession implements AgentSession {
     await this.taskSource.stop(taskId);
   }
   async supportedCommands(): Promise<SlashCommand[]> {
-    return CODEX_COMMANDS;
+    return [...CODEX_COMMANDS, ...(await this.skills.commands())];
   }
+
+  async codexCatalog(kind: CodexCatalogKind): Promise<CodexCatalogResult> {
+    await this.ready;
+    if (this.closed) throw new Error('Codex session is closed');
+    return readCodexCatalog(this.client, this.record.threadId!, this.record.cwd, kind);
+  }
+
+  async codexGoal(action: CodexGoalAction): Promise<CodexGoalResult> {
+    await this.ready;
+    if (this.closed) throw new Error('Codex session is closed');
+    const request = () => requestCodexGoal(this.client, this.record.threadId!, action);
+    if (action.action !== 'set' && action.action !== 'resume') return request();
+    // Both actions can start native turns under the thread's current settings.
+    // Keep an ordinary send or permission change from racing the setup.
+    if (this.activeTurn || this.starting || this.stopping || this.activatingGoal)
+      throw new Error('Wait for Codex to finish before starting a goal.');
+    this.activatingGoal = true;
+    try {
+      await this.applyPendingSettings();
+      if (this.closed || this.activeTurn || this.stopping)
+        throw new Error('The Codex chat changed. Try again.');
+      this.lateCompaction = false;
+      const previousTurn = this.lastTurn;
+      const result = await request();
+      // The reply commonly precedes turn/started. Give Stop and queued input
+      // a turn id to target, but never hold the chat if Codex starts no work.
+      if (result.goal?.status === 'active' && this.lastTurn === previousTurn && !this.closed) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1000);
+          this.goalStarted = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        this.goalStarted = undefined;
+      }
+      return result;
+    } finally {
+      this.activatingGoal = false;
+      void this.drain().catch((error: unknown) => this.fail(error));
+    }
+  }
+
   async supportedModels(): Promise<ModelInfo[]> {
     await this.ready;
     return readCodexModels(this.client);
@@ -850,6 +1023,7 @@ export class CodexSession implements AgentSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.goalStarted?.();
     clearTimeout(this.compactTimer);
     clearTimeout(this.unreadTimer);
     this.taskSource?.close();
@@ -959,6 +1133,10 @@ export class CodexSession implements AgentSession {
         void this.approve(message).catch((error: unknown) => this.fail(error));
         return;
       }
+      if (message.method === 'skills/changed') {
+        this.skills.invalidate();
+        return;
+      }
       if (message.method === 'serverRequest/resolved') {
         const id = p.requestId as number | string;
         this.approvals.get(id)?.abort();
@@ -1038,8 +1216,16 @@ export class CodexSession implements AgentSession {
       switch (message.method) {
         case 'turn/started':
           clearTimeout(this.compactTimer);
+          this.goalStarted?.();
+          // Codex can start and continue a goal without a turn/start from us.
+          // Its own notification is the signal to show work and reset turn usage.
+          if (!this.activeTurn && (!this.starting || this.preparing) && !this.lateCompaction) {
+            this.usageOfTurn.nextTurn();
+            this.lastAssistant = undefined;
+            this.running();
+          }
           this.activeTurn = str(rec(p.turn).id);
-          if (this.lateCompaction && !this.starting) {
+          if (this.lateCompaction && (!this.starting || this.preparing)) {
             this.lateCompaction = false;
             this.quietTurn = this.activeTurn;
             this.compacting = true;
@@ -1121,7 +1307,7 @@ export class CodexSession implements AgentSession {
           clearTimeout(this.compactTimer);
           const late =
             str(rec(p.turn).id) === this.quietTurn ||
-            (this.lateCompaction && !this.activeTurn && !this.starting);
+            (this.lateCompaction && !this.activeTurn && (!this.starting || this.preparing));
           if (late) {
             // The chat already ended this compaction's turn when it stopped waiting.
             this.quietTurn = undefined;
@@ -1134,6 +1320,7 @@ export class CodexSession implements AgentSession {
             break;
           }
           this.compacting = false;
+          this.review = undefined;
           this.completedWhileStarting = this.starting;
           this.finishStreams();
           const turn = rec(p.turn);
@@ -1215,11 +1402,19 @@ export class CodexSession implements AgentSession {
     }
     const id = str(item.id);
     if (!id) return;
-    if (item.type === 'agentMessage' && completed) {
-      if (!this.context)
-        this.lastAssistant = { id, content: [{ type: 'text', text: str(item.text) }] };
+    if (!this.context && item.type === 'enteredReviewMode') this.review ??= {};
+    if ((item.type === 'agentMessage' || item.type === 'exitedReviewMode') && completed) {
       this.streamed.delete(id);
       this.streamContexts.delete(id);
+      if (!this.context) {
+        const text = str(item.type === 'exitedReviewMode' ? item.review : item.text);
+        // The review item is authoritative. Some versions repeat it in an agentMessage.
+        if (item.type === 'exitedReviewMode') {
+          if (this.activeTurn && this.stoppedTurn === this.activeTurn) return;
+          this.review = { output: text };
+        } else if (text && this.review?.output === text) return;
+        if (text) this.lastAssistant = { id, content: [{ type: 'text', text }] };
+      }
     }
     if (completed) {
       const partial = this.partials.get(id);
@@ -1608,7 +1803,8 @@ export class CodexSession implements AgentSession {
     const file = message.method === 'item/fileChange/requestApproval';
     const question = message.method === 'item/tool/requestUserInput';
     const permissions = message.method === 'item/permissions/requestApproval';
-    if (!command && !file && !question && !permissions) {
+    const dynamic = message.method === 'item/tool/call';
+    if (!command && !file && !question && !permissions && !dynamic) {
       // Unknown requests must never hang a turn or implicitly grant access.
       this.client.reject(id, `Threadgarden does not support ${message.method}`);
       return;
@@ -1621,6 +1817,40 @@ export class CodexSession implements AgentSession {
       ? { questions: questions.map((q) => ({ ...q, multiSelect: false })) }
       : p;
     try {
+      if (dynamic) {
+        const tool = codexProcessTool(str(p.tool));
+        const ctx = this.options.threadgarden;
+        const eligible =
+          tool &&
+          ctx &&
+          p.namespace == null &&
+          !this.stopping &&
+          this.activeTurn &&
+          p.turnId === this.activeTurn &&
+          p.threadId === this.record.threadId &&
+          str(p.callId);
+        const read = tool === 'list_processes' || tool === 'process_output';
+        const writable = !this.record.preservePermissions || this.importedWritable;
+        const result =
+          eligible && (read || writable)
+            ? await callProcessTool(ctx, tool, p.arguments, controller.signal)
+            : {
+                isError: true,
+                content: [
+                  {
+                    text: eligible
+                      ? 'Process changes are unavailable in read-only mode.'
+                      : 'Unsupported tool or inactive Codex turn.',
+                  },
+                ],
+              };
+        if (!controller.signal.aborted && !this.closed)
+          this.client.reply(id, {
+            success: !result.isError,
+            contentItems: result.content.map(({ text }) => ({ type: 'inputText', text })),
+          });
+        return;
+      }
       const answer = await this.options.canUseTool(
         question ? 'AskUserQuestion' : command ? 'Bash' : file ? 'CodexPatch' : 'CodexPermissions',
         input,

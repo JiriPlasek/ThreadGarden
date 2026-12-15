@@ -25,10 +25,18 @@
 
   /** Option ids the composer names in `aria-activedescendant`. */
   const optionId = (i: number): string => `${id}-opt-${i}`;
+  $effect(() => {
+    document.getElementById(optionId(active))?.scrollIntoView?.({ block: 'nearest' });
+  });
 </script>
 
-<ul {id} role="listbox" aria-label="Commands" class="max-h-64 overflow-y-auto py-1 text-xs">
-  {#each items as c, i (c.name)}
+<ul
+  {id}
+  role="listbox"
+  aria-label="Commands"
+  class="max-h-64 overflow-y-auto overscroll-contain py-1 text-xs"
+>
+  {#each items as c, i ((c.prefix ?? '/') + c.name)}
     <!-- The composer drives the options from the keyboard (aria-activedescendant). -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <li
@@ -36,7 +44,9 @@
       role="option"
       aria-selected={i === active}
       aria-disabled={c.unavailable ? 'true' : undefined}
-      title={c.unavailable ? `Unavailable in Threadgarden: ${c.unavailable}` : undefined}
+      title={c.unavailable
+        ? `Unavailable in Threadgarden: ${c.unavailable}`
+        : [c.argumentHint, c.description].filter(Boolean).join(' · ')}
       class="flex cursor-pointer items-baseline gap-2 px-2 py-1 {i === active
         ? 'bg-accent text-accent-foreground'
         : ''} {c.unavailable ? 'opacity-55' : ''}"
@@ -44,9 +54,11 @@
       onclick={() => onPick(i)}
       onmousemove={() => onHover(i)}
     >
-      <span class="shrink-0 font-mono font-medium">/{c.name}</span>
+      <span class="shrink-0 font-mono font-medium">{c.prefix ?? '/'}{c.name}</span>
       {#if c.argumentHint}
-        <span class="text-muted-foreground shrink-0 font-mono">{c.argumentHint}</span>
+        <span class="text-muted-foreground max-w-1/2 shrink-0 truncate font-mono"
+          >{c.argumentHint}</span
+        >
       {/if}
       {#if c.unavailable}
         <span class="text-muted-foreground min-w-0 truncate"

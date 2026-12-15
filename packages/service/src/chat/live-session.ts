@@ -52,6 +52,10 @@ import {
   type ChatPermissionMode,
   type ChatStatus,
   type ChatTask,
+  type CodexGoalAction,
+  type CodexGoalResult,
+  type CodexCatalogKind,
+  type CodexCatalogResult,
   withoutTeamInstructions,
   type EventMsg,
   type PromptSuggestion,
@@ -93,6 +97,8 @@ import { ScheduleTracker, type ScheduleChange } from './schedule.js';
 import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, agentRunning, runningCount, taskEnded, taskRunning } from './tasks.js';
 import type { ThreadgardenContext } from './tg-tools.js';
+import { processToolName } from './process-tools.js';
+import type { ProcessGuard } from '../processes/agent.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
 export interface LiveRegistry {
@@ -443,6 +449,7 @@ export class LiveSession {
   private id = '';
   private dir = '';
   private session: AgentSession | null = null;
+  private processCalls = new AbortController();
   private normalizer: Normalizer;
   /**
    * Reply timing, recorded as messages stream in (a few numbers per reply, at
@@ -518,6 +525,13 @@ export class LiveSession {
   private readonly withdrawing = new Set<string>();
   /** While a Stop is under way: the queued messages it cancelled, given back once it is done. */
   private stopping: UserItem[] | null = null;
+  /**
+   * The last message sent while nothing ran, until the runtime takes it up. It
+   * shows at once, but Codex may still be preparing its turn (starting up, say):
+   * one Stop cancels before then never reached the model and goes back as a
+   * queued one does. Its bubble stays: the transcript has no way to drop an item.
+   */
+  private sentDirect?: UserItem;
   /**
    * This Claude Code reports when it takes up each message (`command_lifecycle`).
    * Without that (an older CLI) queued messages join the transcript at the
@@ -894,7 +908,7 @@ export class LiveSession {
     if (sentImages && numbers.length > 0 && numbers.length === images.length) {
       this.guard('sentImages.set', () => sentImages.set(this.id, uuid, numbers));
     }
-    session.send(toUserMessage(input, uuid));
+    session.send(toUserMessage(input, uuid), queued);
     this.capEffortWait(queued);
     onSubmitted?.(); // the message is with Claude; what follows is only our bookkeeping
     this.promptSuggestion = null;
@@ -917,6 +931,7 @@ export class LiveSession {
       this.publishStatus();
     } else {
       this.userTurnAgents = this.runningAgentIds();
+      this.sentDirect = item;
       this.pushItems([item], false);
       this.setStatus('working');
     }
@@ -957,6 +972,7 @@ export class LiveSession {
   async interrupt(): Promise<void> {
     const session = this.session;
     if (!session) return;
+    this.cancelProcessCalls();
     // Nor is a turn end waiting for the chat's agents (`resultArrived`).
     this.stopAwaitingAgents();
     const turn = BUSY.has(this.statusValue);
@@ -1170,6 +1186,38 @@ export class LiveSession {
     return this.requireLive().supportedModels();
   }
 
+  async codexCatalog(kind: CodexCatalogKind): Promise<CodexCatalogResult> {
+    const session = this.requireLive();
+    if (!session.codexCatalog)
+      throw new ServiceError(
+        'CODEX_CATALOG_UNSUPPORTED',
+        'This runtime does not list Codex integrations.',
+      );
+    try {
+      return await session.codexCatalog(kind);
+    } catch {
+      // Catalog errors may include a configured endpoint, command line or path.
+      throw new ServiceError(
+        'CODEX_CATALOG_FAILED',
+        'Codex could not load this list. Check the installed CLI version and try again.',
+      );
+    }
+  }
+
+  async codexGoal(action: CodexGoalAction): Promise<CodexGoalResult> {
+    const session = this.requireLive();
+    if (!session.codexGoal)
+      throw new ServiceError(
+        'CODEX_GOAL_UNSUPPORTED',
+        'This runtime does not support Codex goals.',
+      );
+    try {
+      return await session.codexGoal(action);
+    } catch (error) {
+      throw new ServiceError('CODEX_GOAL_FAILED', errorText(error));
+    }
+  }
+
   /** The id of the item rendering SDK message `uuid` in this process, if seen. */
   resolveItemId(uuid: string): string | undefined {
     return this.normalizer.resolveItemId(uuid);
@@ -1222,7 +1270,7 @@ export class LiveSession {
     this.guard('loops', () => {
       guarded = !isCodexSession(this.id) && this.deps.loops?.guards(this.id) === true;
     });
-    const session = adapter.start({
+    const session: AgentSession = adapter.start({
       cwd: this.dir,
       env,
       claudePath,
@@ -1230,6 +1278,7 @@ export class LiveSession {
       threadgarden: {
         openTabs: () => this.deps.openTabs?.(this.id) ?? [],
         ...this.deps.tgTools?.(this.id, this.dir),
+        processGuard: (signal) => this.processGuard(session, signal),
       },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
@@ -1359,6 +1408,7 @@ export class LiveSession {
 
   private handle(m: SDKMessage): void {
     if (this.isAppendEcho(m) || this.isBlockedRun(m)) return;
+    if (m.type === 'result') this.cancelProcessCalls();
     if (this.deps.onMessage)
       this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
@@ -1782,6 +1832,54 @@ export class LiveSession {
 
   // ── permissions ─────────────────────────────────────────────────────────
 
+  private cancelProcessCalls(): void {
+    this.processCalls.abort();
+    this.processCalls = new AbortController();
+  }
+
+  /** Process tools always ask here, even when the SDK bypasses permission prompts. */
+  private processGuard(session: AgentSession, upstream?: AbortSignal): ProcessGuard {
+    const local =
+      this.session === session && !this.interruptRequested
+        ? this.processCalls.signal
+        : AbortSignal.abort();
+    const signal = upstream ? AbortSignal.any([local, upstream]) : local;
+    return {
+      signal,
+      writable: () => {
+        const mode = this.headerValue.permissionMode ?? 'default';
+        return (
+          (mode === 'default' && !isCodexSession(this.id)) ||
+          mode === 'acceptEdits' ||
+          mode === 'auto' ||
+          mode === 'bypassPermissions'
+        );
+      },
+      approve: async (action, input, approvalSignal) => {
+        const requestId = `process-${randomUUID()}`;
+        const verb = {
+          start_process: 'Start',
+          stop_process: 'Stop',
+          restart_process: 'Restart',
+          process_output: 'Share recent output from',
+        }[action];
+        const answer = await this.canUseTool(processToolName(action), input, {
+          requestId,
+          toolUseID: requestId,
+          signal: approvalSignal,
+          title: `${verb} ${input.name}?`,
+          decisionReason:
+            action === 'process_output'
+              ? 'Terminal output may contain secrets. The agent will receive this excerpt in the chat.'
+              : "This affects the process in Threadgarden. It runs code from this folder that the agent can edit, outside the agent's sandbox.",
+        });
+        // This approval covers only the resolved target. No updated input or permission rule.
+        if (answer?.behavior === 'deny') throw new ServiceError('INVALID_PARAMS', answer.message);
+        return answer?.behavior === 'allow' && !approvalSignal.aborted;
+      },
+    };
+  }
+
   private readonly canUseTool: CanUseTool = (toolName, input, options) => {
     const { requestId, signal } = options;
     const cancelled: PermissionResult = { behavior: 'deny', message: 'Request cancelled' };
@@ -2018,6 +2116,7 @@ export class LiveSession {
         }
         return;
       }
+      if (this.sentDirect?.id === id && x.state !== 'cancelled') this.sentDirect = undefined;
       if (x.state === 'started' && this.holding && this.waiting.has(id)) this.heldOpen.add(id);
       if (x.state === 'started' || x.state === 'completed') this.takeUp([id]);
       else if (x.state === 'cancelled') this.cancelQueued(id);
@@ -2067,9 +2166,14 @@ export class LiveSession {
     this.publishStatus();
   }
 
-  /** Claude Code cancelled a queued message (Stop, or the user took it back). */
+  /**
+   * Claude Code cancelled a queued message (Stop, or the user took it back), or
+   * the runtime one sent directly before it took it up (`sentDirect`).
+   */
   private cancelQueued(id: string): void {
-    const message = this.waiting.get(id);
+    const direct = this.sentDirect?.id === id ? this.sentDirect : undefined;
+    if (direct) this.sentDirect = undefined;
+    const message = this.waiting.get(id) ?? direct;
     if (!message) return;
     this.dropQueued(id);
     if (this.withdrawing.has(id)) return; // `withdraw` hands it over
@@ -2136,6 +2240,7 @@ export class LiveSession {
   }
 
   private cancelAllPending(): void {
+    this.cancelProcessCalls();
     for (const id of [...this.pending.keys()]) {
       this.finish(id, 'cancelled', {
         behavior: 'deny',

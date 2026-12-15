@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { settingsDefaults, type ChatItem } from '@threadgarden/protocol';
-import { LiveSession, type LiveSessionDeps } from '../../src/chat/live-session.js';
+import { LiveSession, realTimers, type LiveSessionDeps } from '../../src/chat/live-session.js';
 import { SessionHost } from '../../src/chat/session-host.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import {
@@ -15,6 +15,7 @@ import {
   type CodexTiming,
 } from '../../src/sdk/codex-adapter.js';
 import { OUTPUT_CUT_MARKER } from '../../src/sdk/codex-partials.js';
+import { CodexSkills } from '../../src/sdk/codex-skills.js';
 import { RESULT_TEXT_LIMIT } from '../../src/chat/normalize.js';
 import { rec } from '../../src/sdk/codex-events.js';
 import { TurnUsage } from '../../src/sdk/codex-usage.js';
@@ -28,6 +29,11 @@ import { CODEX_INSTRUCTIONS } from '../../src/chat/tg-tools.js';
 import { MultiAdapter } from '../../src/sdk/multi-adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry } from '../chat/live-helpers.js';
+import { DatabaseSync } from 'node:sqlite';
+import { migrate } from '../../src/history/migrations.js';
+import { ProcessManager } from '../../src/processes/manager.js';
+import { ProcessStore } from '../../src/processes/store.js';
+import { fakePtyFactory } from '../../src/testing/fake-pty.js';
 
 type Rec = Record<string, unknown>;
 let dir: string;
@@ -119,10 +125,11 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
   const create = (
     permissionMode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'auto' = 'default',
     deps: Partial<LiveSessionDeps> = {},
+    firstText = 'hello',
   ) => {
     const session = LiveSession.create(
       dir,
-      { text: 'hello' },
+      { text: firstText },
       {
         adapter,
         registry: new MemoryRegistry(),
@@ -147,6 +154,507 @@ const harness = (responses: Record<string, Rec | ((params: Rec) => Rec)> = {}) =
   };
   return { adapter, claude, codex, create, running, connections, connect, runtimes };
 };
+
+describe('Codex skills', () => {
+  const skill = {
+    name: 'compact',
+    description: 'Detailed help',
+    interface: { shortDescription: 'My skill' },
+    path: '/private/SKILL.md',
+    enabled: true,
+  };
+  const catalog = () => ({
+    data: [
+      { cwd: dir + '-other', skills: [{ ...skill, name: 'other' }] },
+      {
+        cwd: dir,
+        skills: [
+          skill,
+          { ...skill, path: '/duplicate/SKILL.md' },
+          { ...skill, name: 'disabled', enabled: false },
+          { ...skill, name: 'missing-path', path: null },
+          { ...skill, name: '../path' },
+        ],
+      },
+    ],
+  });
+
+  it('lists only enabled local skills, keeps slash commands separate, and invalidates on change', async () => {
+    let result = catalog();
+    const h = harness({ 'skills/list': () => result });
+    const session = h.create();
+    const c = await h.running();
+    expect(c.calls.some((call) => call.method === 'skills/list')).toBe(false);
+    const commands = await session.supportedCommands();
+    expect(c.calls.find((call) => call.method === 'skills/list')?.params).toEqual({ cwds: [dir] });
+    expect(commands.filter((command) => command.skill)).toEqual([
+      { name: 'compact', skill: 'compact', description: 'My skill', argumentHint: '' },
+    ]);
+    expect(commands.filter((command) => command.name === 'compact')).toHaveLength(2);
+    result = { data: [] };
+    c.event('skills/changed');
+    expect((await session.supportedCommands()).some((command) => command.skill)).toBe(false);
+  });
+
+  it('lists skills of the chat folder spelled with a trailing separator', async () => {
+    const h = harness({
+      'skills/list': () => ({ data: [{ cwd: dir + path.sep, skills: [skill] }] }),
+    });
+    const session = h.create();
+    await h.running();
+    expect((await session.supportedCommands()).filter((command) => command.skill)).toEqual([
+      { name: 'compact', skill: 'compact', description: 'My skill', argumentHint: '' },
+    ]);
+  });
+
+  it('matches a Windows folder whatever its drive letter case and separators', async () => {
+    const client = {
+      request: vi.fn(async () => ({
+        data: [
+          { cwd: 'C:\\Repo\\other', skills: [{ ...skill, name: 'other' }] },
+          { cwd: 'c:/Repo/App/', skills: [skill] },
+        ],
+      })),
+    } as unknown as CodexConnection;
+    const skills = new CodexSkills(client, 'C:\\Repo\\app', Promise.resolve(), 'win32');
+    expect((await skills.commands()).map((command) => command.name)).toEqual(['compact']);
+  });
+
+  it('resolves a typed skill for a new turn and a steer with the original text and attachments', async () => {
+    const h = harness({ 'skills/list': catalog });
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    session.send({
+      text: '$compact hello',
+      images: [{ mediaType: 'image/png', dataBase64: 'AA==' }],
+    });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+    );
+    const native = { type: 'skill', name: skill.name, path: skill.path };
+    expect(c.calls.filter((call) => call.method === 'turn/start')[1]?.params.input).toEqual([
+      { type: 'text', text: '$compact hello', text_elements: [] },
+      { type: 'image', url: 'data:image/png;base64,AA==' },
+      native,
+    ]);
+    session.send({ text: '$compact again' });
+    await vi.waitFor(() =>
+      expect(c.calls.find((call) => call.method === 'turn/steer')?.params.input).toEqual([
+        { type: 'text', text: '$compact again', text_elements: [] },
+        native,
+      ]),
+    );
+    expect(c.calls.filter((call) => call.method === 'skills/list')).toHaveLength(1);
+    expect(JSON.stringify(session.snapshot(100).items)).not.toContain(skill.path);
+  });
+
+  it('leaves unlisted, disabled, inline and path-like references as text', async () => {
+    const h = harness({ 'skills/list': catalog });
+    const session = h.create();
+    const c = await h.running();
+    const texts = ['$other', '$disabled', 'try $compact', '$compact/SKILL.md', '$../path'];
+    for (const text of texts) session.send({ text });
+    await vi.waitFor(() =>
+      expect(
+        c.calls.filter((call) => call.method === 'turn/steer').map((call) => call.params.input),
+      ).toEqual(texts.map((text) => [{ type: 'text', text, text_elements: [] }])),
+    );
+  });
+
+  it('keeps native commands when discovery fails or takes too long', async () => {
+    const h = harness({
+      'skills/list': () => {
+        throw new CodexRpcError('Method not found', -32601);
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    const names = (await session.supportedCommands()).map((command) => command.name);
+    expect(names).toEqual(['compact', 'review']);
+    vi.useFakeTimers();
+    try {
+      vi.mocked(c.client.request).mockImplementationOnce(() => new Promise(() => {}));
+      const pending = session.supportedCommands();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await pending).map((command) => command.name)).toEqual(names);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('cancelling Codex input before dispatch', () => {
+  const delayed = async (method: string) => {
+    const h = harness();
+    const returned: string[] = [];
+    const session = h.create('default', {
+      onReturned: (_id, messages) => returned.push(...messages.map((m) => m.text)),
+    });
+    const c = await h.running();
+    const original = vi.mocked(c.client.request).getMockImplementation()!;
+    let release!: () => void;
+    vi.mocked(c.client.request).mockImplementation((name, params) => {
+      if (name !== method) return original(name, params);
+      c.calls.push({ method, params });
+      return new Promise<Rec>((resolve) => {
+        release = () => resolve({});
+      });
+    });
+    const pending = () => vi.waitFor(() => expect(release).toBeDefined());
+    const finish = async () => {
+      release();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    return { session, c, returned, pending, finish };
+  };
+
+  it('returns a preparing skill and later messages in order on Stop, without steering', async () => {
+    const { session, c, returned, pending, finish } = await delayed('skills/list');
+    session.send({ text: '$helper go' });
+    session.send({ text: 'after' });
+    await pending();
+    await session.interrupt();
+    expect(c.calls.some((call) => call.method === 'turn/interrupt')).toBe(true);
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    await finish();
+    expect(returned).toEqual(['$helper go', 'after']);
+    expect(session.status).toBe('idle');
+    expect(c.calls.some((call) => call.method === 'turn/steer')).toBe(false);
+    expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
+  });
+
+  it('allows withdrawal while a queued review waits for settings, then dispatches the next input', async () => {
+    const { session, c, returned, pending, finish } = await delayed('thread/settings/update');
+    await session.setEffort('high');
+    session.send({ text: '/review' });
+    session.send({ text: 'after' });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await pending();
+    expect(await session.withdraw(session.queued()[0]!.id)).toMatchObject({ text: '/review' });
+    await finish();
+    expect(c.calls.some((call) => call.method === 'review/start')).toBe(false);
+    expect(c.calls.filter((call) => call.method === 'turn/start')[1]?.params.input).toMatchObject([
+      { type: 'text', text: 'after' },
+    ]);
+    expect(returned).toEqual([]);
+  });
+
+  it('ends a direct review stopped while settings are pending without starting work, and gives it back', async () => {
+    const { session, c, returned, pending, finish } = await delayed('thread/settings/update');
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    await session.setPermissionMode('acceptEdits');
+    expect(session.send({ text: '/review' })).toEqual({ queued: false });
+    await pending();
+    await session.interrupt();
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    // A native goal can start while a cancelled settings request is still in flight.
+    c.event('turn/started', { turn: { id: 'native' } });
+    await vi.waitFor(() => expect(session.status).toBe('working'));
+    c.event('turn/completed', { turn: { id: 'native', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    await finish();
+    // Codex never had it: it goes back to the message box, as a queued one would.
+    expect(returned).toEqual(['/review']);
+    expect(c.calls.some((call) => call.method === 'review/start')).toBe(false);
+    session.send({ text: 'try again' });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
+    );
+    expect(returned).toEqual(['/review']);
+  });
+
+  it('gives back the first message when Stop comes while Codex is still starting up', async () => {
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => (release = resolve));
+    const h = harness({
+      'thread/start': (() =>
+        started.then(() => ({
+          thread: { id: 'thread-123' },
+          model: 'test-model',
+          sandbox: { type: 'readOnly' },
+        }))) as unknown as () => Rec,
+    });
+    const returned: string[] = [];
+    const session = h.create('default', {
+      onReturned: (_id, messages) => returned.push(...messages.map((m) => m.text)),
+    });
+    await vi.waitFor(() =>
+      expect(h.connections.at(-1)?.calls.some((call) => call.method === 'thread/start')).toBe(true),
+    );
+    const stop = session.interrupt();
+    release();
+    await stop;
+    await vi.waitFor(() => expect(returned).toEqual(['hello']));
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const c = h.connections.at(-1)!;
+    expect(c.calls.some((call) => call.method === 'turn/start')).toBe(false);
+    // Taken up and stopped later, a message is Codex's: nothing more comes back.
+    session.send({ text: 'next' });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1),
+    );
+    await session.interrupt();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(returned).toEqual(['hello']);
+  });
+});
+
+describe('read-only Codex catalogs', () => {
+  it('only projects safe metadata from the live thread and its folder', async () => {
+    const secret = 'https://private.example/path?token=redacted';
+    const h = harness({
+      'hooks/list': {
+        data: [
+          {
+            cwd: dir,
+            hooks: [
+              {
+                eventName: 'preToolUse',
+                enabled: true,
+                source: 'project',
+                trustStatus: 'trusted',
+                key: secret,
+                sourcePath: secret,
+                statusMessage: secret,
+                matcher: secret,
+                command: secret,
+              },
+            ],
+          },
+        ],
+      },
+      'plugin/list': {
+        marketplaces: [
+          {
+            path: secret,
+            plugins: [
+              { name: 'Suggested', installed: false },
+              { name: 'Installed', installed: true, enabled: false, id: secret, source: secret },
+            ],
+          },
+        ],
+      },
+      'app/list': ({ cursor }) =>
+        cursor
+          ? {
+              data: [
+                {
+                  name: 'Calendar',
+                  isAccessible: true,
+                  isEnabled: true,
+                  description: secret,
+                  installUrl: secret,
+                },
+              ],
+            }
+          : {
+              data: [
+                { name: 'Hidden', isAccessible: false, isEnabled: true },
+                { name: 'Disabled', isAccessible: true, isEnabled: false },
+              ],
+              nextCursor: 'page-2',
+            },
+      'mcpServerStatus/list': {
+        data: [
+          {
+            name: 'Repo',
+            runtimeStatus: 'connected',
+            httpUrl: secret,
+            toolsError: secret,
+            tools: {
+              list: { name: 'list', description: secret, inputSchema: { key: secret } },
+              read: { name: 'read', _meta: secret },
+              bad: { name: secret },
+            },
+          },
+        ],
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    expect(await session.codexCatalog('apps')).toEqual({
+      items: [{ name: 'Calendar', detail: 'Enabled' }],
+      truncated: false,
+    });
+    expect(await session.codexCatalog('plugins')).toEqual({
+      items: [{ name: 'Installed', detail: 'Disabled' }],
+      truncated: false,
+    });
+    expect(await session.codexCatalog('hooks')).toEqual({
+      items: [{ name: 'preToolUse', detail: 'Enabled · project · trusted' }],
+      truncated: false,
+    });
+    expect(await session.codexCatalog('mcp')).toEqual({
+      items: [{ name: 'Repo', detail: 'Connected · list · read' }],
+      truncated: true,
+    });
+    const threadId = 'thread-123';
+    expect(c.calls).toContainEqual({ method: 'hooks/list', params: { threadId } });
+    expect(c.calls).toContainEqual({
+      method: 'plugin/list',
+      params: { cwds: [dir], forceRefetch: false },
+    });
+    expect(c.calls).toContainEqual({
+      method: 'app/list',
+      params: { threadId, cursor: 'page-2', limit: 100, forceRefetch: false },
+    });
+    expect(c.calls).toContainEqual({
+      method: 'mcpServerStatus/list',
+      params: { threadId, limit: 100, detail: 'toolsAndAuthOnly' },
+    });
+    expect(c.calls.filter((x) => x.method.startsWith('turn/'))).toHaveLength(1);
+    expect(session.status).toBe('working');
+  });
+
+  it('bounds lists and tool names, and stops on a repeating cursor', async () => {
+    const h = harness({
+      'app/list': { data: [], nextCursor: 'same' },
+      'plugin/list': {
+        marketplaces: [
+          {
+            plugins: Array.from({ length: 205 }, (_, i) => ({
+              name: 'Plugin ' + i,
+              installed: true,
+              enabled: true,
+            })),
+          },
+        ],
+      },
+      'mcpServerStatus/list': {
+        data: [
+          {
+            name: 'Files',
+            tools: Object.fromEntries(Array.from({ length: 200 }, (_, i) => ['tool_' + i, {}])),
+          },
+          { name: '/usr/local/private' },
+          { name: 'sk-test-veryprivate' },
+        ],
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    const plugins = await session.codexCatalog('plugins');
+    expect(plugins.items).toHaveLength(200);
+    expect(plugins.truncated).toBe(true);
+    const servers = await session.codexCatalog('mcp');
+    expect(servers.items).toHaveLength(1);
+    expect(servers.items[0]?.detail.length).toBeLessThanOrEqual(512);
+    expect(servers.truncated).toBe(true);
+    expect(await session.codexCatalog('apps')).toEqual({ items: [], truncated: true });
+    expect(c.calls.filter((x) => x.method === 'app/list')).toHaveLength(2);
+  });
+});
+
+describe('native Codex goals', () => {
+  const threadId = 'thread-123';
+  const goal = {
+    objective: 'Ship the change',
+    status: 'active',
+    tokensUsed: 200,
+    tokenBudget: null,
+    timeUsedSeconds: 30,
+  };
+  const idle = async (h: ReturnType<typeof harness>) => {
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', { threadId, turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    return { session, c };
+  };
+
+  it('uses the live thread and explicit user provenance without sending another prompt', async () => {
+    const { session, c } = await idle(
+      harness({
+        'thread/goal/get': { goal: null },
+        'thread/goal/set': ({ status }) => ({
+          goal: { ...goal, status, threadId, createdAt: 123 },
+        }),
+        'thread/goal/clear': { cleared: true },
+      }),
+    );
+    expect(await session.codexGoal({ action: 'get' })).toEqual({ goal: null });
+    await session.setPermissionMode('acceptEdits');
+    const set = session.codexGoal({ action: 'set', objective: goal.objective });
+    await vi.waitFor(() => expect(c.calls.some((x) => x.method === 'thread/goal/set')).toBe(true));
+    const update = c.calls.findIndex((x) => x.method === 'thread/settings/update');
+    expect(c.calls[update]?.params).toMatchObject({
+      threadId,
+      sandboxPolicy: { type: 'workspaceWrite' },
+    });
+    expect(update).toBeLessThan(c.calls.findIndex((x) => x.method === 'thread/goal/set'));
+    c.event('turn/started', { threadId, turn: { id: 'goal-1' } });
+    expect(await set).toEqual({ goal });
+    await vi.waitFor(() => expect(session.status).toBe('working'));
+    await expect(session.codexGoal({ action: 'resume' })).rejects.toThrow('Wait for Codex');
+    expect(await session.codexGoal({ action: 'pause' })).toEqual({
+      goal: { ...goal, status: 'paused' },
+    });
+    expect(session.status).toBe('working');
+    c.event('turn/completed', { threadId, turn: { id: 'goal-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const resume = session.codexGoal({ action: 'resume' });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((x) => x.method === 'thread/goal/set')).toHaveLength(3),
+    );
+    c.event('turn/started', { threadId, turn: { id: 'goal-2' } });
+    expect(await resume).toEqual({ goal });
+    await vi.waitFor(() => expect(session.status).toBe('working'));
+    expect(await session.codexGoal({ action: 'clear' })).toEqual({ goal: null, cleared: true });
+    expect(c.calls.filter((x) => x.method.startsWith('thread/goal/'))).toEqual([
+      { method: 'thread/goal/get', params: { threadId } },
+      {
+        method: 'thread/goal/set',
+        params: { threadId, origin: 'user', status: 'active', objective: goal.objective },
+      },
+      { method: 'thread/goal/set', params: { threadId, origin: 'user', status: 'paused' } },
+      { method: 'thread/goal/set', params: { threadId, origin: 'user', status: 'active' } },
+      { method: 'thread/goal/clear', params: { threadId, origin: 'user' } },
+    ]);
+    expect(c.calls.filter((x) => x.method.startsWith('turn/'))).toHaveLength(1);
+    await session.interrupt();
+    expect(c.calls).toContainEqual({
+      method: 'turn/interrupt',
+      params: { threadId, turnId: 'goal-2' },
+    });
+  });
+
+  it('interrupts a native goal whose turn id arrives after Stop', async () => {
+    const { session, c } = await idle(
+      harness({ 'thread/goal/set': { goal: { ...goal, threadId } } }),
+    );
+    const resume = session.codexGoal({ action: 'resume' });
+    await vi.waitFor(() => expect(c.calls.some((x) => x.method === 'thread/goal/set')).toBe(true));
+    const stop = session.interrupt();
+    await new Promise((resolve) => setImmediate(resolve));
+    c.event('turn/started', { threadId, turn: { id: 'new-turn' } });
+    await Promise.all([resume, stop]);
+    expect(c.calls).toContainEqual({
+      method: 'turn/interrupt',
+      params: { threadId, turnId: 'new-turn' },
+    });
+  });
+
+  it('leaves the live chat usable after an unavailable or mismatched goal response', async () => {
+    const { session, c } = await idle(
+      harness({
+        'thread/goal/get': { goal: { ...goal, threadId: 'other-thread' } },
+        'thread/goal/set': () => {
+          throw new CodexRpcError('Method not found', -32601);
+        },
+      }),
+    );
+    await expect(session.codexGoal({ action: 'get' })).rejects.toThrow('invalid goal');
+    await expect(session.codexGoal({ action: 'resume' })).rejects.toThrow('Update Codex');
+    expect(session.status).toBe('idle');
+    session.send({ text: 'still here' });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2),
+    );
+  });
+});
 
 describe('Codex provider', () => {
   describe('in Threadgarden', () => {
@@ -278,6 +786,7 @@ describe('Codex provider', () => {
       emit: () => {},
       now,
       isPinned: () => false,
+      codexRuntimeAvailable: () => true,
       getSettings: () => ({ ...settingsDefaults }),
       onError: () => {},
     });
@@ -2130,6 +2639,226 @@ describe('Codex provider', () => {
   });
 });
 
+describe('Codex /review', () => {
+  const started = { turn: { id: 'review-root' } };
+  const complete = { turn: { id: 'turn-1', status: 'completed' } };
+  const finished = { turn: { id: 'review-root', status: 'completed' } };
+
+  it('can open with a review and applies the full permission policy before starting', async () => {
+    const h = harness({ 'review/start': started });
+    const session = h.create('plan', {}, '/review');
+    const c = h.connections[0]!;
+    await vi.waitFor(() => expect(c.calls.some((x) => x.method === 'review/start')).toBe(true));
+    expect(
+      c.calls.filter((x) =>
+        ['turn/start', 'thread/settings/update', 'review/start'].includes(x.method),
+      ),
+    ).toMatchObject([
+      {
+        method: 'thread/settings/update',
+        params: {
+          sandboxPolicy: { type: 'readOnly', networkAccess: false },
+          collaborationMode: { mode: 'plan' },
+        },
+      },
+      { method: 'review/start' },
+    ]);
+    expect(h.codex.store.read(session.sessionId)?.firstPrompt).toBe('/review');
+  });
+
+  it('waits for its turn, keeps follow-ups out of the reviewer, and allows steering again afterwards', async () => {
+    const h = harness({ 'review/start': started });
+    const session = h.create();
+    const c = await h.running();
+    session.send({ text: '/review' });
+    session.send({ text: 'fix findings' });
+    expect(session.queued().map((m) => m.text)).toEqual(['/review', 'fix findings']);
+    expect(c.calls.some((x) => x.method === 'review/start')).toBe(false);
+    c.event('turn/completed', complete);
+    await vi.waitFor(() =>
+      expect(c.calls.find((x) => x.method === 'review/start')?.params).toEqual({
+        threadId: 'thread-123',
+        delivery: 'inline',
+        target: { type: 'uncommittedChanges' },
+      }),
+    );
+    c.event('turn/started', { turn: { id: 'review-worker', rootTurnId: 'review-root' } });
+    await vi.waitFor(() => expect(session.queued().map((m) => m.text)).toEqual(['fix findings']));
+    expect(c.calls.some((x) => x.method === 'turn/steer')).toBe(false);
+    c.event('turn/completed', finished);
+    await vi.waitFor(() =>
+      expect(c.calls.filter((x) => x.method === 'turn/start')[1]?.params.input).toEqual([
+        { type: 'text', text: 'fix findings', text_elements: [] },
+      ]),
+    );
+    session.send({ text: 'only the first' });
+    await vi.waitFor(() =>
+      expect(c.calls.find((x) => x.method === 'turn/steer')?.params.expectedTurnId).toBe('turn-2'),
+    );
+  });
+
+  it.each([
+    ['/review --base origin/main', { type: 'baseBranch', branch: 'origin/main' }],
+    ['/review --commit 0abf123', { type: 'commit', sha: '0abf123' }],
+    [
+      '/review  Focus on\nerror handling ',
+      { type: 'custom', instructions: 'Focus on\nerror handling' },
+    ],
+  ] as const)('starts %s inline and interrupts the active review turn', async (text, target) => {
+    const h = harness({ 'review/start': started });
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', complete);
+    session.send({ text });
+    await vi.waitFor(() =>
+      expect(c.calls.find((x) => x.method === 'review/start')?.params.target).toEqual(target),
+    );
+    c.event('turn/started', { turn: { id: 'review-worker', rootTurnId: 'review-root' } });
+    await session.interrupt();
+    expect(c.calls.find((x) => x.method === 'turn/interrupt')?.params.turnId).toBe('review-worker');
+    c.event('item/completed', {
+      item: { id: 'exit', type: 'exitedReviewMode', review: 'No response.' },
+    });
+    c.event('item/completed', {
+      item: { id: 'note', type: 'agentMessage', text: 'Review interrupted.' },
+    });
+    c.event('turn/completed', { turn: { id: 'review-root', status: 'interrupted' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(session.snapshot(100).items.filter((i) => i.kind === 'assistantText')).toMatchObject([
+      { markdown: 'Review interrupted.' },
+    ]);
+  });
+
+  it('shows review markdown once, live and restored, including a server that echoes the result', async () => {
+    const thread = { id: '11111111-2222-4333-8444-555555555555', historyMode: 'paginated' };
+    const review = '**P1** Handle missing files';
+    const entered = { id: 'enter', type: 'enteredReviewMode', review: 'current changes' };
+    const exited = { id: 'exit', type: 'exitedReviewMode', review };
+    const echo = { id: 'echo', type: 'agentMessage', text: review };
+    const h = harness({
+      'thread/start': { thread, model: 'test-model' },
+      'thread/read': { thread },
+      'thread/fork': { thread: { ...thread, id: '22222222-2222-4333-8444-555555555555' } },
+      'review/start': started,
+      'thread/turns/list': {
+        data: [
+          { ...finished.turn, items: [entered, exited, echo] },
+          {
+            id: 'worker',
+            rootTurnId: 'review-root',
+            status: 'interrupted',
+            items: [
+              {
+                id: 'prompt',
+                type: 'userMessage',
+                content: [{ type: 'text', text: 'generated review prompt' }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', complete);
+    session.send({ text: '/review' });
+    await vi.waitFor(() => expect(c.calls.some((x) => x.method === 'review/start')).toBe(true));
+    c.event('item/completed', { item: entered });
+    c.event('turn/started', { turn: { id: 'worker', rootTurnId: 'review-root' } });
+    c.event('item/started', { item: exited });
+    c.event('item/completed', { item: exited });
+    const answers = () => session.snapshot(100).items.filter((i) => i.kind === 'assistantText');
+    await vi.waitFor(() => expect(answers()).toMatchObject([{ markdown: review }]));
+    c.event('item/completed', { item: echo });
+    c.event('turn/completed', finished);
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(answers()).toHaveLength(1);
+    const saved = await h.adapter.getSessionMessages(session.sessionId);
+    expect(saved.filter((m) => m.type === 'assistant')).toMatchObject([
+      { uuid: 'exit', message: { content: [{ type: 'text', text: review }] } },
+    ]);
+    expect(saved.some((m) => ['prompt', 'worker-result', 'echo'].includes(m.uuid))).toBe(false);
+    expect(saved.filter((m) => m.type === 'user')).toHaveLength(2);
+    // Both the command and its user row fork through the native review reply.
+    await h.adapter.forkSession(session.sessionId, {
+      upToMessageId: session.messageUuidOf(answers()[0]!.id),
+    });
+    expect(
+      h.connections.flatMap((x) => x.calls).find((x) => x.method === 'thread/fork')?.params,
+    ).toMatchObject({ lastTurnId: 'review-root' });
+  });
+
+  it('rejects attachments and invalid options without sending slash text as a prompt', async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/completed', complete);
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    session.send({ text: '/review', images: [{ mediaType: 'image/png', dataBase64: 'AA==' }] });
+    session.send({ text: '/review --base' });
+    session.send({ text: '/review --commit definitely-wrong' });
+    session.send({ text: '/review --base main --commit 123abcd' });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const errors = session.snapshot(100).items.filter((i) => i.kind === 'assistantText');
+    expect(errors).toHaveLength(4);
+    expect(JSON.stringify(errors)).toContain('without attachments');
+    expect(c.calls.some((x) => x.method === 'review/start' || x.method === 'turn/steer')).toBe(
+      false,
+    );
+    expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(1);
+  });
+
+  it('applies tightened permissions first, and refuses review if Codex cannot apply them', async () => {
+    let reject = true;
+    const h = harness({
+      'thread/settings/update': () => {
+        if (reject) throw new CodexRpcError('Cannot update permissions', -32600);
+        return {};
+      },
+      'review/start': started,
+    });
+    const session = h.create('bypassPermissions');
+    const c = await h.running();
+    c.event('turn/completed', complete);
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    await session.setPermissionMode('default');
+    session.send({ text: '/review' });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(JSON.stringify(session.snapshot(100).items)).toContain('Cannot update permissions');
+    expect(c.calls.some((x) => x.method === 'review/start')).toBe(false);
+    reject = false;
+    session.send({ text: '/review' });
+    await vi.waitFor(() => expect(c.calls.some((x) => x.method === 'review/start')).toBe(true));
+    expect(c.calls.filter((x) => x.method === 'thread/settings/update')).toHaveLength(2);
+    expect(c.calls.find((x) => x.method === 'thread/settings/update')?.params).toMatchObject({
+      threadId: 'thread-123',
+      approvalPolicy: 'on-request',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    });
+  });
+
+  it('recovers after review/start fails without losing follow-up input', async () => {
+    const h = harness({
+      'review/start': () => {
+        throw new CodexRpcError('Review unavailable', -32601);
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    session.send({ text: '/review' });
+    session.send({ text: 'continue' });
+    c.event('turn/completed', complete);
+    await vi.waitFor(() =>
+      expect(c.calls.filter((x) => x.method === 'turn/start')[1]?.params.input).toMatchObject([
+        { text: 'continue' },
+      ]),
+    );
+    expect(JSON.stringify(session.snapshot(100).items)).toContain('Review unavailable');
+    expect(c.calls.some((x) => x.method === 'turn/steer')).toBe(false);
+  });
+});
+
 it('executes compact natively instead of sending slash text to the model', async () => {
   const h = harness();
   const session = h.create();
@@ -2140,6 +2869,7 @@ it('executes compact natively instead of sending slash text to the model', async
   });
   expect(await session.supportedCommands()).toEqual([
     { name: 'compact', description: 'Compact the conversation context', argumentHint: '' },
+    expect.objectContaining({ name: 'review' }),
   ]);
   session.send({ text: '/compact' });
   await vi.waitFor(() =>
@@ -2381,6 +3111,184 @@ it('closes a Codex title query on cancellation', async () => {
   controller.abort(new Error('cancelled'));
   await rejected;
   expect(h.connections.at(-1)!.client.close).toHaveBeenCalled();
+});
+
+describe('Codex native process tools', () => {
+  const panel = async (permissionMode: 'default' | 'bypassPermissions' | 'plan') => {
+    const raw = new DatabaseSync(':memory:');
+    migrate(raw);
+    const pty = fakePtyFactory();
+    const pm = new ProcessManager({
+      pty: pty.factory,
+      line: (c) => ({ file: 'sh', args: ['-c', c] }),
+      env: {},
+      store: new ProcessStore(raw, 'linux'),
+      platform: 'linux',
+      now: Date.now,
+      emit: () => {},
+      timers: realTimers,
+      killTree: { platform: 'linux', signal: () => {}, run: () => {} },
+    });
+    const saved = pm.saveCommand(dir, { name: 'Check', command: 'npm test' });
+    const id = `saved:${saved.id}`;
+    const h = harness();
+    const session = h.create(permissionMode, {
+      tgTools: () => ({
+        processes: {
+          list: () => pm.list(dir),
+          save: (c) => pm.saveCommand(dir, c),
+          remove: (id) => pm.deleteCommand(dir, id),
+          order: (ids) => pm.orderCommands(dir, ids),
+          agent: pm.agent(dir),
+        },
+      }),
+    });
+    const c = await h.running();
+    const call = (n: number, name: string, params: Rec = {}) =>
+      c.event(
+        'item/tool/call',
+        {
+          threadId: 'thread-123',
+          turnId: 'turn-1',
+          callId: `call${n}`,
+          namespace: null,
+          tool: 'threadgarden_' + name,
+          arguments: name === 'list_processes' ? {} : { id },
+          ...params,
+        },
+        n,
+      );
+    const reply = async (n: number, success: boolean) => {
+      const result = () => rec(c.replies.find((r) => r.id === n)?.result);
+      await vi.waitFor(() => expect(result().success).toBe(success));
+      return JSON.stringify(result().contentItems);
+    };
+    const close = () => {
+      pm.close();
+      raw.close();
+    };
+    return { c, pm, pty, session, id, call, reply, close };
+  };
+
+  it('registers on thread creation, checks opt-in on each call and asks even in bypass mode', async () => {
+    const { c, pm, pty, session, id, call, reply, close } = await panel('bypassPermissions');
+    try {
+      const tools = c.calls.find((r) => r.method === 'thread/start')!.params.dynamicTools as Rec[];
+      expect(tools.map((tool) => tool.name)).toEqual([
+        'threadgarden_list_processes',
+        'threadgarden_start_process',
+        'threadgarden_stop_process',
+        'threadgarden_restart_process',
+        'threadgarden_process_output',
+      ]);
+      expect(tools[1]).toMatchObject({
+        type: 'function',
+        inputSchema: { required: ['id'], additionalProperties: false },
+      });
+      call(1, 'list_processes');
+      expect(await reply(1, false)).toContain('access is off');
+      pm.setAgentAccess(dir, true);
+      call(2, 'list_processes');
+      expect(await reply(2, true)).toContain(id);
+      call(3, 'start_process', { arguments: { id, command: 'something else' } });
+      call(4, 'start_process', { threadId: 'other' });
+      call(5, 'start_process', { turnId: 'stale' });
+      for (const n of [3, 4, 5]) await reply(n, false);
+      expect(session.pendingRequests()).toEqual([]);
+      call(6, 'start_process');
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+      const first = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+      expect(first).toMatchObject({
+        toolName: 'mcp__threadgarden_app__start_process',
+        input: { id, command: 'npm test', cwd: dir },
+        suggestions: [],
+      });
+      expect(pm.runningCount()).toBe(0);
+      session.respond(first.requestId, {
+        decision: 'allow',
+        updatedInput: { command: 'ignore me' },
+      });
+      expect(await reply(6, true)).toContain('running');
+      expect(pty.last().spawned.args).toEqual(['-c', 'npm test']);
+      pty.last().emit('private output');
+      pty.last().exit(1);
+      call(7, 'process_output');
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+      const next = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+      expect(next.requestId).not.toEqual(first.requestId);
+      session.respond(next.requestId, { decision: 'deny' });
+      expect(await reply(7, false)).not.toContain('private output');
+      call(8, 'process_output');
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+      c.event('serverRequest/resolved', { requestId: 8 });
+      await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(0));
+      expect(c.replies.some((r) => r.id === 8)).toBe(false);
+    } finally {
+      close();
+    }
+  });
+
+  it('maps a native call and its result to the same process tool as Claude', async () => {
+    const { c, pm, session, id, call, reply, close } = await panel('default');
+    try {
+      pm.setAgentAccess(dir, true);
+      const item = {
+        type: 'dynamicToolCall',
+        id: 'call0',
+        namespace: null,
+        tool: 'threadgarden_list_processes',
+        arguments: {},
+      };
+      c.event('item/started', { item: { ...item, status: 'inProgress' } });
+      call(0, 'list_processes', { supportedResultFormat: 'structuredContent' });
+      await reply(0, true);
+      const response = rec(c.replies.find((r) => r.id === 0)!.result);
+      c.event('item/completed', { item: { ...item, status: 'completed', ...response } });
+      await vi.waitFor(() =>
+        expect(session.snapshot(100).items).toContainEqual(
+          expect.objectContaining({
+            kind: 'toolCall',
+            toolUseId: item.id,
+            name: 'mcp__threadgarden_app__list_processes',
+            input: {},
+            status: 'ok',
+            resultText: expect.stringContaining(id),
+          }),
+        ),
+      );
+    } finally {
+      close();
+    }
+  });
+
+  it.each(['default', 'plan'] as const)(
+    'blocks writes in %s mode but permits approved output',
+    async (mode) => {
+      const { pm, pty, session, id, call, reply, close } = await panel(mode);
+      try {
+        pm.setAgentAccess(dir, true);
+        call(1, 'start_process');
+        expect(await reply(1, false)).toMatch(/plan or read-only/);
+        expect(session.pendingRequests()).toEqual([]);
+        const run = await pm.start(
+          dir,
+          '',
+          { kind: 'saved', id: id.slice('saved:'.length) },
+          { cols: 100, rows: 30 },
+        );
+        pty.last().emit('failing test');
+        pty.last().exit(1);
+        call(2, 'process_output');
+        await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+        const request = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+        expect(request).toMatchObject({ input: { runId: run.runId, maxChars: 12000 } });
+        session.respond(request.requestId, { decision: 'allow' });
+        expect(await reply(2, true)).toContain('failing test');
+      } finally {
+        close();
+      }
+    },
+  );
 });
 
 describe('fastCodexChoice', () => {
