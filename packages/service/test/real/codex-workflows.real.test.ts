@@ -502,12 +502,15 @@ describe.skipIf(!enabled)('real Codex workflows', () => {
       'bypassPermissions',
     );
     await eventually(
-      () => session.tasks().some((task) => task.kind === 'shell' && task.status === 'running'),
+      () =>
+        session
+          .tasks()
+          .some((task) => task.kind === 'shell' && task.backgrounded && task.status === 'running'),
       'background terminal in Activity',
     );
     const task = session
       .tasks()
-      .find((task) => task.kind === 'shell' && task.status === 'running')!;
+      .find((task) => task.kind === 'shell' && task.backgrounded && task.status === 'running')!;
     await session.stopTask(task.taskId);
     await eventually(
       () => session.tasks().find((item) => item.taskId === task.taskId)?.status === 'stopped',

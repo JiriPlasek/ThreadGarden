@@ -675,13 +675,25 @@ export class Catalog {
     const sessions = this.live.list().filter((l) => !this.isAway(l.sessionId));
     const owned = sessions.filter((l) => !inactive.has(l.sessionId));
     for (const peer of sessions) {
-      if (!inactive.has(peer.sessionId) || !peer.live || !BUSY.has(peer.status)) continue;
+      if (!inactive.has(peer.sessionId) || !peer.live) continue;
+      const busy = BUSY.has(peer.status);
+      if (!busy && !peer.runningTasks) continue;
       const activeId = this.db.agentPair(peer.sessionId)?.activeId;
       if (!activeId || this.isAway(activeId)) continue;
       const slot = owned.findIndex((l) => l.sessionId === activeId);
-      const entry = { ...peer, sessionId: activeId };
+      // List rows represent the pair, even before either chat is opened.
+      // Keep native summaries separate for chat.open and sessions.summaries.
+      const active = owned[slot];
+      const showActive = active?.live && (!busy || active.status === 'needsYou');
+      const entry = {
+        ...(showActive ? active : peer),
+        sessionId: activeId,
+        runningTasks: (active?.live ? (active.runningTasks ?? 0) : 0) + (peer.runningTasks ?? 0),
+        backgroundAgents:
+          (active?.live ? (active.backgroundAgents ?? 0) : 0) + (peer.backgroundAgents ?? 0),
+      };
       if (slot < 0) owned.push(entry);
-      else if (owned[slot]?.status !== 'needsYou') owned[slot] = entry;
+      else owned[slot] = entry;
     }
     const liveIds = new Set(owned.filter((l) => l.live).map((l) => l.sessionId));
     // Only sessions with an id can be listed (and opened); the rest are visible via the poller.

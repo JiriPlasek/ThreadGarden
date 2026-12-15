@@ -151,6 +151,7 @@ export class ChatState {
    * the list). Empty for chats Threadgarden does not run.
    */
   tasks = $state.raw<ChatTask[]>([]);
+  conversationTasks = $derived(this.peer ? [...this.tasks, ...this.peer.tasks] : this.tasks);
   promptSuggestion = $state.raw<PromptSuggestion | null>(null);
   /** Kept across composer remounts and replay so a dismissed prediction stays dismissed. */
   dismissedSuggestionId: string | null = null;
@@ -184,10 +185,12 @@ export class ChatState {
   shellSyncing = false;
   /** Ids of the runs this chat has shown: late news of one that was replaced is ignored. */
   knownRuns = new Set<string>();
-  /** Running tasks and a running command, for the "N running" badges. */
-  running = $derived(
+  /** One session's tasks and its own running command. */
+  ownRunning = $derived(
     runningTasks(this.tasks) + (this.shell && this.shell.state !== 'ended' ? 1 : 0),
   );
+  /** The shared conversation has one badge for both members. */
+  running = $derived(this.ownRunning + (this.peer?.ownRunning ?? 0));
   /** Message list geometry, kept while the chat is resident. */
   view: ListMemory = { heights: new Map(), stick: true, anchor: null };
   /** The same for Turns, a list of its own. */

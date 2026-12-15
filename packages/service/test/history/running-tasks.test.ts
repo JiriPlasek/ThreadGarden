@@ -52,6 +52,25 @@ const lc = (
 ): LiveChat => ({ sessionId, cwd, status, live: status !== 'paused', ...extra });
 
 describe('Running place with background tasks (R29)', () => {
+  it.each(['idle', 'working'] as const)(
+    'counts both members once with a %s peer, keeping native summaries separate',
+    async (status) => {
+      const t = await setup();
+      t.db.switchAgent('session-3', 'session-0');
+      t.setLive([
+        lc('session-0', '/work/proj-0', 'idle', { runningTasks: 1, backgroundAgents: 1 }),
+        lc('session-3', '/work/proj-0', status, { runningTasks: 2, backgroundAgents: 1 }),
+      ]);
+      expect(await t.running()).toMatchObject([
+        { sessionId: 'session-0', status, runningTasks: 3, backgroundAgents: 2 },
+      ]);
+      expect(t.catalog.summaries(['session-0', 'session-3']).map((s) => s.runningTasks)).toEqual([
+        1, 2,
+      ]);
+      t.db.close();
+    },
+  );
+
   it('lists an idle live chat with running tasks under Running, its status still idle', async () => {
     const t = await setup();
     t.setLive([

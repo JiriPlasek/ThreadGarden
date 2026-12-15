@@ -37,6 +37,15 @@ const note = (id: string, tool = 'agent'): ChatItem => ({
 });
 
 describe('buildConciseRows', () => {
+  it('does not turn every foreground command into a completion summary', () => {
+    const items = [user('u', 1), call('cmd', { name: 'Bash' })];
+    const command = task({ kind: 'shell', toolUseId: 'cmd', backgrounded: false });
+    expect(buildConciseRows(items, [command]).map((row) => row.kind)).toEqual(['item']);
+    expect(buildConciseRows(items, [{ ...command, backgrounded: true }]).at(-1)?.kind).toBe(
+      'taskSummary',
+    );
+  });
+
   it('shows main conversation, pending actions, warnings and unrecognised items; hides noise and orphan child output', () => {
     const items: ChatItem[] = [
       user('u', 1),
