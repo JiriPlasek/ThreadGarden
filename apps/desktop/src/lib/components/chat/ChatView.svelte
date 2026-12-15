@@ -1479,6 +1479,18 @@
     await composer?.addSnippet(snippet);
   };
 
+  /** A PR review is an editable draft. Never pass a third party's PR text as instructions. */
+  const reviewPr = async (url: string): Promise<void> => {
+    const target = composer;
+    if (overlay) await closeDrawer();
+    if (chatHidden) workspace.activate(CHAT_TAB);
+    await toConversation();
+    if (!target || target !== composer) return;
+    await target.appendPrompt(
+      `Review ${url} for bugs, regressions and missing tests. Report findings here with file and line references. Do not edit files or post on GitHub.`,
+    );
+  };
+
   /** Shows the tool call that started an agent, when it is among the loaded items. */
   const showAgent = async (toolUseId: string): Promise<void> => {
     const item = chat?.conversationItems.find(
@@ -2302,6 +2314,10 @@
           overlay={overlay && !isPhone}
           sheet={isPhone}
           bind:element={drawer}
+          items={chat.conversationItems}
+          onReview={!readOnly && !movedTo && !editing && !docked && !teamRunning && composer
+            ? (url) => void reviewPr(url)
+            : undefined}
           onOpenDiff={openGitDiff}
           onClose={toggleGit}
         />

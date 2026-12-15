@@ -1,4 +1,4 @@
-//! Threadgarden's optional Anthropic API key in the OS credential store (spec §5.5):
+//! Threadgarden's optional API keys in the OS credential store (spec §5.5):
 //! Windows Credential Manager, macOS Keychain, Secret Service on Linux.
 //! The key never touches Threadgarden's database, `service.json` or logs.
 //!
@@ -9,6 +9,7 @@
 const SERVICE: &str = "threadgarden";
 const LEGACY_SERVICE: &str = "pahub";
 const USER: &str = "anthropic-api-key";
+const OPENAI_USER: &str = "openai-api-key";
 
 /// The credential store, by service name and user (account). The API key
 /// lives under `USER`, a machine's device token under `machine:<id>`.
@@ -95,6 +96,20 @@ pub fn set(key: &str) -> Result<(), String> {
 /// Removing a key that is not stored is fine.
 pub fn clear() -> Result<(), String> {
     clear_in(&Keyring)
+}
+
+/// The desktop's personal OpenAI chats have their own key, separate from
+/// Anthropic and any local or paired agent's credentials.
+pub(crate) fn openai_get() -> Result<Option<String>, String> {
+    Keyring.get(SERVICE, OPENAI_USER)
+}
+
+pub(crate) fn openai_set(key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        Keyring.delete(SERVICE, OPENAI_USER)
+    } else {
+        Keyring.set(SERVICE, OPENAI_USER, key)
+    }
 }
 
 /// The keychain account of a machine's device token. Ids are UUIDs

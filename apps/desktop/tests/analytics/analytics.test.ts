@@ -143,7 +143,11 @@ describe('AnalyticsState', () => {
     app.analytics.setProject('p2');
     await waitFor(() => expect(answers).toHaveLength(3));
     const sent = server.calls('analytics.get').map((c) => c.params as Params);
-    expect(sent).toEqual([{ range: '30d' }, { range: '90d' }, { range: '90d', projectId: 'p2' }]);
+    expect(sent).toEqual([
+      { range: '30d', detailed: true },
+      { range: '90d', detailed: true },
+      { range: '90d', projectId: 'p2', detailed: true },
+    ]);
     answers[2]!(sample({ range: '90d', projectId: 'p2' }));
     answers[0]!(sample({ range: '30d' }));
     await first;
@@ -294,19 +298,20 @@ describe('AnalyticsView', () => {
 
   it('clicking a project bar filters to it; again shows all', async () => {
     const { server, app } = await view();
-    const projects = screen.getByRole('figure', { name: 'Top projects' });
-    await userEvent.click(within(projects).getByRole('button', { name: /^beta: 140 messages/ }));
+    const projects = () => within(screen.getByRole('figure', { name: 'Top projects' }));
+    await userEvent.click(projects().getByRole('button', { name: /^beta: 140 messages/ }));
     await waitFor(() =>
       expect(server.calls('analytics.get').at(-1)!.params).toEqual({
         range: '30d',
+        detailed: true,
         projectId: 'p2',
       }),
     );
     expect(app.analytics.projectId).toBe('p2');
     await waitFor(() =>
-      expect(
-        within(projects).getByRole('button', { name: /^beta/ }).getAttribute('aria-pressed'),
-      ).toBe('true'),
+      expect(projects().getByRole('button', { name: /^beta/ }).getAttribute('aria-pressed')).toBe(
+        'true',
+      ),
     );
     await userEvent.click(screen.getByRole('button', { name: /show all projects/ }));
     await waitFor(() => expect(app.analytics.projectId).toBeNull());
@@ -316,7 +321,10 @@ describe('AnalyticsView', () => {
     const { server } = await view();
     await userEvent.click(screen.getByRole('radio', { name: 'All time' }));
     await waitFor(() =>
-      expect(server.calls('analytics.get').at(-1)!.params).toEqual({ range: 'all' }),
+      expect(server.calls('analytics.get').at(-1)!.params).toEqual({
+        range: 'all',
+        detailed: true,
+      }),
     );
     await waitFor(() => expect(screen.getByRole('option', { name: 'alpha' })).toBeTruthy());
     await fireEvent.change(screen.getByRole('combobox', { name: 'Project' }), {
@@ -325,6 +333,7 @@ describe('AnalyticsView', () => {
     await waitFor(() =>
       expect(server.calls('analytics.get').at(-1)!.params).toEqual({
         range: 'all',
+        detailed: true,
         projectId: 'p1',
       }),
     );

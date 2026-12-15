@@ -128,8 +128,8 @@ describe('methods a paired device may not call', () => {
     /^(folders|github)\.|^projects\.(createIn|create|clone|job|cancel|origins)$/.test(m),
   );
 
-  it('covers all 11 projects, folders and github methods', () => {
-    expect(projectMethods).toHaveLength(11);
+  it('covers all 12 projects, folders and github methods', () => {
+    expect(projectMethods).toHaveLength(12);
   });
 
   it.each(projectMethods)('does not forbid %s to a paired device', async (method) => {

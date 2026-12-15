@@ -21,10 +21,15 @@ export const TABS_KEY = 'tabs';
  */
 export const ANALYTICS_TAB = 'analytics';
 
-/** A tab of the main pane: a chat (by chat key) or the Analytics view. */
+/** These desktop views have no machine/session key and never enter the agent session stores. */
+export const CHATGPT_TAB = 'chatgpt';
+
+export const isUtilityTab = (id: string): boolean => id === ANALYTICS_TAB || id === CHATGPT_TAB;
+
+/** A tab of the main pane: an agent chat (by chat key) or a desktop view. */
 export type TopTab = { id: string };
 
-const isChat = (id: string): boolean => id !== ANALYTICS_TAB;
+const isChat = (id: string): boolean => !isUtilityTab(id);
 
 /**
  * Stored on the local service (the layout belongs to this desktop): the chat
@@ -165,7 +170,7 @@ export class TabsState {
   keyOf = (chat: ChatRef | string): string =>
     typeof chat !== 'string'
       ? chatKey(chat)
-      : chat === ANALYTICS_TAB || parseChatKey(chat)
+      : isUtilityTab(chat) || parseChatKey(chat)
         ? chat
         : chatKey({ machineId: this.localMachineId(), sessionId: chat });
 
@@ -252,7 +257,7 @@ export class TabsState {
       // The chat it now covers is the one to come back when it closes.
       const g = this.layout.groupOf(ANALYTICS_TAB);
       const front = g === null ? '' : this.layout.group(g)!.active;
-      if (front !== '' && front !== ANALYTICS_TAB) this.behindAnalytics = front;
+      if (front !== '' && isChat(front)) this.behindAnalytics = front;
     }
     this.layout.activate(key);
   };
@@ -262,7 +267,7 @@ export class TabsState {
     const key = this.keyOf(chat);
     if (key === ANALYTICS_TAB) return this.closeAnalytics();
     if (!this.layout.has(key)) return;
-    this.guarded([key], () => this.closeTabs([key]));
+    this.guarded(isChat(key) ? [key] : [], () => this.closeTabs([key]));
   };
 
   /** "Close others" (a tab's menu): the other tabs of its group go, the Analytics tab too. */
@@ -411,11 +416,11 @@ export class TabsState {
     if (behind !== null && gone.has(behind)) {
       const g = this.groupTabs(behind)?.tabs ?? [];
       const at = g.indexOf(behind);
-      const right = g.slice(at + 1).find((id) => !gone.has(id) && id !== ANALYTICS_TAB);
+      const right = g.slice(at + 1).find((id) => !gone.has(id) && isChat(id));
       const left = g
         .slice(0, at)
         .reverse()
-        .find((id) => !gone.has(id) && id !== ANALYTICS_TAB);
+        .find((id) => !gone.has(id) && isChat(id));
       this.behindAnalytics = right ?? left ?? null;
     }
     this.layout.close(ids);

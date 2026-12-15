@@ -31,12 +31,14 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 
 - **History:** every chat, by project, searchable; file them as Active, On hold or Archived. Chats started in a terminal show up too.
 - **Live chats in tabs:** code, diffs, todos and subagents rendered properly; permission prompts answered in the chat.
+- **[ChatGPT on desktop](#chatgpt-on-desktop)** for standalone conversations and generating images with your own OpenAI API key.
 - **Needs you and Running** across all projects, with a tray badge and notifications.
 - **MCP servers:** see a chat's servers (project, user and claude.ai), approve a project's `.mcp.json` server, sign in, reconnect and turn them off, and add and remove servers (through Claude Code's own CLI, for just you or for everyone on the project), from the chat's menu or `/mcp`.
 - **`!` commands:** start a message with `!` to run a shell command on the chat's machine, in the chat's folder, in a live terminal block in the chat (passwords and `[Y/n]` work, **Stop** ends it). Claude sees the output with your next message, as with the CLI's own `!`.
 - **Sign in to Claude:** sign a chat's machine in with `/login` (or the button under a turn whose sign-in expired), and out with `/logout`; switching account is both. Open the link anywhere (the phone too) and paste back the code claude.ai shows.
 - **Activity panel:** see and stop subagents and background processes.
 - **Files in a chat:** browse the chat's project, open files in tabs next to the chat, make small edits, and see what the chat changed as diffs (edited by it, or changed since it started). A file Claude changes while you look at it reloads, and your unsaved edits are never overwritten.
+- **GitHub pull requests** in the Git panel (Ctrl+Shift+G). Expand **Pull requests** to see open PRs, checks and review status. The current branch and PRs linked in the chat come first. **Ask for review** adds an editable prompt to your draft. Open the PR, its checks or its files on GitHub, or start a new PR there after pushing. Install GitHub CLI and run `gh auth login` on the chat’s machine. The repository needs a github.com `origin` or a single GitHub remote.
 - **Editor groups:** drag a tab to a side to show up to 4 chats at once, or a chat next to its files, in rows and columns with dividers you drag. Inside a chat, Ctrl+\ splits and Ctrl+1–4 goes to a group.
 - **Format on save** with the project's own Prettier, Biome, dprint, Ruff, Black, rustfmt or gofmt, then ESLint's fixes. Shift+Alt+F formats without saving; Settings turns it off.
 - **Claude points at files:** it suggests a file as a card you click (nothing opens by itself), the paths it writes are links, and Alt+K sends the lines you selected to the chat.
@@ -47,7 +49,8 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 - **Power:** turn a remote machine on and off through a Tasmota smart plug.
 - **Away machines:** read an off machine's chats from a local copy; a reply waits and goes out once it's on.
 - **Android app:** every machine's chats on the phone, with an alert as soon as a chat needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md).
-- Analytics, a quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura, with matching code colours (Settings → Appearance).
+- **Analytics** combines online machines or focuses on a machine and project. Compare Claude and Codex, check plan limits and projected time remaining, and open chats with unusually high estimated costs or repeated tool calls.
+- A quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura, with matching code colours (Settings → Appearance).
 
 ## Install
 
@@ -162,7 +165,15 @@ Threadgarden never writes to `~/.claude`; the only things there are Claude Code'
 
 Its data, including the text of your chats, lives in `%APPDATA%\threadgarden`, `~/Library/Application Support/threadgarden` or `~/.local/share/threadgarden`. Delete the folder to start fresh. API keys and pairing tokens go to your OS keychain.
 
-The app only talks to localhost, your paired machines, GitHub (for updates) and your power switch, if you use one. `claude` talks to Anthropic as usual.
+The app connects to localhost, your paired machines, GitHub and your power switch where configured. `claude` talks to Anthropic as usual. The optional ChatGPT tab sends messages and image context to OpenAI.
+
+## ChatGPT on desktop
+
+Open **ChatGPT** in the left column and save an [OpenAI API key](https://platform.openai.com/api-keys). [API usage is billed separately from ChatGPT subscriptions](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform). The key button lets you replace or remove the key from the OS credential store.
+
+- Type a message to chat. Turn on **Create image** to generate a PNG. Keep image mode on for follow-up edits, or turn it off to return to text. **Save PNG** writes a copy to a location you choose.
+- Select an earlier conversation from the menu at the top, start a new one with the pencil, or delete the current one with the trash button. This history lives in the desktop webview’s IndexedDB, separate from the service data folder and ChatGPT on the web. Removing the key leaves that history intact.
+- Only this conversation’s text and most recent generated image go to the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/tools-image-generation), with `store: false`. There’s no project access, agent switching, team mode or sync to paired devices. Stopping a request may still incur API charges.
 
 ## Login and terms
 

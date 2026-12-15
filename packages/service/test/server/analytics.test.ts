@@ -118,6 +118,18 @@ describe('analytics.get', () => {
     const one = await c.call<Any>('analytics.get', { range: 'all', projectId });
     expect(one.projects).toEqual([expect.objectContaining({ projectId, name: 'proj-1' })]);
     expect(one.kpis.chats).toBe(SESSIONS / 3);
+    expect(one).not.toHaveProperty('details');
+    const detailed = await c.call<Any>('analytics.get', {
+      range: 'all',
+      projectId,
+      detailed: true,
+    });
+    expect(detailed.details.chats).toHaveLength(SESSIONS / 3);
+    expect(detailed.details.runtimes).toMatchObject([
+      { runtime: 'claude', chats: SESSIONS / 3, tokens: one.kpis.tokens },
+    ]);
+    expect(detailed.details.chats.every((chat: Any) => chat.projectId === projectId)).toBe(true);
+    expect(adapter.oneShots).toHaveLength(0);
   });
 
   it('rejects an unknown range', async () => {
