@@ -523,6 +523,13 @@ export class LiveSession {
   /** While a Stop is under way: the queued messages it cancelled, given back once it is done. */
   private stopping: UserItem[] | null = null;
   /**
+   * The last message sent while nothing ran, until the runtime takes it up. It
+   * shows at once, but Codex may still be preparing its turn (starting up, say):
+   * one Stop cancels before then never reached the model and goes back as a
+   * queued one does. Its bubble stays: the transcript has no way to drop an item.
+   */
+  private sentDirect?: UserItem;
+  /**
    * This Claude Code reports when it takes up each message (`command_lifecycle`).
    * Without that (an older CLI) queued messages join the transcript at the
    * next `result`, the turn boundary where such a CLI takes them up.
@@ -921,6 +928,7 @@ export class LiveSession {
       this.publishStatus();
     } else {
       this.userTurnAgents = this.runningAgentIds();
+      this.sentDirect = item;
       this.pushItems([item], false);
       this.setStatus('working');
     }
@@ -2054,6 +2062,7 @@ export class LiveSession {
         }
         return;
       }
+      if (this.sentDirect?.id === id && x.state !== 'cancelled') this.sentDirect = undefined;
       if (x.state === 'started' && this.holding && this.waiting.has(id)) this.heldOpen.add(id);
       if (x.state === 'started' || x.state === 'completed') this.takeUp([id]);
       else if (x.state === 'cancelled') this.cancelQueued(id);
@@ -2103,9 +2112,14 @@ export class LiveSession {
     this.publishStatus();
   }
 
-  /** Claude Code cancelled a queued message (Stop, or the user took it back). */
+  /**
+   * Claude Code cancelled a queued message (Stop, or the user took it back), or
+   * the runtime one sent directly before it took it up (`sentDirect`).
+   */
   private cancelQueued(id: string): void {
-    const message = this.waiting.get(id);
+    const direct = this.sentDirect?.id === id ? this.sentDirect : undefined;
+    if (direct) this.sentDirect = undefined;
+    const message = this.waiting.get(id) ?? direct;
     if (!message) return;
     this.dropQueued(id);
     if (this.withdrawing.has(id)) return; // `withdraw` hands it over

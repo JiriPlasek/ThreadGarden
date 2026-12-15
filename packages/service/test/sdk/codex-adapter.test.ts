@@ -335,7 +335,7 @@ describe('cancelling Codex input before dispatch', () => {
     expect(returned).toEqual([]);
   });
 
-  it('ends a direct review stopped while settings are pending without starting work', async () => {
+  it('ends a direct review stopped while settings are pending without starting work, and gives it back', async () => {
     const { session, c, returned, pending, finish } = await delayed('thread/settings/update');
     c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
     await vi.waitFor(() => expect(session.status).toBe('idle'));
@@ -350,12 +350,50 @@ describe('cancelling Codex input before dispatch', () => {
     c.event('turn/completed', { turn: { id: 'native', status: 'completed' } });
     await vi.waitFor(() => expect(session.status).toBe('idle'));
     await finish();
-    expect(returned).toEqual([]);
+    // Codex never had it: it goes back to the message box, as a queued one would.
+    expect(returned).toEqual(['/review']);
     expect(c.calls.some((call) => call.method === 'review/start')).toBe(false);
     session.send({ text: 'try again' });
     await vi.waitFor(() =>
       expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(2),
     );
+    expect(returned).toEqual(['/review']);
+  });
+
+  it('gives back the first message when Stop comes while Codex is still starting up', async () => {
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => (release = resolve));
+    const h = harness({
+      'thread/start': (() =>
+        started.then(() => ({
+          thread: { id: 'thread-123' },
+          model: 'test-model',
+          sandbox: { type: 'readOnly' },
+        }))) as unknown as () => Rec,
+    });
+    const returned: string[] = [];
+    const session = h.create('default', {
+      onReturned: (_id, messages) => returned.push(...messages.map((m) => m.text)),
+    });
+    await vi.waitFor(() =>
+      expect(h.connections.at(-1)?.calls.some((call) => call.method === 'thread/start')).toBe(true),
+    );
+    const stop = session.interrupt();
+    release();
+    await stop;
+    await vi.waitFor(() => expect(returned).toEqual(['hello']));
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const c = h.connections.at(-1)!;
+    expect(c.calls.some((call) => call.method === 'turn/start')).toBe(false);
+    // Taken up and stopped later, a message is Codex's: nothing more comes back.
+    session.send({ text: 'next' });
+    await vi.waitFor(() =>
+      expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1),
+    );
+    await session.interrupt();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    expect(returned).toEqual(['hello']);
   });
 });
 
