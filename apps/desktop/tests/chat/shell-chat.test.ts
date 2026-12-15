@@ -177,7 +177,7 @@ describe('! commands in the chat', () => {
         s.handlers['shell.start'] = () => run();
       },
     });
-    env.app.settings.setActivityOpen(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Activity panel' }));
     const panel = await screen.findByRole('region', { name: 'Activity' });
     expect(within(panel).queryByText('1 running')).toBeNull();
     await userEvent.type(field(), '! sleep 60{Enter}');

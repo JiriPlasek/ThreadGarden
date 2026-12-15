@@ -75,8 +75,6 @@ test('the pictures', async ({ page }) => {
   const composer = page.getByRole('textbox', { name: 'Message' });
   // A chat that ran a command: the permission asked, allowed, the output shown.
   await (await chatRow(page, 'session-998')).click();
-  // The Activity panel is empty here; the pictures are better without it. Put back at the end.
-  await page.getByRole('button', { name: 'Activity panel' }).click();
   await expect(page.locator('[aria-label="Activity"]')).toBeHidden();
   await composer.fill('Please list the files, perm needed');
   await composer.press('Enter');
@@ -162,5 +160,4 @@ test('the pictures', async ({ page }) => {
   await expect(usage.getByRole('meter', { name: 'Weekly limit used' }).first()).toBeVisible();
   await shot(usage, 'usage');
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Activity panel' }).click();
 });

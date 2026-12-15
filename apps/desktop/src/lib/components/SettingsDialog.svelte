@@ -318,6 +318,22 @@
           hidden={selected !== c.id}
           class="focus-visible:ring-ring/50 relative min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 outline-none focus-visible:ring-2 focus-visible:ring-inset"
         >
+          {#if c.id === (isPhone ? 'phone' : 'agents')}
+            <div class="mb-4 grid gap-1 border-b pb-4 text-sm">
+              <label class="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  bind:checked={agentTeam}
+                  aria-describedby="agent-team-hint"
+                />
+                Claude and Codex together (experimental)
+              </label>
+              <p class="text-muted-foreground pl-6 text-xs" id="agent-team-hint">
+                On this device, show team controls in chats that support both agents. They can share
+                context and split work across files. Both accounts may incur usage.
+              </p>
+            </div>
+          {/if}
           {#if c.id === 'general'}
             <GeneralSettings bind:form />
             {#if isPhone}
@@ -361,22 +377,6 @@
             <AboutSettings />
           {:else if c.id === 'phone'}
             <PhoneSettings />
-          {/if}
-          {#if c.id === (isPhone ? 'phone' : 'agents')}
-            <div class="mt-4 grid gap-1 border-t pt-4 text-sm">
-              <label class="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  bind:checked={agentTeam}
-                  aria-describedby="agent-team-hint"
-                />
-                Claude and Codex together (experimental)
-              </label>
-              <p class="text-muted-foreground pl-6 text-xs" id="agent-team-hint">
-                On this device, show team controls in chats that support both agents. They can share
-                context and split work across files. Both accounts may incur usage.
-              </p>
-            </div>
           {/if}
         </div>
       {/each}

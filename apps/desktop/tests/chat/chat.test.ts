@@ -14,6 +14,52 @@ import { manyItems, text, tool, unknownItem, user } from './fixtures';
 const rows = (root: HTMLElement) => root.querySelectorAll('[data-row]');
 
 describe('message list', () => {
+  it('lets the reader inspect every grouped notification and the team handoff', async () => {
+    const notice = {
+      kind: 'system',
+      level: 'info',
+      text: 'Task completed: Codex agent turn ended',
+    } as const;
+    render(MessageList, {
+      items: [
+        user('u', '[Threadgarden] Review the previous work.'),
+        { ...notice, id: 'a' },
+        { ...notice, id: 'b' },
+        { ...notice, id: 'c' },
+      ],
+    });
+    await userEvent.click(await screen.findByText(/3 tasks completed/));
+    expect(screen.getAllByRole('note')).toHaveLength(3);
+    const handoff = screen.getByText(/Threadgarden handoff/);
+    expect(handoff.closest('details')?.open).toBe(false);
+    await userEvent.click(handoff);
+    expect(handoff.closest('details')?.open).toBe(true);
+    expect(screen.getByText(/Review the previous work/)).toBeTruthy();
+  });
+
+  it('keeps the original approval accessible inside a matching command', async () => {
+    const input = { command: 'pwd' };
+    render(MessageList, {
+      items: [
+        {
+          kind: 'permissionRequest',
+          id: 'p',
+          requestId: 'r',
+          variant: 'tool',
+          state: 'allowed',
+          suggestions: [],
+          toolName: 'Bash',
+          input,
+        },
+        tool('b', 'Bash', input),
+      ],
+    });
+    const cmd = await screen.findByRole('button', { name: /Allowed.*Bash.*pwd/ });
+    expect(cmd.getAttribute('aria-expanded')).toBe('false');
+    await userEvent.click(cmd);
+    expect(screen.getByRole('group', { name: /Permission request: Allowed/ })).toBeTruthy();
+  });
+
   it('explains that a Codex fork includes the selected turn reply', async () => {
     const fork = vi.fn();
     render(MessageList, {
@@ -405,7 +451,7 @@ describe('tool rows', () => {
     render(ToolCallRow, { item });
     const toggle = screen.getByRole('button', { name: /Bash.*npm test/ });
     expect(toggle.textContent).toContain('exit 1');
-    await userEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText(/output truncated/i)).toBeTruthy();
     expect(screen.getByText(/FAIL/)).toBeTruthy();
   });
@@ -577,15 +623,15 @@ describe('chat view', () => {
     });
     await app.chats.open('narrow');
     render(ChatView, { context, props: { ref: { machineId: LOCAL, sessionId: 'narrow' } } });
-    // Shown in full on a wide header; below 36rem a details icon carries both.
+    // Shown in full on a wide header; below 64rem a details icon carries both.
     const details = await screen.findByRole('img', { name: /^Account and version: / });
     expect(details.getAttribute('aria-label')).toBe(
       'Account and version: Claude Max subscription · claude 2.1.9',
     );
     expect(details.getAttribute('title')).toBe('Claude Max subscription · claude 2.1.9');
-    expect(details.getAttribute('class')).toContain('@xl:hidden');
+    expect(details.getAttribute('class')).toContain('@5xl:hidden');
     expect(screen.getByText('Claude Max subscription').getAttribute('class')).toContain(
-      '@max-xl:hidden',
+      '@max-5xl:hidden',
     );
   });
 

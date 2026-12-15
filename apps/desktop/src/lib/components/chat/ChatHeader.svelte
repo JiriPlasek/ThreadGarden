@@ -72,6 +72,7 @@
   let {
     chat,
     readOnly = false,
+    teamMode = false,
     activityOpen = false,
     onToggleActivity,
     filesOpen = false,
@@ -95,6 +96,7 @@
      */
     readOnly?: boolean;
     /** The Activity panel is shown. */
+    teamMode?: boolean;
     activityOpen?: boolean;
     onToggleActivity?: () => void;
     /** The Files panel is shown (in the Activity panel's place). */
@@ -680,40 +682,46 @@
       disabled={switching}
       onclick={switchAgent}
     >
-      <ProviderIcon {codex} decorative />
+      <ProviderIcon
+        {codex}
+        decorative
+        class={codex ? 'text-teal-800 dark:text-teal-300' : 'text-orange-800 dark:text-orange-300'}
+      />
       {waitingToSwitch ? 'Cancel switch' : agent}
       <ArrowRightLeftIcon class="size-3" aria-hidden="true" />
     </button>
   {/if}
-  <select
-    aria-label="Model"
-    class={selectClass}
-    disabled={!live || modelOptions.length === 0}
-    value={shownModel ?? ''}
-    onchange={change(chats.setModel, () => shownModel ?? '')}
-  >
-    {#if modelOptions.length === 0}
-      <option value="">Model</option>
-    {/if}
-    {#each modelOptions as o (o.value)}
-      <option value={o.value}>{labelled('Model', o.label)}</option>
-    {/each}
-  </select>
-  {#if effortOptions.length > 0}
+  {#if !teamMode}
     <select
-      aria-label="Effort"
+      aria-label="Model"
       class={selectClass}
-      disabled={!live}
-      value={header.effort ?? ''}
-      onchange={change(chats.setEffort, () => header.effort ?? '')}
+      disabled={!live || modelOptions.length === 0}
+      value={shownModel ?? ''}
+      onchange={change(chats.setModel, () => shownModel ?? '')}
     >
-      {#if !header.effort}
-        <option value="">{noEffortLabel}</option>
+      {#if modelOptions.length === 0}
+        <option value="">Model</option>
       {/if}
-      {#each effortOptions as o (o.value)}
-        <option value={o.value}>{labelled('Effort', o.label)}</option>
+      {#each modelOptions as o (o.value)}
+        <option value={o.value}>{labelled('Model', o.label)}</option>
       {/each}
     </select>
+    {#if effortOptions.length > 0}
+      <select
+        aria-label="Effort"
+        class={selectClass}
+        disabled={!live}
+        value={header.effort ?? ''}
+        onchange={change(chats.setEffort, () => header.effort ?? '')}
+      >
+        {#if !header.effort}
+          <option value="">{noEffortLabel}</option>
+        {/if}
+        {#each effortOptions as o (o.value)}
+          <option value={o.value}>{labelled('Effort', o.label)}</option>
+        {/each}
+      </select>
+    {/if}
   {/if}
   <select
     aria-label="Permission mode"
@@ -736,18 +744,18 @@
       role="group"
       aria-label="Chat view"
       title="Choose chat view"
-      class="inline-flex shrink-0 overflow-hidden rounded-md border text-xs"
+      class="inline-flex shrink-0 overflow-hidden rounded-md bg-muted/50 text-xs"
     >
       {#each VIEW_MODES as mode (mode)}
         <button
           type="button"
           aria-pressed={viewMode === mode}
-          class="px-2.5 py-1 font-medium transition-colors focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring {mode !==
+          class="rounded-md px-2 py-1 font-medium transition-colors focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring {mode !==
           'conversation'
-            ? 'border-l'
+            ? 'ml-0.5'
             : ''} {viewMode === mode
-            ? 'bg-accent text-accent-foreground'
-            : 'bg-background text-muted-foreground hover:bg-muted'}"
+            ? 'bg-accent text-link'
+            : 'text-muted-foreground hover:bg-muted'}"
           onclick={() => onViewModeChange?.(mode)}
           >{mode === 'conversation' ? 'Chat' : mode === 'concise' ? 'Turns' : 'Timeline'}</button
         >
@@ -847,11 +855,10 @@
           >
             <ActivityIcon />
             {#if !activityOpen && !readOnly && chat.running > 0}
-              <!-- Running tasks while the panel is hidden: the tab badge says how many. -->
               <span
-                class="absolute top-0.5 right-0.5 size-1.5 bg-working-600 dark:bg-working-400 rounded-full"
-                aria-hidden="true"
-              ></span>
+                class="absolute -top-1 -right-1 min-w-3.5 rounded-full bg-working-600 px-0.5 text-[0.625rem] text-white"
+                aria-hidden="true">{chat.running}</span
+              >
             {/if}
           </IconButton>
         {/if}
@@ -989,7 +996,7 @@
         {/if}
         {#if header.auth}
           <span
-            class="@max-xl:hidden"
+            class="@max-5xl:hidden"
             title={header.auth.kind === 'apiKey'
               ? 'API billing'
               : header.auth.kind === 'subscription'
@@ -998,12 +1005,12 @@
           >
         {/if}
         {#if header.claudeVersion}
-          <span class="@max-xl:hidden" title="Claude Code version"
+          <span class="@max-5xl:hidden" title="Claude Code version"
             >claude {header.claudeVersion}</span
           >
         {/if}
         {#if header.runtimeVersion && header.runtime === 'codex'}
-          <span class="@max-xl:hidden" title="Codex version recorded for this chat"
+          <span class="@max-5xl:hidden" title="Codex version recorded for this chat"
             >codex {header.runtimeVersion}</span
           >
         {/if}
@@ -1011,7 +1018,7 @@
           <!-- A narrow header hides the three above: their text is here, on hover and to screen readers. -->
           <span
             role="img"
-            class="inline-flex @xl:hidden"
+            class="inline-flex @5xl:hidden"
             aria-label="Account and version: {narrowDetails}"
             title={narrowDetails}
           >

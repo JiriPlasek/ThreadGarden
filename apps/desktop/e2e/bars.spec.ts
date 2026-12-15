@@ -166,8 +166,7 @@ for (const size of [
     const details = page.locator('#chat-panel header').getByRole('img', {
       name: /^Account and version: .*subscription · claude /,
     });
-    if (size.width === 1000) await expect(details).toBeVisible();
-    else await expect(details).toBeHidden();
+    await expect(details).toBeVisible();
     expect(await untidy(page)).toEqual([]);
     await lengthen(page);
     expect(await untidy(page)).toEqual([]);

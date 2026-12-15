@@ -920,12 +920,13 @@ export class WorkspacesState {
   setPanel = (
     chatKey: string,
     panel: SidePanel,
-    from?: { last: SidePanel; shown: readonly string[] },
+    from?: { last: SidePanel | ((key: string) => SidePanel); shown: readonly string[] },
   ): void => {
     for (const key of from?.shown ?? []) {
       if (key === chatKey) continue;
       const w = this.of(key);
-      if (w.panel === undefined) w.panel = from!.last;
+      if (w.panel === undefined)
+        w.panel = typeof from!.last === 'function' ? from!.last(key) : from!.last;
     }
     this.of(chatKey).panel = panel;
     this.scheduleSave();

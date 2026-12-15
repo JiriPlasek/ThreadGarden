@@ -58,6 +58,8 @@ describe('docked or a drawer', () => {
     expect(CHAT_READING_PX).toBe(360);
     expect(chatFloor(280)).toBe(360);
     expect(chatFloor(560)).toBe(560);
+    expect(chatFloor(280, 1.5)).toBe(540);
+    expect(chatFloor(280, 0.8)).toBe(360);
   });
 
   it('docks where the chat keeps its floor beside the narrowest panel', () => {

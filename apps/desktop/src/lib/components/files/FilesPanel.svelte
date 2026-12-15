@@ -688,6 +688,14 @@
   const sinceStart = $derived(files.changes?.sinceStart ?? null);
   const sinceFiles = $derived(recentFirst(sinceStart?.files ?? []));
 
+  // The paths can match even when the diff baselines differ. Keep both sources available.
+  const sameChanges = $derived.by(() => {
+    if (!edited.length || edited.length !== sinceFiles.length) return false;
+    const changes = new Map(edited.map((f) => [f.path, f.change]));
+    return sinceFiles.every((f) => changes.get(f.path) === f.change);
+  });
+  let showSince = $state(false);
+
   const MARKS = {
     modified: { letter: 'M', label: 'Edited', tone: 'text-amber-700 dark:text-amber-300' },
     added: { letter: 'A', label: 'New', tone: 'text-success-700 dark:text-success-400' },
@@ -993,8 +1001,22 @@
                 {@render changedList('edited', edited, 'edited')}
               {/if}
             {/snippet}
-            {@render section('edited', 'Edited in this chat', edited.length, editedBody)}
-            {#if sinceStart}
+            {#if sameChanges}
+              <label class="flex items-center gap-2 px-2 pt-2 text-xs text-muted-foreground">
+                Compare
+                <select
+                  class="min-w-0 flex-1 rounded-md border bg-background px-1 py-1 text-foreground"
+                  bind:value={showSince}
+                >
+                  <option value={false}>Chat edits</option>
+                  <option value={true}>Since start</option>
+                </select>
+              </label>
+            {/if}
+            {#if !sameChanges || !showSince}
+              {@render section('edited', 'Edited in this chat', edited.length, editedBody)}
+            {/if}
+            {#if sinceStart && (!sameChanges || showSince)}
               {#snippet sinceBody()}
                 {#if sinceFiles.length === 0}
                   <p class="text-muted-foreground px-3 pb-1 text-xs">No changes since then.</p>

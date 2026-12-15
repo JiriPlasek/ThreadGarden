@@ -18,7 +18,7 @@
   import ServerIcon from '@lucide/svelte/icons/server';
   import SquareIcon from '@lucide/svelte/icons/square';
   import XIcon from '@lucide/svelte/icons/x';
-  import { tick, untrack } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import { type Control } from '#lib/components/composer/commands.js';
   import type { SentMessage } from '#lib/components/composer/tags.js';
@@ -60,7 +60,8 @@
     machineNameOf,
     opensLocally,
   } from '#lib/state/machines.svelte.js';
-  import { chatKey, type ChatRef } from '#lib/state/refs.js';
+  import { listedTask } from './activity';
+  import { chatKey, parseChatKey, type ChatRef } from '#lib/state/refs.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import ActivityPanel from './ActivityPanel.svelte';
   import ChatTabRow from '#lib/components/files/ChatTabRow.svelte';
@@ -227,6 +228,7 @@
   );
   const teamSelected = $derived(settings.agentTeam && team !== undefined && team.mode !== 'solo');
   const teamRunning = $derived(team?.status.running === true);
+  let teamSettingsOpen = $state(false);
 
   $effect(() => {
     const current = team;
@@ -993,7 +995,7 @@
   let bodyWidth = $state(0);
   let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
   /** What the chat (or its groups side by side) keeps beside the docked panel. */
-  const chatMin = $derived(chatFloor(minSize(workspace.layout.root, 'width')));
+  const chatMin = $derived(chatFloor(minSize(workspace.layout.root, 'width'), settings.scale));
   /**
    * The panel docks where the chat keeps its floor beside it at its narrowest
    * (it shrinks to fit, `sidePanelMax`); else it is the drawer.
@@ -1019,8 +1021,22 @@
     if (timelineShown || conciseShown) chats.setView(sessionId, 'conversation');
     await tick();
   };
-  /** This chat's own panel; with none yet, the last choice. */
-  const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), settings.lastPanel));
+  const teamMode = $derived(
+    teamAvailable && !timelineShown && !conciseShown && (teamSelected || teamRunning),
+  );
+  // An explicit per-chat choice pins Activity, even when its task list is empty.
+  const defaultPanel = (key: string): Side => {
+    if (settings.lastPanel !== 'activity') return settings.lastPanel;
+    const target = parseChatKey(key);
+    const state = target && app.scopes.get(target.machineId)?.chats.get(target.sessionId);
+    return [state, state?.peer].some(
+      (owner) =>
+        owner && (owner.running || owner.tasks.some((t) => listedTask(owner.sessionId, t))),
+    )
+      ? 'activity'
+      : null;
+  };
+  const remembered = $derived<Side>(workspaces.panelOf(chatKey(ref), defaultPanel(chatKey(ref))));
   const sidePanel = $derived<Side>(
     chat?.loaded !== true
       ? null
@@ -1076,7 +1092,7 @@
     else {
       const next = remembered === which ? null : which;
       // The other chats on screen keep what they show.
-      workspaces.setPanel(chatKey(ref), next, { last: settings.lastPanel, shown: tabs.shown });
+      workspaces.setPanel(chatKey(ref), next, { last: defaultPanel, shown: tabs.shown });
       settings.setLastPanel(next);
     }
   };
@@ -1591,7 +1607,12 @@
       signOutOpen = true;
       return null;
     }
-    const label = CONTROL_LABELS[control];
+    const teamPicker = teamMode && (control === 'model' || control === 'effort');
+    if (teamPicker)
+      flushSync(() => {
+        teamSettingsOpen = true;
+      });
+    const label = teamPicker ? `${agentName} ${control}` : CONTROL_LABELS[control];
     const select = root?.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
     if (!select) {
       return control === 'effort'
@@ -1622,6 +1643,7 @@
       {chat}
       {readOnly}
       activityOpen={activityShown}
+      {teamMode}
       onToggleActivity={toggleActivity}
       filesOpen={filesShown}
       onToggleFiles={chat.loaded ? toggleFiles : undefined}
@@ -1765,6 +1787,7 @@
             onSignIn={signInOn ? () => (signInOpen = true) : undefined}
             requests={readOnly ? undefined : requests}
             requestsDocked={!readOnly}
+            dockedId={docked?.requestId}
             tasks={machineAway ? [] : chat.conversationTasks}
             {working}
             memory={conciseShown ? chat.conciseView : chat.view}
@@ -1996,6 +2019,7 @@
           {#if teamAvailable && !timelineShown && !conciseShown}
             {#if team && claude && codex && (settings.agentTeam || teamRunning)}
               <TeamControls
+                bind:expanded={teamSettingsOpen}
                 {readOnly}
                 choices={entry?.info?.capabilities.includes(TEAM_CHOICES_CAPABILITY) === true}
                 smart={entry?.info?.capabilities.includes(SMART_TEAM_CAPABILITY) === true}

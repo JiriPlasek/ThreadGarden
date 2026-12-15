@@ -9,6 +9,8 @@
   import LinkedText from './LinkedText.svelte';
   import SuggestionCard from './SuggestionCard.svelte';
   import SubagentGroup from './SubagentGroup.svelte';
+  import RequestCard from './RequestCard.svelte';
+  import type { RequestItem } from './requests';
   import ToolStatus from './ToolStatus.svelte';
 
   /**
@@ -16,13 +18,17 @@
    * its input and output (spec §6.4). Edits show diffs; Agent/Task calls group
    * the subagent's items under them.
    */
-  let { item, children = [] }: { item: ToolCallItem; children?: ChatItem[] } = $props();
+  let {
+    item,
+    approval,
+    children = [],
+  }: { item: ToolCallItem; approval?: RequestItem; children?: ChatItem[] } = $props();
 
   const files = chatFiles();
   /** Claude in Threadgarden: `suggest_open` / `suggest_diff` show as a card. */
   const suggestion = $derived(suggestionOf(item, (raw) => projectPath(raw, files?.cwd ?? '')));
 
-  let open = $state(false);
+  let open = $derived(item.status === 'error');
   const summary = $derived(summarize(item));
   const pairs = $derived(editDiffs(item));
   const input = $derived(
@@ -53,10 +59,13 @@
         aria-hidden="true"
       />
       <ToolStatus status={item.status} />
+      {#if approval}<span class="text-success-700 dark:text-success-400">Allowed</span>{/if}
       <span class="shrink-0 font-medium">{summary.verb}</span>
       {#if summary.target}
         <span class="text-muted-foreground min-w-0 truncate font-mono" title={summary.target}
-          >{summary.target}</span
+          >{['Edit', 'Read', 'Write', 'MultiEdit', 'NotebookEdit'].includes(item.name)
+            ? (projectPath(summary.target, files?.cwd ?? '') ?? summary.target)
+            : summary.target}</span
         >
       {/if}
       {#if summary.stats}
@@ -80,6 +89,7 @@
 
     {#if open}
       <div class="mt-1 mb-1.5 flex flex-col gap-1.5 pl-6">
+        {#if approval}<RequestCard item={approval} />{/if}
         {#if pairs}
           {#each pairs as pair, i (i)}
             <DiffView diff={pair.diff} />

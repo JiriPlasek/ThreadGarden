@@ -80,6 +80,7 @@
     onWithdraw,
     requests,
     requestsDocked = false,
+    dockedId,
     tasks = [],
     working = false,
     memory,
@@ -108,6 +109,7 @@
     requests?: RequestActions;
     /** Waiting requests are answered in the composer's place: the list shows a line for each. */
     requestsDocked?: boolean;
+    dockedId?: string;
     /** The chat's tasks: a subagent row shows its task's status (a background agent outlives its call). */
     tasks?: readonly ChatTask[];
     /** A turn of a chat Threadgarden runs is in progress (status `working`). */
@@ -161,9 +163,18 @@
   };
 
   /** Chat's rows; Turns builds its own from the main thread (`buildConciseRows`). */
-  const chatRows: Row[] = $derived(concise ? [] : buildRows(items));
+  // The active card is fixed below the transcript. Keep other pending requests in order.
+  const visibleItems = $derived(
+    dockedId
+      ? items.filter(
+          (it) =>
+            it.kind !== 'permissionRequest' || it.state !== 'pending' || it.requestId !== dockedId,
+        )
+      : items,
+  );
+  const chatRows: Row[] = $derived(concise ? [] : buildRows(visibleItems, providers));
   const contentRows: ConciseRow[] = $derived(
-    concise ? buildConciseRows(items, tasks, hasMore) : chatRows,
+    concise ? buildConciseRows(visibleItems, tasks, hasMore) : chatRows,
   );
 
   /**
@@ -603,7 +614,20 @@
         <ProviderIcon codex={provider === 'codex'} decorative /> To {agentNameOf(provider)}
       </div>
     {/if}
-    <ItemView item={row.item} children={row.children} />
+    {#if row.completions}
+      <details class="text-muted-foreground text-xs">
+        <summary class="hover:text-foreground cursor-pointer py-1"
+          >{row.completions.length} tasks completed · {row.item.kind === 'system'
+            ? row.item.text.replace(/^Task completed:? */, '')
+            : ''}</summary
+        >
+        {#each row.completions as notice (notice.id)}
+          <ItemView item={notice} />
+        {/each}
+      </details>
+    {:else}
+      <ItemView item={row.item} children={row.children} approval={row.approval} />
+    {/if}
   {:else if row.kind === 'unknownGroup'}
     <ItemBoundary item={row.items}><UnknownItem items={row.items} /></ItemBoundary>
   {:else}
@@ -635,6 +659,7 @@
       >
         {#each windowed as row, i (row.key)}
           <div
+            class:pt-3={row.kind === 'item' && row.item.kind === 'user'}
             data-row={row.key}
             data-top={offsets[range[0] + i]}
             data-flash={row.key === flashed || undefined}

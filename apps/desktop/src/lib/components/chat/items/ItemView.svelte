@@ -18,8 +18,14 @@
   let {
     item,
     children,
+    approval,
     nested = false,
-  }: { item: ChatItem; children?: ChatItem[]; nested?: boolean } = $props();
+  }: {
+    item: ChatItem;
+    approval?: Extract<ChatItem, { kind: 'permissionRequest' }>;
+    children?: ChatItem[];
+    nested?: boolean;
+  } = $props();
 
   const raw = $derived(item as unknown as { id?: unknown; kind?: unknown });
 </script>
@@ -33,7 +39,7 @@
     {:else if item.kind === 'thinking'}
       <Thinking {item} />
     {:else if item.kind === 'toolCall'}
-      <ToolCallRow {item} {children} />
+      <ToolCallRow {item} {children} {approval} />
     {:else if item.kind === 'todo'}
       <TodoList {item} />
     {:else if item.kind === 'permissionRequest'}

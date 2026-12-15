@@ -204,6 +204,8 @@ describe('activity panel', () => {
     });
     await waitFor(() => expect(app.chats.get(SID)?.peer?.ownedLive).toBe(true));
     const tabs = render(TabsBar, { context });
+    expect(panel()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Activity panel' }));
     expect(panel()!.textContent).toContain('No agents or background processes yet');
     server.push('chat.tasks', {
       sessionId: peer,
@@ -436,8 +438,10 @@ describe('activity panel', () => {
     expect(icon.getAttribute('title')).toContain('lucid');
   });
 
-  it('v1.3: shows on a chat that never had tasks too, with the empty state', async () => {
+  it('keeps an empty panel closed until explicitly opened', async () => {
     const { panel } = await renderChat();
+    expect(panel()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Activity panel' }));
     expect(panel()!.textContent).toContain('No agents or background processes yet');
     const toggle = screen.getByRole('button', { name: 'Activity panel' });
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
@@ -455,6 +459,8 @@ describe('activity panel', () => {
 
   it('history and external chats say activity is for chats running in Threadgarden', async () => {
     const { panel } = await renderChat({ status: 'history' });
+    expect(panel()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Activity panel' }));
     expect(panel()!.textContent).toContain(
       'Activity is available for chats running in Threadgarden',
     );
@@ -462,6 +468,8 @@ describe('activity panel', () => {
 
   it('an external chat says so too', async () => {
     const { panel } = await renderChat({ status: 'working', external: true });
+    expect(panel()).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Activity panel' }));
     expect(panel()!.textContent).toContain(
       'Activity is available for chats running in Threadgarden',
     );
@@ -541,7 +549,7 @@ describe('activity panel', () => {
   });
 
   it("the toggle is this chat's own, and is remembered as the last choice", async () => {
-    const { server, app, view, panel, context } = await renderChat();
+    const { server, app, view, panel, context } = await renderChat({ tasks: [shell()] });
     await app.settings.restoreActivity();
     const toggle = screen.getByRole('button', { name: 'Activity panel' });
     await userEvent.click(toggle);

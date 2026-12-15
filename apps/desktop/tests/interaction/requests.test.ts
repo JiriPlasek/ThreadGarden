@@ -290,7 +290,7 @@ describe('a waiting request takes the composer’s place', () => {
   const composerHidden = (): boolean =>
     screen.queryByRole('textbox', { name: /^message$/i }) === null;
 
-  it('docks the card at the bottom, leaves a line in the list, and gives the composer back', async () => {
+  it('docks the card at the bottom, avoids a second waiting banner, and gives the composer back', async () => {
     const { server, composer, view } = await renderChat({ status: 'working' });
     await userEvent.type(composer(), 'my draft');
     pushItems(server, 2, [bashRequest()]);
@@ -302,8 +302,7 @@ describe('a waiting request takes the composer’s place', () => {
     });
     expect(within(docked).getByRole('group', { name: /permission request/i })).toBeTruthy();
     expect(composerHidden()).toBe(true);
-    // Where Claude asked, one line.
-    expect(screen.getByText('Waiting for your answer below')).toBeTruthy();
+    expect(screen.queryByText('Waiting for your answer below')).toBeNull();
 
     await userEvent.click(within(docked).getByRole('button', { name: /^allow$/i }));
     await waitFor(() => expect(server.calls('chat.respond')).toHaveLength(1));

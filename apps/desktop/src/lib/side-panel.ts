@@ -30,7 +30,8 @@ export type SidePanelRoom = {
 export const CHAT_READING_PX = 360;
 
 /** What the chat keeps beside a docked panel: its groups' minimum, never under the reading floor. */
-export const chatFloor = (groupsMin: number): number => Math.max(groupsMin, CHAT_READING_PX);
+export const chatFloor = (groupsMin: number, scale = 1): number =>
+  Math.max(groupsMin, Math.round(CHAT_READING_PX * Math.max(1, scale)));
 
 /**
  * The panel is a drawer over the chat: on the phone, and where even at its

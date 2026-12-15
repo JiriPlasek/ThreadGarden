@@ -170,7 +170,7 @@
     <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h2 id="analytics-heading" class="text-lg font-semibold tracking-tight">Analytics</h2>
       <p class="text-muted-foreground text-sm">
-        {rangeText}{projectName ? ` · ${projectName}` : ' · All projects'}
+        <span class="sr-only">{rangeText}</span>{projectName ? projectName : 'All projects'}
       </p>
     </header>
 

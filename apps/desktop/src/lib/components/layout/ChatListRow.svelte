@@ -111,13 +111,15 @@
           checked && cursor && 'ring-primary ring-2',
           cursor && !selected && 'ring-ring ring-1 ring-inset',
           active &&
-            'before:bg-primary before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full',
+            'before:bg-link before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full',
         )}
         onclick={(e) => onOpen(chat, e)}
       >
-        <div class="flex min-w-0 items-center gap-2">
+        <div class="flex min-w-0 items-center gap-1.5">
           <StatusIcon status={chat.status} raw={rawStatus(chat)} unread={chat.unread} />
-          <span class="min-w-0 truncate text-[0.8125rem] leading-5 font-medium">{chat.title}</span>
+          <span title={chat.title} class="min-w-0 truncate text-[0.8125rem] leading-5 font-medium"
+            >{chat.title}</span
+          >
           {#if chat.pinned}
             <PinIcon class="text-muted-foreground size-3.5 shrink-0" aria-label="Pinned" />
           {/if}
@@ -134,7 +136,7 @@
           {/if}
           <span
             class={cn(
-              'text-muted-foreground inline-flex shrink-0 items-center gap-1 text-[0.6875rem] tabular-nums',
+              'text-muted-foreground inline-flex shrink-0 items-center gap-1 text-[0.625rem] tabular-nums',
               running === 0 && scheduled.length === 0 && 'ml-auto',
             )}
           >

@@ -41,6 +41,12 @@ test('a paired chat takes turns with both agents, then switches back with both r
     await expect(second).toBeVisible();
     await expect(mode).toBeVisible();
     await mode.selectOption('smart');
+    await expect(team.getByRole('button', { name: 'Team settings' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    await expect(team.getByRole('combobox', { name: 'Codex model' })).toHaveCount(0);
+    await expect(page.locator('[role="option"][data-active] [data-provider]')).toHaveCount(2);
     await composer.fill('Split the implementation and tests.');
     await composer.press('Enter');
     await expect(page.getByText('Claude completed its team turn.', { exact: true })).toHaveCount(2);
@@ -55,6 +61,7 @@ test('a paired chat takes turns with both agents, then switches back with both r
     await expect(reply).toBeVisible();
     await expect(second).toBeVisible();
     await mode.selectOption('both');
+    await team.getByRole('button', { name: 'Team settings' }).click();
     const model = team.getByRole('combobox', { name: 'Codex model' });
     const effort = team.getByRole('combobox', { name: 'Codex effort' });
     await model.selectOption('codex:fast');
