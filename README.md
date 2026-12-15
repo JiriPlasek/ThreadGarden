@@ -57,6 +57,18 @@ You need Claude Code installed and signed in, or an Anthropic API key set in Set
 
 To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Dictate a message on desktop
+
+Click the microphone beside **Attach images**, allow microphone access if prompted, and speak. Click **Stop dictation** to insert the transcript into your draft. Recording stops automatically after two minutes. Press **Esc** to discard dictation. Review the text before sending.
+
+Set up [whisper.cpp](https://github.com/ggml-org/whisper.cpp#quick-start) once on the computer running the desktop app, even for chats on remote machines.
+
+1. Install `whisper-cli` on your `PATH`, or set `THREADGARDEN_WHISPER_CLI` to the executable’s absolute path.
+2. Download a [multilingual model](https://huggingface.co/ggerganov/whisper.cpp/tree/main) such as `ggml-base.bin` and set `THREADGARDEN_WHISPER_MODEL` to its absolute path.
+3. Quit Threadgarden from the tray and relaunch it with those environment variables set.
+
+Threadgarden pipes the recording directly to local Whisper. The resulting text follows the same draft-saving and sending rules as typed text.
+
 ## Connect an Ubuntu machine
 
 The other PC needs Ubuntu 22.04 or newer on x64, on your home network. Replace the `<placeholders>`. The [full guide](docs/remote-machines.md) has explanations and troubleshooting, plus [power control](docs/remote-machines.md#4-power-control) and reaching it from outside home with a VPN.

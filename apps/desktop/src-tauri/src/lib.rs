@@ -10,6 +10,8 @@
 #[cfg(any(target_os = "android", test))]
 pub mod android;
 #[cfg(desktop)]
+mod dictation;
+#[cfg(desktop)]
 pub mod discovery;
 #[cfg(desktop)]
 pub mod dropped;
@@ -198,6 +200,22 @@ fn app_quit_heard(app: AppHandle, id: u64, ask: bool) {
     tray::quit_heard(&app, id, ask);
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn check_dictation() -> Result<(), String> {
+    dictation::check()
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn transcribe_audio(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(pcm) = request.body() else {
+        return Err("Expected microphone audio".into());
+    };
+    let pcm = pcm.clone();
+    blocking(move || dictation::transcribe(pcm)).await
+}
+
 /// An image from the latest file drop on the window, for the composer (ruling R24).
 #[cfg(desktop)]
 #[tauri::command]
@@ -273,6 +291,17 @@ pub fn run() {
         .plugin(navigation::guard());
     #[cfg(desktop)]
     let builder = builder
+        .on_permission_request(|webview, kind| {
+            use tauri::webview::{PermissionKind, PermissionResponse};
+            // WebKitGTK otherwise denies microphone requests without prompting.
+            if cfg!(target_os = "linux")
+                && matches!(kind, PermissionKind::Microphone)
+                && webview.label() == "main"
+            {
+                return PermissionResponse::Allow;
+            }
+            PermissionResponse::Default
+        })
         .plugin(tauri_plugin_autostart::Builder::new().build())
         // Self-update from GitHub Releases, verified against the bundled public key.
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -295,11 +324,22 @@ pub fn run() {
             app_quit_heard,
             set_tray_needs_you,
             read_dropped_image,
+            check_dictation,
+            transcribe_audio,
             install_kind,
             open_project_file,
             reveal_project_item,
         ])
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                window.with_webview(|webview| {
+                    use webkit2gtk::{SettingsExt, WebViewExt};
+                    if let Some(settings) = webview.inner().settings() {
+                        settings.set_enable_media_stream(true);
+                    }
+                })?;
+            }
             tray::create(app.handle())?;
             // Start (or find) the service while the webview loads; the UI's
             // `service_connection` then waits for this attempt or repeats it.

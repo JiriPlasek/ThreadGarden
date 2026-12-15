@@ -471,3 +471,10 @@ export const updater: Updater = {
   },
   installKind: async () => (desktopTauri ? invoke<InstallKind>('install_kind') : 'unsupported'),
 };
+
+/** Mono signed 16-bit PCM at 16 kHz, sent only to the local desktop shell. */
+export const dictation = {
+  available: desktopTauri,
+  check: () => invoke<void>('check_dictation'),
+  transcribe: (pcm: Uint8Array) => invoke<string>('transcribe_audio', pcm),
+};
