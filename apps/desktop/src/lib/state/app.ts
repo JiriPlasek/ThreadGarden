@@ -69,8 +69,8 @@ const wire = (): void => {
   agents.init(client, { machineId: () => localScope.machineId });
   lifecycle.init(client, agents, connection, connectTo);
   usage.init(client);
-  // Analytics reads This PC's history: the phone has none.
-  if (!isPhone) analytics.init(client);
+  // The desktop combines usage on connected machines. Topic sorting stays local.
+  if (!isPhone) analytics.init(client, machines);
   // Notifications: a watcher per machine (the scopes below), one tray badge (the sum).
   startAttention({ scopes, machines, settings, tabs, places, power });
   // The window's title names the chat in front (the phone has no window title).

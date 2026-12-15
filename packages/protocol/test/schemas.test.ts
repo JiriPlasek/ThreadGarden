@@ -859,6 +859,8 @@ describe('protocol schemas', () => {
       const p = methods['analytics.get'].params;
       expect(p.parse({ range: '30d' })).toEqual({ range: '30d' });
       expect(p.parse({ range: 'all', projectId: '/w/a' }).projectId).toBe('/w/a');
+      expect(p.parse({ range: '7d', detailed: true }).detailed).toBe(true);
+      expect(p.safeParse({ range: '7d', detailed: 'yes' }).success).toBe(false);
       expect(p.safeParse({ range: '14d' }).success).toBe(false);
       expect(p.safeParse({}).success).toBe(false);
     });
@@ -870,6 +872,45 @@ describe('protocol schemas', () => {
       expect(r.safeParse(empty).success).toBe(true);
       expect(r.safeParse({ ...sample, bucket: 'month' }).success).toBe(false);
       expect(r.safeParse({ ...sample, pending: -1 }).success).toBe(false);
+    });
+
+    it('accepts optional cross-machine analytics and validates counts and runtime names', () => {
+      const { result } = methods['analytics.get'];
+      const usage = { messages: 9, tokens: 1215, outputTokens: 1200, costUsd: null };
+      const chat = {
+        ...usage,
+        sessionId: 's',
+        title: 'Update the indexer',
+        projectId: '/w/a',
+        projectName: 'a',
+        runtime: 'codex',
+        userMessages: 3,
+        assistantMessages: 6,
+        toolCalls: 3,
+        topTool: { name: 'Read', calls: 3 },
+        activeDays: 1,
+        lastAt: null,
+      };
+      const details = {
+        activeDays: ['2026-10-31'],
+        runtimes: [{ ...usage, chats: 1, runtime: 'codex' }],
+        projects: [{ ...usage, chats: 1, projectId: '/w/a', name: 'a' }],
+        chats: [chat],
+        chatsTruncated: false,
+        modelDays: [{ day: '2026-10-31', model: 'unknown', output: 1200, costUsd: null }],
+        tools: sample.tools,
+        agents: [],
+        topics: sample.topics,
+        titles: 1,
+        truncated: false,
+      };
+      expect(result.parse(sample)).not.toHaveProperty('details');
+      expect(result.parse({ ...sample, details }).details).toEqual(details);
+      for (const patch of [{ runtime: 'other' }, { userMessages: -1 }, { costUsd: -2 }])
+        expect(
+          result.safeParse({ ...sample, details: { ...details, chats: [{ ...chat, ...patch }] } })
+            .success,
+        ).toBe(false);
     });
 
     it('analytics.get costs are dollars, never negative, null for an unpriced model', () => {

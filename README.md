@@ -47,7 +47,8 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 - **Power:** turn a remote machine on and off through a Tasmota smart plug.
 - **Away machines:** read an off machine's chats from a local copy; a reply waits and goes out once it's on.
 - **Android app:** every machine's chats on the phone, with an alert as soon as a chat needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md).
-- Analytics, a quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura, with matching code colours (Settings → Appearance).
+- **Analytics** combines online machines or focuses on a machine and project. Compare Claude and Codex, check plan limits and projected time remaining, and open chats with unusually high estimated costs or repeated tool calls.
+- A quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura, with matching code colours (Settings → Appearance).
 
 ## Install
 
