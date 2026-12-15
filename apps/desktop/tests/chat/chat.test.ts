@@ -562,6 +562,46 @@ describe('chat view', () => {
     expect(el.querySelector('strong')?.textContent).toBe('streaming');
   });
 
+  it('a tool row keeps the open state the user chose while the chat streams', async () => {
+    const { server, app, context } = await streamingSetup();
+    await app.chats.open('s');
+    render(ChatView, { context, props: { ref: { machineId: LOCAL, sessionId: 's' } } });
+    await waitFor(() => expect(screen.getByText(/Hel/)).toBeTruthy());
+
+    server.push('chat.items', {
+      sessionId: 's',
+      seq: 2,
+      items: [
+        tool('t1', 'Bash', { command: 'npm test' }, { status: 'running' }),
+        tool('t2', 'Bash', { command: 'npm run lint' }, { status: 'error', resultText: 'bad' }),
+      ],
+    });
+    const passing = await screen.findByRole('button', { name: /Bash.*npm test/ });
+    const failing = screen.getByRole('button', { name: /Bash.*npm run lint/ });
+    expect(passing.getAttribute('aria-expanded')).toBe('false');
+    expect(failing.getAttribute('aria-expanded')).toBe('true');
+    await userEvent.click(passing);
+    await userEvent.click(failing);
+    expect(passing.getAttribute('aria-expanded')).toBe('true');
+    expect(failing.getAttribute('aria-expanded')).toBe('false');
+
+    server.push('chat.items', {
+      sessionId: 's',
+      seq: 3,
+      items: [
+        tool('t1', 'Bash', { command: 'npm test' }, { status: 'ok', resultText: 'pass' }),
+        text('s2', 'Tests pass.'),
+      ],
+    });
+    await screen.findByText('Tests pass.');
+    expect(
+      screen.getByRole('button', { name: /Bash.*npm test/ }).getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(
+      screen.getByRole('button', { name: /Bash.*npm run lint/ }).getAttribute('aria-expanded'),
+    ).toBe('false');
+  });
+
   it('an idle chat whose cache ran out says the next message re-reads it; no cost in the header', async () => {
     const { app, context } = await setup((server) => {
       server.handlers['chat.open'] = (p) => ({

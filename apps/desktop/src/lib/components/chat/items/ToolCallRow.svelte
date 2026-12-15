@@ -28,7 +28,9 @@
   /** Claude in Threadgarden: `suggest_open` / `suggest_diff` show as a card. */
   const suggestion = $derived(suggestionOf(item, (raw) => projectPath(raw, files?.cwd ?? '')));
 
-  let open = $derived(item.status === 'error');
+  /** The user's own toggle; until they click, a failed call starts open. */
+  let toggled = $state<boolean | undefined>();
+  const open = $derived(toggled ?? item.status === 'error');
   const summary = $derived(summarize(item));
   const pairs = $derived(editDiffs(item));
   const input = $derived(
@@ -52,7 +54,7 @@
       type="button"
       class="hover:bg-muted/60 flex w-full max-w-full min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left"
       aria-expanded={open}
-      onclick={() => (open = !open)}
+      onclick={() => (toggled = !open)}
     >
       <ChevronRightIcon
         class="text-muted-foreground size-4 shrink-0 transition-transform {open ? 'rotate-90' : ''}"
