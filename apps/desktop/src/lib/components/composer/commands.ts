@@ -6,14 +6,38 @@
  * as supported (`chat.commands`) always wins over this table.
  * Source: Claude Code's command reference (code.claude.com/docs/en/commands).
  */
+import type { CodexCatalogKind } from '@threadgarden/protocol';
 import type { SlashCommand } from '#lib/state/interaction.svelte.js';
 
-/** The chat header pickers a command can open. */
-export type Control = 'model' | 'effort' | 'permissionMode' | 'mcp' | 'login' | 'logout';
+/** Actions handled by the chat or the new-chat dialog. */
+export type Control =
+  | 'model'
+  | 'effort'
+  | 'permissionMode'
+  | CodexCatalogKind
+  | 'login'
+  | 'logout'
+  | 'plan'
+  | 'goal'
+  | 'diff'
+  | 'activity'
+  | 'status'
+  | 'usage'
+  | 'fork'
+  | 'rename'
+  | 'new'
+  | 'resume'
+  | 'pwd'
+  | 'copy'
+  | 'archive';
 
 export type MenuCommand = SlashCommand & {
   /** Opens a Threadgarden control instead of being sent. */
   control?: Control;
+  /** A Codex skill has its own namespace, even if a command has the same name. */
+  prefix?: '$';
+  /** Editable text for commands that prepare a prompt or open a picker. */
+  insert?: string;
   /** Not available in Threadgarden; the reason shown. */
   unavailable?: string;
 };
@@ -97,41 +121,20 @@ export const LOCAL_COMMANDS: readonly MenuCommand[] = [
   })),
 ];
 
-const tableFor = (claude: boolean): readonly MenuCommand[] =>
-  claude
-    ? LOCAL_COMMANDS
-    : LOCAL_COMMANDS.map((c) =>
-        c.control === 'login' || c.control === 'logout'
-          ? { ...c, description: c.description.replace('Claude', 'Codex') }
-          : c,
-      );
-
-/** Whether Threadgarden takes `name` over from the SDK in this chat. */
-const alwaysLocal = (name: string, claude: boolean): boolean =>
-  ALWAYS_LOCAL.includes(name) && tableFor(claude).some((c) => c.name === name);
-
-/**
- * The menu: what the SDK reports first, then table entries it does not report.
- */
-export const menuCommands = (reported: readonly SlashCommand[], claude = true): MenuCommand[] => {
-  const shown = reported.filter((c) => !alwaysLocal(c.name, claude));
+// Claude Code reports its own supported commands. Codex has a separate catalog.
+export const menuCommands = (reported: readonly SlashCommand[]): MenuCommand[] => {
+  const shown = reported.filter((c) => !ALWAYS_LOCAL.includes(c.name));
   const known = new Set(shown.map((c) => c.name));
-  return [...shown, ...tableFor(claude).filter((c) => !known.has(c.name))];
+  return [...shown, ...LOCAL_COMMANDS.filter((c) => !known.has(c.name))];
 };
 
-/**
- * How a message that starts with `/name` is handled locally: the table entry
- * when the SDK does not report `name` (or always, for `ALWAYS_LOCAL`), else null (send it).
- */
 export const localCommand = (
   text: string,
   reported: readonly SlashCommand[],
-  claude = true,
 ): MenuCommand | null => {
   const name = /^\/([^\s/]+)/.exec(text.trim())?.[1];
-  if (!name) return null;
-  if (!alwaysLocal(name, claude) && reported.some((c) => c.name === name)) return null;
-  return tableFor(claude).find((c) => c.name === name) ?? null;
+  if (!name || (!ALWAYS_LOCAL.includes(name) && reported.some((c) => c.name === name))) return null;
+  return LOCAL_COMMANDS.find((c) => c.name === name) ?? null;
 };
 
 export const unavailableNotice = (c: MenuCommand): string =>

@@ -471,7 +471,7 @@ describe('/mcp', () => {
   it('/mcp in a Codex chat says why', async () => {
     const env = await renderMcpChat({ sessionId: 'codex-1' });
     await userEvent.type(field(), '/mcp{Escape}{Enter}');
-    expect(await screen.findByText('MCP servers are for Claude chats.')).toBeTruthy();
+    expect(await screen.findByText(/\/mcp is unavailable.*Codex CLI/)).toBeTruthy();
     expect(screen.queryByText('MCP servers (this chat)')).toBeNull();
     expect(env.server.calls('chat.send')).toHaveLength(0);
   });

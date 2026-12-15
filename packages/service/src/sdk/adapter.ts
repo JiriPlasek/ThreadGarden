@@ -16,9 +16,16 @@ import type {
   SDKUserMessage,
   SessionMessage,
   SessionStore,
-  SlashCommand,
+  SlashCommand as ClaudeSlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { Settings, ChatHeaderInfo } from '@threadgarden/protocol';
+import type {
+  Settings,
+  ChatHeaderInfo,
+  CodexGoalAction,
+  CodexGoalResult,
+  CodexCatalogKind,
+  CodexCatalogResult,
+} from '@threadgarden/protocol';
 import type { ExternalSession } from '../external/poller.js';
 import type { ThreadgardenContext } from '../chat/tg-tools.js';
 
@@ -42,8 +49,10 @@ export type {
   SessionMessage,
   SessionStore,
   SessionStoreEntry,
-  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
+
+/** Codex identifies its native skills directly. Claude reports them separately at init. */
+export type SlashCommand = ClaudeSlashCommand & { skill?: string };
 
 /** Reasoning labels are provider-owned (Codex also offers none/minimal and future levels). */
 export type Effort = string;
@@ -200,7 +209,8 @@ export interface LoginControls {
 export interface AgentSession {
   /** Single-consumer stream of everything the SDK emits; ends when the session ends. */
   readonly messages: AsyncIterable<SDKMessage>;
-  send(m: SDKUserMessage): void;
+  /** Queued messages have not joined the transcript yet and can be returned on Stop. */
+  send(m: SDKUserMessage, queued?: boolean): void;
   /**
    * Stops the running turn and cancels every message still queued, as the
    * terminal's Esc does: each gets a `cancelled` `command_lifecycle` frame.
@@ -218,6 +228,9 @@ export interface AgentSession {
   setPermissionMode(m: PermissionMode): Promise<void>;
   /** Runtimes with a native reasoning control (Codex) use it instead of Claude's `/effort`. */
   setEffort?(effort: Effort): Promise<void>;
+  /** Explicit goal commands on this live thread, separate from chat input. */
+  codexGoal?(action: CodexGoalAction): Promise<CodexGoalResult>;
+  codexCatalog?(kind: CodexCatalogKind): Promise<CodexCatalogResult>;
   /** Effective runtime effort (see `EffortReading`). */
   getEffort?(): Promise<EffortReading>;
   /** Stops one task (SDK `Query.stopTask`); its `stopped` task_notification follows in `messages`. */

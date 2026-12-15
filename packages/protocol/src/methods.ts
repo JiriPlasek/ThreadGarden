@@ -33,6 +33,8 @@ import {
   McpStateSchema,
 } from './mcp.js';
 import { CodexAccountSchema, CodexChallengeSchema } from './codex-login.js';
+import { CodexGoalParamsSchema, CodexGoalResultSchema } from './codex-goal.js';
+import { CodexCatalogParamsSchema, CodexCatalogResultSchema } from './codex-catalog.js';
 import { ClaudeAccountSchema } from './claude-login.js';
 import {
   BaselineSourceSchema,
@@ -460,6 +462,8 @@ export const methods = {
     }),
     empty,
   ),
+  'codex.goal': def(CodexGoalParamsSchema, CodexGoalResultSchema),
+  'codex.catalog': def(CodexCatalogParamsSchema, CodexCatalogResultSchema),
   'chat.fork': def(
     z.object({ sessionId: z.string(), upToItemId: z.string() }),
     z.object({ sessionId: z.string() }),

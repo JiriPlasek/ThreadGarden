@@ -509,6 +509,9 @@ pub const REFUSED: &[&str] = &[
     "codex.signInStatus",
     "codex.signInCancel",
     "codex.signOut",
+    // The phone asks the Codex chat's own machine for these controls.
+    "codex.catalog",
+    "codex.goal",
     // The desktop's plug setup dialog (finding and naming a plug): the phone takes typed details.
     "power.probe",
     "power.pairPlug",

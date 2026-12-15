@@ -52,6 +52,10 @@ import {
   type ChatPermissionMode,
   type ChatStatus,
   type ChatTask,
+  type CodexGoalAction,
+  type CodexGoalResult,
+  type CodexCatalogKind,
+  type CodexCatalogResult,
   withoutTeamInstructions,
   type EventMsg,
   type PromptSuggestion,
@@ -894,7 +898,7 @@ export class LiveSession {
     if (sentImages && numbers.length > 0 && numbers.length === images.length) {
       this.guard('sentImages.set', () => sentImages.set(this.id, uuid, numbers));
     }
-    session.send(toUserMessage(input, uuid));
+    session.send(toUserMessage(input, uuid), queued);
     this.capEffortWait(queued);
     onSubmitted?.(); // the message is with Claude; what follows is only our bookkeeping
     this.promptSuggestion = null;
@@ -1168,6 +1172,38 @@ export class LiveSession {
   /** Models the running process offers (`supportedModels()`). */
   supportedModels(): Promise<ModelInfo[]> {
     return this.requireLive().supportedModels();
+  }
+
+  async codexCatalog(kind: CodexCatalogKind): Promise<CodexCatalogResult> {
+    const session = this.requireLive();
+    if (!session.codexCatalog)
+      throw new ServiceError(
+        'CODEX_CATALOG_UNSUPPORTED',
+        'This runtime does not list Codex integrations.',
+      );
+    try {
+      return await session.codexCatalog(kind);
+    } catch {
+      // Catalog errors may include a configured endpoint, command line or path.
+      throw new ServiceError(
+        'CODEX_CATALOG_FAILED',
+        'Codex could not load this list. Check the installed CLI version and try again.',
+      );
+    }
+  }
+
+  async codexGoal(action: CodexGoalAction): Promise<CodexGoalResult> {
+    const session = this.requireLive();
+    if (!session.codexGoal)
+      throw new ServiceError(
+        'CODEX_GOAL_UNSUPPORTED',
+        'This runtime does not support Codex goals.',
+      );
+    try {
+      return await session.codexGoal(action);
+    } catch (error) {
+      throw new ServiceError('CODEX_GOAL_FAILED', errorText(error));
+    }
   }
 
   /** The id of the item rendering SDK message `uuid` in this process, if seen. */

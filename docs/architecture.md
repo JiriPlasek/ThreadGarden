@@ -3575,20 +3575,40 @@ Decisions made during the build that change behaviour described in the design:
   (relative to the chat's folder when inside it, else the quoted absolute
   path). Pasted text that is an absolute path inside the chat's folder becomes
   an `@` mention.
-- **Terminal-only slash commands** (§6.4). `/model`, `/permissions` and
+- **Claude Code slash commands** (§6.4). `/model`, `/permissions` and
   `/effort` open the matching header picker. A fixed list of other
   terminal-only commands (`/config`, `/login`, `/logout`, `/doctor`, `/vim`,
   `/terminal-setup`, `/ide`, `/resume`, `/exit`, `/theme`, `/status-line`, …)
   is shown greyed out with a reason and never sent as text. The list needs
   upkeep as Claude Code changes.
+- **Codex slash commands** (§6.4). The composer combines session-scoped
+  `chat.commands` with Threadgarden controls. A folder lookup belongs to Claude.
+  `/compact` is available in existing Codex chats even during discovery.
+  `/review` starts an inline review of local changes, a base branch, a commit
+  or a custom request. The `codex-review` capability also enables it as the
+  first message. Compaction and review wait behind a running turn.
+  `/plan` switches permission mode before sending an optional prompt.
+  `/status`, `/diff`, `/fork`, `/new`, account commands and other shortcuts use
+  the app's own controls. `/init` and `/recap` prepare editable prompts.
+  Known [CLI-only commands](https://developers.openai.com/codex/cli/slash-commands/)
+  show guidance when searched. Other text, including absolute paths, stays text.
+- **Live Codex controls.** In an unpaired solo chat, machines advertising
+  `codex-goal` support `/goal` to inspect, edit, set, pause, resume or clear the
+  thread goal. These operations go directly to the app-server through
+  `codex.goal`. Setting or resuming a goal can start work immediately. Pausing
+  or clearing lets the current turn finish. Use Stop to interrupt it.
+  With `codex-catalog`, `/mcp`, `/apps`, `/plugins` and `/hooks` show searchable,
+  read-only lists. The service returns bounded display metadata through
+  `codex.catalog`. Both methods require a live chat.
 - **Skills button.** Next to Attach images, the composer lists the chat's
   skills with their descriptions (`SkillsButton.svelte`, `composer/skills.ts`)
-  and puts the one picked in front of the message as `/name `, unsent. What was
+  and puts the one picked in front of the message, unsent. Claude uses
+  `/name ` and Codex uses `$name `. What was
   typed stays as its arguments; a skill already in front gives way. It reads
   the same `chat.commands` as the `/` menu, so it works for any machine and on
   the phone. Each command there carries `skill`: its full name
   (`plugin:skill`), `null` for a command that isn't a skill, absent when that
-  isn't known. The service takes it from the `skills` of the session's
+  isn't known. For Claude the service takes it from the `skills` of the session's
   `system/init`, matched by name or alias (2.1.335 lists `/pdf` as
   `anthropic-skills:pdf`). The SDK's `builtin` can't tell: bundled skills
   (`/simplify`) have it, and so does `/model`. `init` comes only with a
@@ -3598,8 +3618,12 @@ Decisions made during the build that change behaviour described in the design:
   starts or ends and when the machine connects. Opening the list asks for a fresh
   one. Skills are grouped only by what their full name has before the colon.
   The button is off while the box holds a `!` command, and works in a
-  scheduled message being edited. Codex reports no skills, so its chats have
-  no button.
+  scheduled message being edited.
+  Live solo Codex chats list enabled skills for the working directory via
+  `skills/list`. Both the slash menu and the `$` picker insert `$name `. The
+  service resolves a leading skill name to its native path on the machine
+  for a new turn or a steer. If lookup fails the typed text goes through
+  unchanged. A `skills/changed` event invalidates the lookup.
 - **Effort** is set with `/effort <level>`, as in the terminal, so Claude Code
   also saves the pick as the model's default and it outlives a restart, an
   update, a fork or a move. The command waits behind the running turn,

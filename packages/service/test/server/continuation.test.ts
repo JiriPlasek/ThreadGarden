@@ -362,6 +362,21 @@ it('syncs only the new turns when an ended peer reopens with different history I
   expect(second).not.toContain('callback loses returnUrl');
 });
 
+it('refuses goal controls even on the active Codex side of a paired chat', async () => {
+  const adapter = readyAdapter();
+  const source = randomUUID();
+  const target = 'codex-' + randomUUID();
+  history(adapter, source);
+  await start(adapter);
+  await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+  const goal = vi.fn(async () => ({ goal: null }));
+  Object.assign(adapter.lastSession(), { codexGoal: goal });
+  expect((await call('codex.goal', { sessionId: target, action: 'clear' })).error?.code).toBe(
+    'INVALID_PARAMS',
+  );
+  expect(goal).not.toHaveBeenCalled();
+});
+
 it('does not pair a chat to an unrelated existing session', async () => {
   const adapter = readyAdapter();
   const source = randomUUID();

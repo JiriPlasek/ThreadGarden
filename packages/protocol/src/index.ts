@@ -25,6 +25,8 @@ export * from './files.js';
 export * from './git.js';
 export * from './claude-login.js';
 export * from './codex-login.js';
+export * from './codex-goal.js';
+export * from './codex-catalog.js';
 export * from './continuation.js';
 export * from './titles.js';
 export * from './methods.js';

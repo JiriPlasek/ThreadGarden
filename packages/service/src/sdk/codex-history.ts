@@ -320,12 +320,33 @@ export class CodexHistory {
       this.remember(thread, record.home);
       // Paginated if either says so: a thread that became paginated keeps its stored mode.
       const paginated = thread.historyMode === 'paginated' || record.historyMode === 'paginated';
-      const turns = await this.turns(client, threadId, paginated);
-      const native = turns.flatMap((turn) =>
-        turnMessages(id, rec(turn), record.model?.replace(/^codex:/, '')),
-      );
-      native.push(...this.agentResults(id, turns));
+      const turns = (await this.turns(client, threadId, paginated)).map(rec);
       const journal = this.store.messages(id);
+      // Inline reviews can have an extra, interrupted turn for the reviewer's
+      // generated prompt. The root owns the result and our journal, when
+      // present, already contains the user's exact /review command.
+      const reviews = new Set<string>();
+      for (const turn of turns)
+        if (
+          Array.isArray(turn.items) &&
+          turn.items.some((item) => rec(item).type === 'enteredReviewMode')
+        )
+          reviews.add(str(turn.id));
+      const local = reviews.size ? new Set(journal.map((message) => message.uuid)) : undefined;
+      const native = turns.flatMap((turn) => {
+        const root = str(turn.rootTurnId);
+        const nested = root && root !== turn.id && reviews.has(root);
+        if (nested && local?.has(`${root}-result`) && Array.isArray(turn.items))
+          turn = {
+            ...turn,
+            items: turn.items.filter(
+              (item) => rec(item).type !== 'userMessage' || rec(item).clientId,
+            ),
+          };
+        const messages = turnMessages(id, turn, record.model?.replace(/^codex:/, ''));
+        return nested ? messages.filter((message) => rec(message).type !== 'result') : messages;
+      });
+      native.push(...this.agentResults(id, turns));
       const byId = new Map<string, SessionMessage>();
       for (const message of [...native, ...journal]) byId.set(message.uuid, message);
       return [...byId.values()].sort(

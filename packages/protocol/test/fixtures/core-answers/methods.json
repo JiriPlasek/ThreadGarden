@@ -85,6 +85,8 @@
     "claude.signInCode",
     "claude.signOut",
     "codex.account",
+    "codex.catalog",
+    "codex.goal",
     "codex.signIn",
     "codex.signInCancel",
     "codex.signInKey",

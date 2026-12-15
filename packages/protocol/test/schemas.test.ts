@@ -300,6 +300,8 @@ describe('protocol schemas', () => {
       'claude.signInCancel',
       'claude.signOut',
       'codex.account',
+      'codex.catalog',
+      'codex.goal',
       'codex.signIn',
       'codex.signInKey',
       'codex.signInStatus',
