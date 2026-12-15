@@ -57,7 +57,7 @@ export class AgentTeam {
   send = async (api: Api, message: TeamMessage): Promise<void> => {
     this.problem = '';
     await api.request('chat.teamSend', message);
-    this.status = { running: true };
+    if (!this.status.running) this.status = { running: true };
     void this.refresh(api, message.sessionId);
   };
 

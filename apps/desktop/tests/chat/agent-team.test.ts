@@ -185,6 +185,33 @@ it('shows provider-specific team controls and changes the peer during a run', as
   expect(server.calls('chat.setEffort')[0]?.params).toEqual({ sessionId: peer, value: 'high' });
 });
 
+it('queues a follow-up during a team turn and recalls it for editing', async () => {
+  const { server } = await open();
+  await userEvent.selectOptions(await mode(), 'delegate');
+  await fill(message(), 'Start');
+  await userEvent.keyboard('{Enter}');
+  await screen.findByText('Team · Round 2');
+  const queued = [{ id: 'later', text: 'Review changes', ts: 1 }];
+  Object.assign(server.handlers, {
+    'chat.teamStatus': () => ({ running: true, current: 'codex', queued }),
+    'chat.withdraw': () => ({ text: queued.pop()!.text }),
+  });
+  await fill(message(), 'Review changes');
+  await userEvent.click(screen.getByRole('button', { name: 'Queue message' }));
+  await screen.findByText('1 message queued');
+  expect(server.calls('chat.teamSend')[1]?.params).toMatchObject({
+    sessionId: 'a',
+    mode: 'delegate',
+    text: 'Review changes',
+  });
+  expect(server.calls('chat.send')).toHaveLength(0);
+  await userEvent.click(message());
+  await userEvent.keyboard('{ArrowUp}');
+  await waitFor(() => expect(message().textContent).toContain('Review changes'));
+  expect(server.calls('chat.withdraw')[0]?.params).toEqual({ sessionId: 'a', messageId: 'later' });
+  await waitFor(() => expect(screen.queryByText('1 message queued')).toBeNull());
+});
+
 it('sends bounded delegation with roles, shows individual usage, and supports individual and team stop', async () => {
   const env = await open();
   await userEvent.selectOptions(await mode(), 'delegate');
