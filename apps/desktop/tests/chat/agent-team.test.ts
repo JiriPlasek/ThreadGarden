@@ -5,7 +5,7 @@ import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { AgentTeam } from '../../src/lib/state/agent-team.svelte';
 import { AGENT_TEAM_KEY } from '../../src/lib/state/settings.svelte';
-import { withoutTeamInstructions } from '@threadgarden/protocol';
+import { CODEX_GOAL_CAPABILITY, withoutTeamInstructions } from '@threadgarden/protocol';
 import { SCOPE_CONTEXT } from '../../src/lib/state/context';
 import { advertise, LOCAL, M1, setup, setupTwoMachines, summary } from '../layout/harness';
 import { bashRequest, fill } from '../interaction/helpers';
@@ -15,6 +15,7 @@ const peer = 'codex-peer';
 const configure = (server: FakeServer): void => {
   advertise(server, 'agent-team');
   advertise(server, 'agent-team-goal');
+  advertise(server, CODEX_GOAL_CAPABILITY);
   let running = false;
   Object.assign(server.handlers, {
     'chat.open': (p: { sessionId: string }) => ({
@@ -62,17 +63,18 @@ const configure = (server: FakeServer): void => {
   });
 };
 
-const open = async (enabled = true, pausedPeerChoices?: boolean) => {
+/** `sessionId`: the agent the tab shows (Claude's `a`, or Codex's peer). */
+const open = async (enabled = true, pausedPeerChoices?: boolean, sessionId = 'a') => {
   const env = await setup((server) => {
     configure(server);
     if (pausedPeerChoices) advertise(server, 'agent-team-choices');
   });
   env.app.settings.agentTeam = enabled;
-  env.app.tabs.openTab('a');
-  render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: 'a' } }, context: env.context });
-  await waitFor(() => expect(env.app.chats.get('a')?.loaded).toBe(true));
-  await waitFor(() => expect(env.app.chats.get('a')?.peer?.loaded).toBe(true));
-  if (pausedPeerChoices !== undefined) env.app.chats.get('a')!.peer!.status = 'paused';
+  env.app.tabs.openTab(sessionId);
+  render(ChatView, { props: { ref: { machineId: LOCAL, sessionId } }, context: env.context });
+  await waitFor(() => expect(env.app.chats.get(sessionId)?.loaded).toBe(true));
+  await waitFor(() => expect(env.app.chats.get(sessionId)?.peer?.loaded).toBe(true));
+  if (pausedPeerChoices !== undefined) env.app.chats.get(sessionId)!.peer!.status = 'paused';
   return env;
 };
 
@@ -99,6 +101,36 @@ it('routes /goal through the team with a separate turn budget', async () => {
     }),
   );
   expect(server.calls('chat.send')).toHaveLength(0);
+});
+
+it.each([
+  ['Claude', 'a'],
+  ['Codex', peer],
+])('offers and starts the shared /goal while %s is active', async (_agent, sessionId) => {
+  const { server } = await open(true, undefined, sessionId);
+  await userEvent.selectOptions(await mode(), 'both');
+  await fill(message(), '/goal');
+  const list = await screen.findByRole('listbox', { name: 'Commands' });
+  const goals = within(list)
+    .getAllByRole('option')
+    .filter((option) => /^\/goal\b/.test(option.textContent?.trim() ?? ''));
+  expect(goals).toHaveLength(1);
+  expect(goals[0]!.textContent).toContain('Alternate Claude and Codex');
+  await fill(message(), '/goal ship it');
+  // A message for the team, not Codex's own goal command.
+  expect(screen.queryByRole('button', { name: 'Run /goal' })).toBeNull();
+  expect(screen.queryByText(/Send to view the goal/)).toBeNull();
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() =>
+    expect(server.calls('chat.teamSend')[0]?.params).toMatchObject({
+      sessionId,
+      mode: 'goal',
+      text: '/goal ship it',
+    }),
+  );
+  expect(server.calls('codex.goal')).toHaveLength(0);
+  expect(server.calls('chat.send')).toHaveLength(0);
+  expect(screen.queryByText(/Switch to solo Codex/)).toBeNull();
 });
 
 it('requires a goal and keeps ordinary commands bounded', () => {

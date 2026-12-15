@@ -361,16 +361,21 @@
     slashAsked = false;
   });
   const skills = $derived(codex && teamMentions ? [] : skillsOf(commands ?? [], codex));
+  // A team's /goal starts the shared goal: it replaces Codex's native /goal (solo Codex only),
+  // so the composer never resolves it as a Codex control.
   const catalog = $derived(
     codex
-      ? codexCommands(commands ?? [], {
-          existing: !!commandScope.sessionId,
-          team: teamMentions,
-          paired:
-            !!commandScope.sessionId &&
-            !!scope.chats.get(commandScope.sessionId)?.summary?.agentPair,
-          capabilities: machines.get(scope.machineId)?.info?.capabilities ?? [],
-        })
+      ? withTeamGoal(
+          codexCommands(commands ?? [], {
+            existing: !!commandScope.sessionId,
+            team: teamMentions,
+            paired:
+              !!commandScope.sessionId &&
+              !!scope.chats.get(commandScope.sessionId)?.summary?.agentPair,
+            capabilities: machines.get(scope.machineId)?.info?.capabilities ?? [],
+          }),
+          teamGoals,
+        )
       : [],
   );
   const codexEntry = $derived(codex ? codexCommand(text.trimStart(), catalog) : undefined);
@@ -407,7 +412,7 @@
     if (!codex) return filterCommands(withTeamGoal(menuCommands(commands ?? []), teamGoals), query);
     const skillOnly = text.startsWith('$');
     const matches = filterCommands(
-      withTeamGoal(catalog, teamGoals).filter((c) =>
+      catalog.filter((c) =>
         skillOnly
           ? c.prefix === '$'
           : !c.unavailable || (query && c.name.startsWith(query.toLowerCase())),
