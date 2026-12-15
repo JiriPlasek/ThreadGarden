@@ -133,6 +133,7 @@
     "git.stashList",
     "git.status",
     "git.unstage",
+    "github.pullRequests",
     "github.repos",
     "github.status",
     "machine.get",

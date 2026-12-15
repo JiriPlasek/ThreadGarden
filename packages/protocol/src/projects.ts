@@ -55,3 +55,34 @@ export const CloneJobSchema = z.object({
   error: z.string().nullable(),
 });
 export type CloneJob = z.infer<typeof CloneJobSchema>;
+
+/** The Git panel can ask the chat's own machine about GitHub, independently of git.*. */
+export const PULL_REQUESTS_CAPABILITY = 'github-pull-requests';
+export const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
+export const PULL_REQUEST_LIMIT = 50;
+
+const count = z.number().int().nonnegative();
+export const PullRequestSchema = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  author: z.string().nullable(),
+  head: z.string(),
+  base: z.string(),
+  fork: z.boolean(),
+  draft: z.boolean(),
+  updatedAt: z.number(),
+  files: count,
+  additions: count,
+  deletions: count,
+  checks: z.enum(['passed', 'failed', 'pending', 'none', 'unknown']),
+  review: z.enum(['approved', 'changes', 'required', 'none']),
+});
+export type PullRequest = z.infer<typeof PullRequestSchema>;
+
+export const PullRequestsSchema = z.object({
+  repository: z.string().regex(GITHUB_REPO),
+  defaultBranch: z.string().nullable(),
+  total: count,
+  requests: z.array(PullRequestSchema).max(PULL_REQUEST_LIMIT),
+});
+export type PullRequests = z.infer<typeof PullRequestsSchema>;

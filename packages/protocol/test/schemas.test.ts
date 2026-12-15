@@ -112,6 +112,7 @@ describe('protocol schemas', () => {
       'folders.complete',
       'folders.create',
       'folders.list',
+      'github.pullRequests',
       'github.repos',
       'github.status',
       'projects.cancel',

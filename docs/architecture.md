@@ -2087,6 +2087,20 @@ can write ends, when a turn ends, on the window's focus, and every 10 s
 views that read more than status. No recursive watch of the worktree. The
 app's tests run against an in-memory repository, `tests/git/stub.ts`.
 
+### GitHub pull requests
+
+The optional `github-pull-requests` capability adds `github.pullRequests` on
+the chat’s machine. The desktop and phone ask for a session ID’s open PRs
+when the user expands **Pull requests** in the Git panel and every two
+minutes while open. The service uses the same default remote as Publish
+(`origin` or the sole remote). It runs a read-only GraphQL query through the
+machine’s `gh`, fixed to github.com, with owner and repository as variables.
+Only summaries of the 50 most recently updated open PRs and the total count
+come back. PR links found in loaded messages and tool results are matched
+on the device. **Ask for review** appends an unsent prompt containing the
+validated PR URL. Creating a PR, requesting a human review and merging
+happen on GitHub.
+
 ### Git in a chat (service)
 
 `packages/service/src/vcs/` (a folder named for what it does, so its paths
