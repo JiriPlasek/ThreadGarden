@@ -139,6 +139,7 @@
     autofocus = false,
     onSubmit,
     onInterrupt,
+    onClearGoal,
     onRecall,
     onRecallPrevious,
     onControl,
@@ -174,6 +175,8 @@
     /** Sends; resolves true when the message went out (the box clears) or false to keep it. */
     onSubmit: (text: string, images: ImageRef[]) => Promise<boolean>;
     onInterrupt?: () => void;
+    /** A working solo Claude chat can stop its current turn before clearing the goal. */
+    onClearGoal?: () => Promise<void>;
     /** Up in an empty box while messages are queued: takes the last one back (null: none). */
     onRecall?: () => Promise<ReturnedMessage | null>;
     /** Previous sent message, before this id; omitting the id starts at the newest. */
@@ -720,6 +723,12 @@
       // The phone's registry only grows: see `keepNumbers`.
       if (!isPhone) attachments = start.attachments;
     }
+    // Stop can return unread messages before /goal clear has finished. The
+    // returned draft must not include the command that triggered the stop.
+    if (text === clearingText) {
+      text = '';
+      clearingText = null;
+    }
     const fit = fitImages(
       images,
       messages.flatMap((m) => m.images ?? []),
@@ -762,6 +771,10 @@
     }
   };
 
+  const clearsGoal = $derived(
+    !!onClearGoal && !editing && images.length === 0 && text.trim() === '/goal clear',
+  );
+  let clearingText: string | null = null;
   let scheduleOpen = $state(false);
 
   /** Schedules what is in the box (`when`, or the limit's reset). */
@@ -787,7 +800,8 @@
         if ((await runCommand(onCommand)) && recalledMessage) onDismissSuggestion?.();
         return;
       }
-      if (value.startsWith('/')) {
+      const clearGoal = clearsGoal && send === onSubmit ? onClearGoal : undefined;
+      if (!clearGoal && value.startsWith('/')) {
         const reported = commands ?? (await interaction.commands(commandScope).catch(() => []));
         commands = reported;
         const local = localCommand(value, reported, agentName === 'Claude');
@@ -810,7 +824,11 @@
       const sentAttachments = attachments;
       let sent: boolean;
       try {
-        sent = await send(value, sentImages);
+        if (clearGoal) {
+          clearingText = sentText;
+          await clearGoal();
+          sent = true;
+        } else sent = await send(value, sentImages);
       } catch (err) {
         if (rethrow) throw err;
         notice = err instanceof Error ? err.message : String(err);
@@ -820,7 +838,7 @@
         stopRecalling();
         if (recalledMessage) onDismissSuggestion?.();
         // Text typed while the message was on its way stays in the box.
-        if (text === sentText) {
+        if (text === sentText && (!clearGoal || clearingText !== null)) {
           text = '';
           attachments = emptyAttachments();
           interaction.clearDraft(draftKey);
@@ -844,6 +862,7 @@
         await tick();
       }
     } finally {
+      clearingText = null;
       sending = false;
       submitting = false;
     }
@@ -1141,7 +1160,7 @@
   );
 
   const hint = $derived(
-    working && text.trim() && !editing && !commandMode
+    working && text.trim() && !editing && !commandMode && !clearsGoal
       ? `${agentName} is working: this message is queued, and ${agentName} reads it ${agentName === 'Codex' ? 'when the current turn ends' : 'at its next step'}.`
       : null,
   );
@@ -1154,9 +1173,11 @@
         : 'Sending…'
       : editing
         ? 'Save scheduled message'
-        : working && !commandMode
-          ? 'Queue message'
-          : 'Send',
+        : clearsGoal
+          ? 'Stop and clear goal'
+          : working && !commandMode
+            ? 'Queue message'
+            : 'Send',
   );
 </script>
 
@@ -1291,6 +1312,11 @@
     </div>
   </div>
 
+  {#if clearsGoal && !submitting}
+    <p class="text-muted-foreground px-3 pb-1 text-xs" role="status">
+      Sending stops Claude’s current turn and clears the goal. Unread messages return to this draft.
+    </p>
+  {/if}
   {#if imageError}
     <p class="text-destructive px-3 pb-1 text-xs" role="alert">{imageError}</p>
   {/if}

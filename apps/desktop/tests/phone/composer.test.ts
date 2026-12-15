@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { renderChat } from '../interaction/helpers';
+import { pushStatus, renderChat, SID } from '../interaction/helpers';
 import { user } from '../chat/fixtures';
 import { emptyAttachments, expandPastes } from '../../src/lib/components/composer/tags';
 
@@ -18,6 +18,17 @@ const pasteImage = async (el: HTMLElement) => {
 };
 
 describe('the composer on the phone', () => {
+  it('stops the live Claude turn before clearing a goal from the phone', async () => {
+    const { server } = await renderChat({ status: 'working' });
+    box().value = '/goal clear';
+    await fireEvent.input(box());
+    await userEvent.click(screen.getByRole('button', { name: 'Stop and clear goal' }));
+    await waitFor(() => expect(server.calls('chat.interrupt')).toHaveLength(1));
+    pushStatus(server, 2, 'idle');
+    await waitFor(() => expect(box().value).toBe(''));
+    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: '/goal clear' });
+  });
+
   it('browses sent messages with a hardware keyboard until the recalled text is edited', async () => {
     await renderChat({ items: [user('first', 'First'), user('last', 'Last')] });
     box().focus();

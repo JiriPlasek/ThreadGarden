@@ -770,6 +770,37 @@
     chat && !working && !readOnly ? cacheWarning(chat.header, cacheClock) : null,
   );
 
+  const canClearGoal = $derived(
+    !isCodexChat(sessionId) && !teamSelected && !teamRunning && !readOnly && !movedTo,
+  );
+
+  /**
+   * A /goal Stop hook can start another model call indefinitely, without a
+   * tool step or turn boundary where Claude would read a queued /goal clear.
+   * Stop first. Its acknowledgement can arrive before the interrupted result,
+   * so wait for idle on the same live chat before sending the command.
+   */
+  const clearGoal = async (): Promise<void> => {
+    const id = sessionId;
+    const running = chat;
+    const current = () =>
+      canClearGoal && running?.ownedLive && running === chat && id === sessionId;
+    if (!running || !current()) throw new Error('The Claude chat changed. Try again.');
+    sendError = null;
+    sendingMessage = true;
+    try {
+      await chats.interrupt(id);
+      const deadline = Date.now() + 10_000;
+      while (current() && running.status === 'working' && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      if (!current() || running.status !== 'idle')
+        throw new Error('Wait for Claude to stop, then try /goal clear again.');
+      await chats.send(id, '/goal clear');
+    } finally {
+      sendingMessage = false;
+    }
+  };
+
   const interrupt = (): void => {
     if (teamRunning && team) {
       void team.stop(scope.api, sessionId);
@@ -2083,6 +2114,7 @@
               onDismissSuggestion={chat.dismissSuggestion}
               onSubmit={submit}
               onInterrupt={interrupt}
+              onClearGoal={working && canClearGoal ? clearGoal : undefined}
               onRecall={recallQueued}
               onRecallPrevious={recallPrevious}
               {onControl}
