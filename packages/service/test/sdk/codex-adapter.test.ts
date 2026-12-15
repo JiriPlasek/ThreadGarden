@@ -1138,6 +1138,60 @@ describe('Codex provider', () => {
     expect(session.status).toBe('working');
   });
 
+  it('takes the real end of a command that came after its terminal was gone', async () => {
+    let terminals: Rec[] = [];
+    const h = harness({ 'thread/backgroundTerminals/list': () => ({ data: terminals }) });
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'watch' } });
+    const refresh = (id: string) =>
+      c.event('item/completed', { item: { id, type: 'collabAgentToolCall', tool: 'wait' } });
+    terminals = [{ itemId: 'shell', processId: '42', command: 'watch' }];
+    refresh('poll-1');
+    await vi.waitFor(() => expect(session.tasks()[0]?.backgrounded).toBe(true));
+    terminals = [];
+    refresh('poll-2');
+    await vi.waitFor(() => expect(session.tasks()[0]?.status).toBe('unknown'));
+    c.event('item/completed', {
+      item: {
+        id: 'shell',
+        type: 'commandExecution',
+        command: 'watch',
+        aggregatedOutput: 'all good',
+        status: 'completed',
+      },
+    });
+    await vi.waitFor(() => expect(session.tasks()[0]?.status).toBe('completed'));
+    const rows = session
+      .snapshot(100)
+      .items.filter((item) => item.kind === 'toolCall' && item.toolUseId === 'shell');
+    expect(rows).toMatchObject([{ resultText: 'all good', status: 'ok' }]);
+  });
+
+  it('says Stopped, not a missing result, for a terminal stopped mid-turn', async () => {
+    let terminals: Rec[] = [];
+    const h = harness({
+      'thread/backgroundTerminals/list': () => ({ data: terminals }),
+      'thread/backgroundTerminals/terminate': () => {
+        terminals = [];
+        return { terminated: true };
+      },
+    });
+    const session = h.create();
+    const c = await h.running();
+    c.event('item/started', { item: { id: 'shell', type: 'commandExecution', command: 'watch' } });
+    terminals = [{ itemId: 'shell', processId: '42', command: 'watch' }];
+    c.event('item/completed', {
+      item: { id: 'poll-1', type: 'collabAgentToolCall', tool: 'wait' },
+    });
+    await vi.waitFor(() => expect(session.tasks()[0]?.backgrounded).toBe(true));
+    await session.stopTask(session.tasks()[0]!.taskId);
+    await vi.waitFor(() => expect(session.tasks()[0]?.status).toBe('stopped'));
+    expect(session.snapshot(100).items).toContainEqual(
+      expect.objectContaining({ toolUseId: 'shell', resultText: 'Stopped' }),
+    );
+  });
+
   it('forgets the text of items a turn left unfinished, after showing its last state', async () => {
     const h = harness();
     const session = h.create();

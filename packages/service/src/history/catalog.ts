@@ -674,6 +674,7 @@ export class Catalog {
     const inactive = new Set(includeInactive ? [] : this.db.inactiveAgents());
     const sessions = this.live.list().filter((l) => !this.isAway(l.sessionId));
     const owned = sessions.filter((l) => !inactive.has(l.sessionId));
+    const externals = this.externals();
     for (const peer of sessions) {
       if (!inactive.has(peer.sessionId) || !peer.live) continue;
       const busy = BUSY.has(peer.status);
@@ -684,6 +685,14 @@ export class Catalog {
       // List rows represent the pair, even before either chat is opened.
       // Keep native summaries separate for chat.open and sessions.summaries.
       const active = owned[slot];
+      // A peer that is only idle with tasks doesn't hide a failed member, or one
+      // running in a terminal: their rows say more than its idle one would.
+      if (
+        !busy &&
+        !active?.live &&
+        (active?.status === 'failed' || externals.some((e) => e.sessionId === activeId))
+      )
+        continue;
       const showActive = active?.live && (!busy || active.status === 'needsYou');
       const entry = {
         ...(showActive ? active : peer),
@@ -697,7 +706,7 @@ export class Catalog {
     }
     const liveIds = new Set(owned.filter((l) => l.live).map((l) => l.sessionId));
     // Only sessions with an id can be listed (and opened); the rest are visible via the poller.
-    const ext = this.externals().flatMap((e) =>
+    const ext = externals.flatMap((e) =>
       e.sessionId !== undefined &&
       !inactive.has(e.sessionId) &&
       !liveIds.has(e.sessionId) &&

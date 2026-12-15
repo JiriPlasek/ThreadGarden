@@ -19,7 +19,7 @@ export class CodexTasks {
     private readonly client: CodexConnection,
     private readonly threadId: () => string,
     private readonly emit: (message: Rec) => void,
-    private readonly terminalEnded?: (itemId: string) => void,
+    private readonly terminalEnded?: (itemId: string, outcome?: 'stopped') => void,
   ) {}
   backgrounded(itemId: string): boolean {
     return this.tasks.get(`codex-shell-${itemId}`)?.itemId === itemId;
@@ -155,7 +155,7 @@ export class CodexTasks {
         });
     }
     this.tasks.delete(id);
-    if (task.itemId) this.terminalEnded?.(task.itemId);
+    if (task.itemId) this.terminalEnded?.(task.itemId, 'stopped');
     this.emit({
       type: 'system',
       subtype: 'task_notification',

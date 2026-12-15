@@ -196,6 +196,8 @@ export class CodexSession implements AgentSession {
   private tools = new Set<string>();
   /** Open command item IDs and the thread whose turn can settle them. */
   private commands = new Map<string, string>();
+  /** Command items settled with an unknown outcome: a late item/completed still gives the real one. */
+  private guessed = new Set<string>();
   /**
    * Running items' growing text (tool output, reasoning), by item id, with the
    * thread it belongs to: sent throttled, dropped when the item or its turn ends.
@@ -333,7 +335,7 @@ export class CodexSession implements AgentSession {
       this.client,
       () => this.record.threadId!,
       (message) => this.emit(message),
-      (id) => this.finishCommand(id),
+      (id, outcome) => this.finishCommand(id, outcome),
     );
     this.taskSource.start();
   }
@@ -1322,7 +1324,7 @@ export class CodexSession implements AgentSession {
           is_backgrounded: this.taskSource?.backgrounded(id) ?? false,
           ...(parent ? { parent_task_id: `codex-agent-${parent}` } : {}),
         });
-      } else if (this.commands.delete(id)) {
+      } else if (this.commands.delete(id) || this.guessed.delete(id)) {
         this.commandEnded(
           id,
           item.status === 'declined' || item.error != null ? 'failed' : str(item.status),
@@ -1527,6 +1529,7 @@ export class CodexSession implements AgentSession {
     outcome: 'background' | 'stopped' | 'unknown' = 'unknown',
   ): void {
     if (!this.commands.delete(id)) return;
+    if (outcome === 'unknown') this.guessed.add(id);
     const text = this.partials.get(id)?.text.text();
     this.dropPartial(id);
     this.tools.delete(id);

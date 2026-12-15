@@ -118,7 +118,8 @@
     pausedFor.delete(t.taskId);
     return elapsed(now - t.startedAt);
   };
-  const detailsId = (t: ChatTask): string => `activity-${t.taskId}`;
+  // Both chats of a pair list the same tasks: a panel's own chat keeps their ids apart.
+  const detailsId = (t: ChatTask): string => `activity-${chat.sessionId}-${t.taskId}`;
 
   const typeLabel = (t: ChatTask): string => {
     if (t.kind === 'agent') return t.subagentType || t.taskType || 'agent';
