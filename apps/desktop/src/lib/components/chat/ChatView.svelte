@@ -227,6 +227,7 @@
   );
   const teamSelected = $derived(settings.agentTeam && team !== undefined && team.mode !== 'solo');
   const teamRunning = $derived(team?.status.running === true);
+  const queuedMessages = $derived(team?.status.queued ?? chat?.queuedMessages ?? []);
 
   $effect(() => {
     const current = team;
@@ -750,6 +751,7 @@
   // ── interrupt ───────────────────────────────────────────────────────────
 
   const working = $derived(!readOnly && chat?.ownedLive === true && chat.status === 'working');
+  const teamBusy = $derived(teamRunning || working || teammate?.status === 'working');
 
   // ── cache notice ────────────────────────────────────────────────────────
 
@@ -782,10 +784,20 @@
 
   // ── queued messages: taken back before Claude reads them ────────────────
 
+  const withdrawQueued = async (messageId: string) => {
+    const current = team;
+    const id = sessionId;
+    try {
+      return await chats.withdraw(id, messageId);
+    } finally {
+      if (current?.status.queued) void current.refresh(scope.api, id);
+    }
+  };
+
   /** Up in an empty composer: the last queued message comes back to be edited. */
   const recallQueued = async (): Promise<ReturnedMessage | null> => {
-    const last = chat?.queuedMessages.at(-1);
-    return last ? chats.withdraw(sessionId, last.id) : null;
+    const last = queuedMessages.at(-1);
+    return last ? withdrawQueued(last.id) : null;
   };
 
   /**
@@ -835,7 +847,7 @@
 
   const removeQueued = (messageId: string): void => {
     sendError = null;
-    chats.withdraw(sessionId, messageId).catch((err: unknown) => {
+    withdrawQueued(messageId).catch((err: unknown) => {
       sendError = err instanceof Error ? err.message : String(err);
     });
   };
@@ -1755,7 +1767,8 @@
             items={chat.conversationItems}
             providers={chat.providers}
             {agentName}
-            queued={chat.queuedMessages}
+            teamQueue={!!team?.status.queued?.length}
+            queued={queuedMessages}
             onWithdraw={readOnly ? undefined : removeQueued}
             hasMore={chat.moreTurns}
             loadingOlder={chat.loadingOlder || !!chat.peer?.loadingOlder}
@@ -2077,12 +2090,12 @@
               {agentName}
               teamMentions={teamSelected}
               placeholder={teamSelected ? 'Message the team…' : `Message ${agentName}...`}
-              working={working && !teamRunning}
-              queued={chat.queuedMessages.length}
+              working={teamSelected ? teamBusy : working && !teamRunning}
+              queued={queuedMessages.length}
               suggestion={!teamSelected && chat.status === 'idle' ? chat.promptSuggestion : null}
               onDismissSuggestion={chat.dismissSuggestion}
               onSubmit={submit}
-              onInterrupt={interrupt}
+              onInterrupt={teamRunning || !working ? undefined : interrupt}
               onRecall={recallQueued}
               onRecallPrevious={recallPrevious}
               {onControl}
@@ -2097,7 +2110,7 @@
               autofocus={focusComposer}
               disabled={timelineShown ||
                 conciseShown ||
-                teamRunning ||
+                (teamRunning && (!teamSelected || team?.stopping === true)) ||
                 (teamSelected && !teamAvailable) ||
                 (machineAway && queueRefusal !== null)}
               {cacheNotice}

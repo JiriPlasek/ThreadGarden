@@ -17,7 +17,7 @@
  * `TASKS_RUNNING`, `NO_HISTORY` and `SIGNED_OUT` (`CONTINUATION_ERRORS`); any
  * send, wake or shell for the hidden agent of a switched chat gets `INACTIVE_AGENT`.
  */
-import { AgentTeams, teamReply, teamBusy } from '../../chat/agent-team.js';
+import { AgentTeams, teamReply, teamBusy, turnFinished } from '../../chat/agent-team.js';
 import { stat } from 'node:fs/promises';
 import { agentContext } from '../../chat/agent-context.js';
 import { continuationPrompt, continuationTranscript } from '../../chat/continuation.js';
@@ -1405,8 +1405,25 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   const teams = new AgentTeams({
     cwd: knownCwd,
     released: () => deps.onTeamReleased?.(),
+    returnMessages: (id, messages) =>
+      host.returnMessages(db.agentPair(id)?.firstId ?? id, messages),
     pair: (id) => db.agentPair(id),
     busy: (id) => !!deps.isMoving?.(id) || teamBusy(host.get(id)),
+    existingTurn: (id) => {
+      const session = host.get(id);
+      if (
+        deps.isMoving?.(id) ||
+        !session?.live ||
+        session.hasLoop ||
+        (session.status !== 'working' && session.status !== 'needsYou')
+      )
+        return;
+      return () => {
+        if (host.get(id) !== session)
+          throw new ServiceError('TEAM_ENDED', 'The agent session changed.');
+        return turnFinished(session);
+      };
+    },
     interrupt: async (id) => {
       deps.autoResume?.off(id);
       const session = host.get(id);
@@ -1467,6 +1484,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   });
 
   router.register('chat.withdraw', async (p) => {
+    const queued = teams.withdraw(p.sessionId, p.messageId);
+    if (queued) return queued;
     const s = host.get(p.sessionId);
     if (!s) throw new ServiceError('NOT_QUEUED', 'The agent has already received this message');
     return s.withdraw(p.messageId);

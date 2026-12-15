@@ -1639,6 +1639,12 @@ still change files. Both providers see the same working folder and receive
 the paired conversation's incremental history, including trimmed tool calls
 and results. Both accounts can incur usage. Each retains its own permissions.
 
+During a team run, follow-ups wait on the host in send order. Each starts a new
+team turn after all handoffs or parallel assignments finish. The queue retains
+the message, attachments, roles, mode and round limit. Use Up in an empty
+composer to edit the last queued message or Remove to discard one. Stop all
+or a failed run returns unsent messages to the shared draft.
+
 The team rows offer each provider's model and effort independently. Changes
 during a run apply from that agent's next turn. Hosts advertising
 `agent-team-choices` also save choices for a paired agent between processes

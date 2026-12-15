@@ -70,6 +70,7 @@
     providers,
     agentName = 'Claude',
     concise = false,
+    teamQueue = false,
     queued = [],
     hasMore = false,
     loadingOlder = false,
@@ -93,6 +94,7 @@
     agentName?: string;
     concise?: boolean;
     /** Messages sent while Claude worked that it has not read yet, oldest first. */
+    teamQueue?: boolean;
     queued?: readonly QueuedMessage[];
     hasMore?: boolean;
     loadingOlder?: boolean;
@@ -672,9 +674,9 @@
               <div role="group" aria-label="Queued message" data-queued-message>
                 <div
                   class="opacity-50"
-                  title="Queued: {agentName} reads this {agentName === 'Codex'
-                    ? 'when the current turn ends'
-                    : 'at its next step'}"
+                  title={teamQueue
+                    ? 'Queued for the next available team turn'
+                    : `Queued: ${agentName} reads this ${agentName === 'Codex' ? 'when the current turn ends' : 'at its next step'}`}
                 >
                   <UserItem
                     item={{
@@ -698,7 +700,7 @@
                     <button
                       type="button"
                       class="hover:bg-muted hover:text-foreground flex items-center gap-0.5 rounded px-1"
-                      title="Remove it before {agentName} reads it"
+                      title="Remove it before {teamQueue ? 'the team' : agentName} reads it"
                       onclick={() => onWithdraw(id)}
                     >
                       <XIcon class="size-3" aria-hidden="true" /> Remove

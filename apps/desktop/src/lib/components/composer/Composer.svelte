@@ -1142,7 +1142,9 @@
 
   const hint = $derived(
     working && text.trim() && !editing && !commandMode
-      ? `${agentName} is working: this message is queued, and ${agentName} reads it ${agentName === 'Codex' ? 'when the current turn ends' : 'at its next step'}.`
+      ? teamMentions
+        ? 'This message will start a new team turn after the current turn and any earlier messages finish.'
+        : `${agentName} is working: this message is queued, and ${agentName} reads it ${agentName === 'Codex' ? 'when the current turn ends' : 'at its next step'}.`
       : null,
   );
   const empty = $derived(!text.trim() && images.length === 0);
