@@ -161,7 +161,15 @@
         <div
           class="text-muted-foreground flex min-w-0 items-center gap-1.5 pl-5.5 text-xs leading-4"
         >
-          {#if showProvider}<ProviderIcon codex={isCodexChat(chat.sessionId)} />{/if}
+          {#if showProvider}
+            {@const codex = isCodexChat(chat.sessionId)}
+            {#if chat.agentPair || !codex}
+              <ProviderIcon codex={false} class="text-orange-800 dark:text-orange-300" />
+            {/if}
+            {#if chat.agentPair || codex}
+              <ProviderIcon codex={true} class="text-teal-800 dark:text-teal-300" />
+            {/if}
+          {/if}
           {#if machineName}
             <span class="bg-muted max-w-[30%] shrink-0 truncate rounded px-1 text-[0.6875rem]"
               >{machineName}</span
