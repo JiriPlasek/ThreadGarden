@@ -393,7 +393,7 @@ export const methods = {
       text: z.string().trim().min(1),
       images: z.array(ImageRefSchema).optional(),
       mode: z.enum(['both', 'mentions', 'delegate', 'smart', 'goal']),
-      goalTurns: z.number().int().min(2).optional(),
+      goalTurns: z.number().int().min(2).max(100).optional(),
       rounds: z.number().int().min(1).max(10),
       claudeRole: z.string().max(500).optional(),
       codexRole: z.string().max(500).optional(),

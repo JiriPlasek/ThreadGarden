@@ -1,5 +1,6 @@
 <script lang="ts">
   import SquareIcon from '@lucide/svelte/icons/square';
+  import { DEFAULT_GOAL_TURNS } from '@threadgarden/protocol';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
   import { volumeTitle } from '#lib/components/layout/chat-info.js';
   import { agentNameOf, type Runtime } from '#lib/runtime.js';
@@ -122,9 +123,10 @@
             <label
               >Goal turn budget
               <select class={control} bind:value={team.goalTurns}>
-                <option value={0}>Unlimited</option>
-                {#each [2, 4, 10, 20, 50, 100] as n (n)}
-                  <option value={n}>{n} turns total</option>
+                {#each [4, 10, 20, 40, 60, 100] as n (n)}
+                  <option value={n}
+                    >{n} turns total{n === DEFAULT_GOAL_TURNS ? ' (default)' : ''}</option
+                  >
                 {/each}
               </select>
             </label>
@@ -260,10 +262,8 @@
           Both answer in turn, starting with {agentNameOf(active)}.
         {/if}
         {#if goals}
-          Start with /goal to alternate until both agree or progress stalls.
-          {team.goalTurns
-            ? `Budget: ${team.goalTurns} turns.`
-            : 'No round limit. Both accounts can incur usage.'}
+          Start with /goal to alternate until both agree or progress stalls. Budget: {team.goalTurns}
+          turns across both accounts.
         {/if}
       </p>
     {/if}

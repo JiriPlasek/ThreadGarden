@@ -79,18 +79,23 @@ const open = async (enabled = true, pausedPeerChoices?: boolean) => {
 const mode = () => screen.findByRole('combobox', { name: 'Team' });
 const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
 
-it('routes /goal through the team with a separate optional turn budget', async () => {
+it('routes /goal through the team with a separate turn budget', async () => {
   const { server } = await open();
   await userEvent.selectOptions(await mode(), 'both');
   await userEvent.click(screen.getByText(/Roles.*rounds max/));
-  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Goal turn budget' }), '20');
+  const budget = screen.getByRole('combobox', { name: 'Goal turn budget' }) as HTMLSelectElement;
+  expect(budget.value).toBe('20');
+  expect([...budget.options].map((option) => Number(option.value))).toEqual([
+    4, 10, 20, 40, 60, 100,
+  ]);
+  await userEvent.selectOptions(budget, '40');
   await fill(message(), '/goal Fix tests');
   await userEvent.keyboard('{Enter}');
   await waitFor(() =>
     expect(server.calls('chat.teamSend')[0]?.params).toMatchObject({
       mode: 'goal',
       text: '/goal Fix tests',
-      goalTurns: 20,
+      goalTurns: 40,
     }),
   );
   expect(server.calls('chat.send')).toHaveLength(0);
@@ -102,7 +107,8 @@ it('requires a goal and keeps ordinary commands bounded', () => {
   expect(() => team.message('a', '/goal ', [])).toThrow(/Describe/);
   expect(() => team.message('a', '/goal clear', [])).toThrow(/Stop all/);
   expect(team.message('a', '/goals', []).mode).toBe('delegate');
-  expect(team.message('a', '/goal fix', []).goalTurns).toBeUndefined();
+  expect(team.message('a', '/goal fix', []).goalTurns).toBe(20);
+  expect(team.message('a', 'fix', []).goalTurns).toBeUndefined();
   expect(
     withoutTeamInstructions('[Threadgarden team · Claude · round 11]\n[/Threadgarden team]\nHello'),
   ).toBe('Hello');

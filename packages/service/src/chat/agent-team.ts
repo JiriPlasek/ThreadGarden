@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CLAUDE_QUOTING_NOTE, quoteForClaude } from './agent-context.js';
 import type { LiveSession } from './live-session.js';
-import type { Params, Result, ReturnedMessage } from '@threadgarden/protocol';
+import {
+  DEFAULT_GOAL_TURNS,
+  type Params,
+  type Result,
+  type ReturnedMessage,
+} from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
 import { isCodexSession } from '../sdk/providers.js';
 
@@ -424,7 +429,7 @@ export class AgentTeams {
     let sent = false;
     const progress = new Set<string>();
     if (request.mode === 'goal') run.goal = 'working';
-    const limit = run.goal ? (request.goalTurns ?? Infinity) : request.rounds * 2;
+    const limit = run.goal ? (request.goalTurns ?? DEFAULT_GOAL_TURNS) : request.rounds * 2;
     for (let turn = 0; turn < limit; turn++) {
       const current = run.current;
       const next = other(current);

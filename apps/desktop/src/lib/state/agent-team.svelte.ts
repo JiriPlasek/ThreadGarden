@@ -1,4 +1,9 @@
-import type { ImageRef, Params, Result } from '@threadgarden/protocol';
+import {
+  DEFAULT_GOAL_TURNS,
+  type ImageRef,
+  type Params,
+  type Result,
+} from '@threadgarden/protocol';
 import type { Api } from './api';
 import type { ChatState } from './chats.svelte';
 import type { Runtime } from '../runtime';
@@ -8,7 +13,7 @@ type TeamStatus = Result<'chat.teamStatus'>;
 
 export class AgentTeam {
   mode = $state<Exclude<TeamMessage['mode'], 'goal'> | 'solo'>('solo');
-  goalTurns = $state(0);
+  goalTurns = $state(DEFAULT_GOAL_TURNS);
   rounds = $state(3);
   claudeRole = $state('');
   codexRole = $state('');
@@ -29,7 +34,7 @@ export class AgentTeam {
       sessionId,
       text,
       mode: goal ? 'goal' : this.mode,
-      ...(goal && this.goalTurns ? { goalTurns: this.goalTurns } : {}),
+      ...(goal ? { goalTurns: this.goalTurns } : {}),
       rounds: this.rounds,
       ...(images.length ? { images } : {}),
       ...(this.claudeRole.trim() ? { claudeRole: this.claudeRole.trim() } : {}),
