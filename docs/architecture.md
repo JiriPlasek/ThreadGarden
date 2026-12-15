@@ -212,6 +212,16 @@ them on every interrupt. End session ends them with the process.
 **Stop all work** interrupts and closes every live Threadgarden session; the service
 keeps running.
 
+**Clearing a stuck Claude goal.** A goal waiting on a person can run
+consecutive evaluations without the tool step or turn end that would let
+Claude read the queue. Sending `/goal clear` by itself in a working solo
+Claude chat on desktop or phone offers **Stop and clear goal**. The composer
+uses the normal Stop action, which returns unread messages to the draft.
+It waits for the interrupt acknowledgement and the same chat to go idle
+before sending the command. If the chat ends or stays busy for ten seconds
+after acknowledgement, the app asks the user to retry. Scheduled sends,
+messages with images, team sends and Codex chats keep their usual behavior.
+
 **Loops** (`src/chat/loops.ts`; design
 `docs/superpowers/specs/2026-12-10-loops-survive-design.md`). Claude Code keeps a
 chat's timers in its process: the wake-up of a `/loop` that paces itself
