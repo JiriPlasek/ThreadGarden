@@ -65,6 +65,7 @@ export type SessionHostDeps = {
   timers?: Timers;
   /** Pinned chats are never reclaimed (Ruling R1). */
   isPinned: (sessionId: string) => boolean;
+  codexRuntimeAvailable?: () => boolean;
   /** A chat being moved to another machine is not restarted until the move is over. */
   isMoving?: (sessionId: string) => boolean;
   /** Reads the new-chat permission default on creation and idle minutes on each reclaim pass. */
@@ -435,6 +436,7 @@ export class SessionHost {
         if (now - s.idleSince < limit) continue;
         if (s.pendingRequests().length > 0 || this.deps.isPinned(id)) continue;
         if (s.runningTasks > 0 || s.scheduled) continue;
+        if (isCodexSession(id) && !this.deps.codexRuntimeAvailable?.()) continue;
         s.reclaim();
         count++;
       } catch (err) {

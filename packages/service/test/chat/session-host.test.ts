@@ -126,6 +126,24 @@ describe('SessionHost', () => {
     expect(statuses(events, s.sessionId).at(-1)).toBe('paused');
   });
 
+  it('keeps idle Codex chats live until the shared runtime is reachable', async () => {
+    const available = vi.fn(() => false);
+    const ctx = setup({ codexRuntimeAvailable: available });
+    const { fake: claude } = await idleChat(ctx);
+    const id = 'codex-cccccccc-cccc-cccc-cccc-cccccccccccc';
+    ctx.host.create('/proj', { text: 'hi' }, { model: 'codex:default' }, id);
+    const codex = ctx.adapter.lastSession();
+    codex.emit(result('r1'));
+    await settle();
+    const now = ctx.timers.now() + 15 * MIN;
+    expect(ctx.host.reclaimIdle(now)).toBe(1);
+    expect(claude.closed).toBe(true);
+    expect(codex.closed).toBe(false);
+    available.mockReturnValue(true);
+    expect(ctx.host.reclaimIdle(now + MIN)).toBe(1);
+    expect(codex.closed).toBe(true);
+  });
+
   it('remembers an idle reclaim only while a fresh history read is unchanged', async () => {
     const ctx = setup();
     const { s, fake } = await idleChat(ctx);
