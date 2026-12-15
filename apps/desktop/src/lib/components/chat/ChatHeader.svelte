@@ -148,6 +148,9 @@
   const header = $derived(chat.header);
   const summary = $derived(chat.summary);
   let renaming = $state(false);
+  export const openRename = (): void => {
+    renaming = true;
+  };
   const rename = async (id: string, title: string | null): Promise<void> => {
     await sessions.rename(id, title);
     void agents.refresh().catch(() => {});
@@ -483,7 +486,7 @@
         <DropdownMenu.Item
           class="py-1 text-xs"
           aria-keyshortcuts={isPhone ? undefined : ariaKeyShortcuts(shortcut('chat-rename').combos)}
-          onSelect={() => (renaming = true)}
+          onSelect={openRename}
         >
           <PencilIcon /> Rename…
           {#if !isPhone}<ShortcutHint combos={shortcut('chat-rename').combos} />{/if}

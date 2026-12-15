@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { pushStatus, renderChat, SID } from '../interaction/helpers';
 import { user } from '../chat/fixtures';
+import { renderChat as renderCodexChat } from '../chat/mcp-harness';
 import { emptyAttachments, expandPastes } from '../../src/lib/components/composer/tags';
 
 vi.mock('../../src/lib/native', async (importOriginal) => ({
@@ -95,5 +96,21 @@ describe('the composer on the phone', () => {
     const sent = server.calls('chat.send')[0]!.params as { text: string; images: unknown[] };
     expect(sent.text).toBe('see [Image #2]');
     expect(sent.images).toEqual([expect.objectContaining({ number: 2 })]);
+  });
+
+  it('completes /compa by touch in the Codex textarea', async () => {
+    const sessionId = 'codex-11111111-2222-4333-8444-555555555555';
+    const { server } = await renderCodexChat({
+      sessionId,
+      commands: [{ name: 'compact', description: 'Compact', argumentHint: '' }],
+    });
+    await userEvent.type(box(), '/compa');
+    await userEvent.click(await screen.findByRole('option', { name: /compact/i }));
+    expect(box().value).toBe('/compact ');
+    expect(server.calls('chat.send')).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() =>
+      expect(server.calls('chat.send')[0]?.params).toEqual({ sessionId, text: '/compact' }),
+    );
   });
 });

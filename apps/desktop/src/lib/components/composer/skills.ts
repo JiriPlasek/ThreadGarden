@@ -27,11 +27,11 @@ const tagged = (description: string): [tag: string, rest: string] | null => {
 };
 
 /** The skills among `commands`, sorted by source (none first), then by name. */
-export const skillsOf = (commands: readonly SlashCommand[]): Skill[] => {
+export const skillsOf = (commands: readonly SlashCommand[], codex = false): Skill[] => {
   const found = new Map<string, Skill>();
   for (const c of commands) {
     // A name Threadgarden takes over (`/mcp`) would never run the skill.
-    if (!c.skill || found.has(c.name) || localCommand(`/${c.name}`, commands)) continue;
+    if (!c.skill || found.has(c.name) || (!codex && localCommand(`/${c.name}`, commands))) continue;
     const colon = c.skill.indexOf(':');
     found.set(c.name, {
       name: c.name,
@@ -112,11 +112,12 @@ export const startWithSkill = (
   text: string,
   name: string,
   skills: readonly Skill[],
+  prefix: '/' | '$' = '/',
 ): { end: number; insert: string } => {
-  const head = /^\s*\/(\S+)/.exec(text);
+  const head = (prefix === '$' ? /^\s*\$(\S+)/ : /^\s*\/(\S+)/).exec(text);
   if (head && skills.some((s) => s.name === head[1] || s.fullName === head[1])) {
     const end = head[0].length;
-    return { end, insert: end < text.length ? `/${name}` : `/${name} ` };
+    return { end, insert: end < text.length ? `${prefix}${name}` : `${prefix}${name} ` };
   }
-  return { end: text.length - text.trimStart().length, insert: `/${name} ` };
+  return { end: text.length - text.trimStart().length, insert: `${prefix}${name} ` };
 };
