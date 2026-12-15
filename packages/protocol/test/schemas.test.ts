@@ -247,6 +247,7 @@ describe('protocol schemas', () => {
       'shell.stop',
       'shell.get',
       'processes.list',
+      'processes.setAgentAccess',
       'processes.detect',
       'processes.all',
       'processes.start',

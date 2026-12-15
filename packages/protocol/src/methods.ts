@@ -1142,6 +1142,12 @@ export const methods = {
   // Open to paired devices. `sessionId` resolves the chat's folder; `folder` is
   // relative to it. Errors: `PROCESS_ERRORS`, plus `NOT_FOUND` and `INVALID_PARAMS`.
   'processes.list': def(sessionIdOnly, ProcessListSchema),
+  // Only offered when processes.list returns agentAccess. The session, never a caller path,
+  // chooses the folder on this machine. Each agent action still needs approval.
+  'processes.setAgentAccess': def(
+    z.strictObject({ sessionId: z.string().min(1), enabled: z.boolean() }),
+    empty,
+  ),
   'processes.detect': def(
     z.object({ sessionId: z.string(), path: FilePathSchema }),
     z.object({ entries: z.array(ScriptEntrySchema) }),

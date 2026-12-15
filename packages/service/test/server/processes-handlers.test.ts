@@ -101,6 +101,29 @@ const start = (call: ReturnType<typeof setup>['call'], sessionId = 'chat1') =>
   call<ProcessRun>('processes.start', { sessionId, folder: '', entry: DEV, cols: 80, rows: 24 });
 
 describe('processes handlers: the chat folder', () => {
+  it('persists agent access on the folder resolved from the chat and notifies other panels', async () => {
+    const { call, events } = setup();
+    const sessionId = 'chat1';
+    const get = async () =>
+      (await call<ProcessList>('processes.list', { sessionId })).result?.agentAccess;
+    expect(await get()).toBe(false);
+    const peer = connection('peer');
+    expect(
+      (await call('processes.setAgentAccess', { sessionId, enabled: true }, peer.ctx)).result,
+    ).toEqual({});
+    expect(events).toContainEqual({ event: 'processes.changed', data: {} });
+    expect(await get()).toBe(true);
+    for (const bad of [
+      { sessionId: 'unknown', enabled: true },
+      { sessionId, enabled: 'yes' },
+      { sessionId, enabled: false, folder: '/unauthorized' },
+    ])
+      expect((await call('processes.setAgentAccess', bad)).error).toBeDefined();
+    expect(await get()).toBe(true);
+    await call('processes.setAgentAccess', { sessionId, enabled: false });
+    expect(await get()).toBe(false);
+  });
+
   it('a session this machine does not know, or one without a folder, is NO_PROJECT', async () => {
     const { call, pty } = setup();
     for (const sessionId of ['unknown', 'nofolder']) {

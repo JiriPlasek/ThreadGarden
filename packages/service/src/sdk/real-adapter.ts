@@ -19,6 +19,7 @@ import {
   listSubagents,
   query,
 } from '@anthropic-ai/claude-agent-sdk';
+import { PROCESS_INSTRUCTIONS, TG_PROCESS_TOOLS } from '../chat/process-tools.js';
 import {
   CLAUDE_APPEND,
   createTgServer,
@@ -214,18 +215,30 @@ const inThreadgarden = (
   tg: ThreadgardenContext,
   canUseTool: CanUseTool,
 ): void => {
-  opts.systemPrompt = { type: 'preset', preset: 'claude_code', append: CLAUDE_APPEND };
+  const processTools = !!tg.processes?.agent && !!tg.processGuard;
+  opts.systemPrompt = {
+    type: 'preset',
+    preset: 'claude_code',
+    append: processTools ? `${CLAUDE_APPEND} ${PROCESS_INSTRUCTIONS}` : CLAUDE_APPEND,
+  };
   opts.mcpServers = {
     [TG_SERVER]: createTgServer({
       cwd,
       openTabs: () => tg.openTabs(),
       processes: tg.processes,
+      processGuard: tg.processGuard,
       followUps: tg.followUps,
     }),
   };
   opts.allowedTools = [...TG_READ_TOOLS];
   opts.canUseTool = (toolName, input, options) =>
-    isTgReadTool(toolName)
+    // These SDK handlers themselves ask once with the resolved command. A
+    // configured MCP server using the same name must still ask through Claude.
+    isTgReadTool(toolName) ||
+    (processTools &&
+      options.mcpServer?.source === 'sdk' &&
+      options.mcpServer.name === TG_SERVER &&
+      TG_PROCESS_TOOLS.includes(toolName))
       ? Promise.resolve({ behavior: 'allow', updatedInput: input })
       : canUseTool(toolName, input, options);
 };

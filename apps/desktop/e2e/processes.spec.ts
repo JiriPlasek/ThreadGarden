@@ -61,6 +61,26 @@ const openChat = async (page: Page): Promise<void> => {
   await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-tab', CHAT);
 };
 
+test('agent access is off by default and changes persist across panel opens', async ({ page }) => {
+  await openChat(page);
+  const panel = page.getByRole('button', { name: 'Processes panel' });
+  await panel.click();
+  const access = page.getByRole('switch', { name: 'Agent requests' });
+  await expect(access).not.toBeChecked();
+  try {
+    await access.click();
+    await expect(access).toBeChecked();
+    await panel.click();
+    await expect(access).toHaveCount(0);
+    await panel.click();
+    await expect(access).toBeChecked();
+    await access.click();
+    await expect(access).not.toBeChecked();
+  } finally {
+    await serviceCall('processes.setAgentAccess', { sessionId: CHAT, enabled: false });
+  }
+});
+
 test('dev runs from the Processes panel, shows its output and port, and stops', async ({
   page,
 }) => {

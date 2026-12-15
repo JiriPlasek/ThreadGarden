@@ -1326,6 +1326,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...(pm
               ? {
                   processes: {
+                    agent: pm.agent(cwd),
                     list: () => pm.list(cwd),
                     save: (c) => pm.saveCommand(cwd, c),
                     remove: (cmd) => pm.deleteCommand(cwd, cmd),

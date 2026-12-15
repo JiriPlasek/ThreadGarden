@@ -85,6 +85,10 @@ export class ProcessesState {
   list = (sessionId: string): Promise<ProcessList> =>
     this.req().request('processes.list', { sessionId });
 
+  setAgentAccess = async (sessionId: string, enabled: boolean): Promise<void> => {
+    await this.req().request('processes.setAgentAccess', { sessionId, enabled });
+  };
+
   detect = async (sessionId: string, path: string): Promise<ScriptEntry[]> =>
     (await this.req().request('processes.detect', { sessionId, path })).entries;
 
