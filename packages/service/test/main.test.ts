@@ -186,6 +186,7 @@ describe('startService', () => {
         'files-blame',
         'files-manage',
         'git',
+        'github-pull-requests',
         'machine-stats',
       ],
     });
