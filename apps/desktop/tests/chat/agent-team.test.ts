@@ -14,6 +14,7 @@ import type { FakeServer } from '../service/fake-ws';
 const peer = 'codex-peer';
 const configure = (server: FakeServer): void => {
   advertise(server, 'agent-team');
+  advertise(server, 'agent-team-goal');
   let running = false;
   Object.assign(server.handlers, {
     'chat.open': (p: { sessionId: string }) => ({
@@ -77,6 +78,35 @@ const open = async (enabled = true, pausedPeerChoices?: boolean) => {
 
 const mode = () => screen.findByRole('combobox', { name: 'Team' });
 const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+
+it('routes /goal through the team with a separate optional turn budget', async () => {
+  const { server } = await open();
+  await userEvent.selectOptions(await mode(), 'both');
+  await userEvent.click(screen.getByText(/Roles.*rounds max/));
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Goal turn budget' }), '20');
+  await fill(message(), '/goal Fix tests');
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() =>
+    expect(server.calls('chat.teamSend')[0]?.params).toMatchObject({
+      mode: 'goal',
+      text: '/goal Fix tests',
+      goalTurns: 20,
+    }),
+  );
+  expect(server.calls('chat.send')).toHaveLength(0);
+});
+
+it('requires a goal and keeps ordinary commands bounded', () => {
+  const team = new AgentTeam();
+  team.mode = 'delegate';
+  expect(() => team.message('a', '/goal ', [])).toThrow(/Describe/);
+  expect(() => team.message('a', '/goal clear', [])).toThrow(/Stop all/);
+  expect(team.message('a', '/goals', []).mode).toBe('delegate');
+  expect(team.message('a', '/goal fix', []).goalTurns).toBeUndefined();
+  expect(
+    withoutTeamInstructions('[Threadgarden team · Claude · round 11]\n[/Threadgarden team]\nHello'),
+  ).toBe('Hello');
+});
 
 it('does not discard a slow status reply when the next poll is due', async () => {
   const { client, server } = await setup();

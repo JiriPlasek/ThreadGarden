@@ -7,7 +7,8 @@ type TeamMessage = Params<'chat.teamSend'>;
 type TeamStatus = Result<'chat.teamStatus'>;
 
 export class AgentTeam {
-  mode = $state<TeamMessage['mode'] | 'solo'>('solo');
+  mode = $state<Exclude<TeamMessage['mode'], 'goal'> | 'solo'>('solo');
+  goalTurns = $state(0);
   rounds = $state(3);
   claudeRole = $state('');
   codexRole = $state('');
@@ -20,10 +21,15 @@ export class AgentTeam {
   message = (sessionId: string, text: string, images: ImageRef[]): TeamMessage => {
     if (this.mode === 'solo') throw new Error('Choose a team mode first.');
     if (!text.trim()) throw new Error('Add a message for the team.');
+    const goal = /^\/goal(?:\s|$)/i.test(text.trim());
+    if (/^\/goal\s+clear$/i.test(text.trim()))
+      throw new Error('Use Stop all for a shared goal or switch to Claude only for /goal clear.');
+    if (goal && !text.trim().slice(5).trim()) throw new Error('Describe the goal after /goal.');
     return {
       sessionId,
       text,
-      mode: this.mode,
+      mode: goal ? 'goal' : this.mode,
+      ...(goal && this.goalTurns ? { goalTurns: this.goalTurns } : {}),
       rounds: this.rounds,
       ...(images.length ? { images } : {}),
       ...(this.claudeRole.trim() ? { claudeRole: this.claudeRole.trim() } : {}),

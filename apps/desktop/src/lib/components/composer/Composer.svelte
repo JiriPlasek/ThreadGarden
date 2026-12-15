@@ -135,6 +135,7 @@
     queued = 0,
     agentName = 'Claude',
     teamMentions = false,
+    teamGoals = false,
     placeholder = 'Message Claude…',
     label = 'Message',
     autofocus = false,
@@ -168,6 +169,7 @@
     queued?: number;
     agentName?: string;
     teamMentions?: boolean;
+    teamGoals?: boolean;
     placeholder?: string;
     label?: string;
     autofocus?: boolean;
@@ -370,11 +372,19 @@
   let suggestTimer: ReturnType<typeof setTimeout> | undefined;
   let suggestGen = 0;
 
-  const commandItems = $derived<MenuCommand[]>(
-    picker?.kind === 'slash'
-      ? filterCommands(menuCommands(commands ?? [], agentName === 'Claude'), picker.token.query)
-      : [],
-  );
+  const commandItems = $derived.by((): MenuCommand[] => {
+    if (picker?.kind !== 'slash') return [];
+    const items = menuCommands(commands ?? [], agentName === 'Claude');
+    const goal = {
+      name: 'goal',
+      argumentHint: '<objective>',
+      description: 'Alternate Claude and Codex until both confirm the shared goal',
+    };
+    return filterCommands(
+      teamGoals ? [goal, ...items.filter((item) => item.name !== 'goal')] : items,
+      picker.token.query,
+    );
+  });
   const optionCount = $derived(
     picker?.kind === 'mention' ? files.length : picker ? commandItems.length : 0,
   );
@@ -818,7 +828,8 @@
         return;
       }
       const clearGoal = clearsGoal && send === onSubmit ? onClearGoal : undefined;
-      if (!clearGoal && value.startsWith('/')) {
+      const sharedGoal = teamMentions && /^\/goal(?:\s|$)/i.test(value);
+      if (!clearGoal && !sharedGoal && value.startsWith('/')) {
         const reported = commands ?? (await interaction.commands(commandScope).catch(() => []));
         commands = reported;
         const local = localCommand(value, reported, agentName === 'Claude');

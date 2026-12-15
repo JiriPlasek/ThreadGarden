@@ -877,6 +877,8 @@ class ScriptedSession extends FakeSession {
     this.out(this.adapter.rateLimitEvent(this.id));
     if (text.includes('Plan only. Inspect read-only') && text.includes('[/Threadgarden team]'))
       await this.say('@split {"claude":["src/a.ts"],"codex":["tests/a.ts"]}');
+    else if (text.includes('Shared /goal.') && text.includes('[/Threadgarden team]'))
+      await this.say('Checked the shared goal.\n@complete');
     else if (text.includes('[/Threadgarden team]'))
       await this.say(
         this.id.startsWith('codex-')

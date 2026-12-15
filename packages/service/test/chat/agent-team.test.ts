@@ -38,6 +38,52 @@ function setup() {
   return { team, turns, deps, done, count };
 }
 describe('agent team', () => {
+  const goal = { ...request, mode: 'goal', text: '/goal Fix the bug', rounds: 1 } as const;
+  it('alternates beyond ten rounds and requires consecutive independent confirmations', async () => {
+    const { team, turns, done, count } = setup();
+    await team.send(goal);
+    for (let i = 0; i < 20; i++) {
+      await count(i + 1);
+      expect(turns[i]?.id).toBe(i % 2 ? codex : claude);
+      turns[i]?.finish(i === 0 ? '@complete' : `@progress fixed case ${i}`);
+    }
+    await count(21);
+    expect(team.status(claude)).toMatchObject({ round: 11, goal: 'working' });
+    turns[20]?.finish('@complete');
+    await count(22);
+    expect(team.status(codex).goal).toBe('verifying');
+    expect(turns[21]?.text).toContain('Fix the bug');
+    turns[21]?.finish('@complete');
+    await done();
+    expect(team.status(claude)).toEqual({ running: false, goal: 'complete' });
+  });
+  it.each([
+    ['@blocked need input', /blocked/],
+    ['ordinary reply', /did not report/],
+    ['@progress FIXED   one', /stalled/],
+  ] as const)('ends a goal on %s', async (reply, reason) => {
+    const { team, turns, done, count } = setup();
+    await team.send(goal);
+    turns[0]?.finish('@progress fixed one');
+    await count(2);
+    turns[1]?.finish(reply);
+    await done();
+    expect(team.status(codex).error).toMatch(reason);
+  });
+  it('counts both agents toward the optional budget and clears the outcome on retry', async () => {
+    const { team, turns, done, count } = setup();
+    await team.send({ ...goal, goalTurns: 2 });
+    turns[0]?.finish('@progress implemented');
+    await count(2);
+    turns[1]?.finish('@complete');
+    await done();
+    expect(team.status(claude).error).toMatch(/budget/);
+    await team.send(goal);
+    await team.stop({ sessionId: codex });
+    await done();
+    expect(team.status(claude)).toEqual({ running: false, goal: 'stopped' });
+    expect(turns).toHaveLength(3);
+  });
   const split = '@split {"claude":["src/a.ts"],"codex":["test/a.ts"]}';
   it('starts both assignments and retains the reservation after one fails', async () => {
     const { team, turns, count, done } = setup();

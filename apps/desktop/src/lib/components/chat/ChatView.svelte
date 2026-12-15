@@ -2,6 +2,7 @@
   import {
     AGENT_TEAM_CAPABILITY,
     SMART_TEAM_CAPABILITY,
+    TEAM_GOAL_CAPABILITY,
     TEAM_CHOICES_CAPABILITY,
     CLAUDE_LOGIN_ERRORS,
     messagePreview,
@@ -227,6 +228,7 @@
   );
   const teamSelected = $derived(settings.agentTeam && team !== undefined && team.mode !== 'solo');
   const teamRunning = $derived(team?.status.running === true);
+  const teamGoals = $derived(entry?.info?.capabilities.includes(TEAM_GOAL_CAPABILITY) === true);
 
   $effect(() => {
     const current = team;
@@ -550,6 +552,8 @@
     if (!teamAvailable || !peer?.loaded || !active?.loaded || heldBack)
       throw new Error('Wait for both agents to connect before sending a team message.');
     const message = selected.message(id, text, images);
+    if (message.mode === 'goal' && !teamGoals)
+      throw new Error('Update the host to use shared goals.');
     const send = async (): Promise<boolean> => {
       if (
         !teamAvailable ||
@@ -2042,6 +2046,7 @@
                 {readOnly}
                 choices={entry?.info?.capabilities.includes(TEAM_CHOICES_CAPABILITY) === true}
                 smart={entry?.info?.capabilities.includes(SMART_TEAM_CAPABILITY) === true}
+                goals={teamGoals}
                 {team}
                 {claude}
                 {codex}
@@ -2119,6 +2124,7 @@
               commandScope={{ sessionId }}
               {agentName}
               teamMentions={teamSelected}
+              teamGoals={teamSelected && teamGoals}
               placeholder={teamSelected ? 'Message the team…' : `Message ${agentName}...`}
               working={working && !teamRunning}
               queued={chat.queuedMessages.length}

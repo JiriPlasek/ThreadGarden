@@ -74,6 +74,10 @@ test('a paired chat takes turns with both agents, then switches back with both r
         return other.header;
       })
       .toMatchObject({ model: 'codex:fast', effort: 'high' });
+    await composer.fill('/goal Check the workspace together.');
+    await composer.press('Enter');
+    await expect(team.getByText('Shared goal complete')).toBeVisible();
+    await expect(page.getByText(/Checked the shared goal/)).toHaveCount(2);
   } finally {
     await serviceCall('chat.teamStop', { sessionId });
     const { items } = await serviceCall<{ items: { agentPair?: { peerId: string } }[] }>(

@@ -6,6 +6,7 @@ import { z } from 'zod';
  */
 export const TEAM_CHOICES_CAPABILITY = 'agent-team-choices';
 export const SMART_TEAM_CAPABILITY = 'agent-team-split';
+export const TEAM_GOAL_CAPABILITY = 'agent-team-goal';
 export const AGENT_TEAM_CAPABILITY = 'agent-team';
 export const AGENT_SWITCH_CAPABILITY = 'agent-switch';
 export const CONTINUATION_CAPABILITY = 'continuation';
@@ -34,7 +35,7 @@ export type ContinuationLinks = z.infer<typeof ContinuationLinksSchema>;
 // Whitespace, not only newlines: the Claude SDK stores a session's first prompt with
 // every newline turned into a space (and cut at 200 characters).
 export const hasTeamHeader = (text: string): boolean =>
-  /^\[Threadgarden team \u00B7 (Claude|Codex) \u00B7 round (?:[1-9]|10)\](?:\s|$)/.test(text);
+  /^\[Threadgarden team \u00B7 (Claude|Codex) \u00B7 round [1-9]\d*\](?:\s|$)/.test(text);
 
 export const withoutTeamInstructions = (text: string): string => {
   if (!hasTeamHeader(text)) return text;
