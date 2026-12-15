@@ -192,7 +192,10 @@ chat that is idle (no turn running, nothing waiting on the user) for 15 minutes
 paused, and the next message resumes it transparently. Pinned chats, chats
 waiting on the user and chats with a running background task (Ruling R29:
 closing the process would kill it) are never reclaimed. Closing a tab never
-ends a session. A Codex chat reclaimed this way keeps a history fingerprint:
+ends a session. Idle Codex chats stay live while the external poller cannot
+reach the shared Codex runtime, including when polling is disabled. This
+avoids forcing a confirmation on the next send. A reclaimed Codex chat
+keeps a history fingerprint:
 size and modification time of its journal and Codex's rollout file, and the id
 of the last turn its own Codex process ran. The next send skips "Continue this
 chat here?" only when Codex's shared runtime (of the chat's own Codex home)

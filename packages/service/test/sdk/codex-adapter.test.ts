@@ -786,6 +786,7 @@ describe('Codex provider', () => {
       emit: () => {},
       now,
       isPinned: () => false,
+      codexRuntimeAvailable: () => true,
       getSettings: () => ({ ...settingsDefaults }),
       onError: () => {},
     });
