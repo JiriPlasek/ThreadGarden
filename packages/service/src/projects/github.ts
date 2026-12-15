@@ -288,7 +288,7 @@ export const startClone = (
 const GITHUB_URL =
   /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/\s]+@)github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i;
 
-const githubRepoOf = (url: string): string | null => {
+export const githubRepoOf = (url: string): string | null => {
   const m = GITHUB_URL.exec(url.trim());
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
 };

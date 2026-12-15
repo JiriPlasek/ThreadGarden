@@ -212,6 +212,16 @@ them on every interrupt. End session ends them with the process.
 **Stop all work** interrupts and closes every live Threadgarden session; the service
 keeps running.
 
+**Clearing a stuck Claude goal.** A goal waiting on a person can run
+consecutive evaluations without the tool step or turn end that would let
+Claude read the queue. Sending `/goal clear` by itself in a working solo
+Claude chat on desktop or phone offers **Stop and clear goal**. The composer
+uses the normal Stop action, which returns unread messages to the draft.
+It waits for the interrupt acknowledgement and the same chat to go idle
+before sending the command. If the chat ends or stays busy for ten seconds
+after acknowledgement, the app asks the user to retry. Scheduled sends,
+messages with images, team sends and Codex chats keep their usual behavior.
+
 **Loops** (`src/chat/loops.ts`; design
 `docs/superpowers/specs/2026-12-10-loops-survive-design.md`). Claude Code keeps a
 chat's timers in its process: the wake-up of a `/loop` that paces itself
@@ -1202,7 +1212,7 @@ header's menu) unless the chat runs on an API key, which shows the cost Claude
 Code reports. It is an optional field, with no protocol bump: an older app
 ignores it, and with an older service nothing shows.
 
-`analytics.get {range, projectId?}` aggregates in SQL: ranges end today
+`analytics.get {range, projectId?, detailed?}` aggregates in SQL: ranges end today
 (the service's local day); "all time" starts at the first day with a message
 or a reply's tokens and is bucketed by week (Mondays) past 120 days. Chats wholly
 inside the range count with their stored totals, so only the ones crossing
@@ -1211,6 +1221,29 @@ shows (the catalog's cached corpus): English function words, chat filler,
 numbers, words under three letters and a word every one of five or more
 titles shares are left out. `pending` counts the chats still waiting for
 the backfill; the UI refreshes while it is not zero.
+
+The desktop starts with all online machines. Each machine answers for its
+own calendar and current chat catalog. Moved-away copies are excluded.
+The desktop combines the answers, names unreachable machines and keeps
+each chat and project attached to its source machine. Topic grouping
+remains a local setting. Servers without the optional `details` field
+still contribute their summary, with an indication of missing detail.
+
+With `detailed` enabled, the service calculates totals per project and
+runtime before bounding the reply. Each machine returns up to 500 chats,
+prioritising estimated cost, repeated tool calls and token use. Byte
+limits also apply to long labels and rankings. A partial list suppresses
+high-cost comparisons. For a complete list with at least five positive
+estimates, high cost means at least $1 and four times the median positive
+estimate. A possible loop means at least 20 calls to one tool making up
+at least 80% of calls and at least ten per user message. This can include
+legitimate batch work. Neither flag changes the running chat.
+
+Plan limits come from live Usage readings grouped by provider and account
+on contributing machines. They cover the entire account even with a
+project selected. The estimate extrapolates the average pace since the
+window began, only for fresh readings with a known duration and reset.
+It is hidden early in a window and when access is blocked.
 
 *By topic* (design
 `docs/superpowers/specs/2026-12-10-analytics-topics-design.md`). Once the user
@@ -2083,6 +2116,20 @@ can write ends, when a turn ends, on the window's focus, and every 10 s
 views that read more than status. No recursive watch of the worktree. The
 app's tests run against an in-memory repository, `tests/git/stub.ts`.
 
+### GitHub pull requests
+
+The optional `github-pull-requests` capability adds `github.pullRequests` on
+the chat’s machine. The desktop and phone ask for a session ID’s open PRs
+when the user expands **Pull requests** in the Git panel and every two
+minutes while open. The service uses the same default remote as Publish
+(`origin` or the sole remote). It runs a read-only GraphQL query through the
+machine’s `gh`, fixed to github.com, with owner and repository as variables.
+Only summaries of the 50 most recently updated open PRs and the total count
+come back. PR links found in loaded messages and tool results are matched
+on the device. **Ask for review** appends an unsent prompt containing the
+validated PR URL. Creating a PR, requesting a human review and merging
+happen on GitHub.
+
 ### Git in a chat (service)
 
 `packages/service/src/vcs/` (a folder named for what it does, so its paths
@@ -2512,8 +2559,8 @@ Threadgarden service. The design is
 [`2026-10-31-remote-machines-design.md`](superpowers/specs/2026-10-31-remote-machines-design.md);
 this release covers pairing, the connection, chats on a paired machine,
 [power control](#power), [new projects and clones](#projects) and
-[moving a chat](#moving-a-chat) and [a machine that's away](#a-machine-thats-away)
-(not yet analytics and usage across machines). The owner's setup steps are in
+[moving a chat](#moving-a-chat), [a machine that's away](#a-machine-thats-away)
+and analytics across online machines. The owner's setup steps are in
 [Remote machines](remote-machines.md).
 
 **Identity.** Every service has a machine id (random, made once, kept in
@@ -2643,8 +2690,8 @@ machine picker. Notifications come from every connected machine and name it.
 **Stop all work** stops every connected machine's work (Ruling R17);
 restarting or quitting the service acts on This PC only. A restart of the
 desktop or its service changes nothing on the machine: the relays reopen and
-the UI unlocks the machines again from the keychain. Analytics shows
-This PC only in this release.
+the UI unlocks the machines again from the keychain. Analytics includes each
+connected machine by default.
 
 ### Power
 
@@ -3074,7 +3121,7 @@ The Android app ([phone.md](phone.md)) is the same SvelteKit UI in Tauri's
 Android webview, with a one-column layout (`components/phone/`) picked by
 platform (`native.isPhone`), never by width. It has no local machine and runs
 no Claude Code, and the app contains no Node. Its menu (`PlacesColumn`) has no
-Analytics (This PC's history): a Usage row (`PhoneUsageRow`) sits there, with
+Analytics. A Usage row (`PhoneUsageRow`) sits there, with
 the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
 
 - **The core** (`apps/desktop/src-tauri/core`, a plain Rust crate) takes the

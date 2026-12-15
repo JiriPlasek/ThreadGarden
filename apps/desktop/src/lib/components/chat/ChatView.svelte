@@ -772,6 +772,37 @@
     chat && !working && !readOnly ? cacheWarning(chat.header, cacheClock) : null,
   );
 
+  const canClearGoal = $derived(
+    !isCodexChat(sessionId) && !teamSelected && !teamRunning && !readOnly && !movedTo,
+  );
+
+  /**
+   * A /goal Stop hook can start another model call indefinitely, without a
+   * tool step or turn boundary where Claude would read a queued /goal clear.
+   * Stop first. Its acknowledgement can arrive before the interrupted result,
+   * so wait for idle on the same live chat before sending the command.
+   */
+  const clearGoal = async (): Promise<void> => {
+    const id = sessionId;
+    const running = chat;
+    const current = () =>
+      canClearGoal && running?.ownedLive && running === chat && id === sessionId;
+    if (!running || !current()) throw new Error('The Claude chat changed. Try again.');
+    sendError = null;
+    sendingMessage = true;
+    try {
+      await chats.interrupt(id);
+      const deadline = Date.now() + 10_000;
+      while (current() && running.status === 'working' && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      if (!current() || running.status !== 'idle')
+        throw new Error('Wait for Claude to stop, then try /goal clear again.');
+      await chats.send(id, '/goal clear');
+    } finally {
+      sendingMessage = false;
+    }
+  };
+
   const interrupt = (): void => {
     if (teamRunning && team) {
       void team.stop(scope.api, sessionId);
@@ -1436,6 +1467,18 @@
     await composer?.addSnippet(snippet);
   };
 
+  /** A PR review is an editable draft. Never pass a third party's PR text as instructions. */
+  const reviewPr = async (url: string): Promise<void> => {
+    const target = composer;
+    if (overlay) await closeDrawer();
+    if (chatHidden) workspace.activate(CHAT_TAB);
+    await toConversation();
+    if (!target || target !== composer) return;
+    await target.appendPrompt(
+      `Review ${url} for bugs, regressions and missing tests. Report findings here with file and line references. Do not edit files or post on GitHub.`,
+    );
+  };
+
   /** Shows the tool call that started an agent, when it is among the loaded items. */
   const showAgent = async (toolUseId: string): Promise<void> => {
     const item = chat?.conversationItems.find(
@@ -2096,6 +2139,7 @@
               onDismissSuggestion={chat.dismissSuggestion}
               onSubmit={submit}
               onInterrupt={teamRunning || !working ? undefined : interrupt}
+              onClearGoal={working && canClearGoal ? clearGoal : undefined}
               onRecall={recallQueued}
               onRecallPrevious={recallPrevious}
               {onControl}
@@ -2251,6 +2295,10 @@
           overlay={overlay && !isPhone}
           sheet={isPhone}
           bind:element={drawer}
+          items={chat.conversationItems}
+          onReview={!readOnly && !movedTo && !editing && !docked && !teamRunning && composer
+            ? (url) => void reviewPr(url)
+            : undefined}
           onOpenDiff={openGitDiff}
           onClose={toggleGit}
         />

@@ -119,6 +119,216 @@ const fixtures: Fixture[] = [
   },
 ];
 
+describe('detailed analytics', () => {
+  const codex = 'codex-12345678-1234-1234-1234-123456789012';
+
+  it('sums only in-range days per runtime, project and chat, with tool and user counts', () => {
+    const db = seed(
+      [
+        ...fixtures,
+        {
+          id: codex,
+          project: '/w/alpha',
+          title: 'Review the indexer',
+          stats: {
+            firstAt: at(9, 1),
+            lastAt: at(10, 31),
+            days: [
+              row('2026-09-01', 'gpt-6-sol', { assistantMessages: 20, inputTokens: 100000 }),
+              row('2026-10-30', '', { userMessages: 1 }),
+              row('2026-10-30', 'gpt-6-sol', {
+                assistantMessages: 6,
+                inputTokens: 100,
+                outputTokens: 500,
+                cacheReadTokens: 200,
+                cacheCreationTokens: 20,
+              }),
+              row('2026-10-31', 'custom-model', { assistantMessages: 2, outputTokens: 150 }),
+            ],
+            tools: [
+              { day: '2026-09-01', name: 'Old', calls: 999 },
+              { day: '2026-10-30', name: 'Read', calls: 12 },
+              { day: '2026-10-30', name: 'Edit', calls: 15 },
+              { day: '2026-10-31', name: 'Read', calls: 5 },
+            ],
+          },
+        },
+      ],
+      { '/w/alpha': 'Alpha' },
+    );
+    const q = { range: '7d' as const, now: NOW, projectId: '/w/alpha' };
+    const { details, ...summary } = queryAnalytics(db, { ...q, detailed: true });
+    expect(summary).toEqual(queryAnalytics(db, q));
+    const price = (100 * 2 + 500 * 10 + 200 * 0.2 + 20 * 2.5) / 1e6;
+    const chat = details!.chats.find((c) => c.sessionId === codex);
+    expect(chat).toEqual({
+      sessionId: codex,
+      projectId: '/w/alpha',
+      projectName: 'Alpha',
+      runtime: 'codex',
+      title: 'Review the indexer',
+      messages: 9,
+      userMessages: 1,
+      assistantMessages: 8,
+      tokens: 970,
+      outputTokens: 650,
+      costUsd: price,
+      activeDays: 2,
+      lastAt: at(10, 31),
+      toolCalls: 32,
+      topTool: { name: 'Read', calls: 17 },
+    });
+    expect(details!.chats).toHaveLength(2);
+    expect(details!.runtimes).toEqual([
+      {
+        runtime: 'claude',
+        chats: 1,
+        messages: 6,
+        tokens: 6650,
+        outputTokens: 1500,
+        costUsd: details!.chats[0]!.costUsd,
+      },
+      { runtime: 'codex', chats: 1, messages: 9, tokens: 970, outputTokens: 650, costUsd: price },
+    ]);
+    expect(details!.projects).toMatchObject([
+      { projectId: '/w/alpha', name: 'Alpha', chats: 2, messages: 15, tokens: 7620 },
+    ]);
+    expect(details!.projects[0]!.costUsd).toBeCloseTo(summary.kpis.estimatedCostUsd!, 12);
+    expect(details!.activeDays).toEqual(['2026-10-30', '2026-10-31']);
+    expect(details!.modelDays).toContainEqual({
+      day: '2026-10-31',
+      model: 'custom-model',
+      output: 150,
+      costUsd: null,
+    });
+    expect(details!.topics).toContainEqual({ word: 'indexer', chats: 2 });
+    expect(details!.titles).toBe(2);
+    db.close();
+  });
+
+  it('keeps exact active dates over weeks and accounts for tokens without a main-chat message', () => {
+    const db = seed([
+      fixtures[0]!,
+      {
+        id: codex,
+        project: '/w/other',
+        title: 'Unread',
+        stats: {
+          firstAt: at(1, 3),
+          days: [row('2026-01-03', 'unpriced', { outputTokens: 77 })],
+        },
+      },
+    ]);
+    const all = queryAnalytics(db, { range: 'all', detailed: true, now: NOW });
+    expect(all.bucket).toBe('week');
+    expect(all.kpis.chats).toBe(1);
+    expect(all.details!.activeDays).toEqual(['2026-10-30', '2026-10-31']);
+    expect(all.details!.modelDays).toContainEqual({
+      day: '2026-01-03',
+      model: 'unpriced',
+      output: 77,
+      costUsd: null,
+    });
+    expect(all.details!.runtimes[1]).toMatchObject({
+      runtime: 'codex',
+      tokens: 77,
+      chats: 0,
+      costUsd: null,
+    });
+    expect(all.details!.chats[1]).toMatchObject({
+      activeDays: 0,
+      lastAt: null,
+      messages: 0,
+      costUsd: null,
+    });
+    db.close();
+  });
+
+  it('keeps individual model, title and ranking rows outside the local chart leaders', () => {
+    const db = seed(
+      Array.from({ length: 11 }, (_, i) => ({
+        id: 's-' + i,
+        project: '/w/p-' + i,
+        title: 'Release project' + i,
+        stats: {
+          firstAt: at(10, 31),
+          days: [
+            row('2026-10-31', 'model-' + i, { assistantMessages: 11 - i, outputTokens: i + 1 }),
+          ],
+          tools: [{ day: '2026-10-31', name: 'Tool' + i, calls: i + 1 }],
+          agents: [{ day: '2026-10-31', type: 'Agent' + i, calls: i + 1 }],
+        },
+      })),
+    );
+    const r = queryAnalytics(db, { range: '7d', detailed: true, now: NOW });
+    expect(r.tokens.models).toContain('Other');
+    expect(r.details!.modelDays).toHaveLength(11);
+    expect(r.details!.projects[0]).toMatchObject({ projectId: '/w/p-10', tokens: 11 });
+    for (const key of ['tools', 'agents', 'projects'] as const) {
+      expect(r[key]).toHaveLength(10);
+      expect(r.details![key]).toHaveLength(11);
+    }
+    expect(r.topics).toEqual([]);
+    expect(r.details!.topics).toContainEqual({ word: 'release', chats: 11 });
+    expect(r.details!.topics).toContainEqual({ word: 'project10', chats: 1 });
+    db.close();
+  });
+
+  it('counts moved history only on the owning machine, across rankings, charts and filters', () => {
+    const db = seed(fixtures);
+    const owner = seed(fixtures.slice(1));
+    const move = (state: 'here' | 'away') =>
+      db.setMovedChat({
+        sessionId: 'a',
+        state,
+        peerMachineId: 'another',
+        peerName: 'Laptop',
+        at: NOW,
+      });
+    move('away');
+    for (const projectId of [undefined, '/w/alpha']) {
+      for (const detailed of [false, true]) {
+        const q = { range: 'all' as const, now: NOW, projectId, detailed };
+        expect(queryAnalytics(db, q)).toEqual(queryAnalytics(owner, q));
+      }
+    }
+    move('here');
+    expect(queryAnalytics(db, { range: 'all', now: NOW }).kpis.chats).toBe(3);
+    db.close();
+    owner.close();
+  });
+
+  it('bounds displayed chats without losing unpriced token or repetitive tool outliers or rollup totals', () => {
+    const db = seed(
+      Array.from({ length: 510 }, (_, i) => ({
+        id: 'chat-' + i,
+        project: '/w/project',
+        stats: {
+          firstAt: at(10, 31),
+          days: [
+            row('2026-10-31', '', { userMessages: 1 }),
+            row('2026-10-31', i < 508 ? 'gpt-6-sol' : 'custom', {
+              assistantMessages: 1,
+              outputTokens: i === 508 ? 100000 : i === 509 ? 1 : 100,
+            }),
+          ],
+          tools: i === 509 ? [{ day: '2026-10-31', name: 'Repeat', calls: 500 }] : [],
+        },
+      })),
+    );
+    const { details, kpis } = queryAnalytics(db, { range: 'all', detailed: true, now: NOW });
+    expect(details!.chats).toHaveLength(500);
+    expect(details!.chatsTruncated).toBe(true);
+    expect(details!.truncated).toBe(false);
+    expect(details!.chats.map((c) => c.sessionId)).toEqual(
+      expect.arrayContaining(['chat-508', 'chat-509']),
+    );
+    expect(details!.projects[0]).toMatchObject({ chats: 510, tokens: kpis.tokens });
+    expect(details!.runtimes[0]).toMatchObject({ chats: 510, tokens: kpis.tokens });
+    db.close();
+  });
+});
+
 describe('queryAnalytics', () => {
   it('aggregates the last 7 days', () => {
     const db = seed(fixtures, { '/w/alpha': 'alpha', '/w/beta': 'beta' });

@@ -6,9 +6,14 @@
 //! `cfg(desktop)`. On Android the phone's own core takes the service's place,
 //! kept running by a foreground service (`android`).
 
+#[cfg(desktop)]
+mod chatgpt;
+
 // The host-testable part is compiled for tests everywhere.
 #[cfg(any(target_os = "android", test))]
 pub mod android;
+#[cfg(desktop)]
+mod dictation;
 #[cfg(desktop)]
 pub mod discovery;
 #[cfg(desktop)]
@@ -198,6 +203,22 @@ fn app_quit_heard(app: AppHandle, id: u64, ask: bool) {
     tray::quit_heard(&app, id, ask);
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn check_dictation() -> Result<(), String> {
+    dictation::check()
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn transcribe_audio(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(pcm) = request.body() else {
+        return Err("Expected microphone audio".into());
+    };
+    let pcm = pcm.clone();
+    blocking(move || dictation::transcribe(pcm)).await
+}
+
 /// An image from the latest file drop on the window, for the composer (ruling R24).
 #[cfg(desktop)]
 #[tauri::command]
@@ -273,10 +294,22 @@ pub fn run() {
         .plugin(navigation::guard());
     #[cfg(desktop)]
     let builder = builder
+        .on_permission_request(|webview, kind| {
+            use tauri::webview::{PermissionKind, PermissionResponse};
+            // WebKitGTK otherwise denies microphone requests without prompting.
+            if cfg!(target_os = "linux")
+                && matches!(kind, PermissionKind::Microphone)
+                && webview.label() == "main"
+            {
+                return PermissionResponse::Allow;
+            }
+            PermissionResponse::Default
+        })
         .plugin(tauri_plugin_autostart::Builder::new().build())
         // Self-update from GitHub Releases, verified against the bundled public key.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .manage(chatgpt::Requests::default())
         // macOS: Cmd+Q asks about unsaved files, as the tray's Quit does.
         .on_menu_event(|app, event| tray::on_app_menu_event(app, &event))
         .invoke_handler(tauri::generate_handler![
@@ -285,6 +318,11 @@ pub fn run() {
             api_key_get,
             api_key_set,
             api_key_clear,
+            chatgpt::chatgpt_configured,
+            chatgpt::chatgpt_set_key,
+            chatgpt::chatgpt_send,
+            chatgpt::chatgpt_cancel,
+            chatgpt::chatgpt_save_image,
             machine_token_get,
             machine_token_set,
             machine_token_clear,
@@ -295,11 +333,22 @@ pub fn run() {
             app_quit_heard,
             set_tray_needs_you,
             read_dropped_image,
+            check_dictation,
+            transcribe_audio,
             install_kind,
             open_project_file,
             reveal_project_item,
         ])
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                window.with_webview(|webview| {
+                    use webkit2gtk::{SettingsExt, WebViewExt};
+                    if let Some(settings) = webview.inner().settings() {
+                        settings.set_enable_media_stream(true);
+                    }
+                })?;
+            }
             tray::create(app.handle())?;
             // Start (or find) the service while the webview loads; the UI's
             // `service_connection` then waits for this attempt or repeats it.

@@ -22,6 +22,7 @@ import {
   FILES_DEFINITION_CAPABILITY,
   FILES_MANAGE_CAPABILITY,
   GIT_CAPABILITY,
+  PULL_REQUESTS_CAPABILITY,
   MCP_CAPABILITY,
   MCP_CONFIG_CAPABILITY,
   POWER_CAPABILITY,
@@ -437,6 +438,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         FILES_BLAME_CAPABILITY,
         FILES_MANAGE_CAPABILITY,
         GIT_CAPABILITY,
+        PULL_REQUESTS_CAPABILITY,
       ]
     : [];
   const platform = (opts.platform ?? process.platform) as MachineInfo['platform'];
@@ -1989,6 +1991,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     if (filesDeps) {
       const chatFolders = filesDeps;
       closeVcs = registerVcsHandlers(router, {
+        tools: opts.projectTools ?? systemTools,
         cwdOf: (id) => chatFolders.cwdOf(id),
         emit: (e) => broadcastRef.fn(e),
         ...(chatFolders.host ? { host: chatFolders.host } : {}),

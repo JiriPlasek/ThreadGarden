@@ -7,6 +7,8 @@
  * sends `git.changed` once it is done, whether it worked or not.
  */
 import { FILES_ERRORS, type EventMsg } from '@threadgarden/protocol';
+import type { Tools } from '../../projects/github.js';
+import { pullRequests } from '../../vcs/pull-requests.js';
 import type { TrashEnv } from '../../files/trash.js';
 import { applyHunk, discard, stage, unstage } from '../../vcs/stage.js';
 import { checkout, createBranch, deleteBranch, listBranches } from '../../vcs/branches.js';
@@ -32,6 +34,8 @@ export type VcsDeps = {
   trash?: Partial<TrashEnv>;
   /** Tests: git and its lanes. */
   vcs?: Vcs;
+  /** GitHub CLI on the chat's machine. */
+  tools?: Pick<Tools, 'run'>;
   /** Tests: how long gathered file events wait. */
   settleMs?: number;
   onError?: (err: unknown) => void;
@@ -68,6 +72,9 @@ export const registerVcsHandlers = (router: Router, deps: VcsDeps): { close(): v
   };
   const done = {};
 
+  router.register('github.pullRequests', (p) =>
+    read(p.sessionId, (repo) => pullRequests(repo, deps.tools)),
+  );
   router.register('git.status', (p) => read(p.sessionId, readStatus));
   router.register('git.stage', (p) =>
     write(p.sessionId, (r) => stage(r, p.paths).then(() => done)),

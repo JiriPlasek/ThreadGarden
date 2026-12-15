@@ -81,6 +81,27 @@ export const stopService = async (o: { quit?: boolean } = {}): Promise<void> => 
   if (desktopTauri) await invoke('service_stop', { quit: o.quit === true });
 };
 
+/** Personal ChatGPT conversations use the desktop shell directly. The key stays in the OS
+ * credential store and can be replaced or removed, never read back into a conversation. */
+export type ChatGPTMessage = { role: 'user' | 'assistant'; text: string };
+export const chatgpt = {
+  configured: () => (desktopTauri ? invoke<boolean>('chatgpt_configured') : Promise.resolve(false)),
+  setKey: async (key: string) => {
+    if (!desktopTauri)
+      throw new Error('Open ChatGPT in the Threadgarden desktop app to save a key.');
+    await invoke<void>('chatgpt_set_key', { key });
+  },
+  send: (id: string, messages: ChatGPTMessage[], image: boolean, reference?: string) =>
+    invoke<{ text: string; images: string[] }>('chatgpt_send', {
+      id,
+      messages,
+      image,
+      reference: reference ?? null,
+    }),
+  cancel: (id: string) => invoke<void>('chatgpt_cancel', { id }),
+  saveImage: (image: string) => invoke<boolean>('chatgpt_save_image', { image }),
+};
+
 let browserApiKey: string | null = null;
 
 /**
@@ -470,4 +491,11 @@ export const updater: Updater = {
     await relaunch();
   },
   installKind: async () => (desktopTauri ? invoke<InstallKind>('install_kind') : 'unsupported'),
+};
+
+/** Mono signed 16-bit PCM at 16 kHz, sent only to the local desktop shell. */
+export const dictation = {
+  available: desktopTauri,
+  check: () => invoke<void>('check_dictation'),
+  transcribe: (pcm: Uint8Array) => invoke<string>('transcribe_audio', pcm),
 };

@@ -58,7 +58,7 @@ const WEEK = 7 * 24 * HOUR;
  * Codex's own, and Codex's `current`, a refusal by any of its limits, the
  * weekly one too).
  */
-const windowSpan = (key: string): number | undefined =>
+export const windowSpan = (key: string): number | undefined =>
   key === 'five_hour'
     ? 5 * HOUR
     : key.startsWith('seven_day') || key.startsWith('model:')

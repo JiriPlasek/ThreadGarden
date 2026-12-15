@@ -18,6 +18,7 @@
 
 <script lang="ts">
   import { useApp } from '#lib/state/context.js';
+  import { isUtilityTab } from '#lib/state/tabs.svelte.js';
   import { CHAT_TAB } from '#lib/state/workspaces.svelte.js';
 
   /**
@@ -72,9 +73,14 @@
     if (e.key.toLowerCase() === 'n' && !e.shiftKey) {
       e.preventDefault();
       startNewChat(app);
-    } else if (e.key.toLowerCase() === 'w' && !e.shiftKey && tabs.analyticsShown) {
+    } else if (
+      e.key.toLowerCase() === 'w' &&
+      !e.shiftKey &&
+      tabs.layout.active &&
+      isUtilityTab(tabs.layout.active)
+    ) {
       e.preventDefault();
-      tabs.closeAnalytics();
+      tabs.close(tabs.layout.active);
     } else if (e.key.toLowerCase() === 'w' && !e.shiftKey && tabs.active) {
       e.preventDefault();
       // A file or diff tab of the chat is in front: that tab closes (files in a chat).
