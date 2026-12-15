@@ -377,6 +377,38 @@ export const detectFile = async (dir: string, file: string): Promise<ScriptEntry
   return parsed ? entriesOf(dir, file as ConfigFile, parsed) : [];
 };
 
+/**
+ * What a package.json script or a deno task runs, read from the file now and
+ * not from the cache: an agent's approval binds to it. The `pre` and `post`
+ * scripts npm runs around a script are part of it. Undefined for the other
+ * files, whose recipes aren't parsed, and for a file that can't be read.
+ */
+export const scriptBody = async (
+  dir: string,
+  file: string,
+  name: string,
+): Promise<string | undefined> => {
+  const deno = file === 'deno.json' || file === 'deno.jsonc';
+  if (file !== 'package.json' && !deno) return undefined;
+  try {
+    const raw = await readFile(path.join(dir, file), 'utf8');
+    const text = raw.startsWith('﻿') ? raw.slice(1) : raw;
+    const value: unknown = JSON.parse(deno ? stripJsonc(text) : text);
+    const table = (value as Record<string, unknown> | null)?.[deno ? 'tasks' : 'scripts'];
+    if (typeof table !== 'object' || table === null) return undefined;
+    const at = (key: string): string | undefined => {
+      const body = (table as Record<string, unknown>)[key];
+      return typeof body === 'string' ? body : undefined;
+    };
+    const main = at(name);
+    if (main === undefined || deno) return main;
+    const around = [`pre${name}`, name, `post${name}`].filter((key) => at(key) !== undefined);
+    return around.length === 1 ? main : around.map((key) => `${key}: ${at(key)}`).join('\n');
+  } catch {
+    return undefined;
+  }
+};
+
 /** Every config file in `dir`. A file that can't be read is noted, not fatal. */
 export const detectFolder = async (dir: string): Promise<Detected> => {
   const result: Detected = { entries: [], notes: [] };

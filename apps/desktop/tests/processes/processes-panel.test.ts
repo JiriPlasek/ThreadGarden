@@ -106,6 +106,48 @@ const mount = async (
 const section = (name: string) => screen.getByRole('list', { name });
 
 describe('ProcessesPanel', () => {
+  it('lets this folder opt in and follows access changes from another device', async () => {
+    let enabled = false;
+    const { user, calls, emit } = await mount({
+      handlers: {
+        'processes.list': () => ({ ...LIST, agentAccess: enabled }),
+        'processes.setAgentAccess': (p) => {
+          enabled = p.enabled === true;
+          return {};
+        },
+      },
+    });
+    const toggle = await screen.findByRole('switch', { name: 'Agent requests' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await user.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+    expect(calls('processes.setAgentAccess')).toEqual([{ sessionId: 's1', enabled: true }]);
+    enabled = false;
+    emit('processes.changed', {});
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+  });
+
+  it('leaves agent requests off if the machine refuses the change', async () => {
+    const { user } = await mount({
+      list: { ...LIST, agentAccess: false },
+      handlers: {
+        'processes.setAgentAccess': () => {
+          throw new Error('Try later.');
+        },
+      },
+    });
+    const toggle = await screen.findByRole('switch', { name: 'Agent requests' });
+    await user.click(toggle);
+    await screen.findByText('Try later.');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('hides the switch when a machine has no agent controls', async () => {
+    await mount();
+    await screen.findByRole('button', { name: 'Run dev' });
+    expect(screen.queryByRole('switch', { name: 'Agent requests' })).toBeNull();
+  });
+
   it("lists a source file's scripts and the saved commands, and ▶ starts one and opens its tab", async () => {
     const { user, calls, onOpenRun } = await mount();
     await waitFor(() => expect(section('package.json')).toBeTruthy());

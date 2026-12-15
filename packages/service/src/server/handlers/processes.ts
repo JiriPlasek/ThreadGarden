@@ -43,7 +43,14 @@ export const registerProcessHandlers = (router: Router, deps: ProcessHandlerDeps
     return {};
   };
 
-  router.register('processes.list', async (p) => manager.list(await project(p.sessionId)));
+  router.register('processes.list', async (p) => {
+    const cwd = await project(p.sessionId);
+    return { ...(await manager.list(cwd)), agentAccess: manager.agentEnabled(cwd) };
+  });
+  router.register('processes.setAgentAccess', async (p) => {
+    manager.setAgentAccess(await project(p.sessionId), p.enabled);
+    return {};
+  });
   router.register('processes.detect', async (p) => ({
     entries: await manager.detect(await project(p.sessionId), p.path),
   }));

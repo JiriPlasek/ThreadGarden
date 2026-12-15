@@ -26,7 +26,8 @@ import { killTreeEnv, terminateTree, type KillTreeEnv } from '../shell/kill-tree
 import { PtyCore } from '../shell/pty-core.js';
 import type { PtyFactory } from '../shell/pty.js';
 import type { ShellLine } from '../shell/shell-line.js';
-import { detectFile, detectFolder } from './detect.js';
+import { AgentProcesses, type CheckCommand } from './agent.js';
+import { detectFile, detectFolder, scriptBody } from './detect.js';
 import { findAddress } from './ports.js';
 import { folderKey, type ProcessStore } from './store.js';
 
@@ -80,6 +81,25 @@ const inside = (base: string, abs: string): boolean => {
 const copy = (run: ProcessRun): ProcessRun => ({ ...run, entry: { ...run.entry } });
 
 export class ProcessManager {
+  // Share one signal per enabled folder across chats. Turning access back
+  // on creates a fresh signal so an older approval can never be reused.
+  private readonly agentGrants = new Map<string, AbortController>();
+
+  agentEnabled(cwd: string): boolean {
+    return this.deps.store.agentEnabled(cwd);
+  }
+
+  setAgentAccess(cwd: string, enabled: boolean): void {
+    this.deps.store.setAgentAccess(cwd, enabled);
+    if (!enabled) {
+      const key = folderKey(path.resolve(cwd), this.deps.platform);
+      const grant = this.agentGrants.get(key);
+      this.agentGrants.delete(key);
+      grant?.abort();
+    }
+    this.deps.emit({ event: 'processes.changed', data: {} });
+  }
+
   private readonly byKey = new Map<string, Live>();
   private readonly byId = new Map<string, Live>();
   private readonly starting = new Map<string, Promise<ProcessRun>>();
@@ -109,6 +129,30 @@ export class ProcessManager {
       this.byKey.set(stored.key, live);
       this.byId.set(stored.runId, live);
     }
+  }
+
+  /** A narrow view for the chat. The caller cannot supply a run id or a working folder. */
+  agent(chatFolder: string): AgentProcesses {
+    const base = path.resolve(chatFolder);
+    const enabled = () => !this.closing && this.agentEnabled(base);
+    return new AgentProcesses(base, enabled, {
+      accessSignal: () => {
+        if (!enabled()) return AbortSignal.abort();
+        const key = folderKey(base, this.deps.platform);
+        let grant = this.agentGrants.get(key);
+        if (!grant) {
+          grant = new AbortController();
+          this.agentGrants.set(key, grant);
+        }
+        return grant.signal;
+      },
+      list: () => this.list(base),
+      start: (entry, check) => this.begin(base, entry, { cols: 100, rows: 30 }, check),
+      restart: (run, check) => this.restart(run.runId, { cols: run.cols, rows: run.rows }, check),
+      stop: (id) => this.stop(id),
+      view: (id) => this.view(id),
+      body: (file, name) => scriptBody(base, file, name),
+    });
   }
 
   /** What the chat's folder can run, its saved commands, and the runs at or below it. */
@@ -180,7 +224,7 @@ export class ProcessManager {
   }
 
   /** Stops the run, waits for it to end, then starts its entry again. */
-  restart(runId: string, size: ShellSize): Promise<ProcessRun> {
+  restart(runId: string, size: ShellSize, check?: CheckCommand): Promise<ProcessRun> {
     const live = this.byId.get(runId);
     if (!live) return Promise.reject(notFound());
     if (live.restarting) return live.restarting;
@@ -190,7 +234,7 @@ export class ProcessManager {
         live.core.stop();
         await ended;
       }
-      return this.begin(live.run.runFolder, live.run.entry, size);
+      return this.begin(live.run.runFolder, live.run.entry, size, check);
     })().finally(() => {
       live.restarting = undefined;
     });
@@ -263,6 +307,8 @@ export class ProcessManager {
   /** Ends every process tree at once; they record "Stopped by restart". */
   close(): void {
     this.closing = true;
+    for (const grant of this.agentGrants.values()) grant.abort();
+    this.agentGrants.clear();
     for (const live of [...this.byKey.values()]) {
       if (!live.core || live.run.state === 'ended') continue;
       try {
@@ -279,13 +325,20 @@ export class ProcessManager {
   }
 
   /** Serialised per key: an in-flight start or a live run is what a second start gets. */
-  private begin(runFolder: string, entry: EntryRef, size: ShellSize): Promise<ProcessRun> {
+  private begin(
+    runFolder: string,
+    entry: EntryRef,
+    size: ShellSize,
+    check?: CheckCommand,
+  ): Promise<ProcessRun> {
     const key = this.keyOf(runFolder, entry);
     const inFlight = this.starting.get(key);
     if (inFlight) return inFlight;
     const live = this.byKey.get(key);
     if (live && live.run.state !== 'ended') return Promise.resolve(copy(live.run));
-    const p = this.launch(key, runFolder, entry, size).finally(() => this.starting.delete(key));
+    const p = this.launch(key, runFolder, entry, size, check).finally(() =>
+      this.starting.delete(key),
+    );
     this.starting.set(key, p);
     return p;
   }
@@ -295,12 +348,19 @@ export class ProcessManager {
     runFolder: string,
     entry: EntryRef,
     size: ShellSize,
+    check?: CheckCommand,
   ): Promise<ProcessRun> {
     this.assertOpen();
     const info = await stat(runFolder).catch(() => undefined);
     if (!info?.isDirectory()) throw invalid("That folder doesn't exist.");
     const { name, command } = await this.commandOf(runFolder, entry);
+    // An agent's approval covers the script it was shown, so read it again here.
+    const body =
+      check && entry.kind === 'script'
+        ? await scriptBody(runFolder, entry.file, entry.name)
+        : undefined;
     this.assertOpen();
+    check?.({ name, command, body });
     const run: ProcessRun = {
       runId: this.deps.newId?.() ?? randomUUID(),
       key,

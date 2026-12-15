@@ -105,7 +105,7 @@ export type StartOptions = {
   /**
    * A chat Threadgarden runs (not its sign-in helper): Claude gets the
    * Threadgarden prompt `append` and the `threadgarden` tools, Codex the same
-   * text as developer instructions (`chat/tg-tools.ts`).
+   * text as developer instructions plus native process tools when available.
    */
   threadgarden?: ThreadgardenContext;
   /**

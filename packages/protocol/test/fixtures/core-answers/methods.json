@@ -179,6 +179,7 @@
     "processes.resize",
     "processes.restart",
     "processes.saveCommand",
+    "processes.setAgentAccess",
     "processes.start",
     "processes.stop",
     "processes.unwatch",

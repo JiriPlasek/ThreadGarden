@@ -1,7 +1,7 @@
 /**
  * Claude in Threadgarden (spec "Claude in Threadgarden"): what a chat
  * Threadgarden runs is told about where it runs, and the in-process MCP
- * server `threadgarden` the Agent SDK hands its process.
+ * server `threadgarden_app` the Agent SDK hands its process.
  *
  * The tools only point: `suggest_open` and `suggest_diff` are shown in the
  * chat as a card the user may click (the desktop renders the tool call; no
@@ -13,14 +13,11 @@
  *
  * Since 0.17.2 (design 2026-12-14-claude-processes-followups-design.md) Claude
  * may also read and edit the Processes panel's saved commands, and schedule a
- * message in its own chat. Only `list_processes` reads; the others change
- * something, so they go through the chat's permission prompt like any other
- * tool. Nothing here starts, stops or reads a process, and nothing changes a
- * project file: the scanned scripts always stay.
- *
- * Codex chats get the same text without the tools as developer instructions:
- * its app-server takes MCP servers per thread only as processes or URLs it
- * starts itself, not as an in-process server (docs/architecture.md).
+ * message in its own chat. Listing entries needs no approval. Changes to saved
+ * commands and scheduled messages use the chat's ordinary permission prompt.
+ * Opted-in folders also offer process controls with their own per-call
+ * approval inside the handler, including in bypass mode. Codex exposes these
+ * through its native dynamic tools.
  */
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -36,14 +33,19 @@ import {
 import { z } from 'zod';
 import { ServiceError } from '../errors.js';
 import { resolveInProject, transcriptRel } from '../files/project-path.js';
+import { PROCESS_ACTIONS, type AgentProcesses } from '../processes/agent.js';
+import {
+  callProcessTool,
+  PROCESS_DESCRIPTIONS,
+  PROCESS_INPUT,
+  TG_PROCESS_TOOLS,
+  TG_SERVER,
+  type ProcessGuardFactory,
+} from './process-tools.js';
 
-/**
- * Threadgarden's own server. Not `threadgarden`: a project's `.mcp.json` may
- * well use that name, and an SDK server of the same name would hide it.
- */
-export const TG_SERVER = 'threadgarden_app';
+export { TG_SERVER };
 const PREFIX = `mcp__${TG_SERVER}__`;
-/** The tools that change nothing, as Claude Code calls them: `allowedTools` lists these. */
+/** Read tools that need no approval. Process output requires consent on each call. */
 export const TG_READ_TOOLS = [
   `${PREFIX}suggest_open`,
   `${PREFIX}suggest_diff`,
@@ -58,6 +60,7 @@ export const TG_TOOL_NAMES = [
   `${PREFIX}delete_process`,
   `${PREFIX}order_processes`,
   `${PREFIX}schedule_followup`,
+  ...TG_PROCESS_TOOLS,
 ] as const;
 
 const TOOL_SET: ReadonlySet<string> = new Set(TG_TOOL_NAMES);
@@ -69,7 +72,7 @@ const READ_SET: ReadonlySet<string> = new Set(TG_READ_TOOLS);
  */
 export const isThreadgardenTool = (name: string): boolean => TOOL_SET.has(name);
 
-/** One of Threadgarden's tools that change nothing (they never ask). */
+/** A read tool that runs without asking. */
 export const isTgReadTool = (name: string): boolean => READ_SET.has(name);
 
 const LINKS =
@@ -90,13 +93,14 @@ export const CLAUDE_APPEND =
   "found in the project's files always stay), and schedule_followup sends a message in " +
   `this chat later. The user sees each change. ${LINKS}`;
 
-/** A Codex chat's developer instructions (no tools there). */
+/** A Codex chat's developer instructions. */
 export const CODEX_INSTRUCTIONS =
   'You are running inside Threadgarden, an app where the user reads this chat with its ' +
   `files open in tabs beside it. ${LINKS}`;
 
 /** The Processes panel of the chat's folder, as its tools may use it (`ProcessManager`). */
 export type TgProcesses = {
+  agent?: AgentProcesses;
   list(): Promise<ProcessList>;
   /** Adds a saved command, or with `id` changes that one. */
   save(c: { id?: string; name: string; command: string }): SavedCommand;
@@ -120,6 +124,7 @@ export type TgFollowUps = {
 export type ThreadgardenContext = {
   openTabs(): readonly string[];
   processes?: TgProcesses | undefined;
+  processGuard?: ProcessGuardFactory;
   followUps?: TgFollowUps | undefined;
 };
 
@@ -348,6 +353,7 @@ export const tgHandlers = (deps: TgToolDeps) => {
   const listProcesses = async (): Promise<Result> => {
     const p = deps.processes;
     if (!p) return refused(NOT_HERE_PROCESSES);
+    if (p.agent?.enabled()) return callProcessTool(deps, 'list_processes', {});
     const l = await p.list();
     const saved = savedOf(l);
     const out: string[] = [
@@ -559,11 +565,39 @@ export const createTgServer = (deps: TgToolDeps) => {
         'list_processes',
         "List what this chat's Processes panel holds: the saved commands in their order, the " +
           "scripts found in the project's files (package.json, Makefile…), and what runs. " +
-          'Names and commands only, never output.',
+          'Includes process ids when agent access is on. Never includes output.',
         {},
         () => h.listProcesses(),
         { annotations: ANNOTATIONS },
       ),
+      ...(deps.processes?.agent && deps.processGuard
+        ? PROCESS_ACTIONS.map((name) =>
+            tool(
+              name,
+              PROCESS_DESCRIPTIONS[name],
+              PROCESS_INPUT,
+              (args, extra) =>
+                callProcessTool(
+                  deps,
+                  name,
+                  args,
+                  extra &&
+                    typeof extra === 'object' &&
+                    'signal' in extra &&
+                    extra.signal instanceof AbortSignal
+                    ? extra.signal
+                    : undefined,
+                ),
+              {
+                annotations: {
+                  readOnlyHint: name === 'process_output',
+                  destructiveHint: name !== 'process_output',
+                  openWorldHint: true,
+                },
+              },
+            ),
+          )
+        : []),
       tool(
         'save_process',
         "Add a saved command to this chat's Processes panel (a name and the command line it " +

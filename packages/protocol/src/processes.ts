@@ -93,6 +93,8 @@ export const ProcessRunSchema = z.object({
 export type ProcessRun = z.infer<typeof ProcessRunSchema>;
 
 export const ProcessListSchema = z.object({
+  /** Per-folder opt-in to agent actions and output requests. Absent on older services. */
+  agentAccess: z.boolean().optional(),
   entries: z.array(ProcessEntrySchema),
   notes: z.array(z.object({ file: z.string(), message: z.string() })),
   runs: z.array(
