@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import MessageCircleIcon from '@lucide/svelte/icons/message-circle';
   import ChartColumnIcon from '@lucide/svelte/icons/chart-column';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import SearchIcon from '@lucide/svelte/icons/search';
@@ -13,7 +14,7 @@
   import { machineAway } from '#lib/state/machines.svelte.js';
   import { parseChatKey } from '#lib/state/refs.js';
   import { TAB_COLORS } from '#lib/state/tab-colors.svelte.js';
-  import { ANALYTICS_TAB } from '#lib/state/tabs.svelte.js';
+  import { ANALYTICS_TAB, isUtilityTab } from '#lib/state/tabs.svelte.js';
   import { cn } from '#lib/utils.js';
   import { formatCombos, shortcut } from '#lib/shortcuts.js';
   import { ANALYTICS_TAB_ID, rawStatus, shownStatus, tabId } from './chat-info';
@@ -181,7 +182,7 @@
   {@const canSplit = tabs.canSplit(key, groupId, 'right')}
   {@const others = groups.filter((g) => g.id !== groupId)}
   <ContextMenu.Content class="min-w-44">
-    {#if key !== ANALYTICS_TAB}
+    {#if !isUtilityTab(key)}
       <TabColorRow color={tabs.colors.of(key)} onPick={(c) => tabs.colors.set(key, c)} />
       <ContextMenu.Separator />
     {/if}
@@ -253,9 +254,9 @@
       {@const shown = active && !focused && tabs.layout.fits}
       {@const dragged = drag?.source?.id === key}
       {@const analytics = key === ANALYTICS_TAB}
-      {@const t = analytics ? null : info(key)}
-      {@const title = t ? t.title : 'Analytics'}
-      {@const color = analytics ? null : tabs.colors.of(key)}
+      {@const t = isUtilityTab(key) ? null : info(key)}
+      {@const title = t ? t.title : analytics ? 'Analytics' : 'ChatGPT'}
+      {@const color = t ? tabs.colors.of(key) : null}
       <ContextMenu.Root>
         <ContextMenu.Trigger>
           {#snippet child({ props })}
@@ -289,7 +290,7 @@
                 id={analytics ? ANALYTICS_TAB_ID : tabId(key)}
                 data-tab={t?.sessionId}
                 data-tab-key={key}
-                data-chat-key={analytics ? undefined : key}
+                data-chat-key={t ? key : undefined}
                 data-shown={shown || undefined}
                 aria-selected={active}
                 aria-controls={panelId}
@@ -317,6 +318,9 @@
                   {#if t.scheduled.length > 0}
                     <ScheduledBadge sends={t.scheduled} now={usage.now} />
                   {/if}
+                {:else if !analytics}
+                  <MessageCircleIcon class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span class="truncate">ChatGPT</span>
                 {:else}
                   <ChartColumnIcon class="size-3.5 shrink-0" aria-hidden="true" />
                   <span class="truncate">Analytics</span>

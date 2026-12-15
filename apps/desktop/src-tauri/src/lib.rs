@@ -6,6 +6,9 @@
 //! `cfg(desktop)`. On Android the phone's own core takes the service's place,
 //! kept running by a foreground service (`android`).
 
+#[cfg(desktop)]
+mod chatgpt;
+
 // The host-testable part is compiled for tests everywhere.
 #[cfg(any(target_os = "android", test))]
 pub mod android;
@@ -277,6 +280,7 @@ pub fn run() {
         // Self-update from GitHub Releases, verified against the bundled public key.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .manage(chatgpt::Requests::default())
         // macOS: Cmd+Q asks about unsaved files, as the tray's Quit does.
         .on_menu_event(|app, event| tray::on_app_menu_event(app, &event))
         .invoke_handler(tauri::generate_handler![
@@ -285,6 +289,11 @@ pub fn run() {
             api_key_get,
             api_key_set,
             api_key_clear,
+            chatgpt::chatgpt_configured,
+            chatgpt::chatgpt_set_key,
+            chatgpt::chatgpt_send,
+            chatgpt::chatgpt_cancel,
+            chatgpt::chatgpt_save_image,
             machine_token_get,
             machine_token_set,
             machine_token_clear,

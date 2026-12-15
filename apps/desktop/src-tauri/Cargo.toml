@@ -31,6 +31,11 @@ tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 base64 = "0.22"
+# Personal OpenAI chats use the same Rustls provider as the updater.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+png = "0.18"
+tempfile = "3"
 # Plain (non-verbatim) Windows paths for the Node sidecar (see `service::release_target`).
 dunce = "1"
 # Timestamps in the service's log, as its own lines have them (see `service::spawn_detached`).

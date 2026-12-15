@@ -31,6 +31,7 @@ It uses your own `claude` install and login, through the official Agent SDK. Not
 
 - **History:** every chat, by project, searchable; file them as Active, On hold or Archived. Chats started in a terminal show up too.
 - **Live chats in tabs:** code, diffs, todos and subagents rendered properly; permission prompts answered in the chat.
+- **[ChatGPT on desktop](#chatgpt-on-desktop)** for standalone conversations and generating images with your own OpenAI API key.
 - **Needs you and Running** across all projects, with a tray badge and notifications.
 - **MCP servers:** see a chat's servers (project, user and claude.ai), approve a project's `.mcp.json` server, sign in, reconnect and turn them off, and add and remove servers (through Claude Code's own CLI, for just you or for everyone on the project), from the chat's menu or `/mcp`.
 - **`!` commands:** start a message with `!` to run a shell command on the chat's machine, in the chat's folder, in a live terminal block in the chat (passwords and `[Y/n]` work, **Stop** ends it). Claude sees the output with your next message, as with the CLI's own `!`.
@@ -150,7 +151,15 @@ Threadgarden never writes to `~/.claude`; the only things there are Claude Code'
 
 Its data, including the text of your chats, lives in `%APPDATA%\threadgarden`, `~/Library/Application Support/threadgarden` or `~/.local/share/threadgarden`. Delete the folder to start fresh. API keys and pairing tokens go to your OS keychain.
 
-The app only talks to localhost, your paired machines, GitHub (for updates) and your power switch, if you use one. `claude` talks to Anthropic as usual.
+The app connects to localhost, your paired machines, GitHub and your power switch where configured. `claude` talks to Anthropic as usual. The optional ChatGPT tab sends messages and image context to OpenAI.
+
+## ChatGPT on desktop
+
+Open **ChatGPT** in the left column and save an [OpenAI API key](https://platform.openai.com/api-keys). [API usage is billed separately from ChatGPT subscriptions](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform). The key button lets you replace or remove the key from the OS credential store.
+
+- Type a message to chat. Turn on **Create image** to generate a PNG. Keep image mode on for follow-up edits, or turn it off to return to text. **Save PNG** writes a copy to a location you choose.
+- Select an earlier conversation from the menu at the top, start a new one with the pencil, or delete the current one with the trash button. This history lives in the desktop webview’s IndexedDB, separate from the service data folder and ChatGPT on the web. Removing the key leaves that history intact.
+- Only this conversation’s text and most recent generated image go to the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/tools-image-generation), with `store: false`. There’s no project access, agent switching, team mode or sync to paired devices. Stopping a request may still incur API charges.
 
 ## Login and terms
 
