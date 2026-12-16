@@ -53,8 +53,8 @@
     {/if}
     {#if isTauri}
       <p class="text-muted-foreground max-w-sm text-xs">
-        The window has its own sign-in. Use your browser for Google, Apple or Microsoft sign-in,
-        work accounts, pop-ups or downloads.
+        The window has its own sign-in, with Google, Microsoft or Apple too. Signing in through your
+        browser does not sign in the window. Other sites and new windows open in your browser.
       </p>
     {/if}
   </div>
