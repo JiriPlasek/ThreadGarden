@@ -3,10 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { RpcFail } from '../service/fake-ws';
 import { it, expect, vi } from 'vitest';
 import CodexAccountPanel from '../../src/lib/components/CodexAccountPanel.svelte';
-import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { LOCAL, M1, setupTwoMachines, setup } from '../layout/harness';
 
-it('manages a paired account in Settings and cancels the device flow on leaving', async () => {
+it('manages a paired account and cancels the device flow on leaving', async () => {
   const attempt = crypto.randomUUID();
   const env = await setupTwoMachines({
     m1Capabilities: ['remote', 'codex-login'],
@@ -23,9 +22,10 @@ it('manages a paired account in Settings and cancels the device flow on leaving'
       s.handlers['codex.signInCancel'] = () => ({});
     },
   });
-  render(SettingsDialog, { context: env.context });
-  env.app.interaction.settingsOpen = true;
-  await userEvent.click(await screen.findByRole('tab', { name: 'Accounts' }));
+  const panel = render(CodexAccountPanel, {
+    context: env.context,
+    props: { machine: env.app.machines.get(M1)! },
+  });
   expect(await screen.findByText('account@example.test')).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
   expect(screen.queryByText('Use API key')).toBeNull();
@@ -33,7 +33,7 @@ it('manages a paired account in Settings and cancels the device flow on leaving'
   await userEvent.click(screen.getByText('Use device code'));
   expect(await screen.findByText('ABCD-1234')).toBeTruthy();
   expect(env.remote.calls('codex.signIn')[0]?.params).toEqual({ method: 'device' });
-  await userEvent.click(screen.getByRole('tab', { name: 'General' }));
+  await panel.unmount();
   await waitFor(() =>
     expect(env.remote.calls('codex.signInCancel')[0]?.params).toEqual({ attempt }),
   );
@@ -82,9 +82,10 @@ it('keeps the paired device challenge across disconnect and timeout, then checks
       s.handlers['codex.signInCancel'] = () => ({});
     },
   });
-  render(SettingsDialog, { context: env.context });
-  env.app.interaction.settingsOpen = true;
-  await userEvent.click(await screen.findByRole('tab', { name: 'Accounts' }));
+  render(CodexAccountPanel, {
+    context: env.context,
+    props: { machine: env.app.machines.get(M1)! },
+  });
   await userEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
   const device = screen.getByText('Use device code');
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

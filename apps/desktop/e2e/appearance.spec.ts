@@ -462,7 +462,6 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
     'Editor',
     'Notifications',
     'Appearance',
-    'Accounts',
     'Machines',
     'Updates',
     'About',
