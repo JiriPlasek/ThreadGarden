@@ -286,11 +286,13 @@ describe('activity panel', () => {
   });
 
   it('lists a workflow with its agents under Agents; only the workflow can be stopped', async () => {
+    const startedAt = Date.now() - 5_000;
     const step = (taskId: string, description: string): ChatTask =>
       agent({
         taskId,
         toolUseId: undefined,
         taskType: 'workflow_agent',
+        startedAt,
         subagentType: undefined,
         parentTaskId: 'w1',
         description,
