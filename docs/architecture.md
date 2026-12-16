@@ -3312,8 +3312,13 @@ the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
   navigation is refused.
 - **ChatGPT** (`chatgpt.rs`). The desktop tab opens the public ChatGPT website
   in the default browser or a dedicated `chatgpt-web` window with its own
-  sign-in. Only that window can navigate to the listed HTTPS hosts for ChatGPT
-  and OpenAI sign-in. It denies pop-ups and has no Threadgarden capabilities.
+  sign-in. Only that window can navigate to the listed HTTPS hosts: ChatGPT,
+  OpenAI sign-in, and the exact Google, Microsoft and Apple sign-in hosts
+  (no port, no user name or password). A refused `http(s)` page and every new
+  window open in the default browser instead (the window's own check opens it,
+  so the navigation guard never opens it a second time); other schemes are
+  dropped. Signing in through the browser does not sign in the window, whose
+  cookies live in their own data folder. It has no Threadgarden capabilities.
   Desktop commands and file drop tracking are restricted to the main window.
   The website handles chat history and plan limits. The previous API client's
   IndexedDB history stays local and its keychain entry can only be removed.

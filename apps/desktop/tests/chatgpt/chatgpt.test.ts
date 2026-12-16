@@ -60,6 +60,12 @@ it('offers a direct browser fallback when the native window cannot open', async 
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('says the window signs in on its own, also with Google, and not through the browser', async () => {
+  render(ChatGPTView);
+  screen.getByText(/own sign-in, with Google, Microsoft or Apple too/);
+  screen.getByText(/browser does not sign in the window/);
+});
+
 it('only removes a legacy key after confirmation', async () => {
   render(ChatGPTView);
   await fireEvent.click(screen.getByText('Previous API setup'));
