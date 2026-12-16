@@ -163,6 +163,7 @@ Handler order (spec, Service steps 1–6):
   - `keeps the team choices for the next open`.
   - `resends with the same ids after a failure`.
   - `shows Claude + Codex on the phone with the phone's team setting` (use the phone test env from `apps/desktop/tests/phone/settings.test.ts`).
+  - Layout: each agent's three pickers wrap below its name on a narrow screen (`flex-wrap`), and Team settings starts folded. Checked by the phone render test asserting `Team settings` has `aria-expanded="false"`.
 - [ ] **Step 2:** `pnpm --filter desktop test -- new-chat/team`. Expect FAIL.
 - [ ] **Step 3:** Implement `TeamSetup.svelte` and the dialog changes.
 - [ ] **Step 4:** Rerun (PASS), then `pnpm --filter desktop test -- new-chat` (no regressions in `start`, `clone`, `new-project`, `away-machine`).
