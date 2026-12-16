@@ -7,6 +7,8 @@ import { z } from 'zod';
 export const TEAM_CHOICES_CAPABILITY = 'agent-team-choices';
 export const SMART_TEAM_CAPABILITY = 'agent-team-split';
 export const TEAM_GOAL_CAPABILITY = 'agent-team-goal';
+/** The service starts a new Claude + Codex team in one call (`chat.createTeam`). */
+export const TEAM_CREATE_CAPABILITY = 'agent-team-create';
 /** A shared goal's turn budget (both agents' turns) when the request names none. */
 export const DEFAULT_GOAL_TURNS = 20;
 export const AGENT_TEAM_CAPABILITY = 'agent-team';

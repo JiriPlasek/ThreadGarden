@@ -112,6 +112,25 @@ const NewChatSessionIdSchema = z.union([
     .refine((value) => z.string().uuid().safeParse(value.slice(6)).success),
 ]);
 
+const TeamSendSchema = z.object({
+  sessionId: z.string(),
+  text: z.string().trim().min(1),
+  images: z.array(ImageRefSchema).optional(),
+  mode: z.enum(['both', 'mentions', 'delegate', 'smart', 'goal']),
+  goalTurns: z.number().int().min(2).max(100).optional(),
+  rounds: z.number().int().min(1).max(10),
+  claudeRole: z.string().max(500).optional(),
+  codexRole: z.string().max(500).optional(),
+});
+
+/** One agent of a new team: its client-made id and the choices it starts with. */
+const TeamAgentSchema = z.object({
+  sessionId: NewChatSessionIdSchema,
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  permissionMode: z.string().optional(),
+});
+
 const sessionIdOnly = z.object({ sessionId: z.string() });
 const setValue = z.object({ sessionId: z.string(), value: z.string() });
 const lookupScope = z.object({ sessionId: z.string().optional(), cwd: z.string().optional() });
@@ -389,19 +408,7 @@ export const methods = {
     }),
     z.object({ sessionId: z.string() }),
   ),
-  'chat.teamSend': def(
-    z.object({
-      sessionId: z.string(),
-      text: z.string().trim().min(1),
-      images: z.array(ImageRefSchema).optional(),
-      mode: z.enum(['both', 'mentions', 'delegate', 'smart', 'goal']),
-      goalTurns: z.number().int().min(2).max(100).optional(),
-      rounds: z.number().int().min(1).max(10),
-      claudeRole: z.string().max(500).optional(),
-      codexRole: z.string().max(500).optional(),
-    }),
-    empty,
-  ),
+  'chat.teamSend': def(TeamSendSchema, empty),
   'chat.teamStatus': def(
     sessionIdOnly,
     z.object({
@@ -421,6 +428,20 @@ export const methods = {
       agent: z.enum(['claude', 'codex']).optional(),
     }),
     empty,
+  ),
+  /**
+   * Behind `agent-team-create`: starts a new Claude + Codex team in `cwd`. Both
+   * agents wait to start until the first team turn (the message here). The ids
+   * are the client's, so a retry returns the same chat. Answers the lead's id.
+   */
+  'chat.createTeam': def(
+    TeamSendSchema.omit({ sessionId: true }).extend({
+      cwd: z.string(),
+      claude: TeamAgentSchema,
+      codex: TeamAgentSchema,
+      lead: z.enum(['claude', 'codex']),
+    }),
+    z.object({ sessionId: z.string() }),
   ),
   'chat.switchAgent': def(
     z.object({
