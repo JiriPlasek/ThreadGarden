@@ -765,4 +765,21 @@ describe('chat naming tables', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('createAgentPair writes a pending pair led by lead', () => {
+    const db = openDb(':memory:');
+    db.createAgentPair('lead-1', 'codex-other');
+    expect(db.agentPair('lead-1')).toEqual({
+      peerId: 'codex-other',
+      activeId: 'lead-1',
+      firstId: 'lead-1',
+    });
+    expect(db.agentPair('codex-other')).toEqual({
+      peerId: 'lead-1',
+      activeId: 'lead-1',
+      firstId: 'lead-1',
+    });
+    expect([db.agentPending('lead-1'), db.agentPending('codex-other')]).toEqual([true, true]);
+    db.close();
+  });
 });

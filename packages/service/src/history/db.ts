@@ -371,6 +371,20 @@ export class Db implements LiveRegistry {
     });
   }
 
+  /**
+   * A new team (`chat.createTeam`): both agents wait to start (`pending`), the
+   * lead is active and first. Neither has a process or a transcript yet.
+   */
+  createAgentPair(lead: string, other: string): void {
+    this.inTransaction(() => {
+      const insert = this
+        .stmt(`INSERT INTO agent_pairs(session_id, peer_id, active_id, pending, first_id)
+        VALUES (?, ?, ?, 1, ?)`);
+      insert.run(lead, other, lead, lead);
+      insert.run(other, lead, lead, lead);
+    });
+  }
+
   agentPending(id: string): boolean {
     return this.stmt('SELECT pending FROM agent_pairs WHERE session_id = ?').get(id)?.pending === 1;
   }

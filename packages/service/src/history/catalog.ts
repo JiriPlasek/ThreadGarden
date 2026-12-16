@@ -656,7 +656,8 @@ export class Catalog {
     return this.cache;
   }
 
-  private projectIdOfCwd(cwd: string): string {
+  /** The project a folder belongs to (its git repository, else the folder). */
+  projectIdOfCwd(cwd: string): string {
     let id = this.projectIds.get(cwd);
     if (id === undefined) {
       id = projectIdFor(cwd, this.platform, this.gitCommonDir);
