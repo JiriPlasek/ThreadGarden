@@ -27,6 +27,7 @@ import {
   FILES_ERRORS,
   PROCESS_NAME_MAX,
   SHELL_COMMAND_MAX,
+  TEAM_HANDOFF_MAX,
   type ProcessList,
   type SavedCommand,
 } from '@threadgarden/protocol';
@@ -82,6 +83,12 @@ const LINKS =
   'right after naming a folder. The user may send you lines from a file as a quoted block ' +
   'headed by its path and lines.';
 
+const TEAM =
+  'In a team chat, Threadgarden passes the turn to your peer only when your final line is ' +
+  `@Claude or @Codex followed by a request of at most ${TEAM_HANDOFF_MAX.toLocaleString('en-US')} ` +
+  'characters (the same limit holds for a /goal @progress report). Your peer sees the ' +
+  'conversation, so put long details above that line and refer to them.';
+
 /** Appended to Claude Code's own system prompt (the `claude_code` preset's `append`). */
 export const CLAUDE_APPEND =
   'You are running inside Threadgarden, an app where the user reads this chat with its ' +
@@ -91,12 +98,12 @@ export const CLAUDE_APPEND =
   'lists the files the user has open. list_processes, save_process, delete_process and ' +
   "order_processes manage the saved commands in the chat's Processes panel (the scripts " +
   "found in the project's files always stay), and schedule_followup sends a message in " +
-  `this chat later. The user sees each change. ${LINKS}`;
+  `this chat later. The user sees each change. ${LINKS} ${TEAM}`;
 
 /** A Codex chat's developer instructions. */
 export const CODEX_INSTRUCTIONS =
   'You are running inside Threadgarden, an app where the user reads this chat with its ' +
-  `files open in tabs beside it. ${LINKS}`;
+  `files open in tabs beside it. ${LINKS} ${TEAM}`;
 
 /** The Processes panel of the chat's folder, as its tools may use it (`ProcessManager`). */
 export type TgProcesses = {
