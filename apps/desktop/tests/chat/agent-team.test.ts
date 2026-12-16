@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
-import { AgentTeam, teamFor } from '../../src/lib/state/agent-team.svelte';
+import { AgentTeam, seedTeam, teamFor, teamKey } from '../../src/lib/state/agent-team.svelte';
 import { ChatState } from '../../src/lib/state/chats.svelte';
 import { AGENT_TEAM_KEY } from '../../src/lib/state/settings.svelte';
 import { CODEX_GOAL_CAPABILITY, withoutTeamInstructions } from '@threadgarden/protocol';
@@ -13,6 +13,28 @@ import { bashRequest, fill } from '../interaction/helpers';
 import type { FakeServer } from '../service/fake-ws';
 
 const peer = 'codex-peer';
+it('seeded settings reach the team when Codex leads', () => {
+  seedTeam(teamKey(LOCAL, 'seeded', 'codex-seeded'), {
+    mode: 'smart',
+    rounds: 5,
+    goalTurns: 40,
+    claudeRole: 'Plan',
+    codexRole: 'Test',
+  });
+  const team = teamFor(new ChatState('seeded'), LOCAL, 'codex-seeded');
+  expect(team).toMatchObject({
+    mode: 'smart',
+    rounds: 5,
+    goalTurns: 40,
+    claudeRole: 'Plan',
+    codexRole: 'Test',
+  });
+  const again = teamFor(new ChatState('seeded'), LOCAL, 'codex-seeded');
+  expect(again).toMatchObject({ mode: 'solo', rounds: 3, claudeRole: 'Plan', codexRole: 'Test' });
+  again.claudeRole = '';
+  again.codexRole = '';
+});
+
 it('remembers unsent roles for the same machine and pair until cleared', () => {
   const reopen = () => teamFor(new ChatState('roles'), LOCAL, peer);
   const team = reopen();

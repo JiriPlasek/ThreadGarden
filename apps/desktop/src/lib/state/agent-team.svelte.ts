@@ -140,11 +140,45 @@ export class AgentTeam {
 
 const resident = new WeakMap<ChatState, { key: string; team: AgentTeam }>();
 
+/** The key of a pair's team: its roles are stored under it, and a seed waits under it. */
+export const teamKey = (machineId: string, claudeId: string, codexId: string): string =>
+  `${rolesPrefix}${JSON.stringify([machineId, claudeId, codexId])}`;
+
+export type TeamSeed = {
+  mode: AgentTeam['mode'];
+  rounds: number;
+  goalTurns: number;
+  claudeRole: string;
+  codexRole: string;
+};
+const seeds = new Map<string, Omit<TeamSeed, 'claudeRole' | 'codexRole'>>();
+
+/**
+ * New chat's team settings for a pair it is starting: the roles are stored
+ * at once (as the chat stores them), the rest waits for the pair's first
+ * `teamFor`. By key, not by `ChatState`: when Codex leads, the Claude chat
+ * `teamFor` is asked with doesn't exist yet when the dialog sends.
+ */
+export const seedTeam = (key: string, seed: TeamSeed): void => {
+  const { claudeRole, codexRole, ...rest } = seed;
+  const team = new AgentTeam(key);
+  team.claudeRole = claudeRole;
+  team.codexRole = codexRole;
+  seeds.set(key, rest);
+};
+
 export const teamFor = (claude: ChatState, machineId: string, codexId: string): AgentTeam => {
-  const key = `${rolesPrefix}${JSON.stringify([machineId, claude.sessionId, codexId])}`;
+  const key = teamKey(machineId, claude.sessionId, codexId);
   const cached = resident.get(claude);
   if (cached?.key === key) return cached.team;
   const team = new AgentTeam(key);
+  const seed = seeds.get(key);
+  if (seed) {
+    seeds.delete(key);
+    team.mode = seed.mode;
+    team.rounds = seed.rounds;
+    team.goalTurns = seed.goalTurns;
+  }
   resident.set(claude, { key, team });
   return team;
 };
