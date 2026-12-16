@@ -98,18 +98,8 @@ pub fn clear() -> Result<(), String> {
     clear_in(&Keyring)
 }
 
-/// The desktop's personal OpenAI chats have their own key, separate from
-/// Anthropic and any local or paired agent's credentials.
-pub(crate) fn openai_get() -> Result<Option<String>, String> {
-    Keyring.get(SERVICE, OPENAI_USER)
-}
-
-pub(crate) fn openai_set(key: &str) -> Result<(), String> {
-    if key.is_empty() {
-        Keyring.delete(SERVICE, OPENAI_USER)
-    } else {
-        Keyring.set(SERVICE, OPENAI_USER, key)
-    }
+pub(crate) fn clear_legacy_openai_key() -> Result<(), String> {
+    Keyring.delete(SERVICE, OPENAI_USER)
 }
 
 /// The keychain account of a machine's device token. Ids are UUIDs

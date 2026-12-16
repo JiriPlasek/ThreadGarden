@@ -1,95 +1,90 @@
-//! Personal ChatGPT conversations run entirely on the desktop. The OpenAI
-//! API key stays here and the separate agent service never sees these chats.
-mod responses;
-
 use crate::{blocking, secrets};
-use futures_util::future::{AbortHandle, Abortable};
-use responses::{Message, Reply};
-use std::{collections::HashMap, sync::Mutex};
-use std::{io::Write, path::Path};
-use tauri::Manager;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{
+    io::{Cursor, Write},
+    path::Path,
+};
+use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
 use tauri_plugin_dialog::DialogExt;
 
-const STORE_ERROR: &str =
-    "Could not access the system credential store. Check that it is unlocked.";
+pub(crate) const LABEL: &str = "chatgpt-web";
+const HOME: &str = "https://chatgpt.com/";
 
-#[tauri::command]
-pub(crate) async fn chatgpt_configured() -> Result<bool, String> {
-    blocking(|| {
-        secrets::openai_get()
-            .map(|key| key.is_some())
-            .map_err(|_| STORE_ERROR.into())
-    })
-    .await
+pub(crate) fn allows(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(
+            url.host_str(),
+            Some("chatgpt.com" | "auth.openai.com" | "auth0.openai.com" | "setup.auth.openai.com")
+        )
 }
 
 #[tauri::command]
-pub(crate) async fn chatgpt_set_key(key: String) -> Result<(), String> {
-    blocking(move || {
-        let key = key.trim();
-        if key.len() > 1024 || !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("Invalid API key format.".into());
-        }
-        secrets::openai_set(key).map_err(|_| STORE_ERROR.into())
-    })
-    .await
-}
-
-#[derive(Default)]
-pub(crate) struct Requests(Mutex<HashMap<String, AbortHandle>>);
-
-impl Requests {
-    /// Register before the keychain lookup so Stop also works while waiting for it.
-    async fn run<T>(
-        &self,
-        id: String,
-        send: impl Future<Output = Result<T, String>>,
-    ) -> Result<T, String> {
-        if id.is_empty() || id.len() > 128 {
-            return Err("Invalid request ID.".into());
-        }
-        let (handle, registration) = AbortHandle::new_pair();
-        {
-            let mut active = self.0.lock().unwrap();
-            if active.contains_key(&id) || active.len() >= 8 {
-                return Err("Wait for a pending request to finish first.".into());
-            }
-            active.insert(id.clone(), handle);
-        }
-        let result = Abortable::new(send, registration).await;
-        self.0.lock().unwrap().remove(&id);
-        result.map_err(|_| "Cancelled.")?
+pub(crate) async fn chatgpt_open(app: tauri::AppHandle) -> Result<(), String> {
+    const ERROR: &str = "Could not open the ChatGPT window.";
+    if let Some(window) = app.get_webview_window(LABEL) {
+        window.show().map_err(|_| ERROR)?;
+        window.unminimize().map_err(|_| ERROR)?;
+        return window.set_focus().map_err(|_| ERROR.into());
     }
-
-    fn cancel(&self, id: &str) {
-        if let Some(handle) = self.0.lock().unwrap().get(id) {
-            handle.abort();
-        }
-    }
+    let url = Url::parse(HOME).map_err(|_| ERROR)?;
+    let builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url))
+        .title("ChatGPT")
+        .inner_size(1080., 800.)
+        .min_inner_size(400., 420.)
+        .disable_drag_drop_handler()
+        .on_navigation(allows)
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    #[cfg(target_os = "macos")]
+    let builder = builder.data_store_identifier(*b"tg-chatgpt-web01");
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.data_directory(
+        app.path()
+            .app_local_data_dir()
+            .map_err(|_| ERROR)?
+            .join(LABEL),
+    );
+    builder.build().map_err(|_| ERROR)?;
+    Ok(())
 }
 
 #[tauri::command]
-pub(crate) async fn chatgpt_send(
-    requests: tauri::State<'_, Requests>,
-    id: String,
-    messages: Vec<Message>,
-    image: bool,
-    reference: Option<String>,
-) -> Result<Reply, String> {
-    requests
-        .run(id, async move {
-            let key = blocking(secrets::openai_get)
-                .await
-                .map_err(|_| STORE_ERROR)?
-                .ok_or("Add an OpenAI API key first.")?;
-            responses::send(key, messages, image, reference).await
-        })
+pub(crate) async fn chatgpt_clear_key() -> Result<(), String> {
+    blocking(secrets::clear_legacy_openai_key)
         .await
+        .map_err(|_| {
+            "Could not access the system credential store. Check that it is unlocked.".into()
+        })
 }
 
-#[tauri::command]
-pub(crate) fn chatgpt_cancel(requests: tauri::State<'_, Requests>, id: String) {
-    requests.cancel(&id);
+const MAX_PNG: usize = 16 * 1024 * 1024;
+const BAD_IMAGE: &str = "Expected a PNG image of up to 16 MB.";
+
+fn png_bytes(data: &str) -> Result<Vec<u8>, String> {
+    if data.len() > MAX_PNG.div_ceil(3) * 4 {
+        return Err(BAD_IMAGE.into());
+    }
+    let bytes = STANDARD.decode(data).map_err(|_| BAD_IMAGE)?;
+    if bytes.len() > MAX_PNG {
+        return Err(BAD_IMAGE.into());
+    }
+    let mut decoder = png::Decoder::new(Cursor::new(&bytes));
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let mut reader = decoder.read_info().map_err(|_| BAD_IMAGE)?;
+    if reader.info().animation_control.is_some()
+        || reader.info().width.max(reader.info().height) > 8192
+        || reader
+            .output_buffer_size()
+            .is_none_or(|n| n > 64 * 1024 * 1024)
+    {
+        return Err(BAD_IMAGE.into());
+    }
+    while reader.next_row().map_err(|_| BAD_IMAGE)?.is_some() {}
+    reader.finish().map_err(|_| BAD_IMAGE)?;
+    Ok(bytes)
 }
 
 /// The webview never supplies a path. A cancelled save is a normal result.
@@ -99,7 +94,7 @@ pub(crate) async fn chatgpt_save_image(
     image: String,
 ) -> Result<bool, String> {
     blocking(move || {
-        let bytes = responses::png_bytes(&image)?;
+        let bytes = png_bytes(&image)?;
         let Some(file) = app
             .dialog()
             .file()
@@ -180,17 +175,42 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), b"data");
     }
 
-    #[tokio::test]
-    async fn cancellation_is_scoped_and_releases_the_request() {
-        let requests = Requests::default();
-        let send = requests.run("a".into(), std::future::pending::<Result<(), String>>());
-        let cancel = async {
-            assert!(requests.run("a".into(), async { Ok(()) }).await.is_err());
-            assert!(requests.run("b".into(), async { Ok(()) }).await.is_ok());
-            requests.cancel("a");
-        };
-        let (result, ()) = tokio::join!(biased; send, cancel);
-        assert_eq!(result, Err("Cancelled.".to_owned()));
-        assert!(requests.0.lock().unwrap().is_empty());
+    #[test]
+    fn only_chatgpt_and_openai_sign_in_can_load() {
+        for address in [
+            HOME,
+            "https://chatgpt.com/c/abc",
+            "https://auth.openai.com/log-in",
+            "https://auth0.openai.com/",
+            "https://setup.auth.openai.com/",
+        ] {
+            assert!(allows(&Url::parse(address).unwrap()));
+        }
+        for address in [
+            "http://chatgpt.com/",
+            "https://chatgpt.com.example.org/",
+            "https://chatgpt.com@evil.example/",
+            "https://user@chatgpt.com/",
+            "https://chatgpt.com:8443/",
+            "https://api.openai.com/",
+            "http://tauri.localhost/",
+            "tauri://localhost/",
+            "https://example.org/",
+            "file:///test",
+            "javascript:void(0)",
+        ] {
+            assert!(!allows(&Url::parse(address).unwrap()), "{address}");
+        }
+    }
+
+    #[test]
+    fn validates_archived_png_before_saving() {
+        let mut bytes = vec![];
+        let encoder = png::Encoder::new(&mut bytes, 1, 1);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[127]).unwrap();
+        writer.finish().unwrap();
+        assert_eq!(png_bytes(&STANDARD.encode(&bytes)).unwrap(), bytes);
+        assert!(png_bytes(&STANDARD.encode(&bytes[..12])).is_err());
     }
 }

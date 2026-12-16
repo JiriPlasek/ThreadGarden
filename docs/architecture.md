@@ -3301,9 +3301,16 @@ the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
   markup: no scripts, styles, forms, iframes, event handlers or `style`/`class`
   attributes from the model. Code blocks are highlighted (shiki, lazy-loaded)
   from text and pass a second, separate allow-list.
-- **Navigation guard** (`navigation.rs`). The webview may only show the app's
+- **Navigation guard** (`navigation.rs`). The main webview may only show the app's
   own origin (and the dev server under `tauri dev`); any other top-level
   navigation is refused.
+- **ChatGPT** (`chatgpt.rs`). The desktop tab opens the public ChatGPT website
+  in the default browser or a dedicated `chatgpt-web` window with its own
+  sign-in. Only that window can navigate to the listed HTTPS hosts for ChatGPT
+  and OpenAI sign-in. It denies pop-ups and has no Threadgarden capabilities.
+  Desktop commands and file drop tracking are restricted to the main window.
+  The website handles chat history and plan limits. The previous API client's
+  IndexedDB history stays local and its keychain entry can only be removed.
 - **Links** open in the system browser through the opener plugin, whose
   capability allows only `http://` and `https://` URLs.
 - **Dropped files.** The webview receives dropped files only as paths. Image
