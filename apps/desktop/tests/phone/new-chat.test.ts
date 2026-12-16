@@ -2,7 +2,8 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import NewChatDialog from '../../src/lib/components/NewChatDialog.svelte';
-import { M1, project, setup, setupTwoMachines } from '../layout/harness';
+import { TEAM_CREATE_CAPABILITY } from '@threadgarden/protocol';
+import { advertise, M1, project, setup, setupTwoMachines } from '../layout/harness';
 import type { FakeServer } from '../service/fake-ws';
 
 vi.mock('../../src/lib/native', async (importOriginal) => ({
@@ -104,5 +105,32 @@ describe('New chat on the phone with no machine to start on', () => {
     render(NewChatDialog, { context: env.context });
     await expectOnlyAddMachine(env);
     expect(env.server.calls('chat.models')).toHaveLength(0);
+  });
+});
+
+describe('A Claude + Codex team from New chat on the phone', () => {
+  it("shows Claude + Codex with the phone's team setting, with Team settings folded", async () => {
+    const env = await setupTwoMachines({
+      configureRemote: (s) => {
+        startsChats(s, 'tg-cli');
+        s.handlers['chat.models'] = () => [
+          { value: 'opus', displayName: 'Opus', description: '', isDefault: true },
+          { value: 'codex:default', displayName: 'Codex', description: '', isDefault: true },
+        ];
+        advertise(s, TEAM_CREATE_CAPABILITY);
+      },
+    });
+    await waitFor(() => expect(env.app.scopes.get(M1)?.places.projects).toHaveLength(1));
+    env.app.settings.agentTeam = true;
+    render(NewChatDialog, { context: env.context });
+    env.app.interaction.openNewChat();
+    const dialog = await screen.findByRole('dialog', { name: /new chat/i });
+    const team = await within(dialog).findByRole('radio', { name: 'Claude + Codex' });
+    await userEvent.click(team);
+    expect(
+      within(dialog)
+        .getByRole('button', { name: /Team settings/ })
+        .getAttribute('aria-expanded'),
+    ).toBe('false');
   });
 });

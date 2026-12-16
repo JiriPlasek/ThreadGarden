@@ -1,6 +1,11 @@
 <script lang="ts">
   import type { ImageRef, Project, Result } from '@threadgarden/protocol';
-  import { sidebarTime, PERMISSION_MODE_OPTIONS } from '@threadgarden/protocol';
+  import {
+    sidebarTime,
+    PERMISSION_MODE_OPTIONS,
+    SMART_TEAM_CAPABILITY,
+    TEAM_GOAL_CAPABILITY,
+  } from '@threadgarden/protocol';
   import { untrack } from 'svelte';
   import { buildFlags } from '#lib/build-flags.js';
   import { type Control } from '#lib/components/composer/commands.js';
@@ -11,6 +16,12 @@
   import CloneTab from '#lib/components/new-chat/CloneTab.svelte';
   import ExistingFolderTab from '#lib/components/new-chat/ExistingFolderTab.svelte';
   import NewProjectTab from '#lib/components/new-chat/NewProjectTab.svelte';
+  import TeamSetup from '#lib/components/new-chat/TeamSetup.svelte';
+  import {
+    pickedModel,
+    teamOffered,
+    teamSetup,
+  } from '#lib/components/new-chat/team-setup.svelte.js';
   import {
     errorText,
     moveDraft,
@@ -243,11 +254,29 @@
   );
   /** What the new chat asks for (an older service's `default` row asks for none). */
   const chosenModel = $derived(requestedModel(selected));
+  /**
+   * Claude + Codex (spec 2026-12-16): offered with the team setting on, a
+   * machine that can start a team and Codex there. Kept between opens like
+   * the runtime. A machine that drops off keeps the choice shown, and sending
+   * then says to connect: a team never waits on this device.
+   */
+  let team = $state(false);
+  const capabilities = $derived(machines.get(scope.machineId)?.info?.capabilities ?? []);
+  const teamShown = $derived(
+    teamOffered({
+      teamSetting: settings.agentTeam,
+      connected: team || scope.api.status === 'open',
+      capabilities,
+      codexOffered,
+    }),
+  );
+  const teamOn = $derived(team && teamShown);
+  $effect(() => teamSetup.onMachine(scope.machineId));
   /** The chat runs on Codex, not Claude Code. */
-  const codexChosen = $derived(shownRuntime === 'codex');
+  const codexChosen = $derived(!teamOn && shownRuntime === 'codex');
   const codexUnavailable = $derived(codexChosen && !codexOffered);
   let loadingModels = $state(false);
-  const agent = $derived(agentNameOf(shownRuntime));
+  const agent = $derived(agentNameOf(teamOn ? teamSetup.lead : shownRuntime));
   const RUNTIMES: { id: Runtime; label: string }[] = [
     { id: 'claude', label: 'Claude' },
     { id: 'codex', label: 'Codex' },
@@ -257,6 +286,7 @@
   const chooseRuntime = (id: Runtime): void => {
     runtime = id;
     model = '';
+    team = false;
   };
   /** Codex names bypass after what it does there: it never asks. */
   const PERMISSION_MODES = $derived(
@@ -332,6 +362,7 @@
       created = false;
       focusMessage = true;
       pendingNew = null;
+      pendingTeam = null;
     }
     wasOpen = open;
   });
@@ -421,8 +452,46 @@
     return pendingNew.sessionId;
   };
 
+  /**
+   * The ids of a team being started, kept until it starts (or the machine or
+   * folder changes): sending again after a lost reply asks for the same team.
+   */
+  let pendingTeam: { machineId: string; cwd: string; claudeId: string; codexId: string } | null =
+    null;
+
+  /** Starts a Claude + Codex team in `at` and opens it on its lead (`chats.createTeam`). */
+  const startTeam = async ({ target, text, chat }: Send, at: string): Promise<void> => {
+    const claudeModel = requestedModel(pickedModel(claudeRows, teamSetup.claude));
+    const codexModel = requestedModel(pickedModel(codexRows, teamSetup.codex));
+    if (pendingTeam?.machineId !== target.machineId || pendingTeam.cwd !== at)
+      pendingTeam = {
+        machineId: target.machineId,
+        cwd: at,
+        claudeId: newChatSessionId(claudeModel || undefined),
+        codexId: newChatSessionId(codexModel || 'codex:default'),
+      };
+    const request = teamSetup.request({
+      cwd: at,
+      text,
+      images: chat.images ?? [],
+      claudeId: pendingTeam.claudeId,
+      codexId: pendingTeam.codexId,
+      ...(claudeModel ? { claudeModel } : {}),
+      ...(codexModel ? { codexModel } : {}),
+    });
+    const id = await target.chats.createTeam(request, target.machineId, teamSetup.seed());
+    pendingTeam = null;
+    created = true;
+    lastUsed = target.machineId;
+    target.interaction.focusComposer(id);
+    tabs.openTab({ machineId: target.machineId, sessionId: id });
+    interaction.closeNewChat();
+  };
+
   /** Starts the chat in `at` and opens it; throws what `chats.create` throws. */
-  const startChat = async ({ target, chat }: Send, at: string): Promise<void> => {
+  const startChat = async (send: Send, at: string): Promise<void> => {
+    if (teamOn) return startTeam(send, at);
+    const { target, chat } = send;
     // A connected machine names the chat itself, as it always has. The test is
     // `chats.create`'s own (its link isn't open), so an id is kept exactly when
     // the message waits on this device.
@@ -536,11 +605,16 @@
     if (control === 'mcp') return 'MCP servers can be managed once the chat has started.';
     if (control === 'login') return 'Type /login in the chat once it has started.';
     if (control === 'logout') return 'Type /logout in the chat once it has started.';
-    if (control === 'effort') {
+    if (control === 'effort' && !teamOn) {
       return 'Effort can be chosen in the chat header once the chat has started.';
     }
     if (control === 'plan' && codexChosen) {
       mode = 'plan';
+      return null;
+    }
+    if (teamOn && (control === 'model' || control === 'permissionMode' || control === 'effort')) {
+      const field = control === 'permissionMode' ? 'mode' : control;
+      document.getElementById(`new-chat-team-${teamSetup.lead}-${field}`)?.focus();
       return null;
     }
     if (control !== 'model' && control !== 'permissionMode') return 'Start the chat first.';
@@ -567,9 +641,11 @@
     <Dialog.Header>
       <Dialog.Title class="text-base">New chat</Dialog.Title>
       <Dialog.Description class="text-xs"
-        >{codexChosen
-          ? 'Codex starts in the folder you choose, with your Codex settings and login.'
-          : 'Claude Code starts in the folder you choose, with your Claude Code settings.'}</Dialog.Description
+        >{teamOn
+          ? 'Claude Code and Codex start together in the folder you choose, as a team.'
+          : codexChosen
+            ? 'Codex starts in the folder you choose, with your Codex settings and login.'
+            : 'Claude Code starts in the folder you choose, with your Claude Code settings.'}</Dialog.Description
       >
     </Dialog.Header>
 
@@ -692,7 +768,7 @@
                 name="new-chat-runtime"
                 value={r.id}
                 class="sr-only"
-                checked={shownRuntime === r.id}
+                checked={!teamOn && shownRuntime === r.id}
                 disabled={off}
                 aria-describedby={off ? 'new-chat-codex-missing' : undefined}
                 onchange={() => chooseRuntime(r.id)}
@@ -708,40 +784,77 @@
               <span class="truncate">{r.label}</span>
             </label>
           {/each}
+          {#if teamShown}
+            <label
+              class="text-muted-foreground has-[:checked]:bg-background has-[:checked]:text-foreground has-[:focus-visible]:ring-ring flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded px-3 py-1 text-sm has-[:checked]:shadow-sm has-[:focus-visible]:ring-2"
+            >
+              <input
+                type="radio"
+                name="new-chat-runtime"
+                value="team"
+                class="sr-only"
+                checked={teamOn}
+                onchange={() => (team = true)}
+              />
+              <svg
+                viewBox="0 0 24 24"
+                class="size-3.5 shrink-0"
+                fill="currentColor"
+                aria-hidden="true"><path d={providerMarks.claude} /></svg
+              ><svg
+                viewBox="0 0 24 24"
+                class="-ml-1 size-3.5 shrink-0"
+                fill="currentColor"
+                aria-hidden="true"><path d={providerMarks.openai} /></svg
+              >
+              <span class="truncate">Claude + Codex</span>
+            </label>
+          {/if}
           {#if !codexOffered}
             <span id="new-chat-codex-missing" class="sr-only">{CODEX_MISSING}</span>
           {/if}
         </div>
 
-        <label for="new-chat-model" class="text-muted-foreground">Model</label>
-        <select
-          id="new-chat-model"
-          disabled={codexUnavailable}
-          class={selectClass}
-          value={selected}
-          onchange={(e) => (model = e.currentTarget.value)}
-        >
-          {#if codexUnavailable}
-            <option value=""
-              >{loadingModels ? 'Checking Codex models…' : 'Codex unavailable'}</option
-            >
-          {:else if runtimeRows.length === 0}
-            <option value="">Claude Code's default</option>
-          {/if}
-          {#each runtimeRows as m (m.value)}
-            <option value={m.value} title={m.description}
-              >{modelLabel(m.displayName || m.value)}</option
-            >
-          {/each}
-        </select>
+        {#if !teamOn}
+          <label for="new-chat-model" class="text-muted-foreground">Model</label>
+          <select
+            id="new-chat-model"
+            disabled={codexUnavailable}
+            class={selectClass}
+            value={selected}
+            onchange={(e) => (model = e.currentTarget.value)}
+          >
+            {#if codexUnavailable}
+              <option value=""
+                >{loadingModels ? 'Checking Codex models…' : 'Codex unavailable'}</option
+              >
+            {:else if runtimeRows.length === 0}
+              <option value="">Claude Code's default</option>
+            {/if}
+            {#each runtimeRows as m (m.value)}
+              <option value={m.value} title={m.description}
+                >{modelLabel(m.displayName || m.value)}</option
+              >
+            {/each}
+          </select>
 
-        <label for="new-chat-mode" class="text-muted-foreground">Permission mode</label>
-        <select id="new-chat-mode" class={selectClass} value={mode} onchange={chooseMode}>
-          {#each PERMISSION_MODES as m (m.value)}
-            <option value={m.value}>{m.label}</option>
-          {/each}
-        </select>
+          <label for="new-chat-mode" class="text-muted-foreground">Permission mode</label>
+          <select id="new-chat-mode" class={selectClass} value={mode} onchange={chooseMode}>
+            {#each PERMISSION_MODES as m (m.value)}
+              <option value={m.value}>{m.label}</option>
+            {/each}
+          </select>
+        {/if}
       </div>
+
+      {#if teamOn}
+        <TeamSetup
+          {claudeRows}
+          {codexRows}
+          smart={capabilities.includes(SMART_TEAM_CAPABILITY)}
+          goals={capabilities.includes(TEAM_GOAL_CAPABILITY)}
+        />
+      {/if}
 
       {#if codexUnavailable && !loadingModels}
         <p role="note" class="rounded-md bg-amber-500/15 px-2 py-1.5 text-xs">
@@ -783,7 +896,7 @@
             commandScope={{ cwd: composerCwd }}
             agentName={agent}
             label="First message"
-            placeholder={`What should ${agent} do?`}
+            placeholder={teamOn ? 'What should the team do?' : `What should ${agent} do?`}
             autofocus={focusMessage}
             sendBlocked={codexUnavailable || (tab === 'new' && !!name && !!nameProblem(name))}
             onSubmit={create}

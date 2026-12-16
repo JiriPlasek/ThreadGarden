@@ -4,8 +4,9 @@ import {
   type ImageRef,
   type Params,
 } from '@threadgarden/protocol';
-import type { Runtime } from '#lib/runtime.js';
+import { defaultRow, type Runtime } from '#lib/runtime.js';
 import type { TeamSeed } from '#lib/state/agent-team.svelte.js';
+import type { ModelChoice } from '#lib/state/interaction.svelte.js';
 
 export type TeamMode = 'smart' | 'both' | 'mentions' | 'delegate';
 
@@ -101,3 +102,11 @@ export const teamOffered = (o: {
   codexOffered: boolean;
 }): boolean =>
   o.teamSetting && o.connected && o.codexOffered && o.capabilities.includes(TEAM_CREATE_CAPABILITY);
+
+/** The model row shown for a pick: the pick when the machine offers it, else its default row. */
+export const pickedModel = (rows: readonly ModelChoice[], pick: AgentPick): string =>
+  rows.some((m) => m.value === pick.model) ? pick.model : (defaultRow(rows)?.value ?? '');
+
+/** The effort levels of the model shown for a pick. */
+export const effortLevels = (rows: readonly ModelChoice[], pick: AgentPick): string[] =>
+  rows.find((m) => m.value === pickedModel(rows, pick))?.supportedEffortLevels ?? [];
