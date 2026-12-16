@@ -44,7 +44,7 @@
    * restart banner. The phone never runs Claude Code, so it never asks for it,
    * and shows one column at a time (`PhoneShell`) with the same dialogs.
    */
-  const { settings, connection, places, interaction, power, machineUpdates } = useApp();
+  const { tabs, settings, connection, places, interaction, power, machineUpdates } = useApp();
   /** Chats waiting for you, plus one per machine whose shutdown is paused by unpushed work. */
   const needsYouCount = $derived(power.needsYouCount(places.counts.needsYou));
 
@@ -81,10 +81,32 @@
     const w = settings.columnWidths[c] ?? initial;
     return Math.min(max, Math.max(min, w));
   };
-  const collapsed = (c: Column): boolean => settings.collapsed[c] === true;
+  // Temporary layout changes must not overwrite desktop preferences.
+  let windowWidth = $state(0);
+  const narrow = $derived(
+    (tabs.active !== null || tabs.analyticsShown) &&
+      windowWidth > 0 &&
+      windowWidth < 1160 * settings.scale,
+  );
+  const compactAnalytics = $derived(narrow && tabs.analyticsShown);
+  let showPlaces = $derived(!narrow);
+  let showList = $derived(!compactAnalytics);
+  const collapsed = (c: Column): boolean =>
+    settings.collapsed[c] === true || !(c === 'places' ? showPlaces : showList);
+  const toggleColumn = (c: Column, hide: boolean): void => {
+    if (c === 'places' && narrow) showPlaces = !hide;
+    else if (c === 'list' && compactAnalytics) showList = !hide;
+    else return settings.setCollapsed(c, hide);
+    if (!hide && settings.collapsed[c]) settings.setCollapsed(c, false);
+  };
 </script>
 
-<svelte:window ondragover={cancelFileDrag} ondrop={cancelFileDrag} onkeydown={onWindowKey} />
+<svelte:window
+  bind:innerWidth={windowWidth}
+  ondragover={cancelFileDrag}
+  ondrop={cancelFileDrag}
+  onkeydown={onWindowKey}
+/>
 
 {#if isPhone}
   <PhoneShell />
@@ -113,7 +135,7 @@
             <IconButton
               label="Show places"
               side="right"
-              onclick={() => settings.setCollapsed('places', false)}
+              onclick={() => toggleColumn('places', false)}
             >
               <PanelLeftOpenIcon />
             </IconButton>
@@ -146,7 +168,7 @@
             class="bg-sidebar text-sidebar-foreground shrink-0"
             style:width="{width('places')}px"
           >
-            <PlacesColumn onCollapse={() => settings.setCollapsed('places', true)} />
+            <PlacesColumn onCollapse={() => toggleColumn('places', true)} />
           </aside>
           <Resizable
             label="Resize places"
@@ -161,14 +183,14 @@
             <IconButton
               label="Show chat list"
               side="right"
-              onclick={() => settings.setCollapsed('list', false)}
+              onclick={() => toggleColumn('list', false)}
             >
               <PanelLeftOpenIcon />
             </IconButton>
           </div>
         {:else}
           <div class="shrink-0" style:width="{width('list')}px">
-            <ChatList onCollapse={() => settings.setCollapsed('list', true)} />
+            <ChatList onCollapse={() => toggleColumn('list', true)} />
           </div>
           <Resizable
             label="Resize chat list"

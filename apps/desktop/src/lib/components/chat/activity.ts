@@ -1,6 +1,11 @@
 import type { ChatTask } from '@threadgarden/protocol';
 import { taskEnded } from '#lib/state/chats.svelte.js';
+import { isCodexChat } from '#lib/runtime.js';
 import type { ToolCallItem } from './rows';
+
+// A completed foreground Codex command belongs only in the transcript.
+export const listedTask = (sessionId: string, task: ChatTask): boolean =>
+  !(isCodexChat(sessionId) && task.kind === 'shell' && !task.backgrounded && taskEnded(task));
 
 /** Deepest indent of a nested task; deeper ones still sit under their parent, at this indent. */
 export const MAX_NEST_DEPTH = 3;

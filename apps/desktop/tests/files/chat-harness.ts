@@ -249,7 +249,17 @@ export const renderChat = async (o: Options = {}) => {
       items: o.items ?? [],
       hasMore: false,
       seq: 1,
-      tasks: [],
+      tasks: [
+        {
+          taskId: 'build',
+          kind: 'shell',
+          taskType: 'local_bash',
+          description: 'Build',
+          status: 'completed',
+          startedAt: 1,
+          endedAt: 2,
+        },
+      ],
     });
     server.handlers['chat.commands'] = () => [];
     serveFiles(server, project);

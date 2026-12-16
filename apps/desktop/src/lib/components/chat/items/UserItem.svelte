@@ -53,60 +53,75 @@
   );
 </script>
 
-<div class="group bg-muted/70 relative rounded-lg px-3 py-2 text-sm">
-  {#if fromThreadgarden}
-    <div class="text-muted-foreground mb-1 text-[0.6875rem] font-medium">Sent by Threadgarden</div>
-  {/if}
-  {#if item.text}
-    <UserText text={item.text} images={item.images} limit={long && !expanded ? LONG : undefined} />
-  {/if}
-  {#if long}
-    <button
-      type="button"
-      class="text-muted-foreground hover:text-foreground mt-1 text-xs underline-offset-2 hover:underline"
-      aria-expanded={expanded}
-      onclick={() => (expanded = !expanded)}
-      >{expanded ? 'Show less' : `Show all ${display.length.toLocaleString()} characters`}</button
+{#if fromThreadgarden && !item.text.startsWith('[Threadgarden] This chat moved') && !item.images?.length && !item.imageCount}
+  <details class="text-muted-foreground text-xs">
+    <summary class="hover:text-foreground cursor-pointer py-1"
+      >Threadgarden handoff · View instructions</summary
     >
-  {/if}
-  {#if tagged.length || pastes.length}
-    <div class="mt-1.5">
-      <Attachments
-        images={tagged.map((t) => t.image)}
-        numbers={tagged.map((t) => t.number)}
-        {pastes}
-        tabbable={false}
+    <div class="border-l pl-3"><UserText text={item.text} images={item.images} /></div>
+  </details>
+{:else}
+  <div class="group bg-muted/70 relative rounded-lg px-3 py-2 text-sm">
+    {#if fromThreadgarden}
+      <div class="text-muted-foreground mb-1 text-[0.6875rem] font-medium">
+        Sent by Threadgarden
+      </div>
+    {/if}
+    {#if item.text}
+      <UserText
+        text={item.text}
+        images={item.images}
+        limit={long && !expanded ? LONG : undefined}
       />
-    </div>
-  {/if}
-  {#if untagged.length > 0}
-    <div class="mt-1.5 flex flex-wrap gap-1.5">
-      {#each untagged as img, i (i)}
-        <img
-          src="data:{img.mediaType};base64,{img.data}"
-          alt={img.number === undefined ? 'Attached image' : `Attached image ${img.number}`}
-          decoding="async"
-          loading="lazy"
-          class="max-h-32 max-w-48 rounded border object-contain"
+    {/if}
+    {#if long}
+      <button
+        type="button"
+        class="text-muted-foreground hover:text-foreground mt-1 text-xs underline-offset-2 hover:underline"
+        aria-expanded={expanded}
+        onclick={() => (expanded = !expanded)}
+        >{expanded ? 'Show less' : `Show all ${display.length.toLocaleString()} characters`}</button
+      >
+    {/if}
+    {#if tagged.length || pastes.length}
+      <div class="mt-1.5">
+        <Attachments
+          images={tagged.map((t) => t.image)}
+          numbers={tagged.map((t) => t.number)}
+          {pastes}
+          tabbable={false}
         />
-      {/each}
-    </div>
-  {/if}
-  {#if !item.images?.length && item.imageCount}
-    <div class="text-muted-foreground mt-1 text-xs">{imageCountText(item.imageCount)}</div>
-  {/if}
-  {#if !nested && actions.fork && !fromThreadgarden && (actions.canFork?.(item.id) ?? true)}
-    <button
-      type="button"
-      class="text-muted-foreground hover:text-foreground hover:bg-background absolute top-1.5 right-1.5 rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-      aria-label={forkLabel}
-      title={forkLabel}
-      onclick={() => actions.fork?.(item.id)}
-    >
-      <GitForkIcon class="size-4" aria-hidden="true" />
-    </button>
-  {/if}
-</div>
+      </div>
+    {/if}
+    {#if untagged.length > 0}
+      <div class="mt-1.5 flex flex-wrap gap-1.5">
+        {#each untagged as img, i (i)}
+          <img
+            src="data:{img.mediaType};base64,{img.data}"
+            alt={img.number === undefined ? 'Attached image' : `Attached image ${img.number}`}
+            decoding="async"
+            loading="lazy"
+            class="max-h-32 max-w-48 rounded border object-contain"
+          />
+        {/each}
+      </div>
+    {/if}
+    {#if !item.images?.length && item.imageCount}
+      <div class="text-muted-foreground mt-1 text-xs">{imageCountText(item.imageCount)}</div>
+    {/if}
+    {#if !nested && actions.fork && !fromThreadgarden && (actions.canFork?.(item.id) ?? true)}
+      <button
+        type="button"
+        class="text-muted-foreground hover:text-foreground hover:bg-background absolute top-1.5 right-1.5 rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+        aria-label={forkLabel}
+        title={forkLabel}
+        onclick={() => actions.fork?.(item.id)}
+      >
+        <GitForkIcon class="size-4" aria-hidden="true" />
+      </button>
+    {/if}
+  </div>
+{/if}
 {#if sentAt && item.ts !== undefined}
   <time
     class="text-muted-foreground mt-0.5 block text-right text-[0.6875rem] select-none"

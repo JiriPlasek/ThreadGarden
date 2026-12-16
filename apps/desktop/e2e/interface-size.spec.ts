@@ -140,3 +140,20 @@ for (const c of [
     }
   });
 }
+
+test('compact columns are temporary and can be reopened', async ({ page }) => {
+  await openApp(page);
+  await (await chatRow(page, 'session-996')).click();
+  const places = page.getByRole('navigation', { name: 'Places' });
+  const list = page.getByRole('region', { name: 'Chat list' });
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await expect(places).toBeHidden();
+  await expect(list).toBeVisible();
+  await page.getByRole('button', { name: 'Show places' }).click();
+  await places.getByRole('button', { name: 'Analytics' }).click();
+  await expect(list).toBeHidden();
+  await page.locator('[role="tab"][data-tab="session-996"]').click();
+  await expect(list).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(places).toBeVisible();
+});

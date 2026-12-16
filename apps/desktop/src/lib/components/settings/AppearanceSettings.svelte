@@ -13,6 +13,7 @@
   import type { Form } from '#lib/settings/categories.js';
   import { formatShortcut, shortcut } from '#lib/shortcuts.js';
   import { useApp } from '#lib/state/context.js';
+  import { MediaQuery } from 'svelte/reactivity';
   import ThemeGallery from '../ThemeGallery.svelte';
 
   /**
@@ -31,6 +32,10 @@
   } = $props();
 
   const { settings } = useApp();
+  const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
+  const darkFirst = $derived(
+    form.theme === 'dark' || (form.theme === 'system' && systemDark.current),
+  );
 
   const ACCENT_NAMES: Record<Settings['accent'], string> = {
     graphite: 'Graphite (default)',
@@ -110,22 +115,24 @@
   {/if}
 
   <!-- System switches between the chosen light look and the chosen dark look. -->
-  <ThemeGallery
-    theme="light"
-    label="Light looks"
-    styles={LIGHT_STYLES}
-    names={LIGHT_STYLE_NAMES}
-    accent={form.accent}
-    bind:value={form.lightStyle}
-  />
-  <ThemeGallery
-    theme="dark"
-    label="Dark looks"
-    styles={DARK_STYLES}
-    names={DARK_STYLE_NAMES}
-    accent={form.accent}
-    bind:value={form.darkStyle}
-  />
+  <div class="flex gap-3" class:flex-col-reverse={darkFirst} class:flex-col={!darkFirst}>
+    <ThemeGallery
+      theme="light"
+      label="Light looks"
+      styles={LIGHT_STYLES}
+      names={LIGHT_STYLE_NAMES}
+      accent={form.accent}
+      bind:value={form.lightStyle}
+    />
+    <ThemeGallery
+      theme="dark"
+      label="Dark looks"
+      styles={DARK_STYLES}
+      names={DARK_STYLE_NAMES}
+      accent={form.accent}
+      bind:value={form.darkStyle}
+    />
+  </div>
 
   <fieldset class="grid gap-1">
     <legend class="text-muted-foreground mb-1 text-xs">Accent colour</legend>

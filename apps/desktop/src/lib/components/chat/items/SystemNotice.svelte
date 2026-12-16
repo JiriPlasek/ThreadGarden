@@ -29,7 +29,7 @@
       ? 'border-destructive/40 bg-destructive/5 text-destructive'
       : item.level === 'warning'
         ? 'border-amber-500/40 bg-amber-500/5 text-amber-900 dark:text-amber-200'
-        : 'text-muted-foreground',
+        : 'border-transparent text-muted-foreground',
   );
 </script>
 

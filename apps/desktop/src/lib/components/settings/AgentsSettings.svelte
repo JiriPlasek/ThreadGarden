@@ -38,6 +38,55 @@
 
 <section class="grid gap-3" aria-labelledby="settings-agents">
   <h3 id="settings-agents" class={panelHeadingClass}>Agents</h3>
+  <div class="grid gap-0.5">
+    <label class={checkClass}>
+      <input
+        type="checkbox"
+        bind:checked={form.autoTitles}
+        aria-describedby="settings-auto-titles-hint"
+      /> Name chats automatically
+    </label>
+    <!-- Ruling R33: titles never go around the provider the user's settings choose. -->
+    <p id="settings-auto-titles-hint" class="text-muted-foreground pl-6 text-xs">
+      Uses a small model from the chat’s provider. Names you set stay unchanged. Claude titles are
+      skipped when your settings route requests elsewhere.
+    </p>
+    <details class="text-muted-foreground pl-6 text-xs">
+      <summary class="cursor-pointer">Which settings affect titles?</summary>
+      These include environment variables, apiKeyHelper and cloud credentials.
+    </details>
+  </div>
+  <div class="grid gap-0.5">
+    <label class={checkClass}>
+      <input
+        type="checkbox"
+        bind:checked={form.promptSuggestions}
+        aria-describedby="settings-prompt-suggestions-hint"
+      /> Suggest my next reply
+    </label>
+    <p id="settings-prompt-suggestions-hint" class="text-muted-foreground pl-6 text-xs">
+      An extra model call after every turn, in every chat on this PC: it counts toward your plan's
+      limits, or costs money with an API key. Applies to chats started after the change.
+    </p>
+  </div>
+
+  {#if supportsAutoResume(machines.local)}
+    <div class="grid gap-0.5">
+      <label class={checkClass}>
+        <input
+          type="checkbox"
+          bind:checked={form.autoResume}
+          aria-describedby="settings-auto-resume-hint"
+        /> Continue chats after a usage limit
+      </label>
+      <p id="settings-auto-resume-hint" class="text-muted-foreground pl-6 text-xs">
+        A chat the limit cut off goes on by itself once it resets, unless you stop it or write to it
+        first. For chats on this PC; other machines have their own in Machines.
+      </p>
+    </div>
+  {/if}
+
+  <h4 class="border-t pt-3 font-medium">Provider setup</h4>
   <div class="grid gap-1">
     <label for="settings-claude-path" class="text-muted-foreground text-xs"
       >Claude Code executable</label
@@ -101,52 +150,6 @@
       Accounts. Path changes apply to new or resumed chats.
     </p>
   </div>
-
-  <div class="grid gap-0.5">
-    <label class={checkClass}>
-      <input
-        type="checkbox"
-        bind:checked={form.autoTitles}
-        aria-describedby="settings-auto-titles-hint"
-      /> Name chats automatically
-    </label>
-    <!-- Ruling R33: titles never go around the provider the user's settings choose. -->
-    <p id="settings-auto-titles-hint" class="text-muted-foreground pl-6 text-xs">
-      Names chats from conversation context and occasionally refreshes automatic names. Names you
-      set are left alone. Uses a small, fast model of the chat's own provider (Claude or Codex).
-      Claude titles are skipped when your settings route requests elsewhere (env, apiKeyHelper,
-      cloud credentials).
-    </p>
-  </div>
-  <div class="grid gap-0.5">
-    <label class={checkClass}>
-      <input
-        type="checkbox"
-        bind:checked={form.promptSuggestions}
-        aria-describedby="settings-prompt-suggestions-hint"
-      /> Suggest my next reply
-    </label>
-    <p id="settings-prompt-suggestions-hint" class="text-muted-foreground pl-6 text-xs">
-      An extra model call after every turn, in every chat on this PC: it counts toward your plan's
-      limits, or costs money with an API key. Applies to chats started after the change.
-    </p>
-  </div>
-
-  {#if supportsAutoResume(machines.local)}
-    <div class="grid gap-0.5">
-      <label class={checkClass}>
-        <input
-          type="checkbox"
-          bind:checked={form.autoResume}
-          aria-describedby="settings-auto-resume-hint"
-        /> Continue chats after a usage limit
-      </label>
-      <p id="settings-auto-resume-hint" class="text-muted-foreground pl-6 text-xs">
-        A chat the limit cut off goes on by itself once it resets, unless you stop it or write to it
-        first. For chats on this PC; other machines have their own in Machines.
-      </p>
-    </div>
-  {/if}
 
   <div class="grid gap-1 border-t pt-3" role="group" aria-label="Authentication">
     <label for="settings-api-key" class="text-muted-foreground text-xs">Anthropic API key</label>

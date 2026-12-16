@@ -116,11 +116,13 @@
     };
   };
 
+  let tabWidth = $state(0);
   let tablist = $state<HTMLDivElement | null>(null);
   const tabEl = (key: string): HTMLElement | null =>
     tablist?.querySelector<HTMLElement>(`[role="tab"][data-tab-key="${CSS.escape(key)}"]`) ?? null;
 
   $effect(() => {
+    void tabWidth;
     const active = group?.active;
     if (!active || !tablist) return;
     tabEl(active)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -244,6 +246,7 @@
 <div class="bar flex h-9 shrink-0 border-b" data-group-tabs={groupId}>
   <div
     bind:this={tablist}
+    bind:clientWidth={tabWidth}
     role="tablist"
     aria-label={groups.length > 1 ? `Open chats, group ${number}` : 'Open chats'}
     tabindex="-1"
@@ -273,7 +276,7 @@
               class={cn(
                 'group relative flex max-w-56 min-w-28 shrink-0 items-center overflow-hidden border-r',
                 selected
-                  ? 'bg-background text-foreground after:bg-primary after:absolute after:inset-x-0 after:top-0 after:h-0.5'
+                  ? 'bg-background text-foreground after:bg-link after:absolute after:inset-x-0 after:top-0 after:h-0.5'
                   : shown
                     ? 'bg-background text-foreground after:bg-primary/35 after:absolute after:inset-x-0 after:top-0 after:h-0.5'
                     : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',

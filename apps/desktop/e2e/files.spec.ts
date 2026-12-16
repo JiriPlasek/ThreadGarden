@@ -109,6 +109,13 @@ test('a change on disk reloads a tab without edits, and shows the bar over edits
 test('a diff tab shows what the chat changed, in one column or side by side', async ({ page }) => {
   const panel = await openFiles(page);
   await expect(panel.getByRole('button', { name: /Edited in this chat/ })).toBeVisible();
+  const compare = panel.getByRole('combobox', { name: 'Compare' });
+  await expect(panel.getByRole('button', { name: 'Changes to src/greet.ts, edited' })).toHaveCount(
+    1,
+  );
+  await compare.selectOption({ label: 'Since start' });
+  await expect(panel.getByRole('button', { name: /Since this chat started/ })).toBeVisible();
+  await compare.selectOption({ label: 'Chat edits' });
   await panel.getByRole('button', { name: 'Changes to src/greet.ts, edited' }).first().click();
   const tabs = page.getByRole('tablist', { name: 'Chat and files' });
   await expect(tabs.getByRole('tab', { name: 'Changes to greet.ts' })).toHaveAttribute(

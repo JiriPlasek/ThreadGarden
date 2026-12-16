@@ -12,6 +12,7 @@
 
   const { chats } = useScope();
   let {
+    expanded = $bindable(false),
     choices,
     readOnly,
     smart,
@@ -24,6 +25,7 @@
     locked,
     stop,
   }: {
+    expanded?: boolean;
     choices: boolean;
     readOnly: boolean;
     smart: boolean;
@@ -83,7 +85,7 @@
     'hover:bg-destructive/10 text-destructive inline-flex min-h-7 items-center gap-1 rounded-md border px-1.5 disabled:opacity-50';
 </script>
 
-<section class="grid min-w-0 gap-1 text-xs" aria-label="Agent team">
+<section class="grid max-h-[42vh] min-w-0 gap-1 overflow-y-auto text-xs" aria-label="Agent team">
   <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
     {#if running}
       <span class="font-medium" role="status"
@@ -108,7 +110,36 @@
         </select>
       </label>
     {/if}
-    {#if selected && !running}
+    {#if selected || running}
+      {#if !expanded && !running}
+        {#each agents as agent (agent.runtime)}
+          {@const options = modelChoices(agent.chat, agent.runtime === 'codex')}
+          <span class="inline-flex min-w-0 items-center gap-1 {agent.accent}">
+            <ProviderIcon codex={agent.runtime === 'codex'} decorative />
+            {agentNameOf(agent.runtime)}
+            {#if agent.chat.pendingRequests.length}
+              <span class="text-needs-you-700 dark:text-needs-you-300">Needs you</span>
+            {:else if agent.chat.status === 'working'}
+              <span class="text-working-600 dark:text-working-400">Working</span>
+            {:else}
+              <span class="text-muted-foreground max-w-32 truncate"
+                >{options.modelOptions.find((o) => o.value === options.shownModel)?.label ??
+                  options.shownModel ??
+                  ''}</span
+              >
+            {/if}
+          </span>
+        {/each}
+      {/if}
+      <button
+        type="button"
+        class="ml-auto rounded-md px-2 py-1 hover:bg-muted"
+        aria-expanded={expanded}
+        onclick={() => (expanded = !expanded)}
+        >Team settings <span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span></button
+      >
+    {/if}
+    {#if expanded && selected && !running}
       <details class="min-w-0 flex-1 basis-32 open:basis-full">
         <summary class="hover:bg-muted min-h-7 cursor-pointer rounded-md px-1 py-1.5 font-medium">
           Roles{team.mode === 'smart' || team.mode === 'mentions'
@@ -167,7 +198,7 @@
       </details>
     {/if}
   </div>
-  {#if selected || running}
+  {#if (expanded && selected) || running}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
       {#each agents as agent (agent.runtime)}
         {@const name = agentNameOf(agent.runtime)}
@@ -188,28 +219,30 @@
             <ProviderIcon codex={agent.runtime === 'codex'} decorative />
             {name}
           </span>
-          <select
-            class="{control} max-w-36"
-            aria-label="{name} model"
-            disabled={disabled || !options.modelOptions.length}
-            value={options.shownModel ?? ''}
-            onchange={change(agent.chat, 'model', options.shownModel ?? '')}
-          >
-            {#if !options.shownModel}<option disabled value="">Model</option>{/if}
-            {#each options.modelOptions as o (o.value)}<option value={o.value}>{o.label}</option
-              >{/each}
-          </select>
-          <select
-            class="{control} max-w-32"
-            aria-label="{name} effort"
-            disabled={disabled || !options.effortOptions.length}
-            value={header.effort ?? ''}
-            onchange={change(agent.chat, 'effort', header.effort ?? '')}
-          >
-            {#if !header.effort}<option disabled value="">{options.noEffortLabel}</option>{/if}
-            {#each options.effortOptions as o (o.value)}<option value={o.value}>{o.label}</option
-              >{/each}
-          </select>
+          {#if expanded}
+            <select
+              class="{control} max-w-44"
+              aria-label="{name} model"
+              disabled={disabled || !options.modelOptions.length}
+              value={options.shownModel ?? ''}
+              onchange={change(agent.chat, 'model', options.shownModel ?? '')}
+            >
+              {#if !options.shownModel}<option disabled value="">Model</option>{/if}
+              {#each options.modelOptions as o (o.value)}<option value={o.value}>{o.label}</option
+                >{/each}
+            </select>
+            <select
+              class="{control} max-w-44"
+              aria-label="{name} effort"
+              disabled={disabled || !options.effortOptions.length}
+              value={header.effort ?? ''}
+              onchange={change(agent.chat, 'effort', header.effort ?? '')}
+            >
+              {#if !header.effort}<option disabled value="">{options.noEffortLabel}</option>{/if}
+              {#each options.effortOptions as o (o.value)}<option value={o.value}>{o.label}</option
+                >{/each}
+            </select>
+          {/if}
           {#if stopped}
             <span class="text-muted-foreground">Stopped</span>
           {:else if current || agent.chat.status === 'working' || agent.chat.pendingRequests.length}
@@ -222,17 +255,19 @@
           {:else}
             <span class="text-muted-foreground">Idle</span>
           {/if}
-          {#if summary?.totalTokens !== undefined}
-            <span class="text-muted-foreground" title={volumeTitle(summary.totalTokens)}
-              >{tokens(summary.totalTokens)} tokens</span
-            >
-          {/if}
-          {#if header.auth?.kind === 'apiKey' && header.costUsd !== undefined}
-            <span title="Session cost (API billing)">{usd(header.costUsd)}</span>
-          {:else if summary?.estimatedCost}
-            <span title={estimateTitle(summary.estimatedCost.unpricedModels)}
-              >{estimateText(summary.estimatedCost.usd)}</span
-            >
+          {#if expanded}
+            {#if summary?.totalTokens !== undefined}
+              <span class="text-muted-foreground" title={volumeTitle(summary.totalTokens)}
+                >{tokens(summary.totalTokens)} tokens</span
+              >
+            {/if}
+            {#if header.auth?.kind === 'apiKey' && header.costUsd !== undefined}
+              <span title="Session cost (API billing)">{usd(header.costUsd)}</span>
+            {:else if summary?.estimatedCost}
+              <span title={estimateTitle(summary.estimatedCost.unpricedModels)}
+                >{estimateText(summary.estimatedCost.usd)}</span
+              >
+            {/if}
           {/if}
           {#if running && !stopped}
             <button
@@ -249,7 +284,7 @@
         </div>
       {/each}
     </div>
-    {#if selected && !running}
+    {#if expanded && selected && !running}
       <p class="text-muted-foreground">
         {#if team.mode === 'smart'}
           {agentNameOf(active)} plans first. Both can work in parallel on separate files, otherwise the
@@ -268,7 +303,7 @@
       </p>
     {/if}
   {/if}
-  {#if running}<p class="text-muted-foreground">
+  {#if expanded && running}<p class="text-muted-foreground">
       Model and effort changes apply from each agent's next turn.
     </p>{/if}
   {#if !running && team.status.goal}

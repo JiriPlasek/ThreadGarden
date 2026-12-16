@@ -1,5 +1,7 @@
 import type { ChatItem, ShellRun } from '@threadgarden/protocol';
 
+type Notice = Extract<ChatItem, { kind: 'system' }>;
+type Approval = Extract<ChatItem, { kind: 'permissionRequest' }>;
 export type ToolCallItem = Extract<ChatItem, { kind: 'toolCall' }>;
 export type UnknownChatItem = Extract<ChatItem, { kind: 'unknown' }>;
 
@@ -10,7 +12,15 @@ export type UnknownChatItem = Extract<ChatItem, { kind: 'unknown' }>;
  * `itemIds` lists every top-level item the row stands for (scroll anchoring).
  */
 export type Row =
-  | { kind: 'item'; key: string; item: ChatItem; children?: ChatItem[]; itemIds: string[] }
+  | {
+      kind: 'item';
+      key: string;
+      item: ChatItem;
+      completions?: Notice[];
+      approval?: Approval;
+      children?: ChatItem[];
+      itemIds: string[];
+    }
   | { kind: 'unknownGroup'; key: string; items: UnknownChatItem[]; itemIds: string[] }
   | { kind: 'toolGroup'; key: string; name: string; items: ToolCallItem[]; itemIds: string[] };
 
@@ -75,7 +85,10 @@ export const quietTail = (items: readonly ChatItem[]): boolean => {
  * Groups `items` (in order) into rows. Items whose subagent call is not among
  * `items` (e.g. not paged in yet) stay at this level: nothing is ever dropped.
  */
-export const buildRows = (items: readonly ChatItem[]): Row[] => {
+export const buildRows = (
+  items: readonly ChatItem[],
+  providers?: ReadonlyMap<string, string>,
+): Row[] => {
   const children = childrenByParent(items);
   const nested = new Set<string>();
   for (const list of children.values()) for (const c of list) nested.add(c.id);
@@ -84,6 +97,45 @@ export const buildRows = (items: readonly ChatItem[]): Row[] => {
   for (const it of items) {
     if (nested.has(it.id)) continue;
     const prev = rows.at(-1);
+    if (prev?.kind === 'item' && providers?.get(prev.item.id) === providers?.get(it.id)) {
+      const first = prev.item;
+      if (
+        first.kind === 'system' &&
+        it.kind === 'system' &&
+        first.level === 'info' &&
+        it.level === 'info' &&
+        it.text === first.text &&
+        /^Task completed(:|$)/.test(it.text)
+      ) {
+        (prev.completions ??= [first]).push(it);
+        prev.itemIds.push(it.id);
+        continue;
+      }
+      // Approval events have no tool ID. Only combine adjacent identical Bash inputs.
+      if (
+        first.kind === 'permissionRequest' &&
+        first.variant === 'tool' &&
+        first.state === 'allowed' &&
+        first.toolName === 'Bash' &&
+        it.kind === 'toolCall' &&
+        it.name === 'Bash' &&
+        !parentOf(it) &&
+        first.input &&
+        typeof first.input === 'object' &&
+        'command' in first.input &&
+        typeof first.input.command === 'string' &&
+        JSON.stringify(first.input) === JSON.stringify(it.input)
+      ) {
+        rows[rows.length - 1] = {
+          kind: 'item',
+          key: it.id,
+          item: it,
+          approval: first,
+          itemIds: [first.id, it.id],
+        };
+        continue;
+      }
+    }
     if (it.kind === 'unknown') {
       if (prev?.kind === 'unknownGroup') {
         prev.items.push(it);

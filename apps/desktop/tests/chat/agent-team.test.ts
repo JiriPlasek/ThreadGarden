@@ -142,7 +142,7 @@ it('restores roles when the pair reopens with Codex active', async () => {
 it('routes /goal through the team with a separate turn budget', async () => {
   const { server } = await open();
   await userEvent.selectOptions(await mode(), 'both');
-  await userEvent.click(screen.getByText(/Roles.*rounds max/));
+  await userEvent.click(screen.getByRole('button', { name: 'Team settings' }));
   const budget = screen.getByRole('combobox', { name: 'Goal turn budget' }) as HTMLSelectElement;
   expect(budget.value).toBe('20');
   expect([...budget.options].map((option) => Number(option.value))).toEqual([
@@ -258,6 +258,8 @@ it('saves the experiment in the device UI settings', async () => {
 it.each([true, false])('gates paused peer controls on host support (%s)', async (supported) => {
   await open(true, supported);
   await userEvent.selectOptions(await mode(), 'both');
+  expect(screen.queryByRole('combobox', { name: 'Codex model' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Team settings' }));
   const model = screen.getByRole('combobox', { name: 'Codex model' }) as HTMLSelectElement;
   await waitFor(() => expect(model.disabled).toBe(!supported));
 });
@@ -265,6 +267,7 @@ it.each([true, false])('gates paused peer controls on host support (%s)', async 
 it('shows provider-specific team controls and changes the peer during a run', async () => {
   const { server } = await open();
   await userEvent.selectOptions(await mode(), 'both');
+  await userEvent.click(screen.getByRole('button', { name: 'Team settings' }));
   const picker = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
   await waitFor(() => expect(picker('Claude model').value).toBe('opus'));
   expect(picker('Claude effort').disabled).toBe(false);
@@ -311,6 +314,7 @@ it('queues a follow-up during a team turn and recalls it for editing', async () 
 it('sends bounded delegation with roles, shows individual usage, and supports individual and team stop', async () => {
   const env = await open();
   await userEvent.selectOptions(await mode(), 'delegate');
+  await userEvent.click(screen.getByRole('button', { name: 'Team settings' }));
   await userEvent.click(screen.getByText(/Roles.*rounds max/));
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Max rounds' }), '5');
   await userEvent.type(screen.getByRole('textbox', { name: 'Codex role' }), 'Review changes');

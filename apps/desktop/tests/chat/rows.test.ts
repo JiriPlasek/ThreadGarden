@@ -4,6 +4,53 @@ import { buildRows, quietTail, withShell } from '../../src/lib/components/chat/r
 import { text, tool, unknownItem, user } from './fixtures';
 
 describe('buildRows', () => {
+  it('folds consecutive identical task completions without losing details or failures', () => {
+    const note = {
+      kind: 'system',
+      level: 'info',
+      text: 'Task completed: Codex agent turn ended',
+    } as const;
+    const rows = buildRows([
+      { ...note, id: 'a' },
+      { ...note, id: 'b', detail: 'second' },
+      { ...note, id: 'c' },
+      { ...note, id: 'd', level: 'error' },
+      { ...note, id: 'e' },
+    ]);
+    expect(rows.map((row) => row.itemIds)).toEqual([['a', 'b', 'c'], ['d'], ['e']]);
+    expect(rows[0]).toMatchObject({
+      completions: [{ id: 'a' }, { detail: 'second' }, { id: 'c' }],
+    });
+  });
+
+  it('only joins matching adjacent approvals and commands from the same agent', () => {
+    const input = { command: 'pwd' };
+    const approval: ChatItem = {
+      kind: 'permissionRequest',
+      id: 'p',
+      requestId: 'r',
+      variant: 'tool',
+      state: 'allowed',
+      suggestions: [],
+      toolName: 'Bash',
+      input,
+    };
+    const command = tool('b', 'Bash', input);
+    expect(buildRows([approval, command])).toMatchObject([
+      { approval, item: command, itemIds: ['p', 'b'] },
+    ]);
+    expect(buildRows([approval, tool('c', 'Bash', { command: 'ls' })])).toHaveLength(2);
+    expect(
+      buildRows(
+        [approval, command],
+        new Map([
+          ['p', 'claude'],
+          ['b', 'codex'],
+        ]),
+      ),
+    ).toHaveLength(2);
+    expect(buildRows([{ ...approval, state: 'denied' }, command])).toHaveLength(2);
+  });
   it('collapses consecutive unknown items into one row (R12)', () => {
     const rows = buildRows([
       user('u1'),

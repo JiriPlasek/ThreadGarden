@@ -12,7 +12,7 @@
   import { useApp, useScope } from '#lib/state/context.js';
   import { machineAway } from '#lib/state/machines.svelte.js';
   import { cn } from '#lib/utils.js';
-  import { shortModel, taskRows, type TaskRow } from './activity';
+  import { listedTask, shortModel, taskRows, type TaskRow } from './activity';
   import { elapsed, tokens } from './format';
   import TaskStatusIcon from './TaskStatusIcon.svelte';
 
@@ -60,15 +60,7 @@
     for (const owner of [chat, chat.peer]) {
       if (!owner) continue;
       for (const task of owner.tasks) {
-        // A terminal seen in the background list keeps its backgrounded flag
-        // after it exits. Ordinary Codex commands only belong here while live.
-        if (
-          isCodexChat(owner.sessionId) &&
-          task.kind === 'shell' &&
-          !task.backgrounded &&
-          taskEnded(task)
-        )
-          continue;
+        if (!listedTask(owner.sessionId, task)) continue;
         entries.set(`${owner.sessionId}:${task.taskId}`, { owner, task });
       }
     }

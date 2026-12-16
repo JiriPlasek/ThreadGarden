@@ -291,6 +291,7 @@ const activityIn = (group: Locator) => group.getByRole('region', { name: 'Activi
 /** Activity docked in the left chat, Files in the right one, at 1920 px. */
 const dockedSplits = async (page: Page): Promise<{ left: Locator; right: Locator }> => {
   const { left, right } = await twoSplits(page);
+  await left.getByRole('button', { name: 'Activity panel' }).click();
   await right.getByRole('button', { name: 'Files panel' }).click();
   await expect(filesIn(right).getByRole('treeitem', { name: 'src' })).toBeVisible();
   await expect(activityIn(left)).toBeVisible();
@@ -326,7 +327,9 @@ test('each chat has its own side panel: Files in one never opens in the other, a
   page,
 }) => {
   const { left, right } = await twoSplits(page);
+  await left.getByRole('button', { name: 'Activity panel' }).click();
   await expect(activityIn(left)).toBeVisible();
+  await right.getByRole('button', { name: 'Activity panel' }).click();
   await expect(activityIn(right)).toBeVisible();
   await right.getByRole('button', { name: 'Files panel' }).click();
   await expect(filesIn(right).getByRole('treeitem', { name: 'src' })).toBeVisible();

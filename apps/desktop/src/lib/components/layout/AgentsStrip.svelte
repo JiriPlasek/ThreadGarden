@@ -121,11 +121,12 @@
     variant="ghost"
     size="xs"
     class="text-muted-foreground hover:text-destructive shrink-0"
+    aria-label="Stop all work"
     disabled={!canStop}
     onclick={() => (confirming = true)}
   >
     <CircleStopIcon aria-hidden="true" />
-    Stop all work
+    {#if canStop}Stop all work{/if}
   </Button>
 </footer>
 

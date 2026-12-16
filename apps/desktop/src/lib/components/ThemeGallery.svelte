@@ -30,6 +30,7 @@
 
 <div class="grid gap-1">
   <span id="{id}-label" class="text-muted-foreground text-xs">{label}</span>
+  <span class="text-xs font-medium">{names[value]}</span>
   <div
     role="radiogroup"
     aria-labelledby="{id}-label"

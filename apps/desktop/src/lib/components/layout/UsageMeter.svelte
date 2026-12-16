@@ -33,7 +33,7 @@
   const { usageAccounts, agents, settings, scopes } = useApp();
 
   /** Below this bar width the chips shrink to their first figure. */
-  const NARROW = 960;
+  const NARROW = 1200;
 
   let root = $state<HTMLElement>();
   let narrow = $state(false);
@@ -86,7 +86,13 @@
         data-nudge={nudge ? '' : undefined}
         onclick={() => usageAccounts.open()}
       >
-        <ProviderIcon codex={chip.codex} decorative />
+        <ProviderIcon
+          codex={chip.codex}
+          decorative
+          class={chip.codex
+            ? 'text-teal-800 dark:text-teal-300'
+            : 'text-orange-800 dark:text-orange-300'}
+        />
         {#each shown as w, i (w.key)}
           <span class={cn(chipTone(w, now))}>{i > 0 ? ' · ' : ''}{chipFigure(w, now)}</span>
         {/each}
