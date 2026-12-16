@@ -4771,8 +4771,6 @@ dependencies = [
  "keyring",
  "libc",
  "png",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "tauri",

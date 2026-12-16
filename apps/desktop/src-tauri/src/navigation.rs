@@ -1,4 +1,4 @@
-//! Keeps Threadgarden's webview on Threadgarden's own pages. Links in chat content are
+//! Keeps Threadgarden's main webview on Threadgarden's own pages. Links in chat content are
 //! opened in the system browser by the UI (ruling R23); this guard is the
 //! defence in depth: any other top-level navigation is refused.
 
@@ -73,10 +73,14 @@ pub fn is_app_url(url: &Url, origin: &AppOrigin) -> bool {
     }
 }
 
-/// A plugin whose navigation hook blocks every page outside the app.
+/// Only the dedicated ChatGPT window can leave the app origin.
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("navigation-guard")
         .on_navigation(|webview, url| {
+            #[cfg(desktop)]
+            if webview.label() == crate::chatgpt::LABEL {
+                return crate::chatgpt::allows(url);
+            }
             let allowed = is_app_url(url, &AppOrigin::of(webview.app_handle()));
             if !allowed {
                 eprintln!("Threadgarden: blocked navigation away from the app to {url}");
