@@ -96,6 +96,7 @@ export class ServiceClient {
   private readonly statusListeners = new Set<(s: ClientStatus) => void>();
   private readonly openListeners = new Set<() => void | Promise<void>>();
   private readonly reconnectListeners = new Set<() => void | Promise<void>>();
+  private readonly downListeners = new Set<() => void>();
   private firstConnect: { resolve: () => void; reject: (e: Error) => void } | null = null;
 
   constructor(opts: ClientOptions = {}) {
@@ -182,6 +183,16 @@ export class ServiceClient {
   onReconnect = (cb: () => void | Promise<void>): (() => void) => {
     this.reconnectListeners.add(cb);
     return () => this.reconnectListeners.delete(cb);
+  };
+
+  /**
+   * Called each time the socket drops or an attempt to open it fails, while the
+   * client keeps retrying: not after `close()`, an `onClose` `'stop'` or an
+   * incompatible service.
+   */
+  onDown = (cb: () => void): (() => void) => {
+    this.downListeners.add(cb);
+    return () => this.downListeners.delete(cb);
   };
 
   /** Called after every successful `hello`, including the first connect. */
@@ -330,6 +341,7 @@ export class ServiceClient {
     this.attempt++;
     clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(this.open, delay);
+    for (const cb of this.downListeners) cb();
   };
 
   private onMessage = (raw: string): void => {

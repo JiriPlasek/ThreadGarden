@@ -127,6 +127,22 @@ exception and keeps running (one stray error must not end every agent); only
 a burst of more than 10 uncaught exceptions in a minute ends the process.
 Shutdown runs every step even if one fails, and always releases the lock.
 
+**A service that stops unasked** (a crash, a kill) is started again by the
+desktop app. Each time the local socket drops or a retry fails
+(`ServiceClient.onDown`), `LifecycleState.recover` asks the shell for the
+service (`service_connection`: the live one, or a new one it starts) and the
+client moves to it, as after **Restart service**; paired machines follow
+through their relays. One try runs at a time. A stop the user asked for (an
+update, **Quit Threadgarden completely**, **Restart service**) is left alone.
+Only a drop after the client was open counts (the first connect has its own
+error and **Retry**), and a service that answers the client again by itself is
+kept. The reconnecting bar says "The Threadgarden service stopped. Starting it
+again…"; after 3 tries whose service never stayed up 30 s (it may die right
+after it starts), it says why, with **Retry**. The chats that
+were running come back as after any stop of the service (the "Interrupted when
+the Threadgarden service stopped" line); the app resumes none of them itself.
+The phone's core is part of the app, so it never does this.
+
 **Why a service stopped.** `logs/service.log` in the data dir has a
 `service started on 127.0.0.1:<port> (pid <pid>)` line at every start and,
 for every shutdown, `stopping: <reason>` (idle, `service.shutdown`, a signal)
