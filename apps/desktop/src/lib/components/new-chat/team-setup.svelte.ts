@@ -61,6 +61,20 @@ export class TeamSetup {
   }
 
   /**
+   * Throws what the chat would refuse in a first team message; true for a
+   * shared goal. New project and Clone ask before making anything.
+   */
+  check(message: string): boolean {
+    const text = message.trim();
+    if (!text) throw new Error('Add a message for the team.');
+    if (/^\/goal\s+clear$/i.test(text))
+      throw new Error('Use Stop all for a shared goal or switch to Claude only for /goal clear.');
+    const goal = /^\/goal(?:\s|$)/i.test(text);
+    if (goal && !text.slice(5).trim()) throw new Error('Describe the goal after /goal.');
+    return goal;
+  }
+
+  /**
    * The `chat.createTeam` request for the first message, by the chat's own
    * rules (`AgentTeam.message`): `/goal …` opens a shared goal.
    */
@@ -73,12 +87,7 @@ export class TeamSetup {
     claudeModel?: string;
     codexModel?: string;
   }): Params<'chat.createTeam'> {
-    const text = o.text.trim();
-    if (!text) throw new Error('Add a message for the team.');
-    if (/^\/goal\s+clear$/i.test(text))
-      throw new Error('Use Stop all for a shared goal or switch to Claude only for /goal clear.');
-    const goal = /^\/goal(?:\s|$)/i.test(text);
-    if (goal && !text.slice(5).trim()) throw new Error('Describe the goal after /goal.');
+    const goal = this.check(o.text);
     const agent = (sessionId: string, pick: AgentPick, model?: string) => ({
       sessionId,
       ...(model ? { model } : {}),

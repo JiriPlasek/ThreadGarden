@@ -596,6 +596,17 @@
     error = null;
     made = null;
     const send = sendOf({ target: scope, draftKey, text, images, model: chosenModel, mode });
+    if (teamOn) {
+      // Before a project or clone is made: what the team would refuse anyway.
+      try {
+        if (scope.api.status !== 'open')
+          throw new Error('Connect to this machine to start a team.');
+        teamSetup.check(text);
+      } catch (err) {
+        error = errorText(err);
+        return false;
+      }
+    }
     if (tab === 'new') return startProject(send);
     if (tab === 'clone') return startClone(send);
     return startInFolder(send);
@@ -896,6 +907,8 @@
             cwd={composerCwd}
             commandScope={{ cwd: composerCwd }}
             agentName={agent}
+            teamMentions={teamOn}
+            teamGoals={teamOn && capabilities.includes(TEAM_GOAL_CAPABILITY)}
             label="First message"
             placeholder={teamOn ? 'What should the team do?' : `What should ${agent} do?`}
             autofocus={focusMessage}

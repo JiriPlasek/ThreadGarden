@@ -187,3 +187,42 @@ it('resends with the same ids after a failure', async () => {
     .map((c) => c.params as { claude: { sessionId: string } });
   expect(b!.claude.sessionId).toBe(a!.claude.sessionId);
 });
+
+it('a Codex-led team starts with /goal as a shared goal', async () => {
+  const { dialog, server } = await open();
+  await userEvent.click(teamRadio(dialog)!);
+  await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Starts' }), 'codex');
+  const field = within(dialog).getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+  await fill(field, '/goal ship the fix');
+  await fireEvent.keyDown(field, { key: 'Enter' });
+  await waitFor(() => expect(server.calls('chat.createTeam')).toHaveLength(1));
+  expect(server.calls('chat.createTeam')[0]!.params).toMatchObject({
+    lead: 'codex',
+    mode: 'goal',
+    goalTurns: 20,
+    text: '/goal ship the fix',
+  });
+});
+
+it('refuses /goal clear with the chat copy before making a project', async () => {
+  const { dialog, server } = await open({
+    configure: (s) => {
+      Object.assign(s.handlers, {
+        'projects.createIn': () => ({ path: '/work' }),
+        'github.status': () => ({ ready: false, login: null, problem: null }),
+        'projects.create': () => ({ path: '/work/plant', repo: null, problem: null }),
+      });
+    },
+  });
+  await userEvent.click(teamRadio(dialog)!);
+  await userEvent.click(within(dialog).getByRole('tab', { name: 'New project' }));
+  await userEvent.type(await within(dialog).findByRole('textbox', { name: /name/i }), 'plant');
+  const field = within(dialog).getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+  await fill(field, '/goal clear');
+  await fireEvent.keyDown(field, { key: 'Enter' });
+  expect((await within(dialog).findByRole('alert')).textContent).toContain(
+    'Use Stop all for a shared goal or switch to Claude only for /goal clear.',
+  );
+  expect(server.calls('projects.create')).toHaveLength(0);
+  expect(server.calls('chat.createTeam')).toHaveLength(0);
+});

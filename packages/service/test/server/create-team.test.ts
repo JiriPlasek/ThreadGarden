@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Db } from '../../src/history/db.js';
 import { startService, type ServiceHandle } from '../../src/main.js';
 import { FakeAdapter, type FakeSession } from '../../src/testing/fake-adapter.js';
 import { eventually } from '../e2e/ws-client.js';
@@ -175,4 +176,28 @@ it('removes the pair when the team does not start, and the same request then suc
   });
   expect(await ok('chat.createTeam', request(pair))).toEqual({ sessionId: pair.claudeId });
   expect(adapter.started).toHaveLength(1);
+});
+
+it('recreates a pair a crash left waiting with no team turn, instead of reporting it started', async () => {
+  const adapter = readyAdapter();
+  await start(adapter);
+  const pair = ids();
+  // A crash after the rows were written: the run never started and nothing cleaned up.
+  const keep = vi.spyOn(Db.prototype, 'deleteSession').mockImplementation(() => {});
+  const real = adapter.start.bind(adapter);
+  let fail = true;
+  adapter.start = (o) => {
+    if (fail) {
+      fail = false;
+      throw new Error('spawn failed');
+    }
+    return real(o);
+  };
+  expect((await call('chat.createTeam', request(pair))).error).toBeDefined();
+  keep.mockRestore();
+  expect(await ok('chat.createTeam', request(pair))).toEqual({ sessionId: pair.claudeId });
+  expect(adapter.started).toHaveLength(1);
+  expect(await ok('chat.teamStatus', { sessionId: pair.claudeId })).toMatchObject({
+    running: true,
+  });
 });

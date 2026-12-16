@@ -1477,8 +1477,17 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     });
     const choices = { claude: choicesOf(claude, false), codex: choicesOf(codex, true) };
     const pair = db.agentPair(leadId);
-    if (pair?.peerId === otherId && pair.activeId === leadId && knownCwd(leadId) === cwd)
-      return { sessionId: leadId };
+    if (pair?.peerId === otherId && pair.activeId === leadId && knownCwd(leadId) === cwd) {
+      // Started: a run is going, or an agent already took a turn.
+      if (teams.status(leadId).running || !db.agentPending(leadId) || !db.agentPending(otherId))
+        return { sessionId: leadId };
+      // Rows a crash left before the first turn was accepted: start over.
+      for (const id of [leadId, otherId]) {
+        host.end(id);
+        db.deleteSession(id);
+      }
+      catalog.invalidate();
+    }
     if (
       [leadId, otherId].some((id) => knownCwd(id) !== undefined || db.agentPair(id) !== undefined)
     )
