@@ -1719,7 +1719,12 @@ the entry. Removing a paired machine clears all its saved roles on this device.
 In both-answer and lead modes a final line such as
 `@Codex review the changes for missing tests` requests another turn. Only a
 final line from the top-level assistant addressed to its peer can trigger
-a handoff. A round permits at most one turn per provider. The default is
+a handoff. The request after the mention may be at most 4,000 characters
+(`TEAM_HANDOFF_MAX` in the protocol package). The peer sees the conversation,
+so long plans belong above that line. Every Claude and Codex chat learns this
+limit from Threadgarden's instructions (`CLAUDE_APPEND`, `CODEX_INSTRUCTIONS`),
+and each team turn's header repeats it. A longer handoff to the peer ends the run
+with an error that says the peer was not asked. A round permits at most one turn per provider. The default is
 three rounds and the service enforces a maximum of ten. Individual Stop
 excludes that member for the rest of the run. Stop all cancels pending
 handoffs and interrupts the current member. A failed turn ends the run.
@@ -1735,7 +1740,8 @@ It defaults to 20 turns and the service enforces a maximum of 100. A request
 without a budget gets the default. Reaching it ends the run. The budget
 cannot limit tokens or spending within a turn.
 
-A final `@progress <result and next step>` passes work to the peer.
+A final `@progress <result and next step>` passes work to the peer. The
+report has the same 4,000-character limit as a handoff.
 A final `@complete` asks the peer to verify. Two consecutive confirmations
 finish the goal. The coordinator relies on the agents to evaluate evidence.
 A blocker, missing status, or repeated progress report among the last 20

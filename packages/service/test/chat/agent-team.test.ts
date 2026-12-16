@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { methods, type Params } from '@threadgarden/protocol';
+import { methods, TEAM_HANDOFF_MAX, type Params } from '@threadgarden/protocol';
 import { AgentTeams } from '../../src/chat/agent-team.js';
 
 const claude = '10000000-0000-4000-8000-000000000001';
@@ -363,6 +363,40 @@ describe('agent team', () => {
     turns[0]?.finish('@Codex change this\nAll done.');
     await done();
     expect(turns).toHaveLength(1);
+  });
+  it('hands off a final line of up to TEAM_HANDOFF_MAX characters and tells the lead the limit', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'delegate' });
+    expect(turns[0]?.text).toContain('at most 4,000 characters');
+    const ask = 'x'.repeat(TEAM_HANDOFF_MAX);
+    turns[0]?.finish(`Plan above.\n@Codex ${ask}`);
+    await count(2);
+    expect(turns[1]?.id).toBe(codex);
+    expect(turns[1]?.text).toContain(ask);
+    turns[1]?.finish('Done.');
+    await done();
+    expect(team.status(claude)).toEqual({ running: false });
+  });
+  it('reports a handoff over the limit instead of ending silently', async () => {
+    const { team, turns, deps, done } = setup();
+    await team.send({ ...request, mode: 'delegate' });
+    await team.send({ ...request, text: 'next' });
+    turns[0]?.finish(`@Codex ${'x'.repeat(TEAM_HANDOFF_MAX + 1)}`);
+    await done();
+    expect(turns).toHaveLength(1);
+    expect(team.status(claude).error).toBe(
+      "Claude's handoff to Codex is over 4,000 characters, so Codex was not asked. Ask for a shorter handoff or send it to Codex yourself.",
+    );
+    expect(deps.returnMessages).toHaveBeenCalledWith(claude, [{ text: 'next' }]);
+  });
+  it('accepts a goal progress report up to the same limit', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send(goal);
+    expect(turns[0]?.text).toContain('at most 4,000 characters');
+    turns[0]?.finish(`@progress ${'y'.repeat(TEAM_HANDOFF_MAX)}`);
+    await count(2);
+    await team.stop({ sessionId: claude });
+    await done();
   });
   it('delivers the original task to the other member if the first is stopped while resuming', async () => {
     const { team, deps, turns, done } = setup();
