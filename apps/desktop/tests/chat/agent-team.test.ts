@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
-import { AgentTeam } from '../../src/lib/state/agent-team.svelte';
+import { AgentTeam, teamFor } from '../../src/lib/state/agent-team.svelte';
+import { ChatState } from '../../src/lib/state/chats.svelte';
 import { AGENT_TEAM_KEY } from '../../src/lib/state/settings.svelte';
 import { CODEX_GOAL_CAPABILITY, withoutTeamInstructions } from '@threadgarden/protocol';
 import { SCOPE_CONTEXT } from '../../src/lib/state/context';
@@ -12,6 +13,25 @@ import { bashRequest, fill } from '../interaction/helpers';
 import type { FakeServer } from '../service/fake-ws';
 
 const peer = 'codex-peer';
+it('remembers unsent roles for the same machine and pair until cleared', () => {
+  const reopen = () => teamFor(new ChatState('roles'), LOCAL, peer);
+  const team = reopen();
+  team.claudeRole = 'Implement';
+  team.codexRole = 'Review';
+  expect(teamFor(new ChatState('roles'), M1, peer).claudeRole).toBe('');
+  expect(teamFor(new ChatState('roles'), LOCAL, 'codex-other').codexRole).toBe('');
+  const restored = reopen();
+  restored.mode = 'both';
+  expect(restored.message('roles', 'Start', [])).toMatchObject({
+    claudeRole: 'Implement',
+    codexRole: 'Review',
+  });
+  restored.claudeRole = '';
+  expect(reopen()).toMatchObject({ claudeRole: '', codexRole: 'Review' });
+  restored.codexRole = '';
+  expect(reopen().codexRole).toBe('');
+});
+
 const configure = (server: FakeServer): void => {
   advertise(server, 'agent-team');
   advertise(server, 'agent-team-goal');
