@@ -5,6 +5,7 @@
   import ChatPane from '#lib/components/layout/ChatPane.svelte';
   import PlacesColumn from '#lib/components/layout/PlacesColumn.svelte';
   import ProcessesIndicator from '#lib/components/processes/ProcessesIndicator.svelte';
+  import ReconnectingBar from '#lib/components/ReconnectingBar.svelte';
   import { onOpenChat as nativeOnOpenChat } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import type { ChatRef } from '#lib/state/refs.js';
@@ -173,12 +174,7 @@
   data-level={nav.level}
 >
   {#if connection.status === 'reconnecting'}
-    <div
-      role="status"
-      class="shrink-0 bg-amber-500/15 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
-    >
-      Reconnecting to the Threadgarden service…
-    </div>
+    <ReconnectingBar />
   {/if}
   <PhoneUpdateNotice />
 

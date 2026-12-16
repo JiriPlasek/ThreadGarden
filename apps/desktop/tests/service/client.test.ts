@@ -167,6 +167,23 @@ describe('ServiceClient', () => {
     expect(attempts()).toBe(base + 7);
   });
 
+  it('onDown hears every drop and failed retry, not a close()', async () => {
+    await connected();
+    const down = vi.fn();
+    client.onDown(down);
+    server.refuse = true;
+    server.drop();
+    expect(down).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(250 + 500);
+    expect(down).toHaveBeenCalledTimes(3);
+    server.refuse = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(client.status).toBe('open');
+    client.close();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(down).toHaveBeenCalledTimes(3);
+  });
+
   it('marks incompatible on protocol mismatch', async () => {
     server.handlers['hello'] = () => ({
       serviceVersion: '9',

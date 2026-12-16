@@ -15,6 +15,7 @@
   import MoveChatDialog from '#lib/components/MoveChatDialog.svelte';
   import NewChatDialog from '#lib/components/NewChatDialog.svelte';
   import QuickSwitcher from '#lib/components/QuickSwitcher.svelte';
+  import ReconnectingBar from '#lib/components/ReconnectingBar.svelte';
   import ServiceBanner from '#lib/components/ServiceBanner.svelte';
   import SettingsDialog from '#lib/components/SettingsDialog.svelte';
   import SetupScreen from '#lib/components/SetupScreen.svelte';
@@ -90,12 +91,7 @@
 {:else}
   <div class="bg-background text-foreground flex h-screen flex-col overflow-hidden">
     {#if connection.status === 'reconnecting'}
-      <div
-        role="status"
-        class="shrink-0 bg-amber-500/15 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
-      >
-        Reconnecting to the Threadgarden service…
-      </div>
+      <ReconnectingBar />
     {:else}
       <ServiceBanner />
     {/if}
