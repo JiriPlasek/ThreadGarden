@@ -23,13 +23,16 @@ team's first turn.
   A first message starting with `/goal` opens the shared goal with the chosen
   budget.
 - Works in all three tabs: Existing folder, New project, Clone.
+- Works on the phone too. The phone uses the same `NewChatDialog.svelte`
+  (its `isPhone` mode) and has its own Agent team setting, so the same rules
+  apply there. (The owner asked "why not the phone?" after approving. It was
+  first excluded by mistake.)
 - The dialog keeps the last team choices between opens, the way it already
   keeps the last runtime and model. Roles come prefilled from the last ones
   used.
 
 ## Non-goals
 
-- The phone's New chat. It stays single-agent.
 - Starting a team on an Off/away machine. Unlike single-agent chats, a team
   chat is not queued for a machine that isn't connected.
 - Storing team mode, rounds or goal budget on the service. They stay desktop
@@ -103,7 +106,8 @@ Codex      [ gpt-…   ▾ ] [ med  ▾ ] [ Don't ask ▾ ]
 ### Availability
 
 Offer **Claude + Codex** only when all of these hold:
-- the Agent team experimental setting is on;
+- the Agent team experimental setting is on (on the phone, the phone's own
+  setting);
 - the chosen machine's service is connected and advertises the new
   capability;
 - the machine offers Codex (it found the Codex CLI and has Codex models).
@@ -210,8 +214,9 @@ service README if it lists methods.
   with the same ids then succeeds; no process starts before the first team
   turn; the first team turn starts the lead with its saved model, effort and
   permission mode, and the resume check doesn't block it.
-- Desktop unit: the option's availability rules, the request built from the
-  dialog, seeding of team state, and choices kept between opens.
+- Desktop unit: the option's availability rules (desktop and phone settings),
+  the request built from the dialog, seeding of team state, and choices kept
+  between opens.
 - e2e (mock service): New chat → Claude + Codex → settings → send, then the
   chat opens in team mode with the chosen settings and a running team turn.
 
