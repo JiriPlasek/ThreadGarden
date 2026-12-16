@@ -101,3 +101,54 @@ test('a paired chat takes turns with both agents, then switches back with both r
     await markAllSeen();
   }
 });
+
+test('New chat starts a Claude + Codex team with its settings', async ({ page }) => {
+  const key = 'experimental.agentTeam';
+  await resetTabs();
+  await serviceCall('mock.agentTeam', { enabled: true });
+  await serviceCall('uiState.set', { key, value: true });
+  let lead: string | undefined;
+  try {
+    await openApp(page);
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'New chat', exact: true });
+    await dialog.getByRole('radio', { name: 'Claude + Codex' }).check({ force: true });
+    await dialog.getByRole('combobox', { name: 'Team mode' }).selectOption('both');
+    await dialog.getByRole('button', { name: /Team settings/ }).click();
+    await dialog.getByRole('combobox', { name: 'Max rounds' }).selectOption('1');
+    const first = dialog.getByRole('textbox', { name: 'First message' });
+    await first.fill('Check the workspace together.');
+    await first.press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(
+      page.getByText('Claude completed its team turn.', { exact: true }).last(),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Codex completed its team turn.', { exact: true }).last(),
+    ).toBeVisible();
+    const team = page.getByRole('region', { name: 'Agent team' });
+    await expect(team.getByRole('combobox', { name: 'Team' })).toHaveValue('both');
+    await expect(page.getByText(/\[Threadgarden team ·/)).toHaveCount(0);
+    const { items } = await serviceCall<{ items: { sessionId: string; title: string }[] }>(
+      'sessions.list',
+      { place: { kind: 'all' }, limit: 50 },
+    );
+    lead = items.find((i) => i.title.startsWith('Check the workspace'))?.sessionId;
+  } finally {
+    if (lead) {
+      await serviceCall('chat.teamStop', { sessionId: lead });
+      const { items } = await serviceCall<{ items: { agentPair?: { peerId: string } }[] }>(
+        'sessions.summaries',
+        { sessionIds: [lead] },
+      );
+      const peer = items[0]?.agentPair?.peerId;
+      const ids = peer ? [lead, peer] : [lead];
+      for (const id of ids) await serviceCall('chat.end', { sessionId: id });
+      await serviceCall('chat.setBucket', { sessionIds: ids, bucket: 'archived' });
+    }
+    await serviceCall('mock.agentTeam', { enabled: false });
+    await serviceCall('uiState.set', { key, value: false });
+    await resetTabs();
+    await markAllSeen();
+  }
+});

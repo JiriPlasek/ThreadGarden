@@ -1696,6 +1696,22 @@ the message, attachments, roles, mode and round limit. Use Up in an empty
 composer to edit the last queued message or Remove to discard one. Stop all
 or a failed run returns unsent messages to the shared draft.
 
+New chat can start a team directly when the Agent team setting is on (on the
+phone, the phone's own setting), the machine advertises `agent-team-create`
+and offers Codex. The agent choice **Claude + Codex** shows the team mode, who
+starts, each provider's model, effort and permission mode, and the folded Team
+settings (rounds, goal budget, roles). `chat.createTeam` carries both
+client-made session IDs, the lead and the first message. The host writes the
+pair as rows only, both agents pending with their saved choices and permission
+modes, then hands the message to the team coordinator as its first run. If
+that run is not accepted, the host ends any process it started and deletes
+both rows, so the dialog keeps the message and a retry with the same IDs starts
+clean; a retry while the first call is in flight waits for it. A team is never
+queued for a machine that is not connected. The desktop seeds the chat's team
+controls by the pair's key (machine and both IDs), so the settings appear
+whichever agent leads. The dialog keeps its team choices between opens; model
+and effort picks only on the same machine.
+
 The team rows offer each provider's model and effort independently. Changes
 during a run apply from that agent's next turn. Hosts advertising
 `agent-team-choices` also save choices for a paired agent between processes
