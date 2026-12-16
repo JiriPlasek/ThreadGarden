@@ -53,6 +53,7 @@
     "chat.archiveOlder",
     "chat.continue",
     "chat.create",
+    "chat.createTeam",
     "chat.end",
     "chat.fork",
     "chat.interrupt",
