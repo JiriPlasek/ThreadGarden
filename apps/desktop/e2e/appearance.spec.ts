@@ -452,7 +452,7 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
   // opens, and none scrolls sideways.
   await page.setViewportSize({ width: 600, height: 800 });
   const tabs = dialog.getByRole('tab');
-  await expect(tabs).toHaveCount(9);
+  await expect(tabs).toHaveCount(8);
   await expect(dialog.getByRole('tab', { name: 'General' })).toHaveAttribute('title', 'General');
   const label = dialog.locator('#settings-tab-general-label');
   expect((await label.boundingBox())!.width).toBeLessThanOrEqual(1);
@@ -462,7 +462,6 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
     'Editor',
     'Notifications',
     'Appearance',
-    'Accounts',
     'Machines',
     'Updates',
     'About',

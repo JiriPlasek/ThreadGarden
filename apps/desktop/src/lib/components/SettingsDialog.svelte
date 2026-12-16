@@ -25,9 +25,6 @@
   import PhoneSettings from './phone/PhoneSettings.svelte';
   import UpdatesSettings from './UpdatesSettings.svelte';
   import AboutSettings from './settings/AboutSettings.svelte';
-  import CodexAccountPanel from './CodexAccountPanel.svelte';
-  import { supportsCodexLogin } from '#lib/projects.js';
-  import { machineLabel } from '#lib/state/machines.svelte.js';
   import AgentsSettings from './settings/AgentsSettings.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import EditorSettings from './settings/EditorSettings.svelte';
@@ -54,7 +51,7 @@
    * Android's Back) goes from a page to the list, and from the list closes
    * Settings.
    */
-  const { settings, interaction, connection, machineUpdates, machines } = useApp();
+  const { settings, interaction, connection, machineUpdates } = useApp();
 
   const categories = categoriesFor(isPhone);
 
@@ -323,21 +320,6 @@
             {#if isPhone}
               <div class="mt-3">
                 <EditorSettings bind:formatOnSave bind:blameInline />
-              </div>
-            {/if}
-          {:else if c.id === 'accounts'}
-            {#if selected === 'accounts' && interaction.settingsOpen}
-              <div class="grid gap-3">
-                <h3 class="font-medium">Codex accounts</h3>
-                <p class="text-muted-foreground text-xs">
-                  One login per machine. Changes apply immediately. Use a device code for a remote
-                  machine.
-                </p>
-                {#each machines.list.filter((m) => !(isPhone && m.local)) as machine (machine.id)}
-                  {#if supportsCodexLogin(machine)}<CodexAccountPanel {machine} />
-                  {:else if machine.status !== 'on'}<p>{machineLabel(machine)} is offline.</p>
-                  {:else}<p>Update {machineLabel(machine)} to manage its Codex login.</p>{/if}
-                {:else}<p>Connect a machine to manage its Codex login.</p>{/each}
               </div>
             {/if}
           {:else if c.id === 'agents'}

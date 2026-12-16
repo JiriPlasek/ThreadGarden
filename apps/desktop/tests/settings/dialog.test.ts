@@ -56,7 +56,6 @@ describe('settings in categories', () => {
       'Editor',
       'Notifications',
       'Appearance',
-      'Accounts',
       'Machines',
       'Updates',
       'About',

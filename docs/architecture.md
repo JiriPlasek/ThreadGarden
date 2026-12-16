@@ -381,8 +381,7 @@ background shells), and shows in **Running**. The PTY module loads at start; if
 it can't, the service omits the capability `shell` and the window doesn't offer
 `!` there ("Update ‹machine› to run ! commands here.").
 
-**Signing in to Codex** (capability `codex-login`). Settings → Accounts shows
-one Codex account per machine and its last known usage. In a Codex chat,
+**Signing in to Codex** (capability `codex-login`). In a Codex chat,
 `/login` and `/logout` open the controls for that machine. The service uses
 [Codex app-server](https://developers.openai.com/codex/app-server/) with the
 configured executable and home. A login replaces the saved credentials for that

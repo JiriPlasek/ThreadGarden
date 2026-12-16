@@ -39,7 +39,7 @@ const open = async (env: Awaited<ReturnType<typeof start>>) => {
   return screen.findByRole('dialog', { name: /^settings$/i });
 };
 
-const ROWS = ['General', 'Notifications', 'Appearance', 'Accounts', 'Machines', 'This phone'];
+const ROWS = ['General', 'Notifications', 'Appearance', 'Machines', 'This phone'];
 
 describe("the phone's Settings: a list, then a page", () => {
   it('opens on a list of five categories, with no category shown', async () => {
