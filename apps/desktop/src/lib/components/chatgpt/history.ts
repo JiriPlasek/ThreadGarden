@@ -1,5 +1,4 @@
-/** A private desktop history. No project, machine, agent session ID or API key is stored here.
- * Separate turn records let us append to a chat without rewriting its earlier PNGs. */
+/** Local conversations from the former OpenAI API client. */
 export type Conversation = { id: string; title: string; updated: number };
 export type Turn = { id: string; prompt: string; text: string; images: string[] };
 
@@ -42,16 +41,6 @@ export const history = {
   list: (): Promise<Conversation[]> => transaction('readonly', (chats) => chats.getAll()),
   load: (id: string): Promise<Turn[]> =>
     transaction('readonly', (_, turns) => turns.getAll(keys(id))),
-  save: async (chat: Conversation, items: Turn[], retry: boolean) => {
-    await transaction('readwrite', (chats, turns) => {
-      chats.put(chat);
-      const last = items.length - 1;
-      if (retry) {
-        for (let i = 0; i < last; i++) turns.put(items[i], [chat.id, i]);
-      }
-      return turns.put(items[last], [chat.id, last]);
-    });
-  },
   remove: async (id: string) => {
     await transaction('readwrite', (chats, turns) => {
       chats.delete(id);

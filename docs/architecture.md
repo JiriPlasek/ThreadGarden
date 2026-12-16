@@ -127,6 +127,22 @@ exception and keeps running (one stray error must not end every agent); only
 a burst of more than 10 uncaught exceptions in a minute ends the process.
 Shutdown runs every step even if one fails, and always releases the lock.
 
+**A service that stops unasked** (a crash, a kill) is started again by the
+desktop app. Each time the local socket drops or a retry fails
+(`ServiceClient.onDown`), `LifecycleState.recover` asks the shell for the
+service (`service_connection`: the live one, or a new one it starts) and the
+client moves to it, as after **Restart service**; paired machines follow
+through their relays. One try runs at a time. A stop the user asked for (an
+update, **Quit Threadgarden completely**, **Restart service**) is left alone.
+Only a drop after the client was open counts (the first connect has its own
+error and **Retry**), and a service that answers the client again by itself is
+kept. The reconnecting bar says "The Threadgarden service stopped. Starting it
+again…"; after 3 tries whose service never stayed up 30 s (it may die right
+after it starts), it says why, with **Retry**. The chats that
+were running come back as after any stop of the service (the "Interrupted when
+the Threadgarden service stopped" line); the app resumes none of them itself.
+The phone's core is part of the app, so it never does this.
+
 **Why a service stopped.** `logs/service.log` in the data dir has a
 `service started on 127.0.0.1:<port> (pid <pid>)` line at every start and,
 for every shutdown, `stopping: <reason>` (idle, `service.shutdown`, a signal)
@@ -365,8 +381,7 @@ background shells), and shows in **Running**. The PTY module loads at start; if
 it can't, the service omits the capability `shell` and the window doesn't offer
 `!` there ("Update ‹machine› to run ! commands here.").
 
-**Signing in to Codex** (capability `codex-login`). Settings → Accounts shows
-one Codex account per machine and its last known usage. In a Codex chat,
+**Signing in to Codex** (capability `codex-login`). In a Codex chat,
 `/login` and `/logout` open the controls for that machine. The service uses
 [Codex app-server](https://developers.openai.com/codex/app-server/) with the
 configured executable and home. A login replaces the saved credentials for that
@@ -1696,8 +1711,12 @@ to its file list. Shared dependencies and commands can still cause conflicts.
 Use sequential modes when strict turn ordering matters.
 
 A role entered in the team controls supplements the provider's repository
-instructions for this run. For example, assign implementation to Claude and
-review to Codex. In both-answer and lead modes a final line such as
+instructions. This device saves role edits immediately in local storage for
+the machine and pair of sessions, even before the first send. Reopening the
+pair restores the roles for future team messages. Clearing both fields removes
+the entry. Removing a paired machine clears all its saved roles on this device.
+
+In both-answer and lead modes a final line such as
 `@Codex review the changes for missing tests` requests another turn. Only a
 final line from the top-level assistant addressed to its peer can trigger
 a handoff. A round permits at most one turn per provider. The default is
@@ -3282,9 +3301,16 @@ the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
   markup: no scripts, styles, forms, iframes, event handlers or `style`/`class`
   attributes from the model. Code blocks are highlighted (shiki, lazy-loaded)
   from text and pass a second, separate allow-list.
-- **Navigation guard** (`navigation.rs`). The webview may only show the app's
+- **Navigation guard** (`navigation.rs`). The main webview may only show the app's
   own origin (and the dev server under `tauri dev`); any other top-level
   navigation is refused.
+- **ChatGPT** (`chatgpt.rs`). The desktop tab opens the public ChatGPT website
+  in the default browser or a dedicated `chatgpt-web` window with its own
+  sign-in. Only that window can navigate to the listed HTTPS hosts for ChatGPT
+  and OpenAI sign-in. It denies pop-ups and has no Threadgarden capabilities.
+  Desktop commands and file drop tracking are restricted to the main window.
+  The website handles chat history and plan limits. The previous API client's
+  IndexedDB history stays local and its keychain entry can only be removed.
 - **Links** open in the system browser through the opener plugin, whose
   capability allows only `http://` and `https://` URLs.
 - **Dropped files.** The webview receives dropped files only as paths. Image

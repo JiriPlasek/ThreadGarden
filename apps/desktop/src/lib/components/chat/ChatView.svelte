@@ -223,7 +223,7 @@
   const teammate = $derived(chat?.peer ?? undefined);
   const claude = $derived(isCodexChat(sessionId) ? teammate : chat);
   const codex = $derived(isCodexChat(sessionId) ? chat : teammate);
-  const team = $derived(claude && codex && teamFor(claude));
+  const team = $derived(claude && codex && teamFor(claude, scope.machineId, codex.sessionId));
   const teamAvailable = $derived(
     !readOnly &&
       !movedTo &&

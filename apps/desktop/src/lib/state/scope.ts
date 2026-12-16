@@ -5,6 +5,7 @@
  */
 import { SvelteMap } from 'svelte/reactivity';
 import { ServiceClient } from '../service/client';
+import { forgetTeamRoles } from './agent-team.svelte';
 import type { AgentsState } from './agents.svelte';
 import { quietly, type Api } from './api';
 import { CopyState, holdsBack, type AwayState } from './away.svelte';
@@ -350,6 +351,7 @@ export class Scopes {
       scope?.stop?.();
       // Its kept usage goes too: pairing it again must not show the old windows.
       scope?.usage.forget();
+      forgetTeamRoles(id);
       if (scope) this.gone(scope);
     });
   };

@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
-import { AgentTeam } from '../../src/lib/state/agent-team.svelte';
+import { AgentTeam, teamFor } from '../../src/lib/state/agent-team.svelte';
+import { ChatState } from '../../src/lib/state/chats.svelte';
 import { AGENT_TEAM_KEY } from '../../src/lib/state/settings.svelte';
 import { CODEX_GOAL_CAPABILITY, withoutTeamInstructions } from '@threadgarden/protocol';
 import { SCOPE_CONTEXT } from '../../src/lib/state/context';
@@ -12,6 +13,49 @@ import { bashRequest, fill } from '../interaction/helpers';
 import type { FakeServer } from '../service/fake-ws';
 
 const peer = 'codex-peer';
+it('remembers unsent roles for the same machine and pair until cleared', () => {
+  const reopen = () => teamFor(new ChatState('roles'), LOCAL, peer);
+  const team = reopen();
+  team.claudeRole = 'Implement';
+  team.codexRole = 'Review';
+  expect(teamFor(new ChatState('roles'), M1, peer).claudeRole).toBe('');
+  expect(teamFor(new ChatState('roles'), LOCAL, 'codex-other').codexRole).toBe('');
+  const restored = reopen();
+  restored.mode = 'both';
+  expect(restored.message('roles', 'Start', [])).toMatchObject({
+    claudeRole: 'Implement',
+    codexRole: 'Review',
+  });
+  restored.claudeRole = '';
+  expect(reopen()).toMatchObject({ claudeRole: '', codexRole: 'Review' });
+  restored.codexRole = '';
+  expect(reopen().codexRole).toBe('');
+});
+
+it('forgets only the removed machine’s team roles, including closed threads', async () => {
+  const { app } = await setupTwoMachines();
+  const reopen = (machine: string, id: string) =>
+    teamFor(new ChatState(id), machine, `codex-${id}`);
+  reopen(M1, 'a').claudeRole = 'Implement';
+  reopen(M1, 'b').codexRole = 'Review';
+  reopen(LOCAL, 'a').claudeRole = 'Test';
+  reopen(`${M1}0`, 'b').codexRole = 'Plan';
+
+  await app.machines.remove(M1);
+
+  expect(reopen(M1, 'a').claudeRole).toBe('');
+  expect(reopen(M1, 'b').codexRole).toBe('');
+  expect(reopen(LOCAL, 'a').claudeRole).toBe('Test');
+  expect(reopen(`${M1}0`, 'b').codexRole).toBe('Plan');
+});
+
+it('ignores a saved role that exceeds the team message limit', () => {
+  localStorage.setItem('roles', JSON.stringify({ claude: 'x'.repeat(501), codex: 'Review' }));
+  const team = new AgentTeam('roles');
+  expect(team.claudeRole).toBe('');
+  expect(team.codexRole).toBe('Review');
+});
+
 const configure = (server: FakeServer): void => {
   advertise(server, 'agent-team');
   advertise(server, 'agent-team-goal');
@@ -80,6 +124,20 @@ const open = async (enabled = true, pausedPeerChoices?: boolean, sessionId = 'a'
 
 const mode = () => screen.findByRole('combobox', { name: 'Team' });
 const message = () => screen.getByRole('textbox', { name: /message/i }) as HTMLDivElement;
+
+it('restores roles when the pair reopens with Codex active', async () => {
+  teamFor(new ChatState('a'), LOCAL, peer).claudeRole = 'Implement';
+  const { server } = await open(true, undefined, peer);
+  await userEvent.selectOptions(await mode(), 'both');
+  await fill(message(), 'Start');
+  await userEvent.keyboard('{Enter}');
+  await waitFor(() =>
+    expect(server.calls('chat.teamSend')[0]?.params).toMatchObject({
+      sessionId: peer,
+      claudeRole: 'Implement',
+    }),
+  );
+});
 
 it('routes /goal through the team with a separate turn budget', async () => {
   const { server } = await open();

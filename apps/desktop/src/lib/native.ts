@@ -81,24 +81,10 @@ export const stopService = async (o: { quit?: boolean } = {}): Promise<void> => 
   if (desktopTauri) await invoke('service_stop', { quit: o.quit === true });
 };
 
-/** Personal ChatGPT conversations use the desktop shell directly. The key stays in the OS
- * credential store and can be replaced or removed, never read back into a conversation. */
-export type ChatGPTMessage = { role: 'user' | 'assistant'; text: string };
 export const chatgpt = {
-  configured: () => (desktopTauri ? invoke<boolean>('chatgpt_configured') : Promise.resolve(false)),
-  setKey: async (key: string) => {
-    if (!desktopTauri)
-      throw new Error('Open ChatGPT in the Threadgarden desktop app to save a key.');
-    await invoke<void>('chatgpt_set_key', { key });
-  },
-  send: (id: string, messages: ChatGPTMessage[], image: boolean, reference?: string) =>
-    invoke<{ text: string; images: string[] }>('chatgpt_send', {
-      id,
-      messages,
-      image,
-      reference: reference ?? null,
-    }),
-  cancel: (id: string) => invoke<void>('chatgpt_cancel', { id }),
+  openWindow: () => invoke<void>('chatgpt_open'),
+  openBrowser: () => openExternal('https://chatgpt.com/'),
+  clearKey: () => invoke<void>('chatgpt_clear_key'),
   saveImage: (image: string) => invoke<boolean>('chatgpt_save_image', { image }),
 };
 

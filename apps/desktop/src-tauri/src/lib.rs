@@ -272,6 +272,11 @@ fn install_kind() -> &'static str {
     )
 }
 
+#[cfg(desktop)]
+fn main_only(handler: impl Fn(tauri::ipc::Invoke) -> bool) -> impl Fn(tauri::ipc::Invoke) -> bool {
+    move |invoke| invoke.message.webview().label() == "main" && handler(invoke)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -290,7 +295,7 @@ pub fn run() {
                 .open_js_links_on_click(false)
                 .build(),
         )
-        // Nothing navigates the window away from the app.
+        // Keep the main window on the app origin.
         .plugin(navigation::guard());
     #[cfg(desktop)]
     let builder = builder
@@ -309,19 +314,16 @@ pub fn run() {
         // Self-update from GitHub Releases, verified against the bundled public key.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(chatgpt::Requests::default())
         // macOS: Cmd+Q asks about unsaved files, as the tray's Quit does.
         .on_menu_event(|app, event| tray::on_app_menu_event(app, &event))
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(main_only(tauri::generate_handler![
             service_connection,
             service_stop,
             api_key_get,
             api_key_set,
             api_key_clear,
-            chatgpt::chatgpt_configured,
-            chatgpt::chatgpt_set_key,
-            chatgpt::chatgpt_send,
-            chatgpt::chatgpt_cancel,
+            chatgpt::chatgpt_open,
+            chatgpt::chatgpt_clear_key,
             chatgpt::chatgpt_save_image,
             machine_token_get,
             machine_token_set,
@@ -338,7 +340,7 @@ pub fn run() {
             install_kind,
             open_project_file,
             reveal_project_item,
-        ])
+        ]))
         .setup(|app| {
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
@@ -359,6 +361,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
             match event {
                 // Closing the window hides it to the tray; agents and notifications carry on.
                 WindowEvent::CloseRequested { api, .. } => {
