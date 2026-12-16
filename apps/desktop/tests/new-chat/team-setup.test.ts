@@ -63,6 +63,15 @@ describe('TeamSetup', () => {
     expect([setup.claude.model, setup.codex.effort, setup.lead]).toEqual(['', '', 'codex']);
   });
 
+  it('starts both agents at the default permission mode once, then keeps the picks', () => {
+    const setup = new TeamSetup();
+    setup.startWith('auto');
+    expect([setup.claude.permissionMode, setup.codex.permissionMode]).toEqual(['auto', 'auto']);
+    setup.codex.permissionMode = 'plan';
+    setup.startWith('acceptEdits');
+    expect([setup.claude.permissionMode, setup.codex.permissionMode]).toEqual(['auto', 'plan']);
+  });
+
   it('seeds the chat team with its settings', () => {
     const setup = new TeamSetup();
     setup.mode = 'mentions';

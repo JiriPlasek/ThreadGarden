@@ -30,6 +30,15 @@ export class TeamSetup {
   claude = $state<AgentPick>(freshPick());
   codex = $state<AgentPick>(freshPick());
   private machineId: string | null = null;
+  private started = false;
+
+  /** The first open: both agents start at the user's default permission mode. Later picks stay. */
+  startWith(permissionMode: string): void {
+    if (this.started) return;
+    this.started = true;
+    this.claude = { ...this.claude, permissionMode };
+    this.codex = { ...this.codex, permissionMode };
+  }
 
   /** The dialog's machine: another one drops the model and effort picks. */
   onMachine(machineId: string): void {

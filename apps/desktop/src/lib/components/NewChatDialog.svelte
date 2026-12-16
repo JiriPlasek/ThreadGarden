@@ -343,6 +343,7 @@
           if (!codexOffered) modelsFor = '';
         }
         mode = settings.value.defaultPermissionMode;
+        teamSetup.startWith(mode);
         // A model kept from the last time is only kept on the same machine.
         if (next !== machineId) {
           models = [];
