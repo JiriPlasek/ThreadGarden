@@ -11,6 +11,23 @@ import type { Runtime } from '../runtime';
 type TeamMessage = Params<'chat.teamSend'>;
 type TeamStatus = Result<'chat.teamStatus'>;
 
+const rolesPrefix = 'threadgarden.teamRoles.';
+
+// Match the first element of the JSON tuple, including its delimiter.
+export const forgetTeamRoles = (machineId: string): void => {
+  const prefix = `${rolesPrefix}[${JSON.stringify(machineId)},`;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix)) localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage may be disabled.
+  }
+};
+
+const savedRole = (value: unknown): string =>
+  typeof value === 'string' && value.length <= 500 ? value : '';
+
 export class AgentTeam {
   mode = $state<Exclude<TeamMessage['mode'], 'goal'> | 'solo'>('solo');
   goalTurns = $state(DEFAULT_GOAL_TURNS);
@@ -28,7 +45,7 @@ export class AgentTeam {
       const saved = localStorage.getItem(rolesKey);
       if (!saved) return;
       const roles = JSON.parse(saved);
-      if (typeof roles?.claude === 'string' && typeof roles.codex === 'string') this.roles = roles;
+      this.roles = { claude: savedRole(roles?.claude), codex: savedRole(roles?.codex) };
     } catch {
       // Storage may be disabled or contain invalid data.
     }
@@ -124,7 +141,7 @@ export class AgentTeam {
 const resident = new WeakMap<ChatState, { key: string; team: AgentTeam }>();
 
 export const teamFor = (claude: ChatState, machineId: string, codexId: string): AgentTeam => {
-  const key = `threadgarden.teamRoles.${JSON.stringify([machineId, claude.sessionId, codexId])}`;
+  const key = `${rolesPrefix}${JSON.stringify([machineId, claude.sessionId, codexId])}`;
   const cached = resident.get(claude);
   if (cached?.key === key) return cached.team;
   const team = new AgentTeam(key);

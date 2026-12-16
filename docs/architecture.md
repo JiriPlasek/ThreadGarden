@@ -1696,8 +1696,12 @@ to its file list. Shared dependencies and commands can still cause conflicts.
 Use sequential modes when strict turn ordering matters.
 
 A role entered in the team controls supplements the provider's repository
-instructions for this run. For example, assign implementation to Claude and
-review to Codex. In both-answer and lead modes a final line such as
+instructions. This device saves role edits immediately in local storage for
+the machine and pair of sessions, even before the first send. Reopening the
+pair restores the roles for future team messages. Clearing both fields removes
+the entry. Removing a paired machine clears all its saved roles on this device.
+
+In both-answer and lead modes a final line such as
 `@Codex review the changes for missing tests` requests another turn. Only a
 final line from the top-level assistant addressed to its peer can trigger
 a handoff. A round permits at most one turn per provider. The default is
