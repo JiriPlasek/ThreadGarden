@@ -148,6 +148,7 @@ describe('protocol schemas', () => {
       'chat.create',
       'chat.continue',
       'chat.teamSend',
+      'chat.createTeam',
       'chat.teamStatus',
       'chat.teamStop',
       'chat.switchAgent',
@@ -319,6 +320,44 @@ describe('protocol schemas', () => {
       expect(typeof m.params.safeParse, name).toBe('function');
       expect(typeof m.result.safeParse, name).toBe('function');
     }
+  });
+
+  it('validates chat.createTeam params', () => {
+    const claude = {
+      sessionId: '5b0c6f4e-2a1d-4f7e-9a51-3c9d2f1b7a60',
+      model: 'opus',
+      effort: 'high',
+    };
+    const codex = {
+      sessionId: 'codex-8e1f0a2b-6c3d-4e5f-8a9b-0c1d2e3f4a5b',
+      model: 'codex:fast',
+      permissionMode: 'bypassPermissions',
+    };
+    const valid = {
+      cwd: '/work/app',
+      claude,
+      codex,
+      lead: 'codex',
+      text: 'Check it',
+      mode: 'delegate',
+      rounds: 2,
+      goalTurns: 20,
+      claudeRole: 'Plan',
+    };
+    const p = methods['chat.createTeam'].params;
+    expect(p.parse(valid)).toEqual(valid);
+    for (const bad of [
+      { rounds: 0 },
+      { goalTurns: 101 },
+      { claudeRole: 'x'.repeat(501) },
+      { text: '  ' },
+      { lead: 'both' },
+      { codex: { ...codex, sessionId: 'not-an-id' } },
+    ])
+      expect(p.safeParse({ ...valid, ...bad }).success, JSON.stringify(bad).slice(0, 40)).toBe(
+        false,
+      );
+    expect(methods['chat.createTeam'].result.parse({ sessionId: 'x' })).toEqual({ sessionId: 'x' });
   });
 
   it('defines every event', () => {

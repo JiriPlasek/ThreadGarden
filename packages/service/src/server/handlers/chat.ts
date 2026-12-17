@@ -26,6 +26,7 @@ import type { MoveLocks } from './move.js';
 import { CODEX_COMMANDS } from '../../sdk/codex-commands.js';
 import type {
   ChatHeaderInfo,
+  ChatPermissionMode,
   ChatItem,
   ChatStatus,
   ChatTask,
@@ -33,6 +34,7 @@ import type {
   EventMsg,
   ImageRef,
   MovePeer,
+  Params,
   PromptSuggestion,
   QueuedMessage,
 } from '@threadgarden/protocol';
@@ -1448,6 +1450,105 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   router.register('chat.teamSend', async (p) => {
     await teams.send(p);
     return {};
+  });
+  /**
+   * `chat.createTeam`: a new Claude + Codex team in one call. Both agents are
+   * written as rows only, waiting to start (no process), and the first message
+   * goes to the team as its first turn. All or nothing: when that turn isn't
+   * accepted, the rows go again and the error reaches the client, which still
+   * holds the message. A retry with the same ids waits for the first try.
+   */
+  const creatingTeams = new Map<string, Promise<{ sessionId: string }>>();
+  const createTeam = async (p: Params<'chat.createTeam'>): Promise<{ sessionId: string }> => {
+    const { cwd, lead, claude, codex, ...team } = p;
+    const leadId = lead === 'claude' ? claude.sessionId : codex.sessionId;
+    const otherId = lead === 'claude' ? codex.sessionId : claude.sessionId;
+    if (isCodexSession(claude.sessionId) || !isCodexSession(codex.sessionId))
+      throw new ServiceError('INVALID_PARAMS', 'Each agent needs an id of its own runtime');
+    if (
+      (claude.model !== undefined && isCodexModel(claude.model)) ||
+      (codex.model !== undefined && !isCodexModel(codex.model))
+    )
+      throw new ServiceError('INVALID_PARAMS', 'Each agent needs a model of its own runtime');
+    const choicesOf = (a: typeof claude, isCodex: boolean) => ({
+      model: model(a.model),
+      effort: effort(a.effort, isCodex),
+      permissionMode: permissionMode(a.permissionMode),
+    });
+    const choices = { claude: choicesOf(claude, false), codex: choicesOf(codex, true) };
+    const pair = db.agentPair(leadId);
+    if (pair?.peerId === otherId && pair.activeId === leadId && knownCwd(leadId) === cwd) {
+      // Started: a run is going, or an agent already took a turn.
+      if (teams.status(leadId).running || !db.agentPending(leadId) || !db.agentPending(otherId))
+        return { sessionId: leadId };
+      // Rows a crash left before the first turn was accepted: start over.
+      for (const id of [leadId, otherId]) {
+        host.end(id);
+        db.deleteSession(id);
+      }
+      catalog.invalidate();
+    }
+    if (
+      [leadId, otherId].some((id) => knownCwd(id) !== undefined || db.agentPair(id) !== undefined)
+    )
+      throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
+    await requireRunnable(claude.model ?? claude.sessionId);
+    await requireRunnable(codex.model ?? codex.sessionId);
+    for (const runtime of ['claude', 'codex'] as const) {
+      const problem = deps.signInProblem?.(runtime);
+      if (problem) throw new ServiceError(CONTINUATION_ERRORS.signedOut, problem);
+    }
+    if (!(await stat(cwd).catch(() => null))?.isDirectory())
+      throw new ServiceError('NOT_FOUND', 'This folder is missing.');
+    // Checked again after the awaits: another call may have taken an id meanwhile.
+    if ([leadId, otherId].some((id) => knownCwd(id) !== undefined || db.agentPair(id)))
+      throw new ServiceError('INVALID_PARAMS', 'This conversation already exists.');
+    const projectId = catalog.projectIdOfCwd(cwd);
+    const now = clock();
+    for (const id of [leadId, otherId])
+      db.upsertSession({ sessionId: id, cwd, summary: '', lastModified: now }, projectId);
+    db.createAgentPair(leadId, otherId);
+    for (const [id, c] of [
+      [claude.sessionId, choices.claude],
+      [codex.sessionId, choices.codex],
+    ] as const) {
+      db.saveAgentChoices(id, {
+        ...(c.model ? { model: c.model } : {}),
+        ...(c.effort ? { effort: c.effort } : {}),
+      });
+      // `permissionMode()` accepted it from PERMISSION_MODES, the chat modes.
+      if (c.permissionMode) db.setPermissionMode(id, c.permissionMode as ChatPermissionMode);
+    }
+    nameChat(leadId, cwd, team.text, false);
+    catalog.invalidate();
+    const title = catalog.summary(leadId)?.title;
+    if (title) db.setAutoTitle(otherId, title);
+    markSeen(leadId);
+    changed([leadId, otherId]);
+    try {
+      await teams.send({ sessionId: leadId, ...team });
+    } catch (err) {
+      for (const id of [leadId, otherId]) {
+        host.end(id);
+        db.deleteSession(id);
+      }
+      catalog.invalidate();
+      changed([leadId, otherId]);
+      throw err;
+    }
+    return { sessionId: leadId };
+  };
+  router.register('chat.createTeam', async (p) => {
+    const key = p.lead === 'claude' ? p.claude.sessionId : p.codex.sessionId;
+    const pending = creatingTeams.get(key);
+    if (pending) return pending;
+    const job = createTeam(p);
+    creatingTeams.set(key, job);
+    try {
+      return await job;
+    } finally {
+      creatingTeams.delete(key);
+    }
   });
   router.register('chat.teamStatus', async (p) => teams.status(p.sessionId));
   router.register('chat.teamStop', async (p) => {

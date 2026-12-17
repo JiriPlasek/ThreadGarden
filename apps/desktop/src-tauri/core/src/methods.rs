@@ -368,6 +368,7 @@ pub const REFUSED: &[&str] = &[
     "chat.create",
     "chat.continue",
     "chat.teamSend",
+    "chat.createTeam",
     "chat.teamStatus",
     "chat.teamStop",
     "chat.switchAgent",

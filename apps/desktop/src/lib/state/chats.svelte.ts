@@ -1,5 +1,6 @@
 import { messagePreview } from '@threadgarden/protocol';
 import { agentTurns } from './agent-turns';
+import { seedTeam, teamKey, type TeamSeed } from './agent-team.svelte';
 import { isCodexChat } from '../runtime';
 import { newChatSessionId } from './refs';
 import {
@@ -734,6 +735,24 @@ export class ChatsState {
     if (queued) this.waitingNew(sessionId, params);
     // A new chat's list starts at the bottom anyway; this covers one already resident.
     this.stickToBottom(sessionId);
+    return sessionId;
+  };
+
+  /**
+   * A new Claude + Codex team (`chat.createTeam`), opened on its lead. Never
+   * queued for a machine that isn't connected. The team's settings are seeded
+   * first, so its controls show them as soon as the chat opens.
+   */
+  createTeam = async (
+    p: Params<'chat.createTeam'>,
+    machineId: string,
+    seed: TeamSeed,
+  ): Promise<string> => {
+    if (this.api?.status !== 'open') throw new Error('Connect to this machine to start a team.');
+    seedTeam(teamKey(machineId, p.claude.sessionId, p.codex.sessionId), seed);
+    const { sessionId } = await this.api.request('chat.createTeam', p);
+    this.stickToBottom(sessionId);
+    await this.open(sessionId);
     return sessionId;
   };
 

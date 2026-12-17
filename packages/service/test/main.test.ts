@@ -176,6 +176,7 @@ describe('startService', () => {
         'agent-team',
         'agent-team-split',
         'agent-team-goal',
+        'agent-team-create',
         'agent-team-choices',
         'agent-switch',
         'auto-resume',
