@@ -131,9 +131,12 @@ fn command(engine: PathBuf, model: PathBuf) -> Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    // Reading stdin (the final `-`), whisper.cpp prints no transcript of its own: it only
+    // writes the formats asked for, so ask for plain text and send it to stdout (`-of -`).
+    // scripts/fetch-whisper-sidecar.mjs --smoke runs the bundled engine with these flags.
     cmd.arg("-m")
         .arg(model)
-        .args(["-l", "auto", "-nt", "-np", "-"]);
+        .args(["-l", "auto", "-nt", "-np", "-otxt", "-of", "-", "-"]);
     cmd
 }
 
@@ -334,5 +337,26 @@ mod tests {
         assert!(header(0).is_err());
         assert!(header(32001).is_err());
         assert!(header(122 * 32000).is_err());
+    }
+
+    #[test]
+    fn reads_stdin_and_writes_text_to_stdout() {
+        let cmd = command("whisper-cli".into(), "model.bin".into());
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "-m",
+                "model.bin",
+                "-l",
+                "auto",
+                "-nt",
+                "-np",
+                "-otxt",
+                "-of",
+                "-",
+                "-"
+            ]
+        );
     }
 }

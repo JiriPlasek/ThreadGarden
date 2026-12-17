@@ -20,7 +20,8 @@
  * host's own platform.
  *
  * `--smoke` then transcribes whisper.cpp's jfk.wav sample with a small pinned
- * model from a different working directory, and fails unless the transcript
+ * model from a different working directory, piped through stdin with the app's
+ * own flags, and fails unless the transcript
  * mentions "country": that proves the backends load from the executable's
  * folder. The model and the extracted jfk.wav are cached in
  * `$THREADGARDEN_WHISPER_SMOKE_DIR`, default `<tmp>/threadgarden-whisper-smoke/`. CI sets it
@@ -370,11 +371,14 @@ const main = async () => {
         run(tarCommand(), ['-xf', await getTarball(), '-C', x, `${SRC_DIR}/samples/jfk.wav`]);
         await copyFile(join(x, SRC_DIR, 'samples', 'jfk.wav'), sample);
       }
-      // A different cwd, so a backend that loads only from the cwd would fail here.
-      const r = spawnSync(exe, ['-m', model, '-f', sample, '-nt', '-np'], {
-        cwd: work,
-        encoding: 'utf8',
-      });
+      // The same flags and stdin pipe as `command` in apps/desktop/src-tauri/src/dictation.rs,
+      // so a whisper.cpp that changes what it prints for stdin input fails here.
+      // A different cwd, so a backend that loads only from the cwd would fail here too.
+      const r = spawnSync(
+        exe,
+        ['-m', model, '-l', 'auto', '-nt', '-np', '-otxt', '-of', '-', '-'],
+        { cwd: work, encoding: 'utf8', input: await readFile(sample) },
+      );
       const text = (r.stdout ?? '').trim();
       if (r.status !== 0) fail(`smoke: whisper-cli exited ${r.status}\n${r.stderr ?? r.error}`);
       if (!/country/i.test(text)) fail(`smoke: transcript lacks "country":\n${text}\n${r.stderr}`);
