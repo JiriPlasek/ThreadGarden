@@ -124,7 +124,23 @@ pub fn status(loc: &Locations) -> Status {
     status_for(engine, model, !cfg!(debug_assertions))
 }
 
-fn command(engine: PathBuf, model: PathBuf) -> Command {
+/// The spoken language whisper.cpp is told: a code it knows (`cs`, `haw`), or `auto` to detect it.
+/// Only the shape is checked here; whisper.cpp refuses a code it doesn't know.
+pub fn language(code: Option<&str>) -> Result<&str, String> {
+    match code {
+        None => Ok("auto"),
+        Some(code)
+            if code == "auto"
+                || ((2..=3).contains(&code.len())
+                    && code.bytes().all(|b| b.is_ascii_lowercase())) =>
+        {
+            Ok(code)
+        }
+        Some(_) => Err("Unknown dictation language.".into()),
+    }
+}
+
+fn command(engine: PathBuf, model: PathBuf, language: &str) -> Command {
     let mut cmd = Command::new(engine);
     #[cfg(windows)]
     {
@@ -136,7 +152,7 @@ fn command(engine: PathBuf, model: PathBuf) -> Command {
     // scripts/fetch-whisper-sidecar.mjs --smoke runs the bundled engine with these flags.
     cmd.arg("-m")
         .arg(model)
-        .args(["-l", "auto", "-nt", "-np", "-otxt", "-of", "-", "-"]);
+        .args(["-l", language, "-nt", "-np", "-otxt", "-of", "-", "-"]);
     cmd
 }
 
@@ -161,7 +177,7 @@ fn header(bytes: usize) -> Result<Vec<u8>, String> {
     Ok(wav)
 }
 
-pub fn transcribe(loc: &Locations, pcm: Vec<u8>) -> Result<String, String> {
+pub fn transcribe(loc: &Locations, pcm: Vec<u8>, language: &str) -> Result<String, String> {
     let wav = header(pcm.len())?;
     let (engine, model) = lookup(loc);
     let (Some(engine), Some(model)) = (engine, model) else {
@@ -170,7 +186,7 @@ pub fn transcribe(loc: &Locations, pcm: Vec<u8>) -> Result<String, String> {
             _ => "Download the dictation model first.".into(),
         });
     };
-    let mut child = command(engine, model)
+    let mut child = command(engine, model, language)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -341,7 +357,7 @@ mod tests {
 
     #[test]
     fn reads_stdin_and_writes_text_to_stdout() {
-        let cmd = command("whisper-cli".into(), "model.bin".into());
+        let cmd = command("whisper-cli".into(), "model.bin".into(), "cs");
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
             args,
@@ -349,7 +365,7 @@ mod tests {
                 "-m",
                 "model.bin",
                 "-l",
-                "auto",
+                "cs",
                 "-nt",
                 "-np",
                 "-otxt",
@@ -358,5 +374,16 @@ mod tests {
                 "-"
             ]
         );
+    }
+
+    #[test]
+    fn language_codes() {
+        assert_eq!(language(None), Ok("auto"));
+        assert_eq!(language(Some("auto")), Ok("auto"));
+        assert_eq!(language(Some("cs")), Ok("cs"));
+        assert_eq!(language(Some("haw")), Ok("haw"));
+        for bad in ["", "-h", "CS", "czech", "c s", "e"] {
+            assert!(language(Some(bad)).is_err(), "{bad:?}");
+        }
     }
 }

@@ -10,6 +10,7 @@ export type SettingsCategory =
   | 'general'
   | 'agents'
   | 'editor'
+  | 'voice'
   | 'notifications'
   | 'appearance'
   | 'machines'
@@ -42,6 +43,7 @@ const DESKTOP: { id: SettingsCategory; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'agents', label: 'Agents' },
   { id: 'editor', label: 'Editor' },
+  { id: 'voice', label: 'Voice' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'machines', label: 'Machines' },
@@ -97,7 +99,8 @@ const asSaved = (form: Form, key: keyof Form): unknown => {
 
 /**
  * The categories with unsaved changes. `extra` holds this device's own
- * settings (format on save, blame), which the form doesn't carry, and
+ * settings (format on save, blame, whether dictation's voice settings
+ * changed), which the form doesn't carry, and
  * whether an API key is typed but not stored (it has its own Save key). On
  * the phone, format on save sits in General.
  */
@@ -111,6 +114,7 @@ export const dirtyCategories = (
     savedBlameInline: boolean;
     apiKeyTyped?: boolean;
     teamChanged?: boolean;
+    voiceChanged?: boolean;
   },
   phone = false,
 ): Set<SettingsCategory> => {
@@ -125,6 +129,7 @@ export const dirtyCategories = (
   if (extra.blameInline !== extra.savedBlameInline) dirty.add('editor');
   if (extra.teamChanged) dirty.add(phone ? 'phone' : 'agents');
   if (extra.apiKeyTyped) dirty.add('agents');
+  if (extra.voiceChanged) dirty.add('voice');
   return dirty;
 };
 

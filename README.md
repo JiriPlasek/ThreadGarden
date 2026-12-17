@@ -67,6 +67,8 @@ Click the microphone beside **Attach images**, allow microphone access if prompt
 
 The first time, Threadgarden asks to download a 57 MB speech model, once. After that everything runs on this computer; recordings never leave it.
 
+**Settings → Voice** picks the microphone (the system default unless you choose one) and the language you speak (detected unless you choose one; choosing it helps short messages). **Test microphone** shows the chosen microphone's level live, so you can see that it hears you.
+
 To use your own whisper.cpp build or model, set `THREADGARDEN_WHISPER_CLI` / `THREADGARDEN_WHISPER_MODEL`.
 
 Threadgarden pipes the recording directly to local Whisper. The resulting text follows the same draft-saving and sending rules as typed text.

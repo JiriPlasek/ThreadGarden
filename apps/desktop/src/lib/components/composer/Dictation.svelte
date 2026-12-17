@@ -10,6 +10,7 @@
   import { onDestroy } from 'svelte';
   import { dictation } from '#lib/native.js';
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
+  import { voice } from '#lib/voice.svelte.js';
   import { record } from './recording';
   import {
     acknowledgeModelReady,
@@ -86,16 +87,20 @@
         offerBytes = check.bytes;
         return;
       }
-      const pcm = await record(signal, (done) => {
-        finish = done;
-        elapsed = 0;
-        timer = setInterval(() => {
-          if (++elapsed >= 120) stop();
-        }, 1000);
-      });
+      const pcm = await record(
+        signal,
+        (done) => {
+          finish = done;
+          elapsed = 0;
+          timer = setInterval(() => {
+            if (++elapsed >= 120) stop();
+          }, 1000);
+        },
+        voice.microphone,
+      );
       signal.throwIfAborted();
       stop();
-      const transcript = (await dictation.transcribe(pcm)).trim();
+      const transcript = (await dictation.transcribe(pcm, voice.language)).trim();
       if (!transcript) throw new Error('No speech detected. Try again.');
       if (!signal.aborted && !disabled) onText(transcript);
     } catch (error) {

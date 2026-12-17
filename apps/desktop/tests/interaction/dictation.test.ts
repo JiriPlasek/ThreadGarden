@@ -7,6 +7,7 @@ import {
   modelDownload,
   startModelDownload,
 } from '../../src/lib/components/composer/model-download.svelte';
+import { saveVoice, voiceDefaults } from '../../src/lib/voice.svelte';
 import { fill, renderChat } from './helpers';
 
 vi.mock('@xterm/xterm', () => import('../chat/fake-xterm'));
@@ -35,7 +36,18 @@ afterEach(async () => {
   modelDownload.state = 'idle';
   Object.defineProperty(document, 'hidden', { value: false, configurable: true });
   dictation.available = false;
+  saveVoice(voiceDefaults, null);
   vi.restoreAllMocks();
+});
+
+it('records from the chosen microphone and transcribes in the chosen language', async () => {
+  saveVoice({ microphone: 'usb-mic', language: 'cs' }, null);
+  const { composer } = await renderChat();
+  await click('Dictate message');
+  await click('Stop dictation');
+  await waitFor(() => expect(composer().textContent).toBe('run the tests'));
+  expect(vi.mocked(recording.record).mock.calls[0]![2]).toBe('usb-mic');
+  expect(dictation.transcribe).toHaveBeenCalledWith(expect.any(Uint8Array), 'cs');
 });
 
 it('dictates into a draft and waits for explicit send', async () => {

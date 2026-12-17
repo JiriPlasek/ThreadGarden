@@ -519,5 +519,7 @@ export const dictation = {
     return invoke<void>('download_dictation_model', { onProgress: channel });
   },
   cancelModelDownload: () => invoke<void>('cancel_dictation_model_download'),
-  transcribe: (pcm: Uint8Array) => invoke<string>('transcribe_audio', pcm),
+  /** `language`: a whisper.cpp code, or `auto` to detect it. */
+  transcribe: (pcm: Uint8Array, language = 'auto') =>
+    invoke<string>('transcribe_audio', pcm, { headers: { 'X-Dictation-Language': language } }),
 };
