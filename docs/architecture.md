@@ -54,6 +54,28 @@ flowchart TB
   commands (`@lydell/node-pty`, prebuilt N-API binaries): esbuild leaves it
   external and its files ship in `node_modules/` beside `service.mjs` (see
   `!` commands under Live chats).
+- **Dictation engine (desktop shell)**: the Tauri shell pipes the recording to
+  a local whisper.cpp `whisper-cli`; nothing leaves the computer.
+  `scripts/fetch-whisper-sidecar.mjs` builds it from a pinned whisper.cpp tag
+  (static MSVC runtime on Windows; Metal on macOS arm64). On x86_64 it uses
+  `GGML_BACKEND_DL` with `GGML_CPU_ALL_VARIANTS`, so the folder holds one DLL
+  per CPU generation and every 64-bit CPU runs at its best speed. It ships as
+  the Tauri **resource folder** `whisper/` (`tauri.bundle.conf.json`
+  `resources` maps `binaries/whisper/` to `whisper/`), not as an `externalBin`,
+  because `externalBin` holds one file per binary and this is an exe plus
+  DLLs. `dictation.rs` looks for the engine in this order:
+  `THREADGARDEN_WHISPER_CLI`, then `<resource dir>/whisper/whisper-cli[.exe]`
+  (release builds), then `whisper-cli` on `PATH` (dev builds). The model is
+  `ggml-base-q5_1.bin` (multilingual, 59,707,625 bytes), fetched from a pinned
+  Hugging Face commit and checked against a pinned SHA-256
+  (`dictation_model.rs`). It lives in Tauri's `app_local_data_dir()/models/`,
+  not the roaming Threadgarden data dir, so it never syncs with a roaming
+  profile, and it is kept for good. `THREADGARDEN_WHISPER_MODEL` overrides it.
+  The download streams to a `.part` file, is verified, then renamed. Only one
+  runs at a time, it can be cancelled, and a read that stalls for 60 s times
+  out. In the UI the mic (`composer/Dictation.svelte`,
+  `model-download.svelte.ts`) offers the download after consent, shows
+  progress, and starts recording only if the pane is still visible.
 - **Claude Code processes**: each live chat is one Agent SDK `query()` in
   streaming-input mode, which spawns the user's installed `claude`
   (`pathToClaudeCodeExecutable`; no fallback to the SDK's bundled binary) with

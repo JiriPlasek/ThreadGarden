@@ -15,6 +15,8 @@ pub mod android;
 #[cfg(desktop)]
 mod dictation;
 #[cfg(desktop)]
+mod dictation_model;
+#[cfg(desktop)]
 pub mod discovery;
 #[cfg(desktop)]
 pub mod dropped;
@@ -205,18 +207,22 @@ fn app_quit_heard(app: AppHandle, id: u64, ask: bool) {
 
 #[cfg(desktop)]
 #[tauri::command]
-fn check_dictation() -> Result<(), String> {
-    dictation::check()
+fn check_dictation(app: AppHandle) -> Result<dictation::Status, String> {
+    Ok(dictation::status(&dictation::locations(&app)?))
 }
 
 #[cfg(desktop)]
 #[tauri::command]
-async fn transcribe_audio(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+async fn transcribe_audio(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
     let tauri::ipc::InvokeBody::Raw(pcm) = request.body() else {
         return Err("Expected microphone audio".into());
     };
     let pcm = pcm.clone();
-    blocking(move || dictation::transcribe(pcm)).await
+    let loc = dictation::locations(&app)?;
+    blocking(move || dictation::transcribe(&loc, pcm)).await
 }
 
 /// An image from the latest file drop on the window, for the composer (ruling R24).
@@ -356,6 +362,8 @@ pub fn run() {
             read_dropped_image,
             check_dictation,
             transcribe_audio,
+            dictation_model::download_dictation_model,
+            dictation_model::cancel_dictation_model_download,
             install_kind,
             open_project_file,
             reveal_project_item,

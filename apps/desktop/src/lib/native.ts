@@ -9,7 +9,7 @@
  * The desktop's credential store, tray, autostart and updater have no Android
  * commands, so their functions are stubs there.
  */
-import { invoke, isTauri as detectTauri } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri as detectTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ImageRef } from '@threadgarden/protocol';
 import pkg from '../../package.json';
@@ -501,9 +501,23 @@ export const updater: Updater = {
   installKind: async () => (desktopTauri ? invoke<InstallKind>('install_kind') : 'unsupported'),
 };
 
+export type DictationStatus =
+  | { state: 'ready' }
+  | { state: 'needs-model'; bytes: number }
+  | { state: 'unavailable'; message: string };
+
 /** Mono signed 16-bit PCM at 16 kHz, sent only to the local desktop shell. */
 export const dictation = {
   available: desktopTauri,
-  check: () => invoke<void>('check_dictation'),
+  check: (): Promise<DictationStatus> =>
+    desktopTauri
+      ? invoke<DictationStatus>('check_dictation')
+      : Promise.resolve({ state: 'unavailable', message: 'Dictation needs the desktop app.' }),
+  downloadModel: (onProgress: (p: { received: number; total: number }) => void) => {
+    const channel = new Channel<{ received: number; total: number }>();
+    channel.onmessage = onProgress;
+    return invoke<void>('download_dictation_model', { onProgress: channel });
+  },
+  cancelModelDownload: () => invoke<void>('cancel_dictation_model_download'),
   transcribe: (pcm: Uint8Array) => invoke<string>('transcribe_audio', pcm),
 };
