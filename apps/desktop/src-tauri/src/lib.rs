@@ -273,8 +273,13 @@ fn install_kind() -> &'static str {
 }
 
 #[cfg(desktop)]
+fn can_invoke(webview: &str) -> bool {
+    webview == "main"
+}
+
+#[cfg(desktop)]
 fn main_only(handler: impl Fn(tauri::ipc::Invoke) -> bool) -> impl Fn(tauri::ipc::Invoke) -> bool {
-    move |invoke| invoke.message.webview().label() == "main" && handler(invoke)
+    move |invoke| can_invoke(invoke.message.webview_ref().label()) && handler(invoke)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -297,6 +302,17 @@ pub fn run() {
         )
         // Keep the main window on the app origin.
         .plugin(navigation::guard());
+    // Reloading the main page bypasses component cleanup. Utility tabs aren't
+    // restored, so an existing child must not cover the restored workspace.
+    #[cfg(all(desktop, not(target_os = "linux")))]
+    let builder = builder.on_page_load(|view, load| {
+        if view.label() == "main"
+            && matches!(load.event(), tauri::webview::PageLoadEvent::Started)
+            && let Some(child) = view.get_webview(chatgpt::LABEL)
+        {
+            let _ = child.hide();
+        }
+    });
     #[cfg(desktop)]
     let builder = builder
         .on_permission_request(|webview, kind| {
@@ -322,7 +338,10 @@ pub fn run() {
             api_key_get,
             api_key_set,
             api_key_clear,
+            #[cfg(target_os = "linux")]
             chatgpt::chatgpt_open,
+            #[cfg(not(target_os = "linux"))]
+            chatgpt::chatgpt_embed,
             chatgpt::chatgpt_clear_key,
             chatgpt::chatgpt_save_image,
             machine_token_get,
@@ -359,24 +378,32 @@ pub fn run() {
                 let _ = connect_service(&handle).await;
             });
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            if window.label() != "main" {
-                return;
-            }
-            match event {
-                // Closing the window hides it to the tray; agents and notifications carry on.
-                WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-                // Only the latest drop's images can be read (`read_dropped_image`).
-                WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-                    dropped::remember(paths);
-                }
-                _ => {}
-            }
         });
+    // Multi-webview mode routes drops to the view, including the main one.
+    // Never authorise paths dropped on ChatGPT.
+    #[cfg(all(desktop, not(target_os = "linux")))]
+    let builder = builder.on_webview_event(|view, event| {
+        if view.label() == "main"
+            && let tauri::WebviewEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event
+        {
+            dropped::remember(paths);
+        }
+    });
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(|window, event| {
+        if window.label() != "main" {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
+            dropped::remember(paths);
+        }
+        // Closing the window hides it to the tray; agents and notifications carry on.
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = window.hide();
+        }
+    });
     // macOS: the app menu's Quit (Cmd+Q) asks about unsaved files first.
     #[cfg(target_os = "macos")]
     let builder = builder.menu(tray::app_menu);

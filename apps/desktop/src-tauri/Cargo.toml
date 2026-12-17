@@ -50,6 +50,10 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 threadgarden-core = { path = "core" }
 jni = "0.21"
 
+# Multi-webview mode changes the main view and its drag-and-drop events.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tauri = { version = "2.12.5", features = ["unstable"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",

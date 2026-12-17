@@ -23,7 +23,8 @@
   import QuickOpen from '#lib/components/files/QuickOpen.svelte';
   import WorkspaceAsk from '#lib/components/files/WorkspaceAsk.svelte';
   import { scaleKeyAction } from '#lib/interface-scale.js';
-  import { isPhone } from '#lib/native.js';
+  import { chatgpt, isPhone } from '#lib/native.js';
+  import { CHATGPT_TAB } from '#lib/state/tabs.svelte.js';
   import PhoneShell from '#lib/components/phone/PhoneShell.svelte';
   import { useApp } from '#lib/state/context.js';
   import AgentsStrip from './AgentsStrip.svelte';
@@ -83,19 +84,20 @@
   };
   // Temporary layout changes must not overwrite desktop preferences.
   let windowWidth = $state(0);
-  const narrow = $derived(
-    (tabs.active !== null || tabs.analyticsShown) &&
-      windowWidth > 0 &&
-      windowWidth < 1160 * settings.scale,
+  const utility = $derived(
+    tabs.analyticsShown || (tabs.layout.active === CHATGPT_TAB && chatgpt.canEmbed()),
   );
-  const compactAnalytics = $derived(narrow && tabs.analyticsShown);
+  const narrow = $derived(
+    (tabs.active !== null || utility) && windowWidth > 0 && windowWidth < 1160 * settings.scale,
+  );
+  const compactUtility = $derived(narrow && utility);
   let showPlaces = $derived(!narrow);
-  let showList = $derived(!compactAnalytics);
+  let showList = $derived(!compactUtility);
   const collapsed = (c: Column): boolean =>
     settings.collapsed[c] === true || !(c === 'places' ? showPlaces : showList);
   const toggleColumn = (c: Column, hide: boolean): void => {
     if (c === 'places' && narrow) showPlaces = !hide;
-    else if (c === 'list' && compactAnalytics) showList = !hide;
+    else if (c === 'list' && compactUtility) showList = !hide;
     else return settings.setCollapsed(c, hide);
     if (!hide && settings.collapsed[c]) settings.setCollapsed(c, false);
   };
