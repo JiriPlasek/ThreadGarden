@@ -1735,7 +1735,10 @@ the entry. Removing a paired machine clears all its saved roles on this device.
 In both-answer and lead modes a final line such as
 `@Codex review the changes for missing tests` requests another turn. Only a
 final line from the top-level assistant addressed to its peer can trigger
-a handoff. The request after the mention may be at most 4,000 characters
+a handoff. Agents often continue a longer request as a list, so the mention
+line may also be followed only by list items and lines indented under them.
+Those lines are part of the request. A mention followed by plain text stays
+part of the body. The request after the mention may be at most 4,000 characters
 (`TEAM_HANDOFF_MAX` in the protocol package). The peer sees the conversation,
 so long plans belong above that line. Every Claude and Codex chat learns this
 limit from Threadgarden's instructions (`CLAUDE_APPEND`, `CODEX_INSTRUCTIONS`),

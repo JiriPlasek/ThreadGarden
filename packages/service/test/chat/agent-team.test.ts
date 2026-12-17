@@ -364,6 +364,29 @@ describe('agent team', () => {
     await done();
     expect(turns).toHaveLength(1);
   });
+  it('hands off a request whose mention line is followed by a list', async () => {
+    const { team, turns, count, done } = setup();
+    await team.send({ ...request, mode: 'delegate' });
+    turns[0]?.finish(
+      'Review done.\n\n@Codex fix these four findings:\n\n1. The dialling code.\n2. Service names,\n   not codes.\n- Hide zero taxes.',
+    );
+    await count(2);
+    expect(turns[1]?.id).toBe(codex);
+    expect(turns[1]?.text).toContain(
+      'fix these four findings:\n\n1. The dialling code.\n2. Service names,\n   not codes.\n- Hide zero taxes.',
+    );
+    turns[1]?.finish('Done.');
+    await done();
+    expect(team.status(claude)).toEqual({ running: false });
+  });
+  it('reports a multi-line handoff over the limit instead of ending silently', async () => {
+    const { team, turns, done } = setup();
+    await team.send({ ...request, mode: 'delegate' });
+    turns[0]?.finish(`@Codex fix:\n1. ${'x'.repeat(TEAM_HANDOFF_MAX)}`);
+    await done();
+    expect(turns).toHaveLength(1);
+    expect(team.status(claude).error).toContain('over 4,000 characters');
+  });
   it('hands off a final line of up to TEAM_HANDOFF_MAX characters and tells the lead the limit', async () => {
     const { team, turns, count, done } = setup();
     await team.send({ ...request, mode: 'delegate' });
