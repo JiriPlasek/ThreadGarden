@@ -112,7 +112,9 @@ test('New chat starts a Claude + Codex team with its settings', async ({ page })
     await openApp(page);
     await page.getByRole('button', { name: 'New chat', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'New chat', exact: true });
-    await dialog.getByRole('radio', { name: 'Claude + Codex' }).check({ force: true });
+    // The radio itself is visually hidden; its label is what a person clicks.
+    await dialog.locator('label').filter({ hasText: 'Claude + Codex' }).click();
+    await expect(dialog.getByRole('radio', { name: 'Claude + Codex' })).toBeChecked();
     await dialog.getByRole('combobox', { name: 'Team mode' }).selectOption('both');
     await dialog.getByRole('button', { name: /Team settings/ }).click();
     await dialog.getByRole('combobox', { name: 'Max rounds' }).selectOption('1');
