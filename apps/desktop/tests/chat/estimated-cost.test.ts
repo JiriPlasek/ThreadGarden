@@ -49,6 +49,30 @@ describe('the estimated cost in the chat header', () => {
     expect(next.getAttribute('title')).toContain('Not priced: mystery-1, mystery-2');
   });
 
+  it('shows what both agents of a team cost together, and says so', async () => {
+    await renderChat({
+      configure: (server) => {
+        server.handlers['chat.open'] = () => ({
+          summary: summary('s1', {
+            status: 'idle',
+            live: true,
+            estimatedCost: { usd: 1.234 },
+            teamUsage: { totalTokens: 9, estimatedCost: { usd: 42.5 } },
+          }),
+          header: SUBSCRIPTION,
+          items: [],
+          hasMore: false,
+          seq: 1,
+        });
+      },
+    });
+    const cost = await screen.findByText(estimateText(42.5));
+    expect(cost.getAttribute('title')).toBe(
+      'Claude and Codex together. Estimated at API list prices, subagents included. Not what your plan costs.',
+    );
+    expect(screen.queryByText(estimateText(1.234))).toBeNull();
+  });
+
   it('shows in a chat nothing runs', async () => {
     await open({ usd: 1.234 });
     expect(await screen.findByText('≈ $1.23')).toBeTruthy();

@@ -270,10 +270,16 @@
     return { pct, text: `${tokens(u.used)} / ${tokens(u.max)} tokens (${pct}%)` };
   });
 
-  /** On an API key Claude Code's own figure shows instead, as what the chat did cost. */
-  const estimate = $derived(
-    header.auth?.kind === 'apiKey' ? undefined : (summary?.estimatedCost ?? undefined),
-  );
+  /**
+   * On an API key Claude Code's own figure shows instead, as what the chat did cost.
+   * A team's is both agents together (`team`); each agent's is in the team controls.
+   */
+  const estimate = $derived.by(() => {
+    if (header.auth?.kind === 'apiKey') return undefined;
+    const both = summary?.teamUsage?.estimatedCost;
+    if (both) return { ...both, team: true };
+    return summary?.estimatedCost ? { ...summary.estimatedCost, team: false } : undefined;
+  });
 
   let copied = $state(false);
   const copyResume = async (): Promise<void> => {
@@ -637,7 +643,7 @@
             <DropdownMenu.Separator />
             <div class="text-muted-foreground max-w-56 px-2 py-1 text-xs">
               <p class="text-foreground">{estimateText(estimate.usd)}</p>
-              <p class="break-words">{estimateTitle(estimate.unpricedModels)}</p>
+              <p class="break-words">{estimateTitle(estimate.unpricedModels, estimate.team)}</p>
             </div>
           {/if}
         {/if}
@@ -993,7 +999,9 @@
           <!-- On an API key the SDK's running total is what the chat has cost; on a subscription it means little. -->
           <span title="Session cost (API billing)">{usd(header.costUsd)}</span>
         {:else if estimate}
-          <span class="whitespace-nowrap" title={estimateTitle(estimate.unpricedModels)}
+          <span
+            class="whitespace-nowrap"
+            title={estimateTitle(estimate.unpricedModels, estimate.team)}
             >{estimateText(estimate.usd)}</span
           >
         {/if}

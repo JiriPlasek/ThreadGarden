@@ -80,6 +80,8 @@
     /** Move to… another machine (move-chat §3); absent with This PC alone. */
     onMoveMachine?: (chat: ChatSummary) => void;
   } = $props();
+  /** Tokens the chat processed: a team's both agents together. */
+  const volume = $derived(chat.teamUsage?.totalTokens ?? chat.totalTokens);
 
   const line = $derived(previewLine(chat));
   const waiting = $derived(chat.status === 'needsYou' && !!chat.waitingFor);
@@ -140,15 +142,14 @@
               running === 0 && scheduled.length === 0 && 'ml-auto',
             )}
           >
-            {#if chat.totalTokens !== undefined && chat.totalTokens > 0}
+            {#if volume !== undefined && volume > 0}
               <!-- Named like the row's other marks (role="img"): a plain span cannot carry
                    a name, and the short "650K tokens" keeps each row quick to listen to. -->
               <span
                 data-chat-volume
                 role="img"
-                title={volumeTitle(chat.totalTokens)}
-                aria-label={`${compactNumber(chat.totalTokens)} tokens`}
-                >{compactNumber(chat.totalTokens)}</span
+                title={volumeTitle(volume)}
+                aria-label={`${compactNumber(volume)} tokens`}>{compactNumber(volume)}</span
               >
               <span aria-hidden="true">·</span>
             {/if}
