@@ -983,7 +983,8 @@ switch cancels the old agent’s automatic continuation after a usage limit.
 To schedule work for that agent again, switch back to it first.
 
 `chat.switchAgent` links two native session IDs in `agent_pairs`, keeping their
-permissions, models and effort settings independent. The first switch starts
+permissions, models and effort settings independent (a team turn takes the
+active agent's permission mode, see below). The first switch starts
 an idle session with no user message. The pending row survives history scans
 until the first send. Only the active ID appears in the sidebar. Both remain
 readable by ID. Sends, wakes and loop resumes targeting the inactive ID are refused.
@@ -1720,7 +1721,11 @@ turn and tracked background agents to finish. This coordinates turns within
 the pair. Other chats, external editors and detached shell processes can
 still change files. Both providers see the same working folder and receive
 the paired conversation's incremental history, including trimmed tool calls
-and results. Both accounts can incur usage. Each retains its own permissions.
+and results. Both accounts can incur usage. The permission mode is the one
+picked in the active agent's composer: before a team turn of the other agent,
+the service sets that agent to the same mode, which it keeps (its own chat then
+shows it). A mode Threadgarden does not offer, such as Codex's own configuration,
+is left as it is.
 
 During a team run, follow-ups wait on the host in send order. Each starts a new
 team turn after all handoffs or parallel assignments finish. The queue retains
