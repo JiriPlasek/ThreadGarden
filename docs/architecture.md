@@ -76,6 +76,16 @@ flowchart TB
   out. In the UI the mic (`composer/Dictation.svelte`,
   `model-download.svelte.ts`) offers the download after consent, shows
   progress, and starts recording only if the pane is still visible.
+  The audio goes to `whisper-cli` on stdin as a WAV with `-otxt -of -`:
+  whisper.cpp 1.9 prints no transcript for stdin input unless an output format
+  is asked for, and the sidecar's `--smoke` runs these very flags.
+  Settings → Voice (`settings/VoiceSettings.svelte`) chooses the microphone
+  and the spoken language. They are this webview's own (`voice.svelte.ts`, in
+  `localStorage`, since a microphone's id means something only to the webview
+  that listed it), not the service's. A chosen microphone that is gone gives way
+  to the default. The language reaches the shell in the `X-Dictation-Language`
+  header of the raw-body `transcribe_audio` call and becomes `-l`
+  (`auto` detects it).
 - **Claude Code processes**: each live chat is one Agent SDK `query()` in
   streaming-input mode, which spawns the user's installed `claude`
   (`pathToClaudeCodeExecutable`; no fallback to the SDK's bundled binary) with

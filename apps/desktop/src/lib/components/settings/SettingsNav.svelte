@@ -2,6 +2,7 @@
   import BellIcon from '@lucide/svelte/icons/bell';
   import BotIcon from '@lucide/svelte/icons/bot';
   import InfoIcon from '@lucide/svelte/icons/info';
+  import MicIcon from '@lucide/svelte/icons/mic';
   import PaletteIcon from '@lucide/svelte/icons/palette';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import ServerIcon from '@lucide/svelte/icons/server';
@@ -15,6 +16,7 @@
     general: SlidersHorizontalIcon,
     agents: BotIcon,
     editor: SquareCodeIcon,
+    voice: MicIcon,
     notifications: BellIcon,
     appearance: PaletteIcon,
     machines: ServerIcon,

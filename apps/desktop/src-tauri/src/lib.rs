@@ -221,8 +221,17 @@ async fn transcribe_audio(
         return Err("Expected microphone audio".into());
     };
     let pcm = pcm.clone();
+    let language = request
+        .headers()
+        .get("x-dictation-language")
+        .map(|v| {
+            v.to_str()
+                .map_err(|_| "Unknown dictation language.".to_string())
+        })
+        .transpose()?;
+    let language = dictation::language(language)?.to_owned();
     let loc = dictation::locations(&app)?;
-    blocking(move || dictation::transcribe(&loc, pcm)).await
+    blocking(move || dictation::transcribe(&loc, pcm, &language)).await
 }
 
 /// An image from the latest file drop on the window, for the composer (ruling R24).

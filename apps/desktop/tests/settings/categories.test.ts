@@ -17,11 +17,12 @@ const local = {
 };
 
 describe('settings categories', () => {
-  it('lists eight categories on the desktop and five on the phone, in order', () => {
+  it('lists nine categories on the desktop and five on the phone, in order', () => {
     expect(categoriesFor(false).map((c) => c.id)).toEqual([
       'general',
       'agents',
       'editor',
+      'voice',
       'notifications',
       'appearance',
       'machines',
@@ -43,7 +44,7 @@ describe('settings categories', () => {
   });
 
   it('a change marks only its own category', () => {
-    const dirty = (patch: Partial<Form>, extra = local) => [
+    const dirty = (patch: Partial<Form>, extra: Parameters<typeof dirtyCategories>[2] = local) => [
       ...dirtyCategories({ ...saved, ...patch }, saved, extra),
     ];
     expect(dirty({ enterToSend: !saved.enterToSend })).toEqual(['general']);
@@ -51,6 +52,7 @@ describe('settings categories', () => {
     expect(dirty({ codexPath: '/opt/codex' })).toEqual(['agents']);
     expect(dirty({}, { ...local, formatOnSave: true })).toEqual(['editor']);
     expect(dirty({}, { ...local, blameInline: false })).toEqual(['editor']);
+    expect(dirty({}, { ...local, voiceChanged: true })).toEqual(['voice']);
     expect(dirty({ notifyOnFinish: !saved.notifyOnFinish })).toEqual(['notifications']);
     expect(dirty({ theme: 'dark' })).toEqual(['appearance']);
     expect(dirty({ theme: 'dark', codexHome: '/x' }).sort()).toEqual(['agents', 'appearance']);

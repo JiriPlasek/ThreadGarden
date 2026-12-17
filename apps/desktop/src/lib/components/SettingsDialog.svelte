@@ -30,6 +30,8 @@
   import EditorSettings from './settings/EditorSettings.svelte';
   import GeneralSettings from './settings/GeneralSettings.svelte';
   import NotificationSettings from './settings/NotificationSettings.svelte';
+  import VoiceSettings from './settings/VoiceSettings.svelte';
+  import { saveVoice, voice } from '#lib/voice.svelte.js';
   import SettingsNav, { CATEGORY_ICONS, panelId, tabLabelId } from './settings/SettingsNav.svelte';
 
   /**
@@ -61,6 +63,9 @@
   /** "Show blame on the current line": this device's (`uiState`) too. */
   let blameInline = $state(settings.blameInline);
   let agentTeam = $state(settings.agentTeam);
+  /** Dictation's microphone and language: this webview's own (`voice.svelte.ts`). */
+  let microphone = $state(voice.microphone);
+  let language = $state(voice.language);
   let saving = $state(false);
   let error = $state<string | null>(null);
   /** An API key typed but not stored yet (Save key stores it, not Save). */
@@ -88,6 +93,8 @@
       formatOnSave = settings.formatOnSave;
       blameInline = settings.blameInline;
       agentTeam = settings.agentTeam;
+      microphone = voice.microphone;
+      language = voice.language;
       error = null;
       keyInput = '';
       // The phone's core has no Claude Code and no API key to check.
@@ -135,6 +142,7 @@
         savedFormatOnSave: settings.formatOnSave,
         savedBlameInline: settings.blameInline,
         teamChanged: agentTeam !== settings.agentTeam,
+        voiceChanged: microphone !== voice.microphone || language !== voice.language,
         apiKeyTyped: keyInput.trim() !== '',
       },
       isPhone,
@@ -193,6 +201,7 @@
       settings.setFormatOnSave(formatOnSave);
       settings.setBlameInline(blameInline);
       await settings.setAgentTeam(agentTeam);
+      saveVoice({ microphone, language });
       // The service looks for Claude Code again at the new path.
       if ('claudePath' in patch || 'codexPath' in patch || 'codexHome' in patch)
         interaction.loadStatus().catch(() => {});
@@ -342,6 +351,12 @@
             <AgentsSettings bind:form bind:keyInput />
           {:else if c.id === 'editor'}
             <EditorSettings bind:formatOnSave bind:blameInline onShowShortcuts={showShortcuts} />
+          {:else if c.id === 'voice'}
+            <VoiceSettings
+              bind:microphone
+              bind:language
+              active={interaction.settingsOpen && selected === 'voice'}
+            />
           {:else if c.id === 'notifications'}
             <NotificationSettings bind:form />
           {:else if c.id === 'appearance'}
