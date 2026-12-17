@@ -76,11 +76,14 @@ where the week is heading: what it ends at, or when it hits the limit.
   the weekly bar while the window hasn't reset.
 - **Graph look**: use as a stepped line with a faint fill; the stretch before
   the first recorded reading drawn faint (not known); predictions dashed from
-  now to the reset; x labels at start, now and reset; y 0–100 %.
-- **Text**: "Week pace: ends ≈ 48 %" or "Week pace: limit Sat 14:00";
-  "Last 3 h: ends ≈ 75 %", "Last 3 h: limit at 15:00", "Last 3 h: no use", or
-  "Last 3 h: not enough history yet". Hidden when the limit is already
-  reached.
+  now to the reset; a thin vertical line at now; time labels at the start and
+  the reset only (a "now" label would collide with them near either end;
+  my call); y 0–100 %.
+- **Text**: "Week pace: ends ≈ 48%" or "Week pace: limit Sat 14:00";
+  "Last 3 h: ends ≈ 75%", "Last 3 h: limit at 15:00", "Last 3 h: no use", or
+  "Last 3 h: not enough data yet". Week pace also says "not enough data yet"
+  for the window's first 3 hours, when 1 % in 2 minutes would extrapolate to
+  an alarm (my call). Hidden when the limit is already reached.
 
 ## Left to the builder
 
