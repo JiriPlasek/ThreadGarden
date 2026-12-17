@@ -14,6 +14,7 @@
   import {
     acknowledgeModelReady,
     cancelModelDownload,
+    downloadCancelled,
     modelDownload,
     startModelDownload,
   } from './model-download.svelte';
@@ -38,11 +39,10 @@
   let timer: ReturnType<typeof setInterval> | undefined;
   // First use: the offer to download the model, and this pane's own download.
   let offerBytes = $state<number | null>(null);
-  let asking = $state(false);
   let micButton = $state<HTMLButtonElement>();
   let visible = true;
   let destroyed = false;
-  const mb = (bytes: number) => Math.round(bytes / 1e6);
+  const mb = (bytes: number) => Math.round(bytes / 1_048_576);
 
   const reset = () => {
     clearInterval(timer);
@@ -115,16 +115,14 @@
 
   const download = async () => {
     offerBytes = null;
-    asking = true;
     try {
       await startModelDownload();
     } catch (error) {
-      asking = false;
       const message = error instanceof Error ? error.message : String(error);
       if (message !== 'cancelled') onError(message);
       return;
     }
-    asking = false;
+    if (downloadCancelled()) return;
     if (destroyed || document.hidden || disabled || !visible) return;
     void start();
   };
@@ -169,17 +167,16 @@
     window.addEventListener('keydown', escape, true);
     return () => window.removeEventListener('keydown', escape, true);
   });
-  // Only the pane that asked cancels the download on Escape.
-  const escapeDownload = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape') return;
+  // Esc cancels only while focus is on the offer or download controls.
+  const escapeControls = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
-    event.stopPropagation();
-    cancelDownload();
+    if (modelDownload.state === 'running') cancelDownload();
+    else offerBytes = null;
   };
+  // A download started elsewhere makes this pane's offer stale.
   $effect(() => {
-    if (!asking || modelDownload.state !== 'running') return;
-    window.addEventListener('keydown', escapeDownload, true);
-    return () => window.removeEventListener('keydown', escapeDownload, true);
+    if (modelDownload.state !== 'idle') offerBytes = null;
   });
 </script>
 
@@ -235,42 +232,46 @@
     <XIcon class="size-4" aria-hidden="true" />
   </button>
 {/if}
-{#if modelDownload.state === 'running'}
-  <span class="text-muted-foreground truncate text-xs tabular-nums" role="status">
-    Downloading speech model… {modelDownload.total > 0
-      ? `${mb(modelDownload.received)} / ${mb(modelDownload.total)}`
-      : mb(modelDownload.received)} MB
-  </span>
-  <button
-    type="button"
-    class="hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
-    aria-label="Cancel download"
-    title={asking ? 'Cancel download (Esc)' : 'Cancel download'}
-    onclick={cancelDownload}
-  >
-    <XIcon class="size-4" aria-hidden="true" />
-  </button>
-{:else if modelDownload.state === 'ready'}
-  <span class="text-muted-foreground truncate text-xs" role="status">
-    Speech model ready. Click the microphone to dictate.
-  </span>
-{:else if offerBytes !== null}
-  <span class="text-muted-foreground truncate text-xs" role="status">
-    Dictation needs a speech model ({mb(offerBytes)} MB), downloaded once.
-  </span>
-  <button
-    type="button"
-    class="hover:bg-muted shrink-0 rounded-md px-2 py-1 text-xs font-medium"
-    onclick={() => void download()}
-  >
-    Download
-  </button>
-  <button
-    type="button"
-    class="hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
-    aria-label="Not now"
-    onclick={() => (offerBytes = null)}
-  >
-    <XIcon class="size-4" aria-hidden="true" />
-  </button>
-{/if}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<span class="contents" onkeydown={escapeControls}>
+  {#if modelDownload.state === 'running'}
+    <span class="text-muted-foreground truncate text-xs tabular-nums" role="status">
+      Downloading speech model… {modelDownload.total > 0
+        ? `${mb(modelDownload.received)} / ${mb(modelDownload.total)}`
+        : mb(modelDownload.received)} MB
+    </span>
+    <button
+      type="button"
+      class="hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
+      aria-label="Cancel download"
+      title="Cancel download (Esc)"
+      onclick={cancelDownload}
+    >
+      <XIcon class="size-4" aria-hidden="true" />
+    </button>
+  {:else if modelDownload.state === 'ready'}
+    <span class="text-muted-foreground truncate text-xs" role="status">
+      Speech model ready. Click the microphone to dictate.
+    </span>
+  {:else if offerBytes !== null}
+    <span class="text-muted-foreground truncate text-xs" role="status">
+      Dictation needs a speech model ({mb(offerBytes)} MB), downloaded once.
+    </span>
+    <button
+      type="button"
+      class="hover:bg-muted shrink-0 rounded-md px-2 py-1 text-xs font-medium"
+      onclick={() => void download()}
+    >
+      Download
+    </button>
+    <button
+      type="button"
+      class="hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
+      aria-label="Not now"
+      title="Not now (Esc)"
+      onclick={() => (offerBytes = null)}
+    >
+      <XIcon class="size-4" aria-hidden="true" />
+    </button>
+  {/if}
+</span>

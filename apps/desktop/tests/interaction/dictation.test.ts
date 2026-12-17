@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dictation } from '../../src/lib/native';
 import * as recording from '../../src/lib/components/composer/recording';
 import {
+  cancelModelDownload,
   modelDownload,
   startModelDownload,
 } from '../../src/lib/components/composer/model-download.svelte';
@@ -85,13 +86,13 @@ it('ignores a late transcript after cancellation', async () => {
 });
 
 const needsModel = () =>
-  vi.mocked(dictation.check).mockResolvedValueOnce({ state: 'needs-model', bytes: 57_000_000 });
+  vi.mocked(dictation.check).mockResolvedValueOnce({ state: 'needs-model', bytes: 59_707_625 });
 const offerText = 'Dictation needs a speech model (57 MB), downloaded once.';
 const pendingDownload = () => {
   const done = Promise.withResolvers<void>();
   open.push(done);
   vi.mocked(dictation.downloadModel).mockImplementationOnce((onProgress) => {
-    onProgress({ received: 23e6, total: 57e6 });
+    onProgress({ received: 23 * 1_048_576, total: 59_707_625 });
     return done.promise;
   });
   return done;
@@ -134,15 +135,69 @@ it('cancel download calls the native cancel', async () => {
   expect(dictation.cancelModelDownload).toHaveBeenCalled();
 });
 
-it('Escape in the asking pane cancels the download', async () => {
+it('Esc elsewhere during a download does not cancel it', async () => {
+  needsModel();
+  pendingDownload();
+  const { composer, server } = await renderChat({ status: 'working' });
+  await click('Dictate message');
+  await click('Download');
+  await screen.findByText(/Downloading speech model/);
+  const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  composer().dispatchEvent(event);
+  expect(dictation.cancelModelDownload).not.toHaveBeenCalled();
+  await waitFor(() => expect(server.calls('chat.interrupt')).toHaveLength(1));
+});
+
+it('Esc on the download controls cancels', async () => {
   needsModel();
   pendingDownload();
   await renderChat();
   await click('Dictate message');
   await click('Download');
-  await screen.findByText(/Downloading speech model/);
-  await fireEvent.keyDown(window, { key: 'Escape' });
+  const cancel = await screen.findByRole('button', { name: 'Cancel download' });
+  await fireEvent.keyDown(cancel, { key: 'Escape' });
   expect(dictation.cancelModelDownload).toHaveBeenCalled();
+});
+
+it('cancel racing success does not record', async () => {
+  needsModel();
+  const done = pendingDownload();
+  await renderChat();
+  await click('Dictate message');
+  await click('Download');
+  await screen.findByText(/Downloading speech model/);
+  await click('Cancel download');
+  done.resolve();
+  await screen.findByText('Speech model ready. Click the microphone to dictate.');
+  expect(recording.record).not.toHaveBeenCalled();
+});
+
+it('cancel from another pane stops auto-start', async () => {
+  needsModel();
+  const done = pendingDownload();
+  await renderChat();
+  await click('Dictate message');
+  await click('Download');
+  await screen.findByText(/Downloading speech model/);
+  cancelModelDownload();
+  done.resolve();
+  await screen.findByText('Speech model ready. Click the microphone to dictate.');
+  expect(recording.record).not.toHaveBeenCalled();
+});
+
+it('a stale offer in another pane does not reappear', async () => {
+  needsModel();
+  const done = pendingDownload();
+  await renderChat();
+  await click('Dictate message');
+  await screen.findByText(offerText);
+  void startModelDownload();
+  await screen.findByText(/Downloading speech model/);
+  expect(screen.queryByText(offerText)).toBeNull();
+  done.resolve();
+  await screen.findByText('Speech model ready. Click the microphone to dictate.');
+  await click('Dictate message');
+  expect(screen.queryByText(offerText)).toBeNull();
 });
 
 it('a cancelled download shows no error', async () => {
