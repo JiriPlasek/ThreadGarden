@@ -1261,6 +1261,19 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   };
 
   /**
+   * The mode the paired conversation's active agent runs in: its process's, else
+   * its record's. None for a mode Threadgarden does not offer (Codex's own config).
+   */
+  const activeMode = (sessionId: string): ChatPermissionMode | undefined => {
+    const live = host.get(sessionId);
+    if (!live?.live) return host.permissionModeOf(sessionId);
+    const mode = live.header.permissionMode;
+    return (PERMISSION_MODES as readonly (string | undefined)[]).includes(mode)
+      ? (mode as ChatPermissionMode)
+      : undefined;
+  };
+
+  /**
    * `chat.send`, also the path scheduled sends (v1.3 B) go out by: resumes
    * the chat when Threadgarden is not running it (behind the resume-safety check).
    */
@@ -1309,6 +1322,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       }
     }
     const s = await resumedOrLive(p.sessionId, p.wanted, p.team);
+    // The user picks the mode in the active agent's composer; a team turn of the
+    // other agent runs in it too, or Codex would ask for each command under a
+    // bypassing Claude (and a peer left in bypass would outrank an asking lead).
+    if (p.team && pair && pair.activeId !== p.sessionId) {
+      const mode = activeMode(pair.activeId);
+      if (mode && s.header.permissionMode !== mode) await s.setPermissionMode(mode);
+    }
     // The resume above awaits: a move or continuation may have taken the chat meanwhile.
     if (deps.isMoving?.(p.sessionId))
       throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');

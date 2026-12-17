@@ -1233,6 +1233,40 @@ it('runs a team on a paired conversation from a remote client and passes the fin
   expect(await ok('chat.teamStatus', { sessionId: target })).toEqual({ running: false });
 });
 
+it.each(['claude', 'codex'] as const)(
+  "runs the %s lead's peer turns in the lead's permission mode",
+  async (lead) => {
+    const adapter = readyAdapter();
+    const claude = randomUUID();
+    const codex = 'codex-' + randomUUID();
+    history(adapter, claude);
+    await start(adapter);
+    await ok('chat.switchAgent', { sessionId: claude, targetSessionId: codex });
+    const codexSession = adapter.lastSession();
+    // The peer was started in the new-chat default ("Ask before acting").
+    expect(codexSession.permissionMode).toBe('default');
+    if (lead === 'claude')
+      await ok('chat.switchAgent', { sessionId: codex, targetSessionId: claude });
+    const leadId = lead === 'claude' ? claude : codex;
+    const peerId = lead === 'claude' ? codex : claude;
+    if (lead === 'claude') await ok('chat.wake', { sessionId: claude });
+    await ok('chat.setPermissionMode', { sessionId: leadId, value: 'bypassPermissions' });
+    await ok('chat.teamSend', {
+      sessionId: leadId,
+      mode: 'delegate',
+      rounds: 1,
+      text: `@${lead === 'claude' ? 'Codex' : 'Claude'} run the checks`,
+    });
+    const peer = adapter.started.find((s) => s.sent.length > 0)!;
+    expect(promptOf(peer)).toContain('run the checks');
+    expect(peer.permissionMode).toBe('bypassPermissions');
+    expect(await ok('chat.open', { sessionId: peerId, tail: 20 })).toMatchObject({
+      header: { permissionMode: 'bypassPermissions' },
+    });
+    await ok('chat.teamStop', { sessionId: leadId });
+  },
+);
+
 const startPeerTurn = async () => {
   const adapter = readyAdapter();
   const source = randomUUID();
