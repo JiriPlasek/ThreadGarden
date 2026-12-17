@@ -40,7 +40,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # Default `v1` feature: Windows Credential Manager, macOS Keychain, and on Linux
 # the Secret Service over D-Bus via pure-Rust zbus (no libsecret/libdbus needed).
 keyring = "4.2"
-tokio = { version = "1", features = ["net", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
 # The model download streams with `Response::chunk()`; it installs rustls's ring provider itself.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 sha2 = "0.10"
