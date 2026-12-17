@@ -11,10 +11,7 @@ use tauri::Manager;
 // download never changes underneath us. Size and hash were taken from that exact file.
 pub const MODEL_FILE: &str = "ggml-base-q5_1.bin";
 pub const MODEL_BYTES: u64 = 59_707_625;
-// Used by the model download (next task).
-#[allow(dead_code)]
 pub const MODEL_SHA256: &str = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898";
-#[allow(dead_code)]
 pub const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin";
 
 const ENGINE_FILE: &str = if cfg!(windows) {

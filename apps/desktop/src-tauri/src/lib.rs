@@ -15,6 +15,8 @@ pub mod android;
 #[cfg(desktop)]
 mod dictation;
 #[cfg(desktop)]
+mod dictation_model;
+#[cfg(desktop)]
 pub mod discovery;
 #[cfg(desktop)]
 pub mod dropped;
@@ -341,6 +343,8 @@ pub fn run() {
             read_dropped_image,
             check_dictation,
             transcribe_audio,
+            dictation_model::download_dictation_model,
+            dictation_model::cancel_dictation_model_download,
             install_kind,
             open_project_file,
             reveal_project_item,

@@ -41,6 +41,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # the Secret Service over D-Bus via pure-Rust zbus (no libsecret/libdbus needed).
 keyring = "4.2"
 tokio = { version = "1", features = ["net", "sync", "time"] }
+# The model download streams with `Response::chunk()`; it installs rustls's ring provider itself.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+sha2 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio-tungstenite = "0.30"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
@@ -64,7 +68,7 @@ webkit2gtk = { version = "2", features = ["v2_4"] }
 libc = "0.2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util"] }
 tempfile = "3"
 # The Android shell's host-testable part (`android.rs`) runs against the real core.
 threadgarden-core = { path = "core" }
