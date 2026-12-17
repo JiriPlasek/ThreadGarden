@@ -5,8 +5,10 @@ import {
   USAGE_AUTO_READ_MS,
   USAGE_READ_INTERVAL_MS,
   USAGE_READ_TIMEOUT_MS,
+  SAME_RESET_MS,
   UsageTracker,
   accountOf,
+  mergeWindow,
   readingFromUsage,
   refusesTurn,
   toEpochMs,
@@ -181,6 +183,59 @@ describe('accountOf', () => {
   });
 });
 
+describe('mergeWindow history', () => {
+  const R = T0 + 4 * 24 * 3_600_000;
+  const week = (utilization: number | undefined, observedAt: number, resetsAt = R) => ({
+    key: 'seven_day',
+    observedAt,
+    source: 'usage' as const,
+    resetsAt,
+    ...(utilization === undefined ? {} : { utilization }),
+  });
+
+  it('the first reading of the weekly window starts its history, in whole percent', () => {
+    expect(mergeWindow(undefined, week(19.4, T0)).history).toEqual([{ at: T0, utilization: 19 }]);
+  });
+
+  it('a reading of the same whole percent adds nothing; a new one is appended', () => {
+    const first = mergeWindow(undefined, week(19.4, T0));
+    const same = mergeWindow(first, week(19.2, T0 + 60_000));
+    expect(same.history).toEqual([{ at: T0, utilization: 19 }]);
+    const next = mergeWindow(same, week(20.6, T0 + 3_600_000));
+    expect(next.history).toEqual([
+      { at: T0, utilization: 19 },
+      { at: T0 + 3_600_000, utilization: 21 },
+    ]);
+  });
+
+  it('a new reset time starts the history over; one within SAME_RESET_MS is the same window', () => {
+    const first = mergeWindow(undefined, week(19, T0));
+    const close = mergeWindow(first, week(20, T0 + 1000, R + SAME_RESET_MS - 1));
+    expect(close.history).toHaveLength(2);
+    const later = R + 7 * 24 * 3_600_000;
+    const reset = mergeWindow(close, week(2, R + 5000, later));
+    expect(reset.history).toEqual([{ at: R + 5000, utilization: 2 }]);
+  });
+
+  it('an observation without a utilization keeps the history as it is', () => {
+    const first = mergeWindow(undefined, week(19, T0));
+    const status = mergeWindow(first, { ...week(undefined, T0 + 1000), status: 'allowed' });
+    expect(status.history).toEqual([{ at: T0, utilization: 19 }]);
+  });
+
+  it('only the weekly window keeps a history', () => {
+    const w = mergeWindow(undefined, { ...week(19, T0), key: 'five_hour' });
+    expect(w.history).toBeUndefined();
+  });
+
+  it('keeps the newest 500 readings', () => {
+    let w = mergeWindow(undefined, week(19, T0));
+    for (let i = 1; i < 600; i++) w = mergeWindow(w, week(i % 2 ? 20 : 19, T0 + i * 1000));
+    expect(w.history).toHaveLength(500);
+    expect(w.history!.at(-1)).toEqual({ at: T0 + 599 * 1000, utilization: 20 });
+  });
+});
+
 describe('UsageTracker', () => {
   let db: Db;
   let now: number;
@@ -262,6 +317,31 @@ describe('UsageTracker', () => {
       rateLimitsAvailable: true,
       refused: [],
     });
+  });
+
+  it('the weekly window keeps its readings across restarts', () => {
+    const t = tracker();
+    const resetsAt = T0 + 3 * 24 * 3_600_000;
+    t.observeEvent('a', {
+      status: 'allowed',
+      rateLimitType: 'seven_day',
+      utilization: 0.1,
+      resetsAt,
+    });
+    now += 1000;
+    t.observeEvent('a', {
+      status: 'allowed',
+      rateLimitType: 'seven_day',
+      utilization: 0.2,
+      resetsAt,
+    });
+    const history = [
+      { at: T0, utilization: 10 },
+      { at: T0 + 1000, utilization: 20 },
+    ];
+    expect(emitted.at(-1)!.windows.find((w) => w.key === 'seven_day')!.history).toEqual(history);
+    const again = tracker();
+    expect(again.state().windows.find((w) => w.key === 'seven_day')!.history).toEqual(history);
   });
 
   it('a corrupt stored row is ignored', () => {

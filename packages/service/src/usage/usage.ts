@@ -19,6 +19,7 @@ import {
   UsageWindowSchema,
   type RefusedChat,
   type UsageAccount,
+  type UsageSample,
   type UsageState,
   type UsageWindow,
 } from '@threadgarden/protocol';
@@ -259,19 +260,44 @@ export const SAME_RESET_MS = 60_000;
 const modelWindow = (key: string): boolean =>
   key === 'seven_day_opus' || key === 'seven_day_sonnet' || key.startsWith('model:');
 
+/** Windows whose readings are kept (`UsageWindow.history`): the weekly one, for its graph. */
+const HISTORY_KEYS = new Set(['seven_day']);
+/** At most this many readings per window, the newest. */
+const HISTORY_MAX = 500;
+
+/** Two observations are of the same window: their reset times agree, or one isn't known. */
+const sameWindow = (prev: UsageWindow, next: UsageWindow): boolean =>
+  prev.resetsAt === undefined ||
+  next.resetsAt === undefined ||
+  Math.abs(prev.resetsAt - next.resetsAt) < SAME_RESET_MS;
+
+/**
+ * The readings a window keeps after `next`: the known ones while it is the same
+ * window, plus `next`'s use in whole percent when that differs from the last.
+ */
+const historyAfter = (
+  prev: UsageWindow | undefined,
+  next: UsageWindow,
+): UsageSample[] | undefined => {
+  const kept = prev && sameWindow(prev, next) ? prev.history : undefined;
+  if (!HISTORY_KEYS.has(next.key) || next.utilization === undefined) return kept;
+  const utilization = Math.round(next.utilization);
+  if (kept?.at(-1)?.utilization === utilization) return kept;
+  return [...(kept ?? []), { at: next.observedAt, utilization }].slice(-HISTORY_MAX);
+};
+
 /**
  * Folds a newer observation of a window into the known one. A reading
  * without a status keeps the event's status while the window's reset time is
- * the same (a reset starts a new window, whose status is not known yet).
+ * the same (a reset starts a new window, whose status is not known yet). The
+ * weekly window also keeps its readings (`historyAfter`).
  */
 export const mergeWindow = (prev: UsageWindow | undefined, next: UsageWindow): UsageWindow => {
-  if (!prev || next.status !== undefined) return { ...prev, ...next };
   const merged: UsageWindow = { ...prev, ...next };
-  const sameWindow =
-    prev.resetsAt === undefined ||
-    next.resetsAt === undefined ||
-    Math.abs(prev.resetsAt - next.resetsAt) < SAME_RESET_MS;
-  if (!sameWindow) delete merged.status;
+  if (prev && next.status === undefined && !sameWindow(prev, next)) delete merged.status;
+  const history = historyAfter(prev, next);
+  if (history) merged.history = history;
+  else delete merged.history;
   return merged;
 };
 

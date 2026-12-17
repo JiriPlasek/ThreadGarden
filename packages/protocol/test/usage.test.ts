@@ -38,6 +38,19 @@ describe('v1.3 usage', () => {
     expect(w.status).toBeUndefined();
   });
 
+  it('a window may carry its readings; a malformed list reads as absent', () => {
+    const w = {
+      key: 'seven_day',
+      observedAt: 5,
+      source: 'usage',
+      history: [{ at: 1, utilization: 4 }],
+    };
+    expect(UsageWindowSchema.parse(w)).toEqual(w);
+    const bad = UsageWindowSchema.safeParse({ ...w, history: 'nope' });
+    expect(bad.success).toBe(true);
+    expect(bad.data?.history).toBeUndefined();
+  });
+
   it('the usage state lists windows and the chats refused by a limit', () => {
     const state = {
       windows: [{ key: 'five_hour', observedAt: 1, source: 'usage', utilization: 12 }],
