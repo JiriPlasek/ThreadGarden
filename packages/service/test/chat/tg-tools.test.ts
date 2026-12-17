@@ -315,6 +315,13 @@ describe('threadgarden tools: server and prompt', () => {
       /always write the full path from the working folder, even right after naming a folder/i,
     );
   });
+
+  it('tells both agents the team handoff limit', () => {
+    for (const text of [CLAUDE_APPEND, CODEX_INSTRUCTIONS]) {
+      expect(text).toContain('@Claude or @Codex');
+      expect(text).toContain('at most 4,000 characters');
+    }
+  });
 });
 
 // ── Processes and follow-ups ────────────────────────────────────────────────

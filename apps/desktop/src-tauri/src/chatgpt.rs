@@ -10,15 +10,60 @@ use tauri_plugin_dialog::DialogExt;
 pub(crate) const LABEL: &str = "chatgpt-web";
 const HOME: &str = "https://chatgpt.com/";
 
+/// ChatGPT, OpenAI's sign-in, and the Google, Microsoft and Apple sign-in pages
+/// that "Continue with …" sends the window to. Exact hosts only.
+const HOSTS: &[&str] = &[
+    "chatgpt.com",
+    "auth.openai.com",
+    "auth0.openai.com",
+    "setup.auth.openai.com",
+    "accounts.google.com",
+    "accounts.youtube.com",
+    "login.live.com",
+    "login.microsoftonline.com",
+    "login.microsoft.com",
+    "account.live.com",
+    "appleid.apple.com",
+];
+
 pub(crate) fn allows(url: &Url) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none()
-        && matches!(
-            url.host_str(),
-            Some("chatgpt.com" | "auth.openai.com" | "auth0.openai.com" | "setup.auth.openai.com")
-        )
+        && url.host_str().is_some_and(|host| HOSTS.contains(&host))
+}
+
+/// The window's own navigation check. Tauri runs it before the navigation-guard
+/// plugin and skips the plugin when it refuses, so a refused page opens once.
+/// Instead of a blank page, a refused web page opens in the default browser.
+fn navigate(url: &Url, open: impl FnOnce(&Url)) -> bool {
+    if allows(url) {
+        return true;
+    }
+    open_elsewhere(url, open);
+    false
+}
+
+/// Hands an `http(s)` page to `open`; no other scheme leaves the window. The log
+/// names the host only: sign-in addresses can carry codes.
+fn open_elsewhere(url: &Url, open: impl FnOnce(&Url)) {
+    let host = url.host_str().unwrap_or("");
+    if matches!(url.scheme(), "http" | "https") {
+        eprintln!("Threadgarden: opening {host} from the ChatGPT window in the browser");
+        open(url);
+    } else {
+        eprintln!(
+            "Threadgarden: blocked a {} link in the ChatGPT window",
+            url.scheme()
+        );
+    }
+}
+
+fn open_in_browser(url: &Url) {
+    if tauri_plugin_opener::open_url(url.as_str(), None::<&str>).is_err() {
+        eprintln!("Threadgarden: could not open the browser from the ChatGPT window");
+    }
 }
 
 #[tauri::command]
@@ -35,8 +80,11 @@ pub(crate) async fn chatgpt_open(app: tauri::AppHandle) -> Result<(), String> {
         .inner_size(1080., 800.)
         .min_inner_size(400., 420.)
         .disable_drag_drop_handler()
-        .on_navigation(allows)
-        .on_new_window(|_, _| NewWindowResponse::Deny);
+        .on_navigation(|url| navigate(url, open_in_browser))
+        .on_new_window(|url, _| {
+            open_elsewhere(&url, open_in_browser);
+            NewWindowResponse::Deny
+        });
     #[cfg(target_os = "macos")]
     let builder = builder.data_store_identifier(*b"tg-chatgpt-web01");
     #[cfg(not(target_os = "macos"))]
@@ -176,15 +224,23 @@ mod tests {
     }
 
     #[test]
-    fn only_chatgpt_and_openai_sign_in_can_load() {
+    fn only_chatgpt_and_sign_in_pages_can_load() {
         for address in [
             HOME,
             "https://chatgpt.com/c/abc",
             "https://auth.openai.com/log-in",
             "https://auth0.openai.com/",
             "https://setup.auth.openai.com/",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+            "https://ACCOUNTS.GOOGLE.COM/v3/signin/identifier",
+            "https://accounts.youtube.com/accounts/SetSID",
+            "https://login.live.com/oauth20_authorize.srf",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            "https://login.microsoft.com/",
+            "https://account.live.com/proofs",
+            "https://appleid.apple.com/auth/authorize",
         ] {
-            assert!(allows(&Url::parse(address).unwrap()));
+            assert!(allows(&Url::parse(address).unwrap()), "{address}");
         }
         for address in [
             "http://chatgpt.com/",
@@ -193,6 +249,17 @@ mod tests {
             "https://user@chatgpt.com/",
             "https://chatgpt.com:8443/",
             "https://api.openai.com/",
+            "http://accounts.google.com/",
+            "https://accounts.google.com.evil.example/",
+            "https://evil-accounts.google.com/",
+            "https://evil.accounts.google.com/",
+            "https://accounts.google.com:444/",
+            "https://user:pass@accounts.google.com/",
+            "https://accounts.google.com@evil.example/",
+            "https://google.com/",
+            "https://mail.google.com/",
+            "https://live.com/",
+            "https://apple.com/",
             "http://tauri.localhost/",
             "tauri://localhost/",
             "https://example.org/",
@@ -201,6 +268,38 @@ mod tests {
         ] {
             assert!(!allows(&Url::parse(address).unwrap()), "{address}");
         }
+    }
+
+    #[test]
+    fn a_refused_web_page_opens_in_the_browser_once_and_nothing_else_does() {
+        let mut opened = vec![];
+        for address in [HOME, "https://accounts.google.com/"] {
+            assert!(navigate(&Url::parse(address).unwrap(), |u| opened
+                .push(u.to_string())));
+        }
+        assert!(opened.is_empty());
+        for address in ["https://example.org/a?b=c", "http://chatgpt.com/"] {
+            assert!(!navigate(&Url::parse(address).unwrap(), |u| opened
+                .push(u.to_string())));
+        }
+        assert_eq!(opened, ["https://example.org/a?b=c", "http://chatgpt.com/"]);
+        opened.clear();
+        for address in ["file:///test", "javascript:void(0)", "tauri://localhost/"] {
+            assert!(!navigate(&Url::parse(address).unwrap(), |u| opened
+                .push(u.to_string())));
+        }
+        assert!(opened.is_empty());
+    }
+
+    #[test]
+    fn every_new_window_is_denied_and_web_pages_open_in_the_browser() {
+        let mut opened = vec![];
+        for address in [HOME, "https://example.org/", "file:///test"] {
+            open_elsewhere(&Url::parse(address).unwrap(), |u| {
+                opened.push(u.to_string())
+            });
+        }
+        assert_eq!(opened, [HOME, "https://example.org/"]);
     }
 
     #[test]

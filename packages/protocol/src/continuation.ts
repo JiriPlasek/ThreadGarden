@@ -11,6 +11,11 @@ export const TEAM_GOAL_CAPABILITY = 'agent-team-goal';
 export const TEAM_CREATE_CAPABILITY = 'agent-team-create';
 /** A shared goal's turn budget (both agents' turns) when the request names none. */
 export const DEFAULT_GOAL_TURNS = 20;
+/**
+ * The most characters after a team status line's keyword: the final
+ * `@Claude …`/`@Codex …` handoff line and a goal's `@progress …` report.
+ */
+export const TEAM_HANDOFF_MAX = 4000;
 export const AGENT_TEAM_CAPABILITY = 'agent-team';
 export const AGENT_SWITCH_CAPABILITY = 'agent-switch';
 export const CONTINUATION_CAPABILITY = 'continuation';
