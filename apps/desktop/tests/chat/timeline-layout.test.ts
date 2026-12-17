@@ -159,3 +159,39 @@ describe('idle gap length', () => {
     expect(gapDuration(90 * 60_000, elapsed)).toBe('90 min');
   });
 });
+
+describe('team timeline layout', () => {
+  it('gives each agent of a team its own main column, Claude first, and agents share the lanes', () => {
+    const l = layoutTimeline(
+      [
+        { ...block('codex', 0, 10 * M), provider: 'codex' as const },
+        { ...block('claude', 0, 10 * M), provider: 'claude' as const },
+        { ...block('helper', M, 2 * M, 'agent'), provider: 'codex' as const },
+      ],
+      0,
+    );
+    expect(l.columns).toEqual(['claude', 'codex']);
+    const at = (id: string) => l.placed.find((p) => p.block.id === id)!;
+    expect([at('claude').column, at('codex').column]).toEqual([0, 1]);
+    expect([at('claude').lane, at('codex').lane, at('helper').lane]).toEqual([-1, -1, 0]);
+  });
+
+  it('keeps one main column for a chat without a team', () => {
+    const l = layoutTimeline([block('a', 0, M)], 0);
+    expect(l.columns).toEqual([undefined]);
+    expect(l.placed[0]!.column).toBe(0);
+  });
+
+  it('only waits for the next message while neither agent of a team works', () => {
+    // Claude 0-30, Codex 2-10 (Claude still works when Codex ends), then Claude again at 40.
+    const l = layoutTimeline(
+      [
+        { ...block('claude', 0, 30 * M), provider: 'claude' as const },
+        { ...block('codex', 2 * M, 10 * M), provider: 'codex' as const },
+        { ...block('again', 40 * M, 41 * M), provider: 'claude' as const },
+      ],
+      0,
+    );
+    expect(l.waits.map((w) => [w.start, w.duration])).toEqual([[30 * M, 10 * M]]);
+  });
+});

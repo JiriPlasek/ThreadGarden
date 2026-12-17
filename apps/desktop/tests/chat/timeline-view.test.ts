@@ -284,4 +284,20 @@ describe('timeline view', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close timeline details' }));
     expect(document.activeElement?.getAttribute('aria-label')).toMatch(/Turn: Port billing/);
   });
+  it('shows each agent of a team in its own column, named on its blocks', async () => {
+    const load = vi.fn(async () => ({
+      blocks: [
+        { ...block, id: 'turn:a', title: 'Plan the port', provider: 'claude' as const },
+        { ...block, id: 'peer:turn:b', title: 'Review the port', provider: 'codex' as const },
+      ],
+    }));
+    render(TimelineView, { sessionId: 's', revision: 1, load, detail: vi.fn() });
+    expect(
+      await screen.findByRole('button', { name: /Turn \(Codex\): Review the port/ }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Turn \(Claude\): Plan the port/ })).toBeTruthy();
+    expect(screen.getByText('Claude')).toBeTruthy();
+    expect(screen.getByText('Codex')).toBeTruthy();
+    expect(screen.queryByText('Main chat')).toBeNull();
+  });
 });
