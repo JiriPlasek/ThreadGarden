@@ -1,9 +1,21 @@
 import type { TimelineBlock } from '@threadgarden/protocol';
+import type { Runtime } from '../../runtime';
 
 const MINUTE = 60_000;
 const IDLE = 30 * MINUTE;
 const MIN_BLOCK_HEIGHT = 56;
-export type PlacedBlock = { block: TimelineBlock; y: number; height: number; lane: number };
+/** In a team chat, the agent a block comes from (`teamTimeline`). */
+type Block = TimelineBlock & { provider?: Runtime };
+/** `column`: a turn's main column (one per agent of a team); `lane`: an agent's, else -1. */
+export type PlacedBlock<B extends Block = Block> = {
+  block: B;
+  y: number;
+  height: number;
+  lane: number;
+  column: number;
+};
+/** Main columns in order: Claude's before Codex's. */
+const PROVIDERS: Runtime[] = ['claude', 'codex'];
 
 /** Clock-tick steps in minutes; whole days beyond the last. */
 const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
@@ -57,7 +69,7 @@ export const gapDuration = (ms: number, elapsed: (ms: number) => string): string
  * Fold idle gaps only. Expand short intervals just enough for every label.
  * All lanes share the resulting map; recorded dates/durations never change.
  */
-export const layoutTimeline = (blocks: readonly TimelineBlock[], now: number, scale = 2) => {
+export const layoutTimeline = <B extends Block>(blocks: readonly B[], now: number, scale = 2) => {
   const timed = blocks
     .flatMap((block) => {
       const start = block.startedAt ?? block.endedAt;
@@ -146,8 +158,14 @@ export const layoutTimeline = (blocks: readonly TimelineBlock[], now: number, sc
       ? interpolate(segment.points, at)
       : height;
   };
+  // A team chat's turns run side by side (Smart split): one main column per agent.
+  const turnProviders = new Set(
+    timed.flatMap((t) => (t.block.kind === 'turn' ? [t.block.provider] : [])),
+  );
+  const named = PROVIDERS.filter((p) => turnProviders.has(p));
+  const columns: (Runtime | undefined)[] = named.length ? named : [undefined];
   const laneEnds: number[] = [];
-  const placed: PlacedBlock[] = timed.map(({ block, start, end }) => {
+  const placed: PlacedBlock<B>[] = timed.map(({ block, start, end }) => {
     let lane = -1;
     if (block.kind === 'agent') {
       lane = laneEnds.findIndex((last) => last <= start);
@@ -159,12 +177,16 @@ export const layoutTimeline = (blocks: readonly TimelineBlock[], now: number, sc
       y: yOf(start),
       height: Math.max(MIN_BLOCK_HEIGHT, yOf(end) - yOf(start)),
       lane,
+      column: block.kind === 'turn' ? Math.max(0, columns.indexOf(block.provider)) : 0,
     };
   });
   const turns = timed.filter((t) => t.block.kind === 'turn');
   const waits: { start: number; y: number; height: number; duration: number }[] = [];
+  // The turn that ends last so far: a team's turns overlap, and a wait starts only when
+  // the last of them ended.
+  let turn: (typeof turns)[number] | undefined;
   for (let i = 0; i + 1 < turns.length; i++) {
-    const turn = turns[i]!;
+    if (!turn || turns[i]!.end >= turn.end) turn = turns[i]!;
     const next = turns[i + 1]!;
     if (turn.block.endedAt === undefined || next.start <= turn.end) continue;
     // Only the segments the wait overlaps (a folded gap splits it), not all of them.
@@ -186,6 +208,7 @@ export const layoutTimeline = (blocks: readonly TimelineBlock[], now: number, sc
     yOf,
     height: height + 28,
     lanes: laneEnds.length,
+    columns,
     nowY: timed.some((b) => b.block.status === 'running') ? yOf(now) : undefined,
   };
 };

@@ -386,9 +386,22 @@ export class Catalog {
     return { ...page, items: page.items.map((item) => this.withPair(item)) };
   }
 
+  /**
+   * The summary with its team (`agentPair`), if it has one, and both agents'
+   * tokens together (`teamUsage`): a team shows as one row, its active agent's.
+   */
   private withPair(summary: ChatSummary): ChatSummary {
     const agentPair = this.db.agentPair(summary.sessionId);
-    return agentPair ? { ...summary, agentPair } : summary;
+    if (!agentPair) return summary;
+    const own = summary.totalTokens;
+    const peer = this.db.getSession(agentPair.peerId)?.totalTokens;
+    return {
+      ...summary,
+      agentPair,
+      ...(own === undefined && peer === undefined
+        ? {}
+        : { teamUsage: { totalTokens: (own ?? 0) + (peer ?? 0) } }),
+    };
   }
 
   /**
@@ -498,8 +511,18 @@ export class Catalog {
    */
   withCost(s: ChatSummary): ChatSummary {
     if (this.db.statsVersion(s.sessionId) < STATS_VERSION) return s;
-    const estimatedCost = estimateOf(this.db.modelTokens(s.sessionId));
-    return estimatedCost ? { ...s, estimatedCost } : s;
+    const own = this.db.modelTokens(s.sessionId);
+    const estimatedCost = estimateOf(own);
+    const out = estimatedCost ? { ...s, estimatedCost } : s;
+    // A team: both agents together, once the peer's replies are all gathered too.
+    const peer = s.agentPair?.peerId;
+    if (peer === undefined || this.db.statsVersion(peer) < STATS_VERSION) return out;
+    const team = estimateOf([...own, ...this.db.modelTokens(peer)]);
+    if (!team) return out;
+    // Both agents may have used the same unpriced model: named once.
+    const unpriced = team.unpricedModels && [...new Set(team.unpricedModels)];
+    const teamCost = { usd: team.usd, ...(unpriced ? { unpricedModels: unpriced } : {}) };
+    return { ...out, teamUsage: { ...out.teamUsage, estimatedCost: teamCost } };
   }
 
   private summariesOf(sessionIds: readonly string[]): ChatSummary[] {

@@ -1,5 +1,6 @@
 import { messagePreview } from '@threadgarden/protocol';
 import { agentTurns } from './agent-turns';
+import { peerBlockId, teamTimeline, type TeamTimelineBlock } from './team-timeline';
 import { seedTeam, teamKey, type TeamSeed } from './agent-team.svelte';
 import { isCodexChat } from '../runtime';
 import { newChatSessionId } from './refs';
@@ -518,25 +519,49 @@ export class ChatsState {
     else this.views.set(sessionId, view);
   };
 
-  timeline = async (sessionId: string): Promise<Result<'chat.timeline'>> => {
+  /** The peer session each team chat's Timeline also read, to close it with the chat. */
+  private timelinePeers = new Map<string, string>();
+
+  /** A team chat's Timeline shows both agents: its peer session is read too. */
+  timeline = async (
+    sessionId: string,
+  ): Promise<{ blocks: TeamTimelineBlock[]; pending?: true }> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
-    return this.api.request('chat.timeline', { sessionId });
+    const api = this.api;
+    const peer = this.byId.get(sessionId)?.peer?.sessionId;
+    if (!peer) return api.request('chat.timeline', { sessionId });
+    this.timelinePeers.set(sessionId, peer);
+    const [own, theirs] = await Promise.all([
+      api.request('chat.timeline', { sessionId }),
+      api.request('chat.timeline', { sessionId: peer }),
+    ]);
+    return teamTimeline({ sessionId, ...own }, { sessionId: peer, ...theirs });
   };
 
   /**
-   * The chat's Timeline is no longer shown: the machine drops its waiting reads.
-   * Best effort: a machine without the method (METHOD_NOT_FOUND) lets them lapse.
+   * The chat's Timeline is no longer shown: the machine drops its waiting reads
+   * (its peer's too). Best effort: a machine without the method (METHOD_NOT_FOUND)
+   * lets them lapse.
    */
   timelineClose = (sessionId: string): void => {
-    if (this.api) quietly(this.api.request('chat.timelineClose', { sessionId }));
+    const peer = this.timelinePeers.get(sessionId);
+    this.timelinePeers.delete(sessionId);
+    if (!this.api) return;
+    quietly(this.api.request('chat.timelineClose', { sessionId }));
+    if (peer) quietly(this.api.request('chat.timelineClose', { sessionId: peer }));
   };
 
+  /** A block's messages, from the session it came from (`teamTimeline`). */
   timelineDetail = async (
     sessionId: string,
     blockId: string,
     offset = 0,
   ): Promise<Result<'chat.timelineDetail'>> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
+    const own = peerBlockId(blockId);
+    const peer = own === undefined ? undefined : this.timelinePeers.get(sessionId);
+    if (own !== undefined && peer)
+      return this.api.request('chat.timelineDetail', { sessionId: peer, blockId: own, offset });
     return this.api.request('chat.timelineDetail', { sessionId, blockId, offset });
   };
 

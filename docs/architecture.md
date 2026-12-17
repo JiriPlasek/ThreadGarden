@@ -1263,6 +1263,15 @@ header's menu) unless the chat runs on an API key, which shows the cost Claude
 Code reports. It is an optional field, with no protocol bump: an older app
 ignores it, and with an older service nothing shows.
 
+*A team's usage.* A team (`agentPair`) lists as one row, its active agent's,
+so its summaries also carry both agents together (`ChatSummary.teamUsage`):
+`totalTokens` on every summary, `estimatedCost` where the chat's own is sent,
+once both agents are at `STATS_VERSION`. The list row and the header (and its
+phone menu) show these, saying "Claude and Codex together"; the team controls
+keep each agent's own figures. An optional field, like `estimatedCost`: with
+an older service a team shows its active agent's figures, as before. On an API
+key the header still shows the cost Claude Code reports, Claude's only.
+
 `analytics.get {range, projectId?, detailed?}` aggregates in SQL: ranges end today
 (the service's local day); "all time" starts at the first day with a message
 or a reply's tokens and is bucketed by week (Mondays) past 120 days. Chats wholly
@@ -1405,7 +1414,14 @@ panel. The rule is that it costs nothing unless it is shown:
   for new steps). An earlier item a later page updated comes back with it; the
   desktop upserts by id. An unreadable agent falls back to what the chat shows
   of it.
-- The desktop reads once on open, again on a change of the chat's seq
+- A team chat's Timeline shows both agents: the desktop reads `chat.timeline`
+  for each session (`ChatsState.timeline`, `state/team-timeline.ts`), tags each
+  block with its provider and prefixes the peer's ids with `peer:`, so a
+  detail read goes to the session the block came from and leaving closes
+  both. Each agent's turns get a main column of their own (Claude's first;
+  Smart split runs them side by side), their agents share the lanes, and a
+  wait between messages starts only once both agents' turns ended.
+- The desktop reads once on open, again on a change of the chat's seq (a team's: either session's)
   (debounced) and every 5 s only while a block runs; it draws only the blocks
   near the viewport. Leaving the Timeline sends `chat.timelineClose`, which
   drops the chat's waiting reads and frees its paged details; a machine without
