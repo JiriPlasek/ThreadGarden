@@ -1,6 +1,8 @@
 //! Downloads the dictation model on first use: streamed to a `.part` file, checked
 //! against a pinned SHA-256, then renamed into place so a partial file never counts.
-use crate::dictation::{MODEL_BYTES, MODEL_FILE, MODEL_SHA256, MODEL_URL, locations};
+use crate::dictation::{
+    MODEL_BYTES, MODEL_FILE, MODEL_SHA256, MODEL_URL, downloaded_model, locations,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::future::Future;
@@ -125,6 +127,10 @@ async fn fetch(
         if cancel.is_cancelled() {
             return Err(CANCELLED.into());
         }
+        // A wrong response must not fill the disk before the hash check.
+        if received + chunk.len() as u64 > total {
+            return Err(FAILED.into());
+        }
         file.write_all(&chunk).map_err(|_| FAILED.to_string())?;
         hasher.update(&chunk);
         received += chunk.len() as u64;
@@ -189,7 +195,11 @@ pub async fn download_dictation_model(
     app: tauri::AppHandle,
     on_progress: tauri::ipc::Channel<Progress>,
 ) -> Result<(), String> {
-    let dest = locations(&app)?.models_dir.join(MODEL_FILE);
+    let models_dir = locations(&app)?.models_dir;
+    if downloaded_model(&models_dir).is_some() {
+        return Ok(());
+    }
+    let dest = models_dir.join(MODEL_FILE);
     let cancel = claim()?;
     let _claim = Claim;
     download(
@@ -219,8 +229,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    const CRLF: &str = "
-";
+    const CRLF: &str = "\r\n";
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
     // A one-shot HTTP server: sends `head`, then the body in `chunks` pieces, `pause` apart.
@@ -309,6 +318,28 @@ mod tests {
             &url,
             &sha(b"other"),
             5,
+            &dest,
+            &cancel,
+            TEST_TIMEOUT,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, FAILED);
+        assert!(nothing_on_disk(&dest));
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("m.bin");
+        let body = vec![9u8; 4096];
+        let url = serve("HTTP/1.1 200 OK", body.clone(), 4, Duration::ZERO).await;
+        let cancel = Cancel::default();
+        let err = download(
+            &url,
+            &sha(&body),
+            1000,
             &dest,
             &cancel,
             TEST_TIMEOUT,

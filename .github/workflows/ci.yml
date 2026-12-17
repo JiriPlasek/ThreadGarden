@@ -220,8 +220,16 @@ jobs:
             apps/desktop/src-tauri/binaries/whisper
             apps/desktop/src-tauri/binaries/whisper.stamp
           key: whisper-${{ matrix.target }}-${{ hashFiles('scripts/fetch-whisper-sidecar.mjs') }}
+      - name: Cache the whisper smoke model and sample
+        uses: actions/cache@v4
+        if: env.BUILD_BUNDLES == 'true'
+        with:
+          path: ${{ runner.temp }}/whisper-smoke
+          key: whisper-smoke-${{ hashFiles('scripts/fetch-whisper-sidecar.mjs') }}
       - run: node scripts/fetch-whisper-sidecar.mjs --target ${{ matrix.target }} --smoke
         if: env.BUILD_BUNDLES == 'true'
+        env:
+          THREADGARDEN_WHISPER_SMOKE_DIR: ${{ runner.temp }}/whisper-smoke
       - run: pnpm --filter @threadgarden/service build
         if: env.BUILD_BUNDLES == 'true'
       - name: Build the release bundles (unsigned)

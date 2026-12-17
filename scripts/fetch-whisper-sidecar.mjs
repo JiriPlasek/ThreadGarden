@@ -22,7 +22,10 @@
  * `--smoke` then transcribes whisper.cpp's jfk.wav sample with a small pinned
  * model from a different working directory, and fails unless the transcript
  * mentions "country": that proves the backends load from the executable's
- * folder. The model is cached in `<tmp>/threadgarden-whisper-smoke/`.
+ * folder. The model and the extracted jfk.wav are cached in
+ * `$THREADGARDEN_WHISPER_SMOKE_DIR`, default `<tmp>/threadgarden-whisper-smoke/`. CI sets it
+ * to a cached directory so a runner never fetches them twice. whisper.cpp's MIT `LICENSE`
+ * is copied beside the engine.
  *
  * Windows: MSVC's default generator builds the CPU variants. If a toolchain
  * refuses `GGML_CPU_ALL_VARIANTS`, add `-T ClangCL` (present on `windows-latest`).
@@ -65,7 +68,9 @@ const SMOKE_MODEL = {
   file: 'ggml-tiny-q5_1.bin',
   sha256: '818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7',
 };
-const SMOKE_DIR = join(tmpdir(), 'threadgarden-whisper-smoke');
+const SMOKE_DIR = process.env.THREADGARDEN_WHISPER_SMOKE_DIR
+  ? resolve(process.env.THREADGARDEN_WHISPER_SMOKE_DIR)
+  : join(tmpdir(), 'threadgarden-whisper-smoke');
 
 /** Supported Rust triples → the platform that builds them. */
 const TARGETS = {
@@ -281,7 +286,10 @@ const main = async () => {
     };
 
     const upToDate =
-      existsSync(exe) && existsSync(STAMP) && (await readFile(STAMP, 'utf8')).trim() === stamp;
+      existsSync(exe) &&
+      existsSync(join(OUT_DIR, 'LICENSE')) &&
+      existsSync(STAMP) &&
+      (await readFile(STAMP, 'utf8')).trim() === stamp;
     if (upToDate) {
       console.log(`fetch-whisper-sidecar: ${OUT_DIR} is up to date (${stamp})`);
     } else {
@@ -331,6 +339,8 @@ const main = async () => {
         const name = names.find((n) => /\.so\.\d+$/.test(n)) ?? basename(real);
         await copyFile(real, join(staging, name));
       }
+      // The MIT license asks for its notice to ship with the binary.
+      await copyFile(join(src, 'LICENSE'), join(staging, 'LICENSE'));
       await checkLinkage(platform, staging);
 
       await rm(OUT_DIR, { recursive: true, force: true });

@@ -144,7 +144,14 @@ jobs:
             apps/desktop/src-tauri/binaries/whisper
             apps/desktop/src-tauri/binaries/whisper.stamp
           key: whisper-${{ matrix.target }}-${{ hashFiles('scripts/fetch-whisper-sidecar.mjs') }}
+      - name: Cache the whisper smoke model and sample
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/whisper-smoke
+          key: whisper-smoke-${{ hashFiles('scripts/fetch-whisper-sidecar.mjs') }}
       - run: node scripts/fetch-whisper-sidecar.mjs --target ${{ matrix.target }} --smoke
+        env:
+          THREADGARDEN_WHISPER_SMOKE_DIR: ${{ runner.temp }}/whisper-smoke
       - name: The draft to upload to
         run: test -n "${{ needs.draft.outputs.release_id }}" || { echo "::error::No draft release id"; exit 1; }
       # The service the bundle packages (the same build its beforeBuildCommand makes, which the

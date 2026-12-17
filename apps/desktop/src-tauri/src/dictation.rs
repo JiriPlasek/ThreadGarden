@@ -73,15 +73,20 @@ fn find_engine(
         .find(usable)
 }
 
-fn find_model(env_model: Option<OsString>, models_dir: &Path) -> Option<PathBuf> {
-    if let Some(file) = env_model.map(PathBuf::from).filter(|f| f.is_file()) {
-        return Some(file);
-    }
+/// The downloaded model, if it is there in full.
+pub fn downloaded_model(models_dir: &Path) -> Option<PathBuf> {
     let file = models_dir.join(MODEL_FILE);
     std::fs::metadata(&file)
         .ok()
         .filter(|meta| meta.is_file() && meta.len() == MODEL_BYTES)
         .map(|_| file)
+}
+
+fn find_model(env_model: Option<OsString>, models_dir: &Path) -> Option<PathBuf> {
+    if let Some(file) = env_model.map(PathBuf::from).filter(|f| f.is_file()) {
+        return Some(file);
+    }
+    downloaded_model(models_dir)
 }
 
 fn status_for(engine: Option<PathBuf>, model: Option<PathBuf>, release: bool) -> Status {
@@ -263,6 +268,16 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let model = sized(&t.path().join(MODEL_FILE), MODEL_BYTES);
         assert_eq!(find_model(None, t.path()), Some(model));
+    }
+
+    #[test]
+    fn downloaded_model_requires_full_size() {
+        let t = tempfile::tempdir().unwrap();
+        assert_eq!(downloaded_model(t.path()), None);
+        sized(&t.path().join(MODEL_FILE), MODEL_BYTES - 1);
+        assert_eq!(downloaded_model(t.path()), None);
+        let model = sized(&t.path().join(MODEL_FILE), MODEL_BYTES);
+        assert_eq!(downloaded_model(t.path()), Some(model));
     }
 
     #[test]
