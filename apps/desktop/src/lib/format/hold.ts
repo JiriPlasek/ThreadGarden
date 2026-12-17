@@ -23,7 +23,8 @@ export const holdPresets = (now: number): { tomorrow: number; nextWeek: number }
   return { tomorrow: atNine(today, 1), nextWeek: atNine(today, toMonday) };
 };
 
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+/** Short weekday names, Sunday first (`Date.getDay()`). */
+export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const pad = (n: number): string => String(n).padStart(2, '0');
