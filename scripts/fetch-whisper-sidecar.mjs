@@ -39,6 +39,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  realpath,
   readFile,
   rename,
   rm,
@@ -140,8 +141,15 @@ const cmakeFlags = (triple) => {
   } else {
     flags.push('-DBUILD_SHARED_LIBS=OFF');
   }
+  if (triple.includes('windows')) {
+    // The static C runtime, so the folder needs no VC++ redistributable on the user's PC.
+    // CMP0091 NEW makes CMake honour the runtime setting for projects with an old minimum version.
+    flags.push('-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded');
+  }
   if (triple.includes('apple')) {
     flags.push(
+      // Apple silicon's first macOS; keeps the binary from requiring the build machine's OS.
+      '-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0',
       '-DGGML_METAL=ON',
       '-DGGML_METAL_EMBED_LIBRARY=ON',
       '-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON',
@@ -167,25 +175,71 @@ const walk = async (dir) => {
 
 const isBackendLib = (name) => /^(lib)?(ggml|whisper).*\.(dll|so|dylib)(\.\d+)*$/.test(name);
 
-/** Fails if the executable links anything but its own folder and the system C/C++ runtimes. */
-const checkLinkage = (platform, exe) => {
-  const folder = dirname(exe);
-  if (platform === 'linux') {
-    const r = spawnSync('ldd', [exe], { encoding: 'utf8' });
-    if (r.status !== 0) fail(`ldd failed: ${r.stderr}`);
+/** Lists the DLLs a PE file imports, via `objdump -p` or else `dumpbin /dependents`. */
+const peImports = (file) => {
+  const objdump = spawnSync('objdump', ['-p', file], { encoding: 'utf8' });
+  if (!objdump.error && objdump.status === 0) {
+    return [...objdump.stdout.matchAll(/DLL Name: (\S+)/g)].map((m) => m[1]);
+  }
+  const vswhere = join(
+    process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)',
+    'Microsoft Visual Studio',
+    'Installer',
+    'vswhere.exe',
+  );
+  const found = existsSync(vswhere)
+    ? spawnSync(
+        vswhere,
+        ['-latest', '-products', '*', '-find', 'VC\\Tools\\MSVC\\**\\Hostx64\\x64\\dumpbin.exe'],
+        { encoding: 'utf8' },
+      )
+        .stdout?.split(/\r?\n/)[0]
+        ?.trim()
+    : undefined;
+  if (!found) {
+    fail('cannot check Windows imports: neither objdump nor dumpbin (via vswhere) is available');
+  }
+  const r = spawnSync(found, ['/dependents', file], { encoding: 'utf8' });
+  if (r.status !== 0) fail(`dumpbin failed: ${r.stderr || r.stdout}`);
+  return [...r.stdout.matchAll(/^\s+(\S+\.dll)\s*$/gim)].map((m) => m[1]);
+};
+
+/** Windows system DLLs every PC has; the VC++ runtime (MSVCP140, VCRUNTIME140) is not one. */
+const WINDOWS_SYSTEM_DLL =
+  /^(api-ms-win-.*|ext-ms-win-.*|ucrtbase|kernel32|kernelbase|ntdll|advapi32|user32|gdi32|shell32|shlwapi|ole32|oleaut32|ws2_32|bcrypt|crypt32|comdlg32|version|winmm|imm32|setupapi|rpcrt4|sechost|combase|psapi|userenv|dbghelp|iphlpapi)\.dll$/i;
+
+/**
+ * Fails if anything in `folder` links something other than its own files and the
+ * system runtimes, so the folder runs on a clean machine.
+ */
+const checkLinkage = async (platform, folder) => {
+  const names = await readdir(folder);
+  if (platform === 'win32') {
+    const own = new Set(names.map((n) => n.toLowerCase()));
+    for (const name of names.filter((n) => /\.(dll|exe)$/i.test(n))) {
+      for (const dll of peImports(join(folder, name))) {
+        if (own.has(dll.toLowerCase()) || WINDOWS_SYSTEM_DLL.test(dll)) continue;
+        fail(`${name} imports ${dll}, which is neither in its folder nor a system DLL`);
+      }
+    }
+  } else if (platform === 'linux') {
     const system =
       /^(libc|libm|libstdc\+\+|libgcc_s|libdl|librt|libpthread|ld-linux[^/]*)\.so|^linux-vdso/;
-    for (const line of r.stdout
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)) {
-      const name = line.split(/\s+/)[0];
-      const path = line.match(/=> (\S+)/)?.[1];
-      if (path?.startsWith(`${folder}/`) || system.test(basename(path ?? name))) continue;
-      fail(`whisper-cli depends on something outside its folder: ${line}`);
+    for (const name of names.filter((n) => n === 'whisper-cli' || /\.so(\.\d+)*$/.test(n))) {
+      const r = spawnSync('ldd', [join(folder, name)], { encoding: 'utf8' });
+      if (r.status !== 0) fail(`ldd ${name} failed: ${r.stderr}`);
+      for (const line of r.stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)) {
+        const lib = line.split(/\s+/)[0];
+        const path = line.match(/=> (\S+)/)?.[1];
+        if (path?.startsWith(`${folder}/`) || system.test(basename(path ?? lib))) continue;
+        fail(`${name} depends on something outside its folder: ${line}`);
+      }
     }
   } else if (platform === 'darwin') {
-    const r = spawnSync('otool', ['-L', exe], { encoding: 'utf8' });
+    const r = spawnSync('otool', ['-L', join(folder, 'whisper-cli')], { encoding: 'utf8' });
     if (r.status !== 0) fail(`otool failed: ${r.stderr}`);
     for (const line of r.stdout
       .split('\n')
@@ -266,15 +320,25 @@ const main = async () => {
       const staging = join(work, 'out');
       await mkdir(staging);
       await copyFile(cli, join(staging, exeName));
-      for (const lib of libs) await copyFile(lib, join(staging, basename(lib)));
-      checkLinkage(platform, join(staging, exeName));
+      // Copy each real file once. Linux names one file `.so`, `.so.0` and `.so.0.x.y` through
+      // symlinks; the one loaders ask for is the `.so.N` (SONAME) name.
+      const byReal = new Map();
+      for (const lib of libs) {
+        const real = await realpath(lib);
+        byReal.set(real, [...(byReal.get(real) ?? []), basename(lib)]);
+      }
+      for (const [real, names] of byReal) {
+        const name = names.find((n) => /\.so\.\d+$/.test(n)) ?? basename(real);
+        await copyFile(real, join(staging, name));
+      }
+      await checkLinkage(platform, staging);
 
       await rm(OUT_DIR, { recursive: true, force: true });
       await mkdir(OUT_DIR, { recursive: true });
       for (const f of await readdir(staging)) await copyFile(join(staging, f), join(OUT_DIR, f));
       if (platform !== 'win32') run('chmod', ['755', exe]);
       await writeFile(STAMP, `${stamp}\n`);
-      console.log(`fetch-whisper-sidecar: wrote ${OUT_DIR} (${libs.length} libraries)`);
+      console.log(`fetch-whisper-sidecar: wrote ${OUT_DIR} (${byReal.size} libraries)`);
     }
 
     if (smoke) {
