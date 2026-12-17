@@ -68,6 +68,9 @@ vi.mock('@xterm/xterm', () => ({
       h.terms.push(this);
     }
     loadAddon() {}
+    registerLinkProvider() {
+      return { dispose() {} };
+    }
     open() {}
     focus() {}
     reset() {

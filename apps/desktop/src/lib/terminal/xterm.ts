@@ -3,6 +3,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { terminalLook } from '#lib/components/chat/shell-theme.js';
+import type { FileRef } from '#lib/files/links.js';
+import { openExternal } from '#lib/native.js';
+import { linkHint, linkOf, linkProvider, type LinkSettings, type TerminalLink } from './links.js';
 
 /**
  * A full reset (ESC c) sent through `write`. xterm only queues what is
@@ -26,6 +29,14 @@ export type TerminalOptions = {
   disableStdin?: boolean;
   /** After each write is drawn. */
   onDrawn?(): void;
+  /**
+   * The output's links (terminal/links.ts), underlined under the pointer: web
+   * addresses open in the browser, paths with `openFile`.
+   */
+  links: {
+    settings(): LinkSettings;
+    openFile(ref: FileRef): void;
+  };
 };
 
 export type TerminalHandle = {
@@ -49,16 +60,40 @@ export type TerminalHandle = {
  */
 export const createTerminal = (el: HTMLElement, o: TerminalOptions): TerminalHandle => {
   const fixed = o.size !== undefined;
+
+  const open = (l: TerminalLink): void => {
+    if (l.kind === 'url') void openExternal(l.url).catch(() => {});
+    else o.links.openFile(l.ref);
+  };
+  /** The link under the pointer says what it opens (a tooltip). */
+  const hover = (l: TerminalLink | null): void => {
+    if (l) el.title = linkHint(l);
+    else el.removeAttribute('title');
+  };
+  /** An OSC 8 hyperlink: opened like a found link, never by the webview (R23). */
+  const hyperlink = (uri: string): TerminalLink | null => linkOf(uri, o.links.settings());
+
   const term = new Terminal({
     cols: o.size?.cols ?? 80,
     rows: o.size?.rows ?? 24,
     ...(o.scrollback !== undefined ? { scrollback: o.scrollback } : {}),
     disableStdin: o.disableStdin ?? false,
     convertEol: false,
+    linkHandler: {
+      // file:// ones too: `linkOf` takes only http(s) and the folder's files.
+      allowNonHttpProtocols: true,
+      activate: (e, uri) => {
+        const l = hyperlink(uri);
+        if (l && (e.button === 0 || e.button === 1)) open(l);
+      },
+      hover: (_e, uri) => hover(hyperlink(uri)),
+      leave: () => hover(null),
+    },
     ...terminalLook(),
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  term.registerLinkProvider(linkProvider(term, o.links.settings, { open, hover }));
   term.open(el);
 
   /**

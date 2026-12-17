@@ -25,6 +25,9 @@ export class FakeTerminal {
     terms.push(this);
   }
   loadAddon(): void {}
+  registerLinkProvider(): { dispose: () => void } {
+    return { dispose: () => {} };
+  }
   open(): void {}
   focus(): void {
     this.focused = true;

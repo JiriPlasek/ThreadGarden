@@ -2,6 +2,7 @@
   import type { ShellRun } from '@threadgarden/protocol';
   import type { Terminal } from '@xterm/xterm';
   import { onMount, untrack } from 'svelte';
+  import { projectPath } from '#lib/files/links.js';
   import type { ShellOutput } from '#lib/state/shell-output.js';
   import { createTerminal, type TerminalHandle } from '#lib/terminal/xterm.js';
   import {
@@ -10,6 +11,7 @@
     shellFooter,
     shellTitle,
   } from '../shell-format';
+  import { chatFiles } from '../files-context';
 
   /**
    * A `!` command's live terminal in the chat: title, Stop, an xterm terminal
@@ -23,6 +25,8 @@
     output,
     machineName,
     home,
+    local,
+    hardWraps,
     autofocus = false,
     onInput,
     onResize,
@@ -32,6 +36,10 @@
     output: ShellOutput;
     machineName: string;
     home: string;
+    /** The machine's localhost is this device's: its addresses in the output are links. */
+    local: boolean;
+    /** Its output comes wrapped with line breaks (a Windows machine): see `LinkSettings`. */
+    hardWraps: boolean;
     autofocus?: boolean;
     onInput: (data: string) => void;
     onResize: (size: { cols: number; rows: number }) => void;
@@ -41,7 +49,11 @@
   let host = $state<HTMLDivElement | null>(null);
   let term = $state.raw<TerminalHandle | null>(null);
   let stopAsked = $state(false);
+  /** Why the last path clicked in the output didn't open. */
+  let note = $state<string | null>(null);
   let focused = false;
+  /** The chat's files: paths in the output open them. */
+  const files = chatFiles();
   let now = $state(Date.now());
 
   const running = $derived(run.state === 'running');
@@ -89,6 +101,19 @@
       // Tells the service how big the terminal is here (same size twice is skipped).
       onResize,
       onDrawn: () => measure(h.term),
+      links: {
+        settings: () => ({
+          localhost: local,
+          files: files?.available
+            ? { cwd: files.cwd, base: projectPath(run.cwd, files.cwd) ?? '' }
+            : null,
+          hardWraps,
+        }),
+        openFile: (ref) => {
+          note = null;
+          void files?.open({ kind: 'file', ...ref }).then((n) => (note = n));
+        },
+      },
     });
     term = h;
     if (autofocus) {
@@ -194,5 +219,8 @@
     class="overflow-x-auto overflow-y-hidden p-1"
     style:height="{usedRows * lineHeight + 8}px"
   ></div>
+  {#if note}
+    <div class="text-destructive border-t px-2 py-1" role="alert">{note}</div>
+  {/if}
   <div class="text-muted-foreground border-t px-2 py-1 tabular-nums">{footer}</div>
 </div>

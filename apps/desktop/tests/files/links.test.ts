@@ -35,6 +35,8 @@ describe('paths in prose (Claude text and tool output)', () => {
     ['mentioned @src/a.ts here', 'src/a.ts'],
     ['src/types.d.ts', 'src/types.d.ts'],
     ['.github/workflows/ci.yml', '.github/workflows/ci.yml'],
+    ['src/a.ts(12,5): error TS2322', 'src/a.ts:12'],
+    ['Program.cs(7): warning', 'Program.cs:7'],
   ])('links %j as %s', (text, label) => {
     expect(found(text)).toEqual([label]);
   });
@@ -71,6 +73,14 @@ describe('paths in prose (Claude text and tool output)', () => {
 
   it('takes only relative paths when the folder is unknown', () => {
     expect(found('src/a.ts and /home/u/proj/b.ts', '')).toEqual(['src/a.ts']);
+  });
+  it("takes relative paths from a subfolder (a process's), as written from the folder the fallback", () => {
+    expect(findFileRefs('src/a.ts:3', CWD, 'apps/web').map((r) => r.ref)).toEqual([
+      { path: 'apps/web/src/a.ts', line: 3, fallback: 'src/a.ts' },
+    ]);
+    expect(
+      findFileRefs('../lib/b.ts /home/u/proj/c.ts', CWD, 'apps/web').map((r) => r.ref),
+    ).toEqual([{ path: 'apps/lib/b.ts' }, { path: 'c.ts' }]);
   });
 });
 
