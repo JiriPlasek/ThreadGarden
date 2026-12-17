@@ -3326,18 +3326,32 @@ the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
 - **Navigation guard** (`navigation.rs`). The main webview may only show the app's
   own origin (and the dev server under `tauri dev`); any other top-level
   navigation is refused.
-- **ChatGPT** (`chatgpt.rs`). The desktop tab opens the public ChatGPT website
-  in the default browser or a dedicated `chatgpt-web` window with its own
-  sign-in. Only that window can navigate to the listed HTTPS hosts: ChatGPT,
-  OpenAI sign-in, and the exact Google, Microsoft and Apple sign-in hosts
-  (no port, no user name or password). A refused `http(s)` page and every new
-  window open in the default browser instead (the window's own check opens it,
-  so the navigation guard never opens it a second time); other schemes are
-  dropped. Signing in through the browser does not sign in the window, whose
-  cookies live in their own data folder. It has no Threadgarden capabilities.
-  Desktop commands and file drop tracking are restricted to the main window.
-  The website handles chat history and plan limits. The previous API client's
-  IndexedDB history stays local and its keychain entry can only be removed.
+- **ChatGPT** (`chatgpt.rs`). On Windows and macOS, the desktop tab hosts
+  chatgpt.com in a separate `chatgpt-web` child webview of the main window.
+  Only Windows and macOS enable Tauri's `unstable` feature. Linux keeps
+  a separate window because the pinned runtime packs WebKitGTK children
+  vertically and ignores their positions. **Open in browser** is available
+  on all three platforms.
+  The site keeps the same private data directory (on macOS, data store
+  identifier) as the earlier window. The browser has a separate sign-in.
+  - The child sits above the app's HTML. `components/chatgpt/embed.ts`
+    measures a placeholder in logical pixels and serializes changes across
+    tab moves. It hides the child for hidden groups, unmounts and open
+    dialogs. Floating menus, tooltips and notices hide the child only when
+    their rectangles overlap the placeholder. Window events refresh
+    the bounds on minimize, restore and scale changes. Hiding keeps the
+    current page alive. A collapsed section below the site holds local API
+    history and key removal controls.
+  - Only this webview may navigate to the listed HTTPS hosts for ChatGPT,
+    OpenAI sign-in and Google, Microsoft and Apple sign-in (no non-default
+    port or credentials). Its navigation handler opens refused HTTP(S) pages
+    and new windows in the default browser. Other schemes are dropped.
+    The main navigation guard remains in force. Desktop capabilities,
+    commands and dropped image paths are restricted to the `main` webview,
+    since granting the whole window would also grant its children.
+  - The website handles chat history and plan limits. The previous API
+    client's IndexedDB history stays local and its keychain entry can only
+    be removed.
 - **Links** open in the system browser through the opener plugin, whose
   capability allows only `http://` and `https://` URLs.
 - **Dropped files.** The webview receives dropped files only as paths. Image

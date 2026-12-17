@@ -81,7 +81,29 @@ export const stopService = async (o: { quit?: boolean } = {}): Promise<void> => 
   if (desktopTauri) await invoke('service_stop', { quit: o.quit === true });
 };
 
+export type ChatGPTBounds = Pick<DOMRect, 'x' | 'y' | 'width' | 'height'>;
+
 export const chatgpt = {
+  // The mock build can exercise the native layout with an injected IPC stub.
+  canEmbed: () =>
+    desktopTauri
+      ? !/^linux/i.test(import.meta.env.TAURI_ENV_PLATFORM ?? navigator.platform)
+      : !isPhone &&
+        !!import.meta.env.VITE_THREADGARDEN_MOCK_URL &&
+        typeof window !== 'undefined' &&
+        '__TAURI_INTERNALS__' in window,
+  embed: (bounds: ChatGPTBounds | null) => invoke<void>('chatgpt_embed', { bounds }),
+  watchWindow: async (refresh: () => void) => {
+    if (!desktopTauri) return () => {};
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const current = getCurrentWindow();
+    const off = await Promise.all([
+      current.onScaleChanged(refresh),
+      current.onResized(refresh),
+      current.onFocusChanged(refresh),
+    ]);
+    return () => off.forEach((stop) => stop());
+  },
   openWindow: () => invoke<void>('chatgpt_open'),
   openBrowser: () => openExternal('https://chatgpt.com/'),
   clearKey: () => invoke<void>('chatgpt_clear_key'),

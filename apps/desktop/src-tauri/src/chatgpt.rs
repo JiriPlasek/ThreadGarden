@@ -4,14 +4,14 @@ use std::{
     io::{Cursor, Write},
     path::Path,
 };
-use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
+use tauri::{Manager, Url, WebviewUrl, webview::NewWindowResponse};
 use tauri_plugin_dialog::DialogExt;
 
 pub(crate) const LABEL: &str = "chatgpt-web";
 const HOME: &str = "https://chatgpt.com/";
 
 /// ChatGPT, OpenAI's sign-in, and the Google, Microsoft and Apple sign-in pages
-/// that "Continue with …" sends the window to. Exact hosts only.
+/// that "Continue with …" sends the view to. Exact hosts only.
 const HOSTS: &[&str] = &[
     "chatgpt.com",
     "auth.openai.com",
@@ -34,7 +34,7 @@ pub(crate) fn allows(url: &Url) -> bool {
         && url.host_str().is_some_and(|host| HOSTS.contains(&host))
 }
 
-/// The window's own navigation check. Tauri runs it before the navigation-guard
+/// The view's own navigation check. Tauri runs it before the navigation-guard
 /// plugin and skips the plugin when it refuses, so a refused page opens once.
 /// Instead of a blank page, a refused web page opens in the default browser.
 fn navigate(url: &Url, open: impl FnOnce(&Url)) -> bool {
@@ -45,16 +45,16 @@ fn navigate(url: &Url, open: impl FnOnce(&Url)) -> bool {
     false
 }
 
-/// Hands an `http(s)` page to `open`; no other scheme leaves the window. The log
+/// Hands an `http(s)` page to `open`; no other scheme leaves the view. The log
 /// names the host only: sign-in addresses can carry codes.
 fn open_elsewhere(url: &Url, open: impl FnOnce(&Url)) {
     let host = url.host_str().unwrap_or("");
     if matches!(url.scheme(), "http" | "https") {
-        eprintln!("Threadgarden: opening {host} from the ChatGPT window in the browser");
+        eprintln!("Threadgarden: opening {host} from the ChatGPT view in the browser");
         open(url);
     } else {
         eprintln!(
-            "Threadgarden: blocked a {} link in the ChatGPT window",
+            "Threadgarden: blocked a {} link in the ChatGPT view",
             url.scheme()
         );
     }
@@ -62,10 +62,22 @@ fn open_elsewhere(url: &Url, open: impl FnOnce(&Url)) {
 
 fn open_in_browser(url: &Url) {
     if tauri_plugin_opener::open_url(url.as_str(), None::<&str>).is_err() {
-        eprintln!("Threadgarden: could not open the browser from the ChatGPT window");
+        eprintln!("Threadgarden: could not open the browser from the ChatGPT view");
     }
 }
 
+fn new_window(url: Url, _: tauri::webview::NewWindowFeatures) -> NewWindowResponse<tauri::Wry> {
+    open_elsewhere(&url, open_in_browser);
+    NewWindowResponse::Deny
+}
+
+#[cfg(not(target_os = "macos"))]
+fn profile(app: &tauri::AppHandle) -> tauri::Result<std::path::PathBuf> {
+    Ok(app.path().app_local_data_dir()?.join(LABEL))
+}
+
+// WebKitGTK packs child views into a vertical box and ignores their bounds.
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub(crate) async fn chatgpt_open(app: tauri::AppHandle) -> Result<(), String> {
     const ERROR: &str = "Could not open the ChatGPT window.";
@@ -75,26 +87,90 @@ pub(crate) async fn chatgpt_open(app: tauri::AppHandle) -> Result<(), String> {
         return window.set_focus().map_err(|_| ERROR.into());
     }
     let url = Url::parse(HOME).map_err(|_| ERROR)?;
-    let builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url))
+    tauri::WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url))
         .title("ChatGPT")
         .inner_size(1080., 800.)
         .min_inner_size(400., 420.)
         .disable_drag_drop_handler()
         .on_navigation(|url| navigate(url, open_in_browser))
-        .on_new_window(|url, _| {
-            open_elsewhere(&url, open_in_browser);
-            NewWindowResponse::Deny
-        });
+        .on_new_window(new_window)
+        .data_directory(profile(&app).map_err(|_| ERROR)?)
+        .build()
+        .map_err(|_| ERROR)?;
+    Ok(())
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+#[derive(serde::Deserialize, Clone, Copy)]
+pub(crate) struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+impl Bounds {
+    fn rect(self) -> Option<tauri::Rect> {
+        let Self {
+            x,
+            y,
+            width,
+            height,
+        } = self;
+        if x < 0.
+            || y < 0.
+            || width < 1.
+            || height < 1.
+            || !(x + width).is_finite()
+            || !(y + height).is_finite()
+        {
+            return None;
+        }
+        Some(tauri::Rect {
+            position: tauri::LogicalPosition::new(x, y).into(),
+            size: tauri::LogicalSize::new(width, height).into(),
+        })
+    }
+}
+
+/// A missing rectangle hides the view without losing the page or its sign-in.
+/// Creating WebView2 must run from an async command.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub(crate) async fn chatgpt_embed(
+    app: tauri::AppHandle,
+    bounds: Option<Bounds>,
+) -> Result<(), String> {
+    const ERROR: &str = "Could not display ChatGPT.";
+    let window = app.get_window("main").ok_or(ERROR)?;
+    let view = app.get_webview(LABEL);
+    let Some(rect) = bounds
+        .and_then(Bounds::rect)
+        .filter(|_| !window.is_minimized().unwrap_or(true))
+    else {
+        if let Some(view) = view {
+            view.hide().map_err(|_| ERROR)?;
+        }
+        return Ok(());
+    };
+    if let Some(view) = view {
+        view.set_bounds(rect).map_err(|_| ERROR)?;
+        return view.show().map_err(|_| ERROR.into());
+    }
+    let url = Url::parse(HOME).map_err(|_| ERROR)?;
+    let builder = tauri::WebviewBuilder::new(LABEL, WebviewUrl::External(url))
+        .focused(false)
+        .disable_drag_drop_handler()
+        .on_navigation(|url| navigate(url, open_in_browser))
+        .on_new_window(new_window);
     #[cfg(target_os = "macos")]
     let builder = builder.data_store_identifier(*b"tg-chatgpt-web01");
     #[cfg(not(target_os = "macos"))]
-    let builder = builder.data_directory(
-        app.path()
-            .app_local_data_dir()
-            .map_err(|_| ERROR)?
-            .join(LABEL),
-    );
-    builder.build().map_err(|_| ERROR)?;
+    let builder = builder.data_directory(profile(&app).map_err(|_| ERROR)?);
+    window
+        .add_child(builder, rect.position, rect.size)
+        .map_err(|_| ERROR)?;
     Ok(())
 }
 
@@ -201,6 +277,70 @@ fn save_png(path: &Path, bytes: &[u8], home: &Path, config: Option<&Path>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_main_webview_can_use_desktop_commands_and_capabilities() {
+        use serde_json::{Value, json};
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = config["app"]["windows"][0]["label"].as_str().unwrap();
+        assert!(crate::can_invoke(main));
+        assert!(!crate::can_invoke(LABEL));
+        assert!(config["app"]["security"]["capabilities"].is_null());
+        let mut desktop = false;
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities")).unwrap()
+        {
+            let path = file.unwrap().path();
+            let capability: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert!(capability["remote"].is_null());
+            if capability["platforms"] != json!(["android"]) {
+                // A window grant would include every child regardless of webview grants.
+                assert!(capability["windows"].is_null());
+                assert_eq!(capability["webviews"], json!([main]));
+                desktop = true;
+            }
+        }
+        assert!(desktop);
+    }
+
+    #[test]
+    fn child_uses_logical_bounds_and_hides_for_empty_or_invalid_areas() {
+        let bounds = Bounds {
+            x: 12.5,
+            y: 80.,
+            width: 400.,
+            height: 320.,
+        };
+        let rect = bounds.rect().unwrap();
+        assert_eq!(
+            rect.position.to_physical::<i32>(2.),
+            tauri::PhysicalPosition::new(25, 160)
+        );
+        assert_eq!(
+            rect.size.to_physical::<u32>(2.),
+            tauri::PhysicalSize::new(800, 640)
+        );
+        for invalid in [
+            Bounds {
+                width: 0.,
+                ..bounds
+            },
+            Bounds {
+                height: -1.,
+                ..bounds
+            },
+            Bounds { x: -1., ..bounds },
+            Bounds {
+                y: f64::NAN,
+                ..bounds
+            },
+            Bounds {
+                width: f64::INFINITY,
+                ..bounds
+            },
+        ] {
+            assert!(invalid.rect().is_none());
+        }
+    }
 
     #[test]
     fn saves_only_png_outside_claude_configuration() {

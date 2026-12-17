@@ -29,7 +29,11 @@ static QUIT_HEARD: AtomicU64 = AtomicU64::new(0);
 /// quits at once.
 pub fn ask_to_quit<R: Runtime>(app: &AppHandle<R>) {
     let id = QUIT_ASKED.fetch_add(1, Ordering::SeqCst) + 1;
-    if app.get_webview_window("main").is_none() || app.emit(EVENT_QUIT, id).is_err() {
+    #[cfg(target_os = "linux")]
+    let main = app.get_webview_window("main");
+    #[cfg(not(target_os = "linux"))]
+    let main = app.get_webview("main");
+    if main.is_none() || app.emit(EVENT_QUIT, id).is_err() {
         app.exit(0);
         return;
     }
@@ -59,7 +63,11 @@ fn heard(id: u64) -> bool {
 }
 
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
+    #[cfg(target_os = "linux")]
+    let main = app.get_webview_window("main");
+    #[cfg(not(target_os = "linux"))]
+    let main = app.get_window("main");
+    if let Some(window) = main {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
