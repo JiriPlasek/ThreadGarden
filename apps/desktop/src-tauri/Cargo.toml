@@ -1,6 +1,6 @@
 [package]
 name = "threadgarden"
-version = "0.19.2"
+version = "0.19.3"
 description = "Threadgarden desktop shell"
 edition = "2024"
 rust-version = "1.90"
