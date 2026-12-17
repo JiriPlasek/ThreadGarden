@@ -48,7 +48,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -315,7 +315,10 @@ const main = async () => {
         'Release',
         '--target',
         'whisper-cli',
+        // A bare `--parallel` is an unbounded `make -j` with Makefiles: one
+        // compiler per CPU-variant source at once starved a 2-core CI runner.
         '--parallel',
+        String(availableParallelism()),
       ]);
 
       // Multi-config generators (Visual Studio) nest the output in `Release/`.
