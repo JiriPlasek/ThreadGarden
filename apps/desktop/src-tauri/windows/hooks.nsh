@@ -5,8 +5,9 @@
 ; where the hooks are inserted.
 ;
 ; The installer replaces threadgarden-node.exe, the bundled Node that runs the
-; service. The app starts the service detached, so it outlives the app (and the
-; template's own check, which only closes the app), and a running service keeps
+; service (and whisper\whisper-cli.exe, the dictation engine, which runs only
+; while a recording is transcribed). The app starts the service detached, so it
+; outlives the app (and the template's own check, which only closes the app), and a running service keeps
 ; its exe locked: setup.exe run by hand failed with "Error writing to file".
 ; The self-update avoids this by stopping the service (service.shutdown with
 ; stopAll, then waiting for its pid) before it starts setup.exe; an installer
@@ -22,6 +23,7 @@
 ; template's check would.
 
 !define TG_SERVICE_EXE "threadgarden-node.exe"
+!define TG_WHISPER_EXE "whisper-cli.exe"
 !define TG_RUNNING "${PRODUCTNAME} is running.$\n$\nClick OK to close it and stop its service. Chats running on this PC stop; you can resume them afterwards."
 !define TG_CANCELLED "${PRODUCTNAME} is running. Quit it from the tray, then try again."
 !define TG_NOT_STOPPED "Couldn't stop ${PRODUCTNAME}. Quit it from the tray (or end ${TG_SERVICE_EXE} in Task Manager), then try again."
@@ -34,6 +36,7 @@
   ${If} $R0 != ""
     !insertmacro RestartManager_RegisterFile $R0 "$INSTDIR\${MAINBINARYNAME}.exe"
     !insertmacro RestartManager_RegisterFile $R0 "$INSTDIR\${TG_SERVICE_EXE}"
+    !insertmacro RestartManager_RegisterFile $R0 "$INSTDIR\whisper\${TG_WHISPER_EXE}"
     System::Call 'RSTRTMGR::RmGetList(p R0, *i .r1, *i .r2, p 0, *i .r3) i .r0'
     ; ERROR_SUCCESS: none of them runs; ERROR_MORE_DATA: some do.
     ${If} $0 = ${ERROR_MORE_DATA}

@@ -121,3 +121,7 @@ check in the pull request or release notes.
 - [ ] A draft typed in a chat survives quitting and relaunching Threadgarden.
 - [ ] Uninstall Threadgarden and delete its data dir: Claude Code in a terminal
       still lists and resumes every session as before.
+- [ ] Dictation from a fresh profile: click the mic, download the model and
+      dictate a sentence; the text lands in the draft (Windows installer,
+      macOS, Linux AppImage, deb and rpm). `whisper/whisper-cli` is in the
+      installed app and is executable.

@@ -134,9 +134,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: actions/cache@v4
         with:
-          path: apps/desktop/src-tauri/binaries
+          path: apps/desktop/src-tauri/binaries/threadgarden-node-*
           key: node-sidecar-${{ matrix.target }}-${{ hashFiles('scripts/fetch-node-sidecar.mjs') }}
       - run: node scripts/fetch-node-sidecar.mjs --target ${{ matrix.target }}
+      # The whisper.cpp engine for dictation, built from source (pinned in the script).
+      - uses: actions/cache@v4
+        with:
+          path: |
+            apps/desktop/src-tauri/binaries/whisper
+            apps/desktop/src-tauri/binaries/whisper.stamp
+          key: whisper-${{ matrix.target }}-${{ hashFiles('scripts/fetch-whisper-sidecar.mjs') }}
+      - run: node scripts/fetch-whisper-sidecar.mjs --target ${{ matrix.target }} --smoke
       - name: The draft to upload to
         run: test -n "${{ needs.draft.outputs.release_id }}" || { echo "::error::No draft release id"; exit 1; }
       # The service the bundle packages (the same build its beforeBuildCommand makes, which the
