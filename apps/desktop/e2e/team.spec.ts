@@ -120,6 +120,8 @@ test('New chat starts a Claude + Codex team with its settings', async ({ page })
     await first.fill('Check the workspace together.');
     await first.press('Enter');
     await expect(dialog).toBeHidden();
+    lead = (await page.getByRole('tab', { selected: true }).getAttribute('data-tab')) ?? undefined;
+    expect(lead).toBeTruthy();
     await expect(
       page.getByText('Claude completed its team turn.', { exact: true }).last(),
     ).toBeVisible();
@@ -129,11 +131,6 @@ test('New chat starts a Claude + Codex team with its settings', async ({ page })
     const team = page.getByRole('region', { name: 'Agent team' });
     await expect(team.getByRole('combobox', { name: 'Team' })).toHaveValue('both');
     await expect(page.getByText(/\[Threadgarden team ·/)).toHaveCount(0);
-    const { items } = await serviceCall<{ items: { sessionId: string; title: string }[] }>(
-      'sessions.list',
-      { place: { kind: 'all' }, limit: 50 },
-    );
-    lead = items.find((i) => i.title.startsWith('Check the workspace'))?.sessionId;
   } finally {
     if (lead) {
       await serviceCall('chat.teamStop', { sessionId: lead });
