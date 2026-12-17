@@ -3,7 +3,11 @@
  * passed, for the tick on each bar of the Usage dialog, and where the weekly
  * window is heading, for its graph. Pure; the clock is passed in.
  */
-import type { UsageSample, UsageWindow } from '@threadgarden/protocol';
+import {
+  USAGE_HISTORY_HEARTBEAT_MS,
+  type UsageSample,
+  type UsageWindow,
+} from '@threadgarden/protocol';
 import { atTimeText, percentText } from '../format/usage';
 import { hasReset, windowSpan, windowStatus } from '../state/usage.svelte';
 
@@ -21,25 +25,6 @@ export const elapsedShare = (w: UsageWindow, now: number): number | undefined =>
   const span = windowSpan(w.key);
   if (span === undefined || w.resetsAt === undefined || w.resetsAt <= now) return undefined;
   return Math.min(1, Math.max(0, 1 - (w.resetsAt - now) / span));
-};
-
-/**
- * The use at time `t` of a window that started at `start`: 0 at its start,
- * else the last reading at or before `t` (readings from before the start
- * don't count); unknown when there is none.
- */
-export const useAt = (
-  history: readonly UsageSample[],
-  start: number,
-  t: number,
-): number | undefined => {
-  if (t <= start) return 0;
-  let last: UsageSample | undefined;
-  for (const s of history) {
-    if (s.at < start || s.at > t) continue;
-    if (!last || s.at >= last.at) last = s;
-  }
-  return last?.utilization;
 };
 
 /**
@@ -62,6 +47,40 @@ export type Projection =
   | { kind: 'idle' }
   | { kind: 'unknown' };
 
+/**
+ * Readings this far apart were not watched in between: the service records one
+ * at least every `USAGE_HISTORY_HEARTBEAT_MS` while it reads.
+ */
+const UNWATCHED_MS = 1.5 * USAGE_HISTORY_HEARTBEAT_MS;
+
+/**
+ * The use `RECENT_MS` ago, when it is known: the last reading at or before then
+ * (0 at the window's start). Unknown when nothing has been seen since then, or
+ * when the use changed between that reading and the next across a gap nobody
+ * watched (say on claude.ai overnight): the change may be older.
+ */
+const recentBaseline = (
+  w: UsageWindow,
+  used: number,
+  start: number,
+  now: number,
+): number | undefined => {
+  const from = now - RECENT_MS;
+  if (w.observedAt <= from) return undefined;
+  if (from <= start) return 0;
+  const points: UsageSample[] = [
+    { at: start, utilization: 0 },
+    ...(w.history ?? []).filter((s) => s.at > start && s.at < w.observedAt),
+    { at: w.observedAt, utilization: used },
+  ];
+  let i = 0;
+  while (points[i + 1]!.at <= from) i++;
+  const before = points[i]!;
+  const after = points[i + 1]!;
+  const unwatched = after.at - before.at > UNWATCHED_MS;
+  return unwatched && after.utilization !== before.utilization ? undefined : before.utilization;
+};
+
 /** Use going on at `rate` (percent per ms) from `used` now until the reset. */
 const project = (used: number, rate: number, now: number, resetsAt: number): Projection => {
   if (rate <= 0) return { kind: 'idle' };
@@ -74,7 +93,8 @@ const project = (used: number, rate: number, now: number, resetsAt: number): Pro
 /**
  * The weekly window's two predictions: at the whole window's average rate
  * (not known in its first `RECENT_MS`, when a few minutes' use would
- * extrapolate to an alarm), and at the rate of the last `RECENT_MS`. None for
+ * extrapolate to an alarm), and at the rate of the last `RECENT_MS`
+ * (`recentBaseline`). None for
  * other windows, once the window has reset, or once its limit is reached.
  */
 export const weeklyForecast = (
@@ -89,7 +109,7 @@ export const weeklyForecast = (
   const elapsed = now - start;
   const week: Projection =
     elapsed < RECENT_MS ? { kind: 'unknown' } : project(used, used / elapsed, now, w.resetsAt);
-  const then = useAt(w.history ?? [], start, now - RECENT_MS);
+  const then = recentBaseline(w, used, start, now);
   const recent: Projection =
     then === undefined
       ? { kind: 'unknown' }

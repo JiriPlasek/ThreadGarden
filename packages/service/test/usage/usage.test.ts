@@ -1,4 +1,4 @@
-import type { UsageState } from '@threadgarden/protocol';
+import { USAGE_HISTORY_HEARTBEAT_MS, type UsageState } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../../src/history/db.js';
 import {
@@ -205,6 +205,17 @@ describe('mergeWindow history', () => {
     expect(next.history).toEqual([
       { at: T0, utilization: 19 },
       { at: T0 + 3_600_000, utilization: 21 },
+    ]);
+  });
+
+  it('an unchanged reading is still recorded an hour after the last, so watched hours show', () => {
+    const first = mergeWindow(undefined, week(19, T0));
+    const soon = mergeWindow(first, week(19, T0 + USAGE_HISTORY_HEARTBEAT_MS - 1));
+    expect(soon.history).toHaveLength(1);
+    const hour = mergeWindow(soon, week(19, T0 + USAGE_HISTORY_HEARTBEAT_MS));
+    expect(hour.history).toEqual([
+      { at: T0, utilization: 19 },
+      { at: T0 + USAGE_HISTORY_HEARTBEAT_MS, utilization: 19 },
     ]);
   });
 

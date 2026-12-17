@@ -2,6 +2,13 @@ import { z } from 'zod';
 
 // ── v1.3 B: usage limits and scheduled sends ─────────────────────────────────
 
+/**
+ * While the service reads a window's use (every few minutes while a chat
+ * runs), it records a reading at least this often, changed or not
+ * (`UsageWindow.history`): readings further apart were not watched in between.
+ */
+export const USAGE_HISTORY_HEARTBEAT_MS = 3_600_000;
+
 /** How much of a window was used at one moment (epoch ms, whole percent). */
 export const UsageSampleSchema = z.object({ at: z.number(), utilization: z.number() });
 export type UsageSample = z.infer<typeof UsageSampleSchema>;

@@ -5,7 +5,6 @@ import {
   WEEK_MS,
   elapsedShare,
   projectionText,
-  useAt,
   weekSeries,
   weeklyForecast,
 } from '../../src/lib/usage/pace';
@@ -27,7 +26,11 @@ const week = (over: Partial<UsageWindow> = {}): UsageWindow => ({
 const HISTORY = [
   { at: now - 60 * H, utilization: 5 },
   { at: now - 10 * H, utilization: 17 },
-  { at: now - H, utilization: 23 },
+  // Watched from here on: an unchanged reading an hour on, then the climb.
+  { at: now - 3.5 * H, utilization: 17 },
+  { at: now - 2.75 * H, utilization: 19 },
+  { at: now - 1.5 * H, utilization: 21 },
+  { at: now - 0.5 * H, utilization: 23 },
 ];
 
 describe('elapsedShare', () => {
@@ -40,19 +43,6 @@ describe('elapsedShare', () => {
     expect(elapsedShare(week({ key: 'codex:x:primary' }), now)).toBeUndefined();
     expect(elapsedShare(week({ resetsAt: undefined }), now)).toBeUndefined();
     expect(elapsedShare(week({ resetsAt: now - 1 }), now)).toBeUndefined();
-  });
-});
-
-describe('useAt', () => {
-  it('is the last reading at or before the time, 0 at the start, unknown before the first', () => {
-    expect(useAt(HISTORY, start, now - 70 * H)).toBeUndefined();
-    expect(useAt(HISTORY, start, now - 60 * H)).toBe(5);
-    expect(useAt(HISTORY, start, now - 3 * H)).toBe(17);
-    expect(useAt(HISTORY, start, start)).toBe(0);
-  });
-
-  it('ignores readings from before the window started', () => {
-    expect(useAt([{ at: start - 1, utilization: 80 }], start, now)).toBeUndefined();
   });
 });
 
@@ -84,6 +74,30 @@ describe('weeklyForecast', () => {
   it('in the first 3 hours of the window, the week pace says nothing yet', () => {
     const f = weeklyForecast(week({ utilization: 1, resetsAt: now + WEEK_MS - 2 * 60_000 }), now)!;
     expect(f.week).toEqual({ kind: 'unknown' });
+  });
+
+  it('use that changed across a gap nobody watched leaves the last 3 hours unknown', () => {
+    const seen = now - 5 * 60_000;
+    const history = [
+      { at: now - 15 * H, utilization: 40 },
+      { at: seen, utilization: 45 },
+    ];
+    const f = weeklyForecast(week({ utilization: 45, observedAt: seen, history }), now)!;
+    expect(f.recent).toEqual({ kind: 'unknown' });
+  });
+
+  it('nothing seen in the last 3 hours leaves them unknown, not idle', () => {
+    const history = [{ at: now - 10 * H, utilization: 23 }];
+    const f = weeklyForecast(week({ observedAt: now - 4 * H, history }), now)!;
+    expect(f.recent).toEqual({ kind: 'unknown' });
+  });
+
+  it('a window younger than 3 hours counts all its use as recent', () => {
+    const history = [{ at: now - 0.5 * H, utilization: 6 }];
+    const w = week({ utilization: 6, resetsAt: now + WEEK_MS - 2 * H, history });
+    const recent = weeklyForecast(w, now)!.recent;
+    expect(recent.kind).toBe('limit');
+    expect(recent.kind === 'limit' && Math.abs(recent.at - (now + 47 * H))).toBeLessThan(1000);
   });
 
   it('no use over the last 3 hours is idle', () => {

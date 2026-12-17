@@ -135,7 +135,9 @@ describe('usage meter and dialog', () => {
           history: [
             { at: base - 60 * HOUR, utilization: 5 },
             { at: base - 10 * HOUR, utilization: 17 },
-            { at: base - HOUR, utilization: 23 },
+            { at: base - 3.5 * HOUR, utilization: 17 },
+            { at: base - 2.75 * HOUR, utilization: 19 },
+            { at: base - 0.5 * HOUR, utilization: 23 },
           ],
         };
         return state;

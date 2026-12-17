@@ -256,6 +256,9 @@ const MOCK_WEEKLY_READINGS: [number, number][] = [
   [22, 15],
   [18, 17],
   [14, 20],
+  // Watched for the last few hours (a reading at least hourly), so "Last 3 h" predicts.
+  [4.5, 20],
+  [3.5, 20],
   [2.5, 21],
   [1.5, 22],
   [0.5, 23],

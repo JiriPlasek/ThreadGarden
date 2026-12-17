@@ -15,6 +15,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  USAGE_HISTORY_HEARTBEAT_MS,
   UsageAccountSchema,
   UsageWindowSchema,
   type RefusedChat,
@@ -273,7 +274,9 @@ const sameWindow = (prev: UsageWindow, next: UsageWindow): boolean =>
 
 /**
  * The readings a window keeps after `next`: the known ones while it is the same
- * window, plus `next`'s use in whole percent when that differs from the last.
+ * window, plus `next`'s use in whole percent when that differs from the last,
+ * or when the last is `USAGE_HISTORY_HEARTBEAT_MS` old (the app tells watched
+ * hours from unwatched ones by it).
  */
 const historyAfter = (
   prev: UsageWindow | undefined,
@@ -282,7 +285,9 @@ const historyAfter = (
   const kept = prev && sameWindow(prev, next) ? prev.history : undefined;
   if (!HISTORY_KEYS.has(next.key) || next.utilization === undefined) return kept;
   const utilization = Math.round(next.utilization);
-  if (kept?.at(-1)?.utilization === utilization) return kept;
+  const last = kept?.at(-1);
+  if (last?.utilization === utilization && next.observedAt - last.at < USAGE_HISTORY_HEARTBEAT_MS)
+    return kept;
   return [...(kept ?? []), { at: next.observedAt, utilization }].slice(-HISTORY_MAX);
 };
 
