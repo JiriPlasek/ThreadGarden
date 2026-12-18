@@ -691,11 +691,7 @@
       disabled={switching}
       onclick={switchAgent}
     >
-      <ProviderIcon
-        {codex}
-        decorative
-        class={codex ? 'text-teal-800 dark:text-teal-300' : 'text-orange-800 dark:text-orange-300'}
-      />
+      <ProviderIcon {codex} decorative />
       {waitingToSwitch ? 'Cancel switch' : agent}
       <ArrowRightLeftIcon class="size-3" aria-hidden="true" />
     </button>
