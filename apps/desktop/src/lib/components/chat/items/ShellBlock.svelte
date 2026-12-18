@@ -2,8 +2,8 @@
   import type { ShellRun } from '@threadgarden/protocol';
   import type { Terminal } from '@xterm/xterm';
   import { onMount, untrack } from 'svelte';
-  import { projectPath } from '#lib/files/links.js';
   import type { ShellOutput } from '#lib/state/shell-output.js';
+  import { folderIn } from '#lib/terminal/links.js';
   import { createTerminal, type TerminalHandle } from '#lib/terminal/xterm.js';
   import {
     SHELL_BLOCK_ROWS,
@@ -102,13 +102,16 @@
       onResize,
       onDrawn: () => measure(h.term),
       links: {
-        settings: () => ({
-          localhost: local,
-          files: files?.available
-            ? { cwd: files.cwd, base: projectPath(run.cwd, files.cwd) ?? '' }
-            : null,
-          hardWraps,
-        }),
+        settings: () => {
+          // Run outside the chat's folder, its relative paths aren't the folder's: a same-named
+          // file there would open. Its output has no path links then.
+          const base = files?.available ? folderIn(run.cwd, files.cwd) : null;
+          return {
+            localhost: local,
+            files: files && base !== null ? { cwd: files.cwd, base } : null,
+            hardWraps,
+          };
+        },
         openFile: (ref) => {
           note = null;
           void files?.open({ kind: 'file', ...ref }).then((n) => (note = n));

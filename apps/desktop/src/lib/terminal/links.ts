@@ -1,5 +1,11 @@
 import type { IBufferRange, ILink, ILinkProvider, Terminal } from '@xterm/xterm';
-import { findFileRefs, parseFileRef, refLabel, type FileRef } from '#lib/files/links.js';
+import {
+  findFileRefs,
+  parseFileRef,
+  projectPath,
+  refLabel,
+  type FileRef,
+} from '#lib/files/links.js';
 
 /**
  * Links in a terminal's output (a process's tab, a `!` command's block): web
@@ -25,6 +31,18 @@ export type LinkSettings = {
    * next. A full row (its last cell not blank) is taken as going on.
    */
   hardWraps: boolean;
+};
+
+/**
+ * The folder a command ran in (`dir`, absolute) relative to the chat's
+ * (`cwd`): '' for the chat's itself, null outside it.
+ */
+export const folderIn = (dir: string, cwd: string): string | null => {
+  if (!dir) return null;
+  const sub = projectPath(dir, cwd);
+  if (sub !== null) return sub;
+  // The folder itself has no path of its own; a name in it has.
+  return projectPath(`${dir}/x`, cwd) === 'x' ? '' : null;
 };
 
 /**

@@ -70,6 +70,8 @@
   let stopAsked = $state(false);
   let busy = $state(false);
   let problem = $state<string | null>(null);
+  /** Why the last path clicked in the output didn't open: apart from Stop's and Restart's errors. */
+  let linkNote = $state<string | null>(null);
 
   /** The run's state in words once it ended. */
   const endText = (r: ProcessRun | undefined): string => {
@@ -114,8 +116,8 @@
           hardWraps: machines.get(scope.machineId)?.info?.platform === 'win32',
         }),
         openFile: (ref) => {
-          problem = null;
-          void files?.open({ kind: 'file', ...ref }).then((note) => (problem = note));
+          linkNote = null;
+          void files?.open({ kind: 'file', ...ref }).then((note) => (linkNote = note));
         },
       },
     });
@@ -321,6 +323,11 @@
   {#if problem}
     <div class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
       {problem}
+    </div>
+  {/if}
+  {#if linkNote}
+    <div class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
+      {linkNote}
     </div>
   {/if}
   <EditorMenu onAddToChat={onAddToChat ? addSelection : undefined} onCopy={copySelection}>

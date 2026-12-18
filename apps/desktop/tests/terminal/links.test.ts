@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { refLabel } from '../../src/lib/files/links';
 import {
   findTerminalLinks,
+  folderIn,
   linkOf,
   linkProvider,
   rangeText,
@@ -113,6 +114,18 @@ describe('paths in output', () => {
       kind: 'file',
       ref: { path: 'c/d.ts' },
     });
+  });
+
+  it("knows where a command ran in the chat's folder, or that it ran outside it", () => {
+    expect(folderIn('/home/u/proj', CWD)).toBe('');
+    expect(folderIn('/home/u/proj/', CWD)).toBe('');
+    expect(folderIn('/home/u/proj/apps/web', CWD)).toBe('apps/web');
+    expect(folderIn('/home/u', CWD)).toBeNull();
+    expect(folderIn('/home/u/proj2', CWD)).toBeNull();
+    expect(folderIn('/tmp', CWD)).toBeNull();
+    expect(folderIn('c:\\users\\me\\proj', WIN)).toBe('');
+    expect(folderIn('C:\\Users\\me\\proj\\src', WIN)).toBe('src');
+    expect(folderIn('D:\\proj', WIN)).toBeNull();
   });
 
   it('makes no path links without the files', () => {
