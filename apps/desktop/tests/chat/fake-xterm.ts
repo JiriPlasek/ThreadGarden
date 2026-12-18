@@ -15,7 +15,20 @@ export class FakeTerminal {
   data: ((d: string) => void) | null = null;
   options: Record<string, unknown>;
   element = { clientHeight: 0 };
-  buffer = { active: { length: 0, baseY: 0, getLine: () => undefined } };
+  /** The rows `buffer` reads (a test sets them; `write` doesn't). */
+  lines: string[] = [];
+  buffer = {
+    active: {
+      length: 0,
+      baseY: 0,
+      getLine: (y: number) => {
+        const line = this.lines[y];
+        return line === undefined
+          ? undefined
+          : { translateToString: (_trim?: boolean, from = 0, to?: number) => line.slice(from, to) };
+      },
+    },
+  };
   cols: number;
   rows: number;
   constructor(opts: Record<string, unknown>) {
@@ -25,6 +38,9 @@ export class FakeTerminal {
     terms.push(this);
   }
   loadAddon(): void {}
+  registerLinkProvider(): { dispose: () => void } {
+    return { dispose: () => {} };
+  }
   open(): void {}
   focus(): void {
     this.focused = true;
@@ -48,6 +64,9 @@ export class FakeTerminal {
   }
   getSelection(): string {
     return this.selection;
+  }
+  hasSelection(): boolean {
+    return this.selection !== '';
   }
   dispose(): void {}
 }

@@ -10,6 +10,7 @@
   import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
   import SquareIcon from '@lucide/svelte/icons/square';
   import { onMount, untrack } from 'svelte';
+  import { chatFiles } from '#lib/components/chat/files-context.js';
   import { elapsed } from '#lib/components/chat/format.js';
   import { folderOf } from '#lib/components/chat/shell-format.js';
   import { SNIPPET_MAX_LINES } from '#lib/components/composer/tags.js';
@@ -53,6 +54,8 @@
   } = $props();
 
   const { machines } = useApp();
+  /** The chat's files: paths in the output open them (none outside a chat). */
+  const files = chatFiles();
   const processes = $derived(scope.processes);
   const run = $derived(processes.latest(tab.key));
   const runId = $derived(run?.runId ?? null);
@@ -67,6 +70,8 @@
   let stopAsked = $state(false);
   let busy = $state(false);
   let problem = $state<string | null>(null);
+  /** Why the last path clicked in the output didn't open: apart from Stop's and Restart's errors. */
+  let linkNote = $state<string | null>(null);
 
   /** The run's state in words once it ended. */
   const endText = (r: ProcessRun | undefined): string => {
@@ -102,6 +107,18 @@
       onResize: (s) => {
         const r = untrack(() => run);
         if (r && r.state !== 'ended') processes.resize(r.runId, s).catch(() => {});
+      },
+      links: {
+        // Read on each hover: the machine, the folder and the files' availability can change.
+        settings: () => ({
+          localhost: local,
+          files: files?.available ? { cwd: files.cwd, base: tab.folder } : null,
+          hardWraps: machines.get(scope.machineId)?.info?.platform === 'win32',
+        }),
+        openFile: (ref) => {
+          linkNote = null;
+          void files?.open({ kind: 'file', ...ref }).then((note) => (linkNote = note));
+        },
       },
     });
     term = h;
@@ -306,6 +323,11 @@
   {#if problem}
     <div class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
       {problem}
+    </div>
+  {/if}
+  {#if linkNote}
+    <div class="bg-destructive/10 text-destructive shrink-0 px-3 py-1 text-xs" role="alert">
+      {linkNote}
     </div>
   {/if}
   <EditorMenu onAddToChat={onAddToChat ? addSelection : undefined} onCopy={copySelection}>

@@ -35,6 +35,8 @@ describe('paths in prose (Claude text and tool output)', () => {
     ['mentioned @src/a.ts here', 'src/a.ts'],
     ['src/types.d.ts', 'src/types.d.ts'],
     ['.github/workflows/ci.yml', '.github/workflows/ci.yml'],
+    ['src/a.ts(12,5): error TS2322', 'src/a.ts:12'],
+    ['Program.cs(7): warning', 'Program.cs:7'],
   ])('links %j as %s', (text, label) => {
     expect(found(text)).toEqual([label]);
   });
@@ -52,6 +54,9 @@ describe('paths in prose (Claude text and tool output)', () => {
     ['version numbers', 'v1.2.3 and 1.5/2.0'],
     ['a slash without a file', 'and/or, src/lib/'],
     ['a home path', '~/notes.md'],
+    ['a call', 'call process.exit(1) to stop'],
+    ['calls with numbers', 'Math.max(3) and Math.pow(2,3), then items.splice(0,1).'],
+    ['a call at the end', 'it ends in arr.slice(1)'],
   ])('leaves %s alone', (_what, text) => {
     expect(found(text)).toEqual([]);
   });
@@ -71,6 +76,14 @@ describe('paths in prose (Claude text and tool output)', () => {
 
   it('takes only relative paths when the folder is unknown', () => {
     expect(found('src/a.ts and /home/u/proj/b.ts', '')).toEqual(['src/a.ts']);
+  });
+  it("takes relative paths from a subfolder (a process's), as written from the folder the fallback", () => {
+    expect(findFileRefs('src/a.ts:3', CWD, 'apps/web').map((r) => r.ref)).toEqual([
+      { path: 'apps/web/src/a.ts', line: 3, fallback: 'src/a.ts' },
+    ]);
+    expect(
+      findFileRefs('../lib/b.ts /home/u/proj/c.ts', CWD, 'apps/web').map((r) => r.ref),
+    ).toEqual([{ path: 'apps/lib/b.ts' }, { path: 'c.ts' }]);
   });
 });
 
@@ -144,6 +157,10 @@ describe('a whole path (inline code, a link target)', () => {
     '',
     'items[0].ts',
     '[id].tsx',
+    'console.log(1)',
+    'Math.pow(2,3)',
+    // tsc's form only before its colon, in output.
+    'src/a.ts(12,5)',
   ])('refuses %j', (raw) => {
     expect(parseFileRef(raw, CWD)).toBeNull();
   });
@@ -178,6 +195,10 @@ describe('linkifyHtml', () => {
     expect(links('<p>Open <code>package.json</code></p>')).toEqual([
       { text: 'package.json', ref: 'package.json' },
     ]);
+  });
+
+  it('leaves a call in inline code alone', () => {
+    expect(links('<p>Run <code>console.log(1)</code> or process.exit(1).</p>')).toEqual([]);
   });
 
   it('never links inside code blocks or existing links', () => {

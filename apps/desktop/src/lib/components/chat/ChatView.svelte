@@ -650,6 +650,8 @@
       output: chat.shellOutput,
       machineName,
       home: entry?.info?.home ?? '',
+      local: opensLocally(machines, scope.machineId),
+      hardWraps: entry?.info?.platform === 'win32',
       autofocus: run.state !== 'ended' && (starting || focusRun === runId),
       onInput: (data: string) => quietly(chats.commandInput(runId, data)),
       onResize: (size: { cols: number; rows: number }) => quietly(chats.commandResize(runId, size)),
@@ -1399,7 +1401,13 @@
     }
     const click = ++chatClicks;
     const from = sessionId;
-    const found = await locate(scope.api, sessionId, target.path, supportsFilesResolve(entry));
+    const found = await locate(
+      scope.api,
+      sessionId,
+      target.path,
+      supportsFilesResolve(entry),
+      target.fallback,
+    );
     // A later click, or another chat by now: this answer is stale, so it opens nothing.
     if (click !== chatClicks || from !== sessionId) return null;
     if ('note' in found) return found.note;
