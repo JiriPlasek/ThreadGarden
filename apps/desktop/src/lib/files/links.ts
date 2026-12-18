@@ -1,10 +1,9 @@
 /**
  * Paths in a chat's text that open its files (spec "Claude in Threadgarden",
  * Links): `src/greet.ts`, `src/greet.ts:12`, `src/greet.ts:5-9`,
- * `src/greet.ts#L5-9`, `src/greet.ts(12,5)` (tsc, MSBuild), and absolute
- * paths inside the chat's folder. Only
- * files inside the folder are links; whether one is still there is asked on
- * click.
+ * `src/greet.ts#L5-9`, `src/greet.ts(12,5): error` (tsc, MSBuild), and
+ * absolute paths inside the chat's folder. Only files inside the folder are
+ * links; whether one is still there is asked on click.
  *
  * In prose a path needs a folder (`src/a.ts`) or a line (`README.md:3`), so
  * words like "Node.js" or "e.g." stay text; a whole inline code span or a
@@ -83,7 +82,10 @@ const fileName = (name: string): boolean =>
 /** A part whose brackets pair up, one or two deep: `[slug]`, `[[...slug]]`, `[id].tsx`. */
 const BRACKETS = /^(?:[^[\]]|\[\[[^[\]]*\]\]|\[[^[\]]*\])*$/;
 
-/** `:12`, `:12-14`, `:12:5`, `#L12`, `#L12-14`, `#L12-L14`, `(12)`, `(12,5)` at the end. */
+/**
+ * `:12`, `:12-14`, `:12:5`, `#L12`, `#L12-14`, `#L12-L14`, `(12)`, `(12,5)` at
+ * the end. The last two only in prose, just before a colon (CANDIDATE).
+ */
 const LINES = /(?::(\d+)(?:[-–](\d+))?(?::\d+)?|#L(\d+)(?:-L?(\d+))?|\((\d+)(?:,\d+)?\))$/;
 
 const withLines = (path: string, from?: string, to?: string): FileRef => {
@@ -104,6 +106,8 @@ const toRef = (candidate: string, cwd: string, prose: boolean, base = ''): FileR
   const from = m?.[1] ?? m?.[3] ?? m?.[5];
   const to = m?.[2] ?? m?.[4];
   if (m) raw = raw.slice(0, m.index);
+  // tsc's `(12,5)` is a file only before its `: error`; alone it's a call (`console.log(1)`).
+  if (m?.[5] !== undefined && !prose) return null;
   if (!raw || /\s/.test(raw) || /[<>"|?*`]/.test(raw)) return null;
   if (/^[a-z][a-z\d+.-]*:\/\//i.test(raw) || raw.startsWith('mailto:')) return null;
   const parts = raw.split(/[\\/]/).filter((p) => p !== '' && p !== '.');
@@ -135,9 +139,11 @@ export const parseFileRef = (raw: string, cwd: string): FileRef | null => {
  * A path-looking run: an optional drive or leading separator, then parts of
  * `[\w@+~.[\]-]` split by `/` or `\`, then an optional line suffix. It can't
  * start just after a word, a separator, a dot or a colon (`https://x/a.ts`).
+ * A `(12,5)` suffix needs the colon tsc and MSBuild print after it
+ * (`a.ts(12,5): error`): without one it's a call, `process.exit(1)`.
  */
 const CANDIDATE =
-  /(?<![\w/\\.:@~-])(?:[A-Za-z]:[\\/]|[\\/])?[\w@+~.[\]-]+(?:[\\/][\w@+~.[\]-]+)*(?::\d+(?:[-–]\d+)?(?::\d+)?|#L\d+(?:-L?\d+)?|\(\d+(?:,\d+)?\))?/g;
+  /(?<![\w/\\.:@~-])(?:[A-Za-z]:[\\/]|[\\/])?[\w@+~.[\]-]+(?:[\\/][\w@+~.[\]-]+)*(?::\d+(?:[-–]\d+)?(?::\d+)?|#L\d+(?:-L?\d+)?|\(\d+(?:,\d+)?\)(?=:))?/g;
 
 /** How many more `open`s than `close`s `s` has. */
 const unclosed = (s: string, open: string, close: string): number =>

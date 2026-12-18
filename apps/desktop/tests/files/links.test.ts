@@ -54,6 +54,9 @@ describe('paths in prose (Claude text and tool output)', () => {
     ['version numbers', 'v1.2.3 and 1.5/2.0'],
     ['a slash without a file', 'and/or, src/lib/'],
     ['a home path', '~/notes.md'],
+    ['a call', 'call process.exit(1) to stop'],
+    ['calls with numbers', 'Math.max(3) and Math.pow(2,3), then items.splice(0,1).'],
+    ['a call at the end', 'it ends in arr.slice(1)'],
   ])('leaves %s alone', (_what, text) => {
     expect(found(text)).toEqual([]);
   });
@@ -154,6 +157,10 @@ describe('a whole path (inline code, a link target)', () => {
     '',
     'items[0].ts',
     '[id].tsx',
+    'console.log(1)',
+    'Math.pow(2,3)',
+    // tsc's form only before its colon, in output.
+    'src/a.ts(12,5)',
   ])('refuses %j', (raw) => {
     expect(parseFileRef(raw, CWD)).toBeNull();
   });
@@ -188,6 +195,10 @@ describe('linkifyHtml', () => {
     expect(links('<p>Open <code>package.json</code></p>')).toEqual([
       { text: 'package.json', ref: 'package.json' },
     ]);
+  });
+
+  it('leaves a call in inline code alone', () => {
+    expect(links('<p>Run <code>console.log(1)</code> or process.exit(1).</p>')).toEqual([]);
   });
 
   it('never links inside code blocks or existing links', () => {
