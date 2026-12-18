@@ -3834,7 +3834,13 @@ Decisions made during the build that change behaviour described in the design:
   user's message, a tool row or a diff in the selection keeps its lines as
   written, without what the browser's copy leaves out (line numbers, diff
   marks, screen-reader text). A selection without Markdown copies as the
-  browser copies it.
+  browser copies it. The Copy button on a turn's footer copies what the agent
+  wrote in that turn (`turn-text.ts`: its text only, no tool calls, thinking
+  or subagent output) as Markdown. Settings → General → "Copy replies as
+  Markdown" (on by default; this device's `uiState` key `chat.copyMarkdown`)
+  turns this off: selections are then left to the browser's own copy, and the
+  footer's Copy puts plain text on the clipboard (the rendered reply's text,
+  list items marked, table cells tab-separated, no code block controls).
 - **Dropped files** (§6.4). Dropped PNG, JPEG, GIF and WebP files up to 5 MB
   are attached as images; any other dropped file becomes an `@` mention
   (relative to the chat's folder when inside it, else the quoted absolute

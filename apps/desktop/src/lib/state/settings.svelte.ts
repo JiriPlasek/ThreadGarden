@@ -42,6 +42,8 @@ export const AGENT_TEAM_KEY = 'experimental.agentTeam';
 export const BLAME_INLINE_KEY = 'files.blameInline';
 /** `uiState` key of the file tab's Blame toggle (the gutter), for the whole app. */
 export const BLAME_GUTTER_KEY = 'files.blameGutter';
+/** `uiState` key of "Copy replies as Markdown". */
+export const COPY_MARKDOWN_KEY = 'chat.copyMarkdown';
 /** Column widths are written this long after the last change (dragging fires many). */
 export const COLUMNS_SAVE_DELAY_MS = 300;
 export type ColumnWidths = Record<string, number>;
@@ -118,6 +120,8 @@ export class SettingsState {
   blameInline = $state(true);
   /** The file editor's blame gutter (the Blame toggle), in every file tab. */
   blameGutter = $state(false);
+  /** Copying part of a reply puts its Markdown on the clipboard (`markdown-copy.ts`); on until turned off. */
+  copyMarkdown = $state(true);
 
   /** An API key is stored (spec §5.5); the key itself never leaves the credential store and the service. */
   hasApiKey = $state(false);
@@ -255,19 +259,31 @@ export class SettingsState {
   private restoreFiles = async (): Promise<void> => {
     if (!this.api) return;
     try {
-      const [open, hidden, wrap, format, blameInline, blameGutter, git, history, processes, team] =
-        await Promise.all([
-          this.api.request('uiState.get', { key: FILES_KEY }),
-          this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
-          this.api.request('uiState.get', { key: WRAP_KEY }),
-          this.api.request('uiState.get', { key: FORMAT_ON_SAVE_KEY }),
-          this.api.request('uiState.get', { key: BLAME_INLINE_KEY }),
-          this.api.request('uiState.get', { key: BLAME_GUTTER_KEY }),
-          this.api.request('uiState.get', { key: GIT_KEY }),
-          this.api.request('uiState.get', { key: GIT_HISTORY_KEY }),
-          this.api.request('uiState.get', { key: PROCESSES_KEY }),
-          this.api.request('uiState.get', { key: AGENT_TEAM_KEY }),
-        ]);
+      const [
+        open,
+        hidden,
+        wrap,
+        format,
+        blameInline,
+        blameGutter,
+        git,
+        history,
+        processes,
+        team,
+        copyMarkdown,
+      ] = await Promise.all([
+        this.api.request('uiState.get', { key: FILES_KEY }),
+        this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
+        this.api.request('uiState.get', { key: WRAP_KEY }),
+        this.api.request('uiState.get', { key: FORMAT_ON_SAVE_KEY }),
+        this.api.request('uiState.get', { key: BLAME_INLINE_KEY }),
+        this.api.request('uiState.get', { key: BLAME_GUTTER_KEY }),
+        this.api.request('uiState.get', { key: GIT_KEY }),
+        this.api.request('uiState.get', { key: GIT_HISTORY_KEY }),
+        this.api.request('uiState.get', { key: PROCESSES_KEY }),
+        this.api.request('uiState.get', { key: AGENT_TEAM_KEY }),
+        this.api.request('uiState.get', { key: COPY_MARKDOWN_KEY }),
+      ]);
       // One panel at a time: Activity wins a tie (it was there first), then Files.
       if (open.value === true && !this.activityOpen) this.filesOpen = true;
       if (git.value === true && !this.activityOpen && !this.filesOpen) this.gitOpen = true;
@@ -281,6 +297,7 @@ export class SettingsState {
       if (typeof format.value === 'boolean') this.formatOnSave = format.value;
       if (typeof blameInline.value === 'boolean') this.blameInline = blameInline.value;
       if (typeof blameGutter.value === 'boolean') this.blameGutter = blameGutter.value;
+      if (typeof copyMarkdown.value === 'boolean') this.copyMarkdown = copyMarkdown.value;
     } catch {
       // Closed and hiding is fine.
     }
@@ -387,6 +404,13 @@ export class SettingsState {
     if (on === this.blameInline) return;
     this.blameInline = on;
     if (this.api) quietly(this.api.request('uiState.set', { key: BLAME_INLINE_KEY, value: on }));
+  };
+
+  /** Copies chat selections as Markdown, or leaves copying to the browser, and remembers it. */
+  setCopyMarkdown = (on: boolean): void => {
+    if (on === this.copyMarkdown) return;
+    this.copyMarkdown = on;
+    if (this.api) quietly(this.api.request('uiState.set', { key: COPY_MARKDOWN_KEY, value: on }));
   };
 
   /** Shows the blame gutter in file tabs, or not, and remembers it. */

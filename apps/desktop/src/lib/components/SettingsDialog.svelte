@@ -62,6 +62,8 @@
   let formatOnSave = $state(settings.formatOnSave);
   /** "Show blame on the current line": this device's (`uiState`) too. */
   let blameInline = $state(settings.blameInline);
+  /** "Copy replies as Markdown": this device's (`uiState`) too. */
+  let copyMarkdown = $state(settings.copyMarkdown);
   let agentTeam = $state(settings.agentTeam);
   /** Dictation's microphone and language: this webview's own (`voice.svelte.ts`). */
   let microphone = $state(voice.microphone);
@@ -92,6 +94,7 @@
       form = formFromSettings(settings.value);
       formatOnSave = settings.formatOnSave;
       blameInline = settings.blameInline;
+      copyMarkdown = settings.copyMarkdown;
       agentTeam = settings.agentTeam;
       microphone = voice.microphone;
       language = voice.language;
@@ -141,6 +144,7 @@
         blameInline,
         savedFormatOnSave: settings.formatOnSave,
         savedBlameInline: settings.blameInline,
+        copyMarkdownChanged: copyMarkdown !== settings.copyMarkdown,
         teamChanged: agentTeam !== settings.agentTeam,
         voiceChanged: microphone !== voice.microphone || language !== voice.language,
         apiKeyTyped: keyInput.trim() !== '',
@@ -200,6 +204,7 @@
       if (Object.keys(patch).length > 0) await settings.update(patch);
       settings.setFormatOnSave(formatOnSave);
       settings.setBlameInline(blameInline);
+      settings.setCopyMarkdown(copyMarkdown);
       await settings.setAgentTeam(agentTeam);
       saveVoice({ microphone, language });
       // The service looks for Claude Code again at the new path.
@@ -341,7 +346,7 @@
             </div>
           {/if}
           {#if c.id === 'general'}
-            <GeneralSettings bind:form />
+            <GeneralSettings bind:form bind:copyMarkdown />
             {#if isPhone}
               <div class="mt-3">
                 <EditorSettings bind:formatOnSave bind:blameInline />

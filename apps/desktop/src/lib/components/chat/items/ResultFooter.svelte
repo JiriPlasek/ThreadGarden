@@ -1,6 +1,12 @@
 <script lang="ts">
   import type { ChatItem } from '@threadgarden/protocol';
   import { finishedAt, fullTime } from '#lib/format/time.js';
+  import CheckIcon from '@lucide/svelte/icons/check';
+  import CopyIcon from '@lucide/svelte/icons/copy';
+  import { onDestroy } from 'svelte';
+  import { copyableText } from '#lib/markdown-copy.js';
+  import { copyText } from '#lib/native.js';
+  import { chatActions } from '../context';
   import { duration, tokens } from '../format';
 
   /**
@@ -12,6 +18,37 @@
    * whole chat's running total at API prices.
    */
   let { item }: { item: Extract<ChatItem, { kind: 'result' }> } = $props();
+
+  /**
+   * Copies what the agent wrote in this turn: its text only, as Markdown, or as
+   * plain text while "Copy replies as Markdown" is off.
+   */
+  const actions = chatActions();
+  let copied = $state<'copied' | 'empty' | null>(null);
+  let reset: ReturnType<typeof setTimeout> | undefined;
+  const copy = async (): Promise<void> => {
+    const text = copyableText(actions.turnText?.(item.id) ?? '');
+    let next: typeof copied = 'empty';
+    if (text) {
+      try {
+        await copyText(text);
+        next = 'copied';
+      } catch {
+        return;
+      }
+    }
+    copied = next;
+    clearTimeout(reset);
+    reset = setTimeout(() => (copied = null), 1500);
+  };
+  onDestroy(() => clearTimeout(reset));
+  const copyLabel = $derived(
+    copied === 'copied'
+      ? 'Copied'
+      : copied === 'empty'
+        ? 'No text in this turn'
+        : "Copy this turn's text",
+  );
 
   type Segment = { text: string; title?: string };
 
@@ -55,5 +92,22 @@
     >{#each segments as s, i (i)}{#if i > 0}{' · '}{/if}<span title={s.title}>{s.text}</span
       >{/each}</span
   >
+  {#if actions.turnText}
+    <!-- Wide padding inside negative margins; no taller than the line: a target overflowing
+         the last footer would make the list scrollable past its bottom. -->
+    <button
+      type="button"
+      class="text-muted-foreground hover:text-foreground focus-visible:outline-ring -mx-1.5 flex rounded px-1.5 py-px focus-visible:outline"
+      aria-label={copyLabel}
+      title={copyLabel}
+      onclick={() => void copy()}
+    >
+      {#if copied === 'copied'}
+        <CheckIcon class="size-3.5" aria-hidden="true" />
+      {:else}
+        <CopyIcon class="size-3.5" aria-hidden="true" />
+      {/if}
+    </button>
+  {/if}
   <span class="bg-border h-px flex-1" aria-hidden="true"></span>
 </div>
