@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import type { Project } from '@threadgarden/protocol';
   import ArchiveIcon from '@lucide/svelte/icons/archive';
   import MessageCircleIcon from '@lucide/svelte/icons/message-circle';
@@ -393,9 +394,10 @@
         </div>
       {:else}
         <h3
-          class="text-muted-foreground px-2 pt-4 pb-1 text-[0.6875rem] font-medium tracking-wide uppercase"
+          class="text-muted-foreground flex items-center gap-1 px-2 pt-4 pb-1 text-[0.6875rem] font-medium tracking-wide uppercase"
           id="places-projects"
         >
+          <MachineIcon decorative machineId={id} />
           {THIS_PC}
         </h3>
         {@render projects(group.scope)}

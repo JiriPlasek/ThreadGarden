@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import {
     SHELL_DEFAULT_SIZE,
     terminalText,
@@ -262,7 +263,9 @@
       >
       {#if run}<span class="truncate font-mono">· {run.command}</span>{/if}
       <span class="truncate" title={run?.runFolder}>· {folder}</span>
-      <span>· {machineName}</span>
+      <span class="inline-flex items-center gap-1"
+        >· <MachineIcon machineId={scope.machineId} label={machineName} /></span
+      >
       {#if ended}
         <span class={cn(failed && 'text-destructive')} role="status">· {endText(run)}</span>
       {:else if run}

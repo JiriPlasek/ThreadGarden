@@ -109,6 +109,46 @@ afterEach(() => {
 });
 
 describe('MachinesState', () => {
+  it('remembers icons by machine ID on this device, even while icons are disabled', async () => {
+    await setup([paired(M1, 'Ubuntu PC')]);
+    machines.setIcon(LOCAL_ID, 'star');
+    machines.setIcon(M1, 'rocket');
+    machines.setIconsDisabled(true);
+    await vi.advanceTimersByTimeAsync(0);
+    localClient.close();
+
+    await setup([paired(M1, 'Renamed')]);
+    const restoring = machines.restoreIcons();
+    await vi.advanceTimersByTimeAsync(0);
+    await restoring;
+    expect(machines.iconsDisabled).toBe(true);
+    machines.setIconsDisabled(false);
+    expect(machines.iconFor(LOCAL_ID)).toBe('star');
+    expect(machines.iconFor(M1)).toBe('rocket');
+
+    local.push('machines.changed', []);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uiStore.get('machines.icons')).toEqual({
+      disabled: false,
+      icons: { [LOCAL_ID]: 'star' },
+    });
+  });
+
+  it('ignores unknown saved icons and avoids reusing a chosen icon for a default', async () => {
+    uiStore.set('machines.icons', {
+      disabled: 'yes',
+      icons: { [LOCAL_ID]: 'server', [M1]: 'unknown' },
+    });
+    await setup([paired(M1, 'Ubuntu PC'), paired(M2, 'Fedora PC')]);
+    const restoring = machines.restoreIcons();
+    await vi.advanceTimersByTimeAsync(0);
+    await restoring;
+    expect(machines.iconsDisabled).toBe(false);
+    expect(machines.iconFor(LOCAL_ID)).toBe('server');
+    expect(machines.iconFor(M1)).toBe('monitor');
+    expect(machines.iconFor(M2)).toBe('laptop');
+  });
+
   it('unlocks and connects every paired machine through the relay', async () => {
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
     await vi.advanceTimersByTimeAsync(0);

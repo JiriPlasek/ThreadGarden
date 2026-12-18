@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import type { Bucket, ChatSummary, ScheduledSend } from '@threadgarden/protocol';
   import AlarmClockIcon from '@lucide/svelte/icons/alarm-clock';
   import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
@@ -34,7 +35,7 @@
     cursor = false,
     active,
     projectName,
-    machineName,
+    machineId,
     now,
     running = 0,
     scheduled = [],
@@ -63,7 +64,7 @@
     /** Shown when the place spans projects; omitted inside a project. */
     projectName?: string;
     /** The chat's machine, shown in cross-machine lists while more than one machine is paired. */
-    machineName?: string;
+    machineId?: string;
     now: number;
     /** Running agents and processes (known for chats open in a tab only). */
     running?: number;
@@ -173,10 +174,11 @@
               <ProviderIcon codex={true} />
             {/if}
           {/if}
-          {#if machineName}
-            <span class="bg-muted max-w-[30%] shrink-0 truncate rounded px-1 text-[0.6875rem]"
-              >{machineName}</span
-            >
+          {#if machineId}
+            <MachineIcon
+              {machineId}
+              badgeClass="bg-muted max-w-[30%] shrink-0 truncate rounded px-1 text-[0.6875rem]"
+            />
           {/if}
           {#if projectName}
             <span class="bg-muted max-w-[45%] shrink-0 truncate rounded px-1 text-[0.6875rem]"
