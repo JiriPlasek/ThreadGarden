@@ -20,7 +20,7 @@
     MergedList,
     type MachineChat,
   } from '#lib/state/merged-list.svelte.js';
-  import { machineAway, machineNameOf } from '#lib/state/machines.svelte.js';
+  import { machineAway } from '#lib/state/machines.svelte.js';
   import { includesOtherBuckets } from '#lib/state/places.svelte.js';
   import { chatKey } from '#lib/state/refs.js';
   import type { MachineScope } from '#lib/state/scope.js';
@@ -693,7 +693,7 @@
           cursor={r.key === cursor}
           active={r.key === tabs.active}
           projectName={spansProjects ? projectNameOf(chat) : undefined}
-          machineName={showMachine ? machineNameOf(machines, chat.machineId) : undefined}
+          machineId={showMachine ? chat.machineId : undefined}
           {now}
           running={machineAway(machines, chat.machineId)
             ? 0

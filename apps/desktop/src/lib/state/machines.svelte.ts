@@ -84,6 +84,24 @@ export const MISSING_OPEN_KEY = 'machines.missingOpen';
 /** `uiState` key: each paired machine's last seen version and updatability, by machine id. */
 export const VERSIONS_KEY = 'machines.versions';
 
+export const ICONS_KEY = 'machines.icons';
+/** Default order for This PC and newly paired machines. */
+export const MACHINE_ICON_IDS = [
+  'monitor',
+  'server',
+  'laptop',
+  'cloud',
+  'cpu',
+  'database',
+  'house',
+  'globe',
+  'rocket',
+  'bot',
+  'zap',
+  'star',
+] as const;
+export type MachineIconId = (typeof MACHINE_ICON_IDS)[number];
+
 /** How the UI names a machine: This PC for the local one. */
 export const machineLabel = (m: Pick<MachineEntry, 'local' | 'name'>): string =>
   m.local ? THIS_PC : m.name;
@@ -161,6 +179,25 @@ export class MachinesState {
    * local `uiState`; This PC's keeps its own `places.missingOpen`).
    */
   missingOpen = $state<string[]>([]);
+
+  iconsDisabled = $state(false);
+  private icons = $state.raw<Record<string, MachineIconId>>({});
+
+  /** Keep defaults distinct, giving a chosen icon priority over an automatic one. */
+  private defaultIcons = $derived.by(() => {
+    const used = new Set(Object.values(this.icons));
+    const defaults = new Map<string, MachineIconId>();
+    for (const [i, m] of this.list.entries()) {
+      if ((isPhone && m.local) || Object.hasOwn(this.icons, m.id)) continue;
+      const preferred = MACHINE_ICON_IDS[i % MACHINE_ICON_IDS.length]!;
+      const icon = used.has(preferred)
+        ? (MACHINE_ICON_IDS.find((id) => !used.has(id)) ?? preferred)
+        : preferred;
+      defaults.set(m.id, icon);
+      used.add(icon);
+    }
+    return defaults;
+  });
 
   /** Last seen version of each paired machine (kept in the local `uiState`, so an Off machine still shows it). */
   private versions: Record<string, SeenVersion> = {};
@@ -287,6 +324,40 @@ export class MachinesState {
     } finally {
       this.pairing--;
     }
+  };
+
+  iconFor = (id: string): MachineIconId =>
+    Object.hasOwn(this.icons, id) ? this.icons[id]! : (this.defaultIcons.get(id) ?? 'monitor');
+
+  /** Personal to this device, including icons for machines that are currently offline. */
+  restoreIcons = async (): Promise<void> => {
+    try {
+      const { value } = await this.localApi.request('uiState.get', { key: ICONS_KEY });
+      if (!value || typeof value !== 'object') return;
+      this.iconsDisabled = 'disabled' in value && value.disabled === true;
+      if ('icons' in value && value.icons && typeof value.icons === 'object') {
+        this.icons = Object.fromEntries(
+          Object.entries(value.icons).filter(([, icon]) => MACHINE_ICON_IDS.includes(icon)),
+        );
+      }
+    } catch {
+      // The defaults work without stored preferences.
+    }
+  };
+
+  setIcon = (id: string, icon: MachineIconId): void => {
+    this.icons = { ...this.icons, [id]: icon };
+    this.saveIcons();
+  };
+
+  setIconsDisabled = (disabled: boolean): void => {
+    this.iconsDisabled = disabled;
+    this.saveIcons();
+  };
+
+  private saveIcons = (): void => {
+    const value = { disabled: this.iconsDisabled, icons: this.icons };
+    quietly(this.localApi.request('uiState.set', { key: ICONS_KEY, value }));
   };
 
   /** Loads which machine groups are collapsed (none when unknown). */
@@ -582,6 +653,12 @@ export class MachinesState {
     this.everOn.delete(id);
     this.rehanded.delete(id);
     this.stopUnlockRetry(id);
+    if (Object.hasOwn(this.icons, id)) {
+      const next = { ...this.icons };
+      delete next[id];
+      this.icons = next;
+      this.saveIcons();
+    }
     if (id in this.versions) {
       delete this.versions[id];
       this.saveVersions();

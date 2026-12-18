@@ -132,6 +132,7 @@ const connectTo = async (conn: ServiceConnection): Promise<void> => {
     settings.restoreScale(),
     settings.restoreActivity(),
     places.restoreMissingOpen(),
+    machines.restoreIcons(),
     machines.restoreCollapsed(),
     machines.restoreMissingOpen(),
     tabs.restore(),

@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import { SHELL_DEFAULT_SIZE } from '@threadgarden/protocol';
   import RotateCwIcon from '@lucide/svelte/icons/rotate-cw';
   import SquareIcon from '@lucide/svelte/icons/square';
@@ -16,7 +17,7 @@
   import { relativeTime } from '#lib/format/time.js';
   import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
-  import { machineAway, machineNameOf } from '#lib/state/machines.svelte.js';
+  import { machineAway } from '#lib/state/machines.svelte.js';
   import { runFailed } from '#lib/state/processes.svelte.js';
   import { chatKey } from '#lib/state/refs.js';
   import type { MachineScope } from '#lib/state/scope.js';
@@ -183,9 +184,10 @@
             >
             <span class="text-muted-foreground max-w-32 min-w-0 truncate">{projectName(r)}</span>
             {#if machines.several}
-              <span class="bg-muted max-w-24 shrink-0 truncate rounded px-1 text-[0.6875rem]"
-                >{machineNameOf(machines, r.scope.machineId)}</span
-              >
+              <MachineIcon
+                machineId={r.scope.machineId}
+                badgeClass="bg-muted max-w-24 shrink-0 truncate rounded px-1 text-[0.6875rem]"
+              />
             {/if}
             <span
               class={cn(

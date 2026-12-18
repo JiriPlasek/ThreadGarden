@@ -1,5 +1,7 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import type { GithubStatus, Repo } from '@threadgarden/protocol';
+  import { useApp } from '#lib/state/context.js';
   import { onMount } from 'svelte';
   import { fullTime, relativeTime } from '#lib/format/time.js';
   import { isCodexModel } from '#lib/runtime.js';
@@ -40,6 +42,7 @@
     startIn: (send: Send, path: string) => Promise<boolean>;
   } = $props();
 
+  const { scopes } = useApp();
   let gh = $state<GithubStatus | null>(null);
   let repos = $state.raw<Repo[] | null>(null);
   let listError = $state<string | null>(null);
@@ -193,7 +196,11 @@
             <span class="truncate font-mono">{r.fullName}</span>
             <span class="text-muted-foreground shrink-0">{r.private ? 'private' : 'public'}</span>
             {#if here.has(r.fullName.toLowerCase())}
-              <span class="bg-muted shrink-0 rounded px-1">on This PC</span>
+              <MachineIcon
+                machineId={scopes.local().machineId}
+                label="on This PC"
+                badgeClass="bg-muted shrink-0 rounded px-1"
+              />
             {/if}
             <span class="text-muted-foreground ml-auto shrink-0" title={fullTime(r.updatedAt)}
               >{relativeTime(r.updatedAt)}</span
