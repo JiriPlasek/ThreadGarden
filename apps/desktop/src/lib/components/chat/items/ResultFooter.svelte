@@ -93,10 +93,11 @@
       >{/each}</span
   >
   {#if actions.turnText}
-    <!-- Negative margins: a finger-sized target that leaves the line's height alone. -->
+    <!-- Wide padding inside negative margins; no taller than the line: a target overflowing
+         the last footer would make the list scrollable past its bottom. -->
     <button
       type="button"
-      class="text-muted-foreground hover:text-foreground focus-visible:outline-ring -m-1.5 rounded p-1.5 focus-visible:outline"
+      class="text-muted-foreground hover:text-foreground focus-visible:outline-ring -mx-1.5 flex rounded px-1.5 py-px focus-visible:outline"
       aria-label={copyLabel}
       title={copyLabel}
       onclick={() => void copy()}
