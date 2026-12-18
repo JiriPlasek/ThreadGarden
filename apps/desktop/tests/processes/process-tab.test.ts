@@ -1,7 +1,9 @@
 import type { OutputSnippet, ProcessRun } from '@threadgarden/protocol';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import type { ILinkHandler } from '@xterm/xterm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatFiles } from '../../src/lib/components/chat/files-context';
 import { terms } from '../chat/fake-xterm';
 import { fakeApi } from '../files/fake-api';
 
@@ -14,6 +16,13 @@ vi.mock('../../src/lib/native', async (orig) => ({
     opened.push(url);
     return true;
   },
+}));
+
+/** The chat's files the tab sees (none: outside a chat). */
+const chat = vi.hoisted(() => ({ files: undefined as ChatFiles | undefined }));
+vi.mock('../../src/lib/components/chat/files-context', async (orig) => ({
+  ...(await orig<typeof import('../../src/lib/components/chat/files-context')>()),
+  chatFiles: () => chat.files,
 }));
 
 import ProcessTab from '../../src/lib/components/processes/ProcessTab.svelte';
@@ -52,7 +61,7 @@ const tab: ProcessTabSpec = {
 
 const mount = async (
   runs: ProcessRun[],
-  o: { local?: boolean; output?: Record<string, string> } = {},
+  o: { local?: boolean; output?: Record<string, string>; stopFails?: boolean } = {},
 ) => {
   const f = fakeApi({
     'processes.all': () => ({ runs }),
@@ -62,7 +71,10 @@ const mount = async (
       offset: 0,
     }),
     'processes.unwatch': () => ({}),
-    'processes.stop': () => ({}),
+    'processes.stop': () => {
+      if (o.stopFails) throw new Error("Couldn't stop dev.");
+      return {};
+    },
     'processes.start': () => run({ runId: 'r2' }),
     'processes.restart': () => run({ runId: 'r2', startedAt: Date.now() }),
     'processes.resize': () => ({}),
@@ -87,6 +99,7 @@ const mount = async (
 beforeEach(() => {
   terms.length = 0;
   opened.length = 0;
+  chat.files = undefined;
 });
 
 describe('ProcessTab', () => {
@@ -216,6 +229,26 @@ describe('ProcessTab', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("a path that doesn't open says why, apart from Stop's error", async () => {
+    const open = vi.fn(async () => "src/a.ts isn't in this chat's folder.");
+    chat.files = { available: true, cwd: '/w', open };
+    const { term } = await mount([run()], { stopFails: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await screen.findByText("Couldn't stop dev.");
+    // An OSC 8 hyperlink to a file of the folder, clicked.
+    const link = term().options.linkHandler as ILinkHandler;
+    link.activate(new MouseEvent('mouseup', { button: 0 }), 'file:///w/src/a.ts', {
+      start: { x: 1, y: 1 },
+      end: { x: 8, y: 1 },
+    });
+    expect(open).toHaveBeenCalledWith({ kind: 'file', path: 'src/a.ts' });
+    await screen.findByText("src/a.ts isn't in this chat's folder.");
+    expect(screen.getAllByRole('alert').map((a) => a.textContent?.trim())).toEqual([
+      "Couldn't stop dev.",
+      "src/a.ts isn't in this chat's folder.",
+    ]);
   });
 
   it('closing the tab only lets go of the output', async () => {

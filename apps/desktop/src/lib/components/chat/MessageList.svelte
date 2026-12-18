@@ -59,6 +59,8 @@
     output: ShellOutput;
     machineName: string;
     home: string;
+    local: boolean;
+    hardWraps: boolean;
     autofocus?: boolean;
     onInput: (data: string) => void;
     onResize: (size: { cols: number; rows: number }) => void;

@@ -161,3 +161,80 @@ test('the pictures', async ({ page }) => {
   await shot(usage, 'usage');
   await page.keyboard.press('Escape');
 });
+
+test('the newer pictures: Git and a diff, a Claude + Codex team, Analytics', async ({ page }) => {
+  test.setTimeout(180_000);
+  const teamKey = 'experimental.agentTeam';
+  let lead: string | undefined;
+  await serviceCall('uiState.set', { key: 'workspaces', value: {} });
+  await serviceCall('mock.agentTeam', { enabled: true });
+  await serviceCall('uiState.set', { key: teamKey, value: true });
+  try {
+    await openApp(page);
+    const places = page.getByRole('navigation', { name: 'Places' });
+
+    // The Git panel of a chat, with what the chat changed open as a diff.
+    await (await chatRow(page, 'session-47')).click();
+    await page.getByRole('button', { name: 'Git panel' }).click();
+    const git = page.getByRole('region', { name: 'Git' });
+    await expect(git.getByRole('button', { name: 'Branch main' })).toBeVisible();
+    const unstaged = git.getByRole('list', { name: 'Unstaged', exact: true });
+    await unstaged.getByRole('button', { name: /^src\/greet\.ts,/ }).click();
+    await expect(page.locator('.cm-content').first()).toContainText('greet');
+    await page.mouse.move(0, 0);
+    await shot(page, 'git-diff');
+    await serviceCall('uiState.set', { key: 'git.open', value: false });
+    await serviceCall('uiState.set', { key: 'activity.open', value: true });
+    await serviceCall('uiState.set', { key: 'workspaces', value: {} });
+    await resetTabs();
+    await page.reload();
+
+    // Claude and Codex answering in one chat.
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'New chat', exact: true });
+    await dialog.locator('label').filter({ hasText: 'Claude + Codex' }).click();
+    await dialog.getByRole('combobox', { name: 'Team mode' }).selectOption('both');
+    await dialog.getByRole('button', { name: /Team settings/ }).click();
+    await dialog.getByRole('combobox', { name: 'Max rounds' }).selectOption('1');
+    const first = dialog.getByRole('textbox', { name: 'First message' });
+    await first.fill('Check the workspace together.');
+    await shot(dialog, 'new-chat-team');
+    await first.press('Enter');
+    await expect(dialog).toBeHidden();
+    lead = (await page.getByRole('tab', { selected: true }).getAttribute('data-tab')) ?? undefined;
+    await expect(
+      page.getByText('Claude completed its team turn.', { exact: true }).last(),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Codex completed its team turn.', { exact: true }).last(),
+    ).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Agent team' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shot(page, 'team-chat');
+
+    // Analytics over the made-up history.
+    await places.getByRole('button', { name: 'Analytics' }).click();
+    const analytics = page.getByRole('region', { name: 'Analytics' });
+    await expect(analytics.getByRole('figure', { name: 'Activity' })).toBeVisible();
+    await expect(analytics.getByRole('region', { name: 'Usage by chat' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shot(page, 'analytics');
+  } finally {
+    if (lead) {
+      await serviceCall('chat.teamStop', { sessionId: lead });
+      const { items } = await serviceCall<{ items: { agentPair?: { peerId: string } }[] }>(
+        'sessions.summaries',
+        { sessionIds: [lead] },
+      );
+      const peer = items[0]?.agentPair?.peerId;
+      const ids = peer ? [lead, peer] : [lead];
+      for (const id of ids) await serviceCall('chat.end', { sessionId: id });
+      await serviceCall('chat.setBucket', { sessionIds: ids, bucket: 'archived' });
+    }
+    await serviceCall('mock.agentTeam', { enabled: false });
+    await serviceCall('uiState.set', { key: teamKey, value: false });
+    await serviceCall('uiState.set', { key: 'git.open', value: false });
+    await serviceCall('uiState.set', { key: 'activity.open', value: true });
+    await serviceCall('uiState.set', { key: 'workspaces', value: {} });
+  }
+});
