@@ -167,10 +167,10 @@
           {#if showProvider}
             {@const codex = isCodexChat(chat.sessionId)}
             {#if chat.agentPair || !codex}
-              <ProviderIcon codex={false} class="text-orange-800 dark:text-orange-300" />
+              <ProviderIcon codex={false} />
             {/if}
             {#if chat.agentPair || codex}
-              <ProviderIcon codex={true} class="text-teal-800 dark:text-teal-300" />
+              <ProviderIcon codex={true} />
             {/if}
           {/if}
           {#if machineName}
