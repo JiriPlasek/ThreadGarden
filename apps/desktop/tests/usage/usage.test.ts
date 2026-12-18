@@ -154,6 +154,17 @@ describe('usage meter and dialog', () => {
     expect(limits.some((t) => dialog.textContent!.includes(t))).toBe(true);
   });
 
+  it('without readings from an older service, the weekly graph has only the week pace', async () => {
+    const { app, context } = await setup((s) => {
+      s.handlers['usage.get'] = () => usageState();
+    });
+    render(UsageDialog, { context });
+    app.usageAccounts.open();
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    await waitFor(() => expect(dialog.textContent).toContain('Week pace: ends ≈ 44%'));
+    expect(dialog.textContent).not.toContain('Last 3 h');
+  });
+
   it('a weekly limit already reached has its graph but no predictions', async () => {
     const { app, context } = await setup((s) => {
       s.handlers['usage.get'] = () => {

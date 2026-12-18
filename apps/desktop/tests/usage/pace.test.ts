@@ -66,9 +66,15 @@ describe('weeklyForecast', () => {
   });
 
   it('without readings yet, only the week pace predicts', () => {
-    const f = weeklyForecast(week(), now)!;
+    const f = weeklyForecast(week({ history: [] }), now)!;
     expect(f.week.kind).toBe('ends');
     expect(f.recent).toEqual({ kind: 'unknown' });
+  });
+
+  it('from a service that keeps no readings, there is no recent prediction at all', () => {
+    const f = weeklyForecast(week(), now)!;
+    expect(f.week.kind).toBe('ends');
+    expect(f.recent).toBeUndefined();
   });
 
   it('in the first 3 hours of the window, the week pace says nothing yet', () => {
@@ -95,7 +101,7 @@ describe('weeklyForecast', () => {
   it('a window younger than 3 hours counts all its use as recent', () => {
     const history = [{ at: now - 0.5 * H, utilization: 6 }];
     const w = week({ utilization: 6, resetsAt: now + WEEK_MS - 2 * H, history });
-    const recent = weeklyForecast(w, now)!.recent;
+    const recent = weeklyForecast(w, now)!.recent!;
     expect(recent.kind).toBe('limit');
     expect(recent.kind === 'limit' && Math.abs(recent.at - (now + 47 * H))).toBeLessThan(1000);
   });

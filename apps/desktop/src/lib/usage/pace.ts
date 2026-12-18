@@ -94,13 +94,14 @@ const project = (used: number, rate: number, now: number, resetsAt: number): Pro
  * The weekly window's two predictions: at the whole window's average rate
  * (not known in its first `RECENT_MS`, when a few minutes' use would
  * extrapolate to an alarm), and at the rate of the last `RECENT_MS`
- * (`recentBaseline`). None for
- * other windows, once the window has reset, or once its limit is reached.
+ * (`recentBaseline`). None for other windows, once the window has reset, or
+ * once its limit is reached. The recent one is left out when the service
+ * keeps no readings at all (an older one): it would never be known.
  */
 export const weeklyForecast = (
   w: UsageWindow,
   now: number,
-): { week: Projection; recent: Projection } | undefined => {
+): { week: Projection; recent?: Projection } | undefined => {
   const used = w.utilization;
   if (windowSpan(w.key) !== WEEK_MS || w.resetsAt === undefined || used === undefined)
     return undefined;
@@ -109,6 +110,7 @@ export const weeklyForecast = (
   const elapsed = now - start;
   const week: Projection =
     elapsed < RECENT_MS ? { kind: 'unknown' } : project(used, used / elapsed, now, w.resetsAt);
+  if (w.history === undefined) return { week };
   // The readings are whole percent, so the use now is too when set against them:
   // a flat 20.4 % against a stored 20 is no use, not 0.4 % in 3 hours.
   const whole = Math.round(used);

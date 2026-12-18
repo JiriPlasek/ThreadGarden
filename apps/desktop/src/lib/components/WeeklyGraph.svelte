@@ -14,8 +14,9 @@
    * design): a stepped line of the readings from the window's start until now
    * (the stretch before the first reading drawn faint: not known), the even
    * pace as a dotted diagonal, a line at now, and two dashed predictions out
-   * to the reset, each with a line of text below. The picture is decoration
-   * (`aria-hidden`); the text says what it shows. `color` is the bar's color.
+   * to the reset, each with a line of text below (no "Last 3 h" from an older
+   * service, which keeps no readings). The picture is decoration (`aria-hidden`);
+   * the text says what it shows. `color` is the bar's color.
    */
   type Props = { window: UsageWindow; now: number; color: string };
   const { window: w, now, color }: Props = $props();
@@ -57,7 +58,9 @@
     forecast
       ? [
           { label: 'Week pace', p: forecast.week, color: 'var(--pace-week)' },
-          { label: 'Last 3 h', p: forecast.recent, color: 'var(--pace-recent)' },
+          ...(forecast.recent
+            ? [{ label: 'Last 3 h', p: forecast.recent, color: 'var(--pace-recent)' }]
+            : []),
         ]
       : [],
   );
