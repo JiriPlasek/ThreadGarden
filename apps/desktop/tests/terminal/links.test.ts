@@ -5,6 +5,8 @@ import {
   findTerminalLinks,
   linkOf,
   linkProvider,
+  rangeText,
+  showsAddress,
   type LinkSettings,
   type TerminalLink,
 } from '../../src/lib/terminal/links';
@@ -46,6 +48,23 @@ describe('web addresses in output', () => {
     expect(found('http://192.168.1.5:5173/', away)).toEqual([
       ['http://192.168.1.5:5173/', 'http://192.168.1.5:5173/'],
     ]);
+  });
+
+  it.each([
+    ['with a trailing dot', 'http://localhost.:3000/'],
+    ['a subdomain with a trailing dot', 'http://app.localhost.:3000/'],
+    ['IPv4 written as IPv6', 'http://[::ffff:127.0.0.1]:3000/'],
+    ['another 127/8 address written as IPv6', 'http://[::ffff:127.1.2.3]:3000/'],
+    ['the any-address written as IPv6', 'http://[::ffff:0.0.0.0]:3000/'],
+    ['IPv6 loopback written out', 'http://[0:0:0:0:0:0:0:1]:3000/'],
+  ])('knows localhost %s', (_what, text) => {
+    expect(found(text, { ...HERE, localhost: false })).toEqual([]);
+    expect(found(text)).toHaveLength(1);
+  });
+
+  it('takes other IPv4 addresses written as IPv6 for what they are', () => {
+    const away: LinkSettings = { ...HERE, localhost: false };
+    expect(found('http://[::ffff:192.168.1.5]:3000/', away)).toHaveLength(1);
   });
 
   it.each([
@@ -131,6 +150,16 @@ describe('OSC 8 hyperlinks', () => {
     expect(linkOf('javascript:alert(1)', HERE)).toBeNull();
     expect(linkOf('file:///etc/passwd', HERE)).toBeNull();
   });
+
+  it('knows a web link whose text is another address', () => {
+    const url = linkOf('https://example.com/a', HERE)!;
+    expect(showsAddress('https://example.com/a', url, HERE)).toBe(true);
+    expect(showsAddress(' https://EXAMPLE.com/a ', url, HERE)).toBe(true);
+    expect(showsAddress('https://example.org/a', url, HERE)).toBe(false);
+    expect(showsAddress('the docs', url, HERE)).toBe(false);
+    // Files open only in the app, whatever the text says.
+    expect(showsAddress('a.ts', linkOf('file:///home/u/proj/src/a.ts', HERE)!, HERE)).toBe(true);
+  });
 });
 
 describe('the link provider', () => {
@@ -183,13 +212,30 @@ describe('the link provider', () => {
     expect(got![0]!.range).toEqual({ start: { x: 6, y: 1 }, end: { x: 27, y: 1 } });
   });
 
-  it('opens on the left or middle button, not the right one', async () => {
+  it('opens on the left button only, not the middle (a paste on Linux) or right one', async () => {
     const t = new Terminal({ cols: 40, rows: 3 });
     await write(t, 'at src/a.ts:3');
     const { got, open } = links(t, 1);
     got![0]!.activate(new MouseEvent('mouseup', { button: 2 }), got![0]!.text);
+    got![0]!.activate(new MouseEvent('mouseup', { button: 1 }), got![0]!.text);
     expect(open).not.toHaveBeenCalled();
     got![0]!.activate(new MouseEvent('mouseup', { button: 0 }), got![0]!.text);
     expect(open).toHaveBeenCalledWith({ kind: 'file', ref: { path: 'src/a.ts', line: 3 } });
+  });
+
+  it('opens nothing when the mouseup ends a selection (part of the link, to copy)', async () => {
+    const t = new Terminal({ cols: 40, rows: 3 });
+    await write(t, 'see https://example.com/a');
+    const { got, open } = links(t, 1);
+    vi.spyOn(t, 'hasSelection').mockReturnValue(true);
+    got![0]!.activate(new MouseEvent('mouseup', { button: 0 }), got![0]!.text);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('reads the text of a range, across rows', async () => {
+    const t = new Terminal({ cols: 10, rows: 3 });
+    await write(t, 'ab https://x.io/');
+    expect(rangeText(t, { start: { x: 4, y: 1 }, end: { x: 6, y: 2 } })).toBe('https://x.io/');
+    expect(rangeText(t, { start: { x: 1, y: 1 }, end: { x: 2, y: 1 } })).toBe('ab');
   });
 });

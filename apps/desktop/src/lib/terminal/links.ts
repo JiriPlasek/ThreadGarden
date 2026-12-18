@@ -1,4 +1,4 @@
-import type { ILink, ILinkProvider, Terminal } from '@xterm/xterm';
+import type { IBufferRange, ILink, ILinkProvider, Terminal } from '@xterm/xterm';
 import { findFileRefs, parseFileRef, refLabel, type FileRef } from '#lib/files/links.js';
 
 /**
@@ -47,8 +47,14 @@ const trimAddress = (s: string): string => {
   }
 };
 
-/** Hosts that are the machine itself. */
-const LOOPBACK = /^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|\[::1?\]|0\.0\.0\.0)$/i;
+/**
+ * Hosts that are the machine itself, IPv4 ones written as IPv6 too (`URL`
+ * turns `[::ffff:127.0.0.1]` into `[::ffff:7f00:1]`).
+ */
+const LOOPBACK =
+  /^(?:localhost|.+\.localhost|127(?:\.\d{1,3}){3}|\[::1?\]|\[::ffff:(?:7f[\da-f]{2}:[\da-f]{1,4}|0:0)\]|0\.0\.0\.0)$/i;
+/** `localhost.` is localhost all the same: a name may end in its root's dot. */
+const loopback = (host: string): boolean => LOOPBACK.test(host.replace(/\.$/, ''));
 /** Any-address hosts can't be opened; they serve on localhost too. */
 const ANY = new Set(['0.0.0.0', '[::]']);
 
@@ -61,7 +67,7 @@ const webLink = (raw: string, localhost: boolean): TerminalLink | null => {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   if (!url.hostname) return null;
-  if (!localhost && LOOPBACK.test(url.hostname)) return null;
+  if (!localhost && loopback(url.hostname)) return null;
   if (ANY.has(url.hostname)) url.hostname = 'localhost';
   return { kind: 'url', url: url.href };
 };
@@ -104,6 +110,38 @@ export const findTerminalLinks = (
   }
   return out.sort((a, b) => a.start - b.start);
 };
+
+/**
+ * Whether an OSC 8 hyperlink's text is the address it opens. A process
+ * decides both, so it can show one address and open another: a web link whose
+ * text isn't its address is asked about first. Files open only in the app.
+ */
+export const showsAddress = (text: string, link: TerminalLink, s: LinkSettings): boolean => {
+  if (link.kind !== 'url') return true;
+  const shown = linkOf(text.trim(), s);
+  return shown?.kind === 'url' && shown.url === link.url;
+};
+
+/** The text in `range` of `term`'s buffer (1-based, the end cell included). */
+export const rangeText = (term: Terminal, range: IBufferRange): string => {
+  const buf = term.buffer.active;
+  let text = '';
+  for (let y = range.start.y; y <= range.end.y; y++) {
+    const from = y === range.start.y ? range.start.x - 1 : 0;
+    const to = y === range.end.y ? range.end.x : undefined;
+    text += buf.getLine(y - 1)?.translateToString(true, from, to) ?? '';
+  }
+  return text;
+};
+
+/**
+ * Whether a link's mouseup is a click on it. xterm fires one whenever the
+ * button went down and up on the link, so a drag selecting part of it to
+ * copy is no click. The left button only: the middle one pastes on Linux, the
+ * right one opens the menu.
+ */
+export const isClick = (term: Terminal, e: MouseEvent): boolean =>
+  e.button === 0 && !term.hasSelection();
 
 /** What hovering a link says it does. */
 export const linkHint = (l: TerminalLink): string =>
@@ -173,8 +211,7 @@ export const linkProvider = (
         range: { start: { x: a.x + 1, y: a.y + 1 }, end: { x: b.x + b.width, y: b.y + 1 } },
         text: text.slice(start, end),
         activate: (e) => {
-          // The left button, or the middle one (as in the chat); never the menu's.
-          if (e.button === 0 || e.button === 1) actions.open(link);
+          if (isClick(term, e)) actions.open(link);
         },
         hover: () => actions.hover(link),
         leave: () => actions.hover(null),

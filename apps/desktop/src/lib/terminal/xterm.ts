@@ -5,7 +5,16 @@ import '@xterm/xterm/css/xterm.css';
 import { terminalLook } from '#lib/components/chat/shell-theme.js';
 import type { FileRef } from '#lib/files/links.js';
 import { openExternal } from '#lib/native.js';
-import { linkHint, linkOf, linkProvider, type LinkSettings, type TerminalLink } from './links.js';
+import {
+  isClick,
+  linkHint,
+  linkOf,
+  linkProvider,
+  rangeText,
+  showsAddress,
+  type LinkSettings,
+  type TerminalLink,
+} from './links.js';
 
 /**
  * A full reset (ESC c) sent through `write`. xterm only queues what is
@@ -82,9 +91,17 @@ export const createTerminal = (el: HTMLElement, o: TerminalOptions): TerminalHan
     linkHandler: {
       // file:// ones too: `linkOf` takes only http(s) and the folder's files.
       allowNonHttpProtocols: true,
-      activate: (e, uri) => {
+      activate: (e, uri, range) => {
         const l = hyperlink(uri);
-        if (l && (e.button === 0 || e.button === 1)) open(l);
+        if (!l || !isClick(term, e)) return;
+        // Its text may name another address than the one it opens: asked, as xterm itself does.
+        if (
+          l.kind === 'url' &&
+          !showsAddress(rangeText(term, range), l, o.links.settings()) &&
+          !window.confirm(`Open ${l.url} in the browser?\n\nThe link's text shows another address.`)
+        )
+          return;
+        open(l);
       },
       hover: (_e, uri) => hover(hyperlink(uri)),
       leave: () => hover(null),
