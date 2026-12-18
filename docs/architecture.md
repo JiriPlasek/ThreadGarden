@@ -54,6 +54,38 @@ flowchart TB
   commands (`@lydell/node-pty`, prebuilt N-API binaries): esbuild leaves it
   external and its files ship in `node_modules/` beside `service.mjs` (see
   `!` commands under Live chats).
+- **Dictation engine (desktop shell)**: the Tauri shell pipes the recording to
+  a local whisper.cpp `whisper-cli`; nothing leaves the computer.
+  `scripts/fetch-whisper-sidecar.mjs` builds it from a pinned whisper.cpp tag
+  (static MSVC runtime on Windows; Metal on macOS arm64). On x86_64 it uses
+  `GGML_BACKEND_DL` with `GGML_CPU_ALL_VARIANTS`, so the folder holds one DLL
+  per CPU generation and every 64-bit CPU runs at its best speed. It ships as
+  the Tauri **resource folder** `whisper/` (`tauri.bundle.conf.json`
+  `resources` maps `binaries/whisper/` to `whisper/`), not as an `externalBin`,
+  because `externalBin` holds one file per binary and this is an exe plus
+  DLLs. `dictation.rs` looks for the engine in this order:
+  `THREADGARDEN_WHISPER_CLI`, then `<resource dir>/whisper/whisper-cli[.exe]`
+  (release builds), then `whisper-cli` on `PATH` (dev builds). The model is
+  `ggml-base-q5_1.bin` (multilingual, 59,707,625 bytes), fetched from a pinned
+  Hugging Face commit and checked against a pinned SHA-256
+  (`dictation_model.rs`). It lives in Tauri's `app_local_data_dir()/models/`,
+  not the roaming Threadgarden data dir, so it never syncs with a roaming
+  profile, and it is kept for good. `THREADGARDEN_WHISPER_MODEL` overrides it.
+  The download streams to a `.part` file, is verified, then renamed. Only one
+  runs at a time, it can be cancelled, and a read that stalls for 60 s times
+  out. In the UI the mic (`composer/Dictation.svelte`,
+  `model-download.svelte.ts`) offers the download after consent, shows
+  progress, and starts recording only if the pane is still visible.
+  The audio goes to `whisper-cli` on stdin as a WAV with `-otxt -of -`:
+  whisper.cpp 1.9 prints no transcript for stdin input unless an output format
+  is asked for, and the sidecar's `--smoke` runs these very flags.
+  Settings → Voice (`settings/VoiceSettings.svelte`) chooses the microphone
+  and the spoken language. They are this webview's own (`voice.svelte.ts`, in
+  `localStorage`, since a microphone's id means something only to the webview
+  that listed it), not the service's. A chosen microphone that is gone gives way
+  to the default. The language reaches the shell in the `X-Dictation-Language`
+  header of the raw-body `transcribe_audio` call and becomes `-l`
+  (`auto` detects it).
 - **Claude Code processes**: each live chat is one Agent SDK `query()` in
   streaming-input mode, which spawns the user's installed `claude`
   (`pathToClaudeCodeExecutable`; no fallback to the SDK's bundled binary) with
@@ -954,7 +986,8 @@ switch cancels the old agent’s automatic continuation after a usage limit.
 To schedule work for that agent again, switch back to it first.
 
 `chat.switchAgent` links two native session IDs in `agent_pairs`, keeping their
-permissions, models and effort settings independent. The first switch starts
+permissions, models and effort settings independent (a team turn takes the
+active agent's permission mode, see below). The first switch starts
 an idle session with no user message. The pending row survives history scans
 until the first send. Only the active ID appears in the sidebar. Both remain
 readable by ID. Sends, wakes and loop resumes targeting the inactive ID are refused.
@@ -1233,6 +1266,15 @@ header's menu) unless the chat runs on an API key, which shows the cost Claude
 Code reports. It is an optional field, with no protocol bump: an older app
 ignores it, and with an older service nothing shows.
 
+*A team's usage.* A team (`agentPair`) lists as one row, its active agent's,
+so its summaries also carry both agents together (`ChatSummary.teamUsage`):
+`totalTokens` on every summary, `estimatedCost` where the chat's own is sent,
+once both agents are at `STATS_VERSION`. The list row and the header (and its
+phone menu) show these, saying "Claude and Codex together"; the team controls
+keep each agent's own figures. An optional field, like `estimatedCost`: with
+an older service a team shows its active agent's figures, as before. On an API
+key the header still shows the cost Claude Code reports, Claude's only.
+
 `analytics.get {range, projectId?, detailed?}` aggregates in SQL: ranges end today
 (the service's local day); "all time" starts at the first day with a message
 or a reply's tokens and is bucketed by week (Mondays) past 120 days. Chats wholly
@@ -1375,7 +1417,14 @@ panel. The rule is that it costs nothing unless it is shown:
   for new steps). An earlier item a later page updated comes back with it; the
   desktop upserts by id. An unreadable agent falls back to what the chat shows
   of it.
-- The desktop reads once on open, again on a change of the chat's seq
+- A team chat's Timeline shows both agents: the desktop reads `chat.timeline`
+  for each session (`ChatsState.timeline`, `state/team-timeline.ts`), tags each
+  block with its provider and prefixes the peer's ids with `peer:`, so a
+  detail read goes to the session the block came from and leaving closes
+  both. Each agent's turns get a main column of their own (Claude's first;
+  Smart split runs them side by side), their agents share the lanes, and a
+  wait between messages starts only once both agents' turns ended.
+- The desktop reads once on open, again on a change of the chat's seq (a team's: either session's)
   (debounced) and every 5 s only while a block runs; it draws only the blocks
   near the viewport. Leaving the Timeline sends `chat.timelineClose`, which
   drops the chat's waiting reads and frees its paged details; a machine without
@@ -1711,7 +1760,11 @@ turn and tracked background agents to finish. This coordinates turns within
 the pair. Other chats, external editors and detached shell processes can
 still change files. Both providers see the same working folder and receive
 the paired conversation's incremental history, including trimmed tool calls
-and results. Both accounts can incur usage. Each retains its own permissions.
+and results. Both accounts can incur usage. The permission mode is the one
+picked in the active agent's composer: before a team turn of the other agent,
+the service sets that agent to the same mode, which it keeps (its own chat then
+shows it). A mode Threadgarden does not offer, such as Codex's own configuration,
+is left as it is.
 
 During a team run, follow-ups wait on the host in send order. Each starts a new
 team turn after all handoffs or parallel assignments finish. The queue retains
@@ -1758,7 +1811,10 @@ the entry. Removing a paired machine clears all its saved roles on this device.
 In both-answer and lead modes a final line such as
 `@Codex review the changes for missing tests` requests another turn. Only a
 final line from the top-level assistant addressed to its peer can trigger
-a handoff. The request after the mention may be at most 4,000 characters
+a handoff. Agents often continue a longer request as a list, so the mention
+line may also be followed only by list items and lines indented under them.
+Those lines are part of the request. A mention followed by plain text stays
+part of the body. The request after the mention may be at most 4,000 characters
 (`TEAM_HANDOFF_MAX` in the protocol package). The peer sees the conversation,
 so long plans belong above that line. Every Claude and Codex chat learns this
 limit from Threadgarden's instructions (`CLAUDE_APPEND`, `CODEX_INSTRUCTIONS`),
@@ -3349,18 +3405,32 @@ the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
 - **Navigation guard** (`navigation.rs`). The main webview may only show the app's
   own origin (and the dev server under `tauri dev`); any other top-level
   navigation is refused.
-- **ChatGPT** (`chatgpt.rs`). The desktop tab opens the public ChatGPT website
-  in the default browser or a dedicated `chatgpt-web` window with its own
-  sign-in. Only that window can navigate to the listed HTTPS hosts: ChatGPT,
-  OpenAI sign-in, and the exact Google, Microsoft and Apple sign-in hosts
-  (no port, no user name or password). A refused `http(s)` page and every new
-  window open in the default browser instead (the window's own check opens it,
-  so the navigation guard never opens it a second time); other schemes are
-  dropped. Signing in through the browser does not sign in the window, whose
-  cookies live in their own data folder. It has no Threadgarden capabilities.
-  Desktop commands and file drop tracking are restricted to the main window.
-  The website handles chat history and plan limits. The previous API client's
-  IndexedDB history stays local and its keychain entry can only be removed.
+- **ChatGPT** (`chatgpt.rs`). On Windows and macOS, the desktop tab hosts
+  chatgpt.com in a separate `chatgpt-web` child webview of the main window.
+  Only Windows and macOS enable Tauri's `unstable` feature. Linux keeps
+  a separate window because the pinned runtime packs WebKitGTK children
+  vertically and ignores their positions. **Open in browser** is available
+  on all three platforms.
+  The site keeps the same private data directory (on macOS, data store
+  identifier) as the earlier window. The browser has a separate sign-in.
+  - The child sits above the app's HTML. `components/chatgpt/embed.ts`
+    measures a placeholder in logical pixels and serializes changes across
+    tab moves. It hides the child for hidden groups, unmounts and open
+    dialogs. Floating menus, tooltips and notices hide the child only when
+    their rectangles overlap the placeholder. Window events refresh
+    the bounds on minimize, restore and scale changes. Hiding keeps the
+    current page alive. A collapsed section below the site holds local API
+    history and key removal controls.
+  - Only this webview may navigate to the listed HTTPS hosts for ChatGPT,
+    OpenAI sign-in and Google, Microsoft and Apple sign-in (no non-default
+    port or credentials). Its navigation handler opens refused HTTP(S) pages
+    and new windows in the default browser. Other schemes are dropped.
+    The main navigation guard remains in force. Desktop capabilities,
+    commands and dropped image paths are restricted to the `main` webview,
+    since granting the whole window would also grant its children.
+  - The website handles chat history and plan limits. The previous API
+    client's IndexedDB history stays local and its keychain entry can only
+    be removed.
 - **Links** open in the system browser through the opener plugin, whose
   capability allows only `http://` and `https://` URLs.
 - **Dropped files.** The webview receives dropped files only as paths. Image

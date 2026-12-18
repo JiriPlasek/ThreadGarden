@@ -608,11 +608,7 @@
   {:else if row.kind === 'item'}
     {@const provider = providers?.get(row.item.id)}
     {#if provider && row.item.kind === 'user' && !row.item.parentToolUseId}
-      <div
-        class="mb-1 flex items-center gap-1.5 text-xs font-medium {provider === 'codex'
-          ? 'text-teal-700 dark:text-teal-300'
-          : 'text-orange-700 dark:text-orange-300'}"
-      >
+      <div class="text-muted-foreground mb-1 flex items-center gap-1.5 text-xs font-medium">
         <ProviderIcon codex={provider === 'codex'} decorative /> To {agentNameOf(provider)}
       </div>
     {/if}

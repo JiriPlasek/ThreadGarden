@@ -9,7 +9,7 @@
  * The desktop's credential store, tray, autostart and updater have no Android
  * commands, so their functions are stubs there.
  */
-import { invoke, isTauri as detectTauri } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri as detectTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ImageRef } from '@threadgarden/protocol';
 import pkg from '../../package.json';
@@ -81,7 +81,29 @@ export const stopService = async (o: { quit?: boolean } = {}): Promise<void> => 
   if (desktopTauri) await invoke('service_stop', { quit: o.quit === true });
 };
 
+export type ChatGPTBounds = Pick<DOMRect, 'x' | 'y' | 'width' | 'height'>;
+
 export const chatgpt = {
+  // The mock build can exercise the native layout with an injected IPC stub.
+  canEmbed: () =>
+    desktopTauri
+      ? !/^linux/i.test(import.meta.env.TAURI_ENV_PLATFORM ?? navigator.platform)
+      : !isPhone &&
+        !!import.meta.env.VITE_THREADGARDEN_MOCK_URL &&
+        typeof window !== 'undefined' &&
+        '__TAURI_INTERNALS__' in window,
+  embed: (bounds: ChatGPTBounds | null) => invoke<void>('chatgpt_embed', { bounds }),
+  watchWindow: async (refresh: () => void) => {
+    if (!desktopTauri) return () => {};
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const current = getCurrentWindow();
+    const off = await Promise.all([
+      current.onScaleChanged(refresh),
+      current.onResized(refresh),
+      current.onFocusChanged(refresh),
+    ]);
+    return () => off.forEach((stop) => stop());
+  },
   openWindow: () => invoke<void>('chatgpt_open'),
   openBrowser: () => openExternal('https://chatgpt.com/'),
   clearKey: () => invoke<void>('chatgpt_clear_key'),
@@ -479,9 +501,25 @@ export const updater: Updater = {
   installKind: async () => (desktopTauri ? invoke<InstallKind>('install_kind') : 'unsupported'),
 };
 
+export type DictationStatus =
+  | { state: 'ready' }
+  | { state: 'needs-model'; bytes: number }
+  | { state: 'unavailable'; message: string };
+
 /** Mono signed 16-bit PCM at 16 kHz, sent only to the local desktop shell. */
 export const dictation = {
   available: desktopTauri,
-  check: () => invoke<void>('check_dictation'),
-  transcribe: (pcm: Uint8Array) => invoke<string>('transcribe_audio', pcm),
+  check: (): Promise<DictationStatus> =>
+    desktopTauri
+      ? invoke<DictationStatus>('check_dictation')
+      : Promise.resolve({ state: 'unavailable', message: 'Dictation needs the desktop app.' }),
+  downloadModel: (onProgress: (p: { received: number; total: number }) => void) => {
+    const channel = new Channel<{ received: number; total: number }>();
+    channel.onmessage = onProgress;
+    return invoke<void>('download_dictation_model', { onProgress: channel });
+  },
+  cancelModelDownload: () => invoke<void>('cancel_dictation_model_download'),
+  /** `language`: a whisper.cpp code, or `auto` to detect it. */
+  transcribe: (pcm: Uint8Array, language = 'auto') =>
+    invoke<string>('transcribe_audio', pcm, { headers: { 'X-Dictation-Language': language } }),
 };

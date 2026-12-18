@@ -45,12 +45,10 @@
     {
       runtime: 'claude',
       chat: claude,
-      accent: 'text-orange-800 dark:text-orange-300',
     },
     {
       runtime: 'codex',
       chat: codex,
-      accent: 'text-teal-800 dark:text-teal-300',
     },
   ] as const);
   let problem = $state('');
@@ -114,7 +112,7 @@
       {#if !expanded && !running}
         {#each agents as agent (agent.runtime)}
           {@const options = modelChoices(agent.chat, agent.runtime === 'codex')}
-          <span class="inline-flex min-w-0 items-center gap-1 {agent.accent}">
+          <span class="inline-flex min-w-0 items-center gap-1">
             <ProviderIcon codex={agent.runtime === 'codex'} decorative />
             {agentNameOf(agent.runtime)}
             {#if agent.chat.pendingRequests.length}
@@ -215,7 +213,7 @@
         {@const header = agent.chat.header}
         {@const summary = agent.chat.summary}
         <div class="flex flex-wrap items-center gap-1">
-          <span class="inline-flex items-center gap-1 font-medium {agent.accent}">
+          <span class="inline-flex items-center gap-1 font-medium">
             <ProviderIcon codex={agent.runtime === 'codex'} decorative />
             {name}
           </span>
@@ -247,9 +245,7 @@
             <span class="text-muted-foreground">Stopped</span>
           {:else if current || agent.chat.status === 'working' || agent.chat.pendingRequests.length}
             <span class="inline-flex items-center gap-1">
-              <span
-                class="size-1.5 rounded-full bg-current motion-safe:animate-pulse {agent.accent}"
-              ></span>
+              <span class="size-1.5 rounded-full bg-current motion-safe:animate-pulse"></span>
               {agent.chat.pendingRequests.length ? 'Needs you' : 'Working'}
             </span>
           {:else}

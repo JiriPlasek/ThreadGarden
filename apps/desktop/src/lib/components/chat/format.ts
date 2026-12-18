@@ -15,8 +15,9 @@ export const estimateText = (n: number): string =>
   n > 0 && n < 0.01 ? roughUsd(n) : `≈ ${roughUsd(n)}`;
 
 /** What the estimate is, and the models it leaves out. */
-export const estimateTitle = (unpricedModels: readonly string[] = []): string =>
+export const estimateTitle = (unpricedModels: readonly string[] = [], team = false): string =>
   [
+    ...(team ? ['Claude and Codex together.'] : []),
     'Estimated at API list prices, subagents included. Not what your plan costs.',
     ...(unpricedModels.length > 0 ? [`Not priced: ${unpricedModels.join(', ')}`] : []),
   ].join(' ');

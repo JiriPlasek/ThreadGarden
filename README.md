@@ -65,11 +65,11 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Click the microphone beside **Attach images**, allow microphone access if prompted, and speak. Click **Stop dictation** to insert the transcript into your draft. Recording stops automatically after two minutes. Press **Esc** to discard dictation. Review the text before sending.
 
-Set up [whisper.cpp](https://github.com/ggml-org/whisper.cpp#quick-start) once on the computer running the desktop app, even for chats on remote machines.
+The first time, Threadgarden asks to download a 57 MB speech model, once. After that everything runs on this computer; recordings never leave it.
 
-1. Install `whisper-cli` on your `PATH`, or set `THREADGARDEN_WHISPER_CLI` to the executable’s absolute path.
-2. Download a [multilingual model](https://huggingface.co/ggerganov/whisper.cpp/tree/main) such as `ggml-base.bin` and set `THREADGARDEN_WHISPER_MODEL` to its absolute path.
-3. Quit Threadgarden from the tray and relaunch it with those environment variables set.
+**Settings → Voice** picks the microphone (the system default unless you choose one) and the language you speak (detected unless you choose one; choosing it helps short messages). **Test microphone** shows the chosen microphone's level live, so you can see that it hears you.
+
+To use your own whisper.cpp build or model, set `THREADGARDEN_WHISPER_CLI` / `THREADGARDEN_WHISPER_MODEL`.
 
 Threadgarden pipes the recording directly to local Whisper. The resulting text follows the same draft-saving and sending rules as typed text.
 

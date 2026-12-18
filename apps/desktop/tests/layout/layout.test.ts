@@ -75,7 +75,7 @@ describe('chat list', () => {
   it.each([
     ['claude-a', 'codex-b'],
     ['codex-b', 'claude-a'],
-  ])('shows both colored marks for a lone pair with %s active', async (activeId, peerId) => {
+  ])('shows both neutral marks for a lone pair with %s active', async (activeId, peerId) => {
     const { context } = await setup((server) => {
       server.handlers['sessions.list'] = () => ({
         items: [summary(activeId, { agentPair: { activeId, peerId } })],
@@ -83,8 +83,9 @@ describe('chat list', () => {
     });
     render(ChatList, { context });
     const row = within(await screen.findByRole('option'));
-    expect(row.getByRole('img', { name: 'Claude' }).classList).toContain('text-orange-800');
-    expect(row.getByRole('img', { name: 'Codex (ChatGPT)' }).classList).toContain('text-teal-800');
+    for (const name of ['Claude', 'Codex (ChatGPT)']) {
+      expect(row.getByRole('img', { name }).className).not.toMatch(/text-(orange|teal)-/);
+    }
   });
 
   it('chat list renders 1,000 rows with fewer than 60 DOM rows', async () => {

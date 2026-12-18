@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
+import { saveVoice, voice, voiceDefaults } from '../../src/lib/voice.svelte';
 import { setup } from '../layout/harness';
 
 vi.mock('../../src/lib/native', async (importOriginal) => ({
@@ -54,6 +55,7 @@ describe('settings in categories', () => {
       'General',
       'Agents',
       'Editor',
+      'Voice',
       'Notifications',
       'Appearance',
       'Machines',
@@ -166,6 +168,38 @@ describe('settings in categories', () => {
     const dialog = await open(env);
     expect(tab(dialog, 'Agents').getAttribute('aria-selected')).toBe('true');
     await waitFor(() => expect(document.activeElement?.id).toBe('settings-api-key'));
+  });
+
+  it("Voice keeps this device's dictation settings: Save uses them, Cancel drops them", async () => {
+    try {
+      const env = await withSettings();
+      render(SettingsDialog, { context: env.context });
+      let dialog = await open(env);
+      await userEvent.click(tab(dialog, 'Voice'));
+      const language = () => within(dialog).getByRole('combobox', { name: 'Language' });
+      await userEvent.selectOptions(language(), 'cs');
+      expect(within(tab(dialog, 'Voice')).getByText(/unsaved changes/i)).toBeTruthy();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(voice.language).toBe('auto');
+
+      dialog = await open(env);
+      await userEvent.click(tab(dialog, 'Voice'));
+      expect((language() as HTMLSelectElement).value).toBe('auto');
+      await userEvent.selectOptions(language(), 'cs');
+      await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(voice.language).toBe('cs');
+      expect(JSON.parse(localStorage.getItem('threadgarden.voice')!)).toEqual({
+        microphone: null,
+        language: 'cs',
+      });
+      // Nothing of it goes to the service.
+      expect(env.server.calls('settings.set')).toHaveLength(0);
+    } finally {
+      saveVoice(voiceDefaults);
+      localStorage.removeItem('threadgarden.voice');
+    }
   });
 
   it('one Save from Appearance also saves a change made on General', async () => {
