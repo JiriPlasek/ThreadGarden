@@ -4,74 +4,120 @@
 
 <h1 align="center">Threadgarden</h1>
 
-<p align="center">A desktop app for your <a href="https://code.claude.com/docs">Claude Code</a> chats.</p>
+<p align="center">One window for all your <a href="https://code.claude.com/docs">Claude Code</a> and <a href="https://github.com/openai/codex">Codex</a> chats.</p>
 
-See every Claude Code conversation you've had, run new ones in tabs, and know when an agent is waiting on you. Close the window and your agents keep going. It can also run them on another PC.
+If you work with coding agents all day, you know the mess: a dozen terminals, each with an agent in it, and no idea which one finished, which one is stuck on a permission prompt, and which one you forgot about on Tuesday.
 
-It uses your own `claude` install and login, through the official Agent SDK. Not affiliated with Anthropic. Still early, so expect rough edges.
+Threadgarden puts them in one place. Every chat you've ever had is there, sorted by project. New ones run in tabs. When an agent needs you, the app tells you. Close the window and the agents keep working. And if you have a second computer gathering dust, it can run them there instead.
+
+It drives the `claude` and `codex` you already have installed, with your own login, so there's no extra account and nothing new to pay for. It isn't affiliated with Anthropic or OpenAI. It's still young, so expect a rough edge here and there.
 
 <p align="center">
   <img src="docs/images/main-window.png" alt="The Threadgarden window: the places column on the left, a list of chats grouped by time, and an open chat that ran a command after asking permission." width="900">
 </p>
 
-<details>
-<summary><b>More screenshots</b> (made-up data; the chat text is nonsense on purpose)</summary>
+The screenshots here come from a test build with made-up data, so the chat text is nonsense on purpose.
 
-<img src="docs/images/needs-you.png" alt="Needs you lists the one chat waiting for an answer; the open chat shows a permission request to run ls -la, with Allow, Always allow and Deny." width="700">
+## What you get
+
+### You always know where things stand
+
+- **Every chat, in one list.** By project, searchable, and filed as Active, On hold or Archived. Chats you started in a terminal show up too.
+- **Needs you and Running.** Two lists across all projects, plus a tray badge and a notification, so a waiting permission prompt doesn't sit there for an hour.
+- **Usage at a glance.** A meter per account shows your 5-hour and weekly limits. Hit a limit and the chat can carry on by itself once it resets, or you can write a message and choose **Send when the limit resets**.
+- **Analytics.** Tokens, a rough cost, your busiest projects and hours, Claude next to Codex, and the chats that burned suspiciously much.
+
+<p align="center">
+  <img src="docs/images/needs-you.png" alt="Needs you lists the one chat waiting for an answer; the open chat shows a permission request to run ls -la, with Allow, Always allow and Deny." width="800">
+</p>
+
+### A chat is a place to work, not just to talk
+
+- **Proper rendering.** Code, diffs, todos and subagents look like what they are, and you answer permission prompts right in the chat. Switch between the Chat, Turns and Timeline views of the same conversation.
+- **Files.** Browse the chat's project, open files in tabs beside the chat, make small edits, and see what the agent changed as diffs. A file that changes on disk while you look at it reloads, and your unsaved edits are never overwritten.
+- **Git** (Ctrl+Shift+G). Stage files or single hunks, commit, fetch, pull and push, switch branches, stash, and read the history as a graph. It never force-pushes. With the GitHub CLI signed in, it also lists the repo's open pull requests with their checks.
+- **Processes** (Ctrl+Shift+J). The project's scripts from `package.json`, a Makefile and friends, plus commands you save yourself, each running in its own terminal tab. Turn on **Agent requests** and the agent may ask to start, stop or restart one and read its recent output. You approve every request.
+- **`!` commands.** Start a message with `!` to run a shell command in the chat's folder, in a live terminal block (passwords and `[Y/n]` work). Claude sees the output with your next message.
+- **Split the window.** Drag a tab to an edge to show up to four chats at once, or a chat beside its files. Ctrl+\ splits, Ctrl+1–4 jumps between groups.
+- **Editor comforts.** VS Code's keys, Ctrl+P to open a file by name, go to definition (F12, exact for TypeScript and JavaScript), git blame (Alt+B), and format on save with the project's own Prettier, Biome, dprint, Ruff, Black, rustfmt or gofmt.
+- **The agent can point at things.** Claude suggests a file as a card you click (nothing opens by itself), the paths it writes are links, and Alt+K sends the lines you selected to the chat. It can also schedule itself a follow-up, like "check the build in 20 minutes".
+- **MCP servers.** See a chat's servers, approve a project's `.mcp.json`, sign in, reconnect, and add or remove servers, from the chat's menu or `/mcp`.
+- **Dictation.** Click the microphone and talk. See [Dictate a message](#dictate-a-message).
+
+<p align="center">
+  <img src="docs/images/git-diff.png" alt="A chat with its Git panel open on the right, and the change the chat made to greet.ts shown as a diff in a tab beside the chat." width="800">
+</p>
+
+### Claude and Codex, side by side
+
+- **Pick the agent per chat.** New chat offers Claude or Codex. Codex needs the Codex CLI installed and signed in (`codex login`, or `/login` in a Codex chat).
+- **Switch mid-conversation.** One button hands a chat from Claude to Codex or back, and the new agent gets caught up on what the other one did.
+- **Let them work as a team (experimental).** Turn on **Claude and Codex together** in Settings → Agents, then start a **Claude + Codex** chat. They can both answer, answer only when you `@mention` them, follow a lead, or split a job between them. Give them a shared `/goal` and they take turns until both agree it's done. You can stop either one, or both.
+
+<p align="center">
+  <img src="docs/images/team-chat.png" alt="A team chat: one message answered first by Claude and then by Codex, with the team bar above the message box showing each agent's state and a Stop button for each." width="800">
+</p>
+
+### Your other computers, and your phone
+
+- **Remote machines.** Run chats on another computer from the same window. Start a project there, clone a repo, or move a chat over with its whole conversation. Each machine shows its RAM, CPU and disk, and updates from Settings.
+- **Power.** Turn a remote machine on and off through a Tasmota smart plug.
+- **Machines that are off.** You can still read their recent chats from a local copy. A reply waits, and goes out once the machine is on.
+- **Android app.** Every machine's chats on your phone, an alert the moment one needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md). There's no iPhone app.
+
+<details>
+<summary><b>More screenshots</b></summary>
+
+<img src="docs/images/settings-machines.png" alt="Settings, Machines: This PC and a paired machine, each with RAM, CPU and disk meters. The paired machine is On, a newer Threadgarden version is available for it, and there is an Update button." width="700">
 
 <img src="docs/images/move-chat.png" alt="The Move this chat dialog: the machine Ubuntu chosen, a folder there, and three passed checks: the chat isn't busy, the project is clean, Ubuntu is on." width="420">
 
-<img src="docs/images/settings-machines.png" alt="Settings, Machines: a paired machine that is On, showing its Threadgarden version, that a newer one is available, its address with Also reachable at… for more, and an Update button." width="700">
+<img src="docs/images/usage.png" alt="The Usage dialog: 5-hour and weekly limits as bars, listed separately for each machine's account." width="360">
 
-<img src="docs/images/usage.png" alt="The Usage dialog: 5-hour and weekly limits as bars, listed separately for each machine's Claude account." width="360">
+<img src="docs/images/new-chat-team.png" alt="The New chat dialog with Claude + Codex chosen: the team mode, who starts, a model, effort and permission mode for each agent, and the team settings." width="460">
+
+<img src="docs/images/analytics.png" alt="Analytics: totals for the last 30 days, the current plan limits of Claude and Codex with a forecast, and the start of the activity chart." width="800">
 
 </details>
 
-## Features
+### And the small things
 
-- **History:** every chat, by project, searchable; file them as Active, On hold or Archived. Chats started in a terminal show up too.
-- **Live chats in tabs:** code, diffs, todos and subagents rendered properly; permission prompts answered in the chat.
-- **[ChatGPT on desktop](#chatgpt-on-desktop)** for standalone conversations and generating images with your own OpenAI API key.
-- **Needs you and Running** across all projects, with a tray badge and notifications.
-- **MCP servers:** see a chat's servers (project, user and claude.ai), approve a project's `.mcp.json` server, sign in, reconnect and turn them off, and add and remove servers (through Claude Code's own CLI, for just you or for everyone on the project), from the chat's menu or `/mcp`.
-- **`!` commands:** start a message with `!` to run a shell command on the chat's machine, in the chat's folder, in a live terminal block in the chat (passwords and `[Y/n]` work, **Stop** ends it). Claude sees the output with your next message, as with the CLI's own `!`.
-- **Sign in to Claude:** sign a chat's machine in with `/login` (or the button under a turn whose sign-in expired), and out with `/logout`; switching account is both. Open the link anywhere (the phone too) and paste back the code claude.ai shows.
-- **Activity panel:** see and stop subagents and background processes.
-- Turn on **Agent requests** in **Processes** to let Claude and Codex ask to start, stop or restart a command in this folder and read recent output. You approve each action and each log excerpt. Older Codex chats may need a new thread.
-- **Files in a chat:** browse the chat's project, open files in tabs next to the chat, make small edits, and see what the chat changed as diffs (edited by it, or changed since it started). A file Claude changes while you look at it reloads, and your unsaved edits are never overwritten.
-- **GitHub pull requests** in the Git panel (Ctrl+Shift+G). Expand **Pull requests** to see open PRs, checks and review status. The current branch and PRs linked in the chat come first. **Ask for review** adds an editable prompt to your draft. Open the PR, its checks or its files on GitHub, or start a new PR there after pushing. Install GitHub CLI and run `gh auth login` on the chat’s machine. The repository needs a github.com `origin` or a single GitHub remote.
-- **Editor groups:** drag a tab to a side to show up to 4 chats at once, or a chat next to its files, in rows and columns with dividers you drag. Inside a chat, Ctrl+\ splits and Ctrl+1–4 goes to a group.
-- **Format on save** with the project's own Prettier, Biome, dprint, Ruff, Black, rustfmt or gofmt, then ESLint's fixes. Shift+Alt+F formats without saving; Settings turns it off.
-- **Claude points at files:** it suggests a file as a card you click (nothing opens by itself), the paths it writes are links, and Alt+K sends the lines you selected to the chat.
-- **Editor comforts:** VS Code's keys (Ctrl+/ comments, Alt+↑/↓ moves a line, Ctrl+D adds the next match…), Ctrl+P opens a file by name, file icons, and a side panel you can widen.
-- **Go to definition:** F12 or Ctrl+click, exact for TypeScript and JavaScript with the project's own TypeScript, found by search for other languages. Alt+← goes back.
-- **Usage meter** per Claude account, and "send when the limit resets".
-- **Remote machines:** run chats on another computer from the same window. Start a project, clone a repo, or move a chat there with its whole conversation, and update it from Settings.
-- **Power:** turn a remote machine on and off through a Tasmota smart plug.
-- **Away machines:** read an off machine's chats from a local copy; a reply waits and goes out once it's on.
-- **Android app:** every machine's chats on the phone, with an alert as soon as a chat needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md).
-- **Analytics** combines online machines or focuses on a machine and project. Compare Claude and Codex, check plan limits and projected time remaining, and open chats with unusually high estimated costs or repeated tool calls.
-- A quick switcher (Ctrl+K), keyboard shortcuts (Ctrl+/ lists them) and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura, with matching code colours (Settings → Appearance).
+A quick switcher (Ctrl+K), a list of every shortcut (Ctrl+/), messages you can queue while the agent is still working, suggested replies, automatic chat names, tab colours, a [ChatGPT tab](#the-chatgpt-tab), and themes: light, dark or System, an accent colour, and 21 named looks, from Dracula, Nord and Solarized Light to our own Synthwave, Retro Terminal and Sakura.
 
 ## Install
 
-Get the [latest release](https://github.com/JiriPlasek/ThreadGarden/releases/latest): `-setup.exe` or `.msi` on Windows, `.dmg` on macOS (Apple silicon), `.AppImage`, `.deb` or `.rpm` on Linux (needs WebKitGTK 4.1).
+Download the [latest release](https://github.com/JiriPlasek/ThreadGarden/releases/latest) for your system:
 
-You need Claude Code installed and signed in, or an Anthropic API key set in Settings. The builds aren't code-signed yet, so SmartScreen and Gatekeeper will warn the first time. After that the app updates itself, with signed updates; `.deb` and `.rpm` installs get a link to the new version instead.
+| System                      | File                                                |
+| --------------------------- | --------------------------------------------------- |
+| Windows (x64)               | `-setup.exe` or `.msi`                              |
+| macOS (Apple silicon)       | `.dmg`                                              |
+| Linux (x64)                 | `.AppImage`, `.deb` or `.rpm` (needs WebKitGTK 4.1) |
+| Android (arm64, Android 8+) | `.apk`, see [the phone guide](docs/phone.md)        |
+
+You need [Claude Code](https://code.claude.com/docs) installed and signed in, or an Anthropic API key set in Settings → Agents. Codex is optional: install its CLI and sign in if you want Codex chats.
+
+The builds aren't code-signed yet, so Windows SmartScreen and macOS Gatekeeper will warn you the first time. After that the app updates itself, and those updates are signed. `.deb` and `.rpm` installs get a link to the new version instead.
 
 To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Dictate a message on desktop
+## Dictate a message
 
-Click the microphone beside **Attach images**, allow microphone access if prompted, and speak. Click **Stop dictation** to insert the transcript into your draft. Recording stops automatically after two minutes. Press **Esc** to discard dictation. Review the text before sending.
+Click the microphone beside **Attach images**, allow microphone access if asked, and speak. Click **Stop dictation** to put the text into your draft, or press **Esc** to throw it away. Recording stops by itself after two minutes. Read the text over before you send it.
 
-The first time, Threadgarden asks to download a 57 MB speech model, once. After that everything runs on this computer; recordings never leave it.
+The first time, Threadgarden asks to download a 57 MB speech model, once. After that everything runs on your computer, and recordings never leave it. Dictation is in the desktop app only, and it works for chats on remote machines too.
 
-**Settings → Voice** picks the microphone (the system default unless you choose one) and the language you speak (detected unless you choose one; choosing it helps short messages). **Test microphone** shows the chosen microphone's level live, so you can see that it hears you.
+**Settings → Voice** picks the microphone and the language you speak. Both are detected unless you choose; choosing the language helps with short messages. **Test microphone** shows the level live, so you can see that it hears you.
 
-To use your own whisper.cpp build or model, set `THREADGARDEN_WHISPER_CLI` / `THREADGARDEN_WHISPER_MODEL`.
+To use your own [whisper.cpp](https://github.com/ggml-org/whisper.cpp) build or model, set `THREADGARDEN_WHISPER_CLI` or `THREADGARDEN_WHISPER_MODEL`.
 
-Threadgarden pipes the recording directly to local Whisper. The resulting text follows the same draft-saving and sending rules as typed text.
+## The ChatGPT tab
+
+**ChatGPT** in the left column opens chatgpt.com inside Threadgarden, for the times you want a second opinion without leaving the app. You sign in there with your own ChatGPT account, so your usual plan, chats and limits apply. Threadgarden makes no API calls for it.
+
+On Windows and macOS the site sits in the tab. On Linux it opens in a window of its own. It's separate from your coding chats: no project access, and nothing syncs to your other machines or the phone.
+
+If you used the earlier version of this tab, which took an OpenAI API key, your old conversations are still on your computer, read-only, under **Local history**. You can remove the saved key there.
 
 ## Connect an Ubuntu machine
 
@@ -153,44 +199,41 @@ To use a PC's existing Windows repos, tools, Claude Code login and history, inst
 
 It starts by itself when you sign in to Windows and runs in the background while you stay signed in, without WSL or a system account. Stop it with `threadgarden stop`, start it with `threadgarden start`. This option has no power control or idle shutdown.
 
-| Windows worker | Environment and history | Startup | Power control |
-| --- | --- | --- | --- |
-| Native | Your existing Windows account, tools and Claude history | When you sign in | None |
-| WSL | The dedicated Linux distro's tools, login and Claude history | At boot, including before sign-in | Optional; shuts down the whole PC |
+| Windows worker | Environment and history                                      | Startup                           | Power control                     |
+| -------------- | ------------------------------------------------------------ | --------------------------------- | --------------------------------- |
+| Native         | Your existing Windows account, tools and Claude history      | When you sign in                  | None                              |
+| WSL            | The dedicated Linux distro's tools, login and Claude history | At boot, including before sign-in | Optional; shuts down the whole PC |
 
 Installing native leaves an existing WSL installation in place. They have separate data and pairings, and both default to port 47380, so stop the WSL worker before switching to native. The [switching guide](docs/windows-machines.md#if-you-already-have-a-wsl-worker) explains how to keep the distro and its history.
 
 ## Your data
 
-Threadgarden never writes to `~/.claude`; the only things there are Claude Code's own transcripts of your chats. A chat moved to another machine is kept in Threadgarden's data on that machine.
+Threadgarden never writes to `~/.claude`. The only things there are Claude Code's own transcripts of your chats. A chat moved to another machine is kept in Threadgarden's data on that machine.
 
-Its data, including the text of your chats, lives in `%APPDATA%\threadgarden`, `~/Library/Application Support/threadgarden` or `~/.local/share/threadgarden`. Delete the folder to start fresh. API keys and pairing tokens go to your OS keychain.
+Its own data, including the text of your chats, lives in `%APPDATA%\threadgarden`, `~/Library/Application Support/threadgarden` or `~/.local/share/threadgarden`. Delete the folder to start fresh. API keys and pairing tokens go to your OS keychain.
 
-The app connects to localhost, your paired machines, GitHub and your power switch where configured. `claude` talks to Anthropic as usual. The optional ChatGPT tab sends messages and image context to OpenAI.
-
-## ChatGPT on desktop
-
-Open **ChatGPT** in the left column and save an [OpenAI API key](https://platform.openai.com/api-keys). [API usage is billed separately from ChatGPT subscriptions](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform). The key button lets you replace or remove the key from the OS credential store.
-
-- Type a message to chat. Turn on **Create image** to generate a PNG. Keep image mode on for follow-up edits, or turn it off to return to text. **Save PNG** writes a copy to a location you choose.
-- Select an earlier conversation from the menu at the top, start a new one with the pencil, or delete the current one with the trash button. This history lives in the desktop webview’s IndexedDB, separate from the service data folder and ChatGPT on the web. Removing the key leaves that history intact.
-- Only this conversation’s text and most recent generated image go to the [OpenAI Responses API](https://developers.openai.com/api/docs/guides/tools-image-generation), with `store: false`. There’s no project access, agent switching, team mode or sync to paired devices. Stopping a request may still incur API charges.
+There's no Threadgarden server and no telemetry. The app connects to localhost, your paired machines, GitHub (for updates), your power switch if you use one, and Hugging Face once, for the speech model, if you turn on dictation. `claude` and `codex` talk to Anthropic and OpenAI as usual, and the ChatGPT tab loads chatgpt.com.
 
 ## Login and terms
 
-There's no Threadgarden account; it uses whatever Claude Code uses, except that the desktop ignores an `ANTHROPIC_API_KEY` left in your environment (set a key in Settings instead), so chats don't quietly bill the API. `/login` in a chat runs Claude Code's own sign-in on that chat's machine, the same as running `claude` in a terminal there; Threadgarden never sees or stores the login. Anthropic's Agent SDK docs say third-party products shouldn't offer claude.ai login unless approved, and point to API keys instead. Whether your setup is fine is between you and Anthropic's terms, so give them a read (this isn't legal advice). For an API-key-only build, which offers no Claude sign-in, set `THREADGARDEN_API_KEY_ONLY=1`. More in [docs/architecture.md](docs/architecture.md#authentication).
+There's no Threadgarden account. It uses whatever Claude Code and Codex use, with one exception: the desktop ignores an `ANTHROPIC_API_KEY` left in your environment, so chats don't quietly bill the API. Set a key in Settings → Agents if you want one.
+
+`/login` in a chat runs the agent's own sign-in on that chat's machine, the same as running `claude` or `codex login` in a terminal there. Threadgarden never sees or stores the login.
+
+Anthropic's Agent SDK docs say third-party products shouldn't offer claude.ai login unless approved, and point to API keys instead. Whether your setup is fine is between you and Anthropic's terms, so give them a read (this isn't legal advice). For a build that offers no Claude sign-in at all, build with `THREADGARDEN_API_KEY_ONLY=1`. More in [docs/architecture.md](docs/architecture.md#authentication).
 
 ## Known limitations
 
-- Tabs only: no split view or embedded terminal.
+- There's no free-standing terminal: only `!` commands and the Processes tabs.
 - Terminal-only commands like `/config` don't work.
 - Chats running in another terminal are shown, not driven.
 - After Claude Code compacts a chat, history starts at the compaction.
 - Clicking a notification brings the window forward, but doesn't open the chat.
 - A moved chat isn't listed by `claude --resume` on its new machine, and can't be forked yet.
-- A machine that's off shows only the last few messages of each chat.
+- Codex chats have no `!` commands and can't be moved to another machine. Neither can a chat shared by Claude and Codex.
+- A team run doesn't survive a restart of the Threadgarden service.
+- A machine that's off shows only the last few messages of each chat, and the phone keeps no copy at all.
 - macOS and Linux pass CI but haven't seen much real use.
-- The phone app receives every chat's output in the background, about 180 MB in a busy hour: mind mobile data. It keeps no copy of a machine that's off.
 
 ## License
 
