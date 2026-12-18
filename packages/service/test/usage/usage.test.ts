@@ -239,11 +239,29 @@ describe('mergeWindow history', () => {
     expect(w.history).toBeUndefined();
   });
 
+  it('a reading below the last adds nothing, as readings that round apart would', () => {
+    let w = mergeWindow(undefined, week(23.6, T0));
+    for (let i = 1; i <= 4; i++) w = mergeWindow(w, week(i % 2 ? 23 : 24, T0 + i * 60_000));
+    expect(w.history).toEqual([{ at: T0, utilization: 24 }]);
+    // Still a heartbeat, of the last stored use.
+    const hour = mergeWindow(w, week(23, T0 + USAGE_HISTORY_HEARTBEAT_MS));
+    expect(hour.history).toEqual([
+      { at: T0, utilization: 24 },
+      { at: T0 + USAGE_HISTORY_HEARTBEAT_MS, utilization: 24 },
+    ]);
+    // A reset starts over, lower.
+    const later = R + 7 * 24 * 3_600_000;
+    const reset = mergeWindow(hour, week(1, R + 5000, later));
+    expect(reset.history).toEqual([{ at: R + 5000, utilization: 1 }]);
+  });
+
   it('keeps the newest 500 readings', () => {
-    let w = mergeWindow(undefined, week(19, T0));
-    for (let i = 1; i < 600; i++) w = mergeWindow(w, week(i % 2 ? 20 : 19, T0 + i * 1000));
+    const at = (i: number) => T0 + i * USAGE_HISTORY_HEARTBEAT_MS;
+    let w = mergeWindow(undefined, week(19, at(0), at(1000)));
+    for (let i = 1; i < 600; i++) w = mergeWindow(w, week(19, at(i), at(1000)));
     expect(w.history).toHaveLength(500);
-    expect(w.history!.at(-1)).toEqual({ at: T0 + 599 * 1000, utilization: 20 });
+    expect(w.history![0]).toEqual({ at: at(100), utilization: 19 });
+    expect(w.history!.at(-1)).toEqual({ at: at(599), utilization: 19 });
   });
 });
 
