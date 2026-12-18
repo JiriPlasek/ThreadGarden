@@ -25,6 +25,7 @@
     type ConciseTurn as TurnRow,
   } from './concise';
   import ConciseTurn from './ConciseTurn.svelte';
+  import { turnText } from './turn-text';
   import CompletedTask from './CompletedTask.svelte';
   import { captureAnchor, computeOffsets, restoreAnchor, visibleRange } from './virtual';
 
@@ -158,6 +159,7 @@
       return requestsDocked;
     },
     taskOf: (toolUseId) => taskByToolUse.get(toolUseId),
+    turnText: (resultId) => turnText(items, resultId),
   });
 
   const mem: ListMemory = untrack(() => memory) ?? {

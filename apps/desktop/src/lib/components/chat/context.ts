@@ -24,6 +24,8 @@ export type ChatActions = {
   taskOf?: (toolUseId: string) => ChatTask | undefined;
   /** Opens the sign-in for the chat's machine; undefined where it can't sign in from here. */
   signIn?: () => void;
+  /** The agent's text of the turn the footer `resultId` ends (`turnText`); absent, no copy button. */
+  turnText?: (resultId: string) => string;
 };
 
 const KEY = Symbol('threadgarden.chat-actions');
