@@ -2,7 +2,7 @@
  * Times and amounts of the usage meter, the Usage dialog and scheduled sends
  * (v1.3 B). Local time; the clock is passed in (tests freeze it).
  */
-import { formatHoldUntil } from './hold';
+import { formatHoldUntil, WEEKDAYS } from './hold';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -15,6 +15,10 @@ export const clockTime = (ms: number): string => {
   const d = new Date(ms);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+
+/** A day and time, without the date: "Sat 15:00". */
+export const dayTimeText = (ms: number): string =>
+  `${WEEKDAYS[new Date(ms).getDay()]} ${clockTime(ms)}`;
 
 /** When something happens, after its verb: "at 15:00" today, else with the day ("Mon 09:00"). */
 export const atTimeText = (ms: number, now: number): string =>

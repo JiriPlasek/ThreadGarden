@@ -110,6 +110,76 @@ describe('usage meter and dialog', () => {
     expect(dialog.textContent).toContain('seen 2 min ago');
   });
 
+  it('each bar marks how much of its window has passed', async () => {
+    const { app, context } = await setup((s) => {
+      s.handlers['usage.get'] = () => usageState();
+    });
+    render(UsageDialog, { context });
+    app.usageAccounts.open();
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    const meters = await within(dialog).findAllByRole('meter');
+    expect(meters.map((m) => m.getAttribute('aria-valuetext'))).toEqual([
+      '42% used, 60% of the window passed',
+      '23% used, 52% of the window passed',
+    ]);
+    expect(dialog.querySelectorAll('[data-time-tick]')).toHaveLength(2);
+  });
+
+  it('the weekly limit has a graph with its predictions', async () => {
+    const base = Date.now();
+    const { app, context } = await setup((s) => {
+      s.handlers['usage.get'] = () => {
+        const state = usageState();
+        state.windows[1] = {
+          ...state.windows[1]!,
+          history: [
+            { at: base - 60 * HOUR, utilization: 5 },
+            { at: base - 10 * HOUR, utilization: 17 },
+            { at: base - 3.5 * HOUR, utilization: 17 },
+            { at: base - 2.75 * HOUR, utilization: 19 },
+            { at: base - 0.5 * HOUR, utilization: 23 },
+          ],
+        };
+        return state;
+      };
+    });
+    render(UsageDialog, { context });
+    app.usageAccounts.open();
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    await waitFor(() => expect(dialog.querySelectorAll('[data-weekly-graph]')).toHaveLength(1));
+    expect(dialog.textContent).toContain('Week pace: ends ≈ 44%');
+    // The limit 38.5 h from now, to the minute (the dialog's clock may be a minute on).
+    const at = base + 38.5 * HOUR;
+    const limits = [at, at + 60_000].map((t) => `Last 3 h: limit ${atTimeText(t, base)}`);
+    expect(limits.some((t) => dialog.textContent!.includes(t))).toBe(true);
+  });
+
+  it('without readings from an older service, the weekly graph has only the week pace', async () => {
+    const { app, context } = await setup((s) => {
+      s.handlers['usage.get'] = () => usageState();
+    });
+    render(UsageDialog, { context });
+    app.usageAccounts.open();
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    await waitFor(() => expect(dialog.textContent).toContain('Week pace: ends ≈ 44%'));
+    expect(dialog.textContent).not.toContain('Last 3 h');
+  });
+
+  it('a weekly limit already reached has its graph but no predictions', async () => {
+    const { app, context } = await setup((s) => {
+      s.handlers['usage.get'] = () => {
+        const state = usageState();
+        state.windows[1] = { ...state.windows[1]!, status: 'rejected', utilization: 100 };
+        return state;
+      };
+    });
+    render(UsageDialog, { context });
+    app.usageAccounts.open();
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    await waitFor(() => expect(dialog.querySelectorAll('[data-weekly-graph]')).toHaveLength(1));
+    expect(dialog.textContent).not.toContain('Week pace');
+  });
+
   it('says when plan limits do not apply', async () => {
     const { app, context } = await setup((s) => {
       s.handlers['usage.get'] = () => ({ windows: [], refused: [], rateLimitsAvailable: false });

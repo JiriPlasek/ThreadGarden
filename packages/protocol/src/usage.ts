@@ -3,6 +3,17 @@ import { z } from 'zod';
 // ── v1.3 B: usage limits and scheduled sends ─────────────────────────────────
 
 /**
+ * While the service reads a window's use (every few minutes while a chat
+ * runs), it records a reading at least this often, changed or not
+ * (`UsageWindow.history`): readings further apart were not watched in between.
+ */
+export const USAGE_HISTORY_HEARTBEAT_MS = 3_600_000;
+
+/** How much of a window was used at one moment (epoch ms, whole percent). */
+export const UsageSampleSchema = z.object({ at: z.number(), utilization: z.number() });
+export type UsageSample = z.infer<typeof UsageSampleSchema>;
+
+/**
  * One plan usage window as Threadgarden last saw it, account-wide. `key` is the SDK's
  * window name (`five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`,
  * `seven_day_oauth_apps`, `seven_day_overage_included`, `overage`,
@@ -32,6 +43,12 @@ export const UsageWindowSchema = z.object({
       enabled: z.boolean().optional(),
     })
     .optional(),
+  /**
+   * How its use went during this window, oldest first: the weekly window's
+   * readings, kept by the service for the Usage dialog's graph. Absent for
+   * other windows and from older services; a malformed list reads as absent.
+   */
+  history: z.array(UsageSampleSchema).optional().catch(undefined),
 });
 export type UsageWindow = z.infer<typeof UsageWindowSchema>;
 

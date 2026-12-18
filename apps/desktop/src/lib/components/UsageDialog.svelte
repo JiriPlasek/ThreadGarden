@@ -8,12 +8,17 @@
   import { hasReset, listedWindows, windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
   import { cn } from '#lib/utils.js';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
+  import WeeklyGraph from '#lib/components/WeeklyGraph.svelte';
+  import { elapsedShare } from '#lib/usage/pace.js';
 
   /**
    * v1.3 B "Usage" (spec §3): one card per account, with one bar per known
    * window (5-hour, weekly, weekly per model, extra usage with its spending;
    * not the bare overage status) with its use, when it resets and when
-   * Threadgarden last saw it, plus the plan when known. Opened from the strip's
+   * Threadgarden last saw it, plus the plan when known. A tick on each bar of
+   * a window of known length marks how much of it has passed (use short of it:
+   * under pace); the weekly bar also has its graph with predictions
+   * (`WeeklyGraph`, usage-pace design). Opened from the strip's
    * meter or "Usage" in Ctrl/Cmd+K; opening asks a running chat for a fresh
    * reading (the service never starts one for it).
    */
@@ -74,6 +79,14 @@
     if (hasReset(w, now)) return 0;
     return Math.min(100, Math.max(0, w.utilization ?? 0));
   };
+
+  /** A bar's color: red while refused, amber at a warning or from 80 %, else the theme's. */
+  const barColor = (status: UsageWindow['status'], pct: number): string =>
+    status === 'rejected'
+      ? 'var(--color-danger-500)'
+      : status === 'allowed_warning' || pct >= 80
+        ? 'var(--color-needs-you-500)'
+        : 'var(--color-primary)';
 
   const credits = (w: UsageWindow): string | null => {
     const c = w.credits;
@@ -150,6 +163,8 @@
               {@const pct = fill(w)}
               {@const extra = credits(w)}
               {@const reset = hasReset(w, now)}
+              {@const share = elapsedShare(w, now)}
+              {@const tone = barColor(status, pct)}
               <li class="flex flex-col gap-1">
                 <div class="flex items-baseline gap-2 text-sm">
                   <span class="min-w-0 flex-1 truncate font-medium">{windowLabel(w)}</span>
@@ -169,25 +184,34 @@
                     >
                   {/if}
                 </div>
-                <div
-                  class="bg-foreground/10 h-1.5 overflow-hidden rounded-full"
-                  role="meter"
-                  aria-label="{windowLabel(w)} used"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(pct)}
-                >
+                <!-- The tick sits outside the bar's overflow, a little taller than it. -->
+                <div class="relative">
                   <div
-                    class={cn(
-                      'h-full rounded-full',
-                      status === 'rejected'
-                        ? 'bg-danger-500'
-                        : status === 'allowed_warning' || pct >= 80
-                          ? 'bg-needs-you-500'
-                          : 'bg-primary',
-                    )}
-                    style:width="{pct}%"
-                  ></div>
+                    class="bg-foreground/10 h-1.5 overflow-hidden rounded-full"
+                    role="meter"
+                    aria-label="{windowLabel(w)} used"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(pct)}
+                    aria-valuetext={share === undefined
+                      ? undefined
+                      : `${Math.round(pct)}% used, ${Math.round(share * 100)}% of the window passed`}
+                  >
+                    <div
+                      class="h-full rounded-full"
+                      style:width="{pct}%"
+                      style:background={tone}
+                    ></div>
+                  </div>
+                  {#if share !== undefined}
+                    <span
+                      class="bg-foreground/70 ring-background absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full ring-1"
+                      style:left="{share * 100}%"
+                      title="{Math.round(share * 100)}% of the window has passed"
+                      aria-hidden="true"
+                      data-time-tick
+                    ></span>
+                  {/if}
                 </div>
                 <p class="text-muted-foreground text-xs">
                   {#if extra}{extra} ·{/if}
@@ -195,6 +219,9 @@
                     reset ·{/if}
                   seen {agoText(w.observedAt, now)}
                 </p>
+                {#if w.key === 'seven_day' && w.resetsAt !== undefined && !reset}
+                  <WeeklyGraph window={w} {now} color={tone} />
+                {/if}
               </li>
             {/each}
           </ul>

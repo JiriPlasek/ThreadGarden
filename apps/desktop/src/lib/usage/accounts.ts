@@ -5,7 +5,7 @@
  * known, or is an API key or a provider, is an entry of its own (readings are
  * never guessed onto an account).
  */
-import type { UsageAccount, UsageState, UsageWindow } from '@threadgarden/protocol';
+import type { UsageAccount, UsageSample, UsageState, UsageWindow } from '@threadgarden/protocol';
 import { liveWindows } from '../state/usage.svelte';
 
 /** One machine's usage as the desktop knows it. */
@@ -39,7 +39,40 @@ const keyOf = (m: UsageMachine): string => {
   return `${a?.runtime === 'codex' ? 'codex:' : ''}${email ? `email:${email}` : `machine:${m.machineId}`}`;
 };
 
-/** Newest reading per window key, in the order the keys first appear. */
+/** Reset times this close are the same window (as the service judges it). */
+const SAME_RESET_MS = 60_000;
+
+const sameWindow = (a: UsageWindow, b: UsageWindow): boolean =>
+  a.resetsAt === undefined ||
+  b.resetsAt === undefined ||
+  Math.abs(a.resetsAt - b.resetsAt) < SAME_RESET_MS;
+
+/**
+ * The readings (`history`) every machine kept of the same window as `w`, by
+ * time, each once: an account used on two machines has some on each.
+ */
+const mergedHistory = (w: UsageWindow, machines: UsageMachine[]): UsageSample[] | undefined => {
+  const all = machines.flatMap((m) =>
+    m.state.windows
+      .filter((x) => x.key === w.key && sameWindow(x, w))
+      .flatMap((x) => x.history ?? []),
+  );
+  if (all.length === 0) return undefined;
+  const seen = new Set<string>();
+  return all
+    .sort((a, b) => a.at - b.at)
+    .filter((s) => {
+      const id = `${s.at}:${s.utilization}`;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+};
+
+/**
+ * Newest reading per window key, in the order the keys first appear, with the
+ * readings of every machine (`mergedHistory`).
+ */
 const newestWindows = (machines: UsageMachine[]): UsageWindow[] => {
   const byKey = new Map<string, UsageWindow>();
   for (const m of machines) {
@@ -48,7 +81,10 @@ const newestWindows = (machines: UsageMachine[]): UsageWindow[] => {
       if (!old || w.observedAt > old.observedAt) byKey.set(w.key, w);
     }
   }
-  return [...byKey.values()];
+  return [...byKey.values()].map((w) => {
+    const history = mergedHistory(w, machines);
+    return history ? { ...w, history } : w;
+  });
 };
 
 /**

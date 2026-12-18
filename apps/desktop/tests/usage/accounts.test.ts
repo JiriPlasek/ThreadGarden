@@ -76,6 +76,44 @@ describe('groupUsage', () => {
     expect(e!.asOf).toBeUndefined();
   });
 
+  it("an account on two machines gets both machines' weekly readings", () => {
+    const R = 1_000_000_000;
+    const entries = groupUsage([
+      machine('pc', login('me@x.cz'), [
+        win('seven_day', 5, {
+          resetsAt: R,
+          history: [
+            { at: 1, utilization: 5 },
+            { at: 5, utilization: 9 },
+          ],
+        }),
+      ]),
+      machine('laptop', login('me@x.cz'), [
+        win('seven_day', 4, {
+          resetsAt: R + 1000,
+          history: [
+            { at: 3, utilization: 7 },
+            { at: 5, utilization: 9 },
+          ],
+        }),
+      ]),
+      // Still holding last week's window: none of its readings are this week's.
+      machine('old', login('me@x.cz'), [
+        win('seven_day', 2, {
+          resetsAt: R - 7 * 24 * 3_600_000,
+          history: [{ at: 2, utilization: 50 }],
+        }),
+      ]),
+    ]);
+    const week = entries[0]!.windows.find((w) => w.key === 'seven_day')!;
+    expect(week.observedAt).toBe(5);
+    expect(week.history).toEqual([
+      { at: 1, utilization: 5 },
+      { at: 3, utilization: 7 },
+      { at: 5, utilization: 9 },
+    ]);
+  });
+
   it('two emails are two entries', () => {
     const entries = groupUsage([
       machine('pc', login('me@x.cz'), [win('five_hour', 1)]),

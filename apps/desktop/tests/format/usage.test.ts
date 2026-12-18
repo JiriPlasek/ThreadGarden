@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   agoText,
   clockTime,
+  dayTimeText,
   percentText,
   resetText,
   sendTimeText,
@@ -13,6 +14,10 @@ const NOW = new Date(2026, 9, 31, 12, 46).getTime();
 const MIN = 60_000;
 
 describe('usage formatting', () => {
+  it('a day and time: "Sat 15:00"', () => {
+    expect(dayTimeText(new Date(2026, 9, 31, 15, 0).getTime())).toBe('Sat 15:00');
+  });
+
   it('clock times and spans', () => {
     expect(clockTime(new Date(2026, 9, 31, 15, 0).getTime())).toBe('15:00');
     expect(spanText(30_000)).toBe('less than a minute');

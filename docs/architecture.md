@@ -687,6 +687,9 @@ service and the UI; the service validates every request.
   `chat.commands` (no protocol bump: with a service that doesn't send it, the
   button isn't shown; "Skills button" under
   [Deviations from the v1 design](#deviations-from-the-v1-design)).
+  The usage pace adds an optional `history` to the weekly usage window (no
+  protocol bump: with a service that doesn't send it, the weekly graph has no
+  readings and no "Last 3 h" prediction; "Usage limits" under Data flows).
 
   under Data flows). Moving a chat adds an optional `begunAt` to the answer
   of `move.exportBegin` (no protocol bump: a desktop facing an older source
@@ -1635,6 +1638,26 @@ The Usage dialog shows each account as a card, with a bar per window and
 Extra usage with its spending; the bare Overage status is not listed (it showed
 as a full red bar whenever extra usage is off), and an account whose reading
 had only that says "No plan limits reported".
+Each bar of a window of known length has a tick at how much of it has passed
+(use short of the tick is under pace; usage-pace design, `src/lib/usage/pace.ts`).
+The weekly window also keeps its readings (`history`, `historyAfter`): its use
+in whole percent, recorded when it changes and at least every
+`USAGE_HISTORY_HEARTBEAT_MS` (an hour) while the service reads it, in the same
+`usage_limits` row, at most 500 (the newest kept), and started over when the
+window resets. A reading below the last one counts as the last: use doesn't
+go down within a window, but events and usage readings round apart. The
+desktop reads a gap longer than the heartbeat as hours nobody watched, so the
+heartbeat is a contract between a remote machine's service and the desktop:
+changing it needs both sides to agree. A reading that only adds a heartbeat
+changes nothing the bars show, so it sends no `usage.changed`; the dialog gets
+it from `usage.get` when it opens. An account used on several machines merges
+their readings of the same window (`groupUsage`). Under the weekly bar,
+`WeeklyGraph` draws the readings over the week, the even pace and two
+predictions to the reset: at the week's average rate, and at the rate of the
+last 3 hours (not known across hours nobody watched).
+No protocol bump: `history` is optional, and a malformed list reads as absent.
+An older desktop ignores it; with an older service the graph has no readings
+and no "Last 3 h" prediction.
 **Nudge me to use unused agents** (`nudgeIdleAgents`, Settings → Notifications,
 desktop only, off by default): the bottom bar's chip of an account that could
 take work now is tinted and gives a little shake every few seconds (tinted

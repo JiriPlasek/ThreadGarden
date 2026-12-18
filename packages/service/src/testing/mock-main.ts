@@ -210,6 +210,8 @@ import type {
   StartOptions,
 } from '../sdk/adapter.js';
 import { CODEX_COMMANDS } from '../sdk/codex-commands.js';
+import { openDb } from '../history/db.js';
+import { DB_FILE } from '../migrate-data-dir.js';
 import { generateCorpus } from './corpus.js';
 import { SAMPLE_PROJECT_INDEX, sampleEdits, writeSampleProject } from './sample-project.js';
 import { FakeAdapter, FakeSession } from './fake-adapter.js';
@@ -237,6 +239,59 @@ const MOCK_WINDOW_MS = 3 * 3_600_000 + 12 * 60_000;
 /** 5-hour utilization (a fraction, like the CLI's events) at start, and added per turn. */
 const MOCK_USAGE_START = 0.42;
 const MOCK_USAGE_STEP = 0.03;
+/** When the mock account's weekly windows reset: fixed for the run, so its readings stay one window. */
+const MOCK_WEEKLY_RESET = Math.floor((Date.now() + 4 * 24 * 3_600_000) / 1000) * 1000;
+/**
+ * The mock account's weekly use so far (hours ago, whole percent), so the Usage
+ * dialog's graph has a curve: steady days, then a busier last few hours.
+ */
+const MOCK_WEEKLY_READINGS: [number, number][] = [
+  [70, 1],
+  [66, 3],
+  [62, 5],
+  [58, 8],
+  [46, 9],
+  [42, 11],
+  [38, 14],
+  [22, 15],
+  [18, 17],
+  [14, 20],
+  // Watched for the last few hours (a reading at least hourly), so "Last 3 h" predicts.
+  [4.5, 20],
+  [3.5, 20],
+  [2.5, 21],
+  [1.5, 22],
+  [0.5, 23],
+];
+
+/**
+ * Stores the mock account's weekly window with its readings before the service
+ * starts (the tracker reads it at start), as a service running all week would have.
+ */
+const seedWeeklyUsage = async (dataDir: string): Promise<void> => {
+  await mkdir(dataDir, { recursive: true });
+  const db = openDb(join(dataDir, DB_FILE));
+  try {
+    const now = Date.now();
+    const history = MOCK_WEEKLY_READINGS.map(([hours, utilization]) => ({
+      at: Math.round(now - hours * 3_600_000),
+      utilization,
+    }));
+    const window = {
+      key: 'seven_day',
+      utilization: 23,
+      resetsAt: MOCK_WEEKLY_RESET,
+      observedAt: now,
+      source: 'usage',
+      history,
+    };
+    db.raw
+      .prepare('INSERT INTO usage_limits (key, json, observed_at) VALUES (?, ?, ?)')
+      .run('seven_day', JSON.stringify(window), now);
+  } finally {
+    db.close();
+  }
+};
 
 /** The `--remote` mock (v1.4): a second machine's name, its one project and its history's size. */
 export const REMOTE_MACHINE_NAME = 'Ubuntu';
@@ -1528,7 +1583,7 @@ class ScriptedAdapter extends FakeAdapter {
   usageReading(): unknown {
     this.limited();
     const iso = (t: number) => new Date(Math.floor(t / 1000) * 1000).toISOString();
-    const weekly = Date.now() + 4 * 24 * 3_600_000;
+    const weekly = MOCK_WEEKLY_RESET;
     return {
       session: { total_cost_usd: 0.0123 },
       subscription_type: 'max',
@@ -2269,6 +2324,8 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       );
     }
     const updater = new MockUpdater(devices);
+    // The phone runs no chats, so it has no usage of its own.
+    if (!phone) await seedWeeklyUsage(dataDir);
     const svc = await startService({
       dataDir,
       serviceVersion: () => updater.version,
@@ -2369,7 +2426,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
         status: 'allowed',
         rateLimitType: 'seven_day',
         utilization: 0.23,
-        resetsAt: Math.floor((Date.now() + 4 * 24 * 3_600_000) / 1000),
+        resetsAt: MOCK_WEEKLY_RESET / 1000,
       });
     }
     // In the background: the remote mock may still be starting.
