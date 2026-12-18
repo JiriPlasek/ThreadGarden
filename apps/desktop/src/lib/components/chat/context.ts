@@ -22,6 +22,8 @@ export type ChatActions = {
   requestsDocked?: boolean;
   /** The chat's task started by the tool call `toolUseId` (a subagent's), if it has one. */
   taskOf?: (toolUseId: string) => ChatTask | undefined;
+  /** The subject of the agent's to-do task `taskId` (TaskCreate), while its list holds it. */
+  taskSubject?: (taskId: string) => string | undefined;
   /** Opens the sign-in for the chat's machine; undefined where it can't sign in from here. */
   signIn?: () => void;
   /** The agent's text of the turn the footer `resultId` ends (`turnText`); absent, no copy button. */

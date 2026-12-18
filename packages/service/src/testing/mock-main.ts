@@ -11,6 +11,9 @@
  * - "agent" runs an Explore subagent on `haiku` (an Agent tool call and its
  *   task) that reports progress, spawns a nested subagent whose model is
  *   streamed, and completes after about 3 s;
+ * - "tasks" makes a plan with Claude Code's task tools (TaskCreate,
+ *   TaskUpdate) and works through it over a few seconds, for the checklist
+ *   above the composer;
  * - "server" starts a background shell task ("npm run dev") that keeps
  *   running until it is stopped with `chat.stopTask` (or the chat ends);
  * - "limit" reaches the (mock) account's usage limit for `MOCK_LIMIT_MS`
@@ -951,6 +954,8 @@ class ScriptedSession extends FakeSession {
           ? 'Codex completed its team turn.'
           : 'Claude completed its team turn.',
       );
+    // Before "ask", which "tasks" contains.
+    else if (lower.includes('tasks')) await this.tasksTurn();
     else if (lower.includes('perm')) await this.permissionTurn();
     else if (lower.includes('ask')) await this.questionTurn();
     else if (lower.includes('plan')) await this.planTurn();
@@ -1345,6 +1350,70 @@ class ScriptedSession extends FakeSession {
       plan: '## Plan\n\n1. Read the module\n2. Write the failing test\n3. Fix it\n',
     });
     await this.say(r?.behavior === 'allow' ? 'Plan approved, starting.' : 'I will keep planning.');
+  }
+
+  /** The next id `TaskCreate` gives in this chat, as Claude Code numbers a session's tasks. */
+  private nextTaskId = 1;
+
+  /** One task tool call and Claude Code's answer to it. */
+  private async taskCall(name: string, input: Record<string, unknown>, answer: string) {
+    const toolUseId = this.toolUse(name, input);
+    await sleep(DELTA_MS * 2);
+    this.toolResult(toolUseId, answer);
+  }
+
+  /**
+   * A plan kept with Claude Code's task tools: five tasks, some waiting on
+   * others, worked through one by one about a second apart, the last two
+   * left open.
+   */
+  private async tasksTurn(): Promise<void> {
+    await this.say('I will split this into tasks and work through them.');
+    const steps = [
+      ['Write the spec', 'Writing the spec'],
+      ['Fold the task calls', 'Folding the task calls'],
+      ['Send the list on chat.open', 'Sending the list on chat.open'],
+      ['Render the checklist', 'Rendering the checklist'],
+      ['Launch for review', 'Launching for review'],
+    ] as const;
+    const ids: string[] = [];
+    for (const [i, [subject, activeForm]] of steps.entries()) {
+      const id = String(this.nextTaskId++);
+      ids.push(id);
+      await this.taskCall(
+        'TaskCreate',
+        { subject: `SM${i + 1} ${subject}`, description: `Step ${i + 1} of the plan.`, activeForm },
+        `Task #${id} created successfully: SM${i + 1} ${subject}`,
+      );
+    }
+    const [a, b, c, d, e] = ids as [string, string, string, string, string];
+    for (const [id, after] of [
+      [c, [b]],
+      [d, [b]],
+      [e, [c, d]],
+    ] as const) {
+      await this.taskCall(
+        'TaskUpdate',
+        { taskId: id, addBlockedBy: after },
+        `Updated task #${id} blockedBy`,
+      );
+    }
+    for (const id of [a, b, c, d]) {
+      if (this.abort.signal.aborted) return;
+      await this.taskCall(
+        'TaskUpdate',
+        { taskId: id, status: 'in_progress' },
+        `Updated task #${id} status`,
+      );
+      await sleep(1200);
+      if (id === d) break;
+      await this.taskCall(
+        'TaskUpdate',
+        { taskId: id, status: 'completed' },
+        `Updated task #${id} status`,
+      );
+    }
+    await this.say('Three done; SM4 is underway and SM5 waits for it.');
   }
 
   /** A reply with a code block, then a file edit: what the theme screenshots show. */

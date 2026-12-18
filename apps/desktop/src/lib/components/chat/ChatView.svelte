@@ -119,6 +119,7 @@
   import TeamControls from './TeamControls.svelte';
   import TimelineView from './TimelineView.svelte';
   import ScheduledSends from './ScheduledSends.svelte';
+  import TaskChecklist from './TaskChecklist.svelte';
 
   /**
    * One open chat: header with controls, the virtualised messages, and the
@@ -1959,6 +1960,7 @@
             requestsDocked={!readOnly}
             dockedId={docked?.requestId}
             tasks={machineAway ? [] : chat.conversationTasks}
+            checklist={chat.checklist}
             {working}
             memory={conciseShown ? chat.conciseView : chat.view}
             stickRequests={chat.stickRequests}
@@ -2141,6 +2143,9 @@
                 ><XIcon class="size-3.5" aria-hidden="true" /></button
               >
             </div>
+          {/if}
+          {#if chat?.checklist}
+            <TaskChecklist {sessionId} checklist={chat.checklist} />
           {/if}
           <LimitNotice {sessionId} />
           <ScheduledSends
