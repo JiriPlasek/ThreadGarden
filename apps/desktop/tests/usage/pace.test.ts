@@ -105,6 +105,18 @@ describe('weeklyForecast', () => {
     expect(weeklyForecast(week({ history }), now)!.recent).toEqual({ kind: 'idle' });
   });
 
+  it('use that stays at a fraction of a percent is idle, against readings in whole percent', () => {
+    const heartbeats = [5, 4, 3, 2, 1].map((h) => ({ at: now - h * H, utilization: 20 }));
+    const flat = weeklyForecast(week({ utilization: 20.4, history: heartbeats }), now)!;
+    expect(flat.recent).toEqual({ kind: 'idle' });
+    // The week pace still goes from the precise use.
+    expect(flat.week.kind === 'ends' && flat.week.utilization).toBeCloseTo(20.4 + (20.4 / 88) * 80);
+    // Nor is 20 then and 20.4 now a change across hours nobody watched.
+    const history = [{ at: now - 10 * H, utilization: 20 }];
+    const gap = weeklyForecast(week({ utilization: 20.4, history }), now)!;
+    expect(gap.recent).toEqual({ kind: 'idle' });
+  });
+
   it('predicts nothing once the limit is reached, for other windows, or after the reset', () => {
     expect(weeklyForecast(week({ status: 'rejected' }), now)).toBeUndefined();
     expect(weeklyForecast(week({ utilization: 100 }), now)).toBeUndefined();
