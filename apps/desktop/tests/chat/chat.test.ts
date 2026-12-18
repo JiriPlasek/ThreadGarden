@@ -399,6 +399,32 @@ describe('turn footer', () => {
       item: { kind: 'result', id: 'turn-end:a1', isError: true },
     });
     expect(container.textContent?.trim()).toBe('Turn ended with an error');
+    // Outside a message list there is no turn to copy.
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it("copies its turn's text in Turns: no tool calls, subagent output or earlier turns", async () => {
+    const writeText = vi.fn<(s: string) => Promise<void>>(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(MessageList, {
+      concise: true,
+      items: [
+        user('u1'),
+        text('a0', 'earlier turn'),
+        { kind: 'result', id: 'r1', isError: false },
+        user('u2'),
+        text('a1', 'First **part**.'),
+        tool('t1', 'Bash', { command: 'ls' }),
+        text('sub', 'subagent says', { parentToolUseId: 'tu-t1' }),
+        user('u3', 'sent while it ran'),
+        text('a2', 'Second part.'),
+        { kind: 'result', id: 'r2', isError: false },
+      ],
+    });
+    const buttons = await screen.findAllByRole('button', { name: "Copy this turn's text" });
+    await userEvent.click(buttons.at(-1)!);
+    expect(writeText).toHaveBeenCalledWith('First **part**.\n\nSecond part.');
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
   });
 });
 
