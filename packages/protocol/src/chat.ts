@@ -77,6 +77,21 @@ export const ChatSummarySchema = z.object({
   estimatedCost: z
     .object({ usd: z.number().nonnegative(), unpricedModels: z.array(z.string()).optional() })
     .optional(),
+  /**
+   * A team chat (`agentPair`): both agents' `totalTokens` and `estimatedCost`
+   * together, as its list row and header show them. The fields above stay the
+   * session's own (the team controls show each agent's). `estimatedCost` only
+   * where the session's own is sent, once both agents' statistics are
+   * complete. Absent outside a team and from older services.
+   */
+  teamUsage: z
+    .object({
+      totalTokens: z.number().int().nonnegative().optional(),
+      estimatedCost: z
+        .object({ usd: z.number().nonnegative(), unpricedModels: z.array(z.string()).optional() })
+        .optional(),
+    })
+    .optional(),
   pinned: z.boolean(),
   live: z.boolean(),
   external: ExternalInfoSchema.nullable(),

@@ -46,7 +46,7 @@ so it must stay where it is.
 
 - One branch per change, opened as a pull request against `main`.
 - [Conventional commits](https://www.conventionalcommits.org/): `feat(ui): …`, `fix(service): …`, `docs: …`, `test: …`, `build: …`, `ci: …`. Keep commits focused, and explain the reason in the body when it is not obvious.
-- CI (`.github/workflows/ci.yml`) must pass on Windows, macOS and Linux: unit and component tests, performance budgets, Rust fmt/clippy/tests and the Playwright specs, plus lint and type-check on Linux only. A failure on any OS blocks the merge. The release bundles are built on `main` and in a release, not on a pull request: if you change the packaging (`tauri.bundle.conf.json`, `src-tauri/windows/`, the sidecar script), build the installers yourself (below) and say so in the pull request.
+- CI (`.github/workflows/ci.yml`) must pass on Windows, macOS and Linux: unit and component tests, performance budgets, Rust fmt/clippy/tests and the Playwright specs, plus lint and type-check on Linux only. A failure on any OS blocks the merge. The release bundles are built on `main` and in a release, not on a pull request: if you change the packaging (`tauri.bundle.conf.json`, `src-tauri/windows/`, the sidecar scripts), build the installers yourself (below) and say so in the pull request.
 - Most contributors can test only one OS by hand. Write OS-specific code with all three branches, and say in the pull request what you tried by hand.
 - Do not commit personal paths, user names, tokens or machine details, including in test fixtures and logs pasted into docs.
 - Claude Code users: the skills in `.claude/skills/` (`/ci-triage` for failed CI runs, `/release` for cutting a release) follow `docs/ci-flakes.md` and `docs/releasing.md`.
@@ -68,6 +68,7 @@ To build the release installers:
 ```sh
 pnpm install
 node scripts/fetch-node-sidecar.mjs   # the Node.js runtime bundled into the app, hash-checked
+node scripts/fetch-whisper-sidecar.mjs # the whisper.cpp engine for dictation, built from source (needs CMake and a C++ toolchain)
 pnpm --filter desktop tauri build --config src-tauri/tauri.bundle.conf.json
 ```
 

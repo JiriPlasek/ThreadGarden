@@ -73,7 +73,7 @@ pub fn is_app_url(url: &Url, origin: &AppOrigin) -> bool {
     }
 }
 
-/// Only the dedicated ChatGPT window can leave the app origin.
+/// Only the dedicated ChatGPT webview can leave the app origin.
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("navigation-guard")
         .on_navigation(|webview, url| {

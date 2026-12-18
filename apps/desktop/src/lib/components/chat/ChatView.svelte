@@ -1928,7 +1928,7 @@
       {:else if timelineShown}
         <TimelineView
           {sessionId}
-          revision={chat.seq}
+          revision={chat.seq + (chat.peer?.seq ?? 0)}
           load={() => chats.timeline(sessionId)}
           detail={(blockId, offset) => chats.timelineDetail(sessionId, blockId, offset)}
           onLeave={(id) => chats.timelineClose(id)}

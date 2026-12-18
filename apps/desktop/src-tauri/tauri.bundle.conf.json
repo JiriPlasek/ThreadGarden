@@ -7,7 +7,8 @@
     "externalBin": ["binaries/threadgarden-node"],
     "resources": {
       "../../../packages/service/dist/service.mjs": "service/service.mjs",
-      "../../../packages/service/dist/node_modules/": "service/node_modules/"
+      "../../../packages/service/dist/node_modules/": "service/node_modules/",
+      "binaries/whisper/": "whisper/"
     },
     "windows": {
       "nsis": {

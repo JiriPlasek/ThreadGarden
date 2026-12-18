@@ -48,3 +48,15 @@ it('shows compact volume before the unchanged relative time and hides missing to
     expect(row.querySelector('time')?.textContent).toBe('1m');
   }
 });
+
+it("shows a team's tokens for both agents together", async () => {
+  const { context } = await setup((server) => {
+    server.handlers['sessions.list'] = () => ({
+      items: [summary('team', { totalTokens: 4_000_000, teamUsage: { totalTokens: 20_600_000 } })],
+    });
+  });
+  render(ChatList, { context });
+  await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(1));
+  const count = screen.getByRole('option').querySelector('[data-chat-volume]')!;
+  expect(count.textContent?.trim()).toBe('20.6M');
+});

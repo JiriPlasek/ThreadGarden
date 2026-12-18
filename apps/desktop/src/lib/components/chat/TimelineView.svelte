@@ -9,6 +9,8 @@
   import ActivityStrip from './ActivityStrip.svelte';
   import { ACTIVITY_COLORS, activitySummary } from './timeline-activity';
   import { setChatActions } from './context';
+  import type { TeamTimelineBlock } from '#lib/state/team-timeline.js';
+  import { agentNameOf } from '#lib/runtime.js';
 
   // Historical inspection must not offer live permission decisions or fork actions.
   setChatActions({});
@@ -22,14 +24,15 @@
     onLeave,
   }: {
     sessionId: string;
-    /** The chat's seq: when it moves, the timeline is read again (debounced). */
+    /** The chat's seq (plus its team peer's): when it moves, the timeline is read again (debounced). */
     revision?: number;
-    load: () => Promise<{ blocks: TimelineBlock[]; pending?: true }>;
+    /** In a team chat, both agents' blocks, each tagged with its provider. */
+    load: () => Promise<{ blocks: TeamTimelineBlock[]; pending?: true }>;
     detail: (blockId: string, offset: number) => Promise<{ items: ChatItem[]; hasMore: boolean }>;
     /** The Timeline of chat `sessionId` is no longer shown: the machine stops its reads. */
     onLeave?: (sessionId: string) => void;
   } = $props();
-  let blocks = $state.raw<TimelineBlock[]>([]);
+  let blocks = $state.raw<TeamTimelineBlock[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let now = $state(Date.now());
@@ -74,9 +77,18 @@
   );
   const near = (y: number, height = 0): boolean => y + height >= windowTop && y <= windowBottom;
   // The selected and the focused block stay drawn when scrolled away, so focus is not lost.
-  const drawn = (p: { block: TimelineBlock; y: number; height: number }): boolean =>
+  const drawn = (p: { block: TeamTimelineBlock; y: number; height: number }): boolean =>
     p.block.id === selectedId || p.block.id === focusedId || near(p.y, p.height);
   const mainBlocks = $derived(layout.placed.filter((p) => p.lane === -1 && drawn(p)));
+  /** One main column per agent of a team (Claude's, then Codex's), else one. */
+  const columns = $derived(layout.columns.map((provider, index) => ({ provider, index })));
+  /** Where the agent lanes start: after the time column and every main column. */
+  const lanesLeft = $derived(80 + 240 * layout.columns.length);
+  /**
+   * A team's main columns stay put while scrolling sideways only with room for an
+   * agent lane beside them (a phone has none): otherwise they scroll with the lanes.
+   */
+  const stickyMain = $derived(layout.columns.length === 1 || viewportWidth >= lanesLeft + 180);
   const laneBlocks = $derived(layout.placed.filter((p) => p.lane >= 0 && drawn(p)));
   const ticks = $derived(layout.ticks.filter((t) => near(t.y - 24, 24)));
   const waits = $derived(layout.waits.filter((w) => near(w.y, w.height)));
@@ -104,9 +116,12 @@
           : 'End time unknown';
   const clock = (at: number): string =>
     new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const label = (b: TimelineBlock): string =>
-    `${b.kind === 'turn' ? 'Turn' : 'Agent'}: ${b.title} · ${b.status} · ${durationOf(b)}`;
-  const description = (b: TimelineBlock): string =>
+  /** " (Codex)" for a block of a team chat. */
+  const whose = (b: TeamTimelineBlock): string =>
+    b.provider ? ` (${agentNameOf(b.provider)})` : '';
+  const label = (b: TeamTimelineBlock): string =>
+    `${b.kind === 'turn' ? 'Turn' : 'Agent'}${whose(b)}: ${b.title} · ${b.status} · ${durationOf(b)}`;
+  const description = (b: TeamTimelineBlock): string =>
     [
       label(b),
       b.startedAt ? fullTime(b.startedAt) : '',
@@ -127,14 +142,15 @@
           ? 'border-emerald-500/25 bg-emerald-500/5'
           : 'border-border bg-muted/40';
 
-  const keys = new WeakMap<TimelineBlock, string>();
+  const keys = new WeakMap<TeamTimelineBlock, string>();
   /** Everything a block shows, as a string: equal strings, same block. */
-  const blockKey = (b: TimelineBlock): string => {
+  const blockKey = (b: TeamTimelineBlock): string => {
     let key = keys.get(b);
     if (key === undefined) {
       const a = b.activity;
       key = [
         b.kind,
+        b.provider,
         b.title,
         b.outcome,
         b.status,
@@ -165,7 +181,7 @@
     return key;
   };
   /** The new blocks, keeping each unchanged one (and the list, if none changed) as it was. */
-  const merged = (next: TimelineBlock[]): TimelineBlock[] => {
+  const merged = (next: TeamTimelineBlock[]): TeamTimelineBlock[] => {
     const old = new Map(blocks.map((b) => [b.id, b]));
     let same = next.length === blocks.length;
     const out = next.map((b, i) => {
@@ -313,7 +329,7 @@
     }
   };
   /** The selected block changed: read again as much as is shown. */
-  const reloadDetails = async (block: TimelineBlock): Promise<void> => {
+  const reloadDetails = async (block: TeamTimelineBlock): Promise<void> => {
     const token = ++generation;
     detailFor = blockKey(block);
     detailReadAt = Date.now();
@@ -472,10 +488,15 @@
     >
       <div
         class="sticky top-0 z-30 flex border-b bg-background text-xs font-medium"
-        style:min-width="{320 + layout.lanes * 180}px"
+        style:min-width="{lanesLeft + layout.lanes * 180}px"
       >
         <div class="sticky left-0 w-20 shrink-0 bg-background p-2">Time</div>
-        <div class="sticky left-20 w-60 shrink-0 border-x bg-background p-2">Main chat</div>
+        {#each columns as c (c.index)}<div
+            class="{stickyMain ? 'sticky' : 'relative'} w-60 shrink-0 border-x bg-background p-2"
+            style:left={stickyMain ? `${80 + 240 * c.index}px` : undefined}
+          >
+            {c.provider ? agentNameOf(c.provider) : 'Main chat'}
+          </div>{/each}
         {#each lanes as lane (lane)}<div class="w-45 shrink-0 border-r p-2">
             Agent lane {lane + 1}
           </div>{/each}
@@ -483,7 +504,7 @@
       <div
         class="relative flex"
         style:height="{layout.height}px"
-        style:min-width="{320 + layout.lanes * 180}px"
+        style:min-width="{lanesLeft + layout.lanes * 180}px"
       >
         <div
           class="sticky left-0 z-20 w-20 shrink-0 bg-background/95 text-[0.625rem] text-muted-foreground"
@@ -502,63 +523,72 @@
               })}
             </time>{/each}
         </div>
-        <div class="sticky left-20 z-10 w-60 shrink-0 border-x bg-background/95">
-          {@render gridLines()}
-          {#each waits as wait (wait.start)}<div
-              class="pointer-events-none absolute inset-x-2 overflow-hidden rounded border-l-2 border-dashed border-muted-foreground/40 px-2 text-[0.625rem] text-muted-foreground"
-              style:top="{wait.y}px"
-              style:height="{wait.height}px"
-              style:background={'repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--muted-foreground) 10%, transparent) 5px 6px)'}
-            >
-              {#if wait.height >= 20}Waiting for next message · {elapsed(wait.duration)}{/if}
-            </div>{/each}
-          {#each mainBlocks as p (p.block.id)}
-            <button
-              class="absolute inset-x-2 grid content-start overflow-hidden rounded border pr-2 pl-3 text-left text-xs hover:ring-2 focus-visible:ring-2 {tint(
-                p.block,
-              )}"
-              style:top="{p.y}px"
-              style:height="{p.height}px"
-              aria-label={label(p.block)}
-              data-block-id={p.block.id}
-              aria-pressed={selectedId === p.block.id}
-              onfocus={() => (focusedId = p.block.id)}
-              onblur={() => {
-                if (focusedId === p.block.id) focusedId = null;
-              }}
-              title={description(p.block)}
-              aria-describedby={p.block.activity
-                ? `${activityDescriptionId}-${p.block.id}`
-                : undefined}
-              onclick={(e) => openBlock(p.block.id, e.currentTarget)}
-            >
-              {#if p.block.activity}<span class="sr-only" id="{activityDescriptionId}-{p.block.id}"
-                  >{activitySummary(p.block.activity)}</span
-                ><ActivityStrip
-                  activity={p.block.activity}
-                  top={p.y}
-                  height={p.height}
-                  yOf={layout.yOf}
-                />{/if}
-              <time
-                data-timeline-block-time
-                class="text-[0.625rem] opacity-70"
-                datetime={new Date(
-                  p.block.promptAt ?? p.block.startedAt ?? p.block.endedAt!,
-                ).toISOString()}
-                title={fullTime(p.block.promptAt ?? p.block.startedAt ?? p.block.endedAt!)}
-                >{clock(p.block.promptAt ?? p.block.startedAt ?? p.block.endedAt!)}</time
+        {#each columns as c (c.index)}<div
+            class="{stickyMain
+              ? 'sticky'
+              : 'relative'} z-10 w-60 shrink-0 border-x bg-background/95"
+            style:left={stickyMain ? `${80 + 240 * c.index}px` : undefined}
+          >
+            {@render gridLines()}
+            {#each waits as wait (wait.start)}<div
+                class="pointer-events-none absolute inset-x-2 overflow-hidden rounded border-l-2 border-dashed border-muted-foreground/40 px-2 text-[0.625rem] text-muted-foreground"
+                style:top="{wait.y}px"
+                style:height="{wait.height}px"
+                style:background={'repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--muted-foreground) 10%, transparent) 5px 6px)'}
               >
-              <div class="truncate font-medium">{p.block.title}</div>
-              <div class="truncate opacity-70" title={tokenHint}>
-                {durationOf(p.block)}{p.block.tokens !== undefined
-                  ? ` · ${tokenText(p.block)}`
-                  : ''}
-              </div>
-              {#if p.height >= 96}<div class="line-clamp-2 opacity-80">{p.block.outcome}</div>{/if}
-            </button>
-          {/each}
-        </div>
+                {#if wait.height >= 20}Waiting for next message · {elapsed(wait.duration)}{/if}
+              </div>{/each}
+            {#each mainBlocks.filter((p) => p.column === c.index) as p (p.block.id)}
+              <button
+                class="absolute inset-x-2 grid content-start overflow-hidden rounded border pr-2 pl-3 text-left text-xs hover:ring-2 focus-visible:ring-2 {tint(
+                  p.block,
+                )}"
+                style:top="{p.y}px"
+                style:height="{p.height}px"
+                aria-label={label(p.block)}
+                data-block-id={p.block.id}
+                aria-pressed={selectedId === p.block.id}
+                onfocus={() => (focusedId = p.block.id)}
+                onblur={() => {
+                  if (focusedId === p.block.id) focusedId = null;
+                }}
+                title={description(p.block)}
+                aria-describedby={p.block.activity
+                  ? `${activityDescriptionId}-${p.block.id}`
+                  : undefined}
+                onclick={(e) => openBlock(p.block.id, e.currentTarget)}
+              >
+                {#if p.block.activity}<span
+                    class="sr-only"
+                    id="{activityDescriptionId}-{p.block.id}"
+                    >{activitySummary(p.block.activity)}</span
+                  ><ActivityStrip
+                    activity={p.block.activity}
+                    top={p.y}
+                    height={p.height}
+                    yOf={layout.yOf}
+                  />{/if}
+                <time
+                  data-timeline-block-time
+                  class="text-[0.625rem] opacity-70"
+                  datetime={new Date(
+                    p.block.promptAt ?? p.block.startedAt ?? p.block.endedAt!,
+                  ).toISOString()}
+                  title={fullTime(p.block.promptAt ?? p.block.startedAt ?? p.block.endedAt!)}
+                  >{clock(p.block.promptAt ?? p.block.startedAt ?? p.block.endedAt!)}</time
+                >
+                <div class="truncate font-medium">{p.block.title}</div>
+                <div class="truncate opacity-70" title={tokenHint}>
+                  {durationOf(p.block)}{p.block.tokens !== undefined
+                    ? ` · ${tokenText(p.block)}`
+                    : ''}
+                </div>
+                {#if p.height >= 96}<div class="line-clamp-2 opacity-80">
+                    {p.block.outcome}
+                  </div>{/if}
+              </button>
+            {/each}
+          </div>{/each}
         <div class="relative flex-1">
           <div class="pointer-events-none absolute inset-0 flex" aria-hidden="true">
             {#each lanes as lane (lane)}
@@ -606,7 +636,11 @@
                 >
                   ↔ {p.block.activity.prompts} prompts
                 </div>{/if}
-              {#if p.height >= 66}<div class="truncate opacity-70">{p.block.model ?? ''}</div>{/if}
+              {#if p.height >= 66}<div class="truncate opacity-70">
+                  {[p.block.provider && agentNameOf(p.block.provider), p.block.model]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>{/if}
             </button>
           {/each}
         </div>
@@ -633,6 +667,9 @@
       <div class="flex items-start gap-3 border-b p-4">
         <div class="min-w-0 flex-1">
           <h3 class="text-sm font-medium">{selected.title}</h3>
+          {#if selected.provider}<p class="mt-1 text-xs text-muted-foreground">
+              {agentNameOf(selected.provider)}
+            </p>{/if}
           <p class="mt-1 text-xs text-muted-foreground">
             {durationOf(selected)}{selected.tokens !== undefined ? ` · ${tokenText(selected)}` : ''}
           </p>

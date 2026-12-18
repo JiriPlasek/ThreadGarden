@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "threadgarden"
-version = "0.19.1"
+version = "0.19.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4771,8 +4771,11 @@ dependencies = [
  "keyring",
  "libc",
  "png",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -4793,7 +4796,7 @@ dependencies = [
 
 [[package]]
 name = "threadgarden-core"
-version = "0.19.1"
+version = "0.19.3"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
