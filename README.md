@@ -55,7 +55,7 @@ The screenshots here come from a test build with made-up data, so the chat text 
 - **Let them work as a team (experimental).** Turn on **Claude and Codex together** in Settings → Agents, then start a **Claude + Codex** chat. They can both answer, answer only when you `@mention` them, follow a lead, or split a job between them. Give them a shared `/goal` and they take turns until both agree it's done. You can stop either one, or both.
 
 <p align="center">
-  <img src="docs/images/team-chat.png" alt="A team chat: one message answered first by Claude and then by Codex, with the team bar above the message box showing each agent's state and a Stop button for each." width="800">
+  <img src="docs/images/team-chat.png" alt="A team chat: one message answered first by Claude and then by Codex, with the team bar above the message box." width="800">
 </p>
 
 ### Your other computers, and your phone
