@@ -8,9 +8,11 @@
 
   /**
    * Settings → General: how new chats start and how chats behave on this PC.
-   * The phone shows only the permission mode.
+   * The phone shows only the permission mode and copying as Markdown.
+   * `copyMarkdown` is this device's (`uiState`), not the service's settings.
    */
-  let { form = $bindable() }: { form: Form } = $props();
+  let { form = $bindable(), copyMarkdown = $bindable() }: { form: Form; copyMarkdown: boolean } =
+    $props();
 
   let confirmBypass = $state(false);
   const choosePermissionDefault = (event: Event & { currentTarget: HTMLSelectElement }): void => {
@@ -44,6 +46,21 @@
       Chats you start in this app begin in this mode, whichever machine runs them. A chat keeps its
       own mode when continued, even after a restart; one this PC has no mode for (from an older
       version, or begun in the terminal) continues in this one.
+    </p>
+  </div>
+
+  <div class="grid gap-0.5">
+    <label class={checkClass}>
+      <input
+        type="checkbox"
+        bind:checked={copyMarkdown}
+        aria-describedby="settings-copy-markdown-hint"
+      /> Copy replies as Markdown
+    </label>
+    <p id="settings-copy-markdown-hint" class="text-muted-foreground pl-6 text-xs">
+      Copying part of a reply copies its Markdown, without the code blocks' labels and Copy buttons;
+      rich editors still paste the formatting. When off, the browser copies the text as the chat
+      shows it.
     </p>
   </div>
 

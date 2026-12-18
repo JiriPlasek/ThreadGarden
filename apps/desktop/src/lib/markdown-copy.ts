@@ -4,10 +4,13 @@
  * fenced code, and drops the code blocks' language label and Copy button, which are
  * Threadgarden's controls, not the message. The same cleaned selection goes along as
  * HTML, so rich editors still paste formatting. A selection inside one code block copies
- * just that code. A selection without Markdown is left to the browser's own copy.
+ * just that code. A selection without Markdown is left to the browser's own copy, and so
+ * is every selection while Settings → General → "Copy replies as Markdown" is off.
  */
 import TurndownService from 'turndown';
 import { gfm } from '@joplin/turndown-plugin-gfm';
+import { renderMarkdown } from './markdown';
+import { settings } from './state/settings.svelte';
 
 /** Marks text copied as written: the chat shows it with its own line breaks. */
 const VERBATIM = 'data-copy-verbatim';
@@ -114,7 +117,7 @@ export const selectionMarkdown = (root: HTMLElement, selection: Selection): stri
 
 /** The chat's `copy` handler: synchronous, so Ctrl+C and the context menu both use it. */
 export const copyMarkdownSelection = (event: ClipboardEvent): void => {
-  if (event.defaultPrevented || !event.clipboardData) return;
+  if (event.defaultPrevented || !event.clipboardData || !settings.copyMarkdown) return;
   const selection = window.getSelection();
   if (!selection) return;
   const copied = selectionCopy(event.currentTarget as HTMLElement, selection);
@@ -123,3 +126,52 @@ export const copyMarkdownSelection = (event: ClipboardEvent): void => {
   if (copied.html) event.clipboardData.setData('text/html', copied.html);
   event.preventDefault();
 };
+
+/** Elements whose text starts on a line of its own. */
+const BLOCKS = new Set('P DIV BLOCKQUOTE UL OL TABLE HR H1 H2 H3 H4 H5 H6'.split(' '));
+
+/** The text of `node` as the chat shows it: lines kept, list items marked, table cells tab-separated. */
+const plainOf = (node: Node): string => {
+  if (node.nodeType === Node.TEXT_NODE) {
+    // The line breaks between a list's items or a table's rows are the parser's, not the text.
+    const container = node.parentElement?.tagName ?? '';
+    return /^(UL|OL|TABLE|THEAD|TBODY|TR)$/.test(container) && !node.textContent?.trim()
+      ? ''
+      : (node.textContent ?? '');
+  }
+  if (!(node instanceof Element)) return '';
+  if (node.tagName === 'BR') return '\n';
+  if (node.tagName === 'PRE') return `\n\n${(node.textContent ?? '').replace(/\n$/, '')}\n\n`;
+  if (node.tagName === 'INPUT') return (node as HTMLInputElement).checked ? '[x]' : '[ ]';
+  let text = Array.from(node.childNodes, plainOf).join('');
+  if (node.tagName === 'TD' || node.tagName === 'TH') {
+    return node.nextElementSibling ? `${text.trim()}\t` : text.trim();
+  }
+  if (node.tagName === 'LI') {
+    const list = node.parentElement;
+    const mark =
+      list instanceof HTMLOListElement
+        ? `${list.start + Array.from(list.children).indexOf(node)}. `
+        : '• ';
+    // A nested list stays under its item, indented.
+    text = mark + text.trim().replace(/\n+/g, '\n').replace(/\n/g, '\n   ');
+    return `${text}\n`;
+  }
+  if (node.tagName === 'TR') return `${text}\n`;
+  return BLOCKS.has(node.tagName) ? `\n\n${text}\n\n` : text;
+};
+
+/** `markdown` as plain text: what the chat shows, without Markdown's marks or the code blocks' controls. */
+export const markdownPlainText = (markdown: string): string => {
+  const box = document.createElement('div');
+  box.innerHTML = renderMarkdown(markdown);
+  box.querySelectorAll('.code-head, [data-copy-code]').forEach((node) => node.remove());
+  return plainOf(box)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+};
+
+/** A reply's Markdown as it should be copied: as is, or as plain text while "Copy replies as Markdown" is off. */
+export const copyableText = (markdown: string): string =>
+  settings.copyMarkdown ? markdown : markdownPlainText(markdown);

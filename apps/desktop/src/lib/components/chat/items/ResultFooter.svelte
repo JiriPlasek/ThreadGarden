@@ -4,6 +4,7 @@
   import CheckIcon from '@lucide/svelte/icons/check';
   import CopyIcon from '@lucide/svelte/icons/copy';
   import { onDestroy } from 'svelte';
+  import { copyableText } from '#lib/markdown-copy.js';
   import { copyText } from '#lib/native.js';
   import { chatActions } from '../context';
   import { duration, tokens } from '../format';
@@ -18,12 +19,15 @@
    */
   let { item }: { item: Extract<ChatItem, { kind: 'result' }> } = $props();
 
-  /** Copies what the agent wrote in this turn: its text only, as markdown. */
+  /**
+   * Copies what the agent wrote in this turn: its text only, as Markdown, or as
+   * plain text while "Copy replies as Markdown" is off.
+   */
   const actions = chatActions();
   let copied = $state<'copied' | 'empty' | null>(null);
   let reset: ReturnType<typeof setTimeout> | undefined;
   const copy = async (): Promise<void> => {
-    const text = actions.turnText?.(item.id) ?? '';
+    const text = copyableText(actions.turnText?.(item.id) ?? '');
     let next: typeof copied = 'empty';
     if (text) {
       try {

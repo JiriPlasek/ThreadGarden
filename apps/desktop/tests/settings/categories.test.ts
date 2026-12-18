@@ -52,6 +52,7 @@ describe('settings categories', () => {
     expect(dirty({ codexPath: '/opt/codex' })).toEqual(['agents']);
     expect(dirty({}, { ...local, formatOnSave: true })).toEqual(['editor']);
     expect(dirty({}, { ...local, blameInline: false })).toEqual(['editor']);
+    expect(dirty({}, { ...local, copyMarkdownChanged: true })).toEqual(['general']);
     expect(dirty({}, { ...local, voiceChanged: true })).toEqual(['voice']);
     expect(dirty({ notifyOnFinish: !saved.notifyOnFinish })).toEqual(['notifications']);
     expect(dirty({ theme: 'dark' })).toEqual(['appearance']);

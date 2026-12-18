@@ -7,6 +7,7 @@ import MessageList from '../../src/lib/components/chat/MessageList.svelte';
 import ResultFooter from '../../src/lib/components/chat/items/ResultFooter.svelte';
 import ToolCallRow from '../../src/lib/components/chat/items/ToolCallRow.svelte';
 import { finishedAt } from '../../src/lib/format/time';
+import { settings } from '../../src/lib/state/settings.svelte';
 import { LOCAL, here, setup, summary } from '../layout/harness';
 import { RpcFail } from '../service/fake-ws';
 import { manyItems, text, tool, unknownItem, user } from './fixtures';
@@ -425,6 +426,16 @@ describe('turn footer', () => {
     await userEvent.click(buttons.at(-1)!);
     expect(writeText).toHaveBeenCalledWith('First **part**.\n\nSecond part.');
     expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
+    // With "Copy replies as Markdown" off, the same turn copies as plain text.
+    settings.copyMarkdown = false;
+    try {
+      await userEvent.click(
+        screen.getAllByRole('button', { name: /Copy this turn's text|Copied/ }).at(-1)!,
+      );
+      expect(writeText).toHaveBeenLastCalledWith('First part.\n\nSecond part.');
+    } finally {
+      settings.copyMarkdown = true;
+    }
   });
 });
 

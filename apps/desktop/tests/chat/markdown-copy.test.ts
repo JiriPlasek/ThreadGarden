@@ -3,9 +3,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import AssistantText from '../../src/lib/components/chat/items/AssistantText.svelte';
 import { linkifyHtml } from '../../src/lib/files/links';
 import { highlightMarkdown, renderMarkdown } from '../../src/lib/markdown';
-import { copyMarkdownSelection, selectionMarkdown } from '../../src/lib/markdown-copy';
+import {
+  copyMarkdownSelection,
+  copyableText,
+  markdownPlainText,
+  selectionMarkdown,
+} from '../../src/lib/markdown-copy';
+import { settings } from '../../src/lib/state/settings.svelte';
 
 afterEach(() => {
+  settings.copyMarkdown = true;
   window.getSelection()?.removeAllRanges();
   document.body.replaceChildren();
 });
@@ -235,5 +242,46 @@ describe('copying a chat selection as Markdown', () => {
     selection.collapse(root.firstChild, 1);
     expect(selectionMarkdown(root, selection)).toBeNull();
     expect(selectionMarkdown(message('x'), select(root))).toBeNull();
+  });
+});
+
+describe('with "Copy replies as Markdown" off', () => {
+  it('leaves a selection of a reply to the browser', () => {
+    settings.copyMarkdown = false;
+    const { container } = render(AssistantText, {
+      item: { id: 'm1', markdown: DATABASE, streaming: false },
+    });
+    const md = container.querySelector('.md') as HTMLElement;
+    select(md);
+    expect(copy(md)).toEqual({ text: null, html: null, prevented: false });
+  });
+
+  it("copies a turn's text as plain text, without Markdown's marks or code block controls", () => {
+    settings.copyMarkdown = false;
+    expect(copyableText(DATABASE)).toBe(
+      "2. Database\n\nUse a dedicated role.\n\nCREATE ROLE umami LOGIN PASSWORD '<generated>';\nCREATE SCHEMA umami AUTHORIZATION umami;",
+    );
+    settings.copyMarkdown = true;
+    expect(copyableText(DATABASE)).toBe(DATABASE);
+  });
+});
+
+describe('Markdown as plain text', () => {
+  it('drops emphasis, code marks and link targets', () => {
+    expect(
+      markdownPlainText('Here is the **greeting** helper, with a `name` [link](https://x.test).'),
+    ).toBe('Here is the greeting helper, with a name link.');
+  });
+
+  it('marks list items, numbered lists keep their numbers and nested items stay under theirs', () => {
+    expect(markdownPlainText('- one\n- two\n  - inner\n\n3. three\n4. four')).toBe(
+      '• one\n• two\n   • inner\n\n3. three\n4. four',
+    );
+  });
+
+  it('separates table cells with tabs and keeps line breaks and task boxes', () => {
+    expect(markdownPlainText('| a | b |\n| - | - |\n| 1 | 2 |\n\n- [x] done\n- [ ] todo')).toBe(
+      'a\tb\n1\t2\n\n• [x] done\n• [ ] todo',
+    );
   });
 });
