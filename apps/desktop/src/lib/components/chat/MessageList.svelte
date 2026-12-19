@@ -1,5 +1,11 @@
 <script lang="ts">
-  import type { ChatItem, ChatTask, QueuedMessage, ShellRun } from '@threadgarden/protocol';
+  import type {
+    ChatItem,
+    ChatTask,
+    Checklist,
+    QueuedMessage,
+    ShellRun,
+  } from '@threadgarden/protocol';
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
@@ -86,6 +92,7 @@
     requestsDocked = false,
     dockedId,
     tasks = [],
+    checklist = null,
     working = false,
     memory,
     fallbackHeight = 600,
@@ -117,6 +124,8 @@
     dockedId?: string;
     /** The chat's tasks: a subagent row shows its task's status (a background agent outlives its call). */
     tasks?: readonly ChatTask[];
+    /** The agent's to-do list: a TaskUpdate row names the task it changed. */
+    checklist?: Checklist | null;
     /** A turn of a chat Threadgarden runs is in progress (status `working`). */
     working?: boolean;
     /** Heights and scroll position to resume from (kept per chat across tab switches). */
@@ -139,6 +148,8 @@
     new Map(tasks.flatMap((t) => (t.toolUseId === undefined ? [] : [[t.toolUseId, t] as const]))),
   );
 
+  const subjectByTask = $derived(new Map((checklist?.tasks ?? []).map((t) => [t.id, t.subject])));
+
   setChatActions({
     get agentName() {
       return agentName;
@@ -159,6 +170,7 @@
       return requestsDocked;
     },
     taskOf: (toolUseId) => taskByToolUse.get(toolUseId),
+    taskSubject: (taskId) => subjectByTask.get(taskId),
     turnText: (resultId) => turnText(items, resultId),
   });
 

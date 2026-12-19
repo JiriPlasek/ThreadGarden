@@ -1597,6 +1597,13 @@ export class LiveSession {
       if (model !== undefined) h.model = model;
       if (mode !== undefined) this.rememberPermissionMode(mode);
       if (version !== undefined) h.claudeVersion = version;
+      if (Array.isArray(x.tools)) {
+        h.todoTool = x.tools.includes('TaskCreate')
+          ? 'tasks'
+          : x.tools.includes('TodoWrite')
+            ? 'todos'
+            : 'none';
+      }
       if (Array.isArray(x.skills)) {
         this.skillNames = x.skills.filter((s): s is string => typeof s === 'string');
       }

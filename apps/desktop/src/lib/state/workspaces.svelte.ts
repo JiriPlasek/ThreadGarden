@@ -111,14 +111,19 @@ const specOf = (t: Exclude<WorkspaceTab, { kind: 'chat' }>): NewTab =>
     ? { kind: 'process', key: t.key, name: t.name, folder: t.folder, entry: t.entry }
     : pathSpecOf(t);
 
-/** The side panel a chat shows: Activity, Files, Git, Processes or none (one at a time). */
-export type SidePanel = 'activity' | 'files' | 'git' | 'processes' | null;
+/** The side panel a chat shows: Activity, Tasks, Files, Git, Processes or none (one at a time). */
+export type SidePanel = 'activity' | 'tasks' | 'files' | 'git' | 'processes' | null;
 
 /** A rename's tab moves (`Workspace.movePaths`): the rest after the machine renamed, or all put back. */
 export type TabMove = { commit: () => void; undo: () => void };
 
 const isPanel = (v: unknown): v is SidePanel =>
-  v === 'activity' || v === 'files' || v === 'git' || v === 'processes' || v === null;
+  v === 'activity' ||
+  v === 'tasks' ||
+  v === 'files' ||
+  v === 'git' ||
+  v === 'processes' ||
+  v === null;
 
 /** A moved chat's open files, by tab id (`Workspace.handOver`). */
 type Carried = ReadonlyMap<string, FileDoc>;
