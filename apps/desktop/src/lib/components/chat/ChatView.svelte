@@ -4,6 +4,7 @@
     SMART_TEAM_CAPABILITY,
     TEAM_GOAL_CAPABILITY,
     TEAM_CHOICES_CAPABILITY,
+    TODO_TOOLS_CAPABILITY,
     CLAUDE_LOGIN_ERRORS,
     messagePreview,
     SHELL_DEFAULT_SIZE,
@@ -119,7 +120,7 @@
   import TeamControls from './TeamControls.svelte';
   import TimelineView from './TimelineView.svelte';
   import ScheduledSends from './ScheduledSends.svelte';
-  import TaskChecklist from './TaskChecklist.svelte';
+  import TasksPanel, { type TodoToolOffer } from './TasksPanel.svelte';
 
   /**
    * One open chat: header with controls, the virtualised messages, and the
@@ -1062,7 +1063,7 @@
    */
   const overlay = $derived(sidePanelOverlay({ phone: isPhone, bodyWidth, floor: chatMin }));
   /** The right side shows one panel at a time (files in a chat, spec "Layout"). */
-  type Side = 'activity' | 'files' | 'git' | 'processes' | null;
+  type Side = 'activity' | 'tasks' | 'files' | 'git' | 'processes' | null;
   type Panel = Exclude<Side, null>;
   let drawerPanel = $state<Side>(null);
   let drawer = $state<HTMLElement | null>(null);
@@ -1118,18 +1119,21 @@
   const panelRoom = $derived({ windowWidth, bodyWidth, chatMin, overlay });
   const panelWidth = $derived(sidePanelWidth(settings.sidePanelWidth, settings.scale, panelRoom));
   const activityShown = $derived(sidePanel === 'activity');
+  const tasksShown = $derived(sidePanel === 'tasks');
   const filesShown = $derived(sidePanel === 'files');
   const gitShown = $derived(sidePanel === 'git');
   const processesShown = $derived(sidePanel === 'processes');
 
   const TOGGLES = {
     activity: 'Activity panel',
+    tasks: 'Tasks panel',
     files: 'Files panel',
     git: 'Git panel',
     processes: 'Processes panel',
   } as const;
   const CLOSERS = {
     activity: 'Hide activity',
+    tasks: 'Hide tasks',
     files: 'Hide files',
     git: 'Hide Git',
     processes: 'Hide processes',
@@ -1165,6 +1169,31 @@
     }
   };
   const toggleActivity = (): void => toggleSide('activity');
+  const toggleTasks = (): void => toggleSide('tasks');
+  /**
+   * This chat's Claude Code session reported no to-do tool: the Tasks panel
+   * offers to turn them on for the chats this machine's Threadgarden starts.
+   */
+  const todoOffer = $derived<TodoToolOffer | undefined>(
+    !readOnly &&
+      !isCodexChat(sessionId) &&
+      chat?.header.todoTool === 'none' &&
+      entry?.info?.capabilities.includes(TODO_TOOLS_CAPABILITY) === true
+      ? {
+          text: `Claude Code's to-do tools are off for chats on ${machineName}.`,
+          turnOn: async () => {
+            await scope.api.request('settings.set', { claudeTodoTools: true });
+          },
+        }
+      : undefined,
+  );
+  /** What the agent's to-do list has not done yet: the Tasks button counts it. */
+  const tasksLeft = $derived.by(() => {
+    const list = chat?.checklist;
+    if (!list) return 0;
+    const entries = list.showing === 'tasks' ? list.tasks : list.todos;
+    return entries.filter((e) => e.status !== 'completed').length;
+  });
   const toggleFiles = (): void => toggleSide('files');
   /** The chat's machine serves `git.*`: else the icon is off, saying to update it. */
   const gitSupported = $derived(supportsGit(entry));
@@ -1281,7 +1310,9 @@
             ? 'git'
             : e.shiftKey && (e.code === 'KeyJ' || e.key.toLowerCase() === 'j')
               ? 'processes'
-              : null;
+              : e.shiftKey && (e.code === 'KeyT' || e.key.toLowerCase() === 't')
+                ? 'tasks'
+                : null;
     if (!which) return;
     if (which === 'git' && !gitSupported && !gitShown) return;
     if (which === 'processes' && processesOff && !processesShown) return;
@@ -1815,6 +1846,9 @@
       activityOpen={activityShown}
       {teamMode}
       onToggleActivity={toggleActivity}
+      tasksOpen={tasksShown}
+      {tasksLeft}
+      onToggleTasks={chat.loaded ? toggleTasks : undefined}
       filesOpen={filesShown}
       onToggleFiles={chat.loaded ? toggleFiles : undefined}
       gitOpen={gitShown}
@@ -2144,9 +2178,6 @@
               >
             </div>
           {/if}
-          {#if chat?.checklist}
-            <TaskChecklist {sessionId} checklist={chat.checklist} />
-          {/if}
           <LimitNotice {sessionId} />
           <ScheduledSends
             {sessionId}
@@ -2388,7 +2419,7 @@
       </div>
     </div>
     {#if chat && sidePanel}
-      {#if overlay && !(isPhone && (filesShown || gitShown || processesShown))}
+      {#if overlay && !(isPhone && (filesShown || gitShown || processesShown || tasksShown))}
         <!-- Clicking beside the drawer closes it; Esc and its close button do too. -->
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
         <div
@@ -2459,6 +2490,16 @@
           bind:element={drawer}
           onOpenRun={openTab}
           onClose={toggleProcesses}
+        />
+      {:else if tasksShown}
+        <TasksPanel
+          checklist={chat.checklist}
+          {agentName}
+          offer={todoOffer}
+          overlay={overlay && !isPhone}
+          sheet={isPhone}
+          bind:element={drawer}
+          onClose={toggleTasks}
         />
       {:else}
         <ActivityPanel

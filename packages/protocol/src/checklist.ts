@@ -33,6 +33,12 @@ export const ChecklistSchema = z.object({
 });
 export type Checklist = z.infer<typeof ChecklistSchema>;
 
+/**
+ * The service has the `claudeTodoTools` setting and reports `todoTool` in a
+ * chat's header: the app may offer to turn Claude Code's to-do tools on.
+ */
+export const TODO_TOOLS_CAPABILITY = 'todo-tools';
+
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);

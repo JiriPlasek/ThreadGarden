@@ -892,7 +892,16 @@ class ScriptedSession extends FakeSession {
       permissionMode: this.permissionMode ?? 'default',
       claude_code_version: MOCK_VERSION,
       cwd: this.options.cwd,
-      tools: ['Bash', 'Read', 'Edit'],
+      // As Claude Code: the task tools only with CLAUDE_CODE_ENABLE_TODO_TOOLS (the
+      // "Let Claude keep a to-do list" setting), so the Tasks panel's offer shows.
+      tools: [
+        'Bash',
+        'Read',
+        'Edit',
+        ...(this.options.env?.CLAUDE_CODE_ENABLE_TODO_TOOLS === '1'
+          ? ['TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate']
+          : []),
+      ],
       mcp_servers: [],
       slash_commands: this.commands.map((c) => c.name),
       apiKeySource: 'none',

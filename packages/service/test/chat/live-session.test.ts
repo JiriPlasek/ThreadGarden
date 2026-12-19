@@ -848,6 +848,7 @@ describe('LiveSession', () => {
       permissionMode: 'acceptEdits',
       claudeVersion: '2.9.0',
       effort: 'medium',
+      todoTool: 'none', // the init helper lists no tools
       auth: { kind: 'other', label: 'Unknown' }, // FakeSession's empty account info
     });
 
@@ -2137,6 +2138,21 @@ describe('effective effort synchronization', () => {
     fake.emit(sdk({ type: 'system', subtype: 'status', effort: 'medium' }));
     await settle();
     expect(session.header).toMatchObject({ effort: 'medium', effortState: '' });
+  });
+  it('reports the to-do tool its start lists: tasks, todos or none', async () => {
+    const { adapter, opts } = setup();
+    const session = LiveSession.create('/p', { text: 'go' }, opts);
+    const fake = adapter.lastSession();
+    expect(session.header.todoTool).toBeUndefined();
+    fake.emit(init(session.sessionId, { tools: ['Bash', 'Read'] }));
+    await settle();
+    expect(session.header.todoTool).toBe('none');
+    fake.emit(init(session.sessionId, { tools: ['Bash', 'TodoWrite'] }));
+    await settle();
+    expect(session.header.todoTool).toBe('todos');
+    fake.emit(init(session.sessionId, { tools: ['Bash', 'TaskCreate', 'TaskUpdate'] }));
+    await settle();
+    expect(session.header.todoTool).toBe('tasks');
   });
   it('tells no effort and a numeric budget apart from an unreported level', async () => {
     const { adapter, opts } = setup();

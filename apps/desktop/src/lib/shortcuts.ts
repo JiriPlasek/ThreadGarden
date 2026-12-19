@@ -594,12 +594,18 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: "Commit the staged changes (in the Git panel's commit box)",
   },
 
-  // Interface — ChatView (Activity, Files and Git panels), AppShell (interface size), Resizable (column dividers).
+  // Interface — ChatView (Activity, Tasks, Files, Git and Processes panels), AppShell (interface size), Resizable (column dividers).
   {
     id: 'activity-toggle',
     group: 'Interface',
     combos: [['Mod', '.']],
     description: 'Show or hide the Activity panel (agents and background processes)',
+  },
+  {
+    id: 'tasks-toggle',
+    group: 'Interface',
+    combos: [['Mod', 'Shift', 'T']],
+    description: "Show or hide the Tasks panel (the agent's to-do list)",
   },
   {
     id: 'files-toggle',

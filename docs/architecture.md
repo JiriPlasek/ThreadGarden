@@ -552,6 +552,21 @@ confirmed background terminals keep their rows. For a paired
 chat, Activity combines both sessions' tasks, scopes parent links to each
 session and routes Stop to the owner.
 
+**Tasks panel.** The agent's own to-do list, in the side panel's place like
+Activity (`'tasks'`, `tasks.open`; Ctrl/Cmd+Shift+T; a sheet on the phone).
+`foldChecklist` (protocol) builds it from the chat's items: Claude Code's
+`TaskCreate` / `TaskUpdate` (only confirmed calls; a `TaskList` answer
+replaces the list), its `TodoWrite`, and Codex's plan, which the adapter turns
+from `turn/plan/updated` (in no turn item, and absent from Codex's history)
+into a journaled `update_plan` call that normalises to a `todo` item.
+`chat.open` sends the list folded from the whole history (`checklist`), since
+the app holds only the tail; the app folds what it holds on top. A Claude
+Code session's `system/init` tools give the header's `todoTool`
+(`tasks`, `todos` or `none`); with `none`, the panel offers to turn on
+`claudeTodoTools`, which adds `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` to the
+sessions Threadgarden starts on that machine (never Claude Code's own
+settings: its config dir is read-only to Threadgarden).
+
 ## Protocol
 
 `packages/protocol` types every message with zod schemas shared by the

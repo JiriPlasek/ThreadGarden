@@ -1,8 +1,8 @@
 import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import type { Checklist } from '@threadgarden/protocol';
-import { describe, expect, it } from 'vitest';
-import TaskChecklist from '../../src/lib/components/chat/TaskChecklist.svelte';
+import { describe, expect, it, vi } from 'vitest';
+import TasksPanel from '../../src/lib/components/chat/TasksPanel.svelte';
 import { summarize } from '../../src/lib/components/chat/tools';
 import { tool } from './fixtures';
 
@@ -23,19 +23,24 @@ const plan: Checklist = {
   ],
 };
 
-describe('the task checklist above the composer', () => {
-  it('lists the tasks with their progress while work remains', () => {
-    render(TaskChecklist, { sessionId: 'open-plan', checklist: plan });
+const panel = (props: Partial<Parameters<typeof render<typeof TasksPanel>>[1] & object> = {}) =>
+  render(TasksPanel, { checklist: plan, agentName: 'Claude', onClose: () => {}, ...props });
+
+describe('the Tasks panel', () => {
+  it('lists the tasks with progress, what is in progress, and what each waits on', () => {
+    panel();
     const region = screen.getByRole('region', { name: 'Tasks' });
     expect(within(region).getByText('1/3 done')).toBeTruthy();
+    expect(region.querySelector('[data-tasks-current]')?.textContent).toContain(
+      'Building the fold',
+    );
     const items = within(region).getAllByRole('listitem');
     expect(items.map((li) => li.getAttribute('data-status'))).toEqual([
       'completed',
       'in_progress',
       'pending',
     ]);
-    expect(items[1]!.textContent).toContain('Building the fold');
-    expect(items[1]!.getAttribute('title')).toBe('Fold TaskCreate and TaskUpdate');
+    expect(items[1]!.textContent).toContain('Fold TaskCreate and TaskUpdate');
     // #2 is done before #3 can start; #1 being done doesn't hold #2 back.
     expect(within(items[2]!).getByLabelText('Blocked')).toBeTruthy();
     expect(items[2]!.textContent).toContain('after #2');
@@ -43,37 +48,70 @@ describe('the task checklist above the composer', () => {
     expect(items[2]!.textContent).toContain('ui');
   });
 
-  it('closes to one line with the current task, and stays as chosen for the chat', async () => {
-    const first = render(TaskChecklist, { sessionId: 'closing', checklist: plan });
-    await userEvent.click(screen.getByRole('button', { expanded: true }));
-    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
-    expect(screen.getByText('Building the fold')).toBeTruthy();
-    first.unmount();
-    render(TaskChecklist, { sessionId: 'closing', checklist: plan });
-    expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('false');
-  });
-
-  it('starts closed once every task is done', () => {
-    const finished: Checklist = {
-      ...plan,
-      tasks: plan.tasks.map((t) => ({ ...t, status: 'completed' })),
-    };
-    render(TaskChecklist, { sessionId: 'finished', checklist: finished });
+  it('says when everything is done', () => {
+    panel({
+      checklist: { ...plan, tasks: plan.tasks.map((t) => ({ ...t, status: 'completed' })) },
+    });
     expect(screen.getByText('All 3 done')).toBeTruthy();
-    expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('shows a TodoWrite list without task numbers', () => {
-    render(TaskChecklist, {
-      sessionId: 'todos',
+    panel({
       checklist: {
         showing: 'todos',
         tasks: [],
         todos: [{ id: '1', subject: 'x', status: 'pending', blockedBy: [] }],
       },
     });
-    const region = screen.getByRole('region', { name: 'Todos' });
-    expect(region.textContent).not.toContain('#1');
+    expect(screen.getByRole('list', { name: 'Todo list' }).textContent).not.toContain('#1');
+  });
+
+  it('closes on Escape as a drawer, and from its button', async () => {
+    const onClose = vi.fn();
+    panel({ overlay: true, onClose });
+    await userEvent.click(screen.getByRole('button', { name: 'Hide tasks' }));
+    screen.getByRole('button', { name: 'Hide tasks' }).focus();
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('is a dialog on the phone', () => {
+    panel({ sheet: true });
+    expect(screen.getByRole('dialog', { name: 'Tasks' })).toBeTruthy();
+  });
+
+  it('without a list, says what will show, and offers to turn the to-do tool on', async () => {
+    const turnOn = vi.fn(async () => {});
+    panel({
+      checklist: null,
+      offer: { text: "Claude Code's to-do tools are off on This PC.", turnOn },
+    });
+    expect(screen.getByText('No tasks yet.')).toBeTruthy();
+    expect(screen.getByText(/to-do tools are off on This PC/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    expect(turnOn).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull();
+    expect(screen.getByText(/Turned on/)).toBeTruthy();
+  });
+
+  it('says why turning it on failed, and keeps the button', async () => {
+    panel({
+      checklist: null,
+      offer: {
+        text: 'Off.',
+        turnOn: async () => {
+          throw new Error('Update This PC to turn it on from here.');
+        },
+      },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    expect(screen.getByRole('alert').textContent).toBe('Update This PC to turn it on from here.');
+    expect(screen.getByRole('button', { name: 'Turn on' })).toBeTruthy();
+  });
+
+  it('offers nothing without an offer', () => {
+    panel({ checklist: null });
+    expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull();
   });
 });
 
