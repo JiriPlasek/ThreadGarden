@@ -103,7 +103,9 @@ export const CLAUDE_APPEND =
 /** A Codex chat's developer instructions. */
 export const CODEX_INSTRUCTIONS =
   'You are running inside Threadgarden, an app where the user reads this chat with its ' +
-  `files open in tabs beside it. ${LINKS} ${TEAM}`;
+  `files open in tabs beside it. ${LINKS} ${TEAM} ` +
+  'For questionnaires and multiple-choice decisions, use request_user_input when available. ' +
+  'Split longer questionnaires into batches as needed. Plain chat text is never interactive.';
 
 /** The Processes panel of the chat's folder, as its tools may use it (`ProcessManager`). */
 export type TgProcesses = {
