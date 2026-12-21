@@ -51,7 +51,7 @@ The screenshots here come from a test build with made-up data, so the chat text 
 
 ### Claude and Codex, side by side
 
-- **Pick the agent per chat.** New chat offers Claude or Codex. Codex needs the Codex CLI installed and signed in (`codex login`, or `/login` in a Codex chat).
+- **Pick the agent per chat.** New chat offers Claude or Codex, with the model, effort and permission mode it starts with. Codex needs the Codex CLI installed and signed in (`codex login`, or `/login` in a Codex chat). **Start without a message** opens the chat right away, so you can write the first message there.
 - **Switch mid-conversation.** One button hands a chat from Claude to Codex or back, and the new agent gets caught up on what the other one did.
 - **Let them work as a team (experimental).** Turn on **Claude and Codex together** in Settings → Agents, then start a **Claude + Codex** chat. They can both answer, answer only when you `@mention` them, follow a lead, or split a job between them. Give them a shared `/goal` and they take turns until both agree it's done. You can stop either one, or both.
 

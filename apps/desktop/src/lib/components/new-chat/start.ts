@@ -16,7 +16,13 @@ export type Send = {
   /** The composer's draft when it was sent. */
   draftKey: string;
   text: string;
-  chat: { text: string; images: ImageRef[]; model?: string; permissionMode?: string };
+  chat: {
+    text: string;
+    images: ImageRef[];
+    model?: string;
+    permissionMode?: string;
+    effort?: string;
+  };
 };
 
 export const sendOf = (o: {
@@ -26,6 +32,8 @@ export const sendOf = (o: {
   images: ImageRef[];
   model: string;
   mode: string;
+  /** Empty: the model's default. */
+  effort?: string;
 }): Send => ({
   target: o.target,
   draftKey: o.draftKey,
@@ -35,8 +43,32 @@ export const sendOf = (o: {
     images: o.images,
     ...(o.model ? { model: o.model } : {}),
     permissionMode: o.mode,
+    ...(o.effort ? { effort: o.effort } : {}),
   },
 });
+
+/** The send starts the chat without a first message (`chat-create-empty`). */
+export const isEmptySend = (send: Send): boolean =>
+  !send.text.trim() && send.chat.images.length === 0;
+
+/**
+ * A chat started without a message: what was typed in New chat (text and
+ * attachments) becomes the chat's own draft, unsent, rather than being lost.
+ */
+export const carryDraft = (
+  interaction: Pick<
+    InteractionState,
+    'cachedDraft' | 'saveDraft' | 'clearDraft' | 'moveAttachments'
+  >,
+  from: string,
+  sessionId: string,
+): void => {
+  const draft = interaction.cachedDraft(from);
+  if (!draft || (!draft.text.trim() && draft.images.length === 0)) return;
+  interaction.saveDraft(sessionId, draft);
+  interaction.moveAttachments(from, sessionId);
+  interaction.clearDraft(from);
+};
 
 /** `send` with the message as it is now in its draft (else as it was sent). */
 export const asNow = (send: Send): Send => {

@@ -67,6 +67,19 @@ const AGENT_PAIRS = `
   );
 `;
 
+/**
+ * Chats started without a first message (`chat.create` with empty text): no
+ * process has written a transcript yet, so they start, never resume, and the
+ * sync keeps their rows. The model and effort they were started with.
+ */
+const CHATS_WAITING = `
+  CREATE TABLE IF NOT EXISTS chats_waiting (
+    session_id TEXT PRIMARY KEY,
+    model TEXT,
+    effort TEXT
+  );
+`;
+
 const EXTERNAL_ARCHIVES = `
   CREATE TABLE IF NOT EXISTS external_archives (
     session_id TEXT PRIMARY KEY,
@@ -697,6 +710,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   CHAT_LOOPS,
   ENDED_JOBS,
   AGENT_PAIRS,
+  // Chats started without a first message (see `ensured`).
+  CHATS_WAITING,
 ];
 
 /**
@@ -719,6 +734,7 @@ const ensured: string[] = [
   CHAT_LOOPS,
   ENDED_JOBS,
   AGENT_PAIRS,
+  CHATS_WAITING,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */

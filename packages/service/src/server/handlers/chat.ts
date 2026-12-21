@@ -541,7 +541,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       historyCache.set(sessionId, hit);
       return hit;
     }
-    if (db.agentPending(sessionId)) return { items: [], lastReply: undefined };
+    if (db.notStarted(sessionId)) return { items: [], lastReply: undefined };
     const messages = await adapter.getSessionMessages(sessionId, historyOf(sessionId));
     deps.onHistoryRead?.(sessionId, messages);
     const normalizer = new Normalizer({
@@ -656,7 +656,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       ...historyHeader(sessionId, lastReply),
       ...providerHeader,
     };
-    const saved = !s?.live && db.agentPair(sessionId) ? choices : {};
+    const saved = !s?.live && (db.agentPair(sessionId) || db.chatWaiting(sessionId)) ? choices : {};
     if (!s) {
       return {
         items: history,
@@ -1221,6 +1221,40 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.switchAgent', switchAgent);
 
+  /**
+   * `chat.create` without a first message: the agent starts and waits, asked
+   * nothing. With no transcript until the user writes, the chat is a row
+   * waiting to start (`markWaiting`, like a team's agents), so it stays listed,
+   * keeps its choices and starts afresh if its process stops before then. Its
+   * first message names it, as any untitled chat's.
+   */
+  const createEmpty = async (
+    cwd: string,
+    choices: NonNullable<Parameters<SessionHost['create']>[2]>,
+    sessionId: string | undefined,
+  ): Promise<{ sessionId: string }> => {
+    if (!(await stat(cwd).catch(() => null))?.isDirectory())
+      throw new ServiceError('NOT_FOUND', 'This folder is missing.');
+    const s = host.create(cwd, undefined, choices, sessionId);
+    const id = s.sessionId;
+    db.upsertSession(
+      { sessionId: id, cwd, summary: '', lastModified: clock() },
+      catalog.projectIdOfCwd(cwd),
+    );
+    db.markWaiting(id, {
+      ...(choices.model ? { model: choices.model } : {}),
+      ...(choices.effort ? { effort: choices.effort } : {}),
+    });
+    // The mode it started in (Ask before acting where bypass is refused) survives a restart.
+    const mode = s.header.permissionMode;
+    if ((PERMISSION_MODES as readonly (string | undefined)[]).includes(mode))
+      db.setPermissionMode(id, mode as ChatPermissionMode);
+    catalog.invalidate();
+    markSeen(id);
+    changed([id]);
+    return { sessionId: id };
+  };
+
   router.register('chat.create', async (p) => {
     if (
       p.sessionId &&
@@ -1246,6 +1280,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       }
       return { sessionId: p.sessionId };
     }
+    if (!p.text.trim() && !p.images?.length) return createEmpty(p.cwd, choices, p.sessionId);
     const s = host.create(p.cwd, toInput(p), choices, p.sessionId);
     nameChat(s.sessionId, p.cwd, p.text, false); // shown with the change below
     markSeen(s.sessionId); // a new chat has nothing unseen; kept for symmetry with chat.send
@@ -1354,6 +1389,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       sent = s.send(input, () => {
         submitted = true;
         if (pair) db.agentSubmitted(p.sessionId, sentQueued ? undefined : cursor);
+        db.chatStarted(p.sessionId);
       });
     } catch (err) {
       // Not with Claude: forget the id, so the retry is a first try. (A crash between the
@@ -1409,23 +1445,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         ...(saved.model ? { model: saved.model } : {}),
         ...(saved.effort ? { effort: saved.effort as Effort } : {}),
       };
-      s = db.agentPending(p.sessionId)
-        ? host.create(
-            cwd,
-            undefined,
-            {
-              ...(isCodexSession(p.sessionId) ? { model: 'codex:default' } : {}),
-              ...choices,
-              permissionMode: host.permissionModeOf(p.sessionId),
-            },
-            p.sessionId,
-          )
-        : host.ensureLive(
-            p.sessionId,
-            cwd,
-            history.sessionStore === undefined ? {} : { sessionStore: history.sessionStore },
-            choices,
-          );
+      // One with no transcript yet (`db.notStarted`) starts afresh with these choices.
+      s = host.ensureLive(
+        p.sessionId,
+        cwd,
+        history.sessionStore === undefined ? {} : { sessionStore: history.sessionStore },
+        choices,
+      );
       changed([p.sessionId]);
     }
     return s;

@@ -389,6 +389,33 @@ export class Db implements LiveRegistry {
     return this.stmt('SELECT pending FROM agent_pairs WHERE session_id = ?').get(id)?.pending === 1;
   }
 
+  /** A chat started without a first message (`chat.create` with empty text), with its choices. */
+  markWaiting(id: string, choices: { model?: string; effort?: string }): void {
+    this.stmt(
+      'INSERT OR REPLACE INTO chats_waiting(session_id, model, effort) VALUES (?, ?, ?)',
+    ).run(id, choices.model ?? null, choices.effort ?? null);
+  }
+
+  chatWaiting(id: string): boolean {
+    return (
+      this.stmt('SELECT 1 AS one FROM chats_waiting WHERE session_id = ?').get(id) !== undefined
+    );
+  }
+
+  /** Its first message was handed to the agent: it has a transcript from now on. */
+  chatStarted(id: string): void {
+    this.stmt('DELETE FROM chats_waiting WHERE session_id = ?').run(id);
+  }
+
+  /**
+   * No process has written the chat's transcript yet: an agent of a pair still
+   * waiting for its first turn, or a chat started without a message. It starts
+   * rather than resumes, has no history to read, and the sync keeps its row.
+   */
+  notStarted(id: string): boolean {
+    return this.agentPending(id) || this.chatWaiting(id);
+  }
+
   agentCursor(id: string): string | undefined {
     return this.stmt('SELECT sync_cursor FROM agent_pairs WHERE session_id = ?').get(id)
       ?.sync_cursor as string | undefined;
@@ -400,16 +427,20 @@ export class Db implements LiveRegistry {
     ).run(cursor ?? null, id);
   }
 
+  /** A paired agent's or a waiting chat's (`markWaiting`) model and effort; others have none. */
   saveAgentChoices(id: string, choices: { model?: string; effort?: string }): void {
-    this.stmt('UPDATE agent_pairs SET model = ?, effort = ? WHERE session_id = ?').run(
-      choices.model ?? null,
-      choices.effort ?? null,
-      id,
-    );
+    for (const table of ['agent_pairs', 'chats_waiting'])
+      this.stmt(`UPDATE ${table} SET model = ?, effort = ? WHERE session_id = ?`).run(
+        choices.model ?? null,
+        choices.effort ?? null,
+        id,
+      );
   }
 
   agentChoices(id: string): { model?: string; effort?: string } {
-    const row = this.stmt('SELECT model, effort FROM agent_pairs WHERE session_id = ?').get(id);
+    const row =
+      this.stmt('SELECT model, effort FROM agent_pairs WHERE session_id = ?').get(id) ??
+      this.stmt('SELECT model, effort FROM chats_waiting WHERE session_id = ?').get(id);
     return {
       ...(row?.model ? { model: String(row.model) } : {}),
       ...(row?.effort ? { effort: String(row.effort) } : {}),
@@ -1248,6 +1279,7 @@ export class Db implements LiveRegistry {
       this.raw
         .prepare('DELETE FROM agent_pairs WHERE session_id = ? OR peer_id = ?')
         .run(sessionId, sessionId);
+      this.raw.prepare('DELETE FROM chats_waiting WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM turn_state WHERE session_id = ?').run(sessionId);
       this.raw.prepare('DELETE FROM sidebar_order WHERE session_id = ?').run(sessionId);

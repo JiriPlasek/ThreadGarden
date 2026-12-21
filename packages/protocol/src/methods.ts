@@ -395,6 +395,10 @@ export const methods = {
   'chat.create': def(
     z.object({
       cwd: z.string(),
+      /**
+       * The first message. Empty, with no images, on a service with
+       * `chat-create-empty`: the chat starts without one.
+       */
       text: z.string(),
       images: z.array(ImageRefSchema).optional(),
       model: z.string().optional(),

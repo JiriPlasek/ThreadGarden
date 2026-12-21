@@ -13,6 +13,7 @@ import {
   AUTO_RESUME_CAPABILITY,
   TODO_TOOLS_CAPABILITY,
   AWAY_CAPABILITY,
+  CHAT_CREATE_EMPTY_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   CODEX_CATALOG_CAPABILITY,
   YAP_CAPABILITY,
@@ -542,6 +543,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             SMART_TEAM_CAPABILITY,
             TEAM_GOAL_CAPABILITY,
             TEAM_CREATE_CAPABILITY,
+            CHAT_CREATE_EMPTY_CAPABILITY,
             TEAM_CHOICES_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
@@ -571,6 +573,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             SMART_TEAM_CAPABILITY,
             TEAM_GOAL_CAPABILITY,
             TEAM_CREATE_CAPABILITY,
+            CHAT_CREATE_EMPTY_CAPABILITY,
             TEAM_CHOICES_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
@@ -1374,6 +1377,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         isPinned: (id) => opened.isSessionPinned(id),
         codexRuntimeAvailable: () => poller?.providerAvailable('codex') ?? false,
         isMoving: (id) => moveLocks.isLocked(id),
+        // A chat with no transcript yet (a team's pending agent, one started without a
+        // message) starts again as a new one rather than resuming.
+        notStarted: (id) => opened.notStarted(id),
+        // A `!` command's entries give a chat started without a message its transcript.
+        onAppended: (id) => opened.chatStarted(id),
         getSettings: () => opened.getSettings(),
         getPermissionMode: (id) => opened.getPermissionMode(id),
         onPermissionMode: (id, mode) => opened.setPermissionMode(id, mode),

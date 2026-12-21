@@ -1140,6 +1140,62 @@ describe('SessionHost.restartWhenIdle', () => {
     expect(ctx.adapter.started).toHaveLength(2);
   });
 
+  it('a chat that has not started restarts as a new one, with its choices and events', async () => {
+    const waiting = new Set<string>();
+    const ctx = setup({ notStarted: (id) => waiting.has(id) });
+    const id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const s = ctx.host.create('/proj', undefined, { model: 'opus', effort: 'high' }, id);
+    waiting.add(id);
+    const fake = ctx.adapter.lastSession();
+    const seqBefore = s.seq;
+    expect(ctx.host.restartWhenIdle(id)).toBe(true);
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    const options = ctx.adapter.lastSession().options;
+    expect(options).toMatchObject({ sessionId: id, cwd: '/proj', model: 'opus', effort: 'high' });
+    expect(options.resume).toBeUndefined();
+    const again = ctx.host.get(id)!;
+    expect(again.live).toBe(true);
+    expect(again.status).toBe('idle');
+    expect(again.since(seqBefore)).not.toBe('gap');
+    expect(ctx.adapter.lastSession().sent).toEqual([]);
+    // Once it has a transcript, it resumes as usual.
+    waiting.delete(id);
+    expect(ctx.host.restartWhenIdle(id)).toBe(true);
+    expect(ctx.adapter.lastSession().options).toMatchObject({ resume: id, model: 'opus' });
+  });
+
+  it('a Codex chat that has not started restarts as a new one after a Codex account change', () => {
+    const ctx = setup({ notStarted: () => true });
+    const id = 'codex-cccccccc-cccc-cccc-cccc-cccccccccccc';
+    ctx.host.create('/proj', undefined, { model: 'codex:default', effort: 'medium' }, id);
+    const fake = ctx.adapter.lastSession();
+    ctx.host.restartCodexAfterLogin();
+    expect(fake.closed).toBe(true);
+    expect(ctx.adapter.started).toHaveLength(2);
+    const options = ctx.adapter.lastSession().options;
+    expect(options).toMatchObject({ sessionId: id, model: 'codex:default', effort: 'medium' });
+    expect(options.resume).toBeUndefined();
+  });
+
+  it('a paused chat that has not started starts as a new one with its saved choices', () => {
+    const ctx = setup({ notStarted: () => true });
+    const id = 'codex-cccccccc-cccc-cccc-cccc-cccccccccccc';
+    ctx.host.create('/proj', undefined, { model: 'codex:default' }, id).pause();
+    const s = ctx.host.ensureLive(id, '/proj', {}, { effort: 'low' });
+    expect(s.live).toBe(true);
+    const options = ctx.adapter.lastSession().options;
+    expect(options).toMatchObject({ sessionId: id, model: 'codex:default', effort: 'low' });
+    expect(options.resume).toBeUndefined();
+    // After a service restart nothing is in memory: Codex is still the one asked.
+    const fresh = setup({ notStarted: () => true });
+    fresh.host.ensureLive(id, '/proj');
+    expect(fresh.adapter.lastSession().options).toMatchObject({
+      sessionId: id,
+      model: 'codex:default',
+    });
+  });
+
   it('a Codex chat is never restarted for Claude changes', async () => {
     const ctx = setup();
     const id = 'codex-cccccccc-cccc-cccc-cccc-cccccccccccc';

@@ -285,6 +285,21 @@ describe('Indexer', () => {
     expect(events.some((e) => e.event === 'projects.changed')).toBe(true);
   });
 
+  it('keeps a chat started without a message, which has no transcript yet, until it starts', async () => {
+    const { db, indexer } = setup(2);
+    await indexer.fullSync();
+    db.upsertSession(
+      { sessionId: 'empty-1', cwd: '/work/proj-0', summary: '', lastModified: 1 },
+      '/work/proj-0',
+    );
+    db.markWaiting('empty-1', { effort: 'high' });
+    await indexer.fullSync();
+    expect(db.getSession('empty-1')).toBeDefined();
+    db.chatStarted('empty-1'); // its first message went, but no transcript was written
+    await indexer.fullSync();
+    expect(db.getSession('empty-1')).toBeUndefined();
+  });
+
   it('a refreshed chat whose transcript is gone leaves the list, unless it is live or store-backed', async () => {
     const adapter = generateCorpus({ sessions: 4, projects: 2, bigSessionMessages: 0 });
     const db = openDb(':memory:');

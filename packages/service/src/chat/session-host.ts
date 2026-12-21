@@ -74,6 +74,11 @@ export type SessionHostDeps = {
   codexRuntimeAvailable?: () => boolean;
   /** A chat being moved to another machine is not restarted until the move is over. */
   isMoving?: (sessionId: string) => boolean;
+  /**
+   * No process has written the chat's transcript yet (`Db.notStarted`): it
+   * starts again as a new chat with the same id, never resumes. Default: none.
+   */
+  notStarted?: (sessionId: string) => boolean;
   /** Reads the new-chat permission default on creation and idle minutes on each reclaim pass. */
   getSettings: () => Settings;
   /** The chat's remembered mode; none for one that never ran here since modes were remembered. */
@@ -101,6 +106,8 @@ export type SessionHostDeps = {
   onYourTurn?: LiveSessionDeps['onYourTurn'];
   /** Handed to every session (see `LiveSessionDeps.onUserMessage`). */
   onUserMessage?: LiveSessionDeps['onUserMessage'];
+  /** Handed to every session (see `LiveSessionDeps.onAppended`). */
+  onAppended?: LiveSessionDeps['onAppended'];
   /** Handed to every session (see `LiveSessionDeps.onNeedsYou`). */
   onNeedsYou?: LiveSessionDeps['onNeedsYou'];
   /** Handed to every session (see `LiveSessionDeps.onActivity`). */
@@ -253,7 +260,9 @@ export class SessionHost {
   /**
    * The live chat for `sessionId`, resuming it (same session id) when it is
    * paused, failed or history-only. Resume safety (§4.4) is checked by the caller.
-   * A chat moved here resumes from its `sessionStore`.
+   * A chat moved here resumes from its `sessionStore`. One with no transcript
+   * yet (`notStarted`) has nothing to resume: it starts as a new chat with the
+   * same id and choices, asked nothing.
    */
   ensureLive(
     sessionId: string,
@@ -266,17 +275,19 @@ export class SessionHost {
     const floor = this.seqFloor.get(sessionId);
     const log =
       current?.eventLog ?? (floor === undefined ? undefined : new EventLog(undefined, floor));
-    const s = LiveSession.resume(
-      sessionId,
-      cwd,
-      this.options({
-        permissionMode: this.permissionModeOf(sessionId),
-        ...saved,
-        ...current?.choices,
-        ...(log ? { log } : {}),
-        ...(from.sessionStore === undefined ? {} : { sessionStore: from.sessionStore }),
-      }),
-    );
+    const fresh = this.deps.notStarted?.(sessionId) === true;
+    const options = this.options({
+      // A Codex chat with no model saved still goes to Codex.
+      ...(fresh && isCodexSession(sessionId) ? { model: 'codex:default' } : {}),
+      permissionMode: this.permissionModeOf(sessionId),
+      ...saved,
+      ...current?.choices,
+      ...(log ? { log } : {}),
+      ...(from.sessionStore === undefined ? {} : { sessionStore: from.sessionStore }),
+    });
+    const s = fresh
+      ? LiveSession.create(cwd, undefined, { ...options, sessionId })
+      : LiveSession.resume(sessionId, cwd, options);
     this.sessions.set(sessionId, s);
     this.seqFloor.delete(sessionId);
     this.dropRestart(sessionId); // a new process reads the config afresh
@@ -633,6 +644,7 @@ export class SessionHost {
       onTurnEnded,
       onYourTurn,
       onUserMessage,
+      onAppended,
       onNeedsYou,
       onActivity,
       onRunningTasks,
@@ -677,6 +689,7 @@ export class SessionHost {
       },
       ...(onYourTurn ? { onYourTurn } : {}),
       ...(onUserMessage ? { onUserMessage } : {}),
+      ...(onAppended ? { onAppended } : {}),
       ...(onNeedsYou ? { onNeedsYou } : {}),
       ...(onActivity ? { onActivity } : {}),
       ...(onRunningTasks ? { onRunningTasks } : {}),

@@ -178,6 +178,7 @@ describe('startService', () => {
         'agent-team-split',
         'agent-team-goal',
         'agent-team-create',
+        'chat-create-empty',
         'agent-team-choices',
         'agent-switch',
         'auto-resume',
