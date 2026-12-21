@@ -1499,7 +1499,8 @@
   {/if}
 
   <!-- Narrow (a group at its 280 px minimum): labels give way to icons, Send stays in. -->
-  <div class="@container flex items-center gap-1 px-2 pb-1.5">
+  <!-- On the phone, what dictation says gets a line of its own above the buttons. -->
+  <div class="@container flex items-center gap-1 px-2 pb-1.5 has-data-dictation-line:flex-wrap">
     <ActionTooltip
       label="Attach images (or paste / drop them)"
       combos={shortcut('composer-paste').combos}

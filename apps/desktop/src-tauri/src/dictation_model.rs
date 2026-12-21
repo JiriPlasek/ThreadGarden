@@ -106,10 +106,15 @@ async fn fetch(
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|_| FAILED.to_string())?;
+    let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(30));
+    // The default, the platform's own verifier, needs a Kotlin part on Android.
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|cert| reqwest::Certificate::from_der(cert).ok()),
+    );
+    let client = builder.build().map_err(|_| FAILED.to_string())?;
     let mut response = cancel
         .guard(read_timeout, client.get(url).send())
         .await?

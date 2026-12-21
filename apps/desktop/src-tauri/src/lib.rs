@@ -5,6 +5,7 @@
 //! one instance, self-update, keychain, the Node service, file drops) are
 //! `cfg(desktop)`. On Android the phone's own core takes the service's place,
 //! kept running by a foreground service (`android`).
+//! Dictation is on both.
 
 #[cfg(desktop)]
 mod chatgpt;
@@ -12,9 +13,9 @@ mod chatgpt;
 // The host-testable part is compiled for tests everywhere.
 #[cfg(any(target_os = "android", test))]
 pub mod android;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 mod dictation;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 mod dictation_model;
 #[cfg(desktop)]
 pub mod discovery;
@@ -128,7 +129,7 @@ async fn service_stop(app: AppHandle, quit: bool) -> Result<(), String> {
     service::stop(&dirs, quit, service::STOP_TIMEOUT, discovery::pid_alive).await
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -205,22 +206,19 @@ fn app_quit_heard(app: AppHandle, id: u64, ask: bool) {
     tray::quit_heard(&app, id, ask);
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 fn check_dictation(app: AppHandle) -> Result<dictation::Status, String> {
     Ok(dictation::status(&dictation::locations(&app)?))
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 #[tauri::command]
 async fn transcribe_audio(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
-    let tauri::ipc::InvokeBody::Raw(pcm) = request.body() else {
-        return Err("Expected microphone audio".into());
-    };
-    let pcm = pcm.clone();
+    let pcm = dictation::audio(request.body())?;
     let language = request
         .headers()
         .get("x-dictation-language")
@@ -434,6 +432,11 @@ pub fn run() {
             android::shell::request_battery_exemption,
             android::shell::disconnect,
             android::shell::connect,
+            android::shell::keep_screen_on,
+            check_dictation,
+            transcribe_audio,
+            dictation_model::download_dictation_model,
+            dictation_model::cancel_dictation_model_download,
             app_quit,
         ])
         .setup(|app| {

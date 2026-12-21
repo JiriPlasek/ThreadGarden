@@ -1,6 +1,7 @@
 package dev.threadgarden.phone
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,6 +12,8 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
+import java.lang.ref.WeakReference
 
 /**
  * The JNI seam with the Rust side (`src/android/shell.rs`). The `external`
@@ -28,6 +31,9 @@ object CoreBridge {
   /** Android's battery dialog was opened: coming back from it isn't opening the app. */
   @Volatile var batteryDialogOpen = false
 
+  /** The activity with the screens, while there is one. */
+  @Volatile private var screens = WeakReference<Activity>(null)
+
   init {
     // The service and the boot receiver can run without the activity, which loads it too.
     System.loadLibrary("threadgarden_lib")
@@ -40,6 +46,11 @@ object CoreBridge {
     KeystoreSecrets.init(c)
     CoreService.channels(c)
     return start(c.filesDir.absolutePath, deviceName(c))
+  }
+
+  /** The activity that shows the screens now. */
+  fun showing(activity: Activity) {
+    screens = WeakReference(activity)
   }
 
   private fun deviceName(c: Context): String =
@@ -97,6 +108,18 @@ object CoreBridge {
   @JvmStatic fun cancelAlert(machineId: String, sessionId: String) {
     val c = app ?: return
     c.getSystemService(NotificationManager::class.java).cancel("$machineId/$sessionId", CoreService.ALERT_ID)
+  }
+
+  /** Where Android unpacked the app's native libraries, the dictation engine among them. */
+  @JvmStatic fun nativeLibraryDir(): String? = app?.applicationInfo?.nativeLibraryDir
+
+  /** While dictation records. Leaving the app ends both (`MainActivity.onStop`). */
+  @JvmStatic fun keepScreenOn(on: Boolean) {
+    val activity = screens.get() ?: return
+    activity.runOnUiThread {
+      if (on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
   }
 
   @JvmStatic fun postStatus(text: String) {

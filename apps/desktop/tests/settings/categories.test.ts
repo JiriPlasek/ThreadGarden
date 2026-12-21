@@ -17,7 +17,7 @@ const local = {
 };
 
 describe('settings categories', () => {
-  it('lists nine categories on the desktop and five on the phone, in order', () => {
+  it('lists nine categories on the desktop and six on the phone, in order', () => {
     expect(categoriesFor(false).map((c) => c.id)).toEqual([
       'general',
       'agents',
@@ -31,6 +31,7 @@ describe('settings categories', () => {
     ]);
     expect(categoriesFor(true).map((c) => c.id)).toEqual([
       'general',
+      'voice',
       'notifications',
       'appearance',
       'machines',

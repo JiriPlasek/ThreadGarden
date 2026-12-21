@@ -74,6 +74,13 @@ pnpm --filter desktop tauri build --config src-tauri/tauri.bundle.conf.json
 
 They land in `apps/desktop/src-tauri/target/release/bundle/`. Users need no Node.js: the app ships its own runtime. Releasing is in [docs/releasing.md](docs/releasing.md).
 
+For the Android app (with the Android SDK, and `NDK_HOME` set to NDK r27d), build the phone's dictation engine first; without it the app builds, but dictation says it isn't included:
+
+```sh
+node scripts/fetch-whisper-sidecar.mjs --target aarch64-linux-android
+pnpm --filter desktop android:build
+```
+
 The code is laid out as `packages/protocol` (shared schemas), `packages/service` (the Node.js service), `apps/desktop` (Tauri shell and SvelteKit UI), `packaging/headless` (the remote-machine package) and `scripts/` (release tooling).
 
 ## Tests

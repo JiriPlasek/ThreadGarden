@@ -86,6 +86,20 @@ flowchart TB
   to the default. The language reaches the shell in the `X-Dictation-Language`
   header of the raw-body `transcribe_audio` call and becomes `-l`
   (`auto` detects it).
+- **Dictation on the phone**: the same `dictation.rs`, model and UI, on the
+  phone itself. The same script builds the engine with the NDK
+  (`--target aarch64-linux-android`) with ggml's Android CPU variants, into
+  `gen/android/app/src/main/jniLibs/arm64-v8a/`. Android lets an app execute a
+  file only from its native library folder, and unpacks only `lib*.so` files
+  there, so the executable is `libwhisper_cli.so` and Gradle unpacks the
+  libraries at install (`useLegacyPackaging`). A build without the engine still
+  succeeds, so CI and the release check the APK
+  (`sign-android.sh --check-engine`). What differs from the desktop: the audio
+  goes to `transcribe_audio` as base64 (Android's webview gives Tauri no
+  request bodies); the model download trusts Mozilla's roots, compiled in; the
+  screen stays on while it records (`keep_screen_on`); and Android's permission
+  dialog hides the webview, so a hidden page ends only a running recording, not
+  a microphone that is opening.
 - **Claude Code processes**: each live chat is one Agent SDK `query()` in
   streaming-input mode, which spawns the user's installed `claude`
   (`pathToClaudeCodeExecutable`; no fallback to the SDK's bundled binary) with
