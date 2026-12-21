@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { panelHeadingClass } from '#lib/settings/classes.js';
+  import { checkClass, panelHeadingClass } from '#lib/settings/classes.js';
   import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import { tick } from 'svelte';
@@ -134,6 +134,22 @@
       </Button>
     {/if}
   </div>
+
+  {#if !isPhone || !selected}
+    <div class="grid gap-0.5">
+      <label class={checkClass}>
+        <input
+          type="checkbox"
+          checked={machines.iconsDisabled}
+          onchange={(event) => machines.setIconsDisabled(event.currentTarget.checked)}
+          aria-describedby="settings-machine-icons-hint"
+        /> Disable icons
+      </label>
+      <p id="settings-machine-icons-hint" class="text-muted-foreground pl-6 text-xs">
+        Show machine names in chats and lists. Your icon choices are kept.
+      </p>
+    </div>
+  {/if}
 
   {#if isPhone}
     {#if !selected && listed.length > 0}

@@ -101,10 +101,16 @@ describe('chats on another machine', () => {
     expect(remote.calls('chat.send')).toHaveLength(0);
   });
 
-  it('names the machine in the chat header when more than one machine is paired', async () => {
-    await renderChat(M1);
+  it('shows the chosen machine icon in the header and restores the name when disabled', async () => {
+    const { app } = await renderChat(M1);
     const header = await screen.findByRole('banner');
-    expect(within(header).getByText('Ubuntu PC')).toBeTruthy();
+    app.machines.setIcon(M1, 'rocket');
+    const badge = () => within(header).getByTitle('Runs on Ubuntu PC');
+    await waitFor(() => expect(badge().dataset.machineIcon).toBe('rocket'));
+    expect(within(header).getByText('Ubuntu PC').classList.contains('sr-only')).toBe(true);
+    app.machines.setIconsDisabled(true);
+    await waitFor(() => expect(badge().dataset.machineIcon).toBeUndefined());
+    expect(badge().textContent).toBe('Ubuntu PC');
     expect(within(header).getByText('tg-cli')).toBeTruthy();
   });
 

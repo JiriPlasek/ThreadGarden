@@ -85,6 +85,9 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   const entry = await openMachine(settings, MACHINE);
   await expect(entry.getByText('On', { exact: true })).toBeVisible();
   await expect(entry.getByLabel('Address')).toHaveValue('127.0.0.1');
+  await expect(entry.getByRole('radio', { name: 'Server' })).toBeChecked();
+  await entry.getByTitle('Rocket', { exact: true }).click();
+  await expect(entry.getByRole('radio', { name: 'Rocket' })).toBeChecked();
   await page.keyboard.press('Escape');
   await expect(settings).toBeHidden();
 
@@ -92,19 +95,23 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   await expect(places.getByRole('group', { name: 'This PC' })).toBeVisible();
   const ubuntu = places.getByRole('group', { name: MACHINE });
   await expect(ubuntu.getByText('On', { exact: true })).toBeVisible();
+  await expect(ubuntu.locator('[data-machine-icon="rocket"]')).toBeVisible();
   await ubuntu.getByRole('button', { name: 'tg-cli' }).click();
   await expect(list.locator('[role="option"][data-session-id]').first()).toBeVisible();
 
   // Open a chat there: its header names the machine; a message gets the scripted reply.
   await (await chatRow(page, REMOTE_CHAT)).click();
   await expect(page.getByRole('tab', { selected: true })).toHaveAttribute('data-tab', REMOTE_CHAT);
-  await expect(page.getByTitle(`Runs on ${MACHINE}`)).toBeVisible();
+  await expect(page.getByTitle(`Runs on ${MACHINE}`)).toHaveAttribute(
+    'data-machine-icon',
+    'rocket',
+  );
   const composer = page.getByRole('textbox', { name: 'Message' });
   await composer.fill('Hello from This PC');
   await composer.press('Enter');
   await expect(page.getByText('This is the Threadgarden mock service answering.')).toBeVisible();
 
-  // A permission request there is a Needs you item here, with its machine chip.
+  // A permission request there is a Needs you item here, with its machine icon.
   await composer.fill('List the files, perm needed');
   await composer.press('Enter');
   await expect(page.getByRole('group', { name: 'Permission request: Bash' })).toBeVisible();
@@ -113,7 +120,10 @@ test('pair with a second machine, chat on it, see its Needs you item, remove it'
   const waiting = list.locator('[role="option"][data-session-id]');
   await expect(waiting).toHaveCount(1);
   await expect(waiting).toHaveAttribute('data-session-id', REMOTE_CHAT);
-  await expect(waiting.getByText(MACHINE, { exact: true })).toBeVisible();
+  await expect(waiting.getByTitle(MACHINE, { exact: true })).toHaveAttribute(
+    'data-machine-icon',
+    'rocket',
+  );
 
   // Settings → Machines → Remove: a confirmation over Settings; Escape closes it only.
   await places.getByRole('button', { name: 'Settings' }).click();

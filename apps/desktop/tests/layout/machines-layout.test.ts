@@ -180,13 +180,15 @@ describe('machine chips', () => {
     two.app.places.select(needsYou);
     render(ChatList, { context: two.context });
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2));
-    const [first, second] = screen.getAllByRole('option');
-    const chips = [first!, second!].map((o) =>
-      within(o).queryByText('This PC')
-        ? 'This PC'
-        : within(o).queryByText('Ubuntu PC')?.textContent,
+    const rowFor = (name: string) => screen.getByRole('option', { name: new RegExp(name) });
+    expect(within(rowFor('This PC')).getByTitle('This PC').dataset.machineIcon).toBe('monitor');
+    expect(within(rowFor('Ubuntu PC')).getByTitle('Ubuntu PC').dataset.machineIcon).toBe('server');
+
+    two.app.machines.setIconsDisabled(true);
+    await waitFor(() => expect(document.querySelector('[data-machine-icon]')).toBeNull());
+    expect(within(rowFor('Ubuntu PC')).getByText('Ubuntu PC').classList.contains('bg-muted')).toBe(
+      true,
     );
-    expect(chips.sort()).toEqual(['This PC', 'Ubuntu PC']);
   });
 
   it('the agents strip names each agent’s machine', async () => {
