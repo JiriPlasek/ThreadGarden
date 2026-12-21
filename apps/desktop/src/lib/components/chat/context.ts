@@ -7,6 +7,12 @@ export type RequestActions = {
   respond: (p: RespondParams, answers?: Record<string, string>) => Promise<void>;
   /** How the user answered a request in this window, if they did. */
   decision: (requestId: string) => Decision | undefined;
+  /**
+   * What the user has chosen and typed in a request's card so far, kept
+   * outside the card (`init` makes it the first time): a card shown again
+   * goes on where they were.
+   */
+  draft: <T extends object>(requestId: string, init: () => T) => T;
 };
 
 /** Chat-level actions deep item renderers can trigger (absent outside a chat view). */
@@ -22,6 +28,8 @@ export type ChatActions = {
   requestsDocked?: boolean;
   /** The chat's task started by the tool call `toolUseId` (a subagent's), if it has one. */
   taskOf?: (toolUseId: string) => ChatTask | undefined;
+  /** The subject of the agent's to-do task `taskId` (TaskCreate), while its list holds it. */
+  taskSubject?: (taskId: string) => string | undefined;
   /** Opens the sign-in for the chat's machine; undefined where it can't sign in from here. */
   signIn?: () => void;
   /** The agent's text of the turn the footer `resultId` ends (`turnText`); absent, no copy button. */

@@ -982,6 +982,37 @@ describe('Codex provider', () => {
     });
   });
 
+  it("shows Codex's plan as the chat's to-do list, and keeps it in history", async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/plan/updated', {
+      threadId: 'thread-123',
+      turnId: 'turn-1',
+      explanation: 'Two steps',
+      plan: [
+        { step: 'Read the module', status: 'completed' },
+        { step: 'Fix it', status: 'inProgress' },
+      ],
+    });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const todo = {
+      kind: 'todo',
+      todos: [
+        { content: 'Read the module', status: 'completed' },
+        { content: 'Fix it', status: 'in_progress' },
+      ],
+    };
+    expect(session.snapshot(100).items).toContainEqual(expect.objectContaining(todo));
+    // Codex's own history has no plan: Threadgarden's journal keeps it.
+    const history = await h.adapter.getSessionMessages(session.sessionId);
+    const normalizer = new Normalizer();
+    expect(history.flatMap((m) => normalizer.push(m).items)).toContainEqual(
+      expect.objectContaining(todo),
+    );
+  });
+
   it('shows native context and records token usage without inventing dollar cost', async () => {
     const h = harness();
     const session = h.create();

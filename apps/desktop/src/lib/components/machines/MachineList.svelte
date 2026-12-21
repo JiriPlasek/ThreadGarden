@@ -6,6 +6,7 @@
 <script lang="ts">
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import { machineState } from '#lib/components/layout/MachineHeading.svelte';
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import UsageMeters from '#lib/components/machines/UsageMeters.svelte';
   import { osLabel } from '#lib/format/machine-usage.js';
   import { appVersion } from '#lib/native.js';
@@ -124,6 +125,7 @@
         >
           <span class="flex min-w-0 items-center gap-1.5 text-sm">
             {@render dot(shown)}
+            <MachineIcon decorative machineId={m.id} />
             <span id="{machineRowId(m.id)}-name" class="min-w-0 truncate font-medium"
               >{machineLabel(m)}</span
             >
@@ -167,6 +169,7 @@
       >
         <div class="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
           {@render dot(shown)}
+          <MachineIcon decorative machineId={m.id} />
           <span id="{machineRowId(m.id)}-name" class="min-w-0 truncate font-medium"
             >{machineLabel(m)}</span
           >

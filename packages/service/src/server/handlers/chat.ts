@@ -40,6 +40,7 @@ import type {
 } from '@threadgarden/protocol';
 import {
   CONTINUATION_ERRORS,
+  foldChecklist,
   withoutTeamInstructions,
   MOVE_ERRORS,
   PERMISSION_MODES,
@@ -849,6 +850,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       movedTo: deps.awayTo?.(p.sessionId) ?? null,
       ...(shell ? { shell } : {}),
       continuationLinks: linksOf(p.sessionId),
+      checklist: foldChecklist(null, v.items),
     };
   });
 

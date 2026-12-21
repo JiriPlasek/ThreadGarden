@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import ArchiveIcon from '@lucide/svelte/icons/archive';
   import ArrowRightLeftIcon from '@lucide/svelte/icons/arrow-right-left';
   import ChartColumnIcon from '@lucide/svelte/icons/chart-column';
@@ -25,7 +26,6 @@
   import { useApp } from '#lib/state/context.js';
   import { shortcut, type Combo } from '#lib/shortcuts.js';
   import { ARCHIVE_OLDER_DAYS } from '#lib/state/buckets.svelte.js';
-  import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { askArchiveOlderIn } from '#lib/state/merged-list.svelte.js';
   import { mergeQuickHits, type MachineHit } from '#lib/state/quick-search.js';
   import { chatKey, parseChatKey } from '#lib/state/refs.js';
@@ -377,9 +377,10 @@
                   class="text-muted-foreground ml-auto flex max-w-[50%] shrink-0 items-center gap-1.5 self-center text-xs"
                 >
                   {#if multi}
-                    <span class="bg-muted shrink-0 truncate rounded px-1 text-[0.6875rem]"
-                      >{machineNameOf(machines, row.hit.machineId)}</span
-                    >
+                    <MachineIcon
+                      machineId={row.hit.machineId}
+                      badgeClass="bg-muted shrink-0 truncate rounded px-1 text-[0.6875rem]"
+                    />
                   {/if}
                   {#if row.hit.projectId}
                     <ProjectIcon

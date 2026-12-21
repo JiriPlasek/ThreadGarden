@@ -7,6 +7,7 @@
   import MachineConnection, {
     type ConnectionDrafts,
   } from '#lib/components/machines/MachineConnection.svelte';
+  import { machineIcons } from '#lib/components/machines/icons.js';
   import {
     TAB_LABELS,
     hasPowerControl,
@@ -152,6 +153,40 @@
       <span class="text-muted-foreground text-xs tabular-nums">{figures}</span>
     {/if}
   </div>
+
+  {#if !machines.iconsDisabled}
+    {@const selectedIcon = machines.iconFor(m.id)}
+    <div class={stacked ? 'grid gap-1' : 'flex min-w-0 items-center gap-2'}>
+      <span class="text-muted-foreground text-xs">Icon</span>
+      <div
+        role="radiogroup"
+        aria-label="Machine icon"
+        class={stacked ? 'grid grid-cols-6 gap-1' : 'flex flex-wrap gap-1'}
+      >
+        {#each machineIcons as { id, label, Icon } (id)}
+          <label
+            title={label}
+            class={cn(
+              'text-muted-foreground hover:bg-accent hover:text-foreground relative flex cursor-pointer items-center justify-center rounded-md border border-transparent',
+              'has-[:checked]:border-primary has-[:checked]:bg-primary/10 has-[:checked]:text-primary has-[:focus-visible]:ring-ring/50 has-[:focus-visible]:ring-2',
+              !stacked && 'size-7',
+            )}
+          >
+            <input
+              type="radio"
+              name="machine-icon"
+              class="sr-only"
+              aria-label={label}
+              value={id}
+              checked={id === selectedIcon}
+              onchange={() => machines.setIcon(m.id, id)}
+            />
+            <Icon class={stacked ? 'size-5' : 'size-4'} aria-hidden="true" />
+          </label>
+        {/each}
+      </div>
+    </div>
+  {/if}
 
   {#if stacked}
     <!-- Each machine's parts are their own: nothing typed or loaded for one shows for another. -->

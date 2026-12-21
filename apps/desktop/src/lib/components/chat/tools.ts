@@ -131,7 +131,14 @@ const followupSpan = (m: number): string => {
   );
 };
 
-export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): ToolSummary => {
+export const summarize = (
+  item: ToolCallItem,
+  opts: {
+    stats?: boolean;
+    /** Names a to-do task a TaskUpdate or TaskGet call gives only by id. */
+    taskSubject?: (taskId: string) => string | undefined;
+  } = {},
+): ToolSummary => {
   const input = rec(item.input);
   switch (item.name) {
     case 'Read': {
@@ -191,6 +198,49 @@ export const summarize = (item: ToolCallItem, opts: { stats?: boolean } = {}): T
           ? `${input.todos.length} todos`
           : compactJson(item.input),
       };
+    case 'TaskCreate': {
+      const id = /^Task #(\S+) created/.exec(item.resultText ?? '')?.[1];
+      return { verb: 'Add task', target: str(input.subject), detail: id && `#${id}` };
+    }
+    case 'TaskUpdate': {
+      const id = typeof input.taskId === 'number' ? String(input.taskId) : str(input.taskId);
+      const verb =
+        {
+          in_progress: 'Start task',
+          completed: 'Finish task',
+          deleted: 'Delete task',
+          pending: 'Reopen task',
+        }[str(input.status)] ?? 'Change task';
+      const blockedBy = Array.isArray(input.addBlockedBy) ? input.addBlockedBy.map(String) : [];
+      const subject = str(input.subject) || (id ? opts.taskSubject?.(id) : undefined) || '';
+      return {
+        verb,
+        target: [id && `#${id}`, subject].filter((s) => s !== '').join(' '),
+        detail:
+          blockedBy.length > 0 ? `after ${blockedBy.map((b) => `#${b}`).join(', ')}` : undefined,
+      };
+    }
+    case 'TaskList': {
+      const n = nonEmptyLines(item.status === 'ok' ? item.resultText : undefined);
+      return {
+        verb: 'Read tasks',
+        target: '',
+        detail:
+          item.status !== 'ok'
+            ? undefined
+            : /^No tasks/i.test(item.resultText ?? '')
+              ? '0 tasks'
+              : `${n} ${n === 1 ? 'task' : 'tasks'}`,
+      };
+    }
+    case 'TaskGet': {
+      const id = typeof input.taskId === 'number' ? String(input.taskId) : str(input.taskId);
+      const subject = id ? opts.taskSubject?.(id) : undefined;
+      return {
+        verb: 'Read task',
+        target: [id && `#${id}`, subject ?? ''].filter(Boolean).join(' '),
+      };
+    }
     case 'mcp__threadgarden_app__open_tabs':
       return { verb: 'Open tabs', target: '', detail: 'which files you have open' };
     case 'mcp__threadgarden_app__list_processes':

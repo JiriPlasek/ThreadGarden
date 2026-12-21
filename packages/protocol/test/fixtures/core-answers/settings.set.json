@@ -12,6 +12,7 @@
         "autoResume": true,
         "autoTitles": true,
         "claudePath": null,
+        "claudeTodoTools": false,
         "codeFont": "Fira Code x",
         "darkStyle": "default",
         "defaultPermissionMode": "default",

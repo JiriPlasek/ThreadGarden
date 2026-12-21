@@ -181,6 +181,7 @@ describe('startService', () => {
         'agent-team-choices',
         'agent-switch',
         'auto-resume',
+        'todo-tools',
         'claude-login',
         'shell',
         'processes',

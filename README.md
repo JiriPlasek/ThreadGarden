@@ -34,6 +34,7 @@ The screenshots here come from a test build with made-up data, so the chat text 
 ### A chat is a place to work, not just to talk
 
 - **Proper rendering.** Code, diffs, todos and subagents look like what they are, and you answer permission prompts right in the chat. Switch between the Chat, Turns and Timeline views of the same conversation.
+- **Tasks** (Ctrl+Shift+T). The agent's to-do list in a side panel: Claude Code's tasks (with what each waits on) or Codex's plan, ticked off as the work goes. Where Claude Code's to-do tools are off, the panel offers to turn them on for the chats Threadgarden starts.
 - **Files.** Browse the chat's project, open files in tabs beside the chat, make small edits, and see what the agent changed as diffs. A file that changes on disk while you look at it reloads, and your unsaved edits are never overwritten.
 - **Git** (Ctrl+Shift+G). Stage files or single hunks, commit, fetch, pull and push, switch branches, stash, and read the history as a graph. It never force-pushes. With the GitHub CLI signed in, it also lists the repo's open pull requests with their checks.
 - **Processes** (Ctrl+Shift+J). The project's scripts from `package.json`, a Makefile and friends, plus commands you save yourself, each running in its own terminal tab. Turn on **Agent requests** and the agent may ask to start, stop or restart one and read its recent output. You approve every request.

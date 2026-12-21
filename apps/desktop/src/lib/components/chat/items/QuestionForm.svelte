@@ -32,9 +32,35 @@
   const questions = $derived(parseQuestions(item.input));
   const uid = $derived(item.requestId.replace(/[^\w-]/g, '_'));
 
-  let answers = $state<QuestionAnswer[]>(
-    untrack(() => (parseQuestions(item.input) ?? []).map(() => ({ selected: [], other: '' }))),
+  type Draft = {
+    answers: QuestionAnswer[];
+    /** Free reply for an input this UI cannot read (sent as `response`). */
+    reply: string;
+  };
+  const blank = (n: number): QuestionAnswer[] =>
+    Array.from({ length: n }, () => ({ selected: [], other: '' }));
+  const fresh = (): Draft => ({
+    answers: blank(parseQuestions(item.input)?.length ?? 0),
+    reply: '',
+  });
+  // Kept by the chat where it can be answered, while the request waits: a card
+  // shown again (its machine back from a drop, say) goes on with what the user
+  // chose and typed.
+  const kept = untrack(() =>
+    item.state === 'pending' ? requests?.draft(item.requestId, fresh) : undefined,
   );
+  const own = $state(kept ? null : untrack(fresh));
+  const draft: Draft = (kept ?? own)!;
+  const answers = $derived(draft.answers);
+  // A request asked again under its id with other questions, while its card
+  // stays: answers that do not fit them start again (before the form reads them).
+  $effect.pre(() => {
+    const n = questions?.length ?? 0;
+    const fits =
+      draft.answers.length === n &&
+      draft.answers.every((a) => Array.isArray(a?.selected) && typeof a.other === 'string');
+    if (!fits) draft.answers = blank(n);
+  });
   /** Per question, the option under the pointer or keyboard focus (its preview shows). */
   let pointed = $state<(number | null)[]>([]);
 
@@ -55,13 +81,11 @@
   const point = (qi: number, oi: number | null): void => {
     pointed[qi] = oi;
   };
-  /** Free reply for an input this UI cannot read (sent as `response`). */
-  let reply = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
 
   const complete = $derived(
-    questions ? answers.every((a) => answerText(a) !== '') : reply.trim() !== '',
+    questions ? answers.every((a) => answerText(a) !== '') : draft.reply.trim() !== '',
   );
 
   const choose = (qi: number, label: string, multi: boolean, on: boolean): void => {
@@ -128,7 +152,7 @@
         await requests.respond({
           requestId: item.requestId,
           decision: 'allow',
-          updatedInput: { ...base, answers: {}, response: reply.trim() },
+          updatedInput: { ...base, answers: {}, response: draft.reply.trim() },
         });
       }
     } catch (err) {
@@ -251,7 +275,7 @@
         aria-label="Other answer: your reply"
         placeholder="Type your reply"
         data-autofocus
-        bind:value={reply}
+        bind:value={draft.reply}
         disabled={busy || !requests}
       />
     {/if}

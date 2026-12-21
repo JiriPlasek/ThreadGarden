@@ -3,6 +3,7 @@
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import { SUBAGENT_TOOLS, type ToolCallItem } from '../rows';
   import { projectPath } from '#lib/files/links.js';
+  import { chatActions } from '../context';
   import { chatFiles } from '../files-context';
   import { editDiffs, prettyJson, str, suggestionOf, summarize } from '../tools';
   import DiffView from './DiffView.svelte';
@@ -31,7 +32,8 @@
   /** The user's own toggle; until they click, a failed call starts open. */
   let toggled = $state<boolean | undefined>();
   const open = $derived(toggled ?? item.status === 'error');
-  const summary = $derived(summarize(item));
+  const actions = chatActions();
+  const summary = $derived(summarize(item, { taskSubject: actions.taskSubject }));
   const pairs = $derived(editDiffs(item));
   const input = $derived(
     typeof item.input === 'object' && item.input !== null

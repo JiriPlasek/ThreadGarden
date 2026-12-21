@@ -587,6 +587,21 @@ confirmed background terminals keep their rows. For a paired
 chat, Activity combines both sessions' tasks, scopes parent links to each
 session and routes Stop to the owner.
 
+**Tasks panel.** The agent's own to-do list, in the side panel's place like
+Activity (`'tasks'`, `tasks.open`; Ctrl/Cmd+Shift+T; a sheet on the phone).
+`foldChecklist` (protocol) builds it from the chat's items: Claude Code's
+`TaskCreate` / `TaskUpdate` (only confirmed calls; a `TaskList` answer
+replaces the list), its `TodoWrite`, and Codex's plan, which the adapter turns
+from `turn/plan/updated` (in no turn item, and absent from Codex's history)
+into a journaled `update_plan` call that normalises to a `todo` item.
+`chat.open` sends the list folded from the whole history (`checklist`), since
+the app holds only the tail; the app folds what it holds on top. A Claude
+Code session's `system/init` tools give the header's `todoTool`
+(`tasks`, `todos` or `none`); with `none`, the panel offers to turn on
+`claudeTodoTools`, which adds `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` to the
+sessions Threadgarden starts on that machine (never Claude Code's own
+settings: its config dir is read-only to Threadgarden).
+
 ## Protocol
 
 `packages/protocol` types every message with zod schemas shared by the
@@ -611,7 +626,20 @@ service and the UI; the service validates every request.
   (another certificate answered at the address; nothing was sent), **4403**
   (the machine refused this device: revoked) or **4502** (unreachable, or the
   link dropped: the UI reconnects with backoff and resyncs through
-  `chat.since`); **1001** when the local service stops. The UI also checks
+  `chat.since`); **1001** when the local service stops. A link that is back
+  within 5 s (`LINK_DROP_GRACE_MS`, the client's `dropGraceMs`) never shows
+  the machine as unreachable: its agents, counts, usage and waiting requests
+  stay as they were, and the resync on reconnect updates them in place.
+  `chat.send` always carries a `messageId`; an answer lost to a drop or a
+  timeout is asked again with the same id once the link answers (for up to
+  2 minutes, `SEND_RETRY_MS`), so the message goes once and the composer
+  learns that it went. A send refused before it left (the link down within
+  its grace) waits only for the grace: back, it goes to the machine; gone, it
+  goes as any send to a machine that is not connected (its away queue, or an
+  error). What a waiting request's card holds (chosen options, typed answers,
+  feedback) is kept by the chat's store until the request ends, however it
+  ends (a Codex request id can come back after a resume), so a card shown
+  again goes on where the user was. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
 - **Versions across machines.** The protocol is 16 (v1.4 was 5; 6 added power

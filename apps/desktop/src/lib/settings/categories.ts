@@ -77,6 +77,7 @@ const FIELD_CATEGORY: Partial<Record<keyof Form, SettingsCategory>> = {
   autoTitles: 'agents',
   promptSuggestions: 'agents',
   autoResume: 'agents',
+  claudeTodoTools: 'agents',
   notifications: 'notifications',
   notifyOnFinish: 'notifications',
   nudgeIdleAgents: 'notifications',

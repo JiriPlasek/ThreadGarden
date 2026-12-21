@@ -502,6 +502,52 @@ it('chat.open sends a history prompt without a timestamp in a shape older deskto
   expect(CopyItemSchema.safeParse(withoutTs).success).toBe(true);
 });
 
+it('chat.open sends the to-do list folded from the whole history, not only the tail', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'planned', 0);
+  const row = adapter.sessions.get('planned')!;
+  const toolUse = (uuid: string, id: string, name: string, input: unknown): SessionMessage =>
+    ({
+      ...msg('planned', uuid, 'assistant', ''),
+      message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+    }) as SessionMessage;
+  const toolResult = (uuid: string, id: string, text: string): SessionMessage =>
+    ({
+      ...msg('planned', uuid, 'user', ''),
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] },
+    }) as SessionMessage;
+  row.messages = [
+    msg('planned', 'p0', 'user', 'plan it'),
+    toolUse('c1', 'call-1', 'TaskCreate', { subject: 'SM1', description: 'First step' }),
+    toolResult('r1', 'call-1', 'Task #1 created successfully: SM1'),
+    toolUse('c2', 'call-2', 'TaskUpdate', { taskId: '1', status: 'in_progress' }),
+    toolResult('r2', 'call-2', 'Updated task #1 status'),
+  ];
+  for (let i = 0; i < 20; i++) {
+    row.messages.push(msg('planned', `u${i}`, 'user', `question ${i}`));
+    row.messages.push(msg('planned', `a${i}`, 'assistant', `answer ${i}`));
+  }
+  await start(adapter);
+  const opened = await ok<Opened & { checklist: unknown }>('chat.open', {
+    sessionId: 'planned',
+    tail: 2,
+  });
+  expect(opened.items.some((i) => i.kind === 'toolCall')).toBe(false);
+  expect(opened.checklist).toEqual({
+    showing: 'tasks',
+    todos: [],
+    tasks: [
+      {
+        id: '1',
+        subject: 'SM1',
+        description: 'First step',
+        status: 'in_progress',
+        blockedBy: [],
+      },
+    ],
+  });
+});
+
 it('chat.timelineClose from one client drops the queued reads, and another client still showing it reads them', async () => {
   const adapter = new FakeAdapter();
   addHistory(adapter, 'two-clients', 1);

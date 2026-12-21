@@ -1,5 +1,6 @@
 <script lang="ts">
   import HandIcon from '@lucide/svelte/icons/hand';
+  import { untrack } from 'svelte';
   import { chatActions } from '../context';
   import { editDiffs, prettyJson, str, summarize } from '../tools';
   import DiffView from './DiffView.svelte';
@@ -45,8 +46,14 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let feedbackOpen = $state(false);
-  let feedback = $state('');
+  // Deny with feedback, as far as the user got: kept by the chat while the
+  // request waits, so a card shown again goes on with it.
+  const fresh = () => ({ feedbackOpen: false, feedback: '' });
+  const kept = untrack(() =>
+    item.state === 'pending' ? requests?.draft(item.requestId, fresh) : undefined,
+  );
+  const own = $state(kept ? null : fresh());
+  const draft = (kept ?? own)!;
   let feedbackInput = $state<HTMLInputElement | null>(null);
 
   const answer = async (
@@ -67,13 +74,13 @@
   };
 
   const openFeedback = (): void => {
-    feedbackOpen = true;
+    draft.feedbackOpen = true;
     queueMicrotask(() => feedbackInput?.focus());
   };
 
   const denyWithFeedback = (e: SubmitEvent): void => {
     e.preventDefault();
-    const reason = feedback.trim();
+    const reason = draft.feedback.trim();
     void answer('deny', reason ? { reason } : {});
   };
 
@@ -159,7 +166,7 @@
             >{suggestionLabel(s)}</button
           >
         {/each}
-        {#if !feedbackOpen}
+        {#if !draft.feedbackOpen}
           <button
             type="button"
             class="{btn} bg-background hover:bg-muted"
@@ -174,18 +181,18 @@
           >
         {/if}
       </div>
-      {#if feedbackOpen}
+      {#if draft.feedbackOpen}
         <form class="mt-2 flex items-center gap-1.5" onsubmit={denyWithFeedback}>
           <input
             bind:this={feedbackInput}
-            bind:value={feedback}
+            bind:value={draft.feedback}
             class="bg-background h-7 min-w-0 flex-1 rounded-md border px-2 text-xs"
             placeholder="Tell {agentName} what to do instead (optional)"
             aria-label="Feedback for {agentName}"
             onkeydown={(e) => {
               if (e.key === 'Escape') {
                 e.stopPropagation();
-                feedbackOpen = false;
+                draft.feedbackOpen = false;
               }
             }}
           />
