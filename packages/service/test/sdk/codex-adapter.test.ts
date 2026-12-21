@@ -3036,6 +3036,39 @@ it('sends absolute paths as normal Codex prompts and rejects compact attachments
   expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(false);
 });
 
+it('keeps the source account and provider while honoring the selected Yap model', async () => {
+  const h = harness();
+  const sourceSessionId = 'codex-11111111-1111-4111-8111-111111111111';
+  h.codex.store.save({
+    id: sourceSessionId,
+    cwd: dir,
+    home: '/source-login',
+    model: 'codex:original',
+    modelProvider: 'custom',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const ask = vi.spyOn(h.codex, 'oneShot').mockResolvedValue('Notes');
+  await h.adapter.oneShot({
+    sourceSessionId,
+    prompt: 'transcript',
+    systemPrompt: 'Write notes',
+    model: 'codex:selected',
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'yap',
+    signal: new AbortController().signal,
+  });
+  expect(ask).toHaveBeenCalledWith(
+    expect.objectContaining({
+      model: 'codex:selected',
+      env: expect.objectContaining({ CODEX_HOME: '/source-login' }),
+    }),
+    'custom',
+  );
+});
+
 it('generates Codex titles in a tool-less ephemeral native thread without Claude', async () => {
   const h = harness({ 'config/read': { config: { mcp_servers: { private: {} } } } });
   const sourceSessionId = 'codex-11111111-1111-4111-8111-111111111111';

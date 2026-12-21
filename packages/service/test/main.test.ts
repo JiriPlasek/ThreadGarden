@@ -168,6 +168,7 @@ describe('startService', () => {
         'away',
         'codex-fork',
         'codex-review',
+        'yap',
         'codex-goal',
         'codex-catalog',
         'mcp',

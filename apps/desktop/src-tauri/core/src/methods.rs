@@ -375,6 +375,8 @@ pub const REFUSED: &[&str] = &[
     "chat.send",
     "chat.interrupt",
     "chat.withdraw",
+    "chat.yap",
+    "chat.yapSave",
     "chat.end",
     "chat.setModel",
     "chat.setPermissionMode",

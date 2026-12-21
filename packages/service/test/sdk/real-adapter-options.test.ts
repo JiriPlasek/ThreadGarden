@@ -363,6 +363,11 @@ describe('buildOneShotOptions (title generation)', () => {
     sessionId: '0b0e8f6a-1111-4222-8333-944455556666',
   };
 
+  it('lets Claude choose its default when the picker has no resolved model', () => {
+    const o = buildOneShotOptions({ ...oneShot, model: 'default' }, new AbortController());
+    expect(o).not.toHaveProperty('model');
+  });
+
   it('never persists a transcript, loads no settings and allows no tools, for one turn', () => {
     const ac = new AbortController();
     const o = buildOneShotOptions(oneShot, ac);
