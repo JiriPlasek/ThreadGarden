@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { TEAM_CREATE_CAPABILITY } from '@threadgarden/protocol';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dictation } from '../../src/lib/native';
@@ -439,4 +440,57 @@ it('explains why an older paired machine cannot format a recording', async () =>
 it('hides Yap for services without the capability', async () => {
   await renderChat();
   expect(screen.queryByRole('button', { name: 'Yap mode' })).toBeNull();
+});
+
+const openNewProjectForm = async () => {
+  const env = await setup((s) => {
+    configure(s);
+    s.handlers['projects.list'] = () => [project('p1', 'alpha')];
+    s.handlers['chat.commands'] = () => [];
+    s.handlers['projects.createIn'] = () => ({ path: '/work' });
+    s.handlers['github.status'] = () => ({ ready: false, login: null, problem: 'Offline' });
+  });
+  await env.app.places.refresh();
+  env.app.interaction.openNewChat(CWD, LOCAL, 'claude');
+  render(NewChatDialog, { context: env.context });
+  render(YapHost, { context: env.context });
+  await fireEvent.click(await screen.findByRole('tab', { name: 'New project' }));
+  await screen.findByDisplayValue('/work');
+  return env;
+};
+const dialogs = () => document.querySelectorAll('[role="dialog"]');
+
+it('restores Yap instead of replacing the New chat form it holds when New chat is opened again', async () => {
+  const { app } = await openNewProjectForm();
+  await click('Yap mode');
+  await click('Minimize Yap mode');
+  await waitFor(() => expect(dialogs()).toHaveLength(0));
+  // Ctrl+N, the tab bar's "+" or any other caller.
+  app.interaction.openNewChat(null, null);
+  await screen.findByRole('button', { name: 'Minimize Yap mode' });
+  expect(screen.queryByRole('button', { name: /Restore Yap mode/ })).toBeNull();
+  expect(dialogs()).toHaveLength(1);
+  await click('Stop and make notes');
+  await click('Insert into draft');
+  await waitFor(() =>
+    expect(screen.getByRole('textbox', { name: 'First message' }).textContent).toBe(
+      'Formatted text',
+    ),
+  );
+  expect(dialogs()).toHaveLength(1);
+  expect(screen.getByRole('tab', { name: 'New project' }).getAttribute('aria-selected')).toBe(
+    'true',
+  );
+  expect(screen.getByDisplayValue('/work')).toBeTruthy();
+});
+
+it('keeps an open New chat form when New chat is opened again', async () => {
+  const { app } = await openNewProjectForm();
+  app.interaction.openNewChat(null, null);
+  await tick();
+  expect(screen.getByRole('tab', { name: 'New project' }).getAttribute('aria-selected')).toBe(
+    'true',
+  );
+  expect(screen.getByDisplayValue('/work')).toBeTruthy();
+  expect(dialogs()).toHaveLength(1);
 });

@@ -92,7 +92,8 @@ flowchart TB
   at a time, stops if 12 segments are outstanding and drains the tail.
   The window's YapHost owns the microphone session across tab changes.
   The minimized bar retains the original machine and folder. New chat can
-  suspend its form without a modal layer. Only a matching mounted composer
+  suspend its form without a modal layer; opening New chat again while Yap
+  holds that form restores Yap instead of replacing it. Only a matching mounted composer
   accepts the result, and minimizing clears the automatic-send selection.
   Completed text is checkpointed per destination in session storage.
   Hiding the app, capture failures and the 90-minute limit stop into review.

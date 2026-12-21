@@ -301,6 +301,12 @@ export class InteractionState {
     machineId: string | null = null,
     runtime?: Runtime,
   ): void => {
+    // The form Yap holds is the window's one New chat: show Yap again rather
+    // than replacing that form or opening a second modal beside it.
+    if (this.yap && this.yap.form === this.newChat && this.newChat.open) {
+      this.yap.minimized = false;
+      return;
+    }
     this.newChat = { open: true, cwd, machineId, ...(runtime ? { runtime } : {}) };
   };
 

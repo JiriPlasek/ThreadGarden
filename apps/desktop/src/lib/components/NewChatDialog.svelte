@@ -334,10 +334,10 @@
   // Keep the original form (including clone selection) behind Yap, without
   // a second focus trap competing with the editor when Yap is restored.
   const suspended = $derived(interaction.yap?.form === interaction.newChat);
-  let previousForm: object | undefined;
+  let wasOpen = false;
   $effect(() => {
     const open = interaction.newChat.open;
-    if (open && previousForm !== interaction.newChat) {
+    if (open && !wasOpen) {
       untrack(() => {
         const next = startMachine();
         if (interaction.newChat.runtime) {
@@ -368,7 +368,7 @@
       pendingNew = null;
       pendingTeam = null;
     }
-    previousForm = open ? interaction.newChat : undefined;
+    wasOpen = open;
   });
 
   /**
