@@ -13,7 +13,10 @@ import {
   type Result,
 } from '@threadgarden/protocol';
 
-/** `closed`: ended by `close()` or by `onClose` returning 'stop'; `connect` revives it. */
+/**
+ * `closed`: ended by `close()` or by `onClose` returning 'stop'; `connect` revives it.
+ * With `dropGraceMs`, `open` also covers a drop still within its grace.
+ */
 export type ClientStatus = 'connecting' | 'open' | 'reconnecting' | 'incompatible' | 'closed';
 
 /**
@@ -57,6 +60,14 @@ export type ClientOptions = {
    * then fails with `notSupportedText`, the code unchanged.
    */
   machineName?: () => string;
+  /**
+   * How long an open connection that dropped still counts as `open` while it
+   * reconnects (default 0: it is `reconnecting` at once). A link that is back
+   * within it changes no status; `onOpen` and `onReconnect` still run, so the
+   * state resyncs without first showing the link as gone. Requests meanwhile
+   * reject with `DISCONNECTED`, as they do while it is down.
+   */
+  dropGraceMs?: number;
 };
 
 type Pending = {
@@ -83,7 +94,11 @@ export class ServiceClient {
   private readonly onCloseCode: (code: number) => 'retry' | 'stop';
   private readonly acceptHello: (hello: Result<'hello'>) => boolean;
   private readonly machineName: (() => string) | undefined;
+  private readonly graceMs: number;
   private ws: WebSocket | null = null;
+  /** `hello` succeeded on the current socket: requests go out (`status` may say `open` without it). */
+  private ready = false;
+  private graceTimer: ReturnType<typeof setTimeout> | undefined;
   private url = '';
   private token = '';
   private nextId = 1;
@@ -108,6 +123,7 @@ export class ServiceClient {
     this.onCloseCode = opts.onClose ?? (() => 'retry');
     this.acceptHello = opts.acceptHello ?? (() => true);
     this.machineName = opts.machineName;
+    this.graceMs = opts.dropGraceMs ?? 0;
   }
 
   /**
@@ -123,6 +139,8 @@ export class ServiceClient {
     this.closed = false;
     this.attempt = 0;
     clearTimeout(this.retryTimer);
+    this.endGrace();
+    this.ready = false;
     const old = this.ws;
     if (old) {
       this.ws = null;
@@ -151,6 +169,8 @@ export class ServiceClient {
   close = (): void => {
     this.closed = true;
     clearTimeout(this.retryTimer);
+    this.endGrace();
+    this.ready = false;
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -160,7 +180,7 @@ export class ServiceClient {
 
   /** Rejects with `DISCONNECTED` while the socket is down (callers retry) and `TIMEOUT` after the request timeout. */
   request = <M extends MethodName>(method: M, params: Params<M>): Promise<Result<M>> => {
-    if (this.status !== 'open' || !this.ws) {
+    if (!this.ready) {
       return Promise.reject(new RequestError('DISCONNECTED', 'Not connected to the service'));
     }
     return this.send(method, params) as Promise<Result<M>>;
@@ -205,6 +225,11 @@ export class ServiceClient {
     if (this.status === s) return;
     this.status = s;
     for (const cb of this.statusListeners) cb(s);
+  };
+
+  private endGrace = (): void => {
+    clearTimeout(this.graceTimer);
+    this.graceTimer = undefined;
   };
 
   private send = (method: string, params: unknown): Promise<unknown> => {
@@ -282,6 +307,9 @@ export class ServiceClient {
           this.attempt = 0;
           const reconnect = this.hasBeenOpen;
           this.hasBeenOpen = true;
+          this.ready = true;
+          // Back within the grace: its status never changed.
+          this.endGrace();
           this.setStatus('open');
           this.firstConnect?.resolve();
           this.firstConnect = null;
@@ -303,16 +331,27 @@ export class ServiceClient {
     ws.onclose = (e?: { code?: number }) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.ready = false;
       this.rejectAll('DISCONNECTED', 'Connection to the service dropped');
       if (this.closed) return;
       if (this.onCloseCode(e?.code ?? 1006) === 'stop') {
         this.closed = true;
+        this.endGrace();
         this.firstConnect?.reject(new RequestError('DISCONNECTED', 'Connection closed'));
         this.firstConnect = null;
         this.setStatus('closed');
         return;
       }
-      this.setStatus(this.hasBeenOpen ? 'reconnecting' : 'connecting');
+      if (this.status === 'open' && this.graceMs > 0) {
+        // A drop: still `open` while it reconnects, until the grace that began
+        // at the drop runs out (a failed retry meanwhile does not extend it).
+        this.graceTimer ??= setTimeout(() => {
+          this.graceTimer = undefined;
+          if (!this.ready) this.setStatus('reconnecting');
+        }, this.graceMs);
+      } else {
+        this.setStatus(this.hasBeenOpen ? 'reconnecting' : 'connecting');
+      }
       this.scheduleRetry();
     };
     ws.onerror = () => {};
@@ -320,6 +359,8 @@ export class ServiceClient {
 
   private fail = (ws: WebSocket): void => {
     this.closed = true;
+    this.endGrace();
+    this.ready = false;
     this.ws = null;
     this.setStatus('incompatible');
     ws.close();

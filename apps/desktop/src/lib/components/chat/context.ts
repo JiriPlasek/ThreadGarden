@@ -7,6 +7,12 @@ export type RequestActions = {
   respond: (p: RespondParams, answers?: Record<string, string>) => Promise<void>;
   /** How the user answered a request in this window, if they did. */
   decision: (requestId: string) => Decision | undefined;
+  /**
+   * What the user has chosen and typed in a request's card so far, kept
+   * outside the card (`init` makes it the first time): a card shown again
+   * goes on where they were.
+   */
+  draft: <T extends object>(requestId: string, init: () => T) => T;
 };
 
 /** Chat-level actions deep item renderers can trigger (absent outside a chat view). */

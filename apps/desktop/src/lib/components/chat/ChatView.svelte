@@ -410,6 +410,7 @@
   const requests: RequestActions = {
     respond: (p, answers) => chats.respond(requestOwner, p, answers),
     decision: (requestId) => chat?.decisions.get(requestId) ?? teammate?.decisions.get(requestId),
+    draft: (requestId, init) => chats.requestDraft(requestOwner, requestId, init),
   };
   // For the request card docked in the composer's place (the list sets its own).
   setChatActions({

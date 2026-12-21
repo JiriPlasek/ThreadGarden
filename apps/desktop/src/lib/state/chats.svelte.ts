@@ -105,6 +105,57 @@ const titleFrom = (text: string): string => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 };
 
+const draftKey = (sessionId: string, requestId: string): string => `${sessionId}\n${requestId}`;
+
+/** How long a message whose answer was lost (a drop, a timeout) is asked for again. */
+export const SEND_RETRY_MS = 120_000;
+
+/** True at the next open of `api`'s link, false once `deadline` has passed. */
+const reopened = (api: Api, deadline: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(
+      () => {
+        off();
+        resolve(false);
+      },
+      Math.max(0, deadline - Date.now()),
+    );
+    const off = api.onOpen(() => {
+      clearTimeout(timer);
+      off();
+      resolve(true);
+    });
+  });
+
+/**
+ * `chat.send` with its `messageId`, asked again after a lost answer. On a weak
+ * network a message can arrive while its answer is lost to a drop or a
+ * timeout; given up then, it would stay in the composer although Claude got
+ * it. A send with an id the machine already took changes nothing (protocol
+ * 11), so it is asked again with the same id once the link answers, until
+ * `SEND_RETRY_MS`. Only what was asked of the link itself: one that went to
+ * an away machine's copy was queued there under an id of its own.
+ */
+const sendSurely = async (
+  api: Api,
+  p: Params<'chat.send'> & { messageId: string },
+): Promise<Result<'chat.send'>> => {
+  const deadline = Date.now() + SEND_RETRY_MS;
+  for (;;) {
+    const viaLink = api.status === 'open';
+    try {
+      return await api.request('chat.send', p);
+    } catch (err) {
+      const lost =
+        err instanceof RequestError && (err.code === 'DISCONNECTED' || err.code === 'TIMEOUT');
+      if (!lost || !viaLink || Date.now() >= deadline) throw err;
+      // Down: asked again once it is back. Timed out: at once (the same id
+      // waits on the first try's work there, or is answered as taken).
+      if (err.code === 'DISCONNECTED' && !(await reopened(api, deadline))) throw err;
+    }
+  }
+};
+
 /** Upserts `incoming` into `items` by id: known ids are replaced in place, new ids are appended. */
 export const upsertItems = (items: ChatItem[], incoming: ChatItem[]): ChatItem[] => {
   const next = items.slice();
@@ -292,6 +343,14 @@ export class ChatsState {
    * change the others, and a chat opens as Chat unless it was switched.
    */
   private readonly views = new SvelteMap<string, Exclude<ChatViewMode, 'conversation'>>();
+
+  /**
+   * What the user chose and typed in waiting requests' cards, by chat and
+   * request id, until the answer went: a card shown again (its machine back
+   * from a drop, Chat and Turns switched, the tab closed and opened) goes on
+   * where they were. Each is a `$state` object the card reads and writes.
+   */
+  private readonly requestDrafts = new Map<string, object>();
 
   private api: Api | null = null;
   private schedule: Schedule = defaultSchedule;
@@ -672,10 +731,11 @@ export class ChatsState {
   send = async (sessionId: string, text: string, images?: ImageRef[]): Promise<boolean> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     this.stickToBottom(sessionId);
-    const r = await this.api.request('chat.send', {
+    const r = await sendSurely(this.api, {
       sessionId,
       text,
       ...(images?.length ? { images } : {}),
+      messageId: crypto.randomUUID(),
     });
     return r.queued;
   };
@@ -838,9 +898,20 @@ export class ChatsState {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     this.stickToBottom(sessionId);
     await this.api.request('chat.respond', { sessionId, ...p });
+    this.requestDrafts.delete(draftKey(sessionId, p.requestId));
     this.byId
       .get(sessionId)
       ?.decisions.set(p.requestId, { decision: p.decision, ...(answers ? { answers } : {}) });
+  };
+
+  /** The kept answers of request `requestId` in the chat (`requestDrafts`); `init` makes them the first time. */
+  requestDraft = <T extends object>(sessionId: string, requestId: string, init: () => T): T => {
+    const key = draftKey(sessionId, requestId);
+    const kept = this.requestDrafts.get(key);
+    if (kept) return kept as T;
+    const draft = $state(init());
+    this.requestDrafts.set(key, draft);
+    return draft;
   };
 
   /** Whether this chat may be resumed here (spec §4.4). */

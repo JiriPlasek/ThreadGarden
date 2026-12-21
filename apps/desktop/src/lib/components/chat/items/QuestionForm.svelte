@@ -32,9 +32,21 @@
   const questions = $derived(parseQuestions(item.input));
   const uid = $derived(item.requestId.replace(/[^\w-]/g, '_'));
 
-  let answers = $state<QuestionAnswer[]>(
-    untrack(() => (parseQuestions(item.input) ?? []).map(() => ({ selected: [], other: '' }))),
-  );
+  type Draft = {
+    answers: QuestionAnswer[];
+    /** Free reply for an input this UI cannot read (sent as `response`). */
+    reply: string;
+  };
+  const fresh = (): Draft => ({
+    answers: (parseQuestions(item.input) ?? []).map(() => ({ selected: [], other: '' })),
+    reply: '',
+  });
+  // Kept by the chat where it can be answered: a card shown again (its machine
+  // back from a drop, say) goes on with what the user chose and typed.
+  const kept = untrack(() => requests?.draft(item.requestId, fresh));
+  const own = $state(kept ? null : untrack(fresh));
+  const draft: Draft = (kept ?? own)!;
+  const answers = draft.answers;
   /** Per question, the option under the pointer or keyboard focus (its preview shows). */
   let pointed = $state<(number | null)[]>([]);
 
@@ -55,13 +67,11 @@
   const point = (qi: number, oi: number | null): void => {
     pointed[qi] = oi;
   };
-  /** Free reply for an input this UI cannot read (sent as `response`). */
-  let reply = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
 
   const complete = $derived(
-    questions ? answers.every((a) => answerText(a) !== '') : reply.trim() !== '',
+    questions ? answers.every((a) => answerText(a) !== '') : draft.reply.trim() !== '',
   );
 
   const choose = (qi: number, label: string, multi: boolean, on: boolean): void => {
@@ -128,7 +138,7 @@
         await requests.respond({
           requestId: item.requestId,
           decision: 'allow',
-          updatedInput: { ...base, answers: {}, response: reply.trim() },
+          updatedInput: { ...base, answers: {}, response: draft.reply.trim() },
         });
       }
     } catch (err) {
@@ -251,7 +261,7 @@
         aria-label="Other answer: your reply"
         placeholder="Type your reply"
         data-autofocus
-        bind:value={reply}
+        bind:value={draft.reply}
         disabled={busy || !requests}
       />
     {/if}
