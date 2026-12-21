@@ -1,9 +1,9 @@
 <script lang="ts">
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import type { UsageWindow } from '@threadgarden/protocol';
+  import { Button } from '#lib/components/ui/button/index.js';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
   import { agoText, clockTime, percentText, resetText } from '#lib/format/usage.js';
-  import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import { hasReset, listedWindows, windowLabel, windowStatus } from '#lib/state/usage.svelte.js';
   import { cn } from '#lib/utils.js';
@@ -50,18 +50,30 @@
       const email = a?.kind === 'login' ? a.email : undefined;
       const kindText = a?.kind === 'apiKey' ? 'API key' : a?.kind === 'provider' ? a.provider : '';
       const plan = !noLimits && subscription ? `${capital(subscription)} plan` : null;
-      const title = email ?? first;
-      const detail = noLimits ? (kindText ? kindText : null) : plan;
+      const codex = a?.runtime === 'codex';
+      const provider = showRuntime ? (codex ? 'Codex' : 'Claude') : '';
+      const name = email ?? first;
+      const windows = listedWindows(e.windows);
+      // Combine matching ages, but keep a stale reading beside its own meter.
+      const ages = windows.map((w) => agoText(w.observedAt, now));
+      const sharedAge = ages.every((age) => age === ages[0]) ? ages[0] : undefined;
+      const asOf = e.asOf === undefined ? undefined : `as of ${clockTime(e.asOf)}`;
       return {
         key: e.key,
-        codex: a?.runtime === 'codex',
-        title: showRuntime ? `${a?.runtime === 'codex' ? 'Codex' : 'Claude'} · ${title}` : title,
-        heading: `${showRuntime ? `${a?.runtime === 'codex' ? 'Codex' : 'Claude'} · ` : ''}${detail ? `${title} · ${detail}` : title}`,
+        codex,
+        provider,
+        name,
+        title: provider ? `${provider} · ${name}` : name,
+        detail: noLimits ? kindText : plan,
+        weekly: windows.find(
+          (w) => w.key === 'seven_day' && w.resetsAt !== undefined && !hasReset(w, now),
+        ),
         // An email names the account; its machines then sit beside it.
         machines: email ? e.machines.map((m) => m.name).join(', ') : '',
         noLimits,
-        asOf: e.asOf,
-        windows: listedWindows(e.windows),
+        updated: [asOf, sharedAge && `seen ${sharedAge}`].filter(Boolean).join(' · '),
+        ages: sharedAge ? undefined : ages,
+        windows,
         // A reading came, maybe of nothing listed (the overage status alone).
         read: e.windows.length > 0,
       };
@@ -103,13 +115,30 @@
   open={usageAccounts.dialogOpen}
   onOpenChange={(open) => (usageAccounts.dialogOpen = open)}
 >
-  <Dialog.Content class="max-h-[85vh] gap-3 overflow-y-auto p-5 sm:max-w-md">
-    <Dialog.Header>
-      <Dialog.Title class="text-base">Usage</Dialog.Title>
-      <Dialog.Description class="text-xs">
-        Your account usage limits, reported separately by Claude Code and Codex.
-      </Dialog.Description>
-    </Dialog.Header>
+  <Dialog.Content class="w-[calc(100%-2rem)] gap-4 p-5 pt-4 sm:max-w-3xl">
+    {#snippet fixedHeader()}
+      <Dialog.Header class="flex-row items-center justify-between pr-11">
+        <Dialog.Title class="text-base font-semibold">Usage</Dialog.Title>
+        <Dialog.Description class="sr-only">
+          Your account usage limits, reported separately by Claude Code and Codex.
+        </Dialog.Description>
+        <span class="sr-only" role="status">
+          {usageAccounts.refreshing ? 'Asking a running chat for the latest usage…' : ''}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          class="text-xs"
+          disabled={usageAccounts.refreshing}
+          onclick={() => void usageAccounts.refresh()}
+        >
+          <RefreshCwIcon
+            class={cn('size-3.5', usageAccounts.refreshing && 'motion-safe:animate-spin')}
+            aria-hidden="true"
+          /> Refresh
+        </Button>
+      </Dialog.Header>
+    {/snippet}
 
     {#if sections.length === 0}
       <p class="text-muted-foreground text-sm" role="status">
@@ -118,36 +147,38 @@
     {/if}
 
     {#each sections as section (section.key)}
-      <!-- min-w-0: the dialog is a grid, whose column would otherwise grow to a long name. -->
-      <section
-        class="bg-muted/40 flex min-w-0 flex-col gap-3 rounded-lg border p-3"
-        aria-label={section.title}
-      >
-        <div class="-mx-3 flex flex-col gap-0.5 border-b px-3 pb-2.5">
-          <div class="flex items-center gap-2 text-sm">
-            <!-- The logo the account's chip in the bottom strip shows. -->
-            <ProviderIcon codex={section.codex} decorative />
-            <!-- A phone has no hover for the title, in either orientation: there it wraps. -->
-            <h3
-              class={cn('min-w-0 flex-1 font-semibold', isPhone ? 'wrap-anywhere' : 'truncate')}
-              title={section.heading}
-            >
-              {section.heading}
-            </h3>
-            {#if section.asOf !== undefined}
-              <span class="text-muted-foreground shrink-0 text-xs"
-                >as of {clockTime(section.asOf)}</span
+      <section class="@container rounded-lg border" aria-label={section.title}>
+        <div class="bg-muted/40 flex items-start gap-2 rounded-t-lg border-b px-4 py-3">
+          <span class="flex h-5 items-center"
+            ><ProviderIcon codex={section.codex} decorative /></span
+          >
+          <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div class="min-w-0 space-y-0.5 @max-lg:contents">
+              <h3
+                class="flex flex-wrap items-baseline gap-x-1 font-semibold wrap-anywhere @max-lg:w-full"
               >
+                {#if section.provider}
+                  <span>{section.provider}</span>
+                  <span class="hidden @lg:inline">·</span>
+                {/if}
+                <span class={section.provider ? '@max-lg:order-last @max-lg:w-full' : ''}>
+                  {section.name}
+                </span>
+                {#if section.detail}
+                  <span class="text-muted-foreground text-xs font-normal">· {section.detail}</span>
+                {/if}
+              </h3>
+              {#if section.machines}
+                <p class="text-muted-foreground text-xs wrap-anywhere">{section.machines}</p>
+              {/if}
+            </div>
+            {#if section.updated}
+              <span class="text-muted-foreground text-xs">{section.updated}</span>
             {/if}
           </div>
-          {#if section.machines}
-            <p class="text-muted-foreground truncate text-xs" title={section.machines}>
-              {section.machines}
-            </p>
-          {/if}
         </div>
         {#if section.windows.length === 0}
-          <p class="text-muted-foreground text-sm" role="status">
+          <p class="text-muted-foreground p-4 text-sm" role="status">
             {#if section.noLimits}
               Plan usage limits do not apply to this account (an API key or a cloud provider).
             {:else if section.read}
@@ -157,90 +188,96 @@
             {/if}
           </p>
         {:else}
-          <ul class="flex flex-col gap-3" aria-label="Usage limits">
-            {#each section.windows as w (w.key)}
-              {@const status = windowStatus(w, now)}
-              {@const pct = fill(w)}
-              {@const extra = credits(w)}
-              {@const reset = hasReset(w, now)}
-              {@const share = elapsedShare(w, now)}
-              {@const tone = barColor(status, pct)}
-              <li class="flex flex-col gap-1">
-                <div class="flex items-baseline gap-2 text-sm">
-                  <span class="min-w-0 flex-1 truncate font-medium">{windowLabel(w)}</span>
-                  {#if status && STATUS_TEXT[status]}
-                    <span
-                      class={cn(
-                        'text-xs font-medium',
-                        status === 'rejected'
-                          ? 'text-danger-700 dark:text-danger-400'
-                          : 'text-needs-you-700 dark:text-needs-you-400',
-                      )}>{STATUS_TEXT[status]}</span
-                    >
-                  {/if}
-                  {#if w.utilization !== undefined && !reset}
-                    <span class="text-muted-foreground text-xs tabular-nums"
-                      >{percentText(w.utilization)}</span
-                    >
-                  {/if}
-                </div>
-                <!-- The tick sits outside the bar's overflow, a little taller than it. -->
-                <div class="relative">
-                  <div
-                    class="bg-foreground/10 h-1.5 overflow-hidden rounded-full"
-                    role="meter"
-                    aria-label="{windowLabel(w)} used"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(pct)}
-                    aria-valuetext={share === undefined
-                      ? undefined
-                      : `${Math.round(pct)}% used, ${Math.round(share * 100)}% of the window passed`}
-                  >
-                    <div
-                      class="h-full rounded-full"
-                      style:width="{pct}%"
-                      style:background={tone}
-                    ></div>
+          {@const weekly = section.weekly}
+          <div
+            class={cn(
+              'grid grid-cols-1 gap-5 p-4',
+              weekly && '@2xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]',
+            )}
+          >
+            <ul class="flex flex-col gap-4" aria-label="Usage limits">
+              {#each section.windows as w, i (w.key)}
+                {@const status = windowStatus(w, now)}
+                {@const pct = fill(w)}
+                {@const extra = credits(w)}
+                {@const reset = hasReset(w, now)}
+                {@const share = elapsedShare(w, now)}
+                {@const tone = barColor(status, pct)}
+                <li class="flex flex-col gap-1">
+                  <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+                    <span class="mr-auto font-medium wrap-anywhere">{windowLabel(w)}</span>
+                    {#if status && STATUS_TEXT[status]}
+                      <span
+                        class={cn(
+                          'text-xs font-medium',
+                          status === 'rejected'
+                            ? 'text-danger-700 dark:text-danger-400'
+                            : 'text-needs-you-700 dark:text-needs-you-400',
+                        )}>{STATUS_TEXT[status]}</span
+                      >
+                    {/if}
+                    {#if w.utilization !== undefined && !reset}
+                      <span class="text-sm font-semibold tabular-nums"
+                        >{percentText(w.utilization)}</span
+                      >
+                    {/if}
                   </div>
-                  {#if share !== undefined}
-                    <span
-                      class="bg-foreground/70 ring-background absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full ring-1"
-                      style:left="{share * 100}%"
-                      title="{Math.round(share * 100)}% of the window has passed"
-                      aria-hidden="true"
-                      data-time-tick
-                    ></span>
-                  {/if}
-                </div>
-                <p class="text-muted-foreground text-xs">
-                  {#if extra}{extra} ·{/if}
-                  {#if w.resetsAt !== undefined}{resetText(w.resetsAt, now)} ·{:else if reset}has
-                    reset ·{/if}
-                  seen {agoText(w.observedAt, now)}
-                </p>
-                {#if w.key === 'seven_day' && w.resetsAt !== undefined && !reset}
-                  <WeeklyGraph window={w} {now} color={tone} />
-                {/if}
-              </li>
-            {/each}
-          </ul>
+                  <!-- The tick sits outside the bar's overflow, a little taller than it. -->
+                  <div class="relative">
+                    <div
+                      class="bg-foreground/10 h-1.5 overflow-hidden rounded-full"
+                      role="meter"
+                      aria-label="{windowLabel(w)} used"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(pct)}
+                      aria-valuetext={share === undefined
+                        ? undefined
+                        : `${Math.round(pct)}% used, ${Math.round(share * 100)}% of the window passed`}
+                    >
+                      <div
+                        class="h-full rounded-full"
+                        style:width="{pct}%"
+                        style:background={tone}
+                      ></div>
+                    </div>
+                    {#if share !== undefined}
+                      <span
+                        class="bg-foreground/70 ring-background absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full ring-1"
+                        style:left="{share * 100}%"
+                        title="{Math.round(share * 100)}% of the window has passed"
+                        aria-hidden="true"
+                        data-time-tick
+                      ></span>
+                    {/if}
+                  </div>
+                  <div class="text-muted-foreground flex flex-wrap justify-between gap-x-2 text-xs">
+                    {#if extra}<span>{extra}</span>{/if}
+                    {#if w.resetsAt !== undefined}
+                      <span>{resetText(w.resetsAt, now)}</span>
+                    {:else if reset}
+                      <span>has reset</span>
+                    {/if}
+                    {#if section.ages}<span>seen {section.ages[i]}</span>{/if}
+                  </div>
+                </li>
+              {/each}
+            </ul>
+            {#if weekly}
+              <div
+                class="min-w-0 space-y-2 border-t pt-4 @2xl:border-t-0 @2xl:border-l @2xl:pt-0 @2xl:pl-5"
+              >
+                <h4 class="font-medium">Weekly usage</h4>
+                <WeeklyGraph
+                  window={weekly}
+                  {now}
+                  color={barColor(windowStatus(weekly, now), fill(weekly))}
+                />
+              </div>
+            {/if}
+          </div>
         {/if}
       </section>
     {/each}
-
-    <div class="text-muted-foreground flex items-center gap-2 text-xs">
-      <span class="flex-1" role="status">
-        {usageAccounts.refreshing ? 'Asking a running chat for the latest usage…' : ''}
-      </span>
-      <button
-        type="button"
-        class="hover:bg-muted hover:text-foreground inline-flex h-7 items-center gap-1 rounded-md border px-2"
-        disabled={usageAccounts.refreshing}
-        onclick={() => void usageAccounts.refresh()}
-      >
-        <RefreshCwIcon class="size-3.5" aria-hidden="true" /> Refresh
-      </button>
-    </div>
   </Dialog.Content>
 </Dialog.Root>

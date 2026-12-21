@@ -107,7 +107,9 @@ describe('usage meter and dialog', () => {
     ]);
     expect(meters[0]!.getAttribute('aria-valuenow')).toBe('42');
     expect(dialog.textContent).toMatch(/resets in 1 h 59 min|resets in 2 h/);
-    expect(dialog.textContent).toContain('seen 2 min ago');
+    const rows = within(dialog).getAllByRole('listitem');
+    expect(rows[0]!.textContent).toContain('seen 2 min ago');
+    expect(rows[1]!.textContent).toContain('seen just now');
   });
 
   it('each bar marks how much of its window has passed', async () => {
@@ -598,11 +600,11 @@ describe('usage dialog per account', () => {
     ]);
     const dialog = await screen.findByRole('dialog', { name: 'Usage' });
     const mine = within(dialog).getByRole('region', { name: 'me@x.cz' });
-    expect(text(within(mine).getByRole('heading'))).toBe('me@x.cz · Max plan');
+    expect(text(within(mine).getByRole('heading', { level: 3 }))).toBe('me@x.cz · Max plan');
     expect(mine.textContent).toContain('This PC, Ubuntu PC');
     expect(labels(mine)).toEqual(['5-hour limit used']);
     const work = within(dialog).getByRole('region', { name: 'work@y.cz' });
-    expect(text(within(work).getByRole('heading'))).toBe('work@y.cz · Pro plan');
+    expect(text(within(work).getByRole('heading', { level: 3 }))).toBe('work@y.cz · Pro plan');
     expect(work.textContent).toContain('Laptop');
     expect(labels(work)).toEqual(['Weekly limit used']);
   });
@@ -624,6 +626,9 @@ describe('usage dialog per account', () => {
     const mine = within(dialog).getByRole('region', { name: 'me@x.cz' });
     expect(labels(mine)).toEqual(['5-hour limit used', 'Weekly limit used', 'Extra usage used']);
     expect(text(mine)).toContain('3 of 25 USD');
+    // All three limits have the same age, so the account reports it once.
+    expect(within(mine).getAllByText('seen 1 min ago')).toHaveLength(1);
+    expect(within(mine).getByRole('list').textContent).not.toContain('seen');
     expect(dialog.textContent).not.toMatch(/overage|limit reached/i);
   });
 
