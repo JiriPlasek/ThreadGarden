@@ -565,7 +565,7 @@ describe('usage dialog per account', () => {
     connected: true,
     state: { windows, refused: [], ...(account ? { account } : {}), ...extra },
   });
-  const renderDialog = (machines: UsageMachine[]) => {
+  const renderDialog = (machines: UsageMachine[], refreshing = false) => {
     const refresh = vi.fn(async () => {});
     const context = new Map<unknown, unknown>([
       [
@@ -574,7 +574,7 @@ describe('usage dialog per account', () => {
           usageAccounts: {
             entries: groupUsage(machines),
             dialogOpen: true,
-            refreshing: false,
+            refreshing,
             refresh,
           },
         },
@@ -675,5 +675,12 @@ describe('usage dialog per account', () => {
     const { refresh } = renderDialog([machine('pc', 'This PC', undefined, [win('five_hour', 5)])]);
     await userEvent.click(await screen.findByRole('button', { name: /refresh/i }));
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('says it is refreshing in words, not only with a spinning icon', async () => {
+    renderDialog([machine('pc', 'This PC', undefined, [win('five_hour', 5)])], true);
+    const button = await screen.findByRole('button', { name: 'Refreshing…' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Asking a running chat for the latest usage…')).toBeTruthy();
   });
 });

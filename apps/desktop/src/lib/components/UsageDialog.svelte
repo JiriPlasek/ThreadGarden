@@ -135,7 +135,9 @@
           <RefreshCwIcon
             class={cn('size-3.5', usageAccounts.refreshing && 'motion-safe:animate-spin')}
             aria-hidden="true"
-          /> Refresh
+          />
+          <!-- Said in words too: with reduced motion the icon doesn't spin. -->
+          {usageAccounts.refreshing ? 'Refreshing…' : 'Refresh'}
         </Button>
       </Dialog.Header>
     {/snippet}
