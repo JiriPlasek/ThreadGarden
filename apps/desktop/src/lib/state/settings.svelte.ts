@@ -27,6 +27,8 @@ export const FILES_KEY = 'files.open';
 export const GIT_KEY = 'git.open';
 /** `uiState` key of the Processes panel's visibility (in the same place as the other side panels). */
 export const PROCESSES_KEY = 'processes.open';
+/** `uiState` key of the Tasks panel's visibility (the agent's to-do list, with the other side panels). */
+export const TASKS_KEY = 'tasks.open';
 /** `uiState` key of the Git panel's History section being open. */
 export const GIT_HISTORY_KEY = 'git.historyOpen';
 /** `uiState` key of the Files panel's "Show hidden" (gitignored entries, `.git`, `node_modules`). */
@@ -98,6 +100,9 @@ export class SettingsState {
 
   /** Whether the side panel chosen last is Processes, in their place. Remembered in `uiState`. */
   processesOpen = $state(false);
+
+  /** Whether the side panel chosen last is Tasks, in their place. Remembered in `uiState`. */
+  tasksOpen = $state(false);
 
   /** The Git panel's History is open (it starts collapsed). Remembered in `uiState`. */
   gitHistoryOpen = $state(false);
@@ -271,6 +276,7 @@ export class SettingsState {
         processes,
         team,
         copyMarkdown,
+        tasks,
       ] = await Promise.all([
         this.api.request('uiState.get', { key: FILES_KEY }),
         this.api.request('uiState.get', { key: HIDDEN_FILES_KEY }),
@@ -283,6 +289,7 @@ export class SettingsState {
         this.api.request('uiState.get', { key: PROCESSES_KEY }),
         this.api.request('uiState.get', { key: AGENT_TEAM_KEY }),
         this.api.request('uiState.get', { key: COPY_MARKDOWN_KEY }),
+        this.api.request('uiState.get', { key: TASKS_KEY }),
       ]);
       // One panel at a time: Activity wins a tie (it was there first), then Files.
       if (open.value === true && !this.activityOpen) this.filesOpen = true;
@@ -290,6 +297,7 @@ export class SettingsState {
       if (processes.value === true && !this.activityOpen && !this.filesOpen && !this.gitOpen) {
         this.processesOpen = true;
       }
+      if (tasks.value === true && this.lastPanel === null) this.tasksOpen = true;
       this.agentTeam = team.value === true;
       if (typeof history.value === 'boolean') this.gitHistoryOpen = history.value;
       if (typeof hidden.value === 'boolean') this.showHiddenFiles = hidden.value;
@@ -313,7 +321,9 @@ export class SettingsState {
           ? 'git'
           : this.processesOpen
             ? 'processes'
-            : null;
+            : this.tasksOpen
+              ? 'tasks'
+              : null;
   }
 
   /** A chat's side panel was chosen: remembered as the last choice. */
@@ -322,11 +332,13 @@ export class SettingsState {
     else if (panel === 'activity') this.setActivityOpen(true);
     else if (panel === 'git') this.setGitOpen(true);
     else if (panel === 'processes') this.setProcessesOpen(true);
+    else if (panel === 'tasks') this.setTasksOpen(true);
     else {
       this.setActivityOpen(false);
       this.setFilesOpen(false);
       this.setGitOpen(false);
       this.setProcessesOpen(false);
+      this.setTasksOpen(false);
     }
   };
 
@@ -336,6 +348,7 @@ export class SettingsState {
       this.setFilesOpen(false);
       this.setGitOpen(false);
       this.setProcessesOpen(false);
+      this.setTasksOpen(false);
     }
     if (open === this.activityOpen) return;
     this.activityOpen = open;
@@ -348,6 +361,7 @@ export class SettingsState {
       this.setActivityOpen(false);
       this.setGitOpen(false);
       this.setProcessesOpen(false);
+      this.setTasksOpen(false);
     }
     if (open === this.filesOpen) return;
     this.filesOpen = open;
@@ -360,6 +374,7 @@ export class SettingsState {
       this.setActivityOpen(false);
       this.setFilesOpen(false);
       this.setProcessesOpen(false);
+      this.setTasksOpen(false);
     }
     if (open === this.gitOpen) return;
     this.gitOpen = open;
@@ -372,10 +387,24 @@ export class SettingsState {
       this.setActivityOpen(false);
       this.setFilesOpen(false);
       this.setGitOpen(false);
+      this.setTasksOpen(false);
     }
     if (open === this.processesOpen) return;
     this.processesOpen = open;
     if (this.api) quietly(this.api.request('uiState.set', { key: PROCESSES_KEY, value: open }));
+  };
+
+  /** Shows or hides the Tasks panel and remembers it; showing it hides the others. */
+  setTasksOpen = (open: boolean): void => {
+    if (open) {
+      this.setActivityOpen(false);
+      this.setFilesOpen(false);
+      this.setGitOpen(false);
+      this.setProcessesOpen(false);
+    }
+    if (open === this.tasksOpen) return;
+    this.tasksOpen = open;
+    if (this.api) quietly(this.api.request('uiState.set', { key: TASKS_KEY, value: open }));
   };
 
   /** Opens or collapses the Git panel's History, and remembers it. */

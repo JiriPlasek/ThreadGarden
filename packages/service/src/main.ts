@@ -11,6 +11,7 @@ import {
   TEAM_CREATE_CAPABILITY,
   TEAM_CHOICES_CAPABILITY,
   AUTO_RESUME_CAPABILITY,
+  TODO_TOOLS_CAPABILITY,
   AWAY_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   CODEX_CATALOG_CAPABILITY,
@@ -430,6 +431,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const resumeCapability = opts.adapter ? [AUTO_RESUME_CAPABILITY] : [];
+  const todoToolsCapability = opts.adapter ? [TODO_TOOLS_CAPABILITY] : [];
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   // Files in a chat (protocol 17) need chats to find the folders of; formatting,
   // finding them by their path ending, going to definitions, blame, the
@@ -540,6 +542,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             TEAM_CHOICES_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
+            ...todoToolsCapability,
             ...claudeLoginCapability,
             ...shellCapability,
             ...(processes ? [PROCESSES_CAPABILITY] : []),
@@ -567,6 +570,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             TEAM_CHOICES_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
+            ...todoToolsCapability,
             ...claudeLoginCapability,
             ...shellCapability,
             ...(processes ? [PROCESSES_CAPABILITY] : []),

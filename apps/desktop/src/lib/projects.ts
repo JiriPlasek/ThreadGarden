@@ -4,6 +4,7 @@
  */
 import {
   AUTO_RESUME_CAPABILITY,
+  TODO_TOOLS_CAPABILITY,
   CLAUDE_LOGIN_CAPABILITY,
   CODEX_LOGIN_CAPABILITY,
   CONTINUATION_CAPABILITY,
@@ -67,6 +68,10 @@ export const supportsMcpConfig = (m: MachineEntry | undefined): boolean =>
 /** The machine's service continues chats by itself after a usage limit (`autoResume`). */
 export const supportsAutoResume = (m: MachineEntry | null | undefined): boolean =>
   !!m?.info?.capabilities.includes(AUTO_RESUME_CAPABILITY);
+
+/** The machine's service can turn Claude Code's to-do tools on for its chats (`claudeTodoTools`). */
+export const supportsTodoTools = (m: MachineEntry | null | undefined): boolean =>
+  !!m?.info?.capabilities.includes(TODO_TOOLS_CAPABILITY);
 
 export const supportsCodexLogin = (m: MachineEntry | undefined): boolean =>
   !!m?.info?.capabilities.includes(CODEX_LOGIN_CAPABILITY);

@@ -68,7 +68,7 @@ enum Kind {
 }
 
 /// Every setting, in the protocol's order, with its default.
-fn fields() -> [(&'static str, Kind, Value); 19] {
+fn fields() -> [(&'static str, Kind, Value); 20] {
     [
         (
             "defaultPermissionMode",
@@ -87,6 +87,7 @@ fn fields() -> [(&'static str, Kind, Value); 19] {
         ("autoTitles", Kind::Bool, json!(true)),
         ("promptSuggestions", Kind::Bool, json!(false)),
         ("autoResume", Kind::Bool, json!(true)),
+        ("claudeTodoTools", Kind::Bool, json!(false)),
         ("nudgeIdleAgents", Kind::Bool, json!(false)),
         ("accent", Kind::OneOf(ACCENTS), json!("graphite")),
         ("darkStyle", Kind::OneOf(DARK_STYLES), json!("default")),

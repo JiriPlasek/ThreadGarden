@@ -1305,6 +1305,24 @@ export class CodexSession implements AgentSession {
         case 'item/completed':
           this.item(rec(p.item), true);
           break;
+        case 'turn/plan/updated': {
+          // Codex's update_plan reaches the app server as this notification, in
+          // no item of the turn, and its own history keeps no plan: it is kept
+          // as a call of that tool (journaled), which the normaliser shows as
+          // the chat's to-do list.
+          if (!Array.isArray(p.plan)) break;
+          const id = `codex-plan-${randomUUID()}`;
+          const explanation = str(p.explanation);
+          this.assistant(id, [
+            {
+              type: 'tool_use',
+              id,
+              name: 'update_plan',
+              input: { plan: p.plan, ...(explanation ? { explanation } : {}) },
+            },
+          ]);
+          break;
+        }
         case 'turn/completed': {
           clearTimeout(this.compactTimer);
           const late =

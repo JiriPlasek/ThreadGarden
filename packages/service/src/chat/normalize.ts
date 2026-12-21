@@ -438,7 +438,12 @@ export class Normalizer {
     const toolUseId = str(block.id);
     const name = str(block.name);
     if (!toolUseId || !name) return this.unknownBlock(m, block, id);
-    const todos = name === 'TodoWrite' ? parseTodos(block.input) : undefined;
+    const todos =
+      name === 'TodoWrite'
+        ? parseTodos(block.input)
+        : name === 'update_plan'
+          ? parsePlan(block.input)
+          : undefined;
     if (todos) {
       this.todoToolUseIds.add(toolUseId);
       return { kind: 'todo', id, todos, ...this.parentOf(m) };
@@ -834,6 +839,21 @@ const parseTodos = (input: unknown): Item<'todo'>['todos'] | undefined => {
     content: isRec(t) ? (str(t.content) ?? '') : String(t),
     status: isRec(t) ? (str(t.status) ?? 'unknown') : 'unknown',
   }));
+};
+
+/**
+ * Codex's `update_plan` (`turn/plan/updated`): `{ step, status }` steps, with
+ * `inProgress` spelt as TodoWrite's `in_progress`, so both read as one list.
+ */
+const parsePlan = (input: unknown): Item<'todo'>['todos'] | undefined => {
+  if (!isRec(input) || !Array.isArray(input.plan)) return undefined;
+  return input.plan.map((s: unknown) => {
+    const status = isRec(s) ? (str(s.status) ?? 'unknown') : 'unknown';
+    return {
+      content: isRec(s) ? (str(s.step) ?? '') : String(s),
+      status: status === 'inProgress' ? 'in_progress' : status,
+    };
+  });
 };
 
 const parseImage = (source: unknown): ImageRef | undefined => {

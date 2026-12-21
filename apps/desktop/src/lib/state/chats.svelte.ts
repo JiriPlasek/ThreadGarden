@@ -1,4 +1,4 @@
-import { messagePreview } from '@threadgarden/protocol';
+import { foldChecklist, messagePreview, type Checklist } from '@threadgarden/protocol';
 import { agentTurns } from './agent-turns';
 import { peerBlockId, teamTimeline, type TeamTimelineBlock } from './team-timeline';
 import { seedTeam, teamKey, type TeamSeed } from './agent-team.svelte';
@@ -247,6 +247,13 @@ export class ChatState {
    */
   tasks = $state.raw<ChatTask[]>([]);
   conversationTasks = $derived(this.peer ? [...this.tasks, ...this.peer.tasks] : this.tasks);
+  /**
+   * The agent's to-do list as `chat.open` folded it from the whole history;
+   * null from an older service or for a chat that never made one.
+   */
+  checklistBase = $state.raw<Checklist | null>(null);
+  /** That list with the items held here (the tail, older pages, live ones) folded on top. */
+  checklist = $derived(foldChecklist(this.checklistBase, this.items));
   promptSuggestion = $state.raw<PromptSuggestion | null>(null);
   /** Kept across composer remounts and replay so a dismissed prediction stays dismissed. */
   dismissedSuggestionId: string | null = null;
@@ -565,6 +572,7 @@ export class ChatsState {
       // The machine connected while the copy was read: the machine's own chat wins.
       again = chat.copiedAt !== null && api.status === 'open';
       chat.items = r.items;
+      chat.checklistBase = r.checklist ?? null;
       this.dropEnded(sessionId, r.items);
       chat.summary = r.summary;
       chat.header = r.header;
