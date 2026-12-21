@@ -80,15 +80,17 @@
   open={interaction.shortcutsOpen}
   onOpenChange={(open) => (interaction.shortcutsOpen = open)}
 >
-  <Dialog.Content class="max-h-[85vh] gap-4 overflow-y-auto p-5 sm:max-w-3xl">
-    <Dialog.Header>
-      <Dialog.Title class="text-base">Keyboard shortcuts</Dialog.Title>
-      <Dialog.Description class="text-xs">
-        Composer keys follow the “Enter sends the message” setting ({settings.value.enterToSend
-          ? 'on'
-          : 'off'}).
-      </Dialog.Description>
-    </Dialog.Header>
+  <Dialog.Content class="max-h-[85dvh] w-[calc(100%-2rem)] gap-4 p-5 sm:max-w-3xl">
+    {#snippet fixedHeader()}
+      <Dialog.Header class="pr-10">
+        <Dialog.Title class="text-base">Keyboard shortcuts</Dialog.Title>
+        <Dialog.Description class="text-xs">
+          Composer keys follow the “Enter sends the message” setting ({settings.value.enterToSend
+            ? 'on'
+            : 'off'}).
+        </Dialog.Description>
+      </Dialog.Header>
+    {/snippet}
     <div class="grid gap-x-8 gap-y-5 md:grid-cols-2">
       {#each groups as { group, id, items } (group)}
         <section aria-labelledby={id}>

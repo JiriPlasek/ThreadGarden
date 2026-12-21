@@ -2559,15 +2559,15 @@
       if (!open) codexAction = undefined;
     }}
   >
-    <AccountDialog.Content
-      class="grid-cols-[minmax(0,1fr)] max-h-[85vh] overflow-y-auto sm:max-w-md"
-    >
-      <AccountDialog.Header>
-        <AccountDialog.Title>Codex account</AccountDialog.Title>
-        <AccountDialog.Description
-          >Manage the saved login on {machineName}.</AccountDialog.Description
-        >
-      </AccountDialog.Header>
+    <AccountDialog.Content class="max-h-[85dvh] sm:max-w-md">
+      {#snippet fixedHeader()}
+        <AccountDialog.Header class="pr-10">
+          <AccountDialog.Title>Codex account</AccountDialog.Title>
+          <AccountDialog.Description
+            >Manage the saved login on {machineName}.</AccountDialog.Description
+          >
+        </AccountDialog.Header>
+      {/snippet}
       <CodexAccountPanel machine={entry} action={codexAction} />
     </AccountDialog.Content>
   </AccountDialog.Root>

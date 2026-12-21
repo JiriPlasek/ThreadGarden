@@ -645,21 +645,23 @@
   }}
 >
   <Dialog.Content
-    class="gap-4 p-5 sm:max-w-xl"
+    class="max-h-[calc(100dvh-2rem)] gap-4 p-5 sm:max-w-xl"
     onCloseAutoFocus={(e) => {
       if (created) e.preventDefault();
     }}
   >
-    <Dialog.Header>
-      <Dialog.Title class="text-base">New chat</Dialog.Title>
-      <Dialog.Description class="text-xs"
-        >{teamOn
-          ? 'Claude Code and Codex start together in the folder you choose, as a team.'
-          : codexChosen
-            ? 'Codex starts in the folder you choose, with your Codex settings and login.'
-            : 'Claude Code starts in the folder you choose, with your Claude Code settings.'}</Dialog.Description
-      >
-    </Dialog.Header>
+    {#snippet fixedHeader()}
+      <Dialog.Header class="pr-10">
+        <Dialog.Title class="text-base">New chat</Dialog.Title>
+        <Dialog.Description class="text-xs"
+          >{teamOn
+            ? 'Claude Code and Codex start together in the folder you choose, as a team.'
+            : codexChosen
+              ? 'Codex starts in the folder you choose, with your Codex settings and login.'
+              : 'Claude Code starts in the folder you choose, with your Claude Code settings.'}</Dialog.Description
+        >
+      </Dialog.Header>
+    {/snippet}
 
     {#if noMachine}
       <div role="note" class="grid justify-items-start gap-2 text-sm">

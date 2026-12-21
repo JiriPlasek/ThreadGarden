@@ -34,7 +34,7 @@
   {id}
   role="listbox"
   aria-label="Commands"
-  class="max-h-64 overflow-y-auto overscroll-contain py-1 text-xs"
+  class="max-h-64 min-h-0 overflow-y-auto overscroll-contain py-1 text-xs"
 >
   {#each items as c, i ((c.prefix ?? '/') + c.name)}
     <!-- The composer drives the options from the keyboard (aria-activedescendant). -->
