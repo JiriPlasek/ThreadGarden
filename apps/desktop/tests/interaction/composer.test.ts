@@ -52,7 +52,11 @@ describe('composer', () => {
     expect(server.calls('chat.send')).toHaveLength(0);
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: 'Run the tests' });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text: 'Run the tests',
+    });
     await waitFor(() => expect(composer().textContent).toBe(''));
     expect(screen.queryByRole('button', { name: 'Tab to accept suggestion' })).toBeNull();
   });
@@ -79,7 +83,7 @@ describe('composer', () => {
     expect(await screen.findByRole('button', { name: 'Tab to accept suggestion' })).toBeTruthy();
   });
 
-  it('typing dismisses the prediction and an existing draft is never replaced', async () => {
+  it('typing hides the prediction, erasing shows it again, and a draft is never replaced', async () => {
     const { server, composer } = await renderChat();
     offerReply(server);
     await screen.findByRole('button', { name: 'Tab to accept suggestion' });
@@ -87,8 +91,27 @@ describe('composer', () => {
     expect(screen.queryByRole('button', { name: 'Tab to accept suggestion' })).toBeNull();
     offerReply(server, 3);
     await waitFor(() => expect(composer().textContent).toBe('My own reply'));
-    await fill(composer(), '');
     expect(screen.queryByRole('button', { name: 'Tab to accept suggestion' })).toBeNull();
+    await fill(composer(), '');
+    expect(await screen.findByRole('button', { name: 'Tab to accept suggestion' })).toBeTruthy();
+    // Sending what was typed answers the prediction: it does not come back in the empty box.
+    await fill(composer(), 'My own reply');
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    await waitFor(() => expect(composer().textContent).toBe(''));
+    expect(screen.queryByRole('button', { name: 'Tab to accept suggestion' })).toBeNull();
+  });
+
+  it('erasing an accepted prediction shows it again', async () => {
+    const { server, composer } = await renderChat();
+    offerReply(server);
+    await screen.findByRole('button', { name: 'Tab to accept suggestion' });
+    composer().focus();
+    await userEvent.keyboard('{Tab}');
+    expect(composer().textContent).toBe('Run the tests');
+    expect(screen.queryByRole('button', { name: 'Tab to accept suggestion' })).toBeNull();
+    await fill(composer(), '');
+    expect(await screen.findByRole('button', { name: 'Tab to accept suggestion' })).toBeTruthy();
   });
 
   it('Shift+Tab and composing Tab do not accept a suggestion; clicking accepts it', async () => {
@@ -125,6 +148,7 @@ describe('composer', () => {
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
     expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
       sessionId: SID,
       text: 'first line\nsecond line',
     });
@@ -432,7 +456,11 @@ describe('composer', () => {
     });
     pushStatus(server, 2, 'idle');
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: '/goal clear' });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text: '/goal clear',
+    });
     expect(composer().textContent).toBe('still wanted\nmore work');
   });
 
@@ -472,7 +500,11 @@ describe('composer', () => {
     );
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
     expect(server.calls('chat.interrupt')).toHaveLength(0);
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text,
+    });
   });
 
   // Codex handles /goal natively (codex-commands.test.ts); a machine without

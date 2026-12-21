@@ -24,9 +24,13 @@ without deleting its data.
   with that machine's own Claude Code sign-in, history and files.
 - Threadgarden on the desktop **pairs** with it once, with a one-time code.
   From then on the Ubuntu PC is a group in the places column, with its
-  projects and its state; its chats open in tabs like any other, and Needs
-  you, Running, the agents strip, notifications and Ctrl+K include it, each
-  row with a machine chip.
+  projects and its state. Its chats open in tabs like any other, and Needs
+  you, Running, the agents strip, notifications and Ctrl+K include it.
+- A machine's icon appears beside its name in the places column, in lists
+  that span machines and in the chat header. Hover over the icon to see the
+  machine name. In **Settings → Machines**, select a machine to choose its
+  icon, including for **This PC**. Choose **Disable icons** to show text
+  labels again. Each device remembers its own choices.
 - The connection is direct, with no cloud service in between. The Ubuntu PC
   listens only on its private network addresses (port 47380), over TLS, and
   Threadgarden on the desktop pins its certificate when pairing, so a different

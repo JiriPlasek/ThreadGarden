@@ -2,6 +2,7 @@ export * from './version.js';
 export * from './pastes.js';
 export * from './snippets.js';
 export * from './items.js';
+export * from './checklist.js';
 export * from './chat.js';
 export * from './permissions.js';
 export * from './order.js';

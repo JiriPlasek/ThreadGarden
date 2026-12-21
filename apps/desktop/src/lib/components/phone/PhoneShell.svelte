@@ -1,4 +1,5 @@
 <script lang="ts">
+  import YapHost from '#lib/components/composer/YapHost.svelte';
   import { tick, untrack } from 'svelte';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import ChatList from '#lib/components/layout/ChatList.svelte';
@@ -8,7 +9,8 @@
   import ReconnectingBar from '#lib/components/ReconnectingBar.svelte';
   import { onOpenChat as nativeOnOpenChat } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
-  import type { ChatRef } from '#lib/state/refs.js';
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
+  import { parseChatKey, type ChatRef } from '#lib/state/refs.js';
   import { phoneNav, type PhoneNavState } from '#lib/state/phone-nav.svelte.js';
   import { chatTitle } from './chat-title';
   import PhoneNav from './PhoneNav.svelte';
@@ -49,7 +51,7 @@
     onOpenChat?: typeof nativeOnOpenChat;
   } = $props();
 
-  const { connection, tabs, places, scopes, interaction } = useApp();
+  const { connection, tabs, places, scopes, interaction, machines } = useApp();
 
   /** New chat in the selected project, on its machine (as the desktop's "+"). */
   const newChat = (): void => {
@@ -176,6 +178,7 @@
   {#if connection.status === 'reconnecting'}
     <ReconnectingBar />
   {/if}
+  <YapHost />
   <PhoneUpdateNotice />
 
   {#if nav.level === 'places'}
@@ -206,6 +209,10 @@
   {:else}
     <PhoneNav back="Chats" onBack={nav.up} {title}>
       {#snippet actions()}
+        {@const ref = tabs.active ? parseChatKey(tabs.active) : null}
+        {#if ref && machines.several && !machines.iconsDisabled}
+          <MachineIcon machineId={ref.machineId} class="text-muted-foreground size-4" />
+        {/if}
         <RecentChats />
       {/snippet}
     </PhoneNav>

@@ -34,6 +34,7 @@ The screenshots here come from a test build with made-up data, so the chat text 
 ### A chat is a place to work, not just to talk
 
 - **Proper rendering.** Code, diffs, todos and subagents look like what they are, and you answer permission prompts right in the chat. Switch between the Chat, Turns and Timeline views of the same conversation.
+- **Tasks** (Ctrl+Shift+T). The agent's to-do list in a side panel: Claude Code's tasks (with what each waits on) or Codex's plan, ticked off as the work goes. Where Claude Code's to-do tools are off, the panel offers to turn them on for the chats Threadgarden starts.
 - **Files.** Browse the chat's project, open files in tabs beside the chat, make small edits, and see what the agent changed as diffs. A file that changes on disk while you look at it reloads, and your unsaved edits are never overwritten.
 - **Git** (Ctrl+Shift+G). Stage files or single hunks, commit, fetch, pull and push, switch branches, stash, and read the history as a graph. It never force-pushes. With the GitHub CLI signed in, it also lists the repo's open pull requests with their checks.
 - **Processes** (Ctrl+Shift+J). The project's scripts from `package.json`, a Makefile and friends, plus commands you save yourself, each running in its own terminal tab. Turn on **Agent requests** and the agent may ask to start, stop or restart one and read its recent output. You approve every request.
@@ -105,11 +106,25 @@ To build it yourself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Click the microphone beside **Attach images**, allow microphone access if asked, and speak. Click **Stop dictation** to put the text into your draft, or press **Esc** to throw it away. Recording stops by itself after two minutes. Read the text over before you send it.
 
-The first time, Threadgarden asks to download a 57 MB speech model, once. After that everything runs on the computer or phone you speak to, and recordings never leave it. It works for chats on remote machines too, and [on the phone](docs/phone.md#dictate-a-message).
+The first time, Threadgarden asks to download a 57 MB speech model, once. Transcription runs on the computer or phone you speak to. Audio stays on that device. It works for chats on remote machines too, and [on the phone](docs/phone.md#dictate-a-message).
 
 **Settings → Voice** picks the microphone and the language you speak. Both are detected unless you choose; choosing the language helps with short messages. **Test microphone** shows the level live, so you can see that it hears you.
 
 To use your own [whisper.cpp](https://github.com/ggml-org/whisper.cpp) build or model on a computer, set `THREADGARDEN_WHISPER_CLI` or `THREADGARDEN_WHISPER_MODEL`.
+
+### Yap mode
+
+For a longer recording, choose **Yap mode** (the waveform beside the microphone) in **New chat** or an existing chat. Keep the app visible and speak for up to 90 minutes. The transcript appears in sections. **Stop only** lets you review it locally. Hiding the app or pressing **Esc** while recording also stops without formatting.
+
+Use **Minimize Yap mode** to browse the garden or work in another chat while you record. The bar shows the recording time, machine and original folder. Select the bar to return, or choose **Stop** on the bar to review the transcript locally. Minimizing turns off automatic sending.
+
+Choose a formatting model and **Stop and make notes** to organize what you said. Yap shows the progress of local transcription before the model starts writing. Choose **Prompt** to turn the same recording into a request. Each formatting pass sends the full transcript to the selected model through the chat’s machine and uses your account’s normal allowance. It has no chat history or tools.
+
+Notes open as a formatted Markdown preview. Switch between **Edit Markdown** and **Preview**, then copy the text, insert it into the original draft or choose **Save .md** to create a timestamped file in the recording folder. Nothing is written to that folder until you choose to save.
+
+For a paired machine, open its chat or select it in **New chat**. The laptop or phone you speak into handles the microphone and transcription. The paired machine must be online and running a version with Yap mode to format the transcript, save the Markdown file in its folder or send the prompt. It needs no microphone or Whisper installation. Check the machine and folder at the top of Yap before you save.
+
+Prompts wait for review unless you check **Send without review** while recording. That option needs an empty draft in an available solo chat. For **New project** and **Clone**, insert the prompt into the draft and confirm the project settings there. Sending uses the chat’s own model and permissions. **Close** keeps completed text in this window’s session for the same chat or new-chat folder. **Discard**, inserting or sending clears the saved copy.
 
 ## The ChatGPT tab
 

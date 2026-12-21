@@ -1,5 +1,6 @@
 <script lang="ts">
   import ClipboardListIcon from '@lucide/svelte/icons/clipboard-list';
+  import { untrack } from 'svelte';
   import { chatActions } from '../context';
   import { prettyJson } from '../tools';
   import AssistantText from './AssistantText.svelte';
@@ -20,7 +21,15 @@
   const requests = actions.requests;
   const plan = $derived(planText(item.input));
 
-  let feedback = $state('');
+  // The feedback typed so far, kept by the chat while the request waits: a
+  // card shown again goes on with it.
+  const kept = untrack(() =>
+    item.state === 'pending'
+      ? requests?.draft(item.requestId, () => ({ feedback: '' }))
+      : undefined,
+  );
+  const own = $state(kept ? null : { feedback: '' });
+  const draft = (kept ?? own)!;
   let busy = $state(false);
   let error = $state<string | null>(null);
 
@@ -31,7 +40,7 @@
     if (!requests || busy) return;
     busy = true;
     error = null;
-    const reason = feedback.trim();
+    const reason = draft.feedback.trim();
     try {
       await requests.respond({
         requestId: item.requestId,
@@ -74,7 +83,7 @@
 
     {#if requests}
       <textarea
-        bind:value={feedback}
+        bind:value={draft.feedback}
         rows="2"
         class="bg-background mt-2 w-full resize-y rounded-md border px-2 py-1 text-xs"
         placeholder="What should change? (optional, sent with Keep planning)"

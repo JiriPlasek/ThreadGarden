@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import { untrack } from 'svelte';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
   import { AGENT_SWITCH_CAPABILITY, PERMISSION_MODE_OPTIONS } from '@threadgarden/protocol';
@@ -13,6 +14,7 @@
   import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import InboxIcon from '@lucide/svelte/icons/inbox';
   import InfoIcon from '@lucide/svelte/icons/info';
+  import ListChecksIcon from '@lucide/svelte/icons/list-checks';
   import PauseIcon from '@lucide/svelte/icons/pause';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
@@ -55,7 +57,9 @@
    * Threadgarden gets Stop when Claude Code's background service runs it, and End
    * the process beside its note when another Claude Code process (a terminal,
    * an editor's agent) holds it. The Activity button
-   * shows or hides the Activity panel (Ctrl/Cmd+., handled by ChatView); the
+   * shows or hides the Activity panel (Ctrl/Cmd+., handled by ChatView), the
+   * Tasks button the agent's to-do list (Ctrl/Cmd+Shift+T, with a count of
+   * what is left while it is hidden); the
    * Processes button shows when the chat's folder has something to run, with
    * a dot while one runs and the panel is hidden (the menu always has it). The
    * "Chat state" menu moves the chat between Active, On hold and Archived; an
@@ -75,6 +79,9 @@
     teamMode = false,
     activityOpen = false,
     onToggleActivity,
+    tasksOpen = false,
+    tasksLeft = 0,
+    onToggleTasks,
     filesOpen = false,
     onToggleFiles,
     gitOpen = false,
@@ -99,6 +106,10 @@
     teamMode?: boolean;
     activityOpen?: boolean;
     onToggleActivity?: () => void;
+    tasksOpen?: boolean;
+    /** The agent's to-do entries not done yet (the Tasks button's count while its panel is hidden). */
+    tasksLeft?: number;
+    onToggleTasks?: () => void;
     /** The Files panel is shown (in the Activity panel's place). */
     filesOpen?: boolean;
     onToggleFiles?: () => void;
@@ -568,8 +579,22 @@
             <ServerIcon /> MCP servers…
           </DropdownMenu.Item>
         {/if}
-        {#if onToggleFiles}
+        {#if onToggleTasks}
           <DropdownMenu.Separator />
+          <DropdownMenu.Item
+            class="py-1 text-xs"
+            aria-keyshortcuts={isPhone
+              ? undefined
+              : ariaKeyShortcuts(shortcut('tasks-toggle').combos)}
+            onSelect={onToggleTasks}
+          >
+            <ListChecksIcon />
+            {tasksOpen ? 'Hide tasks' : 'Show tasks'}
+            {#if !isPhone}<ShortcutHint combos={shortcut('tasks-toggle').combos} />{/if}
+          </DropdownMenu.Item>
+        {/if}
+        {#if onToggleFiles}
+          {#if !onToggleTasks}<DropdownMenu.Separator />{/if}
           <DropdownMenu.Item
             class="py-1 text-xs"
             aria-keyshortcuts={isPhone
@@ -809,10 +834,12 @@
         {summary?.title ?? 'Loading…'}
       </h1>
       {#if machineName}
-        <span
-          class="bg-muted text-muted-foreground max-w-[min(10rem,20%)] shrink-0 truncate rounded px-1.5 text-xs leading-5"
-          title="Runs on {machineName}">{machineName}</span
-        >
+        <MachineIcon
+          {machineId}
+          class="text-muted-foreground size-4"
+          badgeClass="bg-muted text-muted-foreground max-w-[min(10rem,20%)] shrink-0 truncate rounded px-1.5 text-xs leading-5"
+          title="Runs on {machineName}"
+        />
       {/if}
       {#if project && summary}
         <span
@@ -863,6 +890,24 @@
               <span
                 class="absolute -top-1 -right-1 min-w-3.5 rounded-full bg-working-600 px-0.5 text-[0.625rem] text-white"
                 aria-hidden="true">{chat.running}</span
+              >
+            {/if}
+          </IconButton>
+        {/if}
+        {#if onToggleTasks}
+          <IconButton
+            label="Tasks panel"
+            shortcut={shortcut('tasks-toggle').combos[0]}
+            pressed={tasksOpen}
+            class="relative"
+            onclick={onToggleTasks}
+          >
+            <ListChecksIcon />
+            {#if !tasksOpen && tasksLeft > 0}
+              <span
+                class="bg-muted-foreground text-background absolute -top-1 -right-1 min-w-3.5 rounded-full px-0.5 text-[0.625rem]"
+                aria-hidden="true"
+                data-tasks-left>{tasksLeft}</span
               >
             {/if}
           </IconButton>

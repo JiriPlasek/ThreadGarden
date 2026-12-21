@@ -39,6 +39,7 @@
 </script>
 
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import { POWER_CAPABILITY, SIGNED_IN } from '@threadgarden/protocol';
   import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
   import PowerIcon from '@lucide/svelte/icons/power';
@@ -213,6 +214,7 @@
           class={cn('size-3.5 shrink-0 transition-transform', !collapsed && 'rotate-90')}
           aria-hidden="true"
         />
+        <MachineIcon decorative machineId={machine.id} />
         <span class="truncate">{name}</span>
       </button>
       <span class="flex shrink-0 items-center gap-1 font-normal">

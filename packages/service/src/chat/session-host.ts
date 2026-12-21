@@ -617,17 +617,23 @@ export class SessionHost {
     }
   }
 
-  /** "Suggest my next reply", read at every start; unreadable settings leave it off. */
-  private promptSuggestions(): boolean {
+  /**
+   * What the settings say for a session's start, read once per start:
+   * "Suggest my next reply" and Claude Code's to-do tools. Unreadable
+   * settings leave both off.
+   */
+  private startSettings(): { promptSuggestions: boolean; claudeTodoTools: boolean } {
     try {
-      return this.deps.getSettings().promptSuggestions;
+      const { promptSuggestions, claudeTodoTools } = this.deps.getSettings();
+      return { promptSuggestions, claudeTodoTools };
     } catch (err) {
       this.report(err, 'settings');
-      return false;
+      return { promptSuggestions: false, claudeTodoTools: false };
     }
   }
 
   private options(extra: Partial<LiveSessionOptions>): LiveSessionOptions {
+    const started = this.startSettings();
     const {
       adapter,
       registry,
@@ -665,8 +671,10 @@ export class SessionHost {
       adapter,
       registry,
       claudePath: this.deps.claudePath(),
-      env: this.deps.env(),
-      promptSuggestions: this.promptSuggestions(),
+      env: started.claudeTodoTools
+        ? { ...this.deps.env(), CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' }
+        : this.deps.env(),
+      promptSuggestions: started.promptSuggestions,
       emit,
       now,
       timers: this.timers,

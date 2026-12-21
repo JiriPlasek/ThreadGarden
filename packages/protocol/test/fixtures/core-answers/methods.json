@@ -80,6 +80,8 @@
     "chat.timelineDetail",
     "chat.wake",
     "chat.withdraw",
+    "chat.yap",
+    "chat.yapSave",
     "claude.account",
     "claude.signIn",
     "claude.signInCancel",

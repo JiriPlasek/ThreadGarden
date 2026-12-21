@@ -1,3 +1,4 @@
+import type { YapSession } from './yap.svelte';
 import {
   draftWithReturned,
   type ChatSummary,
@@ -62,6 +63,8 @@ export type PendingMark = {
  * whether Claude Code was found.
  */
 export class InteractionState {
+  /** The window's active long recording, owned by the local shell. */
+  yap = $state.raw<YapSession | null>(null);
   /** `system.status`; null until loaded. */
   status = $state.raw<SystemStatus | null>(null);
   /**
@@ -298,6 +301,12 @@ export class InteractionState {
     machineId: string | null = null,
     runtime?: Runtime,
   ): void => {
+    // The form Yap holds is the window's one New chat: show Yap again rather
+    // than replacing that form or opening a second modal beside it.
+    if (this.yap && this.yap.form === this.newChat && this.newChat.open) {
+      this.yap.minimized = false;
+      return;
+    }
     this.newChat = { open: true, cwd, machineId, ...(runtime ? { runtime } : {}) };
   };
 

@@ -123,13 +123,15 @@
     if (!open) close();
   }}
 >
-  <Dialog.Content class="max-h-[90vh] grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto p-4">
-    <Dialog.Header>
-      <Dialog.Title class="text-base">Plug for {name}</Dialog.Title>
-      <Dialog.Description class="text-xs">
-        The Tasmota switch {name} is plugged into. Turn on uses it from this phone, on your home network.
-      </Dialog.Description>
-    </Dialog.Header>
+  <Dialog.Content class="gap-3 p-4">
+    {#snippet fixedHeader()}
+      <Dialog.Header class="pr-10">
+        <Dialog.Title class="text-base">Plug for {name}</Dialog.Title>
+        <Dialog.Description class="text-xs">
+          The Tasmota switch {name} is plugged into. Turn on uses it from this phone, on your home network.
+        </Dialog.Description>
+      </Dialog.Header>
+    {/snippet}
 
     <form
       class="grid gap-3"

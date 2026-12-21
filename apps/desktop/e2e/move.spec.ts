@@ -130,7 +130,7 @@ test('move a This PC chat to Ubuntu and back: one chat, its history, its name an
   const row = list.locator(`[role="option"][data-session-id="${CHAT}"]`);
   await chatRow(page, CHAT);
   await expect(row).toHaveCount(1);
-  await expect(row.getByText(MACHINE, { exact: true })).toBeVisible();
+  await expect(row.getByTitle(MACHINE, { exact: true })).toBeVisible();
   await expect(row.getByText(NAME)).toBeVisible();
   await expect(row.getByLabel('Pinned')).toBeVisible();
 
@@ -152,7 +152,7 @@ test('move a This PC chat to Ubuntu and back: one chat, its history, its name an
   await expect.poll(activeHere).toBe(MOCK_CHATS);
   await chatRow(page, CHAT);
   await expect(row).toHaveCount(1);
-  await expect(row.getByText(MACHINE, { exact: true })).toHaveCount(0);
+  await expect(row.getByTitle(MACHINE, { exact: true })).toHaveCount(0);
   await expect(row.getByText(NAME)).toBeVisible();
   await expect(row.getByLabel('Pinned')).toHaveCount(0);
 });

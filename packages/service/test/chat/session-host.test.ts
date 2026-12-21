@@ -456,6 +456,19 @@ describe('SessionHost', () => {
     host.stopAll();
   });
 
+  it("turns Claude Code's to-do tools on only while the setting is on, read at every start", async () => {
+    const ctx = setup();
+    const { host, adapter, timers, settings } = ctx;
+    const { s } = await idleChat(ctx, '/proj');
+    expect(adapter.lastSession().options.env).not.toHaveProperty('CLAUDE_CODE_ENABLE_TODO_TOOLS');
+
+    settings.claudeTodoTools = true;
+    host.reclaimIdle(timers.now() + 15 * MIN);
+    host.ensureLive(s.sessionId, '/proj');
+    expect(adapter.lastSession().options.env?.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
+    host.stopAll();
+  });
+
   it('ensureLive resumes a history chat the host has never seen', () => {
     const { host, adapter } = setup();
     const s = host.ensureLive('hist-1', '/old');

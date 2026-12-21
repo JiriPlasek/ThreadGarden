@@ -45,6 +45,11 @@ export class SmallModel {
     }
   }
 
+  /** Finished queries may still appear in the external poller but no longer need the machine. */
+  get busy(): boolean {
+    return this.running.size > 0;
+  }
+
   /** The session ids of the queries running now or just finished. */
   ids(): string[] {
     for (const [id, at] of this.recent)

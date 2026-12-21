@@ -184,6 +184,14 @@ export type Place = z.infer<typeof PlaceSchema>;
 
 export const ChatHeaderInfoSchema = z.object({
   runtime: z.enum(['claude', 'codex']).optional(),
+  /**
+   * The to-do tool the chat's Claude Code session offers, from the tools its
+   * start (`system/init`) lists: `tasks` (TaskCreate), `todos` (TodoWrite) or
+   * `none`. Absent until a session started here reports it, and for Codex,
+   * whose plan tool is always there. A plain string, so a later value reads as
+   * unknown rather than failing an older UI.
+   */
+  todoTool: z.string().optional(),
   runtimeVersion: z.string().optional(),
   model: z.string().optional(),
   /** Effective named effort when reported; an empty string clears a previously reported level. */
@@ -323,6 +331,13 @@ const settingsFields = {
    */
   autoResume: z.boolean(),
   /**
+   * Claude Code's to-do tools (TaskCreate, TaskUpdate, …): sessions
+   * Threadgarden starts get `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, so the agent can
+   * keep a to-do list the Tasks panel shows. Only those sessions: Claude Code's
+   * own settings and its terminal sessions stay as they are.
+   */
+  claudeTodoTools: z.boolean(),
+  /**
    * Nudge me to use unused agents: in the bottom bar, the usage chip of an
    * account that has usage left and no chat working calls for attention. A
    * look of this desktop only; off unless the user turns it on.
@@ -361,6 +376,7 @@ export const SettingsSchema = z.object({
   autoTitles: settingsFields.autoTitles.default(true),
   promptSuggestions: settingsFields.promptSuggestions.default(false),
   autoResume: settingsFields.autoResume.default(true),
+  claudeTodoTools: settingsFields.claudeTodoTools.default(false),
   nudgeIdleAgents: settingsFields.nudgeIdleAgents.default(false),
   // ── v1.3 E: appearance ──
   // Read leniently (`.catch`): a stored value this build does not know (a newer

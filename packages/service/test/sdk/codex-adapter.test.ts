@@ -982,6 +982,37 @@ describe('Codex provider', () => {
     });
   });
 
+  it("shows Codex's plan as the chat's to-do list, and keeps it in history", async () => {
+    const h = harness();
+    const session = h.create();
+    const c = await h.running();
+    c.event('turn/plan/updated', {
+      threadId: 'thread-123',
+      turnId: 'turn-1',
+      explanation: 'Two steps',
+      plan: [
+        { step: 'Read the module', status: 'completed' },
+        { step: 'Fix it', status: 'inProgress' },
+      ],
+    });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    const todo = {
+      kind: 'todo',
+      todos: [
+        { content: 'Read the module', status: 'completed' },
+        { content: 'Fix it', status: 'in_progress' },
+      ],
+    };
+    expect(session.snapshot(100).items).toContainEqual(expect.objectContaining(todo));
+    // Codex's own history has no plan: Threadgarden's journal keeps it.
+    const history = await h.adapter.getSessionMessages(session.sessionId);
+    const normalizer = new Normalizer();
+    expect(history.flatMap((m) => normalizer.push(m).items)).toContainEqual(
+      expect.objectContaining(todo),
+    );
+  });
+
   it('shows native context and records token usage without inventing dollar cost', async () => {
     const h = harness();
     const session = h.create();
@@ -3034,6 +3065,39 @@ it('sends absolute paths as normal Codex prompts and rejects compact attachments
   await vi.waitFor(() => expect(session.status).toBe('idle'));
   expect(c.calls.filter((x) => x.method === 'turn/start')).toHaveLength(2);
   expect(c.calls.some((x) => x.method === 'thread/compact/start')).toBe(false);
+});
+
+it('keeps the source account and provider while honoring the selected Yap model', async () => {
+  const h = harness();
+  const sourceSessionId = 'codex-11111111-1111-4111-8111-111111111111';
+  h.codex.store.save({
+    id: sourceSessionId,
+    cwd: dir,
+    home: '/source-login',
+    model: 'codex:original',
+    modelProvider: 'custom',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const ask = vi.spyOn(h.codex, 'oneShot').mockResolvedValue('Notes');
+  await h.adapter.oneShot({
+    sourceSessionId,
+    prompt: 'transcript',
+    systemPrompt: 'Write notes',
+    model: 'codex:selected',
+    cwd: dir,
+    env: {},
+    claudePath: '',
+    sessionId: 'yap',
+    signal: new AbortController().signal,
+  });
+  expect(ask).toHaveBeenCalledWith(
+    expect.objectContaining({
+      model: 'codex:selected',
+      env: expect.objectContaining({ CODEX_HOME: '/source-login' }),
+    }),
+    'custom',
+  );
 });
 
 it('generates Codex titles in a tool-less ephemeral native thread without Claude', async () => {

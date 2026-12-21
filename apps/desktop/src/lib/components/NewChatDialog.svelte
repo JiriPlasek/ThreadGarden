@@ -347,6 +347,9 @@
   /** The folder a machine starts with: the one given, else its first project, else its home. */
   const firstFolder = (): string => given ?? projects[0]?.path ?? home ?? '';
 
+  // Keep the original form (including clone selection) behind Yap, without
+  // a second focus trap competing with the editor when Yap is restored.
+  const suspended = $derived(interaction.yap?.form === interaction.newChat);
   let wasOpen = false;
   $effect(() => {
     const open = interaction.newChat.open;
@@ -696,27 +699,30 @@
 </script>
 
 <Dialog.Root
-  open={interaction.newChat.open}
+  open={interaction.newChat.open && !suspended}
   onOpenChange={(open) => {
     if (!open) interaction.closeNewChat();
   }}
 >
   <Dialog.Content
-    class="gap-4 p-5 sm:max-w-xl"
+    {suspended}
+    class="max-h-[calc(100dvh-2rem)] gap-4 p-5 sm:max-w-xl"
     onCloseAutoFocus={(e) => {
       if (created) e.preventDefault();
     }}
   >
-    <Dialog.Header>
-      <Dialog.Title class="text-base">New chat</Dialog.Title>
-      <Dialog.Description class="text-xs"
-        >{teamOn
-          ? 'Claude Code and Codex start together in the folder you choose, as a team.'
-          : codexChosen
-            ? 'Codex starts in the folder you choose, with your Codex settings and login.'
-            : 'Claude Code starts in the folder you choose, with your Claude Code settings.'}</Dialog.Description
-      >
-    </Dialog.Header>
+    {#snippet fixedHeader()}
+      <Dialog.Header class="pr-10">
+        <Dialog.Title class="text-base">New chat</Dialog.Title>
+        <Dialog.Description class="text-xs"
+          >{teamOn
+            ? 'Claude Code and Codex start together in the folder you choose, as a team.'
+            : codexChosen
+              ? 'Codex starts in the folder you choose, with your Codex settings and login.'
+              : 'Claude Code starts in the folder you choose, with your Claude Code settings.'}</Dialog.Description
+        >
+      </Dialog.Header>
+    {/snippet}
 
     {#if noMachine}
       <div role="note" class="grid justify-items-start gap-2 text-sm">
@@ -978,6 +984,11 @@
             {draftKey}
             cwd={composerCwd}
             commandScope={{ cwd: composerCwd }}
+            yapModel={teamOn
+              ? teamSetup.lead === 'codex'
+                ? pickedModel(codexRows, teamSetup.codex)
+                : pickedModel(claudeRows, teamSetup.claude)
+              : selected}
             agentName={agent}
             teamMentions={teamOn}
             teamGoals={teamOn && capabilities.includes(TEAM_GOAL_CAPABILITY)}

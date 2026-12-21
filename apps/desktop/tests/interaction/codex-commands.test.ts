@@ -69,7 +69,11 @@ it('completes /compa in a working Codex thread, keeps it unsent until Enter and 
   expect(server.calls('chat.send')).toHaveLength(0);
   await userEvent.keyboard('{Enter}');
   await waitFor(() =>
-    expect(server.calls('chat.send')[0]?.params).toEqual({ sessionId, text: '/compact' }),
+    expect(server.calls('chat.send')[0]?.params).toEqual({
+      messageId: expect.any(String),
+      sessionId,
+      text: '/compact',
+    }),
   );
 });
 
@@ -113,6 +117,7 @@ it('shows Codex actions and native skills separately, even with identical names'
   await send('/review --base main');
   await waitFor(() =>
     expect(server.calls('chat.send')[0]?.params).toEqual({
+      messageId: expect.any(String),
       sessionId,
       text: '/review --base main',
     }),
@@ -141,6 +146,7 @@ it('runs controls locally, including the last completed fork, and leaves absolut
   await send('/status/log.txt is missing');
   await waitFor(() =>
     expect(server.calls('chat.send')[0]?.params).toEqual({
+      messageId: expect.any(String),
       sessionId,
       text: '/status/log.txt is missing',
     }),
@@ -181,7 +187,11 @@ it('applies plan mode before sending a prompt and keeps the prompt on failure', 
   server.handlers['chat.setPermissionMode'] = () => ({});
   await send('/plan compare options');
   await waitFor(() =>
-    expect(server.calls('chat.send')[0]?.params).toEqual({ sessionId, text: 'compare options' }),
+    expect(server.calls('chat.send')[0]?.params).toEqual({
+      messageId: expect.any(String),
+      sessionId,
+      text: 'compare options',
+    }),
   );
   expect(server.calls('chat.setPermissionMode').at(-1)?.params).toEqual({
     sessionId,

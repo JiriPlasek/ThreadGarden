@@ -11,10 +11,12 @@ import {
   TEAM_CREATE_CAPABILITY,
   TEAM_CHOICES_CAPABILITY,
   AUTO_RESUME_CAPABILITY,
+  TODO_TOOLS_CAPABILITY,
   AWAY_CAPABILITY,
   CHAT_CREATE_EMPTY_CAPABILITY,
   CODEX_FORK_CAPABILITY,
   CODEX_CATALOG_CAPABILITY,
+  YAP_CAPABILITY,
   CODEX_GOAL_CAPABILITY,
   CODEX_LOGIN_CAPABILITY,
   CODEX_REVIEW_CAPABILITY,
@@ -52,6 +54,7 @@ import { SessionHost } from './chat/session-host.js';
 import { ClaudeLogin, envRefusal, removeTranscript } from './claude-login/login.js';
 import { Handoffs } from './chat/handoffs.js';
 import { RoutingSettingsCheck, routingSettingsPaths } from './chat/title-routing.js';
+import { saveYapNotes, YapFormatter } from './chat/yap.js';
 import { ChatTitles } from './chat/titles.js';
 import { ChatTopics, TOPIC_OPENING } from './chat/topics.js';
 import { resolveClaudeConfigDir } from './config.js';
@@ -431,6 +434,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     opts.adapter && opts.apiKeyOnly !== true ? [CLAUDE_LOGIN_CAPABILITY] : [];
   // Names on request (`chat.regenerateTitle`) need history to name chats from.
   const resumeCapability = opts.adapter ? [AUTO_RESUME_CAPABILITY] : [];
+  const todoToolsCapability = opts.adapter ? [TODO_TOOLS_CAPABILITY] : [];
   const titleCapability = opts.adapter ? [TITLE_SUGGEST_CAPABILITY] : [];
   // Files in a chat (protocol 17) need chats to find the folders of; formatting,
   // finding them by their path ending, going to definitions, blame, the
@@ -528,6 +532,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             AWAY_CAPABILITY,
             CODEX_FORK_CAPABILITY,
             CODEX_REVIEW_CAPABILITY,
+            YAP_CAPABILITY,
             CODEX_GOAL_CAPABILITY,
             CODEX_CATALOG_CAPABILITY,
             ...(opts.adapter?.codexLoginEnv ? [CODEX_LOGIN_CAPABILITY] : []),
@@ -542,6 +547,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             TEAM_CHOICES_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
+            ...todoToolsCapability,
             ...claudeLoginCapability,
             ...shellCapability,
             ...(processes ? [PROCESSES_CAPABILITY] : []),
@@ -556,6 +562,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             AWAY_CAPABILITY,
             CODEX_FORK_CAPABILITY,
             CODEX_REVIEW_CAPABILITY,
+            YAP_CAPABILITY,
             CODEX_GOAL_CAPABILITY,
             CODEX_CATALOG_CAPABILITY,
             ...(opts.adapter?.codexLoginEnv ? [CODEX_LOGIN_CAPABILITY] : []),
@@ -570,6 +577,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             TEAM_CHOICES_CAPABILITY,
             AGENT_SWITCH_CAPABILITY,
             ...resumeCapability,
+            ...todoToolsCapability,
             ...claudeLoginCapability,
             ...shellCapability,
             ...(processes ? [PROCESSES_CAPABILITY] : []),
@@ -665,6 +673,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let projectOrder: ProjectOrderNotifier | undefined;
   /** New project and Clone (with a database); its running clones stop with the service. */
   let maker: ProjectMaker | undefined;
+  let yap: YapFormatter | undefined;
   /** Idle tracking for idle shutdown (a headless machine's power control). */
   const idle =
     headless && platform === 'linux'
@@ -672,6 +681,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           sessions: () => host?.list() ?? [],
           external: () => (opts.externals ?? (() => poller?.snapshot() ?? []))(),
           updating: () => updater.status().state === 'running',
+          formatting: () => yap?.model.busy ?? false,
           processes: () => processes?.runningCount() ?? 0,
           // null is "never"; 60 until the database is open.
           minutes: () => (db ? db.getSettings().idleShutdownMinutes : 60),
@@ -1065,6 +1075,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         () =>
           new Set([
             ...(live()?.list() ?? []).filter((c) => c.live).map((c) => c.sessionId),
+            ...(yap?.model.ids() ?? []),
             ...(titles?.runningIds() ?? []),
             ...(topics?.runningIds() ?? []),
             ...loginHelperIds,
@@ -1687,6 +1698,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         if ((opts.apiKeyOnly === true && apiKey === null) || !c || !('path' in c)) return undefined;
         return { claudePath: c.path, env: sessionEnvOf() };
       };
+      const formatter = new YapFormatter(
+        adapter,
+        clock,
+        (codex) => (codex ? { claudePath: '', env: sessionEnvOf() } : smallModelRun()),
+        (cwd) => routing.check(routingSettingsPaths(claudeDir, cwd)),
+      );
+      yap = formatter;
       const chatTitles: ChatTitles = new ChatTitles({
         db: opened,
         adapter,
@@ -1832,6 +1850,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onError,
         now: clock,
         timers: opts.sessionTimers ?? realTimers,
+        yap: (p) => formatter.format(p),
+        yapSave: async (p) => {
+          const saved = await saveYapNotes(p, clock(), claudeDir, opened.getSettings().codexHome);
+          fileIndex.invalidate(p.cwd);
+          return saved;
+        },
         titles: chatTitles,
       });
       chatHandlersRef.current = chatHandlers;
@@ -2214,6 +2238,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // Live sessions end with the process; the registry still lists them,
         // so the next start shows them as interrupted (§4.2).
         await step('sessions', () => host?.dispose());
+        yap?.dispose();
         await step('titles', () => titles?.dispose());
         await step('topics', () => topics?.dispose());
         await step('project order', () => projectOrder?.dispose());

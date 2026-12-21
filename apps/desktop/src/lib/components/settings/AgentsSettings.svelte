@@ -3,7 +3,7 @@
   import { buildFlags } from '#lib/build-flags.js';
   import { Button } from '#lib/components/ui/button/index.js';
   import { isTauri, pickFile } from '#lib/native.js';
-  import { supportsAutoResume } from '#lib/projects.js';
+  import { supportsAutoResume, supportsTodoTools } from '#lib/projects.js';
   import { checkClass, fieldClass, panelHeadingClass } from '#lib/settings/classes.js';
   import type { Form } from '#lib/settings/categories.js';
   import { useApp } from '#lib/state/context.js';
@@ -69,6 +69,23 @@
       limits, or costs money with an API key. Applies to chats started after the change.
     </p>
   </div>
+
+  {#if supportsTodoTools(machines.local)}
+    <div class="grid gap-0.5">
+      <label class={checkClass}>
+        <input
+          type="checkbox"
+          bind:checked={form.claudeTodoTools}
+          aria-describedby="settings-todo-tools-hint"
+        /> Let Claude keep a to-do list
+      </label>
+      <p id="settings-todo-tools-hint" class="text-muted-foreground pl-6 text-xs">
+        Turns on Claude Code's task tools in the chats Threadgarden starts on this PC, so the Tasks
+        panel can follow the plan. Your terminal sessions and Claude Code's own settings stay as
+        they are. Applies to chats started after the change; Codex always has its plan tool.
+      </p>
+    </div>
+  {/if}
 
   {#if supportsAutoResume(machines.local)}
     <div class="grid gap-0.5">

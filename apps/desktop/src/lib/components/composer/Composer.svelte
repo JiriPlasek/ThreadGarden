@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     ImageRefSchema,
+    YAP_CAPABILITY,
     withReturned,
     type ImageRef,
     type PromptSuggestion,
@@ -14,6 +15,7 @@
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import SquareIcon from '@lucide/svelte/icons/square';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import type { Attachment } from 'svelte/attachments';
   import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import PickerKeyHints from '#lib/components/PickerKeyHints.svelte';
@@ -25,6 +27,8 @@
   import type { FileSuggestion, SlashCommand } from '#lib/state/interaction.svelte.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import Attachments from './Attachments.svelte';
+  import AudioLinesIcon from '@lucide/svelte/icons/audio-lines';
+  import { YapSession } from '#lib/state/yap.svelte.js';
   import Dictation from './Dictation.svelte';
   import ChipEditor from './ChipEditor.svelte';
   import PlainEditor from './PlainEditor.svelte';
@@ -76,6 +80,7 @@
   } from './input';
   import { codexCommand, codexCommands } from './codex-commands';
   import MentionPicker from './MentionPicker.svelte';
+  import { hasTopLayer, pickerFrame, type PickerFrame } from './picker-layer';
   import ScheduleDialog from './ScheduleDialog.svelte';
   import { skillsOf, startWithSkill } from './skills';
   import SkillsButton from './SkillsButton.svelte';
@@ -133,6 +138,7 @@
     draftKey,
     cwd,
     commandScope,
+    yapModel,
     working = false,
     queued = 0,
     agentName = 'Claude',
@@ -163,6 +169,7 @@
     draftKey: string;
     /** Folder whose files `@` suggests. */
     cwd: string;
+    yapModel?: string | undefined;
     /** Where slash commands come from: the chat, or the folder of a new chat. */
     commandScope: { sessionId?: string; cwd?: string };
     /** Claude is working: a message now is queued, and Stop is offered. */
@@ -214,7 +221,7 @@
     editorElement?: HTMLDivElement | HTMLTextAreaElement | null;
   } = $props();
 
-  const { settings, scopes, machines } = useApp();
+  const { settings, scopes, machines, interaction: windowInteraction } = useApp();
   /** The machine the message goes to: its drafts, `@` files and slash commands. */
   const scope = useScope();
   const { interaction } = scope;
@@ -276,6 +283,10 @@
     await replaceSelection(0, text.length, text.split(label).join(''));
   };
   let imageError = $state<string | null>(null);
+  const yap = $derived(windowInteraction.yap);
+  const yapHost = $derived(machines.get(scope.machineId));
+  const supportsYap = $derived(yapHost?.info?.capabilities.includes(YAP_CAPABILITY));
+  const updateYapHost = $derived(elsewhere && yapHost?.status === 'on' && supportsYap === false);
   let dictating = $state(false);
   let voiceError = $state<string | null>(null);
   let sending = $state(false);
@@ -319,17 +330,13 @@
       : null,
   );
 
-  // Predictions are never drafts until accepted; typing or attaching anything dismisses them.
-  // A recalled message only borrows the box: browsing back to empty shows the prediction again.
-  $effect(() => {
-    if (suggestion && (text || images.length > 0) && recallIndex < 0) onDismissSuggestion?.();
-  });
+  // Predictions are never drafts until accepted. Anything in the box only hides one: erasing
+  // it shows the prediction again. Escape dismisses it, and sending anything answers it.
 
   /** The prediction becomes the draft, through the editor (one undo step, saved as typed). */
   const acceptSuggestion = async (): Promise<void> => {
     const value = visibleSuggestion;
     if (!value) return;
-    onDismissSuggestion?.();
     await replaceSelection(0, text.length, value.text);
     editorElement?.focus();
     editor?.select(text.length);
@@ -339,6 +346,37 @@
 
   let active = $state(0);
   let anchorBottom = $state(0);
+  /** Where the open picker floats in the window, once it is in the top layer. */
+  let floating = $state<PickerFrame | null>(null);
+  /**
+   * Lifts the open picker into the top layer (a manual popover), so a scrolling
+   * dialog body or a header above the composer can't cut it off. It stays put in
+   * the DOM: focus, `aria-activedescendant` and a dialog's outside-click check
+   * still find it inside. Without a top layer it stays under the composer.
+   */
+  const floatPicker: Attachment<HTMLElement> = (el) => {
+    const host = el.parentElement;
+    if (!host || !hasTopLayer(el)) return;
+    el.popover = 'manual';
+    el.showPopover();
+    const place = (): void => {
+      const view = document.documentElement.clientHeight;
+      floating = pickerFrame(host.getBoundingClientRect(), anchorBottom, view);
+    };
+    // Again when the caret line moves, the composer resizes or anything scrolls.
+    $effect(place);
+    const observer = new ResizeObserver(place);
+    observer.observe(host);
+    window.addEventListener('resize', place);
+    document.addEventListener('scroll', place, { capture: true, passive: true });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+      document.removeEventListener('scroll', place, { capture: true });
+      if (el.isConnected && el.matches(':popover-open')) el.hidePopover();
+      floating = null;
+    };
+  };
   let files = $state.raw<FileSuggestion[]>([]);
   let filesLoading = $state(false);
   let commands = $state.raw<SlashCommand[] | null>(null);
@@ -603,7 +641,6 @@
     if (typed) {
       voiceError = null;
       notice = null;
-      onDismissSuggestion?.();
     }
     saveDraft();
     updatePicker();
@@ -920,16 +957,21 @@
   ): Promise<void> => {
     const prepared = outgoing(text, attachments);
     const value = prepared.text.trim();
-    if ((!value && images.length === 0) || sending || dictating || disabled) return;
+    if (
+      (!value && images.length === 0) ||
+      sending ||
+      dictating ||
+      (yap && !yap.minimized) ||
+      disabled
+    )
+      return;
     sending = true;
     submitting = true;
-    // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
-    const recalledMessage = recallIndex >= 0;
     const forKey = commandKey;
     const draft = text;
     try {
       if (commandMode && onCommand) {
-        if ((await runCommand(onCommand)) && recalledMessage) onDismissSuggestion?.();
+        if (await runCommand(onCommand)) onDismissSuggestion?.();
         return;
       }
       const clearGoal = clearsGoal && send === onSubmit ? onClearGoal : undefined;
@@ -971,7 +1013,7 @@
       }
       if (sent) {
         stopRecalling();
-        if (recalledMessage) onDismissSuggestion?.();
+        onDismissSuggestion?.();
         // Text typed while the message was on its way stays in the box.
         if (text === sentText && (!clearGoal || clearingText !== null)) {
           text = '';
@@ -1302,6 +1344,52 @@
       : null,
   );
   const empty = $derived(!text.trim() && images.length === 0);
+  const yapDestination = () => ({
+    scope,
+    cwd,
+    draftKey,
+    sessionId: commandScope.sessionId,
+    codex,
+    team: teamMentions,
+  });
+  const startYap = () => {
+    if (yap || !supportsYap) return;
+    windowInteraction.yap = new YapSession(
+      yapDestination(),
+      yapModel,
+      commandScope.sessionId ? undefined : windowInteraction.newChat,
+    );
+  };
+  $effect(() => {
+    const session = yap;
+    if (!session || !session.matches(yapDestination()) || editing) return;
+    let mounted = true;
+    const target = {
+      get available() {
+        return mounted && !!editorElement && !disabled && !sending && !commandMode && !editing;
+      },
+      get canSend() {
+        return (
+          this.available &&
+          empty &&
+          !sendBlocked &&
+          !working &&
+          !teamMentions &&
+          scope.api.status === 'open'
+        );
+      },
+      insert: (value: string) => insertText(value, true),
+      send: (value: string) => onSubmit(value, []),
+    };
+    void draftLoaded.then(() => {
+      if (mounted) session.target = target;
+    });
+    return () => {
+      mounted = false;
+      if (session.target === target) session.target = null;
+    };
+  });
+
   // A command runs at once, even while a turn runs: it is never queued.
   const messageLabel = $derived(
     submitting
@@ -1374,8 +1462,15 @@
     <div class="relative grid min-w-0 flex-1">
       {#if picker}
         <div
-          class="bg-popover text-popover-foreground absolute right-2 left-2 z-20 rounded-md border shadow-md"
-          style:bottom="{anchorBottom}px"
+          class={[
+            'bg-popover text-popover-foreground z-20 flex flex-col rounded-md border shadow-md',
+            floating ? 'fixed inset-auto m-0' : 'absolute right-2 left-2',
+          ]}
+          style:bottom="{floating?.bottom ?? anchorBottom}px"
+          style:left={floating && `${floating.left}px`}
+          style:width={floating && `${floating.width}px`}
+          style:max-height={floating && `${floating.maxHeight}px`}
+          {@attach floatPicker}
         >
           {#if picker.kind === 'mention'}
             <MentionPicker
@@ -1536,6 +1631,26 @@
           onError={(error) => (voiceError = error)}
         />
       {/key}
+    {/if}
+    {#if dictation.available && !editing && (supportsYap || updateYapHost)}
+      {@const label = updateYapHost
+        ? `Update Threadgarden on ${machineNameOf(machines, scope.machineId)} to use Yap mode`
+        : 'Yap mode'}
+      <ActionTooltip {label}>
+        {#snippet children({ props })}
+          <button
+            {...props}
+            type="button"
+            aria-label={label}
+            aria-disabled={updateYapHost || undefined}
+            disabled={!!yap || disabled || dictating || sending || commandMode || !cwd}
+            class="text-muted-foreground hover:text-foreground hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md disabled:opacity-40 aria-disabled:opacity-40"
+            onclick={startYap}
+          >
+            <AudioLinesIcon class="size-4" aria-hidden="true" />
+          </button>
+        {/snippet}
+      </ActionTooltip>
     {/if}
     {#if skills.length > 0 && !dictating}
       <SkillsButton

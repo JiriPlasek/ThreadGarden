@@ -1,8 +1,3 @@
-<script module lang="ts">
-  // Split panes share one microphone.
-  let active: AbortController | undefined;
-</script>
-
 <script lang="ts">
   import MicIcon from '@lucide/svelte/icons/mic';
   import SquareIcon from '@lucide/svelte/icons/square';
@@ -11,6 +6,7 @@
   import { dictation, isPhone } from '#lib/native.js';
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import { voice } from '#lib/voice.svelte.js';
+  import { claimMic, releaseMic } from './mic-lock';
   import { record } from './recording';
   import {
     acknowledgeModelReady,
@@ -50,7 +46,7 @@
     clearInterval(timer);
     clearTimeout(leftCheck);
     if (finish) dictation.keepScreenOn(false);
-    if (session === active) active = undefined;
+    if (session) releaseMic(session);
     session = undefined;
     finish = null;
     busy = false;
@@ -73,15 +69,14 @@
     if (busy || disabled || modelDownload.state === 'running') return;
     acknowledgeModelReady();
     offerBytes = null;
-    if (active) {
+    session = claimMic();
+    if (!session) {
       onError('Finish dictation in the other chat first.');
       return;
     }
     onError(null);
     busy = true;
     status = 'Starting microphone…';
-    session = new AbortController();
-    active = session;
     const { signal } = session;
     try {
       const check = await dictation.check();

@@ -31,6 +31,38 @@ const refuse = async (page: Page, sessionId: string): Promise<void> => {
   await expect(page.getByText(CONTINUES)).toBeVisible();
 };
 
+test('Usage stacks the graph on small screens and scrolls inside the dialog', async ({ page }) => {
+  await openApp(page);
+  await page
+    .getByRole('button', { name: /^Usage: .*5-hour limit/ })
+    .first()
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Usage' });
+  const account = dialog.locator('section:has([data-weekly-graph])').first();
+  const graph = account.locator('[data-weekly-graph]');
+  await expect(graph).toBeVisible();
+  const meters = account.getByRole('list', { name: 'Usage limits' });
+  const wide = (await meters.boundingBox())!;
+  expect((await graph.boundingBox())!.x).toBeGreaterThanOrEqual(wide.x + wide.width);
+
+  await page.setViewportSize({ width: 412, height: 360 });
+  // An unbroken machine name should wrap without widening the account.
+  const heading = account.getByRole('heading', { level: 3 });
+  await heading.evaluate((h) => {
+    h.textContent = `wobbletron-Q42-Turbo-X9-${'x'.repeat(80)}`;
+  });
+  const body = dialog.locator('[data-slot="dialog-body"]');
+  await expect.poll(() => body.evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0);
+  expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0);
+  expect(await heading.evaluate((h) => h.scrollWidth - h.clientWidth)).toBe(0);
+  const narrow = (await meters.boundingBox())!;
+  expect((await graph.boundingBox())!.y).toBeGreaterThanOrEqual(narrow.y + narrow.height);
+  await body.evaluate((d) => (d.scrollTop = d.scrollHeight));
+  expect(await body.evaluate((d) => d.scrollTop)).toBeGreaterThan(0);
+  expect(await dialog.evaluate((d) => d.scrollHeight - d.clientHeight)).toBe(0);
+  await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
+});
+
 test('usage meter, Usage dialog, limit notice and "Send when the limit resets"', async ({
   page,
 }) => {
@@ -41,13 +73,6 @@ test('usage meter, Usage dialog, limit notice and "Send when the limit resets"',
   const dialog = page.getByRole('dialog', { name: 'Usage' });
   await expect(dialog.getByRole('meter', { name: '5-hour limit used' }).first()).toBeVisible();
   await expect(dialog.getByRole('meter', { name: 'Weekly limit used' }).first()).toBeVisible();
-  // A long machine name or email truncates; it never widens the dialog past its edge.
-  await dialog
-    .locator('section h3')
-    .first()
-    .evaluate((h) => {
-      h.textContent = `wobbletron-Q42-Turbo-X9-${'x'.repeat(80)}`;
-    });
   expect(await dialog.evaluate((d) => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(0);
   await page.keyboard.press('Escape');
 

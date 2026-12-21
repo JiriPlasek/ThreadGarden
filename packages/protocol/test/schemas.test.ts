@@ -165,6 +165,8 @@ describe('protocol schemas', () => {
       'chat.resumeCheck',
       'chat.commands',
       'chat.models',
+      'chat.yap',
+      'chat.yapSave',
       'chat.resumeCommand',
       'chat.stopTask',
       'external.stop',

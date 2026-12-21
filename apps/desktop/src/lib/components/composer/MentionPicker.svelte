@@ -29,7 +29,7 @@
   const optionId = (i: number): string => `${id}-opt-${i}`;
 </script>
 
-<ul {id} role="listbox" aria-label="Files" class="max-h-64 overflow-y-auto py-1 text-xs">
+<ul {id} role="listbox" aria-label="Files" class="max-h-64 min-h-0 overflow-y-auto py-1 text-xs">
   {#each items as f, i (f.path + f.kind)}
     {@const p = splitPath(f.path)}
     <!-- The composer drives the options from the keyboard (aria-activedescendant). -->

@@ -234,7 +234,8 @@ export class MultiAdapter implements AgentAdapter {
       return this.codex.oneShot(
         {
           ...options,
-          model: record?.model ?? options.model,
+          model:
+            options.model === 'codex:default' ? (record?.model ?? options.model) : options.model,
           env: {
             ...this.runtimeEnv(options.env),
             ...(record?.home ? { CODEX_HOME: record.home } : {}),

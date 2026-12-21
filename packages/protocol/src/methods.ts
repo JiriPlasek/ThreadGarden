@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AnalyticsRangeSchema, AnalyticsSchema } from './analytics.js';
+import { ChecklistSchema } from './checklist.js';
 import {
   AwayItemSchema,
   AwayStateSchema,
@@ -133,6 +134,9 @@ const TeamAgentSchema = z.object({
 
 const sessionIdOnly = z.object({ sessionId: z.string() });
 const setValue = z.object({ sessionId: z.string(), value: z.string() });
+export const YAP_CAPABILITY = 'yap';
+export const YAP_TIMEOUT_MS = 180_000;
+
 const lookupScope = z.object({ sessionId: z.string().optional(), cwd: z.string().optional() });
 
 const machineIdOnly = z.object({ machineId: z.string() });
@@ -344,6 +348,12 @@ export const methods = {
       shell: ShellViewSchema.optional(),
       /** Protocol 16: the chats this one continued from and in (`chat.continue`); absent from older services. */
       continuationLinks: ContinuationLinksSchema.optional(),
+      /**
+       * The agent's to-do list folded from the chat's whole history (null: it
+       * never made one), so a list begun before the tail is complete. Absent
+       * from older services: the app folds the items it holds instead.
+       */
+      checklist: ChecklistSchema.nullable().optional(),
     }),
   ),
   'chat.older': def(
@@ -522,6 +532,30 @@ export const methods = {
         skill: z.string().nullable().optional(),
       }),
     ),
+  ),
+  /** Format a complete local dictation in isolation, without starting a conversation. */
+  'chat.yap': def(
+    z.object({
+      cwd: z.string().min(1),
+      sessionId: z.string().min(1).optional(),
+      model: z.string().trim().min(1).max(256),
+      transcript: z.string().trim().min(1).max(240_000),
+      format: z.enum(['notes', 'prompt']),
+    }),
+    z.object({ text: z.string() }),
+  ),
+  /** Explicitly save reviewed Markdown on the recording's machine. The service chooses the name. */
+  'chat.yapSave': def(
+    z.object({
+      cwd: z.string().min(1).max(4096),
+      sessionId: z.string().min(1).optional(),
+      content: z
+        .string()
+        .min(1)
+        .max(FILE_TEXT_MAX)
+        .refine((text) => !!text.trim() && !text.includes('\0')),
+    }),
+    z.object({ path: FilePathSchema }),
   ),
   'chat.models': def(
     lookupScope,

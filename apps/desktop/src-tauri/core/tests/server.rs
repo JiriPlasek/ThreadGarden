@@ -261,6 +261,7 @@ fn settings_and_ui_state_round_trip_across_a_restart() {
             "autoTitles": true,
             "promptSuggestions": false,
             "autoResume": true,
+            "claudeTodoTools": false,
             "nudgeIdleAgents": false,
             "accent": "graphite",
             "darkStyle": "default",
