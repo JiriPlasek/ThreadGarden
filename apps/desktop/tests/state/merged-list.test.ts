@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import { startAttention } from '../../src/lib/notifications';
+import { LINK_DROP_GRACE_MS } from '../../src/lib/state/machines.svelte';
 import { askArchiveOlderIn, MergedList } from '../../src/lib/state/merged-list.svelte';
 import type { Place } from '../../src/lib/state/places.svelte';
 import BucketsHarness from '../layout/BucketsHarness.svelte';
@@ -389,6 +390,29 @@ describe('Needs you, Running and the agents strip across machines', () => {
     expect(app.agents.needsYou).toBe(2);
     // Restart and quit stop This PC's chats only: they list This PC's.
     expect(app.lifecycle.running.map((a) => a.sessionId)).toEqual(['s1']);
+  });
+
+  it('a link that drops and is back within the grace keeps the machine on and its agents shown', async () => {
+    const { app, remote } = await setupTwoMachines({
+      dropGraceMs: LINK_DROP_GRACE_MS,
+      configureRemote: (s) =>
+        (s.handlers['sessions.list'] = (p) =>
+          (p as ListParams).place.kind === 'running'
+            ? { items: [at('w', 5, { status: 'working', live: true })] }
+            : { items: [] }),
+    });
+    await app.agents.refresh();
+    await vi.waitFor(() => expect(keys(app.agents)).toEqual([`${M1}/w`]));
+    const counts = { ...app.places.counts };
+    remote.drop(4502);
+    // A blip on a weak network: nothing of the machine goes away meanwhile.
+    expect(app.machines.get(M1)?.status).toBe('on');
+    expect(keys(app.agents)).toEqual([`${M1}/w`]);
+    expect(app.places.counts).toEqual(counts);
+    await vi.waitFor(() => expect(remote.calls('hello')).toHaveLength(2));
+    await flush();
+    expect(app.machines.get(M1)?.status).toBe('on');
+    expect(keys(app.agents)).toEqual([`${M1}/w`]);
   });
 });
 

@@ -2,7 +2,7 @@ import type { MachineInfo, PairedMachine } from '@threadgarden/protocol';
 import { PROTOCOL_VERSION, UPDATE_CAPABILITY } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ServiceClient } from '../../src/lib/service/client';
-import { MachinesState } from '../../src/lib/state/machines.svelte';
+import { LINK_DROP_GRACE_MS, MachinesState } from '../../src/lib/state/machines.svelte';
 import { FakeServer, RpcFail, routedImpl } from '../service/fake-ws';
 
 const LOCAL_PORT = 5555;
@@ -243,10 +243,25 @@ describe('MachinesState', () => {
     const reconnects = vi.fn();
     machines.get(M1)!.client.onReconnect(reconnects);
     remote(M1).drop(4502);
-    expect(machines.get(M1)?.status).toBe('unreachable');
+    // Back within the grace: it never stopped being on.
+    expect(machines.get(M1)?.status).toBe('on');
     await vi.advanceTimersByTimeAsync(300);
     expect(machines.get(M1)?.status).toBe('on');
     expect(reconnects).toHaveBeenCalledOnce();
+  });
+
+  it('a machine whose link stays down past the grace is unreachable, and on again once back', async () => {
+    await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
+    await vi.advanceTimersByTimeAsync(0);
+    remote(M1).refuse = true;
+    remote(M1).drop(4502);
+    await vi.advanceTimersByTimeAsync(LINK_DROP_GRACE_MS - 1);
+    expect(machines.get(M1)?.status).toBe('on');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(machines.get(M1)?.status).toBe('unreachable');
+    remote(M1).refuse = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(machines.get(M1)?.status).toBe('on');
   });
 
   it('unlocks again after the local service restarts', async () => {

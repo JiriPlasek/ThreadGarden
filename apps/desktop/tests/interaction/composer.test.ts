@@ -52,7 +52,11 @@ describe('composer', () => {
     expect(server.calls('chat.send')).toHaveLength(0);
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: 'Run the tests' });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text: 'Run the tests',
+    });
     await waitFor(() => expect(composer().textContent).toBe(''));
     expect(screen.queryByRole('button', { name: 'Tab to accept suggestion' })).toBeNull();
   });
@@ -144,6 +148,7 @@ describe('composer', () => {
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
     expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
       sessionId: SID,
       text: 'first line\nsecond line',
     });
@@ -451,7 +456,11 @@ describe('composer', () => {
     });
     pushStatus(server, 2, 'idle');
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: '/goal clear' });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text: '/goal clear',
+    });
     expect(composer().textContent).toBe('still wanted\nmore work');
   });
 
@@ -491,7 +500,11 @@ describe('composer', () => {
     );
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
     expect(server.calls('chat.interrupt')).toHaveLength(0);
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text,
+    });
   });
 
   // Codex handles /goal natively (codex-commands.test.ts); a machine without

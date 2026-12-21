@@ -391,3 +391,100 @@ describe('a waiting request takes the composer’s place', () => {
     });
   });
 });
+
+// What a card holds is kept by the chat (`ChatsState.requestDraft`) until the
+// request ends. A Codex request id is the app-server's own JSON-RPC id, so a
+// chat resumed with a new app-server asks under ids it used before.
+describe("a request's kept answers", () => {
+  const question = (over: Partial<Parameters<typeof request>[0]> = {}) =>
+    request({ toolName: 'AskUserQuestion', variant: 'question', input: QUESTION_INPUT, ...over });
+  const THREE = {
+    questions: [
+      ...QUESTION_INPUT.questions,
+      {
+        question: 'Which branch?',
+        header: 'Branch',
+        multiSelect: false,
+        options: [
+          { label: 'main', description: '' },
+          { label: 'next', description: '' },
+        ],
+      },
+    ],
+  };
+
+  it('a request id asked again after the first ended unanswered starts empty', async () => {
+    const { server } = await renderChat({ status: 'needsYou', items: [question()] });
+    const form = await screen.findByRole('form', { name: /question/i });
+    await userEvent.click(within(form).getByRole('radio', { name: /rewrite/i }));
+    await userEvent.type(
+      within(form).getByRole('textbox', { name: 'Other answer: Which checks should run?' }),
+      'e2e smoke',
+    );
+
+    // The turn was stopped: the request ends without an answer from here.
+    pushItems(server, 2, [question({ state: 'cancelled' })]);
+    await waitFor(() => expect(screen.queryByRole('form', { name: /question/i })).toBeNull());
+    // Asked again under the same id.
+    pushItems(server, 3, [question()]);
+    const again = await screen.findByRole('form', { name: /question/i });
+    expect(
+      (within(again).getByRole('radio', { name: /rewrite/i }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(
+      (
+        within(again).getByRole('textbox', {
+          name: 'Other answer: Which checks should run?',
+        }) as HTMLInputElement
+      ).value,
+    ).toBe('');
+  });
+
+  it('kept answers that do not fit the request are not used, and do not break its card', async () => {
+    const { server, app } = await renderChat({ status: 'needsYou' });
+    // Left by other requests under these ids: a plan's, and a shorter question's.
+    app.chats.requestDraft(SID, 'r1', () => ({ feedback: 'old plan feedback' }));
+    app.chats.requestDraft(SID, 'r2', () => ({
+      answers: [{ selected: ['Rewrite'], other: '' }],
+      reply: '',
+    }));
+    pushItems(server, 2, [question()]);
+    const form = await screen.findByRole('form', { name: /question/i });
+    expect(within(form).getAllByRole('group')).toHaveLength(2);
+    expect(
+      (within(form).getByRole('radio', { name: /rewrite/i }) as HTMLInputElement).checked,
+    ).toBe(false);
+    await userEvent.click(within(form).getByRole('button', { name: /^dismiss$/i }));
+    await waitFor(() => expect(server.calls('chat.respond')).toHaveLength(1));
+    pushItems(server, 3, [question({ state: 'denied' })]);
+
+    pushItems(server, 4, [question({ requestId: 'r2', id: 'perm:r2', input: THREE })]);
+    const second = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-docked-request] form');
+      expect(el?.getAttribute('data-request-id')).toBe('r2');
+      return el!;
+    });
+    expect(within(second).getAllByRole('group')).toHaveLength(3);
+    expect(
+      (within(second).getByRole('radio', { name: /rewrite/i }) as HTMLInputElement).checked,
+    ).toBe(false);
+  });
+
+  it('a waiting question replaced under its id by a longer one shows all of it', async () => {
+    const { server } = await renderChat({ status: 'needsYou', items: [question()] });
+    const form = await screen.findByRole('form', { name: /question/i });
+    await userEvent.click(within(form).getByRole('radio', { name: /rewrite/i }));
+    // Superseded in the same frame: the card never saw it end.
+    pushItems(server, 2, [question({ input: THREE })]);
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('form', { name: /question/i })).getAllByRole('group'),
+      ).toHaveLength(3),
+    );
+    const card = screen.getByRole('form', { name: /question/i });
+    await userEvent.click(within(card).getByRole('radio', { name: /^main/i }));
+    expect((within(card).getByRole('radio', { name: /^main/i }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+  });
+});

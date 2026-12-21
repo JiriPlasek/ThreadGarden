@@ -118,7 +118,11 @@ describe('resume safety (spec §4.4)', () => {
 
     await userEvent.click(within(dialog).getByRole('button', { name: /continue here/i }));
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: 'go on' });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text: 'go on',
+    });
   });
 
   it('a recently modified transcript is mentioned and confirmed', async () => {

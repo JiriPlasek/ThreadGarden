@@ -77,6 +77,7 @@ it('resends the original text, pasted content and images', async () => {
   await userEvent.keyboard('{Enter}');
   await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
   expect(server.calls('chat.send')[0]!.params).toEqual({
+    messageId: expect.any(String),
     sessionId: SID,
     text: original,
     images: [image],
@@ -239,7 +240,11 @@ it("a recalled message whose images weren't kept loses their tags and says so", 
   await waitFor(() => expect(composer().textContent).toBe('See here'));
   await userEvent.keyboard('{Enter}');
   await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
-  expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: 'See here' });
+  expect(server.calls('chat.send')[0]!.params).toEqual({
+    messageId: expect.any(String),
+    sessionId: SID,
+    text: 'See here',
+  });
 });
 
 it('drops only the image tags with no image behind them', () => {
@@ -479,6 +484,7 @@ it('queued messages given back mid-browse replace the recalled message, not join
   await userEvent.keyboard('{Enter}');
   await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
   expect(server.calls('chat.send')[0]!.params).toEqual({
+    messageId: expect.any(String),
     sessionId: SID,
     text: 'Queued [Image #1]',
     images: [{ ...img, data: 'BBBB' }],

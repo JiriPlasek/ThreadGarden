@@ -28,7 +28,7 @@ import {
   type EventData,
 } from '@threadgarden/protocol';
 import { SvelteMap } from 'svelte/reactivity';
-import { RequestError } from '../service/client';
+import { RequestError, type ClientStatus } from '../service/client';
 import { quietly, type Api } from './api';
 import { copiedAtOf } from './copy-api';
 import { ShellOutput } from './shell-output';
@@ -103,6 +103,99 @@ const titleFrom = (text: string): string => {
     ?.trim();
   if (!line) return 'Chat';
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+};
+
+const draftKey = (sessionId: string, requestId: string): string => `${sessionId}\n${requestId}`;
+
+/**
+ * Whether a kept card draft has the shape of the card's own fresh one: the
+ * same fields, of the same kinds, lists as long. The same request id can come
+ * back as another request (a Codex chat resumed under a new app-server counts
+ * its ids from 1 again), which a draft of the old one must not fill.
+ */
+const sameShape = (kept: object, fresh: object): boolean => {
+  const k = kept as Record<string, unknown>;
+  const f = fresh as Record<string, unknown>;
+  const keys = Object.keys(f);
+  return (
+    keys.length === Object.keys(k).length &&
+    keys.every((key) => {
+      const a = k[key];
+      const b = f[key];
+      if (Array.isArray(b)) return Array.isArray(a) && a.length === b.length;
+      return !Array.isArray(a) && typeof a === typeof b && (a === null) === (b === null);
+    })
+  );
+};
+
+/** How long a message whose answer was lost (a drop, a timeout) is asked for again. */
+export const SEND_RETRY_MS = 120_000;
+
+/**
+ * What became of `api`'s link after a send was refused for a drop: `open` at
+ * its next open; `gone` once it will not open again (closed, incompatible)
+ * or, for a send that never left (`unsent`), once it no longer reads `open`
+ * (the drop outlasted its grace); `late` once `deadline` has passed.
+ */
+const afterDrop = (
+  api: Api,
+  deadline: number,
+  unsent: boolean,
+): Promise<'open' | 'gone' | 'late'> =>
+  new Promise((resolve) => {
+    const gone = (s: ClientStatus): boolean =>
+      s === 'closed' || s === 'incompatible' || (unsent && s !== 'open');
+    if (gone(api.status)) return resolve('gone');
+    const end = (r: 'open' | 'gone' | 'late'): void => {
+      clearTimeout(timer);
+      offOpen();
+      offStatus();
+      resolve(r);
+    };
+    const timer = setTimeout(() => end('late'), Math.max(0, deadline - Date.now()));
+    const offOpen = api.onOpen(() => end('open'));
+    const offStatus = api.onStatus((s) => {
+      if (gone(s)) end('gone');
+    });
+  });
+
+/**
+ * `chat.send` with its `messageId`, asked again after a lost answer. On a weak
+ * network a message can arrive while its answer is lost to a drop or a
+ * timeout; given up then, it would stay in the composer although Claude got
+ * it. A send with an id the machine already took changes nothing (protocol
+ * 11), so it is asked again with the same id once the link answers, until
+ * `SEND_RETRY_MS`. Only what was asked of the link itself: one that went to
+ * an away machine's copy was queued there under an id of its own.
+ *
+ * A link whose drop is still within its grace reads `open` but takes nothing:
+ * a send refused then never left (`unsent`). It goes once the link is back,
+ * or, once the drop outlasts the grace, as any send to a link that is not open
+ * does (an away machine's copy queues it; otherwise it fails), never waiting
+ * as one that may have arrived.
+ */
+const sendSurely = async (
+  api: Api,
+  p: Params<'chat.send'> & { messageId: string },
+): Promise<Result<'chat.send'>> => {
+  const deadline = Date.now() + SEND_RETRY_MS;
+  for (;;) {
+    const viaLink = api.status === 'open';
+    try {
+      return await api.request('chat.send', p);
+    } catch (err) {
+      const lost =
+        err instanceof RequestError && (err.code === 'DISCONNECTED' || err.code === 'TIMEOUT');
+      if (!lost || !viaLink || Date.now() >= deadline) throw err;
+      // Timed out: asked again at once (the same id waits on the first try's
+      // work there, or is answered as taken).
+      if (err.code === 'TIMEOUT') continue;
+      // Down: asked again once it is back. One that never left also goes when
+      // the link is declared gone, as a send to a link that is not open.
+      const next = await afterDrop(api, deadline, err.unsent);
+      if (next === 'late' || (next === 'gone' && !err.unsent)) throw err;
+    }
+  }
 };
 
 /** Upserts `incoming` into `items` by id: known ids are replaced in place, new ids are appended. */
@@ -293,6 +386,26 @@ export class ChatsState {
    */
   private readonly views = new SvelteMap<string, Exclude<ChatViewMode, 'conversation'>>();
 
+  /**
+   * What the user chose and typed in waiting requests' cards, by chat and
+   * request id, until the answer went: a card shown again (its machine back
+   * from a drop, Chat and Turns switched, the tab closed and opened) goes on
+   * where they were. Each is a `$state` object the card reads and writes.
+   * Dropped once the request is no longer pending, however it ended
+   * (`dropEnded`): its id may be used again.
+   */
+  private readonly requestDrafts = new Map<string, object>();
+
+  /** Drops the drafts of the requests among `items` that ended (answered anywhere, cancelled). */
+  private dropEnded = (sessionId: string, items: readonly ChatItem[]): void => {
+    if (this.requestDrafts.size === 0) return;
+    for (const i of items) {
+      if (i.kind === 'permissionRequest' && i.state !== 'pending') {
+        this.requestDrafts.delete(draftKey(sessionId, i.requestId));
+      }
+    }
+  };
+
   private api: Api | null = null;
   private schedule: Schedule = defaultSchedule;
   private flushScheduled = false;
@@ -452,6 +565,7 @@ export class ChatsState {
       // The machine connected while the copy was read: the machine's own chat wins.
       again = chat.copiedAt !== null && api.status === 'open';
       chat.items = r.items;
+      this.dropEnded(sessionId, r.items);
       chat.summary = r.summary;
       chat.header = r.header;
       chat.status = r.summary.status;
@@ -672,10 +786,11 @@ export class ChatsState {
   send = async (sessionId: string, text: string, images?: ImageRef[]): Promise<boolean> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     this.stickToBottom(sessionId);
-    const r = await this.api.request('chat.send', {
+    const r = await sendSurely(this.api, {
       sessionId,
       text,
       ...(images?.length ? { images } : {}),
+      messageId: crypto.randomUUID(),
     });
     return r.queued;
   };
@@ -838,9 +953,25 @@ export class ChatsState {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     this.stickToBottom(sessionId);
     await this.api.request('chat.respond', { sessionId, ...p });
+    this.requestDrafts.delete(draftKey(sessionId, p.requestId));
     this.byId
       .get(sessionId)
       ?.decisions.set(p.requestId, { decision: p.decision, ...(answers ? { answers } : {}) });
+  };
+
+  /**
+   * The kept answers of request `requestId` in the chat (`requestDrafts`);
+   * `init` makes them the first time, and again for kept ones of another
+   * shape (`sameShape`).
+   */
+  requestDraft = <T extends object>(sessionId: string, requestId: string, init: () => T): T => {
+    const key = draftKey(sessionId, requestId);
+    const kept = this.requestDrafts.get(key);
+    const fresh = init();
+    if (kept && sameShape(kept, fresh)) return kept as T;
+    const draft = $state(fresh);
+    this.requestDrafts.set(key, draft);
+    return draft;
   };
 
   /** Whether this chat may be resumed here (spec §4.4). */
@@ -1105,6 +1236,7 @@ export class ChatsState {
       const incoming = chat.queued.flatMap((e) => e.items);
       chat.queued = [];
       chat.items = upsertItems(chat.items, incoming);
+      this.dropEnded(chat.sessionId, incoming);
     }
   };
 }

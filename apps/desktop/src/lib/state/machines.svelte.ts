@@ -52,6 +52,15 @@ export type MachineEntry = {
 /** What the desktop remembers of a machine's last hello. */
 type SeenVersion = { version: string; canUpdate: boolean };
 
+/**
+ * How long a paired machine whose link dropped still counts as on while it
+ * reconnects. On a weak network the link drops and is back within a second;
+ * without it each blip would empty its agents, counts and usage, make its
+ * chats read-only and take a waiting question's card away, and bring them
+ * all back a moment later. A machine still gone after it is unreachable.
+ */
+export const LINK_DROP_GRACE_MS = 5_000;
+
 export type MachinesOptions = {
   /** The local relay's URL for a machine (`ws://127.0.0.1:<port>/relay?machine=<id>`). */
   relayUrl(machineId: string): string;
@@ -623,6 +632,7 @@ export class MachinesState {
     const id = m.id;
     const client = this.makeClient({
       acceptProtocol: acceptsRemoteProtocol,
+      dropGraceMs: LINK_DROP_GRACE_MS,
       onClose: (code) => this.onRelayClose(id, code),
       machineName: () => this.paired.find((x) => x.id === id)?.name ?? m.name,
       // Defence in depth (spec §6): the relay pins the certificate, and the
@@ -728,7 +738,9 @@ export class MachinesState {
     }
     if (code === RELAY_CLOSE.mismatch) return stop('mismatch');
     if (code === RELAY_CLOSE.refused) return stop('refused');
-    if (e) {
+    // A machine that is on stays so until its client says otherwise: at once,
+    // or once the drop outlasts its grace (`LINK_DROP_GRACE_MS`).
+    if (e && e.status !== 'on') {
       e.status =
         code === RELAY_CLOSE.unreachable || this.everOn.has(id) ? 'unreachable' : 'connecting';
     }

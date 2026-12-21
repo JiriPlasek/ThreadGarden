@@ -172,6 +172,7 @@ const wire = (
   impl: typeof WebSocket,
   tokens: Record<string, string>,
   passwords: ReturnType<typeof memoryTokens> = memoryTokens({}),
+  dropGraceMs = 0,
 ): AppState => {
   const tabs = new TabsState();
   const settings = new SettingsState();
@@ -254,7 +255,8 @@ const wire = (
     relayUrl: (id) => `ws://fake:1/relay?machine=${id}`,
     localToken: () => 't',
     tokens: memoryTokens(tokens),
-    makeClient: (o) => new ServiceClient({ ...o, WebSocketImpl: impl }),
+    // A dropped machine is away at once, unless a test asks for the app's grace.
+    makeClient: (o) => new ServiceClient({ ...o, dropGraceMs, WebSocketImpl: impl }),
   });
   return app;
 };
@@ -295,6 +297,8 @@ export const setupTwoMachines = async (
     powerPasswords?: Record<string, string>;
     /** More paired machines after M1, each with a fake service of its own (in `others`). */
     more?: { id: string; name: string; capabilities?: string[] }[];
+    /** How long a dropped link still counts as on (default 0: away at once; the app uses `LINK_DROP_GRACE_MS`). */
+    dropGraceMs?: number;
   } = {},
 ) => {
   const server = new FakeServer();
@@ -328,7 +332,7 @@ export const setupTwoMachines = async (
   const tokens = Object.fromEntries(
     [M1, ...more.map((m) => m.id)].map((id) => [id, 'device-token']),
   );
-  const app = wire(client, impl, tokens, passwords);
+  const app = wire(client, impl, tokens, passwords, o.dropGraceMs);
   if (o.waitForOn !== false)
     await vi.waitFor(() => expect(app.machines.get(M1)?.status).toBe('on'));
   const status = o.m1Status ?? 'on';
