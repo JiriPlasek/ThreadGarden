@@ -264,7 +264,7 @@
       {#if run}<span class="truncate font-mono">· {run.command}</span>{/if}
       <span class="truncate" title={run?.runFolder}>· {folder}</span>
       <span class="inline-flex items-center gap-1"
-        >· <MachineIcon machineId={scope.machineId} label={machineName} /></span
+        >· <MachineIcon decorative machineId={scope.machineId} />{machineName}</span
       >
       {#if ended}
         <span class={cn(failed && 'text-destructive')} role="status">· {endText(run)}</span>

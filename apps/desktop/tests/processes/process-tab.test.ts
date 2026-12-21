@@ -1,5 +1,5 @@
 import type { OutputSnippet, ProcessRun } from '@threadgarden/protocol';
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import type { ILinkHandler } from '@xterm/xterm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -110,6 +110,12 @@ describe('ProcessTab', () => {
     expect(header.textContent).toContain('pnpm run dev');
     expect(header.textContent).toContain('/w/app');
     expect(header.textContent).toContain('wobble');
+    // The machine's name stays readable beside its icon.
+    expect(
+      within(header)
+        .getByText(/wobble/)
+        .closest('.sr-only'),
+    ).toBeNull();
     expect(header.textContent).toContain('12m');
     expect(screen.getByRole('link', { name: /:5173/ })).toBeTruthy();
   });

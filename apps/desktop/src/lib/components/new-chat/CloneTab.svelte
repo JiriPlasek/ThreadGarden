@@ -196,11 +196,9 @@
             <span class="truncate font-mono">{r.fullName}</span>
             <span class="text-muted-foreground shrink-0">{r.private ? 'private' : 'public'}</span>
             {#if here.has(r.fullName.toLowerCase())}
-              <MachineIcon
-                machineId={scopes.local().machineId}
-                label="on This PC"
-                badgeClass="bg-muted shrink-0 rounded px-1"
-              />
+              <span class="bg-muted inline-flex shrink-0 items-center gap-1 rounded px-1"
+                ><MachineIcon decorative machineId={scopes.local().machineId} />on This PC</span
+              >
             {/if}
             <span class="text-muted-foreground ml-auto shrink-0" title={fullTime(r.updatedAt)}
               >{relativeTime(r.updatedAt)}</span

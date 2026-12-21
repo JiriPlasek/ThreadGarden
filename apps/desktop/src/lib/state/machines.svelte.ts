@@ -181,18 +181,27 @@ export class MachinesState {
   missingOpen = $state<string[]>([]);
 
   iconsDisabled = $state(false);
+  /**
+   * Each machine's icon, chosen or given by default, by machine id. A default is
+   * kept once given, so removing a machine or choosing another's icon never
+   * moves it.
+   */
   private icons = $state.raw<Record<string, MachineIconId>>({});
+  /** The stored icons have been read: defaults given from now on are kept. */
+  private iconsRestored = false;
 
-  /** Keep defaults distinct, giving a chosen icon priority over an automatic one. */
-  private defaultIcons = $derived.by(() => {
+  /**
+   * Distinct icons for the machines that have none yet, in list order (This PC
+   * first, so it gets the monitor), skipping the icons already in use.
+   */
+  private newIcons = $derived.by(() => {
     const used = new Set(Object.values(this.icons));
     const defaults = new Map<string, MachineIconId>();
-    for (const [i, m] of this.list.entries()) {
+    for (const m of this.list) {
       if ((isPhone && m.local) || Object.hasOwn(this.icons, m.id)) continue;
-      const preferred = MACHINE_ICON_IDS[i % MACHINE_ICON_IDS.length]!;
-      const icon = used.has(preferred)
-        ? (MACHINE_ICON_IDS.find((id) => !used.has(id)) ?? preferred)
-        : preferred;
+      const icon =
+        MACHINE_ICON_IDS.find((id) => !used.has(id)) ??
+        MACHINE_ICON_IDS[defaults.size % MACHINE_ICON_IDS.length]!;
       defaults.set(m.id, icon);
       used.add(icon);
     }
@@ -318,6 +327,7 @@ export class MachinesState {
       }
       const entry = this.ensure(machine);
       this.update(entry, machine);
+      this.keepNewIcons();
       // The service already holds the token (pairing unlocks it).
       this.connectEntry(entry.id, token);
       return this.get(machine.id) ?? entry;
@@ -327,22 +337,52 @@ export class MachinesState {
   };
 
   iconFor = (id: string): MachineIconId =>
-    Object.hasOwn(this.icons, id) ? this.icons[id]! : (this.defaultIcons.get(id) ?? 'monitor');
+    Object.hasOwn(this.icons, id) ? this.icons[id]! : (this.newIcons.get(id) ?? 'monitor');
 
-  /** Personal to this device, including icons for machines that are currently offline. */
+  /**
+   * Personal to this device, including icons for machines that are currently
+   * offline. Read on every local connect; a choice made while it loads wins.
+   */
   restoreIcons = async (): Promise<void> => {
+    const before = this.icons;
+    const disabledBefore = this.iconsDisabled;
+    let value: unknown;
     try {
-      const { value } = await this.localApi.request('uiState.get', { key: ICONS_KEY });
-      if (!value || typeof value !== 'object') return;
-      this.iconsDisabled = 'disabled' in value && value.disabled === true;
-      if ('icons' in value && value.icons && typeof value.icons === 'object') {
-        this.icons = Object.fromEntries(
-          Object.entries(value.icons).filter(([, icon]) => MACHINE_ICON_IDS.includes(icon)),
-        );
-      }
+      ({ value } = await this.localApi.request('uiState.get', { key: ICONS_KEY }));
     } catch {
-      // The defaults work without stored preferences.
+      // Unread, nothing is kept yet (that could overwrite the stored choices); the next connect tries again.
+      return;
     }
+    const stored = value && typeof value === 'object' ? value : {};
+    const toggled = this.iconsDisabled !== disabledBefore;
+    if (!toggled) this.iconsDisabled = 'disabled' in stored && stored.disabled === true;
+    const storedIcons =
+      'icons' in stored && stored.icons && typeof stored.icons === 'object'
+        ? Object.entries(stored.icons).filter(([, icon]) => MACHINE_ICON_IDS.includes(icon))
+        : [];
+    const now = this.icons;
+    const changed = Object.entries(now).filter(([id, icon]) => before[id] !== icon);
+    const next: Record<string, MachineIconId> = { ...now, ...Object.fromEntries(storedIcons) };
+    Object.assign(next, Object.fromEntries(changed));
+    // Forgotten meanwhile (the machine was removed).
+    for (const id of Object.keys(before)) if (!Object.hasOwn(now, id)) delete next[id];
+    this.icons = next;
+    this.iconsRestored = true;
+    // A choice made meanwhile was saved without the stored ones: save them together.
+    if (!this.keepNewIcons() && (changed.length > 0 || toggled)) this.saveIcons();
+  };
+
+  /**
+   * Keeps the defaults just given (once the stored icons are read), so they
+   * never move; true when it saved.
+   */
+  private keepNewIcons = (): boolean => {
+    if (!this.iconsRestored) return false;
+    const given = [...this.newIcons].filter(([id]) => id !== LOCAL_FALLBACK_ID);
+    if (given.length === 0) return false;
+    this.icons = { ...this.icons, ...Object.fromEntries(given) };
+    this.saveIcons();
+    return true;
   };
 
   setIcon = (id: string, icon: MachineIconId): void => {
@@ -541,6 +581,7 @@ export class MachinesState {
       }
       this.localEntry.status = 'on';
     }
+    this.keepNewIcons();
     // Not awaited: the list must not wait for it; entries pick the versions up when it lands.
     void this.restoreVersions();
     try {
@@ -566,11 +607,13 @@ export class MachinesState {
       if (reopen || (!known && this.pairing === 0)) this.connectEntry(entry.id);
       else if (moved) this.connectEntry(entry.id);
     }
+    this.keepNewIcons();
   };
 
   private applyOne = (m: PairedMachine): void => {
     const entry = this.ensure(m);
     if (this.update(entry, m)) this.connectEntry(entry.id);
+    this.keepNewIcons();
   };
 
   /** Creates the entry for `m` when missing (no connection yet). */

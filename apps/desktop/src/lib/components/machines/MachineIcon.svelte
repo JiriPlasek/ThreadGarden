@@ -2,7 +2,7 @@
   import { useApp } from '#lib/state/context.js';
   import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { cn } from '#lib/utils.js';
-  import { glyphs } from './icons';
+  import { glyphs } from './icons.js';
 
   let {
     machineId,

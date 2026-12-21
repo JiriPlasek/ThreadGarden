@@ -7,6 +7,8 @@ import { setupTwoMachines } from './harness';
 const open = async () => {
   const { app, context } = await setupTwoMachines();
   onTestFinished(() => app.machineStats.dispose());
+  // As at app start: from here on, a default icon is kept once given.
+  await app.machines.restoreIcons();
   render(MachinesSettings, { context });
   return {
     local: screen.getByRole('option', { name: 'This PC' }),

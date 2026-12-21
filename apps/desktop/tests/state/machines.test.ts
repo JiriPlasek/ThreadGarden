@@ -149,6 +149,65 @@ describe('MachinesState', () => {
     expect(machines.iconFor(M2)).toBe('laptop');
   });
 
+  const restoreIcons = async () => {
+    const restoring = machines.restoreIcons();
+    await vi.advanceTimersByTimeAsync(0);
+    await restoring;
+  };
+
+  it("keeps a machine's default icon when another machine is removed", async () => {
+    await setup([paired(M1, 'Ubuntu PC'), paired(M2, 'Fedora PC')]);
+    await restoreIcons();
+    expect(machines.iconFor(LOCAL_ID)).toBe('monitor');
+    expect(machines.iconFor(M1)).toBe('server');
+    expect(machines.iconFor(M2)).toBe('laptop');
+
+    local.push('machines.changed', [paired(M2, 'Fedora PC')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(machines.iconFor(LOCAL_ID)).toBe('monitor');
+    expect(machines.iconFor(M2)).toBe('laptop');
+    // Kept, so a restart shows the same icons.
+    expect(uiStore.get('machines.icons')).toEqual({
+      disabled: false,
+      icons: { [LOCAL_ID]: 'monitor', [M2]: 'laptop' },
+    });
+  });
+
+  it('gives a newly paired machine an unused icon without moving the others', async () => {
+    await setup([paired(M1, 'Ubuntu PC')]);
+    await restoreIcons();
+    machines.setIcon(LOCAL_ID, 'laptop');
+    pairedList = [paired(M1, 'Ubuntu PC'), paired(M2, 'Fedora PC')];
+    local.push('machines.changed', pairedList);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(machines.iconFor(M1)).toBe('server');
+    expect(machines.iconFor(M2)).toBe('monitor');
+  });
+
+  it("choosing one machine's icon leaves the others' icons alone", async () => {
+    await setup([paired(M1, 'Ubuntu PC')]);
+    await restoreIcons();
+    machines.setIcon(LOCAL_ID, 'server');
+    expect(machines.iconFor(LOCAL_ID)).toBe('server');
+    expect(machines.iconFor(M1)).toBe('server');
+  });
+
+  it('keeps an icon chosen while the stored icons load', async () => {
+    uiStore.set('machines.icons', { disabled: false, icons: { [LOCAL_ID]: 'star', [M1]: 'cpu' } });
+    await setup([paired(M1, 'Ubuntu PC')]);
+    const restoring = machines.restoreIcons();
+    machines.setIcon(M1, 'rocket');
+    await vi.advanceTimersByTimeAsync(0);
+    await restoring;
+    expect(machines.iconFor(LOCAL_ID)).toBe('star');
+    expect(machines.iconFor(M1)).toBe('rocket');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(uiStore.get('machines.icons')).toEqual({
+      disabled: false,
+      icons: { [LOCAL_ID]: 'star', [M1]: 'rocket' },
+    });
+  });
+
   it('unlocks and connects every paired machine through the relay', async () => {
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
     await vi.advanceTimersByTimeAsync(0);
