@@ -101,6 +101,23 @@ Threadgarden version from before this still sends the background link every
 chat's streamed output, around 180 MB in a busy hour: update it, or Disconnect
 on mobile data when you don't need alerts.
 
+## Dictate a message
+
+Tap the microphone under the message box and speak; tap the square to stop. The
+text goes into your draft, so you can read it over before you send it. **×**
+throws the recording away. Recording stops by itself after two minutes.
+
+- The first time, the app offers to download a speech model (57 MB, once), and
+  Android asks to let Threadgarden use the microphone. If you refused, allow it
+  in Android: App info → Permissions → Microphone.
+- **It all runs on the phone.** The recording never leaves it, not even to your
+  machines: they get only the text you send. After the download it needs no
+  internet.
+- The screen stays on while it records. Leaving the app ends the recording and
+  throws it away. Once it says "Transcribing…" you can leave.
+- **Settings → Voice** picks the language you speak. It's detected unless you
+  choose; choosing it helps with short messages.
+
 ## Updates
 
 When a new release is out, the app says "Threadgarden ‹version› is available"
@@ -124,8 +141,8 @@ Press and hold a file or folder in Files to rename it, delete it or make a new o
 **Usage** in the menu, below Running, shows each account's plan usage (the
 5-hour figure, red at the limit). Tap it for the details.
 
-**Settings** is a list: General, Notifications, Appearance, Machines and This
-phone. Tap one to open it. Back returns to the list, and from the list closes
+**Settings** is a list: General, Voice, Notifications, Appearance, Machines and
+This phone. Tap one to open it. Back returns to the list, and from the list closes
 Settings. One Save keeps the changes from every page.
 
 On the **main PC** it can do what any paired device can: everything with its

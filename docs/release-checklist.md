@@ -125,3 +125,5 @@ check in the pull request or release notes.
       dictate a sentence; the text lands in the draft (Windows installer,
       macOS, Linux AppImage, deb and rpm). `whisper/whisper-cli` is in the
       installed app and is executable.
+- [ ] Dictation on a phone with the release APK: allow the microphone, download
+      the model and dictate a sentence; the text lands in the draft.

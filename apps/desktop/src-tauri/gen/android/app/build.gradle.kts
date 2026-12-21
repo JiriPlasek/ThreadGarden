@@ -57,6 +57,11 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    packaging {
+        // Unpacked at install: the dictation engine among them is an executable
+        // (scripts/fetch-whisper-sidecar.mjs), and one inside the APK can't be started.
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 kotlin {

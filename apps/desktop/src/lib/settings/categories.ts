@@ -53,6 +53,7 @@ const DESKTOP: { id: SettingsCategory; label: string }[] = [
 
 const PHONE: { id: SettingsCategory; label: string }[] = [
   { id: 'general', label: 'General' },
+  { id: 'voice', label: 'Voice' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
   { id: 'machines', label: 'Machines' },

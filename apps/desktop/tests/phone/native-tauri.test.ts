@@ -91,6 +91,32 @@ describe('native in Tauri, phone or desktop', () => {
     ]);
   });
 
+  it('dictation sends the recording raw on the desktop, and as base64 on the phone', async () => {
+    let native = await load();
+    expect(native.dictation.available).toBe(true);
+    await native.dictation.transcribe(new Uint8Array([0, 1, 255]), 'cs');
+    native.dictation.keepScreenOn(true);
+    const headers = { headers: { 'X-Dictation-Language': 'cs' } };
+    expect(tauri.invoke.mock.calls).toEqual([
+      ['transcribe_audio', new Uint8Array([0, 1, 255]), headers],
+    ]);
+    tauri.invoke.mockClear();
+    vi.stubEnv('TAURI_ENV_PLATFORM', 'android');
+    native = await load();
+    expect(native.dictation.available).toBe(true);
+    await native.dictation.check();
+    await native.dictation.transcribe(new Uint8Array([0, 1, 255]), 'cs');
+    // Longer than one call's arguments may be.
+    await native.dictation.transcribe(new Uint8Array(200_000), 'cs');
+    native.dictation.keepScreenOn(true);
+    expect(tauri.invoke.mock.calls).toEqual([
+      ['check_dictation'],
+      ['transcribe_audio', { audio: 'AAH/' }, headers],
+      ['transcribe_audio', { audio: Buffer.alloc(200_000).toString('base64') }, headers],
+      ['keep_screen_on', { on: true }],
+    ]);
+  });
+
   it('an alert that started the app opens its chat once the screens listen, and later ones as they come', async () => {
     vi.stubEnv('TAURI_ENV_PLATFORM', 'android');
     let waiting: unknown = { machineId: 'm1', sessionId: 's1' };

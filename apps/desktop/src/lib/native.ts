@@ -506,13 +506,21 @@ export type DictationStatus =
   | { state: 'needs-model'; bytes: number }
   | { state: 'unavailable'; message: string };
 
-/** Mono signed 16-bit PCM at 16 kHz, sent only to the local desktop shell. */
+const base64 = (bytes: Uint8Array): string => {
+  let binary = '';
+  // In parts: a call takes only so many arguments.
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+};
+
+/** Mono signed 16-bit PCM at 16 kHz, sent only to the local shell (the desktop's or the phone's). */
 export const dictation = {
-  available: desktopTauri,
+  available: isTauri,
   check: (): Promise<DictationStatus> =>
-    desktopTauri
+    isTauri
       ? invoke<DictationStatus>('check_dictation')
-      : Promise.resolve({ state: 'unavailable', message: 'Dictation needs the desktop app.' }),
+      : Promise.resolve({ state: 'unavailable', message: 'Dictation needs the app.' }),
   downloadModel: (onProgress: (p: { received: number; total: number }) => void) => {
     const channel = new Channel<{ received: number; total: number }>();
     channel.onmessage = onProgress;
@@ -521,5 +529,12 @@ export const dictation = {
   cancelModelDownload: () => invoke<void>('cancel_dictation_model_download'),
   /** `language`: a whisper.cpp code, or `auto` to detect it. */
   transcribe: (pcm: Uint8Array, language = 'auto') =>
-    invoke<string>('transcribe_audio', pcm, { headers: { 'X-Dictation-Language': language } }),
+    // Android's webview gives Tauri no request bodies: raw bytes would go as a JSON list of numbers.
+    invoke<string>('transcribe_audio', isPhone ? { audio: base64(pcm) } : pcm, {
+      headers: { 'X-Dictation-Language': language },
+    }),
+  /** While recording on the phone: a screen that turns off would end it. */
+  keepScreenOn: (on: boolean): void => {
+    if (phoneTauri) void invoke<void>('keep_screen_on', { on }).catch(() => {});
+  },
 };

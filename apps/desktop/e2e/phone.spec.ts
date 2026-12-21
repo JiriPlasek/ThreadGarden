@@ -353,6 +353,7 @@ test('Settings shows nothing that needs a keyboard, and no tooltip stays after a
   const list = settings.getByRole('list', { name: 'Settings categories' });
   await expect(list.getByRole('button')).toHaveText([
     'General',
+    'Voice',
     'Notifications',
     'Appearance',
     'Machines',

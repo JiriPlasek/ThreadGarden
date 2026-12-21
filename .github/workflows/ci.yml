@@ -295,12 +295,28 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The whisper.cpp engine for dictation, built from source with the NDK (pinned in the script).
+      - uses: actions/cache@v4
+        with:
+          path: |
+            apps/desktop/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libwhisper*.so
+            apps/desktop/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libggml*.so
+            apps/desktop/src-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+            apps/desktop/src-tauri/gen/android/app/src/main/assets/licenses/whisper.cpp.txt
+            apps/desktop/src-tauri/binaries/whisper-arm64-v8a.stamp
+          key: whisper-aarch64-linux-android-${{ hashFiles('scripts/fetch-whisper-sidecar.mjs') }}
+      - run: node scripts/fetch-whisper-sidecar.mjs --target aarch64-linux-android
       # Tauri reads CI=true from the runner: no prompts. The core's TLS (ring)
       # has C and assembly, built with the NDK's clang for the phone.
       - run: pnpm --filter desktop android:build
         env:
           CC_aarch64_linux_android: ${{ env.NDK_HOME }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
           AR_aarch64_linux_android: ${{ env.NDK_HOME }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+      - name: The APK has the dictation engine, and every library loads on 16 KB pages
+        run: |
+          apk=apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          bash scripts/sign-android.sh --check-engine "$apk"
+          bash scripts/sign-android.sh --check-alignment "$apk"
       # The Android-only Rust (JNI, the commands): the desktop's clippy never sees it.
       # After the build, which made the UI that generate_context! embeds.
       - run: cargo clippy --target aarch64-linux-android --lib -- -D warnings
