@@ -1,4 +1,5 @@
 <script lang="ts">
+  import YapHost from '#lib/components/composer/YapHost.svelte';
   import { tick, untrack } from 'svelte';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import ChatList from '#lib/components/layout/ChatList.svelte';
@@ -176,6 +177,7 @@
   {#if connection.status === 'reconnecting'}
     <ReconnectingBar />
   {/if}
+  <YapHost />
   <PhoneUpdateNotice />
 
   {#if nav.level === 'places'}

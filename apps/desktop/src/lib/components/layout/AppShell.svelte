@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import YapHost from '#lib/components/composer/YapHost.svelte';
   import PanelLeftOpenIcon from '@lucide/svelte/icons/panel-left-open';
   import BucketDialogs from '#lib/components/BucketDialogs.svelte';
   import SettingsIcon from '@lucide/svelte/icons/settings';
@@ -120,6 +121,7 @@
       <ServiceBanner />
     {/if}
 
+    <YapHost />
     {#if interaction.claudeMissing && !interaction.setupDismissed}
       <main class="flex min-h-0 flex-1 items-center justify-center overflow-y-auto">
         <SetupScreen

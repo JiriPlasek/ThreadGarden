@@ -1,3 +1,4 @@
+import type { YapSession } from './yap.svelte';
 import {
   draftWithReturned,
   type ChatSummary,
@@ -62,6 +63,8 @@ export type PendingMark = {
  * whether Claude Code was found.
  */
 export class InteractionState {
+  /** The window's active long recording, owned by the local shell. */
+  yap = $state.raw<YapSession | null>(null);
   /** `system.status`; null until loaded. */
   status = $state.raw<SystemStatus | null>(null);
   /**

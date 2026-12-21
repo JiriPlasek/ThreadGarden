@@ -4,6 +4,7 @@
  * (spec §4.5). Protocol version mismatch makes the client `incompatible`.
  */
 import {
+  YAP_TIMEOUT_MS,
   MAX_REQUEST_BYTES,
   PROTOCOL_VERSION,
   type EventData,
@@ -227,10 +228,13 @@ export class ServiceClient {
       );
     }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new RequestError('TIMEOUT', `${method} timed out`));
-      }, this.timeoutMs);
+      const timer = setTimeout(
+        () => {
+          this.pending.delete(id);
+          reject(new RequestError('TIMEOUT', `${method} timed out`));
+        },
+        method === 'chat.yap' ? YAP_TIMEOUT_MS + 10_000 : this.timeoutMs,
+      );
       this.pending.set(id, { resolve, reject, timer });
       try {
         ws.send(frame);

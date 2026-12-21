@@ -331,10 +331,13 @@
   /** The folder a machine starts with: the one given, else its first project, else its home. */
   const firstFolder = (): string => given ?? projects[0]?.path ?? home ?? '';
 
-  let wasOpen = false;
+  // Keep the original form (including clone selection) behind Yap, without
+  // a second focus trap competing with the editor when Yap is restored.
+  const suspended = $derived(interaction.yap?.form === interaction.newChat);
+  let previousForm: object | undefined;
   $effect(() => {
     const open = interaction.newChat.open;
-    if (open && !wasOpen) {
+    if (open && previousForm !== interaction.newChat) {
       untrack(() => {
         const next = startMachine();
         if (interaction.newChat.runtime) {
@@ -365,7 +368,7 @@
       pendingNew = null;
       pendingTeam = null;
     }
-    wasOpen = open;
+    previousForm = open ? interaction.newChat : undefined;
   });
 
   /**
@@ -639,12 +642,13 @@
 </script>
 
 <Dialog.Root
-  open={interaction.newChat.open}
+  open={interaction.newChat.open && !suspended}
   onOpenChange={(open) => {
     if (!open) interaction.closeNewChat();
   }}
 >
   <Dialog.Content
+    {suspended}
     class="gap-4 p-5 sm:max-w-xl"
     onCloseAutoFocus={(e) => {
       if (created) e.preventDefault();
@@ -906,6 +910,11 @@
             {draftKey}
             cwd={composerCwd}
             commandScope={{ cwd: composerCwd }}
+            yapModel={teamOn
+              ? teamSetup.lead === 'codex'
+                ? pickedModel(codexRows, teamSetup.codex)
+                : pickedModel(claudeRows, teamSetup.claude)
+              : selected}
             agentName={agent}
             teamMentions={teamOn}
             teamGoals={teamOn && capabilities.includes(TEAM_GOAL_CAPABILITY)}

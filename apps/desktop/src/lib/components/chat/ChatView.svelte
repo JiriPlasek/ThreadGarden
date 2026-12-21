@@ -2269,6 +2269,7 @@
               draftKey={chat?.summary?.agentPair?.firstId ?? sessionId}
               cwd={chat.summary?.cwd ?? ''}
               commandScope={{ sessionId }}
+              yapModel={chat.header.model}
               {agentName}
               teamMentions={teamSelected}
               teamGoals={teamSelected && teamGoals}

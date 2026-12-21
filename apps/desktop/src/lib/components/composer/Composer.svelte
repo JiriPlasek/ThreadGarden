@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     ImageRefSchema,
+    YAP_CAPABILITY,
     withReturned,
     type ImageRef,
     type PromptSuggestion,
@@ -25,6 +26,8 @@
   import type { FileSuggestion, SlashCommand } from '#lib/state/interaction.svelte.js';
   import type { SendWhen } from '#lib/state/scheduled.svelte.js';
   import Attachments from './Attachments.svelte';
+  import AudioLinesIcon from '@lucide/svelte/icons/audio-lines';
+  import { YapSession } from '#lib/state/yap.svelte.js';
   import Dictation from './Dictation.svelte';
   import ChipEditor from './ChipEditor.svelte';
   import PlainEditor from './PlainEditor.svelte';
@@ -133,6 +136,7 @@
     draftKey,
     cwd,
     commandScope,
+    yapModel,
     working = false,
     queued = 0,
     agentName = 'Claude',
@@ -163,6 +167,7 @@
     draftKey: string;
     /** Folder whose files `@` suggests. */
     cwd: string;
+    yapModel?: string | undefined;
     /** Where slash commands come from: the chat, or the folder of a new chat. */
     commandScope: { sessionId?: string; cwd?: string };
     /** Claude is working: a message now is queued, and Stop is offered. */
@@ -214,7 +219,7 @@
     editorElement?: HTMLDivElement | HTMLTextAreaElement | null;
   } = $props();
 
-  const { settings, scopes, machines } = useApp();
+  const { settings, scopes, machines, interaction: windowInteraction } = useApp();
   /** The machine the message goes to: its drafts, `@` files and slash commands. */
   const scope = useScope();
   const { interaction } = scope;
@@ -276,6 +281,10 @@
     await replaceSelection(0, text.length, text.split(label).join(''));
   };
   let imageError = $state<string | null>(null);
+  const yap = $derived(windowInteraction.yap);
+  const yapHost = $derived(machines.get(scope.machineId));
+  const supportsYap = $derived(yapHost?.info?.capabilities.includes(YAP_CAPABILITY));
+  const updateYapHost = $derived(elsewhere && yapHost?.status === 'on' && supportsYap === false);
   let dictating = $state(false);
   let voiceError = $state<string | null>(null);
   let sending = $state(false);
@@ -920,7 +929,14 @@
   ): Promise<void> => {
     const prepared = outgoing(text, attachments);
     const value = prepared.text.trim();
-    if ((!value && images.length === 0) || sending || dictating || disabled) return;
+    if (
+      (!value && images.length === 0) ||
+      sending ||
+      dictating ||
+      (yap && !yap.minimized) ||
+      disabled
+    )
+      return;
     sending = true;
     submitting = true;
     // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
@@ -1302,6 +1318,52 @@
       : null,
   );
   const empty = $derived(!text.trim() && images.length === 0);
+  const yapDestination = () => ({
+    scope,
+    cwd,
+    draftKey,
+    sessionId: commandScope.sessionId,
+    codex,
+    team: teamMentions,
+  });
+  const startYap = () => {
+    if (yap || !supportsYap) return;
+    windowInteraction.yap = new YapSession(
+      yapDestination(),
+      yapModel,
+      commandScope.sessionId ? undefined : windowInteraction.newChat,
+    );
+  };
+  $effect(() => {
+    const session = yap;
+    if (!session || !session.matches(yapDestination()) || editing) return;
+    let mounted = true;
+    const target = {
+      get available() {
+        return mounted && !!editorElement && !disabled && !sending && !commandMode && !editing;
+      },
+      get canSend() {
+        return (
+          this.available &&
+          empty &&
+          !sendBlocked &&
+          !working &&
+          !teamMentions &&
+          scope.api.status === 'open'
+        );
+      },
+      insert: (value: string) => insertText(value, true),
+      send: (value: string) => onSubmit(value, []),
+    };
+    void draftLoaded.then(() => {
+      if (mounted) session.target = target;
+    });
+    return () => {
+      mounted = false;
+      if (session.target === target) session.target = null;
+    };
+  });
+
   // A command runs at once, even while a turn runs: it is never queued.
   const messageLabel = $derived(
     submitting
@@ -1536,6 +1598,26 @@
           onError={(error) => (voiceError = error)}
         />
       {/key}
+    {/if}
+    {#if dictation.available && !editing && (supportsYap || updateYapHost)}
+      {@const label = updateYapHost
+        ? `Update Threadgarden on ${machineNameOf(machines, scope.machineId)} to use Yap mode`
+        : 'Yap mode'}
+      <ActionTooltip {label}>
+        {#snippet children({ props })}
+          <button
+            {...props}
+            type="button"
+            aria-label={label}
+            aria-disabled={updateYapHost || undefined}
+            disabled={!!yap || disabled || dictating || sending || commandMode || !cwd}
+            class="text-muted-foreground hover:text-foreground hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md disabled:opacity-40 aria-disabled:opacity-40"
+            onclick={startYap}
+          >
+            <AudioLinesIcon class="size-4" aria-hidden="true" />
+          </button>
+        {/snippet}
+      </ActionTooltip>
     {/if}
     {#if skills.length > 0 && !dictating}
       <SkillsButton
