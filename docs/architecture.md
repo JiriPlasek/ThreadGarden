@@ -863,9 +863,11 @@ change Claude Code's saved default. **Start without a message** (capability
 agent and sends it nothing, writes the chat's row and a `chats_waiting` row
 with its model and effort, and records its mode. Like a team's pending agent,
 a waiting chat has no transcript, so `db.notStarted` makes it start rather
-than resume, read no history, and keep its row through the sync. The first
+than resume (also when its process restarts, as after removing an MCP server
+or a sign-in), read no history, and keep its row through the sync. The first
 message handed to the agent ends the wait and names the chat, as for any
-untitled chat. It can't be moved until then. New chat offers it on a
+untitled chat; a `!` command's entries, which give it a transcript, end the
+wait too. It can't be moved until then. New chat offers it on a
 connected machine with the capability, never for a team (whose first message
 is its first turn); text typed in New chat becomes the chat's draft, unsent.
 An older service would send the empty text, so New chat never asks one.

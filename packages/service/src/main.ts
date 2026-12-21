@@ -1366,6 +1366,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         isPinned: (id) => opened.isSessionPinned(id),
         codexRuntimeAvailable: () => poller?.providerAvailable('codex') ?? false,
         isMoving: (id) => moveLocks.isLocked(id),
+        // A chat with no transcript yet (a team's pending agent, one started without a
+        // message) starts again as a new one rather than resuming.
+        notStarted: (id) => opened.notStarted(id),
+        // A `!` command's entries give a chat started without a message its transcript.
+        onAppended: (id) => opened.chatStarted(id),
         getSettings: () => opened.getSettings(),
         getPermissionMode: (id) => opened.getPermissionMode(id),
         onPermissionMode: (id, mode) => opened.setPermissionMode(id, mode),

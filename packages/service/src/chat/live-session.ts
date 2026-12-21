@@ -200,6 +200,11 @@ export type LiveSessionDeps = {
    */
   onUserMessage?: (sessionId: string, at: number) => void;
   /**
+   * Entries went to Claude Code without a turn (a `!` command and its output),
+   * so the chat has a transcript now. A throw is reported.
+   */
+  onAppended?: (sessionId: string) => void;
+  /**
    * The chat started waiting on the user (a permission request or a
    * question), at `at`: a handoff, which moves it up like a turn that ended.
    * A throw is reported.
@@ -1965,6 +1970,7 @@ export class LiveSession {
       }
     }
     this.noteActivity();
+    if (ids.length > 0) this.guard('onAppended', () => this.deps.onAppended?.(this.id));
     const [entryId, outputId] = ids;
     if (entryId !== undefined) run.markAppended(entryId, outputId);
   }

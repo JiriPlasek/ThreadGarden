@@ -1440,23 +1440,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         ...(saved.model ? { model: saved.model } : {}),
         ...(saved.effort ? { effort: saved.effort as Effort } : {}),
       };
-      s = db.notStarted(p.sessionId)
-        ? host.create(
-            cwd,
-            undefined,
-            {
-              ...(isCodexSession(p.sessionId) ? { model: 'codex:default' } : {}),
-              ...choices,
-              permissionMode: host.permissionModeOf(p.sessionId),
-            },
-            p.sessionId,
-          )
-        : host.ensureLive(
-            p.sessionId,
-            cwd,
-            history.sessionStore === undefined ? {} : { sessionStore: history.sessionStore },
-            choices,
-          );
+      // One with no transcript yet (`db.notStarted`) starts afresh with these choices.
+      s = host.ensureLive(
+        p.sessionId,
+        cwd,
+        history.sessionStore === undefined ? {} : { sessionStore: history.sessionStore },
+        choices,
+      );
       changed([p.sessionId]);
     }
     return s;
