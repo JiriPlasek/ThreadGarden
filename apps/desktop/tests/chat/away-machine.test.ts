@@ -512,6 +512,71 @@ describe('a machine that is away', () => {
     expect(env.server.calls('chat.respond')).toHaveLength(0);
   });
 
+  it("a question's answers chosen and typed before its machine went away are there once it is back", async () => {
+    const question = {
+      question: 'Which database?',
+      header: 'DB',
+      multiSelect: false,
+      options: [
+        { label: 'Postgres', description: '' },
+        { label: 'SQLite', description: '' },
+      ],
+    };
+    const env = await start({
+      power: false,
+      connected: true,
+      live: {
+        status: 'needsYou',
+        items: [
+          user('u1', 'Set up storage'),
+          {
+            kind: 'permissionRequest',
+            id: 'q1',
+            requestId: 'req-q',
+            toolName: 'AskUserQuestion',
+            input: {
+              questions: [question, { ...question, question: 'Which cache?', header: 'Cache' }],
+            },
+            suggestions: [],
+            state: 'pending',
+            variant: 'question',
+          },
+        ],
+      },
+    });
+    await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('on'));
+    await openChat(env);
+    const form = async (): Promise<HTMLElement> =>
+      screen.findByRole('form', { name: /question from/i });
+    await userEvent.click(within(await form()).getAllByRole('radio', { name: /sqlite/i })[0]!);
+    await userEvent.type(
+      within(await form()).getByRole('textbox', { name: 'Other answer: Which cache?' }),
+      'Redis, with a short TTL',
+    );
+
+    env.remote.refuse = true;
+    env.remote.drop();
+    await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('unreachable'));
+    env.remote.refuse = false;
+    await waitFor(() => expect(env.app.machines.get(M1)?.status).toBe('on'), { timeout: 10_000 });
+
+    // Answered in the composer's place again, as the user left it.
+    const again = await screen.findByRole('form', { name: /question from/i });
+    await waitFor(() => expect(within(again).getByRole('button', { name: 'Answer' })).toBeTruthy());
+    expect(
+      within(again)
+        .getAllByRole('radio', { name: /sqlite/i })
+        .map((r) => (r as HTMLInputElement).checked),
+    ).toEqual([true, false]);
+    expect(
+      (
+        within(again).getByRole('textbox', {
+          name: 'Other answer: Which cache?',
+        }) as HTMLInputElement
+      ).value,
+    ).toBe('Redis, with a short TTL');
+  });
+
   it('a tab never shows a chat of a machine that is away as working, and does again once it is back', async () => {
     const env = await start({
       power: false,

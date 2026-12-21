@@ -125,7 +125,9 @@ describe('New chat: Clone', () => {
     const text = rows.map((r) => r.closest('label')!.textContent!.replace(/\s+/g, ' ').trim());
     expect(rows.map((r) => r.value)).toEqual(['Jiri/Plant', 'acme/site', 'jiri/old-tool']);
     await waitFor(() => expect(within(dialog).getAllByText('on This PC')).toHaveLength(1));
-    expect(rows[0]!.closest('label')!.textContent).toContain('on This PC');
+    // Words beside the icon, not only an icon with a screen-reader name.
+    const badge = within(rows[0]!.closest('label')!).getByText('on This PC');
+    expect(badge.closest('.sr-only')).toBeNull();
     expect(text[0]).toContain('private');
     expect(text[0]).toContain('2h');
     expect(text[1]).toContain('3d');

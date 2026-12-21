@@ -86,6 +86,20 @@ flowchart TB
   to the default. The language reaches the shell in the `X-Dictation-Language`
   header of the raw-body `transcribe_audio` call and becomes `-l`
   (`auto` detects it).
+- **Dictation on the phone**: the same `dictation.rs`, model and UI, on the
+  phone itself. The same script builds the engine with the NDK
+  (`--target aarch64-linux-android`) with ggml's Android CPU variants, into
+  `gen/android/app/src/main/jniLibs/arm64-v8a/`. Android lets an app execute a
+  file only from its native library folder, and unpacks only `lib*.so` files
+  there, so the executable is `libwhisper_cli.so` and Gradle unpacks the
+  libraries at install (`useLegacyPackaging`). A build without the engine still
+  succeeds, so CI and the release check the APK
+  (`sign-android.sh --check-engine`). What differs from the desktop: the audio
+  goes to `transcribe_audio` as base64 (Android's webview gives Tauri no
+  request bodies); the model download trusts Mozilla's roots, compiled in; the
+  screen stays on while it records (`keep_screen_on`); and Android's permission
+  dialog hides the webview, so a hidden page ends only a running recording, not
+  a microphone that is opening.
 - **Claude Code processes**: each live chat is one Agent SDK `query()` in
   streaming-input mode, which spawns the user's installed `claude`
   (`pathToClaudeCodeExecutable`; no fallback to the SDK's bundled binary) with
@@ -591,7 +605,20 @@ service and the UI; the service validates every request.
   (another certificate answered at the address; nothing was sent), **4403**
   (the machine refused this device: revoked) or **4502** (unreachable, or the
   link dropped: the UI reconnects with backoff and resyncs through
-  `chat.since`); **1001** when the local service stops. The UI also checks
+  `chat.since`); **1001** when the local service stops. A link that is back
+  within 5 s (`LINK_DROP_GRACE_MS`, the client's `dropGraceMs`) never shows
+  the machine as unreachable: its agents, counts, usage and waiting requests
+  stay as they were, and the resync on reconnect updates them in place.
+  `chat.send` always carries a `messageId`; an answer lost to a drop or a
+  timeout is asked again with the same id once the link answers (for up to
+  2 minutes, `SEND_RETRY_MS`), so the message goes once and the composer
+  learns that it went. A send refused before it left (the link down within
+  its grace) waits only for the grace: back, it goes to the machine; gone, it
+  goes as any send to a machine that is not connected (its away queue, or an
+  error). What a waiting request's card holds (chosen options, typed answers,
+  feedback) is kept by the chat's store until the request ends, however it
+  ends (a Codex request id can come back after a resume), so a card shown
+  again goes on where the user was. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
 - **Versions across machines.** The protocol is 16 (v1.4 was 5; 6 added power

@@ -52,6 +52,15 @@ export type MachineEntry = {
 /** What the desktop remembers of a machine's last hello. */
 type SeenVersion = { version: string; canUpdate: boolean };
 
+/**
+ * How long a paired machine whose link dropped still counts as on while it
+ * reconnects. On a weak network the link drops and is back within a second;
+ * without it each blip would empty its agents, counts and usage, make its
+ * chats read-only and take a waiting question's card away, and bring them
+ * all back a moment later. A machine still gone after it is unreachable.
+ */
+export const LINK_DROP_GRACE_MS = 5_000;
+
 export type MachinesOptions = {
   /** The local relay's URL for a machine (`ws://127.0.0.1:<port>/relay?machine=<id>`). */
   relayUrl(machineId: string): string;
@@ -83,6 +92,24 @@ export const COLLAPSED_KEY = 'machines.collapsed';
 export const MISSING_OPEN_KEY = 'machines.missingOpen';
 /** `uiState` key: each paired machine's last seen version and updatability, by machine id. */
 export const VERSIONS_KEY = 'machines.versions';
+
+export const ICONS_KEY = 'machines.icons';
+/** Default order for This PC and newly paired machines. */
+export const MACHINE_ICON_IDS = [
+  'monitor',
+  'server',
+  'laptop',
+  'cloud',
+  'cpu',
+  'database',
+  'house',
+  'globe',
+  'rocket',
+  'bot',
+  'zap',
+  'star',
+] as const;
+export type MachineIconId = (typeof MACHINE_ICON_IDS)[number];
 
 /** How the UI names a machine: This PC for the local one. */
 export const machineLabel = (m: Pick<MachineEntry, 'local' | 'name'>): string =>
@@ -161,6 +188,34 @@ export class MachinesState {
    * local `uiState`; This PC's keeps its own `places.missingOpen`).
    */
   missingOpen = $state<string[]>([]);
+
+  iconsDisabled = $state(false);
+  /**
+   * Each machine's icon, chosen or given by default, by machine id. A default is
+   * kept once given, so removing a machine or choosing another's icon never
+   * moves it.
+   */
+  private icons = $state.raw<Record<string, MachineIconId>>({});
+  /** The stored icons have been read: defaults given from now on are kept. */
+  private iconsRestored = false;
+
+  /**
+   * Distinct icons for the machines that have none yet, in list order (This PC
+   * first, so it gets the monitor), skipping the icons already in use.
+   */
+  private newIcons = $derived.by(() => {
+    const used = new Set(Object.values(this.icons));
+    const defaults = new Map<string, MachineIconId>();
+    for (const m of this.list) {
+      if ((isPhone && m.local) || Object.hasOwn(this.icons, m.id)) continue;
+      const icon =
+        MACHINE_ICON_IDS.find((id) => !used.has(id)) ??
+        MACHINE_ICON_IDS[defaults.size % MACHINE_ICON_IDS.length]!;
+      defaults.set(m.id, icon);
+      used.add(icon);
+    }
+    return defaults;
+  });
 
   /** Last seen version of each paired machine (kept in the local `uiState`, so an Off machine still shows it). */
   private versions: Record<string, SeenVersion> = {};
@@ -281,12 +336,77 @@ export class MachinesState {
       }
       const entry = this.ensure(machine);
       this.update(entry, machine);
+      this.keepNewIcons();
       // The service already holds the token (pairing unlocks it).
       this.connectEntry(entry.id, token);
       return this.get(machine.id) ?? entry;
     } finally {
       this.pairing--;
     }
+  };
+
+  iconFor = (id: string): MachineIconId =>
+    Object.hasOwn(this.icons, id) ? this.icons[id]! : (this.newIcons.get(id) ?? 'monitor');
+
+  /**
+   * Personal to this device, including icons for machines that are currently
+   * offline. Read on every local connect; a choice made while it loads wins.
+   */
+  restoreIcons = async (): Promise<void> => {
+    const before = this.icons;
+    const disabledBefore = this.iconsDisabled;
+    let value: unknown;
+    try {
+      ({ value } = await this.localApi.request('uiState.get', { key: ICONS_KEY }));
+    } catch {
+      // Unread, nothing is kept yet (that could overwrite the stored choices); the next connect tries again.
+      return;
+    }
+    const stored = value && typeof value === 'object' ? value : {};
+    const toggled = this.iconsDisabled !== disabledBefore;
+    if (!toggled) this.iconsDisabled = 'disabled' in stored && stored.disabled === true;
+    const storedIcons =
+      'icons' in stored && stored.icons && typeof stored.icons === 'object'
+        ? Object.entries(stored.icons).filter(([, icon]) => MACHINE_ICON_IDS.includes(icon))
+        : [];
+    const now = this.icons;
+    const changed = Object.entries(now).filter(([id, icon]) => before[id] !== icon);
+    const next: Record<string, MachineIconId> = { ...now, ...Object.fromEntries(storedIcons) };
+    Object.assign(next, Object.fromEntries(changed));
+    // Forgotten meanwhile (the machine was removed).
+    for (const id of Object.keys(before)) if (!Object.hasOwn(now, id)) delete next[id];
+    this.icons = next;
+    this.iconsRestored = true;
+    // A choice made meanwhile was saved without the stored ones: save them together.
+    if (!this.keepNewIcons() && (changed.length > 0 || toggled)) this.saveIcons();
+  };
+
+  /**
+   * Keeps the defaults just given (once the stored icons are read), so they
+   * never move; true when it saved.
+   */
+  private keepNewIcons = (): boolean => {
+    if (!this.iconsRestored) return false;
+    const given = [...this.newIcons].filter(([id]) => id !== LOCAL_FALLBACK_ID);
+    if (given.length === 0) return false;
+    this.icons = { ...this.icons, ...Object.fromEntries(given) };
+    this.saveIcons();
+    return true;
+  };
+
+  setIcon = (id: string, icon: MachineIconId): void => {
+    this.icons = { ...this.icons, [id]: icon };
+    this.saveIcons();
+  };
+
+  setIconsDisabled = (disabled: boolean): void => {
+    this.iconsDisabled = disabled;
+    this.saveIcons();
+  };
+
+  private saveIcons = (): void => {
+    const value = { disabled: this.iconsDisabled, icons: this.icons };
+    quietly(this.localApi.request('uiState.set', { key: ICONS_KEY, value }));
   };
 
   /** Loads which machine groups are collapsed (none when unknown). */
@@ -470,6 +590,7 @@ export class MachinesState {
       }
       this.localEntry.status = 'on';
     }
+    this.keepNewIcons();
     // Not awaited: the list must not wait for it; entries pick the versions up when it lands.
     void this.restoreVersions();
     try {
@@ -495,11 +616,13 @@ export class MachinesState {
       if (reopen || (!known && this.pairing === 0)) this.connectEntry(entry.id);
       else if (moved) this.connectEntry(entry.id);
     }
+    this.keepNewIcons();
   };
 
   private applyOne = (m: PairedMachine): void => {
     const entry = this.ensure(m);
     if (this.update(entry, m)) this.connectEntry(entry.id);
+    this.keepNewIcons();
   };
 
   /** Creates the entry for `m` when missing (no connection yet). */
@@ -509,6 +632,7 @@ export class MachinesState {
     const id = m.id;
     const client = this.makeClient({
       acceptProtocol: acceptsRemoteProtocol,
+      dropGraceMs: LINK_DROP_GRACE_MS,
       onClose: (code) => this.onRelayClose(id, code),
       machineName: () => this.paired.find((x) => x.id === id)?.name ?? m.name,
       // Defence in depth (spec §6): the relay pins the certificate, and the
@@ -582,6 +706,12 @@ export class MachinesState {
     this.everOn.delete(id);
     this.rehanded.delete(id);
     this.stopUnlockRetry(id);
+    if (Object.hasOwn(this.icons, id)) {
+      const next = { ...this.icons };
+      delete next[id];
+      this.icons = next;
+      this.saveIcons();
+    }
     if (id in this.versions) {
       delete this.versions[id];
       this.saveVersions();
@@ -608,7 +738,9 @@ export class MachinesState {
     }
     if (code === RELAY_CLOSE.mismatch) return stop('mismatch');
     if (code === RELAY_CLOSE.refused) return stop('refused');
-    if (e) {
+    // A machine that is on stays so until its client says otherwise: at once,
+    // or once the drop outlasts its grace (`LINK_DROP_GRACE_MS`).
+    if (e && e.status !== 'on') {
       e.status =
         code === RELAY_CLOSE.unreachable || this.everOn.has(id) ? 'unreachable' : 'connecting';
     }

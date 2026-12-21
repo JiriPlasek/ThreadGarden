@@ -27,7 +27,11 @@ describe('the composer on the phone', () => {
     await waitFor(() => expect(server.calls('chat.interrupt')).toHaveLength(1));
     pushStatus(server, 2, 'idle');
     await waitFor(() => expect(box().value).toBe(''));
-    expect(server.calls('chat.send')[0]!.params).toEqual({ sessionId: SID, text: '/goal clear' });
+    expect(server.calls('chat.send')[0]!.params).toEqual({
+      messageId: expect.any(String),
+      sessionId: SID,
+      text: '/goal clear',
+    });
   });
 
   it('browses sent messages with a hardware keyboard until the recalled text is edited', async () => {
@@ -110,7 +114,11 @@ describe('the composer on the phone', () => {
     expect(server.calls('chat.send')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() =>
-      expect(server.calls('chat.send')[0]?.params).toEqual({ sessionId, text: '/compact' }),
+      expect(server.calls('chat.send')[0]?.params).toEqual({
+        messageId: expect.any(String),
+        sessionId,
+        text: '/compact',
+      }),
     );
   });
 });

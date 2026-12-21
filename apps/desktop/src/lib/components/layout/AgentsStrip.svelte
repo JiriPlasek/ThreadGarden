@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import CircleStopIcon from '@lucide/svelte/icons/circle-stop';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
@@ -92,9 +93,10 @@
             <!-- The title gives way first; the names keep their capped widths. -->
             <span class="min-w-0 truncate">{agent.title}</span>
             {#if multi}
-              <span class="bg-muted max-w-20 shrink-0 truncate rounded px-1 text-[0.6875rem]"
-                >{machineNameOf(machines, agent.machineId)}</span
-              >
+              <MachineIcon
+                machineId={agent.machineId}
+                badgeClass="bg-muted max-w-20 shrink-0 truncate rounded px-1 text-[0.6875rem]"
+              />
             {/if}
             <span class="text-muted-foreground max-w-24 shrink-0 truncate">{project}</span>
             {#if running > 0}

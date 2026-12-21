@@ -211,6 +211,14 @@ describe.skipIf(process.platform === 'win32')('signing the Android APK', () => {
     60_000,
   );
 
+  it.skipIf(!canSign)("an APK without dictation's engine is named as such", async () => {
+    // The build succeeds without it, and dictation then says it isn't included.
+    await apk(library(16384));
+    const without = run({}, ['--check-engine', join(dir, 'in.apk')]);
+    expect(without.output).toContain('in.apk lacks libwhisper_cli.so');
+    expect(without.status).toBe(1);
+  });
+
   it.skipIf(!canSign)(
     'a signing failure says which value is wrong, never what it is',
     async () => {

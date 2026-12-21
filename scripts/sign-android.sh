@@ -24,6 +24,7 @@
 # or ANDROID_NDK_HOME), else readelf.
 #
 #   scripts/sign-android.sh --check-alignment <apk>   (only the alignment)
+#   scripts/sign-android.sh --check-engine <apk>      (only that dictation's engine is in it)
 set -euo pipefail
 
 # Fails unless every lib/**/*.so in APK $1 has all its LOAD segments aligned to at least 16 KB.
@@ -54,6 +55,19 @@ check_alignment() {
   return "$bad"
 }
 
+# Fails unless APK $1 has the dictation engine (scripts/fetch-whisper-sidecar.mjs), its
+# libraries and at least one CPU variant: without them the build succeeds all the same.
+check_engine() {
+  local apk=$1 list pattern
+  list=$(unzip -Z1 "$apk" 'lib/*' 2>/dev/null || true)
+  for pattern in libwhisper_cli.so libwhisper.so libggml.so libggml-base.so 'libggml-cpu-.*\.so' 'libc[+][+]_shared.so'; do
+    if ! grep -qE "^lib/[^/]+/$pattern\$" <<< "$list"; then
+      echo "::error::$(basename "$apk") lacks $pattern: run scripts/fetch-whisper-sidecar.mjs for the phone before building."
+      return 1
+    fi
+  done
+}
+
 check_only=false
 if [ $# -eq 1 ] && [ "$1" = "--check" ]; then
   check_only=true
@@ -61,8 +75,12 @@ elif [ $# -eq 2 ] && [ "$1" = "--check-alignment" ]; then
   check_alignment "$2"
   echo "Every native library is aligned to 16 KB."
   exit 0
+elif [ $# -eq 2 ] && [ "$1" = "--check-engine" ]; then
+  check_engine "$2"
+  echo "The dictation engine is there."
+  exit 0
 elif [ $# -ne 2 ]; then
-  echo "Usage: $0 <unsigned.apk> <signed.apk> | --check | --check-alignment <apk>" >&2
+  echo "Usage: $0 <unsigned.apk> <signed.apk> | --check | --check-alignment <apk> | --check-engine <apk>" >&2
   exit 2
 fi
 

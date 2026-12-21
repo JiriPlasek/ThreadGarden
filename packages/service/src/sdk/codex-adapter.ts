@@ -296,6 +296,8 @@ export class CodexSession implements AgentSession {
       this.record.threadId ? 'thread/resume' : 'thread/start',
       {
         ...(this.record.threadId ? { threadId: this.record.threadId } : {}),
+        // Make the same question form available outside Plan mode, including on resume.
+        config: { 'features.default_mode_request_user_input': true },
         // Codex persists dynamic tools at thread/start and restores them on resume.
         // Register even before opt-in. The manager checks the current folder setting per call.
         ...(!this.record.threadId && processTools ? { dynamicTools: CODEX_PROCESS_TOOLS } : {}),

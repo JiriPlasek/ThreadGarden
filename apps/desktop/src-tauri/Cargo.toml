@@ -1,6 +1,6 @@
 [package]
 name = "threadgarden"
-version = "0.20.0"
+version = "0.20.1"
 description = "Threadgarden desktop shell"
 edition = "2024"
 rust-version = "1.90"
@@ -30,7 +30,6 @@ tauri-plugin-autostart = "2.7.0"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-base64 = "0.22"
 png = "0.18"
 tempfile = "3"
 # Plain (non-verbatim) Windows paths for the Node sidecar (see `service::release_target`).
@@ -40,19 +39,25 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # Default `v1` feature: Windows Credential Manager, macOS Keychain, and on Linux
 # the Secret Service over D-Bus via pure-Rust zbus (no libsecret/libdbus needed).
 keyring = "4.2"
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+# Dictation, on the desktop and the phone (and `tokio` and `base64` for the desktop's own parts).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+base64 = "0.22"
 tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
 # The model download streams with `Response::chunk()`; it installs rustls's ring provider itself.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 sha2 = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tokio-tungstenite = "0.30"
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 # The phone: its own core in the service's place, and JNI to the Kotlin
 # foreground service that keeps it running (jni as Tauri's own).
 [target.'cfg(target_os = "android")'.dependencies]
 threadgarden-core = { path = "core" }
 jni = "0.21"
+# Mozilla's roots for the model download: rustls's platform verifier needs a Kotlin part on Android.
+webpki-root-certs = "1"
 
 # Multi-webview mode changes the main view and its drag-and-drop events.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

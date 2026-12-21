@@ -3,6 +3,7 @@
   import { Button } from '#lib/components/ui/button/index.js';
   import { listMicrophones, openMicrophone } from '#lib/components/composer/recording.js';
   import { fieldClass, panelHeadingClass } from '#lib/settings/classes.js';
+  import { isPhone } from '#lib/native.js';
   import { voiceLanguages } from '#lib/voice.svelte.js';
 
   /**
@@ -148,6 +149,13 @@
   };
 </script>
 
+<!-- On the phone, leaving the app ends the test (the dialog asking for the microphone, before it, doesn't). -->
+<svelte:document
+  onvisibilitychange={() => {
+    if (isPhone && document.hidden && stopTest) stop();
+  }}
+/>
+
 <section class="grid gap-4" aria-labelledby="settings-voice">
   <h3 id="settings-voice" class={panelHeadingClass}>Voice</h3>
 
@@ -168,7 +176,7 @@
       {/if}
     </select>
     <p id="settings-microphone-hint" class="text-muted-foreground text-xs">
-      What dictation records from on this computer.{locked
+      What dictation records from on this {isPhone ? 'phone' : 'computer'}.{locked
         ? ' Names show after a test lets Threadgarden use the microphone.'
         : ''}
     </p>

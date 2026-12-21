@@ -319,17 +319,13 @@
       : null,
   );
 
-  // Predictions are never drafts until accepted; typing or attaching anything dismisses them.
-  // A recalled message only borrows the box: browsing back to empty shows the prediction again.
-  $effect(() => {
-    if (suggestion && (text || images.length > 0) && recallIndex < 0) onDismissSuggestion?.();
-  });
+  // Predictions are never drafts until accepted. Anything in the box only hides one: erasing
+  // it shows the prediction again. Escape dismisses it, and sending anything answers it.
 
   /** The prediction becomes the draft, through the editor (one undo step, saved as typed). */
   const acceptSuggestion = async (): Promise<void> => {
     const value = visibleSuggestion;
     if (!value) return;
-    onDismissSuggestion?.();
     await replaceSelection(0, text.length, value.text);
     editorElement?.focus();
     editor?.select(text.length);
@@ -603,7 +599,6 @@
     if (typed) {
       voiceError = null;
       notice = null;
-      onDismissSuggestion?.();
     }
     saveDraft();
     updatePicker();
@@ -923,13 +918,11 @@
     if ((!value && images.length === 0) || sending || dictating || disabled) return;
     sending = true;
     submitting = true;
-    // The prediction stayed while a recalled message borrowed the box; sending it answers instead.
-    const recalledMessage = recallIndex >= 0;
     const forKey = commandKey;
     const draft = text;
     try {
       if (commandMode && onCommand) {
-        if ((await runCommand(onCommand)) && recalledMessage) onDismissSuggestion?.();
+        if (await runCommand(onCommand)) onDismissSuggestion?.();
         return;
       }
       const clearGoal = clearsGoal && send === onSubmit ? onClearGoal : undefined;
@@ -971,7 +964,7 @@
       }
       if (sent) {
         stopRecalling();
-        if (recalledMessage) onDismissSuggestion?.();
+        onDismissSuggestion?.();
         // Text typed while the message was on its way stays in the box.
         if (text === sentText && (!clearGoal || clearingText !== null)) {
           text = '';
@@ -1499,7 +1492,8 @@
   {/if}
 
   <!-- Narrow (a group at its 280 px minimum): labels give way to icons, Send stays in. -->
-  <div class="@container flex items-center gap-1 px-2 pb-1.5">
+  <!-- On the phone, what dictation says gets a line of its own above the buttons. -->
+  <div class="@container flex items-center gap-1 px-2 pb-1.5 has-data-dictation-line:flex-wrap">
     <ActionTooltip
       label="Attach images (or paste / drop them)"
       combos={shortcut('composer-paste').combos}

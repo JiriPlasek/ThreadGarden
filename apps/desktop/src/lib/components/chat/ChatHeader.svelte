@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import { untrack } from 'svelte';
   import ProviderIcon from '#lib/components/layout/ProviderIcon.svelte';
   import { AGENT_SWITCH_CAPABILITY, PERMISSION_MODE_OPTIONS } from '@threadgarden/protocol';
@@ -833,10 +834,12 @@
         {summary?.title ?? 'Loading…'}
       </h1>
       {#if machineName}
-        <span
-          class="bg-muted text-muted-foreground max-w-[min(10rem,20%)] shrink-0 truncate rounded px-1.5 text-xs leading-5"
-          title="Runs on {machineName}">{machineName}</span
-        >
+        <MachineIcon
+          {machineId}
+          class="text-muted-foreground size-4"
+          badgeClass="bg-muted text-muted-foreground max-w-[min(10rem,20%)] shrink-0 truncate rounded px-1.5 text-xs leading-5"
+          title="Runs on {machineName}"
+        />
       {/if}
       {#if project && summary}
         <span

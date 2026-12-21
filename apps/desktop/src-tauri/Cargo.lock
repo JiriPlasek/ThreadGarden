@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "threadgarden"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4791,12 +4791,13 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "webkit2gtk",
+ "webpki-root-certs",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "threadgarden-core"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",

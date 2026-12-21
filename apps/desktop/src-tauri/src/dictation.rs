@@ -1,5 +1,6 @@
-//! Local dictation. Only the desktop process selects the executable and model.
+//! Local dictation, on the desktop and the phone. Only the shell selects the executable and model.
 //! Pipe audio directly to whisper.cpp so recordings never need a temporary file.
+use base64::Engine as _;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::io::Write;
@@ -23,6 +24,7 @@ const ENGINE_FILE: &str = if cfg!(windows) {
 /// Where the engine and the downloaded model live.
 pub struct Locations {
     /// The app's bundled resources. `None` in dev builds, which carry no bundle.
+    /// On Android its native library folder, the only one an app may execute a file from.
     pub resource_dir: Option<PathBuf>,
     pub models_dir: PathBuf,
 }
@@ -36,6 +38,9 @@ pub enum Status {
 }
 
 pub fn locations(app: &tauri::AppHandle) -> Result<Locations, String> {
+    #[cfg(target_os = "android")]
+    let resource_dir = Some(crate::android::shell::native_library_dir()?);
+    #[cfg(not(target_os = "android"))]
     let resource_dir = if cfg!(debug_assertions) {
         None
     } else {
@@ -53,6 +58,16 @@ pub fn locations(app: &tauri::AppHandle) -> Result<Locations, String> {
     })
 }
 
+/// The engine in the app's own folder. Android unpacks only `lib*.so` files, so it has such a
+/// name there (scripts/fetch-whisper-sidecar.mjs).
+fn bundled_engine(dir: &Path, android: bool) -> PathBuf {
+    if android {
+        dir.join("libwhisper_cli.so")
+    } else {
+        dir.join("whisper").join(ENGINE_FILE)
+    }
+}
+
 fn find_engine(
     env_cli: Option<OsString>,
     resource_dir: Option<&Path>,
@@ -63,7 +78,7 @@ fn find_engine(
         return Some(file);
     }
     if let Some(file) = resource_dir
-        .map(|dir| dir.join("whisper").join(ENGINE_FILE))
+        .map(|dir| bundled_engine(dir, cfg!(target_os = "android")))
         .filter(usable)
     {
         return Some(file);
@@ -121,7 +136,9 @@ fn lookup(loc: &Locations) -> (Option<PathBuf>, Option<PathBuf>) {
 
 pub fn status(loc: &Locations) -> Status {
     let (engine, model) = lookup(loc);
-    status_for(engine, model, !cfg!(debug_assertions))
+    // Every phone build carries the engine: there is no PATH to put one on.
+    let bundled = !cfg!(debug_assertions) || cfg!(target_os = "android");
+    status_for(engine, model, bundled)
 }
 
 /// The spoken language whisper.cpp is told: a code it knows (`cs`, `haw`), or `auto` to detect it.
@@ -138,6 +155,19 @@ pub fn language(code: Option<&str>) -> Result<&str, String> {
         }
         Some(_) => Err("Unknown dictation language.".into()),
     }
+}
+
+/// The recording in a `transcribe_audio` call: the raw body, or base64 in `audio` on Android,
+/// where Tauri can't read a request's body and sends every call as JSON.
+pub fn audio(body: &tauri::ipc::InvokeBody) -> Result<Vec<u8>, String> {
+    let pcm = match body {
+        tauri::ipc::InvokeBody::Raw(pcm) => Some(pcm.clone()),
+        tauri::ipc::InvokeBody::Json(json) => json
+            .get("audio")
+            .and_then(|audio| audio.as_str())
+            .and_then(|audio| base64::engine::general_purpose::STANDARD.decode(audio).ok()),
+    };
+    pcm.ok_or_else(|| "Expected microphone audio".into())
 }
 
 fn command(engine: PathBuf, model: PathBuf, language: &str) -> Command {
@@ -252,6 +282,27 @@ mod tests {
             path_of(&t.path().join("bin")),
         );
         assert_eq!(found, Some(bundled));
+    }
+
+    #[test]
+    fn android_engine_has_a_library_name() {
+        let dir = Path::new("lib");
+        assert_eq!(bundled_engine(dir, true), dir.join("libwhisper_cli.so"));
+        assert_eq!(bundled_engine(dir, false), dir.join("whisper").join(ENGINE));
+    }
+
+    #[test]
+    fn audio_comes_raw_or_as_base64() {
+        use tauri::ipc::InvokeBody;
+        let json = |v: serde_json::Value| audio(&InvokeBody::Json(v));
+        assert_eq!(audio(&InvokeBody::Raw(vec![1, 2])), Ok(vec![1, 2]));
+        assert_eq!(
+            json(serde_json::json!({"audio": "AAH/"})),
+            Ok(vec![0, 1, 255])
+        );
+        assert!(json(serde_json::json!({"audio": "not base64!"})).is_err());
+        assert!(json(serde_json::json!({"audio": [0, 1]})).is_err());
+        assert!(json(serde_json::json!({})).is_err());
     }
 
     #[test]

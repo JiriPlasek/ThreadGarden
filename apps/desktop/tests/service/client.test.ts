@@ -1,7 +1,8 @@
 import { PROTOCOL_VERSION, type ChatItem, type ChatSummary } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RequestError, ServiceClient } from '../../src/lib/service/client';
-import { ChatsState } from '../../src/lib/state/chats.svelte';
+import { ChatsState, SEND_RETRY_MS } from '../../src/lib/state/chats.svelte';
+import { awayAware } from '../../src/lib/state/scope';
 import { FakeServer, RpcFail } from './fake-ws';
 
 const summary = (sessionId: string): ChatSummary => ({
@@ -361,6 +362,115 @@ describe('ServiceClient', () => {
     c.close();
   });
 
+  it('dropGraceMs: a drop that reconnects within the grace never leaves open, and resyncs', async () => {
+    const c = new ServiceClient({ WebSocketImpl: server.Impl, dropGraceMs: 5_000 });
+    const statuses: string[] = [];
+    const reconnects = vi.fn();
+    c.onStatus((s) => statuses.push(s));
+    c.onReconnect(reconnects);
+    const p = c.connect('ws://127.0.0.1:1', 'tok');
+    await vi.advanceTimersByTimeAsync(0);
+    await p;
+    statuses.length = 0;
+    server.drop(4502);
+    // Down for now: still open to its listeners, but nothing can be asked.
+    expect(c.status).toBe('open');
+    await expect(c.request('projects.list', {})).rejects.toMatchObject({ code: 'DISCONNECTED' });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(statuses).toEqual([]);
+    expect(reconnects).toHaveBeenCalledOnce();
+    server.handlers['projects.list'] = () => [];
+    await expect(c.request('projects.list', {})).resolves.toEqual([]);
+    // The grace that began at the drop has no effect once it is back.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(statuses).toEqual([]);
+    c.close();
+  });
+
+  it('dropGraceMs: a drop that outlasts the grace reports reconnecting at its end', async () => {
+    const c = new ServiceClient({ WebSocketImpl: server.Impl, dropGraceMs: 5_000 });
+    const statuses: string[] = [];
+    c.onStatus((s) => statuses.push(s));
+    const p = c.connect('ws://127.0.0.1:1', 'tok');
+    await vi.advanceTimersByTimeAsync(0);
+    await p;
+    statuses.length = 0;
+    server.refuse = true;
+    server.drop(4502);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(statuses).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(statuses).toEqual(['reconnecting']);
+    server.refuse = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statuses).toEqual(['reconnecting', 'open']);
+    // close() during a grace ends it at once.
+    statuses.length = 0;
+    server.drop(4502);
+    c.close();
+    expect(statuses).toEqual(['closed']);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(statuses).toEqual(['closed']);
+  });
+
+  it('a send whose answer a drop lost is asked again with its id once back: it goes once', async () => {
+    const chats = new ChatsState();
+    chats.init(client, { schedule: (cb) => queueMicrotask(cb) });
+    await connected();
+    server.silent.add('chat.send');
+    const sent = chats.send('s1', 'hello');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.calls('chat.send')).toHaveLength(1);
+    // It arrived, but the link dropped before the answer came back.
+    server.silent.delete('chat.send');
+    server.handlers['chat.send'] = () => ({ queued: true });
+    server.drop();
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(sent).resolves.toBe(true);
+    const [first, again] = server.calls('chat.send').map((c) => c.params as { messageId?: string });
+    expect(first!.messageId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(again).toEqual(first);
+  });
+
+  it('a send that timed out is asked again with the same id', async () => {
+    const chats = new ChatsState();
+    chats.init(client, { schedule: (cb) => queueMicrotask(cb) });
+    await connected();
+    server.silent.add('chat.send');
+    const sent = chats.send('s1', 'hello');
+    await vi.advanceTimersByTimeAsync(29_000);
+    server.silent.delete('chat.send');
+    server.handlers['chat.send'] = () => ({ queued: false });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(sent).resolves.toBe(false);
+    const ids = server.calls('chat.send').map((c) => (c.params as { messageId: string }).messageId);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(1);
+  });
+
+  it('a send gives up with the error while the service stays gone, and other errors are not retried', async () => {
+    const chats = new ChatsState();
+    chats.init(client, { schedule: (cb) => queueMicrotask(cb) });
+    await connected();
+    server.silent.add('chat.send');
+    const sent = chats.send('s1', 'hello');
+    const failed = expect(sent).rejects.toMatchObject({ code: 'DISCONNECTED' });
+    await vi.advanceTimersByTimeAsync(0);
+    server.refuse = true;
+    server.drop();
+    await vi.advanceTimersByTimeAsync(SEND_RETRY_MS);
+    await failed;
+    expect(server.calls('chat.send')).toHaveLength(1);
+    server.refuse = false;
+    server.silent.delete('chat.send');
+    await vi.advanceTimersByTimeAsync(5_000);
+    server.handlers['chat.send'] = () => {
+      throw new RpcFail('RESUME_BLOCKED');
+    };
+    await expect(chats.send('s1', 'again')).rejects.toMatchObject({ code: 'RESUME_BLOCKED' });
+    expect(server.calls('chat.send')).toHaveLength(2);
+  });
+
   it('acceptHello false closes before open: no open listeners, no retry', async () => {
     const statuses: string[] = [];
     const opened = vi.fn();
@@ -377,5 +487,104 @@ describe('ServiceClient', () => {
     const sockets = server.sockets.length;
     await vi.advanceTimersByTimeAsync(20_000);
     expect(server.sockets).toHaveLength(sockets);
+  });
+});
+
+// A link within its drop grace still reads `open`, but asks nothing: a send
+// refused then never left, and must not wait as one whose answer was lost.
+describe('sends during a drop grace', () => {
+  let graced: ServiceClient;
+  beforeEach(async () => {
+    graced = new ServiceClient({ WebSocketImpl: server.Impl, dropGraceMs: 5_000 });
+    const p = graced.connect('ws://127.0.0.1:1', 'tok');
+    await vi.advanceTimersByTimeAsync(0);
+    await p;
+  });
+  afterEach(() => graced.close());
+
+  it('a send refused before it left goes once the link is back within the grace', async () => {
+    const chats = new ChatsState();
+    chats.init(graced, { schedule: (cb) => queueMicrotask(cb) });
+    server.handlers['chat.send'] = () => ({ queued: false });
+    server.refuse = true;
+    server.drop();
+    expect(graced.status).toBe('open');
+    const sent = chats.send('s1', 'hello');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(server.calls('chat.send')).toHaveLength(0);
+    server.refuse = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(sent).resolves.toBe(false);
+    expect(server.calls('chat.send')).toHaveLength(1);
+  });
+
+  it('a send refused before it left fails when the grace runs out, not after SEND_RETRY_MS', async () => {
+    const chats = new ChatsState();
+    chats.init(graced, { schedule: (cb) => queueMicrotask(cb) });
+    server.refuse = true;
+    server.drop();
+    let error: unknown;
+    chats.send('s1', 'hello').catch((err: unknown) => (error = err));
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(error).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(error).toMatchObject({ code: 'DISCONNECTED' });
+    expect(server.calls('chat.send')).toHaveLength(0);
+  });
+
+  it("a send refused before it left goes to an away machine's queue when the grace runs out", async () => {
+    const copy = { request: vi.fn(async () => ({ queued: false })) };
+    const chats = new ChatsState();
+    chats.init(awayAware(graced, copy as never), { schedule: (cb) => queueMicrotask(cb) });
+    server.refuse = true;
+    server.drop();
+    const sent = chats.send('s1', 'hello');
+    await vi.advanceTimersByTimeAsync(5_100);
+    await expect(sent).resolves.toBe(false);
+    expect(copy.request).toHaveBeenCalledOnce();
+    expect(copy.request).toHaveBeenCalledWith(
+      'chat.send',
+      expect.objectContaining({ sessionId: 's1', text: 'hello' }),
+    );
+    expect(server.calls('chat.send')).toHaveLength(0);
+  });
+
+  it('a send whose answer was lost waits past the grace and goes again with its id once back', async () => {
+    const copy = { request: vi.fn(async () => ({ queued: false })) };
+    const chats = new ChatsState();
+    chats.init(awayAware(graced, copy as never), { schedule: (cb) => queueMicrotask(cb) });
+    server.silent.add('chat.send');
+    const sent = chats.send('s1', 'hello');
+    await vi.advanceTimersByTimeAsync(0);
+    server.refuse = true;
+    server.drop();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(graced.status).toBe('reconnecting');
+    // It may have arrived: never queued again under another id.
+    expect(copy.request).not.toHaveBeenCalled();
+    server.silent.delete('chat.send');
+    server.handlers['chat.send'] = () => ({ queued: true });
+    server.refuse = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(sent).resolves.toBe(true);
+    const ids = server.calls('chat.send').map((c) => (c.params as { messageId: string }).messageId);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(1);
+  });
+
+  it('a send whose answer was lost gives up at once when its link is closed', async () => {
+    const chats = new ChatsState();
+    chats.init(graced, { schedule: (cb) => queueMicrotask(cb) });
+    server.silent.add('chat.send');
+    let error: unknown;
+    chats.send('s1', 'hello').catch((err: unknown) => (error = err));
+    await vi.advanceTimersByTimeAsync(0);
+    server.refuse = true;
+    server.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(error).toBeUndefined();
+    graced.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(error).toMatchObject({ code: 'DISCONNECTED' });
   });
 });

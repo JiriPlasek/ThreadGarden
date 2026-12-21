@@ -8,7 +8,7 @@
   import SquareIcon from '@lucide/svelte/icons/square';
   import XIcon from '@lucide/svelte/icons/x';
   import { onDestroy } from 'svelte';
-  import { dictation } from '#lib/native.js';
+  import { dictation, isPhone } from '#lib/native.js';
   import ActionTooltip from '#lib/components/ActionTooltip.svelte';
   import { voice } from '#lib/voice.svelte.js';
   import { record } from './recording';
@@ -38,6 +38,7 @@
   let status = $state('');
   let elapsed = $state(0);
   let timer: ReturnType<typeof setInterval> | undefined;
+  let leftCheck: ReturnType<typeof setTimeout> | undefined;
   // First use: the offer to download the model, and this pane's own download.
   let offerBytes = $state<number | null>(null);
   let micButton = $state<HTMLButtonElement>();
@@ -47,6 +48,8 @@
 
   const reset = () => {
     clearInterval(timer);
+    clearTimeout(leftCheck);
+    if (finish) dictation.keepScreenOn(false);
     if (session === active) active = undefined;
     session = undefined;
     finish = null;
@@ -60,6 +63,7 @@
 
   const stop = () => {
     clearInterval(timer);
+    if (finish) dictation.keepScreenOn(false);
     finish?.();
     finish = null;
     status = 'Transcribing…';
@@ -91,7 +95,13 @@
         signal,
         (done) => {
           finish = done;
+          dictation.keepScreenOn(true);
           elapsed = 0;
+          // Android's permission dialog may still be closing. Hidden for longer, the app was left.
+          if (document.hidden)
+            leftCheck = setTimeout(() => {
+              if (document.hidden) cancel();
+            }, 1000);
           timer = setInterval(() => {
             if (++elapsed >= 120) stop();
           }, 1000);
@@ -106,11 +116,13 @@
     } catch (error) {
       if (!signal.aborted) {
         onError(
-          error instanceof DOMException
-            ? 'Could not record audio. Check your microphone and its permissions.'
-            : error instanceof Error
-              ? error.message
-              : String(error),
+          error instanceof DOMException && isPhone && error.name === 'NotAllowedError'
+            ? "Allow the microphone for Threadgarden in Android's settings (App info → Permissions), then try again."
+            : error instanceof DOMException
+              ? 'Could not record audio. Check your microphone and its permissions.'
+              : error instanceof Error
+                ? error.message
+                : String(error),
         );
       }
     } finally {
@@ -134,6 +146,12 @@
   const cancelDownload = () => {
     cancelModelDownload();
   };
+
+  // The phone's buttons are finger-wide and leave the text no room beside them.
+  const lineClass = isPhone
+    ? 'order-first flex min-w-0 basis-full items-center gap-1 pl-1.5 *:[[role=status]]:flex-1'
+    : 'contents';
+  const modelLine = $derived(modelDownload.state !== 'idle' || offerBytes !== null);
 
   $effect(() => {
     if (disabled && busy) cancel();
@@ -187,7 +205,9 @@
 
 <svelte:document
   onvisibilitychange={() => {
-    if (document.hidden && busy) cancel();
+    // On the phone only a recording ends: Android's permission dialog hides the
+    // app while the microphone opens, and transcribing needs no microphone.
+    if (document.hidden && busy && (!isPhone || finish)) cancel();
   }}
 />
 
@@ -217,31 +237,38 @@
   </ActionTooltip>
 {/if}
 {#if busy}
-  <span
-    bind:this={indicator}
-    class="text-muted-foreground truncate text-xs tabular-nums"
-    role="status"
-  >
-    {#if finish}Recording {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(
-        2,
-        '0',
-      )}{:else}{status}{/if}
+  <span class={lineClass} data-dictation-line={isPhone || undefined}>
+    <span
+      bind:this={indicator}
+      class="text-muted-foreground truncate text-xs tabular-nums"
+      role="status"
+    >
+      {#if finish}Recording {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(
+          2,
+          '0',
+        )}{:else}{status}{/if}
+    </span>
+    <button
+      type="button"
+      class="hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
+      aria-label="Cancel dictation"
+      title="Cancel dictation (Esc)"
+      onclick={cancel}
+    >
+      <XIcon class="size-4" aria-hidden="true" />
+    </button>
   </span>
-  <button
-    type="button"
-    class="hover:bg-muted flex size-7 shrink-0 items-center justify-center rounded-md"
-    aria-label="Cancel dictation"
-    title="Cancel dictation (Esc)"
-    onclick={cancel}
-  >
-    <XIcon class="size-4" aria-hidden="true" />
-  </button>
 {/if}
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<span class="contents" onkeydown={escapeControls}>
+<span
+  class={modelLine ? lineClass : 'contents'}
+  data-dictation-line={(isPhone && modelLine) || undefined}
+  onkeydown={escapeControls}
+>
   {#if modelDownload.state === 'running'}
     <span class="text-muted-foreground truncate text-xs tabular-nums" role="status">
-      Downloading speech model… {modelDownload.total > 0
+      Downloading speech model…
+      {modelDownload.total > 0
         ? `${mb(modelDownload.received)} / ${mb(modelDownload.total)}`
         : mb(modelDownload.received)} MB
     </span>
@@ -256,11 +283,15 @@
     </button>
   {:else if modelDownload.state === 'ready'}
     <span class="text-muted-foreground truncate text-xs" role="status">
-      Speech model ready. Click the microphone to dictate.
+      {isPhone
+        ? 'Speech model ready. Tap the microphone.'
+        : 'Speech model ready. Click the microphone to dictate.'}
     </span>
   {:else if offerBytes !== null}
     <span class="text-muted-foreground truncate text-xs" role="status">
-      Dictation needs a speech model ({mb(offerBytes)} MB), downloaded once.
+      {isPhone
+        ? `Needs a ${mb(offerBytes)} MB speech model`
+        : `Dictation needs a speech model (${mb(offerBytes)} MB), downloaded once.`}
     </span>
     <button
       type="button"

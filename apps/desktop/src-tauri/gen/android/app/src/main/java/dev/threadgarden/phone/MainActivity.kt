@@ -19,6 +19,7 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     // The core before the webview, so the screens' service_connection finds it.
     CoreBridge.ensureStarted(this)
+    CoreBridge.showing(this)
     // Opening the app connects again after a Disconnect; being made again (a
     // configuration change, the process restored) isn't opening it.
     if (savedInstanceState == null) CoreService.start(this, CoreService.ACTION_CONNECT)
@@ -59,6 +60,7 @@ class MainActivity : TauriActivity() {
 
   override fun onStop() {
     CoreBridge.front(false)
+    CoreBridge.keepScreenOn(false)
     super.onStop()
   }
 

@@ -1,9 +1,9 @@
 <script lang="ts">
+  import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import HistoryIcon from '@lucide/svelte/icons/history';
   import XIcon from '@lucide/svelte/icons/x';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
   import { useApp } from '#lib/state/context.js';
-  import { machineNameOf } from '#lib/state/machines.svelte.js';
   import { parseChatKey } from '#lib/state/refs.js';
   import { cn } from '#lib/utils.js';
   import { chatTitle } from './chat-title';
@@ -53,7 +53,8 @@
           <button
             type="button"
             class={cn(
-              'hover:bg-accent flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center rounded-md px-2 text-left',
+              'hover:bg-accent flex min-h-11 min-w-0 flex-1 justify-center rounded-md px-2 text-left',
+              machines.iconsDisabled ? 'flex-col items-start' : 'items-center gap-2',
               key === tabs.active && 'bg-accent font-medium',
             )}
             aria-current={key === tabs.active ? 'true' : undefined}
@@ -61,9 +62,7 @@
           >
             <span class="w-full truncate text-sm">{titleOf(key)}</span>
             {#if ref && machines.several}
-              <span class="text-muted-foreground text-xs"
-                >{machineNameOf(machines, ref.machineId)}</span
-              >
+              <MachineIcon machineId={ref.machineId} badgeClass="text-muted-foreground text-xs" />
             {/if}
           </button>
           <button

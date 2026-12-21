@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Builds the whisper.cpp engine that release builds bundle as a Tauri resource
- * folder, so desktop dictation works with no setup:
+ * Builds the whisper.cpp engine that release builds bundle (on the desktop as a
+ * Tauri resource folder, on Android among the APK's native libraries), so
+ * dictation works with no setup:
  *
  *   node scripts/fetch-whisper-sidecar.mjs [--target <rust-triple>] [--smoke]
  *
@@ -16,10 +17,16 @@
  * `binaries/whisper.stamp` holds `<tag> <tarball sha256> <target> <flags hash>`;
  * a matching stamp with the executable present means the run is a no-op, so
  * re-runs (and CI cache hits) build nothing. `--target` defaults to the host
- * triple from `rustc -vV`; cross builds are not supported, so it must name the
- * host's own platform.
+ * triple from `rustc -vV`; cross builds are not supported, except for Android, so
+ * it must name the host's own platform.
  *
- * `--smoke` then transcribes whisper.cpp's jfk.wav sample with a small pinned
+ * Android (`aarch64-linux-android`, or `x86_64-linux-android` for an emulator) is
+ * built with the NDK at `NDK_HOME`, with ggml's Android CPU variants, into
+ * `gen/android/app/src/main/jniLibs/<abi>/`: an app may execute a file only from its
+ * native library folder, and Android puts only `lib*.so` files there, so the
+ * executable is named `libwhisper_cli.so`. Its stamp is `binaries/whisper-<abi>.stamp`.
+ *
+ * `--smoke` (not for Android) then transcribes whisper.cpp's jfk.wav sample with a small pinned
  * model from a different working directory, piped through stdin with the app's
  * own flags, and fails unless the transcript
  * mentions "country": that proves the backends load from the executable's
@@ -78,12 +85,32 @@ const TARGETS = {
   'x86_64-pc-windows-msvc': 'win32',
   'aarch64-apple-darwin': 'darwin',
   'x86_64-unknown-linux-gnu': 'linux',
+  'aarch64-linux-android': 'android',
+  'x86_64-linux-android': 'android',
 };
+/** Android triples → the ABI's name, which is also its folder in the APK. */
+const ANDROID_ABIS = {
+  'aarch64-linux-android': 'arm64-v8a',
+  'x86_64-linux-android': 'x86_64',
+};
+/** The app's `minSdk` (gen/android/app/build.gradle.kts). */
+const ANDROID_API = 26;
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_DIR = join(ROOT, 'apps', 'desktop', 'src-tauri', 'binaries');
 const OUT_DIR = join(BIN_DIR, 'whisper');
 const STAMP = join(BIN_DIR, 'whisper.stamp');
+const ANDROID_MAIN = join(
+  ROOT,
+  'apps',
+  'desktop',
+  'src-tauri',
+  'gen',
+  'android',
+  'app',
+  'src',
+  'main',
+);
 
 /** Aborts the run; `main`'s cleanup still runs, then the process exits with 1. */
 const fail = (message) => {
@@ -132,6 +159,23 @@ const download = async (url, dest, sha256) => {
   if (got !== sha256) fail(`checksum mismatch for ${url}: got ${got}, want ${sha256}`);
 };
 
+/** The NDK's folder and version, for Android. */
+const findNdk = async () => {
+  const dir = process.env.NDK_HOME ?? process.env.ANDROID_NDK_HOME;
+  if (!dir) fail('set NDK_HOME to the Android NDK to build for Android');
+  const props = await readFile(join(dir, 'source.properties'), 'utf8').catch(() => '');
+  const version = props.match(/^Pkg\.Revision\s*=\s*(\S+)/m)?.[1];
+  if (!version) fail(`${dir} is not an Android NDK (no source.properties)`);
+  return { dir, version };
+};
+
+/** A file of the NDK's prebuilt LLVM toolchain. */
+const ndkLlvm = async (ndk, ...path) => {
+  const prebuilt = join(ndk.dir, 'toolchains', 'llvm', 'prebuilt');
+  const [host] = await readdir(prebuilt);
+  return join(prebuilt, host, ...path);
+};
+
 /** The CMake configure arguments for a target; they are part of the stamp. */
 const cmakeFlags = (triple) => {
   const flags = [
@@ -142,7 +186,7 @@ const cmakeFlags = (triple) => {
     '-DWHISPER_BUILD_SERVER=OFF',
   ];
   // GGML_BACKEND_DL needs shared libraries; Apple silicon links everything statically.
-  if (triple.startsWith('x86_64')) {
+  if (triple.startsWith('x86_64') || triple in ANDROID_ABIS) {
     flags.push('-DBUILD_SHARED_LIBS=ON', '-DGGML_BACKEND_DL=ON', '-DGGML_CPU_ALL_VARIANTS=ON');
   } else {
     flags.push('-DBUILD_SHARED_LIBS=OFF');
@@ -162,7 +206,20 @@ const cmakeFlags = (triple) => {
       '-DCMAKE_INSTALL_RPATH=@loader_path',
     );
   }
-  if (triple.includes('linux')) {
+  if (triple in ANDROID_ABIS) {
+    flags.push(
+      `-DANDROID_ABI=${ANDROID_ABIS[triple]}`,
+      `-DANDROID_PLATFORM=android-${ANDROID_API}`,
+      // Several libraries share one C++ runtime, so it can't be the static one.
+      '-DANDROID_STL=c++_shared',
+      // Android 15+ phones may use 16 KB memory pages (see src-tauri/build.rs).
+      '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+      // CMake ignores its RPATH settings for Android, so the linker is told directly.
+      ...['EXE', 'SHARED', 'MODULE'].map(
+        (kind) => `-DCMAKE_${kind}_LINKER_FLAGS=-s -Wl,-rpath,$ORIGIN`,
+      ),
+    );
+  } else if (triple.includes('linux')) {
     flags.push('-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON', '-DCMAKE_INSTALL_RPATH=$ORIGIN');
   }
   return flags;
@@ -262,11 +319,121 @@ const checkLinkage = async (platform, folder) => {
   }
 };
 
+/**
+ * Android's `checkLinkage`: every file needs only its neighbours, which it looks for in its
+ * own folder, and Android's own libraries, and loads on phones with 16 KB pages.
+ */
+const checkAndroidLinkage = async (ndk, folder) => {
+  const readelf = await ndkLlvm(ndk, 'bin', 'llvm-readelf');
+  const names = await readdir(folder);
+  const own = new Set(names);
+  const system = new Set(['libc.so', 'libm.so', 'libdl.so', 'liblog.so']);
+  for (const name of names) {
+    const r = spawnSync(readelf, ['-dlW', join(folder, name)], { encoding: 'utf8' });
+    if (r.status !== 0) fail(`llvm-readelf ${name} failed: ${r.stderr ?? r.error}`);
+    for (const [, lib] of r.stdout.matchAll(/\(NEEDED\)\s+Shared library: \[(.+?)\]/g)) {
+      if (!own.has(lib) && !system.has(lib)) fail(`${name} needs ${lib}, which the APK lacks`);
+    }
+    // The NDK's own library needs no neighbour.
+    if (name !== 'libc++_shared.so' && !r.stdout.includes('Library runpath: [$ORIGIN]')) {
+      fail(`${name} does not look for its libraries in its own folder`);
+    }
+    for (const [line] of r.stdout.matchAll(/^\s*LOAD\s.*$/gm)) {
+      if (Number(line.trim().split(/\s+/).at(-1)) < 0x4000) {
+        fail(`${name} is not aligned for 16 KB memory pages: ${line.trim()}`);
+      }
+    }
+  }
+};
+
+/** Builds the engine for Android into the APK's native libraries; see the top of the file. */
+const buildAndroid = async (triple) => {
+  const abi = ANDROID_ABIS[triple];
+  const ndk = await findNdk();
+  const outDir = join(ANDROID_MAIN, 'jniLibs', abi);
+  const stampFile = join(BIN_DIR, `whisper-${abi}.stamp`);
+  // Checked in nowhere: the MIT license asks for its notice to ship with the binary.
+  const license = join(ANDROID_MAIN, 'assets', 'licenses', 'whisper.cpp.txt');
+  const flags = cmakeFlags(triple);
+  const flagsHash = createHash('sha256').update(flags.join(' ')).digest('hex').slice(0, 12);
+  const stamp = `${WHISPER_TAG} ${TARBALL_SHA256} ${triple} ndk-${ndk.version} ${flagsHash}`;
+  const isEngineFile = (name) => isBackendLib(name) || name === 'libc++_shared.so';
+
+  if (
+    existsSync(join(outDir, 'libwhisper_cli.so')) &&
+    existsSync(license) &&
+    existsSync(stampFile) &&
+    (await readFile(stampFile, 'utf8')).trim() === stamp
+  ) {
+    console.log(`fetch-whisper-sidecar: ${outDir} is up to date (${stamp})`);
+    return;
+  }
+
+  const work = await mkdtemp(join(tmpdir(), 'threadgarden-whisper-'));
+  try {
+    const tarball = join(work, 'whisper.tar.gz');
+    console.log(`fetch-whisper-sidecar: downloading ${TARBALL_URL}`);
+    await download(TARBALL_URL, tarball, TARBALL_SHA256);
+    run(tarCommand(), ['-xf', tarball, '-C', work]);
+    const src = join(work, SRC_DIR);
+    const build = join(work, 'build');
+    console.log(`fetch-whisper-sidecar: building ${WHISPER_TAG} for ${triple}`);
+    run('cmake', [
+      '-S',
+      src,
+      '-B',
+      build,
+      `-DCMAKE_TOOLCHAIN_FILE=${join(ndk.dir, 'build', 'cmake', 'android.toolchain.cmake')}`,
+      ...flags,
+    ]);
+    run('cmake', [
+      '--build',
+      build,
+      '--target',
+      'whisper-cli',
+      '--parallel',
+      String(availableParallelism()),
+    ]);
+
+    const staging = join(work, 'out');
+    await mkdir(staging);
+    const files = await walk(join(build, 'bin'));
+    const cli = files.find((f) => basename(f) === 'whisper-cli');
+    if (!cli) fail('whisper-cli was not built');
+    await copyFile(cli, join(staging, 'libwhisper_cli.so'));
+    const libs = files.filter((f) => isBackendLib(basename(f)));
+    if (!libs.some((f) => basename(f).startsWith('libggml-cpu-'))) fail('no CPU variant was built');
+    for (const lib of libs) await copyFile(lib, join(staging, basename(lib)));
+    await copyFile(
+      await ndkLlvm(ndk, 'sysroot', 'usr', 'lib', triple, 'libc++_shared.so'),
+      join(staging, 'libc++_shared.so'),
+    );
+    await checkAndroidLinkage(ndk, staging);
+
+    await mkdir(outDir, { recursive: true });
+    // Only the engine's own files: the Tauri CLI puts the app's library in this folder too.
+    for (const f of await readdir(outDir)) if (isEngineFile(f)) await rm(join(outDir, f));
+    for (const f of await readdir(staging)) await copyFile(join(staging, f), join(outDir, f));
+    await mkdir(dirname(license), { recursive: true });
+    await copyFile(join(src, 'LICENSE'), license);
+    await mkdir(BIN_DIR, { recursive: true });
+    await writeFile(stampFile, `${stamp}\n`);
+    console.log(`fetch-whisper-sidecar: wrote ${outDir} (${libs.length} libraries)`);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+};
+
 const main = async () => {
   const triple = argValue('target') ?? hostTriple();
   const platform = TARGETS[triple];
   if (!platform) fail(`unsupported target ${triple}; known: ${Object.keys(TARGETS).join(', ')}`);
   const smoke = argv.includes('--smoke');
+  if (platform === 'android') {
+    if (smoke) fail('--smoke cannot run an Android build on this machine');
+    await buildAndroid(triple);
+    return;
+  }
 
   const exeName = platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
   const exe = join(OUT_DIR, exeName);

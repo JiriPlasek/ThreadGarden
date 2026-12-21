@@ -73,6 +73,21 @@ fn call_bool(method: &str) -> Result<bool, BridgeError> {
     bridge(|env, class| Ok(env.call_static_method(class, method, "()Z", &[])?.z()?))
 }
 
+/// Where Android put the app's native libraries, the dictation engine among them.
+pub fn native_library_dir() -> Result<std::path::PathBuf, String> {
+    bridge(|env, class| {
+        let dir = env
+            .call_static_method(class, "nativeLibraryDir", "()Ljava/lang/String;", &[])?
+            .l()?;
+        if dir.is_null() {
+            return Err(BridgeError);
+        }
+        let dir: String = env.get_string(&JString::from(dir))?.into();
+        Ok(dir.into())
+    })
+    .map_err(|_| "Dictation isn't available: the app's folder is unknown.".into())
+}
+
 fn log(message: &str) {
     let _ = call("log", &[message]);
 }
@@ -407,6 +422,19 @@ pub async fn keep_alive_status() -> Result<KeepAlive, String> {
 #[tauri::command]
 pub async fn request_battery_exemption() -> Result<(), String> {
     blocking(|| call("requestBatteryExemption", &[]).map_err(|_| "no-battery-dialog".into())).await
+}
+
+/// While dictation records, the screen stays on: turning off, it would end the recording.
+#[tauri::command]
+pub async fn keep_screen_on(on: bool) -> Result<(), String> {
+    blocking(move || {
+        bridge(|env, class| {
+            env.call_static_method(class, "keepScreenOn", "(Z)V", &[JValue::Bool(on.into())])?;
+            Ok(())
+        })
+        .map_err(|_| "no-activity".into())
+    })
+    .await
 }
 
 /// Disconnect: the same path as the notification's action (the service's
