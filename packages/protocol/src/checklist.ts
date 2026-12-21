@@ -55,8 +55,27 @@ type Fold = {
 
 /** `TaskCreate`'s answer names the id Claude Code gave the task. */
 const CREATED = /^Task #(\S+) created/;
-/** One line of `TaskList`'s answer: `#3 [in_progress] Subject`. */
+/**
+ * One line of `TaskList`'s answer: `#3 [in_progress] Subject (owner) [blocked by #1, #2]`,
+ * the owner and the blockers only when there are some.
+ */
 const LISTED = /^#(\S+) \[([a-z_]+)\] (.*)$/;
+const LISTED_BLOCKERS = / \[blocked by ((?:#[^,\]\s]+)(?:, #[^,\]\s]+)*)\]$/;
+const LISTED_OWNER = / \(([^()]+)\)$/;
+
+/** A listed task's subject, owner and blockers, parted from the rest of its line. */
+const listedTask = (rest: string): { subject: string; owner?: string; blockedBy: string[] } => {
+  let subject = rest;
+  const blockers = LISTED_BLOCKERS.exec(subject);
+  if (blockers) subject = subject.slice(0, blockers.index);
+  const owner = LISTED_OWNER.exec(subject);
+  if (owner) subject = subject.slice(0, owner.index);
+  return {
+    subject,
+    ...(owner ? { owner: owner[1]! } : {}),
+    blockedBy: blockers ? blockers[1]!.split(', ').map((b) => b.slice(1)) : [],
+  };
+};
 
 const create = (fold: Fold, input: Rec, resultText: string | undefined): void => {
   const taskId = CREATED.exec(resultText ?? '')?.[1];
@@ -116,13 +135,13 @@ const reconcile = (fold: Fold, resultText: string | undefined): void => {
   if (!empty && (listed.length === 0 || listed.some((m) => m === null))) return;
   const next = new Map<string, ChecklistEntry>();
   for (const m of empty ? [] : listed) {
-    const [, taskId, status, subject] = m!;
+    const [, taskId, status, rest] = m!;
     const known = fold.tasks.get(taskId!);
     next.set(
       taskId!,
       known
         ? { ...known, status: status! }
-        : { id: taskId!, subject: subject!, status: status!, blockedBy: [] },
+        : { id: taskId!, status: status!, ...listedTask(rest!) },
     );
   }
   fold.tasks = next;
@@ -130,6 +149,9 @@ const reconcile = (fold: Fold, resultText: string | undefined): void => {
 
 const apply = (fold: Fold, item: ChatItem): void => {
   if (item.kind === 'todo') {
+    // A subagent's TodoWrite is its own list, not the chat's: it would replace the main agent's.
+    // Claude Code's task tools share one list across the session, so those count wherever they run.
+    if (item.parentToolUseId) return;
     fold.todos = item.todos.map((t, i) => ({
       id: String(i + 1),
       subject: t.content,

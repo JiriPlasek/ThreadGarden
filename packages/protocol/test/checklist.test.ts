@@ -111,6 +111,47 @@ describe('foldChecklist', () => {
     expect(foldChecklist(list, [call('TaskList', {}, 'Something else')])).toEqual(list);
   });
 
+  it("parses the owner and blockers out of TaskList's lines", () => {
+    const list = foldChecklist(null, [
+      call(
+        'TaskList',
+        {},
+        [
+          '#1 [in_progress] Write the spec (researcher)',
+          '#2 [pending] Build it (builder) [blocked by #1, #4]',
+          '#3 [pending] Test it [blocked by #2]',
+          '#4 [pending] Ship it',
+        ].join('\n'),
+      ),
+    ]);
+    expect(list?.tasks).toEqual([
+      {
+        id: '1',
+        subject: 'Write the spec',
+        status: 'in_progress',
+        owner: 'researcher',
+        blockedBy: [],
+      },
+      { id: '2', subject: 'Build it', status: 'pending', owner: 'builder', blockedBy: ['1', '4'] },
+      { id: '3', subject: 'Test it', status: 'pending', blockedBy: ['2'] },
+      { id: '4', subject: 'Ship it', status: 'pending', blockedBy: [] },
+    ]);
+  });
+
+  it("leaves the main agent's TodoWrite list alone when a subagent writes its own", () => {
+    const main = todo([{ content: 'Main step', status: 'in_progress' }]);
+    const sub: ChatItem = {
+      kind: 'todo',
+      id: `i${++n}`,
+      todos: [{ content: 'Subagent step', status: 'pending' }],
+      parentToolUseId: 'agent-call',
+    };
+    const list = foldChecklist(null, [main, created('1', 'A'), sub]);
+    expect(list?.todos.map((t) => t.subject)).toEqual(['Main step']);
+    expect(list?.showing).toBe('tasks');
+    expect(foldChecklist(null, [sub])).toBeNull();
+  });
+
   it('keeps TodoWrite lists and shows the tool used last', () => {
     const list = foldChecklist(null, [
       created('1', 'A'),

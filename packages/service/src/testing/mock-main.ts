@@ -12,8 +12,8 @@
  *   task) that reports progress, spawns a nested subagent whose model is
  *   streamed, and completes after about 3 s;
  * - "tasks" makes a plan with Claude Code's task tools (TaskCreate,
- *   TaskUpdate) and works through it over a few seconds, for the checklist
- *   above the composer;
+ *   TaskUpdate) and works through it over a few seconds, for the Tasks
+ *   side panel;
  * - "server" starts a background shell task ("npm run dev") that keeps
  *   running until it is stopped with `chat.stopTask` (or the chat ends);
  * - "limit" reaches the (mock) account's usage limit for `MOCK_LIMIT_MS`

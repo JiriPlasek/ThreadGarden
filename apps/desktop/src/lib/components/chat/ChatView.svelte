@@ -1182,7 +1182,9 @@
       ? {
           text: `Claude Code's to-do tools are off for chats on ${machineName}.`,
           turnOn: async () => {
-            await scope.api.request('settings.set', { claudeTodoTools: true });
+            // This PC's through its settings store, so Settings → Agents shows it on at once.
+            if (scope === app.scopes.local()) await settings.update({ claudeTodoTools: true });
+            else await scope.api.request('settings.set', { claudeTodoTools: true });
           },
         }
       : undefined,

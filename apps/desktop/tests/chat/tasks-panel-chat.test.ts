@@ -114,6 +114,8 @@ describe('the Tasks panel in a chat', () => {
       expect(server.calls('settings.set').at(-1)?.params).toEqual({ claudeTodoTools: true }),
     );
     expect(within(panel()!).getByText(/Turned on/)).toBeTruthy();
+    // Through This PC's settings, so Settings → Agents shows it on without a reload.
+    expect(app.settings.value.claudeTodoTools).toBe(true);
   });
 
   it('offers nothing on a machine that cannot turn them on, or where they are on', async () => {
