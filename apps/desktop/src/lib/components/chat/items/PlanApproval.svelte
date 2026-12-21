@@ -21,8 +21,13 @@
   const requests = actions.requests;
   const plan = $derived(planText(item.input));
 
-  // The feedback typed so far, kept by the chat: a card shown again goes on with it.
-  const kept = untrack(() => requests?.draft(item.requestId, () => ({ feedback: '' })));
+  // The feedback typed so far, kept by the chat while the request waits: a
+  // card shown again goes on with it.
+  const kept = untrack(() =>
+    item.state === 'pending'
+      ? requests?.draft(item.requestId, () => ({ feedback: '' }))
+      : undefined,
+  );
   const own = $state(kept ? null : { feedback: '' });
   const draft = (kept ?? own)!;
   let busy = $state(false);

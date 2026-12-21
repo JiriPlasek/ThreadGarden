@@ -597,9 +597,13 @@ service and the UI; the service validates every request.
   `chat.send` always carries a `messageId`; an answer lost to a drop or a
   timeout is asked again with the same id once the link answers (for up to
   2 minutes, `SEND_RETRY_MS`), so the message goes once and the composer
-  learns that it went. What a waiting request's card holds (chosen options,
-  typed answers, feedback) is kept by the chat's store until it is answered,
-  so a card shown again goes on where the user was. The UI also checks
+  learns that it went. A send refused before it left (the link down within
+  its grace) waits only for the grace: back, it goes to the machine; gone, it
+  goes as any send to a machine that is not connected (its away queue, or an
+  error). What a waiting request's card holds (chosen options, typed answers,
+  feedback) is kept by the chat's store until the request ends, however it
+  ends (a Codex request id can come back after a resume), so a card shown
+  again goes on where the user was. The UI also checks
   that the relayed `hello` names the paired machine's id: another id counts
   as a mismatch, like 4409, and the client stops.
 - **Versions across machines.** The protocol is 16 (v1.4 was 5; 6 added power

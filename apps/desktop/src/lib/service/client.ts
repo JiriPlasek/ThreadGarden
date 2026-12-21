@@ -24,12 +24,17 @@ export type ClientStatus = 'connecting' | 'open' | 'reconnecting' | 'incompatibl
  * TIMEOUT / INCOMPATIBLE / TOO_LARGE.
  */
 export class RequestError extends Error {
+  /** Refused before anything went to the service: it never saw the request. */
+  readonly unsent: boolean;
+
   constructor(
     readonly code: string,
     message: string,
+    o: { unsent?: boolean } = {},
   ) {
     super(message);
     this.name = 'RequestError';
+    this.unsent = o.unsent ?? false;
   }
 }
 
@@ -178,10 +183,15 @@ export class ServiceClient {
     this.setStatus('closed');
   };
 
-  /** Rejects with `DISCONNECTED` while the socket is down (callers retry) and `TIMEOUT` after the request timeout. */
+  /**
+   * Rejects with `DISCONNECTED` while the socket is down (callers retry; `unsent`
+   * when it was down before the request went) and `TIMEOUT` after the request timeout.
+   */
   request = <M extends MethodName>(method: M, params: Params<M>): Promise<Result<M>> => {
     if (!this.ready) {
-      return Promise.reject(new RequestError('DISCONNECTED', 'Not connected to the service'));
+      return Promise.reject(
+        new RequestError('DISCONNECTED', 'Not connected to the service', { unsent: true }),
+      );
     }
     return this.send(method, params) as Promise<Result<M>>;
   };
@@ -234,7 +244,9 @@ export class ServiceClient {
 
   private send = (method: string, params: unknown): Promise<unknown> => {
     const ws = this.ws;
-    if (!ws) return Promise.reject(new RequestError('DISCONNECTED', 'Not connected'));
+    if (!ws) {
+      return Promise.reject(new RequestError('DISCONNECTED', 'Not connected', { unsent: true }));
+    }
     const id = this.nextId++;
     const frame = JSON.stringify({ id, method, params });
     // The service closes the connection on an oversized frame, which would lose
@@ -262,7 +274,7 @@ export class ServiceClient {
       } catch {
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(new RequestError('DISCONNECTED', 'Send failed'));
+        reject(new RequestError('DISCONNECTED', 'Send failed', { unsent: true }));
       }
     });
   };

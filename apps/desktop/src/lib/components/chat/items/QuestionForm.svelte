@@ -37,16 +37,30 @@
     /** Free reply for an input this UI cannot read (sent as `response`). */
     reply: string;
   };
+  const blank = (n: number): QuestionAnswer[] =>
+    Array.from({ length: n }, () => ({ selected: [], other: '' }));
   const fresh = (): Draft => ({
-    answers: (parseQuestions(item.input) ?? []).map(() => ({ selected: [], other: '' })),
+    answers: blank(parseQuestions(item.input)?.length ?? 0),
     reply: '',
   });
-  // Kept by the chat where it can be answered: a card shown again (its machine
-  // back from a drop, say) goes on with what the user chose and typed.
-  const kept = untrack(() => requests?.draft(item.requestId, fresh));
+  // Kept by the chat where it can be answered, while the request waits: a card
+  // shown again (its machine back from a drop, say) goes on with what the user
+  // chose and typed.
+  const kept = untrack(() =>
+    item.state === 'pending' ? requests?.draft(item.requestId, fresh) : undefined,
+  );
   const own = $state(kept ? null : untrack(fresh));
   const draft: Draft = (kept ?? own)!;
-  const answers = draft.answers;
+  const answers = $derived(draft.answers);
+  // A request asked again under its id with other questions, while its card
+  // stays: answers that do not fit them start again (before the form reads them).
+  $effect.pre(() => {
+    const n = questions?.length ?? 0;
+    const fits =
+      draft.answers.length === n &&
+      draft.answers.every((a) => Array.isArray(a?.selected) && typeof a.other === 'string');
+    if (!fits) draft.answers = blank(n);
+  });
   /** Per question, the option under the pointer or keyboard focus (its preview shows). */
   let pointed = $state<(number | null)[]>([]);
 

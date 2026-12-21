@@ -46,10 +46,12 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
-  // Deny with feedback, as far as the user got: kept by the chat, so a card
-  // shown again goes on with it.
+  // Deny with feedback, as far as the user got: kept by the chat while the
+  // request waits, so a card shown again goes on with it.
   const fresh = () => ({ feedbackOpen: false, feedback: '' });
-  const kept = untrack(() => requests?.draft(item.requestId, fresh));
+  const kept = untrack(() =>
+    item.state === 'pending' ? requests?.draft(item.requestId, fresh) : undefined,
+  );
   const own = $state(kept ? null : fresh());
   const draft = (kept ?? own)!;
   let feedbackInput = $state<HTMLInputElement | null>(null);
