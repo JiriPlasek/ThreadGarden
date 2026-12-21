@@ -1313,6 +1313,35 @@ describe('Codex provider', () => {
     ]);
   });
 
+  it('enables interactive questions and returns choices and free text by Codex id', async () => {
+    const h = harness();
+    const session = h.create();
+    const connection = await h.running();
+    expect(connection.calls.find((c) => c.method === 'thread/start')?.params.config).toEqual({
+      'features.default_mode_request_user_input': true,
+    });
+    const questions = [
+      { id: 'view', question: 'Camera?', options: [{ label: 'Follow' }, { label: 'Fixed' }] },
+      { id: 'gpu', question: 'Hardware?', options: null },
+    ];
+    connection.event('item/tool/requestUserInput', { questions }, 70);
+    await vi.waitFor(() => expect(session.status).toBe('needsYou'));
+    expect(session.pendingRequests()[0]).toMatchObject({
+      variant: 'question',
+      input: { questions },
+    });
+    session.respond('codex-70', {
+      decision: 'allow',
+      updatedInput: { answers: { 'Camera?': 'Follow', 'Hardware?': 'Decide later' } },
+    });
+    await vi.waitFor(() =>
+      expect(connection.replies).toContainEqual({
+        id: 70,
+        result: { answers: { view: { answers: ['Follow'] }, gpu: { answers: ['Decide later'] } } },
+      }),
+    );
+  });
+
   it('bridges approval and denial, and cancels pending approvals on interruption', async () => {
     const h = harness();
     const session = h.create();
