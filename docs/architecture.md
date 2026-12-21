@@ -86,6 +86,27 @@ flowchart TB
   to the default. The language reaches the shell in the `X-Dictation-Language`
   header of the raw-body `transcribe_audio` call and becomes `-l`
   (`auto` detects it).
+- **Yap mode** shares the mic lock and speech model with short dictation.
+  A 16 kHz AudioWorklet (`yap-processor.js`) cuts mono PCM at pauses
+  after 20 seconds or at 30 seconds. The webview runs one local transcription
+  at a time, stops if 12 segments are outstanding and drains the tail.
+  The window's YapHost owns the microphone session across tab changes.
+  The minimized bar retains the original machine and folder. New chat can
+  suspend its form without a modal layer; opening New chat again while Yap
+  holds that form restores Yap instead of replacing it. Only a matching mounted composer
+  accepts the result, and minimizing clears the automatic-send selection.
+  Completed text is checkpointed per destination in session storage.
+  Hiding the app, capture failures and the 90-minute limit stop into review.
+  With the `yap` capability, `chat.yap` formats the full transcript on the
+  chosen machine as an isolated tool-free one-shot. It checks Claude routing
+  like titles and keeps Codex account and provider selection. A paired device
+  may request formatting on its host. While formatting, a headless Linux
+  host counts the query as active for idle shutdown. Audio stays on the
+  recording device. The Markdown preview shares the chat
+  renderer. An explicit `chat.yapSave` creates a timestamped Markdown file
+  in the original folder using a create-only write. The phone core itself
+  refuses both methods.
+  Only explicit prompt sends go through the target composer's submit callback.
 - **Dictation on the phone**: the same `dictation.rs`, model and UI, on the
   phone itself. The same script builds the engine with the NDK
   (`--target aarch64-linux-android`) with ggml's Android CPU variants, into

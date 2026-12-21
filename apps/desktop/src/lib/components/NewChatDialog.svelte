@@ -331,6 +331,9 @@
   /** The folder a machine starts with: the one given, else its first project, else its home. */
   const firstFolder = (): string => given ?? projects[0]?.path ?? home ?? '';
 
+  // Keep the original form (including clone selection) behind Yap, without
+  // a second focus trap competing with the editor when Yap is restored.
+  const suspended = $derived(interaction.yap?.form === interaction.newChat);
   let wasOpen = false;
   $effect(() => {
     const open = interaction.newChat.open;
@@ -639,12 +642,13 @@
 </script>
 
 <Dialog.Root
-  open={interaction.newChat.open}
+  open={interaction.newChat.open && !suspended}
   onOpenChange={(open) => {
     if (!open) interaction.closeNewChat();
   }}
 >
   <Dialog.Content
+    {suspended}
     class="max-h-[calc(100dvh-2rem)] gap-4 p-5 sm:max-w-xl"
     onCloseAutoFocus={(e) => {
       if (created) e.preventDefault();
@@ -908,6 +912,11 @@
             {draftKey}
             cwd={composerCwd}
             commandScope={{ cwd: composerCwd }}
+            yapModel={teamOn
+              ? teamSetup.lead === 'codex'
+                ? pickedModel(codexRows, teamSetup.codex)
+                : pickedModel(claudeRows, teamSetup.claude)
+              : selected}
             agentName={agent}
             teamMentions={teamOn}
             teamGoals={teamOn && capabilities.includes(TEAM_GOAL_CAPABILITY)}

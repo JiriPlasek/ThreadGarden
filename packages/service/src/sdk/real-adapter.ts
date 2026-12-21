@@ -268,7 +268,7 @@ export const buildOneShotOptions = (
   cwd: o.cwd,
   pathToClaudeCodeExecutable: o.claudePath,
   env: o.env,
-  model: o.model,
+  ...(o.model === 'default' ? {} : { model: o.model }),
   systemPrompt: o.systemPrompt,
   persistSession: false,
   settingSources: [],

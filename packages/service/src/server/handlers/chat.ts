@@ -162,6 +162,9 @@ export type ChatHandlerDeps = {
   // ── v1.2 C1: chat titles ──
   /** Names the chats Threadgarden starts (provisional title, then a generated one). */
   titles?: ChatTitles;
+  /** Format dictated text separately from chat history. */
+  yap?: (p: Params<'chat.yap'>) => Promise<{ text: string }>;
+  yapSave?: (p: Params<'chat.yapSave'>) => Promise<{ path: string }>;
 };
 
 /** Rough memory weight of an item: its text plus a fixed overhead. */
@@ -1827,6 +1830,33 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       }
     }
     return (cwd === undefined ? undefined : remembered(cwd)) ?? lastCommands ?? [];
+  });
+
+  router.register('chat.yap', async (p) => {
+    if (!deps.yap) throw new ServiceError('UNAVAILABLE', 'Yap mode is unavailable.');
+    if (
+      p.sessionId &&
+      (knownCwd(p.sessionId) !== p.cwd || isCodexSession(p.sessionId) !== isCodexModel(p.model))
+    )
+      throw new ServiceError('INVALID_PARAMS', 'Choose a model and folder from this chat.');
+    if (p.model === 'codex:' || isCodexSession(p.model))
+      throw new ServiceError('INVALID_PARAMS', 'Choose a model.');
+    await requireRunnable(p.model);
+    return deps.yap(p);
+  });
+
+  // Like chat.create, a paired device can select a folder for a new conversation.
+  // Existing sessions stay bound to the exact folder selected when recording began.
+  router.register('chat.yapSave', async (p) => {
+    if (!deps.yapSave) throw new ServiceError('UNAVAILABLE', 'Saving Yap notes is unavailable.');
+    if (
+      p.sessionId &&
+      (knownCwd(p.sessionId) !== p.cwd ||
+        deps.awayTo?.(p.sessionId) ||
+        deps.isMoving?.(p.sessionId))
+    )
+      throw new ServiceError('INVALID_PARAMS', 'The chat is no longer in this folder.');
+    return deps.yapSave(p);
   });
 
   router.register('chat.models', async (p) => {

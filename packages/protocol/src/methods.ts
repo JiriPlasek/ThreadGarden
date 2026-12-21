@@ -134,6 +134,9 @@ const TeamAgentSchema = z.object({
 
 const sessionIdOnly = z.object({ sessionId: z.string() });
 const setValue = z.object({ sessionId: z.string(), value: z.string() });
+export const YAP_CAPABILITY = 'yap';
+export const YAP_TIMEOUT_MS = 180_000;
+
 const lookupScope = z.object({ sessionId: z.string().optional(), cwd: z.string().optional() });
 
 const machineIdOnly = z.object({ machineId: z.string() });
@@ -525,6 +528,30 @@ export const methods = {
         skill: z.string().nullable().optional(),
       }),
     ),
+  ),
+  /** Format a complete local dictation in isolation, without starting a conversation. */
+  'chat.yap': def(
+    z.object({
+      cwd: z.string().min(1),
+      sessionId: z.string().min(1).optional(),
+      model: z.string().trim().min(1).max(256),
+      transcript: z.string().trim().min(1).max(240_000),
+      format: z.enum(['notes', 'prompt']),
+    }),
+    z.object({ text: z.string() }),
+  ),
+  /** Explicitly save reviewed Markdown on the recording's machine. The service chooses the name. */
+  'chat.yapSave': def(
+    z.object({
+      cwd: z.string().min(1).max(4096),
+      sessionId: z.string().min(1).optional(),
+      content: z
+        .string()
+        .min(1)
+        .max(FILE_TEXT_MAX)
+        .refine((text) => !!text.trim() && !text.includes('\0')),
+    }),
+    z.object({ path: FilePathSchema }),
   ),
   'chat.models': def(
     lookupScope,

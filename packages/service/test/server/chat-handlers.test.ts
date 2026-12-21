@@ -1,5 +1,5 @@
 /** The chat.* / auth.* router methods against the real service wiring and a fake adapter. */
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -114,6 +114,128 @@ const ok = async <T = unknown>(method: string, params: unknown): Promise<T> => {
   return r.result as T;
 };
 const code = async (method: string, params: unknown) => (await call(method, params)).error?.code;
+
+it('formats a complete Yap transcript in isolation for a new or existing chat', async () => {
+  const adapter = Object.assign(new FakeAdapter(), { requireCodex: async () => {} });
+  const sessionId = 'codex-00000000-0000-4000-8000-000000000001';
+  addHistory(adapter, sessionId, 1);
+  adapter.oneShotReply = async () => '  Outline  ';
+  await start(adapter);
+  const transcript = 'Opening ' + 'some words '.repeat(7000) + 'last correction';
+  const p = { cwd: dir, model: 'sonnet', transcript, format: 'notes' };
+  expect(await ok('chat.yap', p)).toEqual({ text: 'Outline' });
+  expect(adapter.oneShots[0]).toMatchObject({
+    model: 'sonnet',
+    systemPrompt: expect.stringContaining('notes'),
+    prompt: JSON.stringify({ transcript }),
+  });
+  expect(adapter.oneShots[0]?.systemPrompt).toContain('one descriptive H1');
+  expect(adapter.oneShots[0]?.systemPrompt).toContain('Yap mode');
+  expect(await code('chat.yap', { ...p, sessionId })).toBe('INVALID_PARAMS');
+  expect(await code('chat.yap', { ...p, transcript: ' ' })).toBe('INVALID_PARAMS');
+  expect(await code('chat.yap', { ...p, sessionId: 'missing' })).toBe('INVALID_PARAMS');
+  expect(
+    await ok('chat.yap', { ...p, model: 'codex:chosen', sessionId, format: 'prompt' }),
+  ).toEqual({ text: 'Outline' });
+  expect(adapter.oneShots).toHaveLength(2);
+  expect(adapter.oneShots[1]).toMatchObject({
+    sourceSessionId: sessionId,
+    model: 'codex:chosen',
+    systemPrompt: expect.stringContaining('standalone prompt'),
+  });
+  expect(adapter.oneShots[1]!.sessionId).not.toBe(sessionId);
+  expect(adapter.oneShots[1]!.fast).toBeUndefined();
+});
+
+it('keeps a headless host awake while formatting a paired laptop’s transcript', async () => {
+  const adapter = new FakeAdapter();
+  let finish!: (text: string) => void;
+  const answer = new Promise<string>((resolve) => {
+    finish = resolve;
+  });
+  adapter.oneShotReply = () => answer;
+  const host = await start(adapter, {
+    headless: true,
+    platform: 'linux',
+    host: null,
+    remote: { addresses: ['127.0.0.1'], port: 0 },
+  });
+  const request = host.router.dispatch(
+    {
+      id: nextId++,
+      method: 'chat.yap',
+      params: { cwd: dir, model: 'sonnet', format: 'notes', transcript: 'A thought' },
+    },
+    { clientId: 'laptop', origin: 'remote', deviceId: 'paired' },
+  );
+  try {
+    await eventually(() => adapter.oneShots.length === 1);
+    expect(await ok('power.status', {})).toMatchObject({ busy: true, shutsDownAt: null });
+  } finally {
+    finish('# Notes');
+  }
+  expect(await request).toMatchObject({ result: { text: '# Notes' } });
+  expect(await ok('power.status', {})).toMatchObject({ busy: false });
+});
+
+it('creates reviewed Yap Markdown for a new or existing chat, without overwriting or invoking a model', async () => {
+  const adapter = new FakeAdapter();
+  addHistory(adapter, 'yap-source', 1);
+  const service = await start(adapter, { clock: () => Date.UTC(2026, 11, 21, 14, 33, 22) });
+  const filename = 'yap-2026-12-21T14-33-22.000Z.md';
+  const content = '# Notes\n\n## Next steps\n\n- Review the café design  \n';
+  const existing = { cwd: dir, sessionId: 'yap-source', content };
+  expect(await ok('chat.yapSave', existing)).toEqual({ path: filename });
+  expect(await code('chat.yapSave', { ...existing, content: 'changed' })).toBe('CHANGED_ON_DISK');
+  expect(await readFile(join(dir, filename), 'utf8')).toBe(content);
+  const cwd = join(dir, 'new');
+  await mkdir(cwd);
+  expect(await code('chat.yapSave', { ...existing, cwd })).toBe('INVALID_PARAMS');
+  expect(await code('chat.yapSave', { ...existing, sessionId: 'missing' })).toBe('INVALID_PARAMS');
+  expect(
+    await service.router.dispatch(
+      { id: nextId++, method: 'chat.yapSave', params: { cwd, content } },
+      { clientId: 'phone', origin: 'remote', deviceId: 'paired' },
+    ),
+  ).toMatchObject({ result: { path: filename } });
+  expect(await readFile(join(cwd, filename), 'utf8')).toBe(content);
+  expect(adapter.oneShots).toHaveLength(0);
+});
+
+it('rejects invalid Yap saves and protects Claude configuration through links', async () => {
+  await start(new FakeAdapter());
+  const config = join(dir, 'claude', 'private');
+  await mkdir(config, { recursive: true });
+  const link = join(dir, 'linked');
+  await symlink(config, link, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const cwd of [config, link])
+    expect(await code('chat.yapSave', { cwd, content: 'private' })).toBe('PERMISSION');
+  expect(await readdir(config)).toEqual([]);
+  expect(await code('chat.yapSave', { cwd: 'relative', content: 'notes' })).toBe('INVALID_PARAMS');
+  expect(await code('chat.yapSave', { cwd: dir, content: ' ' })).toBe('INVALID_PARAMS');
+  expect(await code('chat.yapSave', { cwd: join(dir, 'missing'), content: 'notes' })).toBe(
+    'NOT_FOUND',
+  );
+});
+
+it('keeps provider errors private and refuses to bypass Claude routing for Yap', async () => {
+  const adapter = new FakeAdapter();
+  await start(adapter);
+  const p = { cwd: dir, model: 'sonnet', transcript: 'private', format: 'prompt' };
+  adapter.oneShotReply = async () => {
+    throw new Error('private');
+  };
+  const failed = await call('chat.yap', p);
+  expect(failed.error?.code).toBe('YAP_FAILED');
+  expect(failed.error?.message).not.toContain('private');
+  await mkdir(join(dir, '.claude'));
+  await writeFile(
+    join(dir, '.claude', 'settings.json'),
+    JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'custom' } }),
+  );
+  expect(await code('chat.yap', p)).toBe('YAP_ROUTING');
+  expect(adapter.oneShots).toHaveLength(1);
+});
 
 type Opened = { items: ChatItem[]; hasMore: boolean; seq: number; summary: { live: boolean } };
 

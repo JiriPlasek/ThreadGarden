@@ -1695,6 +1695,7 @@ class ScriptedAdapter extends FakeAdapter {
   override async oneShot(o: OneShotOptions): Promise<string> {
     this.oneShots.push(o);
     await new Promise((r) => setTimeout(r, 500));
+    if (o.systemPrompt.startsWith('Yap mode')) return 'Mock output: ' + o.prompt;
     if (o.systemPrompt === TOPIC_SYSTEM_PROMPT) return mockTopics(o.prompt);
     const context = JSON.parse(o.prompt) as { conversation: { role: string; text: string }[] };
     const message = context.conversation.find((m) => m.role === 'user')?.text ?? '';
