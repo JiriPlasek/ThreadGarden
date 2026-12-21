@@ -12,6 +12,13 @@ export const ChatStatusSchema = z.enum([
 ]);
 export type ChatStatus = z.infer<typeof ChatStatusSchema>;
 
+/**
+ * Advertised in `hello` by a service whose `chat.create` with empty text and no
+ * images starts the chat without a first message: the agent is asked nothing
+ * until the user writes in the chat. An older service would send the empty text.
+ */
+export const CHAT_CREATE_EMPTY_CAPABILITY = 'chat-create-empty';
+
 /** A transient prediction of the next user prompt, never part of the transcript. */
 export const PromptSuggestionSchema = z.object({ id: z.string(), text: z.string() });
 export type PromptSuggestion = z.infer<typeof PromptSuggestionSchema>;

@@ -2,6 +2,7 @@
   import type { ImageRef, Project, Result } from '@threadgarden/protocol';
   import {
     sidebarTime,
+    CHAT_CREATE_EMPTY_CAPABILITY,
     PERMISSION_MODE_OPTIONS,
     SMART_TEAM_CAPABILITY,
     TEAM_GOAL_CAPABILITY,
@@ -23,7 +24,9 @@
     teamSetup,
   } from '#lib/components/new-chat/team-setup.svelte.js';
   import {
+    carryDraft,
     errorText,
+    isEmptySend,
     moveDraft,
     noteMissingClaude,
     notStartedText,
@@ -57,10 +60,12 @@
 
   /**
    * Starts a chat (spec §5.4): in any listed project or any folder from the
-   * native picker, with a model and permission mode for the chosen runtime.
-   * The first message is written here, with the full
+   * native picker, with a model, effort and permission mode for the chosen
+   * runtime. The first message is written here, with the full
    * composer (`@` files of the chosen folder, `/` commands, images); its draft
-   * is kept per folder (`new:<cwd>`).
+   * is kept per folder (`new:<cwd>`). Start without a message opens the chat
+   * with nothing sent (a machine with `chat-create-empty`, connected, not a
+   * team): what was typed becomes the chat's draft.
    *
    * With more than one machine, a Machine select comes first (the machines
    * that are on; the selected project's machine, else This PC, by default):
@@ -255,6 +260,16 @@
   /** What the new chat asks for (an older service's `default` row asks for none). */
   const chosenModel = $derived(requestedModel(selected));
   /**
+   * The effort picked; empty means the model's default. Kept between opens
+   * like the model pick (on the same machine); a model without it shows and
+   * sends its default.
+   */
+  let effort = $state('');
+  const effortLevels = $derived(
+    runtimeRows.find((m) => m.value === selected)?.supportedEffortLevels ?? [],
+  );
+  const chosenEffort = $derived(effortLevels.includes(effort) ? effort : '');
+  /**
    * Claude + Codex (spec 2026-12-16): offered with the team setting on, a
    * machine that can start a team and Codex there. Kept between opens like
    * the runtime. A machine that drops off keeps the choice shown, and sending
@@ -286,6 +301,7 @@
   const chooseRuntime = (id: Runtime): void => {
     runtime = id;
     model = '';
+    effort = '';
     team = false;
   };
   /** Codex names bypass after what it does there: it never asks. */
@@ -348,6 +364,7 @@
         if (next !== machineId) {
           models = [];
           model = '';
+          effort = '';
         }
         machineId = next;
         cwd = firstFolder();
@@ -380,6 +397,7 @@
     made = null;
     models = [];
     model = '';
+    effort = '';
   };
 
   // A machine that can't make projects (or is away) offers only Existing folder.
@@ -507,6 +525,7 @@
     pendingNew = null;
     created = true;
     lastUsed = target.machineId;
+    if (isEmptySend(send)) carryDraft(target.interaction, send.draftKey, id);
     target.interaction.focusComposer(id);
     tabs.openTab({ machineId: target.machineId, sessionId: id });
     interaction.closeNewChat();
@@ -595,7 +614,15 @@
   const create = async (text: string, images: ImageRef[]): Promise<boolean> => {
     error = null;
     made = null;
-    const send = sendOf({ target: scope, draftKey, text, images, model: chosenModel, mode });
+    const send = sendOf({
+      target: scope,
+      draftKey,
+      text,
+      images,
+      model: chosenModel,
+      mode,
+      effort: chosenEffort,
+    });
     if (teamOn) {
       // Before a project or clone is made: what the team would refuse anyway.
       try {
@@ -617,8 +644,8 @@
     if (control === 'mcp') return 'MCP servers can be managed once the chat has started.';
     if (control === 'login') return 'Type /login in the chat once it has started.';
     if (control === 'logout') return 'Type /logout in the chat once it has started.';
-    if (control === 'effort' && !teamOn) {
-      return 'Effort can be chosen in the chat header once the chat has started.';
+    if (control === 'effort' && !teamOn && effortLevels.length === 0) {
+      return 'This model has no effort levels to choose from.';
     }
     if (control === 'plan' && codexChosen) {
       mode = 'plan';
@@ -629,11 +656,41 @@
       document.getElementById(`new-chat-team-${teamSetup.lead}-${field}`)?.focus();
       return null;
     }
-    if (control !== 'model' && control !== 'permissionMode') return 'Start the chat first.';
-    const id = control === 'model' ? 'new-chat-model' : 'new-chat-mode';
+    if (control !== 'model' && control !== 'permissionMode' && control !== 'effort')
+      return 'Start the chat first.';
+    const id =
+      control === 'model'
+        ? 'new-chat-model'
+        : control === 'effort'
+          ? 'new-chat-effort'
+          : 'new-chat-mode';
     document.getElementById(id)?.focus();
     return null;
   };
+
+  /**
+   * Start without a message: a connected machine whose service starts a chat
+   * without one (an older one would send the empty text), never a team (its
+   * first message is the team's first turn).
+   */
+  const emptyOffered = $derived(
+    !teamOn &&
+      scope.api.status === 'open' &&
+      (onThisPc || capabilities.includes(CHAT_CREATE_EMPTY_CAPABILITY)),
+  );
+  let startingEmpty = $state(false);
+  const startEmpty = async (): Promise<void> => {
+    if (startingEmpty) return;
+    startingEmpty = true;
+    try {
+      await create('', []);
+    } finally {
+      startingEmpty = false;
+    }
+  };
+  const sendBlocked = $derived(
+    codexUnavailable || (tab === 'new' && !!name && !!nameProblem(name)),
+  );
 
   const selectClass = 'bg-background h-8 w-full min-w-0 rounded-md border px-2 text-sm';
 </script>
@@ -850,6 +907,21 @@
             {/each}
           </select>
 
+          {#if effortLevels.length > 0}
+            <label for="new-chat-effort" class="text-muted-foreground">Effort</label>
+            <select
+              id="new-chat-effort"
+              class={selectClass}
+              value={chosenEffort}
+              onchange={(e) => (effort = e.currentTarget.value)}
+            >
+              <option value="">Default effort</option>
+              {#each effortLevels as level (level)}
+                <option value={level}>{level}</option>
+              {/each}
+            </select>
+          {/if}
+
           <label for="new-chat-mode" class="text-muted-foreground">Permission mode</label>
           <select id="new-chat-mode" class={selectClass} value={mode} onchange={chooseMode}>
             {#each PERMISSION_MODES as m (m.value)}
@@ -912,12 +984,24 @@
             label="First message"
             placeholder={teamOn ? 'What should the team do?' : `What should ${agent} do?`}
             autofocus={focusMessage}
-            sendBlocked={codexUnavailable || (tab === 'new' && !!name && !!nameProblem(name))}
+            {sendBlocked}
             onSubmit={create}
             {onControl}
           />
         </InScope>
       {/key}
+      {#if emptyOffered}
+        <div class="-mt-2 flex justify-end">
+          <Button
+            variant="ghost"
+            size="sm"
+            class="text-muted-foreground h-7 text-xs"
+            disabled={startingEmpty || cloning || sendBlocked}
+            title="Open the chat now and write the first message there. {agent} is asked nothing until then."
+            onclick={startEmpty}>Start without a message</Button
+          >
+        </div>
+      {/if}
     {/if}
   </Dialog.Content>
 </Dialog.Root>

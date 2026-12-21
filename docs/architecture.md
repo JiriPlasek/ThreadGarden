@@ -853,6 +853,23 @@ skipped when it equals the first prompt or the chat has a provisional title
 (without a title of its own, the SDK's summary is just the latest prompt). All
 but a custom title are cut to 80 characters.
 
+**Starting a chat.** New chat sends `chat.create` with the folder, the first
+message and the picked model, permission mode and effort. Effort lists the
+chosen model's `supportedEffortLevels` (hidden for a model with none) and
+starts with Default effort, which sends none. A pick is a start option of that
+process (the SDK's `effort`), so unlike the header's `/effort` it does not
+change Claude Code's saved default. **Start without a message** (capability
+`chat-create-empty`) sends empty text with no images. The service starts the
+agent and sends it nothing, writes the chat's row and a `chats_waiting` row
+with its model and effort, and records its mode. Like a team's pending agent,
+a waiting chat has no transcript, so `db.notStarted` makes it start rather
+than resume, read no history, and keep its row through the sync. The first
+message handed to the agent ends the wait and names the chat, as for any
+untitled chat. It can't be moved until then. New chat offers it on a
+connected machine with the capability, never for a team (whose first message
+is its first turn); text typed in New chat becomes the chat's draft, unsent.
+An older service would send the empty text, so New chat never asks one.
+
 **Messages sent while Claude works.** Every message goes to Claude Code with
 `priority: 'next'`: an idle process starts on it at once, and a working one
 reads it at the turn's next step, between two tool calls, as the terminal does

@@ -572,6 +572,11 @@ export const registerMoveHandlers = (
         'NOT_SUPPORTED',
         'A chat that switched agents cannot be moved between machines yet.',
       );
+    if (db.chatWaiting(sessionId))
+      throw new ServiceError(
+        'NOT_SUPPORTED',
+        'Send the first message before moving this chat: it has nothing to move yet.',
+      );
     if (sessionId.startsWith('codex-'))
       throw new ServiceError(
         'NOT_SUPPORTED',

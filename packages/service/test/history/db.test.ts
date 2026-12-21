@@ -782,4 +782,21 @@ describe('chat naming tables', () => {
     expect([db.agentPending('lead-1'), db.agentPending('codex-other')]).toEqual([true, true]);
     db.close();
   });
+
+  it('a chat started without a message waits, with its choices, until its first message', () => {
+    const db = openDb(':memory:');
+    db.markWaiting('empty-1', { model: 'opus', effort: 'high' });
+    expect([db.chatWaiting('empty-1'), db.notStarted('empty-1')]).toEqual([true, true]);
+    expect(db.agentPair('empty-1')).toBeUndefined();
+    expect(db.agentChoices('empty-1')).toEqual({ model: 'opus', effort: 'high' });
+    db.saveAgentChoices('empty-1', { effort: 'low' });
+    expect(db.agentChoices('empty-1')).toEqual({ effort: 'low' });
+    db.chatStarted('empty-1');
+    expect([db.chatWaiting('empty-1'), db.notStarted('empty-1')]).toEqual([false, false]);
+    expect(db.agentChoices('empty-1')).toEqual({});
+    db.markWaiting('empty-2', {});
+    db.deleteSession('empty-2');
+    expect(db.chatWaiting('empty-2')).toBe(false);
+    db.close();
+  });
 });
