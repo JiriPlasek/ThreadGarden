@@ -5,16 +5,16 @@ import { chatKey, LOCAL_FALLBACK_ID } from './refs';
 import type { Scopes } from './scope';
 import { applyManualOrder, moveBefore } from './strip-order';
 
-/** More agents than this at once is not a realistic workload; the strip shows what fits. */
+/** More agents than this at once is not a realistic workload; the bottom bar shows what fits. */
 export const AGENTS_LIMIT = 200;
 
 /**
- * `uiState` key of the strip's order once the user dragged a chip: chat keys
+ * `uiState` key of the agents' order once the user dragged a chip: chat keys
  * (see `refs.ts`). Stored on the local service (the layout belongs to this desktop).
  */
 export const AGENTS_ORDER_KEY = 'agents.order';
 
-/** One machine's part of the strip. */
+/** One machine's part of the list. */
 type Feed = {
   machineId: () => string;
   api: Api;
@@ -27,7 +27,7 @@ type Feed = {
 };
 
 /**
- * Every running agent across all projects (spec §6.1 bottom strip, Ruling R21):
+ * Every running agent across all projects (the bottom bar's Running agents; spec §6.1, Ruling R21):
  * every live Threadgarden chat (needs you, working, idle) plus external sessions that
  * need the user or are working, ordered needs-you → working → idle. With paired
  * machines (`follow`), the agents of every connected machine, each with its machine.
@@ -43,7 +43,7 @@ export class AgentsState {
   private localFeed: Feed | null = null;
   /** The agents in the automatic order (needs-you → working → idle). */
   private auto: MachineChat[] = [];
-  /** The chat keys in the order the user dragged the strip into; null until the first drag. */
+  /** The chat keys in the order the user dragged the chips into; null until the first drag. */
   private order: string[] | null = null;
 
   /** This PC's client; `machineId` names This PC in `items` (default `local`). */
@@ -51,7 +51,7 @@ export class AgentsState {
     this.localFeed = this.add(api, o.machineId ?? (() => LOCAL_FALLBACK_ID), true);
   };
 
-  /** Loads the order the user last dragged the strip into; none (or unreadable): the automatic one. */
+  /** Loads the order the user last dragged the chips into; none (or unreadable): the automatic one. */
   restoreOrder = async (): Promise<void> => {
     const api = this.localFeed?.api;
     if (!api) return;
@@ -61,13 +61,13 @@ export class AgentsState {
       this.order = value;
       this.show();
     } catch {
-      // The automatic order; the strip's order is a convenience.
+      // The automatic order; the user's is a convenience.
     }
   };
 
   /**
    * Moves the chip of `key` to just before `before`'s (null: to the end), as a
-   * drag goes on: the strip as shown becomes the user's order. Saved by `saveOrder`.
+   * drag goes on: the list as shown becomes the user's order. Saved by `saveOrder`.
    */
   moveBefore = (key: string, before: string | null): void => {
     const shown = this.items.map(chatKey);
@@ -77,7 +77,7 @@ export class AgentsState {
     this.show();
   };
 
-  /** A drag ended: the strip's whole order as shown is the one to keep (chats gone from it drop out). */
+  /** A drag ended: the whole order as shown is the one to keep (chats gone from it drop out). */
   saveOrder = (): void => {
     const api = this.localFeed?.api;
     if (this.order === null || !api) return;
@@ -135,7 +135,7 @@ export class AgentsState {
       api.on('external.changed', refresh),
       api.on('chat.status', (e) => {
         const cur = feed.items.find((s) => s.sessionId === e.sessionId);
-        // Header-only events (cost, model, …) do not change the strip.
+        // Header-only events (cost, model, …) do not change the list.
         if (
           cur ? cur.status === e.status && cur.waitingFor === e.waitingFor : e.status === 'history'
         ) {
@@ -178,7 +178,7 @@ export class AgentsState {
     this.show();
   };
 
-  /** The strip as shown: the automatic order, the user's first once they dragged a chip. */
+  /** The list as shown: the automatic order, the user's first once they dragged a chip. */
   private show = (): void => {
     this.items = applyManualOrder(this.auto, this.order);
   };
@@ -197,7 +197,7 @@ export class AgentsState {
           // "Needs you" and "Running" span every project (hidden ones too) and
           // bucket. The first page of a bucket place starts with its live and
           // external sessions, which is where idle live chats come from: Active
-          // and On hold, not Archived (v1.2 §3: archived chats leave the strip).
+          // and On hold, not Archived (v1.2 §3: archived chats leave the list).
           // That is the status order's first page, so these ask for no `order`.
           const [needsYou, running, active, onHold] = await Promise.all([
             api.request('sessions.list', { place: { kind: 'needsYou' }, limit: AGENTS_LIMIT }),
@@ -226,12 +226,12 @@ export class AgentsState {
 
 const GROUP: Partial<Record<ChatStatus, number>> = { needsYou: 0, working: 1, idle: 2 };
 
-/** Belongs in the strip: live Threadgarden chats that are not paused or failed, external ones that need you or work. */
+/** Belongs in the list: live Threadgarden chats that are not paused or failed, external ones that need you or work. */
 const isAgent = (s: ChatSummary): boolean =>
   s.external ? s.status === 'needsYou' || s.status === 'working' : s.live && s.status in GROUP;
 
 /**
- * The strip's rows: each chat once (the last report wins, the lists may race a
+ * The list's rows: each chat once (the last report wins, the lists may race a
  * status change), grouped needs-you → working → idle, otherwise in the
  * service's order (most recent first).
  */

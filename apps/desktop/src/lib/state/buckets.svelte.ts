@@ -5,7 +5,7 @@
  * archive it?", the archive-older confirmation) and the notice for chats the
  * service skipped are hosted once, by `BucketDialogs` in the app shell.
  *
- * Lists, counts and the agents strip follow by themselves: the service sends
+ * Lists, counts and the running agents follow by themselves: the service sends
  * `sessions.changed` for every move.
  */
 import type { Bucket, ChatSummary, Result } from '@threadgarden/protocol';

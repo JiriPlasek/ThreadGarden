@@ -48,7 +48,7 @@ type ScopeStores = Omit<MachineScope, 'machineId' | 'api' | 'tabs' | 'copy'>;
 
 export type ScopeDeps = {
   tabs: TabsState;
-  /** What the agents strip lists ("Your turn" reads this machine's rows of it). */
+  /** The running agents ("Your turn" reads this machine's rows of them). */
   agents?: Pick<AgentsState, 'items'>;
   chats?: ChatsOptions;
   /**

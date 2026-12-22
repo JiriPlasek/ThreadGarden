@@ -1027,9 +1027,9 @@ place lists it (project, bucket, hidden projects; a query's results take no
 chat in because it rose). Rises heard while a reload waits on a machine are
 applied to its answer, since each comes once. Across machines, the page of such a machine
 (its live chats first, by status) is sorted before it is merged, and a desktop
-that predates `sortAt` gets the status-first order it merges by. The agents
-strip asks for that order too: its first page of a bucket carries every live
-and external chat.
+that predates `sortAt` gets the status-first order it merges by. The running
+agents (`AgentsState`) ask for that order too: its first page of a bucket
+carries every live and external chat.
 
 **Buckets** (v1.2). Every chat is Active, On hold or Archived, stored in
 Threadgarden's own `chat_buckets` table. `sessions.list` takes the places `active`,
@@ -1630,7 +1630,7 @@ While the "older version" bar shows, the Appearance section says so up front.
 
 Named looks are two-tone: the sidebar, the chat list and the bars have their
 own colour around the chat. The tokens: `--sidebar` (places), `--list` (the
-chat list), and for the tab bar and the running agents bar `--bar`,
+chat list), and for the tab bar and the bottom bar `--bar`,
 `--bar-foreground`, `--bar-muted-foreground`, `--bar-border`, `--bar-accent`
 and `--bar-accent-foreground` (a hovered or open running agent). The `.bar`
 class (layout.css) paints a bar and points muted text, borders and the
@@ -2478,7 +2478,7 @@ The protocol (`packages/protocol/src/processes.ts`) names a chat by
   Add recent output, which hands output to Claude as a `process_output`
   snippet). `editor/run-gutter.ts` puts ▶ ("Run ‹name›") beside each entry
   of a config file in the editor. `ProcessesIndicator.svelte` is "▶ N
-  processes" in the bottom strip (a row on the phone's home screen), listing
+  processes" on the bottom bar (a row on the phone's home screen), listing
   the runs of every connected machine. Quit, Restart service and This PC's
   own update name the runs that will stop.
 - **Tests:** the manager and handlers with a fake PTY (`test/processes/`,
@@ -2807,6 +2807,46 @@ found by search for every other language. Desktop only.
   WebKit gives no layout map to name the key by instead. A new jump drops the
   way forward.
 
+## The bottom bar
+
+`components/bar/BottomBar.svelte` (design:
+[`2026-12-22-bottom-bar-design.md`](superpowers/specs/2026-12-22-bottom-bar-design.md))
+shows the items the user put on it: the left side's from the left, the right
+side's at the right, the free space between. The phone has none.
+
+- **Items.** `lib/bar/items.ts` names the thirteen, where each is at first
+  (Machines left; Updates, Processes, Limits and Stop all work right; the others
+  hidden) and holds the pure changes to that. An item with nothing to show takes
+  no room and keeps its place. What an item opens belongs to the bar, so a
+  process's output outlasts the process.
+- **What is stored.** `BottomBarState` keeps the three lists, the look of the
+  machines and their figures on This PC's service (`uiState` key `bottomBar`).
+  Each part is checked by itself: an unknown item is ignored, and one in none of
+  the lists goes where it is at first, so another version's arrangement never
+  costs an item. Nothing is written before the stored one was read.
+- **When space runs out** (`lib/bar/fit.ts`, pure, from the widths that
+  `lib/bar/measure.ts` reads in the page): every item takes its short form,
+  machines fold into "+N" down to three, items leave for "⋯", machines fold down
+  to one. What gave way comes back only with 16 px to spare. It stays laid out
+  unseen (`data-folded`), since laying it out anew for each measuring would cost
+  ten times as much (13 machines in Chromium: 12 ms instead of 1). What has
+  a room of its own (`data-fixed`, a percentage) can change without any measuring.
+- **Machines** are those that are on and report their load, as icons with
+  percentages or as little bars, where a high figure is written out too. "+N"
+  shows the worst high figure of the machines in it. While RAM is on the bar it
+  isn't in the machines' headings (`BottomBarState.showsRam`).
+- **Asked only while it is on the bar.** Connection times a `machine.stats`
+  request to each paired machine every 15 s (`state/machine-pings.svelte.ts`),
+  Spend asks each machine for seven days of analytics, at most once a minute
+  (`state/spend.svelte.ts`), and Git counts as an open Git panel. Limit forecast
+  reads what the Usage dialog has (`usage/pace.ts`).
+- **Arranging it.** A drag moves an item along the bar and across the free space
+  (`lib/bar/item-drag.svelte.ts`, with pointer events: the browser's own drag
+  doesn't reach the page in the app's window on Windows). The right-click menu
+  (`BarMenu`) hides, shows and moves items too, and so does Settings → Bottom
+  bar, which applies at once rather than with Save. A drag on a running agent's
+  chip moves the chip, so that item has a grip.
+
 ## Machines
 
 v1.4 lets the desktop run chats on another computer: a **machine** is one
@@ -2938,7 +2978,7 @@ A request for a method a machine's older service lacks (`METHOD_NOT_FOUND`)
 fails with "Not supported on ‹machine›. Update Threadgarden there." (its
 client knows the name; This PC's keeps the raw error). With a paired
 machine the places column shows one group per machine (This PC first: name,
-state, its projects; collapsible); Needs you, Running, the agents strip,
+state, its projects; collapsible); Needs you, Running, the bottom bar,
 buckets and Ctrl/Cmd+K cover every connected machine, and their rows carry
 a machine chip. A chat's header names its machine; the New chat dialog has a
 machine picker. Notifications come from every connected machine and name it.
@@ -3123,21 +3163,36 @@ unlock or an opened link looks fast again), for each machine with rows waiting:
 
 ### Machine usage
 
-Each machine's memory, processor and disk use is shown beside it (design:
-[`2026-12-11-machine-usage-design.md`](superpowers/specs/2026-12-11-machine-usage-design.md)).
+Each machine's memory, processor and disk use is on show (designs:
+[`2026-12-11-machine-usage-design.md`](superpowers/specs/2026-12-11-machine-usage-design.md),
+[`2026-12-22-bottom-bar-design.md`](superpowers/specs/2026-12-22-bottom-bar-design.md)).
 The service samples itself (`machine/stats.ts`, with Node's `os` and `fs`: no
-child processes) every 5 s, but only while at least one client is connected,
-whether the local window, a relayed one or a paired device; with none, the
-timer is stopped and nothing is read. `machine.stats` returns the latest reading and the same reading is
+child processes) every 5 s for its clients, whether the local window, a relayed
+one or a paired device; with none connected, that timer is stopped.
+`machine.stats` returns the latest reading and the same reading is
 pushed as an event; both sit behind the `machine-stats` capability, and the
 protocol stays at 17. A Linux service also reports its `distro` (from
 `/etc/os-release`) in `hello`. The desktop keeps the latest reading per machine
-(`state/machine-stats.svelte.ts`): the places column shows RAM beside the
-machine's state, and Settings → Machines shows RAM, CPU and disk as meters
-(amber from 80 %, red from 90 %; the figure is always written out). Nothing is
-ever limited or disabled because a machine is busy. In WSL the reading is
-WSL's own share, not the Windows PC's; macOS counts cached memory as used, so
-it reads fuller than Activity Monitor.
+(`state/machine-stats.svelte.ts`): [the bottom bar](#the-bottom-bar) shows
+RAM, CPU and disk, Settings → Machines shows them as meters, and the places
+column shows RAM beside the machine's state while the bar doesn't (amber from
+80 %, red from 90 %; the figure is written out, or is in the hover of a little
+bar). Nothing is ever limited or disabled because a machine is busy. In WSL the
+reading is WSL's own share, not the Windows PC's; macOS counts cached memory as
+used, so it reads fuller than Activity Monitor.
+
+**The last 24 hours.** The service also keeps a record of itself
+(`machine/history.ts`), whether or not anybody is connected, so that what went
+wrong at night can be seen in the morning: a reading every 10 s, a row a minute
+in the table `machine_history`, in whole percent (the highest RAM, the average
+CPU, the last disk). A row is written once its minute is over, and after every
+reading while RAM is at 90 % or more, as a machine that runs out of memory may
+kill the service next. Every write deletes what is older than 24 hours or lies
+in the future (the clock was set back). `machine.history` answers with an entry
+for each of the 1,440 minutes, null where the service didn't run, behind the
+`machine-history` capability, which a service without its database doesn't have.
+The timer holds no process open, and neither the idle exit nor the idle shutdown
+counts it as activity.
 
 ### Updating a machine
 
@@ -3377,7 +3432,7 @@ Android webview, with a one-column layout (`components/phone/`) picked by
 platform (`native.isPhone`), never by width. It has no local machine and runs
 no Claude Code, and the app contains no Node. Its menu (`PlacesColumn`) has no
 Analytics. A Usage row (`PhoneUsageRow`) sits there, with
-the bottom strip's chip rules (`usage/chips`), and opens the Usage dialog.
+the bottom bar's chip rules (`usage/chips`), and opens the Usage dialog.
 
 - **The core** (`apps/desktop/src-tauri/core`, a plain Rust crate) takes the
   local service's place. It listens on `127.0.0.1` on a random port with a
@@ -4013,15 +4068,16 @@ Decisions made during the build that change behaviour described in the design:
   a list, so a first page can exceed the page size by that many rows. Hidden
   projects are left out of Active (formerly All chats), but their chats
   still appear in Needs you and Running.
-- **Running agents strip** lists every live Threadgarden chat (needs-you, working and
+- **Running agents**, an item of [the bottom bar](#the-bottom-bar) that is off
+  it at first, lists every live Threadgarden chat (needs-you, working and
   idle, since an idle live chat still holds a process; idle ones that are
   archived are left out) plus external sessions that need you or are working.
   It is sorted needs-you → working → idle until you drag a chip. Then your
-  order wins: the strip as shown is saved on drop (`uiState` key
+  order wins: the list as shown is saved on drop (`uiState` key
   `agents.order` on This PC's service, chat keys), and a chip not in it, such
   as a chat that newly needs you, joins at the end in the usual order.
 - **Moving tabs and chips.** A drag on a running agent's chip moves it, like
-  browser tabs; held near a side, it scrolls the strip, and Escape ends the
+  browser tabs; held near a side, it scrolls them, and Escape ends the
   move where it is. A drag on a chat tab goes through the editor groups' drag
   ([Editor groups](#editor-groups)): into its row or another group's, or onto
   a group's edge, and Escape cancels it. A drag on the empty space between

@@ -2,7 +2,7 @@ import { chatKey, type ChatRef } from './refs';
 
 /**
  * `keys` with `key` moved to just before `before` (null: to the end), as a
- * drag on the tabs or the running-agents strip moves it. `keys` itself when
+ * drag on the tabs or the running agents moves it. `keys` itself when
  * `key` is not in it, or already sits there.
  */
 export const moveBefore = (keys: string[], key: string, before: string | null): string[] => {
@@ -16,7 +16,7 @@ export const moveBefore = (keys: string[], key: string, before: string | null): 
 };
 
 /**
- * The running-agents strip's order once the user dragged it (`keys`, chat
+ * The running agents' order once the user dragged one (`keys`, chat
  * keys): the chats in `keys` first, in that order; any other after them, in
  * `items`' own (automatic) order. `null` (never dragged): `items` as they are.
  */

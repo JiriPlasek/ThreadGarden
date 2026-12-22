@@ -64,10 +64,16 @@ check in the pull request or release notes.
 - [ ] Close the window while a chat is working: the chat keeps running; open
       Threadgarden from the tray and it shows the finished turn.
 - [ ] **Moving tabs and chips:** drag a tab left and right, and hold it at the
-      strip's edge (the strip scrolls). Drag a chip in the running-agents
-      strip; a chat that starts later lands at the end. Both orders survive a
-      restart. A drag on the empty space and the mouse wheel still scroll; a
-      plain click still opens.
+      edge of the tabs (they scroll). Right-click the bottom bar → Running
+      agents, and drag a chip there; a chat that starts later lands at the end.
+      Both orders survive a restart. A drag on the empty space and the mouse
+      wheel still scroll; a plain click still opens.
+- [ ] **Bottom bar:** with a paired machine on, both show RAM, CPU and disk, and
+      a busy one turns amber or red. Drag Limits to the left side and Machines to
+      the right; both stay there after a restart. Tick everything in the
+      right-click menu and make the window narrow: items leave for "⋯" and work
+      there, and Stop all work stays in reach. Settings → Bottom bar → Reset
+      brings the first arrangement back.
 - [ ] **Windows:** end Threadgarden with Task Manager → "End task" while a chat is
       working. The agent keeps running (the `threadgarden-node` service process
       survives); launching Threadgarden again reconnects to it. On macOS and Linux,
@@ -95,7 +101,7 @@ check in the pull request or release notes.
 
 - [ ] The terminal session and the background session appear in the list
       with the terminal marker; the waiting background session shows under
-      Needs you and in the running-agents strip.
+      Needs you and, once Running agents is on the bottom bar, there.
 - [ ] Open an external session: its history is read-only; the copy actions
       give `claude --resume <id>` / `claude attach <id>`.
 - [ ] **Resume blocked:** "Continue in Threadgarden" on the session still running in

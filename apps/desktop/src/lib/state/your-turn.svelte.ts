@@ -15,7 +15,7 @@
  * (the service does not clear it on `chat.open`, which reconnects repeat).
  *
  * "Known to be unread" reads every summary the UI already has: the chat list,
- * the agents strip (whose Needs you fetch spans every project), the open
+ * the running agents (whose Needs you fetch spans every project), the open
  * chat's own summary and the tab's peek, plus the finishes seen here. All
  * reactive, so a summary that arrives after the tab opened still counts.
  */

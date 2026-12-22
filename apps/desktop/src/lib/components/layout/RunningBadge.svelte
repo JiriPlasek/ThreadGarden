@@ -3,8 +3,8 @@
 
   /**
    * The "N running" pill of a chat whose agents or background processes are
-   * running (spec v1.1 §2). `compact` (tabs, the running-agents strip): the
-   * count alone on show, "running" for screen readers and in the hover.
+   * running (spec v1.1 §2). `compact` (tabs, the bottom bar's running agents):
+   * the count alone on show, "running" for screen readers and in the hover.
    */
   let {
     count,

@@ -79,7 +79,7 @@ const wire = (): void => {
   // The window's title names the chat in front (the phone has no window title).
   if (!isPhone) followWindowTitle({ tabs, scopes, set: setWindowTitle });
   // Paired machines: a scope each, on its relay client through the local service.
-  // Needs you, Running, the bucket counts and the agents strip add up every machine's.
+  // Needs you, Running, the bucket counts and the running agents add up every machine's.
   places.follow(scopes);
   agents.follow(scopes);
   // While a machine is away, its scope reads the copy on the local service.

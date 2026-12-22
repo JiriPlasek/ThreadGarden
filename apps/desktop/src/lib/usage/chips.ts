@@ -1,6 +1,6 @@
 /**
  * The usage chips' rules (usage-per-account design §4), shared by the bottom
- * strip's chips (`UsageMeter`) and the phone menu's Usage row: which accounts
+ * bar's chips (`UsageMeter`) and the phone menu's Usage row: which accounts
  * get a chip, each figure's text and tone, and the hover and accessible text.
  * A chip is a login account with any figure a chip shows; a plan without a
  * 5-hour limit (Ultra) leads with its weekly figure.
@@ -129,8 +129,8 @@ const limited = (e: UsageEntry, now: number): boolean => {
   return e.machines.some((m) => m.state.refused.some((r) => refusalHolds(r, m.state.windows, now)));
 };
 
-/** What the nudge needs of an agent in the bottom strip. */
-type StripAgent = Pick<ChatSummary, 'sessionId' | 'status' | 'backgroundAgents' | 'loop'> & {
+/** What the nudge needs of a running agent. */
+type RunningAgent = Pick<ChatSummary, 'sessionId' | 'status' | 'backgroundAgents' | 'loop'> & {
   machineId: string;
 };
 
@@ -156,7 +156,7 @@ type WaitingChat = { machineId: string; sessionId: string };
  */
 export const idleChipKeys = (
   entries: readonly UsageEntry[],
-  agents: readonly StripAgent[],
+  agents: readonly RunningAgent[],
   now: number,
   waiting: readonly WaitingChat[] = [],
 ): Set<string> => {

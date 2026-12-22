@@ -13,7 +13,7 @@ Threadgarden puts them in one place. Every chat you've ever had is there, sorted
 It drives the `claude` and `codex` you already have installed, with your own login, so there's no extra account and nothing new to pay for. It isn't affiliated with Anthropic or OpenAI. It's still young, so expect a rough edge here and there.
 
 <p align="center">
-  <img src="docs/images/main-window.png" alt="The Threadgarden window: the places column on the left, a list of chats grouped by time, and an open chat that ran a command after asking permission." width="900">
+  <img src="docs/images/main-window.png" alt="The Threadgarden window: the places column on the left, a list of chats grouped by time, an open chat that ran a command after asking permission, and the bottom bar with this PC's RAM, CPU and disk on the left, the plan limits and Stop all work on the right." width="900">
 </p>
 
 The screenshots here come from a test build with made-up data, so the chat text is nonsense on purpose.
@@ -24,6 +24,7 @@ The screenshots here come from a test build with made-up data, so the chat text 
 
 - **Every chat, in one list.** By project, searchable, and filed as Active, On hold or Archived. Chats you started in a terminal show up too.
 - **Needs you and Running.** Two lists across all projects, plus a tray badge and a notification, so a waiting permission prompt doesn't sit there for an hour.
+- **A bottom bar you arrange.** The RAM, CPU and disk of every machine, your limits, running processes. Right-click it to add today's spend, when a limit runs out, the Git branch and more, and drag anything to either side.
 - **Usage at a glance.** A meter per account shows your 5-hour and weekly limits. Hit a limit and the chat can carry on by itself once it resets, or you can write a message and choose **Send when the limit resets**.
 - **Analytics.** Tokens, a rough cost, your busiest projects and hours, Claude next to Codex, and the chats that burned suspiciously much.
 
@@ -61,7 +62,7 @@ The screenshots here come from a test build with made-up data, so the chat text 
 
 ### Your other computers, and your phone
 
-- **Remote machines.** Run chats on another computer from the same window. Start a project there, clone a repo, or move a chat over with its whole conversation. Each machine shows its RAM, CPU and disk, and updates from Settings.
+- **Remote machines.** Run chats on another computer from the same window. Start a project there, clone a repo, or move a chat over with its whole conversation. You see how loaded each machine is, and update it from Settings.
 - **Power.** Turn a remote machine on and off through a Tasmota smart plug.
 - **Machines that are off.** You can still read their recent chats from a local copy. A reply waits, and goes out once the machine is on.
 - **Android app.** Every machine's chats on your phone, an alert the moment one needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md). There's no iPhone app.

@@ -25,7 +25,7 @@
   import { folderIn, placeOfRun, projectOfRun } from './run-chat';
 
   /**
-   * Every process of the connected machines (the bottom strip's popover, the
+   * Every process of the connected machines (the bottom bar's popover, the
    * phone's sheet): name, project, machine (with several), uptime or how it
    * ended, port; ⟳ and ■ for a running one, ✕ for a finished one. A row
    * opens the newest chat whose folder holds the run's, its output tab in
