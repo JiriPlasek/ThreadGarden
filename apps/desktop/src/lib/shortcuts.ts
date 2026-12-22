@@ -594,7 +594,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: "Commit the staged changes (in the Git panel's commit box)",
   },
 
-  // Interface — ChatView (Activity, Tasks, Files, Git and Processes panels), AppShell (interface size), Resizable (column dividers).
+  // Interface — ChatView (Activity, Tasks, Files, Git and Processes panels), AppShell (interface size), Resizable (column dividers), MachineRows (the machines' order).
   {
     id: 'activity-toggle',
     group: 'Interface',
@@ -676,6 +676,15 @@ export const SHORTCUTS: readonly Shortcut[] = [
     group: 'Interface',
     combos: [['DoubleClick']],
     description: 'Make the groups beside each other equal (on a divider between them)',
+  },
+  {
+    id: 'machine-move',
+    group: 'Interface',
+    combos: [
+      ['Alt', 'Up'],
+      ['Alt', 'Down'],
+    ],
+    description: 'Move a machine up or down in the order (in the Machines window)',
   },
 ];
 

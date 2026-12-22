@@ -78,6 +78,13 @@ export const barPlaceBeside = (
   return now < 0 || k < 0 || k > others.length ? null : placeAfter(others, k);
 };
 
+/** How many of `rows`, in a list from the top, a pointer at `y` has passed. */
+export const rowsPassed = (rows: readonly HTMLElement[], y: number): number =>
+  passed(rows, (el) => {
+    const box = el.getBoundingClientRect();
+    return y >= box.top + box.height / 2;
+  });
+
 const contains = (box: DOMRect, x: number, y: number): boolean =>
   x >= box.left && x < box.right && y >= box.top && y < box.bottom;
 
@@ -99,10 +106,7 @@ export const listPlaceAt = (
   if (!list) return null;
   const rows = [...list.querySelectorAll<HTMLElement>('[data-bar-row]')];
   const others = rows.filter((el) => el.dataset.barRow !== item);
-  const k = passed(others, (el) => {
-    const box = el.getBoundingClientRect();
-    return y >= box.top + box.height / 2;
-  });
+  const k = rowsPassed(others, y);
   if (rows[k]?.dataset.barRow === item) return null;
   return {
     list: list.dataset.barList as BarList,
