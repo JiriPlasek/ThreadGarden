@@ -22,6 +22,7 @@ import { InteractionState } from '../../src/lib/state/interaction.svelte';
 import { LifecycleState } from '../../src/lib/state/lifecycle.svelte';
 import { APP_CONTEXT, type AppState } from '../../src/lib/state/context';
 import { MachineUpdatesState } from '../../src/lib/state/machine-updates.svelte';
+import { MachinePings } from '../../src/lib/state/machine-pings.svelte';
 import { MachineStatsState } from '../../src/lib/state/machine-stats.svelte';
 import { machineNameOf, MachinesState } from '../../src/lib/state/machines.svelte';
 import { PlacesState } from '../../src/lib/state/places.svelte';
@@ -32,6 +33,7 @@ import { ScheduledState } from '../../src/lib/state/scheduled.svelte';
 import { createScope, makeScope, Scopes, wireScope } from '../../src/lib/state/scope';
 import { SessionsState } from '../../src/lib/state/sessions.svelte';
 import { SettingsState } from '../../src/lib/state/settings.svelte';
+import { SpendState } from '../../src/lib/state/spend.svelte';
 import { TabsState } from '../../src/lib/state/tabs.svelte';
 import { UpdatesState } from '../../src/lib/state/updates.svelte';
 import { UsageAccounts } from '../../src/lib/state/usage-accounts.svelte';
@@ -211,6 +213,8 @@ const wire = (
     machineUpdates: new MachineUpdatesState(),
     machineStats: new MachineStatsState(),
     bottomBar: new BottomBarState(),
+    pings: new MachinePings(),
+    spend: new SpendState(),
     claudeAccounts: new ClaudeAccounts(machines),
     power: new PowerState(),
     away: new AwayState(),
@@ -254,6 +258,8 @@ const wire = (
   app.power.init(client, app.machines, { passwords });
   app.machineStats.init(machines, client);
   app.bottomBar.init(client);
+  app.pings.init(machines);
+  app.spend.init(machines, client);
   app.machines.init(client, client, {
     relayUrl: (id) => `ws://fake:1/relay?machine=${id}`,
     localToken: () => 't',

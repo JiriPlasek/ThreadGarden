@@ -31,7 +31,8 @@ const SHORT: Record<string, string> = {
   seven_day_opus: 'Opus',
   seven_day_sonnet: 'Sonnet',
 };
-const shortLabel = (w: UsageWindow): string =>
+/** A window's name where room is short: "5h", "Week", a model's own ("Opus"). */
+export const shortLabel = (w: UsageWindow): string =>
   SHORT[w.key] ?? (w.key.startsWith('model:') ? (w.label ?? w.key.slice(6)) : w.key);
 
 const isFiveHour = (w: UsageWindow): boolean => w.key === 'five_hour' || w.key === 'current';
@@ -105,7 +106,7 @@ export const usageChips = (entries: readonly UsageEntry[], now: number): UsageCh
 };
 
 /** A figure that stops new work: refused, or its window used up and not reset yet. */
-const usedUp = (w: UsageWindow, now: number): boolean =>
+export const usedUp = (w: UsageWindow, now: number): boolean =>
   windowStatus(w, now) === 'rejected' || (!hasReset(w, now) && (w.utilization ?? 0) >= 100);
 
 /** A limit of one model only (weekly Opus, a Codex model's own): the others stay free. */

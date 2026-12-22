@@ -13,6 +13,7 @@ import { claudeAccounts, type ClaudeAccounts } from './claude-accounts.svelte';
 import { connection, type ConnectionState } from './connection.svelte';
 import { interaction, type InteractionState } from './interaction.svelte';
 import { lifecycle, type LifecycleState } from './lifecycle.svelte';
+import { pings, type MachinePings } from './machine-pings.svelte';
 import { machineStats, type MachineStatsState } from './machine-stats.svelte';
 import { machineUpdates, type MachineUpdatesState } from './machine-updates.svelte';
 import { machines, type MachinesState } from './machines.svelte';
@@ -22,6 +23,7 @@ import { scheduled, type ScheduledState } from './scheduled.svelte';
 import { scopes, type MachineScope, type Scopes } from './scope';
 import { sessions, type SessionsState } from './sessions.svelte';
 import { settings, type SettingsState } from './settings.svelte';
+import { spend, type SpendState } from './spend.svelte';
 import { tabs, type TabsState } from './tabs.svelte';
 import { updates, type UpdatesState } from './updates.svelte';
 import { usageAccounts, type UsageAccounts } from './usage-accounts.svelte';
@@ -56,6 +58,10 @@ export type AppState = {
   machineStats: MachineStatsState;
   /** What is on the bottom bar, where, and how a machine looks there. */
   bottomBar: BottomBarState;
+  /** How long each paired machine takes to answer, measured while somebody looks. */
+  pings: MachinePings;
+  /** What the work cost on each of the last seven days, over every machine that is on. */
+  spend: SpendState;
   /** Signing a machine in to Claude and out of it (`/login`, `/logout`). */
   claudeAccounts: ClaudeAccounts;
   /** Power control of paired machines: plug readings, power status, Off / Starting… / Shutting down. */
@@ -93,6 +99,8 @@ const singletons: AppState = {
   machineUpdates,
   machineStats,
   bottomBar,
+  pings,
+  spend,
   claudeAccounts,
   power,
   away,

@@ -53,6 +53,9 @@ export class AwayState {
     this.machines = l.states;
   };
 
+  /** Every message waiting on this device, for whichever machine. */
+  all = (): readonly AwayItem[] => this.list;
+
   /** The messages waiting for one chat, in the order they go out. */
   items = (ref: ChatRef): AwayItem[] =>
     this.list.filter((i) => i.machineId === ref.machineId && i.sessionId === ref.sessionId);

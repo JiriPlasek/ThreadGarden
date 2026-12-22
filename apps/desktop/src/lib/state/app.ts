@@ -20,6 +20,7 @@ import { bottomBar } from './bottom-bar.svelte';
 import { connection } from './connection.svelte';
 import { copySync } from './copy-sync.svelte';
 import { lifecycle } from './lifecycle.svelte';
+import { pings } from './machine-pings.svelte';
 import { machineUpdates } from './machine-updates.svelte';
 import { machineNameOf, machines, relayUrl } from './machines.svelte';
 import { places } from './places.svelte';
@@ -27,6 +28,7 @@ import { machineStats } from './machine-stats.svelte';
 import { power } from './power.svelte';
 import { client, createScope, scopes, wireScope } from './scope';
 import { settings } from './settings.svelte';
+import { spend } from './spend.svelte';
 import { tabs } from './tabs.svelte';
 import { updates } from './updates.svelte';
 import { usage } from './usage.svelte';
@@ -111,7 +113,12 @@ const wire = (): void => {
   machineUpdates.init({ api: client, machines, power });
   // Each machine's usage reading, likewise.
   machineStats.init(machines, client);
-  if (!isPhone) bottomBar.init(client);
+  if (!isPhone) {
+    bottomBar.init(client);
+    // How far each machine is and what its work cost, asked while the bar shows it.
+    pings.init(machines);
+    spend.init(machines, client);
+  }
   machines.init(client, client, {
     relayUrl: (id) => relayUrl(current?.port ?? 0, id),
     localToken: () => current?.token ?? '',
