@@ -5,6 +5,7 @@ import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import { BAR_ITEMS } from '../../src/lib/bar/items';
+import { BottomBarState } from '../../src/lib/state/bottom-bar.svelte';
 import { LOCAL, advertise, setup, setupTwoMachines } from '../layout/harness';
 import type { FakeServer } from '../service/fake-ws';
 import {
@@ -311,11 +312,12 @@ describe('what gives way', () => {
 describe('the bar itself', () => {
   it('draws nothing until the arrangement was read', async () => {
     const env = await setup(reports(calm));
-    env.app.bottomBar.ready = false;
+    const state = (env.app.bottomBar = new BottomBarState());
+    state.init(env.client);
     render(BottomBar, { context: env.context });
     await tick();
     expect(onBar()).toEqual([]);
-    env.app.bottomBar.ready = true;
+    await state.restore();
     await waitFor(() => expect(onBar()).toEqual(['machines', 'stopAll']));
   });
 

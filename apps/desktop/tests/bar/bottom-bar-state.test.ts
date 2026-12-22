@@ -137,6 +137,23 @@ describe('a read that fails or comes late', () => {
     expect(stored()?.hidden).toContain('limits');
     expect(stored()?.look).toBe('bars');
   });
+
+  it('saves a change made meanwhile as soon as the stored arrangement can be read', async () => {
+    store.set(BOTTOM_BAR_KEY, { ...BAR_AT_FIRST, left: ['git', 'machines'] });
+    const get = server.handlers['uiState.get']!;
+    server.handlers['uiState.get'] = () => {
+      throw new RpcFail('INTERNAL', 'nope');
+    };
+    const bar = await made();
+    bar.hide('limits');
+    await flushAsync();
+    server.handlers['uiState.get'] = get;
+    server.drop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(client.status).toBe('open');
+    expect(stored()?.left).toEqual(['git', 'machines']);
+    expect(stored()?.hidden).toContain('limits');
+  });
 });
 
 describe('a drag', () => {

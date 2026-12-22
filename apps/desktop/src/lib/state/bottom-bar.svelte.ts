@@ -13,26 +13,14 @@ import {
 } from '../bar/items';
 import type { LoadFigure } from '../format/machine-usage';
 import { isPhone } from '../native';
-import { quietly, type Api } from './api';
+import type { Api } from './api';
+import { Kept } from './kept.svelte';
 
 export const BOTTOM_BAR_KEY = 'bottomBar';
 
-type Change = (setup: BarSetup) => BarSetup;
-
-/**
- * The bottom bar's arrangement (bottom bar design), stored on the local
- * service as the tabs are. Until the stored one has been read nothing is
- * written, so a failed read never costs the user theirs: it is read again on
- * the next connection, or before the next change is saved.
- */
+/** The bottom bar's arrangement (bottom bar design), stored on the local service. */
 export class BottomBarState {
-  /** What is stored; as at first until that is known. */
-  setup = $state.raw<BarSetup>(BAR_AT_FIRST);
-  /**
-   * The stored arrangement was read, or couldn't be: the bar may draw. Before,
-   * it would show one arrangement and then another.
-   */
-  ready = $state(false);
+  private kept = new Kept<BarSetup>(BOTTOM_BAR_KEY, BAR_AT_FIRST, parseSetup);
   /** Where the item being dragged is now; null: no drag. */
   private dragged = $state.raw<{
     item: BarItemId;
@@ -50,33 +38,31 @@ export class BottomBarState {
     !isPhone && listOf(this.setup, 'machines') !== 'hidden' && this.setup.figures.includes('ram'),
   );
 
-  private api: Api | null = null;
-  private loaded = false;
-  private loading: Promise<void> | null = null;
-  /** Changes made before the stored arrangement was read: made again on top of it. */
-  private early: Change[] = [];
+  /** What is stored; as at first until that is known. */
+  get setup(): BarSetup {
+    return this.kept.value;
+  }
 
-  init = (api: Api): void => {
-    this.api = api;
-    api.onOpen(() => {
-      // The first read failed: what is stored shows as soon as it can be had.
-      if (this.ready && !this.loaded) quietly(this.load());
-    });
-  };
+  /**
+   * The stored arrangement was read, or couldn't be: the bar may draw. Before,
+   * it would show one arrangement and then another.
+   */
+  get ready(): boolean {
+    return this.kept.settled;
+  }
 
-  restore = async (): Promise<void> => {
-    await this.load().catch(() => {});
-    this.ready = true;
-  };
+  init = (api: Api): void => this.kept.init(api);
+  restore = (): Promise<void> => this.kept.restore();
 
   place = (item: BarItemId, list: BarList, before: BarItemId | null): void =>
-    this.change((s) => place(s, item, list, before));
+    this.kept.change((s) => place(s, item, list, before));
   hide = (item: BarItemId): void => this.place(item, 'hidden', null);
-  show = (item: BarItemId): void => this.change((s) => show(s, item));
-  setLook = (look: BarLook): void => this.change((s) => (s.look === look ? s : { ...s, look }));
+  show = (item: BarItemId): void => this.kept.change((s) => show(s, item));
+  setLook = (look: BarLook): void =>
+    this.kept.change((s) => (s.look === look ? s : { ...s, look }));
   setFigure = (figure: LoadFigure, on: boolean): void =>
-    this.change((s) => withFigure(s, figure, on));
-  reset = (): void => this.change((s) => (isAtFirst(s) ? s : BAR_AT_FIRST));
+    this.kept.change((s) => withFigure(s, figure, on));
+  reset = (): void => this.kept.change((s) => (isAtFirst(s) ? s : BAR_AT_FIRST));
 
   /** A drag goes on: the bar shows the item there, nothing is stored yet. */
   try = (item: BarItemId, list: BarList, before: BarItemId | null): void => {
@@ -93,31 +79,6 @@ export class BottomBarState {
   /** The drag was called off. */
   putBack = (): void => {
     this.dragged = null;
-  };
-
-  private change = (c: Change): void => {
-    const next = c(this.setup);
-    if (this.loaded && next === this.setup) return;
-    this.setup = next;
-    if (!this.loaded) this.early.push(c);
-    quietly(this.save());
-  };
-
-  private save = async (): Promise<void> => {
-    if (!this.api) return;
-    if (!this.loaded) await this.load();
-    await this.api.request('uiState.set', { key: BOTTOM_BAR_KEY, value: this.setup });
-  };
-
-  private load = (): Promise<void> =>
-    (this.loading ??= this.read().finally(() => (this.loading = null)));
-
-  private read = async (): Promise<void> => {
-    if (!this.api) return;
-    const { value } = await this.api.request('uiState.get', { key: BOTTOM_BAR_KEY });
-    this.setup = this.early.reduce((s, c) => c(s), parseSetup(value));
-    this.early = [];
-    this.loaded = true;
   };
 }
 
