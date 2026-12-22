@@ -83,6 +83,26 @@ describe("a machine's own record", () => {
     expect(asked(env.remote)).toBe(2);
   });
 
+  it('is asked for anew once the clock it stands by was set', async () => {
+    const env = await started();
+    const stop = env.history.show(M1);
+    await flush();
+    const reads = async (behind: number): Promise<void> => {
+      env.remote.push('machine.stats', { ...load(40, 12, 50), at: Date.now() - behind });
+      await flush();
+    };
+    await reads(0);
+    expect(asked(env.remote)).toBe(1);
+    await reads(180 * MINUTE);
+    expect(asked(env.remote)).toBe(2);
+    await reads(180 * MINUTE);
+    expect(asked(env.remote)).toBe(2);
+    // Nobody looks: it is asked for when somebody does.
+    stop();
+    await reads(0);
+    expect(asked(env.remote)).toBe(2);
+  });
+
   it("is asked for on This PC's service too", async () => {
     const env = await setup(recording);
     apps.push(env.app);

@@ -34,6 +34,8 @@ export class MachineHistoryState {
   private records = new SvelteMap<string, RecordState>();
   /** The last request for each machine's record: an older one's answer is dropped. */
   private asked = new Map<string, symbol>();
+  /** Who looks at which machine now. */
+  private looks = new Set<{ id: string }>();
   private machines: Pick<MachinesState, 'get'> | null = null;
   private offs: (() => void)[] = [];
 
@@ -56,16 +58,25 @@ export class MachineHistoryState {
     this.loads.clear();
     this.records.clear();
     this.asked.clear();
+    this.looks.clear();
   };
 
-  /** Somebody looks at machine `id`: its record is asked for now and whenever it connects, until they stop. */
+  /**
+   * Somebody looks at machine `id`: its record is asked for now, and whenever it
+   * connects or its clock was set, until they stop.
+   */
   show = (id: string): (() => void) =>
     untrack(() => {
       const client = this.machines?.get(id)?.client;
       if (!client) return () => {};
+      const look = { id };
+      this.looks.add(look);
       const off = client.onOpen(() => this.ask(id));
       this.ask(id);
-      return off;
+      return () => {
+        this.looks.delete(look);
+        off();
+      };
     });
 
   /** Asks once more, after it failed. */
@@ -83,8 +94,9 @@ export class MachineHistoryState {
 
   private saw = (id: string, s: MachineStats): void => {
     const load = this.loads.get(id)?.of ?? new LoadHistory();
-    load.add(s, Date.now());
+    const set = load.add(s, Date.now());
     this.loads.set(id, { of: load });
+    if (set && [...this.looks].some((look) => look.id === id)) this.ask(id);
   };
 
   private ask = (id: string): void => {

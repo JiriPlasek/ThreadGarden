@@ -122,7 +122,7 @@ describe('LoadHistory', () => {
     expect(byAge(h.day(NOW + 3 * HOUR).ram)).toEqual({ 180: 40, 0: 45 });
   });
 
-  it('forgets what is older than a day', () => {
+  it('looks a day back at most', () => {
     const h = new LoadHistory();
     expect(h.since()).toBeNull();
     h.add(reading(NOW, 40), NOW);
@@ -133,15 +133,29 @@ describe('LoadHistory', () => {
     expect(byAge(h.day(NOW + 24 * HOUR).ram)).toEqual({ [1438]: 41, 0: 45 });
   });
 
-  it("forgets what lies ahead once the machine's clock was set back", () => {
+  it("has the hour before a crash back once the machine's clock is right again", () => {
     const h = new LoadHistory();
-    h.take(record(NOW, { 60: 81, 180: 83 }));
-    h.add(reading(NOW - 30 * MINUTE, 90), NOW - 30 * MINUTE);
-    h.add(reading(NOW, 91), NOW);
-    // Two hours back: what the machine knew of 10:01 to 12:00 is about to happen again.
-    h.add(reading(NOW - 2 * HOUR + MINUTE, 40), NOW + MINUTE);
-    const later = NOW + 2 * HOUR;
-    h.add(reading(later - 2 * HOUR, 42), later);
-    expect(byAge(h.day(later).ram)).toEqual({ 180: 83, 119: 40, 0: 42 });
+    expect(h.add(reading(NOW - HOUR, 95), NOW - HOUR)).toBe(false);
+    h.add(reading(NOW - HOUR + MINUTE, 99), NOW - HOUR + MINUTE);
+    // It has no battery for its clock: that starts three days behind.
+    expect(h.add(reading(NOW - 72 * HOUR, 30), NOW)).toBe(true);
+    expect(byAge(h.day(NOW).ram)).toEqual({ 0: 30 });
+    expect(h.since()).toBe(NOW);
+    // The network is there, and the right time with it.
+    expect(h.add(reading(NOW + MINUTE, 31), NOW + MINUTE)).toBe(true);
+    expect(byAge(h.day(NOW + MINUTE).ram)).toEqual({ 61: 95, 60: 99, 0: 31 });
+    expect(h.since()).toBe(NOW - HOUR);
+    expect(h.add(reading(NOW + 2 * MINUTE, 32), NOW + 2 * MINUTE)).toBe(false);
+  });
+
+  it('keeps no more than two days of minutes, whatever its clock said', () => {
+    const h = new LoadHistory();
+    const ahead = NOW + 72 * HOUR;
+    h.add(reading(ahead, 77), NOW);
+    // For two days all is well, and the minute from ahead goes with the old ones.
+    for (let i = 0; i < 2 * MACHINE_HISTORY_MINUTES; i++)
+      h.add(reading(NOW + i * MINUTE, 40), NOW + i * MINUTE);
+    h.add(reading(ahead + HOUR, 41), ahead + HOUR);
+    expect(byAge(h.day(ahead + HOUR).ram)).toEqual({ 0: 41 });
   });
 });

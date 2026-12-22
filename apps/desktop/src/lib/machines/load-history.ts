@@ -31,6 +31,10 @@ type Load = { ram: number | null; cpu: number | null };
 const higher = (a: number | null | undefined, b: number | null | undefined): number | null =>
   a == null ? (b ?? null) : b == null ? a : Math.max(a, b);
 
+/** Whether a minute is one of the 24 hours up to `last`. */
+const inDay = (minute: number, last: number): boolean =>
+  minute > last - MACHINE_HISTORY_MINUTES && minute <= last;
+
 /** Everything in it stands by the machine's own clock; only `day` and `since` tell it by this PC's. */
 export class LoadHistory {
   /** What the app saw, combined per minute as the machine does it. */
@@ -42,9 +46,13 @@ export class LoadHistory {
   /** What to add to a minute of the machine's clock to have it by this PC's. */
   private shift = 0;
 
-  /** A reading, as it arrives at `now`. */
-  add = (s: MachineStats, now: number): void => {
+  /**
+   * A reading, as it arrives at `now`. True: a clock was set since the one before,
+   * so the machine would give another record now.
+   */
+  add = (s: MachineStats, now: number): boolean => {
     const off = now - s.at;
+    const before = this.sums ? this.shift : null;
     if (Math.abs(off - this.shift * MINUTE_MS) > CLOCK_SLACK_MS)
       this.shift = Math.round(off / MINUTE_MS);
     this.sums = addReading(this.sums, s);
@@ -52,6 +60,8 @@ export class LoadHistory {
     const started = !this.seen.has(minute);
     this.seen.set(minute, { ram, cpu });
     if (started) this.forget(minute);
+    // By one minute it moves when the two clocks drift apart.
+    return before !== null && Math.abs(this.shift - before) > 1;
   };
 
   /** The machine's own record: the last one it gave counts. */
@@ -77,17 +87,21 @@ export class LoadHistory {
     return { minute, ram: minutes.map((m) => m.ram), cpu: minutes.map((m) => m.cpu) };
   };
 
-  /** Since when the app has seen readings itself (ms), at most a day back; null: it hasn't. */
-  since = (): number | null =>
-    this.seen.size === 0 ? null : (Math.min(...this.seen.keys()) + this.shift) * MINUTE_MS;
+  /** Since when the app has seen readings itself (ms), at most a day before the last; null: it hasn't. */
+  since = (): number | null => {
+    const last = this.sums?.minute;
+    if (last === undefined) return null;
+    const first = Math.min(...[...this.seen.keys()].filter((m) => inDay(m, last)));
+    return (first + this.shift) * MINUTE_MS;
+  };
 
   /**
-   * Keeps the 24 hours up to `newest`. What lies ahead of it goes too: the
-   * machine's clock was set back, and those minutes are about to come again.
+   * Keeps the 24 hours up to `newest`, once there are more than two days of
+   * minutes. Not sooner, as the machine's record does it: its clock may be wrong
+   * for a while, and the hours before a crash would be the first to go.
    */
   private forget = (newest: number): void => {
-    for (const minutes of [this.seen, this.recorded])
-      for (const m of minutes.keys())
-        if (m <= newest - MACHINE_HISTORY_MINUTES || m > newest) minutes.delete(m);
+    if (this.seen.size <= 2 * MACHINE_HISTORY_MINUTES) return;
+    for (const m of this.seen.keys()) if (!inDay(m, newest)) this.seen.delete(m);
   };
 }
