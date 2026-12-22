@@ -26,7 +26,7 @@
 ## Review Focus
 
 1. **The window is minimised and restored** (the bar measures 0 px): it comes back as it was, not fully folded. Task 5.
-2. **The pointer is let go outside the window during a drag:** the item goes back to its place and the next click works. Task 7.
+2. **The pointer is let go during a drag and the page doesn't hear of it:** the item goes back to its place and the next click works. (Let go outside the window, the page hears of it: the item stays where it is shown.) Task 7.
 3. **A machine goes off or is removed while its chip is folded or its card is open:** "+N" counts what is left and no card stays behind. Task 5.
 4. **The PC sleeps with a ping under way, or runs past midnight:** no ping of hours is shown, and today's spend starts again at zero. Task 4.
 5. **A 150 % interface size at 1000 px with every item on the bar:** nothing overlaps and Stop all work is whole. Task 9.
@@ -422,7 +422,7 @@ it('without free space, crosses at the border');           // Running agents fil
 it('stores once, when let go');
 it('Escape, a cancelled pointer and a lost focus put it back');
 it('a press of 5 px or less is a click, a drag never clicks');
-it('let go outside the window puts it back, and the next click works'); // Review Focus 2: a move with buttons 0
+it('a release nobody heard puts it back, and the next click works'); // Review Focus 2: a move with buttons 0
 it('a drag on an agent chip moves the chip, the grip moves the item');
 it('takes all machines along from any chip');
 // menu

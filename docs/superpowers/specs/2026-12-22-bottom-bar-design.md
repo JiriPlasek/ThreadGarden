@@ -209,7 +209,8 @@ In this order, and only as far as needed:
 2. **Machines** fold from the end of the order into "+N", down to three.
 3. **Items** leave for a "⋯" at the end of the bar: Running agents, Git, Connection, Power,
    Scheduled messages, Spend, Agent counts, Updates, Limit forecast, Processes, in this
-   order. "⋯" opens a small panel with them, in full and working.
+   order. "⋯" opens a small panel with them, in full and working. It closes when a click in it
+   leads elsewhere, or it would lie over the dialog that opened.
 4. **Machines** fold further, down to one.
 
 Machines, Limits and Stop all work never leave. Should even they be too wide, the Limits
@@ -303,9 +304,11 @@ the three lists (`left`, `right`, `hidden`), the look and the chosen figures.
 - **Where.** Table `machine_history (minute INTEGER PRIMARY KEY, ram, cpu, disk)`, `minute`
   being minutes since the epoch, `cpu` and `disk` null when unknown. As a migration step
   and in `ensured`, for the reason given there.
-- **Kept** 24 hours. Every write also deletes what is older, and what lies in the future (a
-  clock that was set back).
-- **Cost**, measured on the development PC: under 1 ms per reading, 0.05 ms per write, 32 KB
+- **Kept** for 24 hours, and at most two days: once there are more than two days of rows, all
+  but the last 24 hours' are deleted. Not with every write, as this said at first: after a
+  crash a machine without a battery for its clock starts in the past, and by that clock the
+  whole last day lies in the future. The answer never has more than the last 24 hours in it.
+- **Cost**, measured on the development PC: under 1 ms per reading, 0.1 ms per write, 32 KB
   for a day.
 - **It keeps nothing awake.** The timer holds no process open, and neither idle exit nor
   idle shutdown counts it.
@@ -400,7 +403,7 @@ difference to the machine's is known from its last reading.
 - App, components: dragging left to right and back, Escape, no click after a drag; the menu;
   the Settings page with mouse and keyboard.
 - Service: the minute's figures with a fake clock and sources, the early write, the pruning
-  (also after the clock was set back), the method, the capability with and without a
+  (and a clock that is wrong for a while), the method, the capability with and without a
   database, and that idle exit and idle shutdown don't see it. Two test files list all
   capabilities.
 - End to end (`e2e/bars.spec.ts`): the bar stays tidy at both sizes with everything on; an

@@ -91,22 +91,42 @@ describe('MachineHistoryRecorder', () => {
     expect(rows()).toEqual([{ minute: M, ram: 99, cpu: 80, disk: 60 }]);
   });
 
-  it('deletes rows older than 24 hours and rows from the future', () => {
+  it('loses nothing to a clock that is wrong for a while', () => {
+    const { db, clock, start, reading } = rig();
+    const put = db.prepare('INSERT INTO machine_history (minute, ram) VALUES (?, 50)');
+    for (let minute = M - 60; minute < M; minute++) put.run(minute);
+    // It crashed, and has no battery for its clock: that is set only once the network is there.
+    // Or it is set wrong, and far ahead.
+    for (const wrong of [M - 3 * DAY, M - 30 * DAY, M + 3 * DAY]) {
+      clock.now = wrong * MIN;
+      const recorder = start();
+      for (let i = 0; i < 3; i++) {
+        recorder.add(reading(95));
+        clock.now += MIN;
+      }
+      clock.now = M * MIN;
+      recorder.add(reading(40));
+      // The hour before the crash is still there.
+      expect(recorder.read().ram.slice(-62)).toEqual([null, ...Array(60).fill(50), 40]);
+    }
+  });
+
+  it('is cleaned once it holds two days, of all but the last 24 hours', () => {
     const { db, clock, start, reading, minutes } = rig();
     const put = db.prepare('INSERT INTO machine_history (minute, ram) VALUES (?, 50)');
-    const kept = [M - DAY + 1, M - 90, M - 1];
-    for (const minute of [M - DAY - 1, M - DAY, ...kept, M + 1, M + 90]) put.run(minute);
+    const kept = [M - DAY + 2, M - 90, M - 1];
+    // The first is just too old by the end of this, the last two are from when the clock was ahead.
+    const others = [M - DAY + 1, M + 60, M + 90];
+    for (const minute of [...kept, ...others]) put.run(minute);
+    for (let i = 1; i < 2 * DAY - 6; i++) put.run(M - 2 * DAY - i);
     const recorder = start();
     recorder.add(reading(40));
     clock.now += MIN;
     recorder.add(reading(40));
-    expect(minutes()).toEqual([...kept, M]);
-    // The clock is set back one hour: with the next write, what it wrote ahead of itself goes.
-    clock.now = (M - 60) * MIN;
-    recorder.add(reading(40));
+    expect(minutes()).toHaveLength(2 * DAY);
     clock.now += MIN;
     recorder.add(reading(40));
-    expect(minutes()).toEqual([M - 90, M - 60]);
+    expect(minutes()).toEqual([...kept, M, M + 1]);
   });
 
   it('answers 1440 minutes, null where nothing was recorded', () => {
@@ -129,7 +149,7 @@ describe('MachineHistoryRecorder', () => {
     expect(answer.ram.filter((r) => r !== null)).toEqual([40, 41]);
   });
 
-  it('leaves out of the answer what is not of the last 24 hours, before a write deletes it', () => {
+  it('leaves out of the answer what is not of the last 24 hours', () => {
     const { clock, start, reading, minutes } = rig();
     const recorder = start();
     recorder.add(reading(40));

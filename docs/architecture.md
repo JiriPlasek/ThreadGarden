@@ -2831,15 +2831,17 @@ side's at the right, the free space between. The phone has none.
   unseen (`data-folded`), since laying it out anew for each measuring would cost
   ten times as much (13 machines in Chromium: 12 ms instead of 1). What has
   a room of its own (`data-fixed`, a percentage) can change without any measuring.
+  The panel of "⋯" (`BarMore`) closes when a click in it leads elsewhere.
 - **Machines** are those that are on and report their load, as icons with
   percentages or as little bars, where a high figure is written out too. "+N"
   shows the worst high figure of the machines in it. While RAM is on the bar it
   isn't in the machines' headings (`BottomBarState.showsRam`).
 - **Asked only while it is on the bar.** Connection times a `machine.stats`
-  request to each paired machine every 15 s (`state/machine-pings.svelte.ts`),
-  Spend asks each machine for seven days of analytics, at most once a minute
-  (`state/spend.svelte.ts`), and Git counts as an open Git panel. Limit forecast
-  reads what the Usage dialog has (`usage/pace.ts`).
+  request to each paired machine every 15 s (`state/machine-pings.svelte.ts`,
+  which forgets the times once nobody watches), Spend asks each machine for seven
+  days of analytics, at most once a minute (`state/spend.svelte.ts`), and Git
+  counts as an open Git panel. Limit forecast reads what the Usage dialog has
+  (`usage/pace.ts`).
 - **Arranging it.** A drag moves an item along the bar and across the free space
   (`lib/bar/item-drag.svelte.ts`, with pointer events: the browser's own drag
   doesn't reach the page in the app's window on Windows). The right-click menu
@@ -3187,12 +3189,13 @@ wrong at night can be seen in the morning: a reading every 10 s, a row a minute
 in the table `machine_history`, in whole percent (the highest RAM, the average
 CPU, the last disk). A row is written once its minute is over, and after every
 reading while RAM is at 90 % or more, as a machine that runs out of memory may
-kill the service next. Every write deletes what is older than 24 hours or lies
-in the future (the clock was set back). `machine.history` answers with an entry
-for each of the 1,440 minutes, null where the service didn't run, behind the
-`machine-history` capability, which a service without its database doesn't have.
-The timer holds no process open, and neither the idle exit nor the idle shutdown
-counts it as activity.
+kill the service next. Old rows are deleted once there are two days of them, not
+with every write: after a crash the clock can be wrong for a while, and by that
+clock the last day would be the first thing to go. `machine.history` answers with
+an entry for each of the last 1,440 minutes, null where the service didn't run,
+behind the `machine-history` capability, which a service without its database
+doesn't have. The timer holds no process open, and neither the idle exit nor the
+idle shutdown counts it as activity.
 
 ### Updating a machine
 

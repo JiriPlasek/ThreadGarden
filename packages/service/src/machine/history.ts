@@ -21,6 +21,13 @@ export const HISTORY_INTERVAL_MS = 10_000;
 const WRITE_AT_ONCE_RAM = 90;
 
 /**
+ * Old rows are deleted once there are more than this, not with every write: a
+ * clock can be wrong for a while (after a crash, on a machine without a battery
+ * for it), and by that clock the last day would be the first thing to go.
+ */
+const CLEANED_FROM_ROWS = 2 * MACHINE_HISTORY_MINUTES;
+
+/**
  * This machine's own record of its last 24 hours (`machine.history`), a row a
  * minute in `machine_history`. It is kept as long as the service runs, whether
  * or not anybody is connected, so what went wrong at night shows in the morning.
@@ -84,10 +91,9 @@ export class MachineHistoryRecorder {
   }
 
   /**
-   * Writes a minute, and deletes what is older than 24 hours or later than it (the
-   * clock was set back). A row the minute already has is joined, not replaced: a
-   * service killed for its memory is started again within seconds, and the calmer
-   * rest of the minute must not wipe out the peak that killed it.
+   * Writes a minute. A row it already has is joined, not replaced: a service
+   * killed for its memory is started again within seconds, and the calmer rest of
+   * the minute must not wipe out the peak that killed it.
    */
   private write(sums: MinuteSums): void {
     const { minute, ram, cpu, disk } = minuteLoad(sums);
@@ -101,9 +107,13 @@ export class MachineHistoryRecorder {
              disk = COALESCE(excluded.disk, disk)`,
         )
         .run(minute, ram, cpu, disk);
-      this.db
-        .prepare('DELETE FROM machine_history WHERE minute <= ? OR minute > ?')
-        .run(minute - MACHINE_HISTORY_MINUTES, minute);
+      const { n } = this.db.prepare('SELECT COUNT(*) AS n FROM machine_history').get() as {
+        n: number;
+      };
+      if (n > CLEANED_FROM_ROWS)
+        this.db
+          .prepare('DELETE FROM machine_history WHERE minute <= ? OR minute > ?')
+          .run(minute - MACHINE_HISTORY_MINUTES, minute);
       this.failing = false;
     } catch (e) {
       if (!this.failing) this.onError(e);
