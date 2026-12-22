@@ -1,4 +1,5 @@
 <script lang="ts">
+  import GripVerticalIcon from '@lucide/svelte/icons/grip-vertical';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
   import { dragScroll } from '#lib/actions/drag-scroll.js';
   import {
@@ -27,9 +28,11 @@
    * It takes the room the bottom bar's other items leave, and scrolls sideways
    * by dragging its empty space or the mouse wheel (`dragScroll`). A drag on a
    * chip moves it; from then on the user's order wins and new chips join at
-   * the end (`AgentsState.moveBefore`). Each chip clips its own content: its
-   * title gives way, the machine and project names keep capped widths, the
-   * badges and icons always fit.
+   * the end (`AgentsState.moveBefore`). So the item itself is moved by a grip
+   * (`data-bar-grip`, the bar does it), and its list keeps its own drags
+   * (`data-own-drag`). Each chip clips its own content: its title gives way, the
+   * machine and project names keep capped widths, the badges and icons always
+   * fit.
    */
   const { agents, tabs, scopes, machines } = useApp();
   const local = scopes.local();
@@ -50,12 +53,23 @@
   const multi = $derived(machines.several);
 </script>
 
+<!-- Its room is always kept: nothing moves when it shows. -->
+<button
+  type="button"
+  class="text-muted-foreground focus-visible:ring-ring/50 -mr-0.5 flex h-6 w-3 shrink-0 cursor-grab items-center justify-center rounded opacity-0 outline-none group-hover/bar-item:opacity-100 focus-visible:opacity-100 focus-visible:ring-2"
+  aria-label="Move Running agents"
+  title="Drag to move Running agents, or press ← or →"
+  data-bar-grip
+>
+  <GripVerticalIcon class="size-3" aria-hidden="true" />
+</button>
 {#if agents.items.length === 0}
-  <span class="text-muted-foreground truncate px-1.5">No agents running</span>
+  <span class="text-muted-foreground truncate pr-1.5">No agents running</span>
 {:else}
   <ul
     class="scroll-fade flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
     aria-label="Running agents"
+    data-own-drag
     use:dragScroll={{ onMove: agents.moveBefore, onDrop: agents.saveOrder }}
   >
     {#each agents.items as agent (chatKey(agent))}

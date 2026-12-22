@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { fitBar, type BarFit } from '#lib/bar/fit.js';
-  import type { BarItemId } from '#lib/bar/items.js';
+  import { ItemDrag } from '#lib/bar/item-drag.svelte.js';
+  import { BAR_LABELS, type BarItemId } from '#lib/bar/items.js';
   import { measureBar } from '#lib/bar/measure.js';
+  import { barItemOf, barPlaceAt, barPlaceBeside, type BarPlace } from '#lib/bar/place-at.js';
   import UsageMeter from '#lib/components/layout/UsageMeter.svelte';
   import ProcessesIndicator from '#lib/components/processes/ProcessesIndicator.svelte';
   import type { ShownRun } from '#lib/components/processes/ProcessesList.svelte';
@@ -18,11 +20,13 @@
   import BarForecast from './BarForecast.svelte';
   import BarGit from './BarGit.svelte';
   import BarMachines from './BarMachines.svelte';
+  import BarMenu from './BarMenu.svelte';
   import BarMore from './BarMore.svelte';
   import BarPower from './BarPower.svelte';
   import BarScheduled from './BarScheduled.svelte';
   import BarSpend from './BarSpend.svelte';
   import BarStopAll from './BarStopAll.svelte';
+  import ItemGhost from './ItemGhost.svelte';
 
   /**
    * The bottom bar (bottom bar design): the items the user put on it
@@ -42,6 +46,9 @@
    * An item with nothing to show leaves its element empty, and that takes no
    * room. Dialogs belong to the bar, not to the item that opens them: a
    * process's output outlasts the process.
+   *
+   * A drag moves an item along the bar and across the free space (`ItemDrag`,
+   * `barPlaceAt`); a right-click offers the same and more (`BarMenu`).
    */
   const { bottomBar } = useApp();
 
@@ -75,11 +82,46 @@
       if (records.some(matters)) refit();
     });
     changed.observe(footer, { childList: true, characterData: true, subtree: true });
+    // On the element itself: the menu's props have a `pointerdown` of their own.
+    footer.addEventListener('pointerdown', pressed);
+    footer.addEventListener('keydown', keyed);
     return () => {
+      drag.cancel();
       resized.disconnect();
       changed.disconnect();
     };
   });
+
+  const drag = new ItemDrag<BarItemId, BarPlace>({
+    at: (x, _y, item) => barPlaceAt(footer, x, item),
+    move: (item, to) => bottomBar.try(item, to.list, to.before),
+    drop: bottomBar.keep,
+    putBack: bottomBar.putBack,
+  });
+
+  const under = (e: Event, selector: string): HTMLElement | null =>
+    e.target instanceof Element ? e.target.closest<HTMLElement>(selector) : null;
+
+  /** A press on an item may drag it, but for what drags by itself (an agent's chip). */
+  const pressed = (e: PointerEvent): void => {
+    const item = barItemOf(e.target);
+    if (item && !under(e, '[data-own-drag]')) drag.press(e, item, footer);
+  };
+
+  /** ← and → on an item's grip move it a place further. */
+  const keyed = async (e: KeyboardEvent): Promise<void> => {
+    const by = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : null;
+    const grip = under(e, '[data-bar-grip]');
+    const item = barItemOf(grip);
+    if (!by || !grip || !item || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    const to = barPlaceBeside(footer, item, by);
+    if (!to) return;
+    bottomBar.place(item, to.list, to.before);
+    await tick();
+    // It was moved in the page, and that takes the focus away.
+    grip.focus();
+  };
 
   /** Running agents gives way to all others, then the limits are cut; nothing else is. */
   const GIVES: Partial<Record<BarItemId, string>> = {
@@ -122,34 +164,47 @@
 {/snippet}
 
 <Tooltip.Provider delayDuration={400}>
-  <footer
-    bind:this={footer}
-    class="bar relative flex h-8 shrink-0 items-center gap-1 overflow-clip border-t pr-1 pl-1.5 text-xs whitespace-nowrap"
-    data-short={fit?.short || undefined}
-  >
-    {#if bottomBar.ready}
-      {#each row as id (id)}
-        {#if id === SPACE}
-          <div class="min-w-0 flex-1 self-stretch" data-bar-space></div>
-        {:else}
-          <div
-            class={cn('flex items-center gap-0.5 empty:hidden', GIVES[id] ?? 'shrink-0')}
-            data-bar-item={id}
-            data-folded={away.includes(id) || undefined}
-          >
-            {@render item(id)}
-          </div>
+  <BarMenu>
+    {#snippet children(props)}
+      <footer
+        {...props}
+        bind:this={footer}
+        class="bar relative flex h-8 shrink-0 items-center gap-1 overflow-clip border-t pr-1 pl-1.5 text-xs whitespace-nowrap"
+        data-short={fit?.short || undefined}
+      >
+        {#if bottomBar.ready}
+          {#each row as id (id)}
+            {#if id === SPACE}
+              <div class="min-w-0 flex-1 self-stretch" data-bar-space></div>
+            {:else}
+              <div
+                class={cn(
+                  'group/bar-item flex items-center gap-0.5 empty:hidden data-dragged:opacity-40',
+                  GIVES[id] ?? 'shrink-0',
+                )}
+                data-bar-item={id}
+                data-folded={away.includes(id) || undefined}
+                data-dragged={drag.item === id || undefined}
+              >
+                {@render item(id)}
+              </div>
+            {/if}
+          {/each}
+          <BarMore {away} {item} />
         {/if}
-      {/each}
-      <BarMore {away} {item} />
-    {/if}
-    <span
-      bind:this={sample}
-      class="invisible absolute top-0 left-0 max-h-0 overflow-hidden"
-      aria-hidden="true">0123456789 The bottom bar</span
-    >
-  </footer>
+        <span
+          bind:this={sample}
+          class="invisible absolute top-0 left-0 max-h-0 overflow-hidden"
+          aria-hidden="true">0123456789 The bottom bar</span
+        >
+      </footer>
+    {/snippet}
+  </BarMenu>
 </Tooltip.Provider>
+
+{#if drag.item}
+  <ItemGhost ghost={drag.ghost} label={BAR_LABELS[drag.item]} />
+{/if}
 
 <ProcessOutputDialog bind:shown={output} />
 <UpdateConfirm bind:this={updateConfirm} />

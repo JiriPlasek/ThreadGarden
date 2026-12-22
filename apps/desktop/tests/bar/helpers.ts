@@ -63,8 +63,9 @@ export const PX = {
 
 /**
  * jsdom lays nothing out. Here the bar is `room` px wide, without paddings or
- * gaps, and what is on it as wide as `PX` says. `resize` gives it another room
- * and tells the bar, as a browser would.
+ * gaps, what is on it as wide as `PX` says, and its items stand in a row from 0
+ * with the free space between the sides. `resize` gives it another room and
+ * tells the bar, as a browser would.
  */
 export const fakeLayout = (room: number): { resize: (px: number) => void } => {
   const real = HTMLElement.prototype.getBoundingClientRect;
@@ -75,15 +76,33 @@ export const fakeLayout = (room: number): { resize: (px: number) => void } => {
     if (el.dataset.high !== undefined) return PX.high;
     if (el.dataset.barMachine)
       return PX.machine + PX.high * el.querySelectorAll('[data-high]').length;
-    if (el.dataset.barItem)
+    if (el.dataset.barItem) {
+      if (el.childElementCount === 0) return 0;
       return el.closest('footer')?.hasAttribute('data-short') ? PX.short : PX.item;
+    }
+    if (el.dataset.barSpace !== undefined)
+      return Math.max(0, width - standing(el).reduce((sum, x) => sum + (widthOf(x) ?? 0), 0));
     return null;
+  };
+  /** The items that stand on the bar beside `el`. */
+  const standing = (el: HTMLElement): HTMLElement[] => [
+    ...el.parentElement!.querySelectorAll<HTMLElement>(
+      ':scope > [data-bar-item]:not([data-folded])',
+    ),
+  ];
+  const leftOf = (el: HTMLElement): number => {
+    if (el.dataset.folded !== undefined) return 0;
+    if (!el.dataset.barItem && el.dataset.barSpace === undefined) return 0;
+    let left = 0;
+    for (let x = el.previousElementSibling; x; x = x.previousElementSibling)
+      if (x instanceof HTMLElement && x.dataset.folded === undefined) left += widthOf(x) ?? 0;
+    return left;
   };
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement,
   ) {
     const w = widthOf(this);
-    return w === null ? real.call(this) : new DOMRect(0, 0, w, 24);
+    return w === null ? real.call(this) : new DOMRect(leftOf(this), 0, w, 24);
   });
   const callbacks = new Set<() => void>();
   vi.stubGlobal(
@@ -117,6 +136,18 @@ export const onBar = (): string[] =>
   [...bar().querySelectorAll<HTMLElement>(':scope > [data-bar-item]:not([data-folded])')]
     .filter((el) => el.childElementCount > 0)
     .map((el) => el.dataset.barItem!);
+/** The same by side: `['machines', '|', 'stopAll']`, with the free space as "|". */
+export const sides = (): string[] =>
+  [...bar().children]
+    .filter((el): el is HTMLElement => el instanceof HTMLElement)
+    .filter((el) => el.dataset.folded === undefined)
+    .flatMap((el) =>
+      el.dataset.barSpace !== undefined
+        ? '|'
+        : el.dataset.barItem && el.childElementCount > 0
+          ? el.dataset.barItem
+          : [],
+    );
 /** The machines' chips, in order; those folded into "+N" only with `folded`. */
 export const chips = (folded = false): HTMLElement[] =>
   within(bar())

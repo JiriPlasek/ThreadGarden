@@ -50,8 +50,9 @@
 </div>
 
 <style>
-  /* The panel has room for the full form. */
-  .panel :global([data-brief]) {
+  /* The panel has room for the full form, and nothing is moved in it. */
+  .panel :global([data-brief]),
+  .panel :global([data-bar-grip]) {
     display: none;
   }
 </style>

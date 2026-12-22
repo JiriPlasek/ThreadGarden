@@ -296,9 +296,14 @@
   .scroll-fade li[data-moving] {
     border-radius: 0.25rem;
   }
-  /* A tab dragged between editor groups (`TabDrag`): the grabbing hand everywhere, no text picked. */
+  /*
+   * A tab dragged between editor groups (`TabDrag`), an item of the bottom bar to
+   * another place (`ItemDrag`): the grabbing hand everywhere, no text picked.
+   */
   [data-tab-dragging],
-  [data-tab-dragging] * {
+  [data-tab-dragging] *,
+  [data-item-dragging],
+  [data-item-dragging] * {
     cursor: grabbing !important;
     user-select: none;
   }
