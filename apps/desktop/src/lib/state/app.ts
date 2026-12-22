@@ -148,6 +148,8 @@ const connectTo = async (conn: ServiceConnection): Promise<void> => {
     workspaces.restore(),
     agents.restoreOrder(),
     bottomBar.restore(),
+    // The phone keeps the service's order.
+    isPhone ? null : machines.order.restore(),
   ]);
   workspaces.keep(tabs.open);
   loaded = true;

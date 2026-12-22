@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import { BAR_ITEMS } from '../../src/lib/bar/items';
 import { BottomBarState } from '../../src/lib/state/bottom-bar.svelte';
-import { LOCAL, advertise, setup, setupTwoMachines } from '../layout/harness';
+import { LOCAL, advertise, ordered, setup, setupTwoMachines } from '../layout/harness';
 import type { FakeServer } from '../service/fake-ws';
 import {
   bar,
@@ -89,6 +89,23 @@ describe('machines on the bottom bar', () => {
 
     env.remote.drop();
     await waitFor(() => expect(chipNames()).toEqual(['This PC: RAM 48%, CPU 12%, disk 61%']));
+  });
+
+  it("shows them in the user's order", async () => {
+    const env = await setupTwoMachines({
+      configure: (s) => {
+        reports(calm)(s);
+        ordered('m2', LOCAL, M1)(s);
+      },
+      configureRemote: reports(load(91, 37, 52)),
+      more: [{ id: 'm2', name: 'Studio', capabilities: ['remote', 'machine-stats'] }],
+    });
+    env.others.m2!.push('machine.stats', load(30, 20, 10));
+    render(BottomBar, { context: env.context });
+    const names = () => chipNames().map((n) => n.split(':')[0]);
+    await waitFor(() => expect(names()).toEqual(['Studio', 'This PC', 'Ubuntu PC']));
+    env.app.machines.order.place(LOCAL, null);
+    await waitFor(() => expect(names()).toEqual(['Studio', 'Ubuntu PC', 'This PC']));
   });
 
   it('shows — for a CPU not read yet and leaves out a disk that cannot be read', async () => {

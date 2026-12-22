@@ -24,6 +24,7 @@ import { APP_CONTEXT, type AppState } from '../../src/lib/state/context';
 import { MachineUpdatesState } from '../../src/lib/state/machine-updates.svelte';
 import { MachinePings } from '../../src/lib/state/machine-pings.svelte';
 import { MachineStatsState } from '../../src/lib/state/machine-stats.svelte';
+import { ORDER_KEY } from '../../src/lib/state/machine-order.svelte';
 import { machineNameOf, MachinesState } from '../../src/lib/state/machines.svelte';
 import { PlacesState } from '../../src/lib/state/places.svelte';
 import { PowerState } from '../../src/lib/state/power.svelte';
@@ -113,6 +114,15 @@ export const pairedMachine = (id: string, name: string): PairedMachine => ({
   addedAt: 1,
   unlocked: false,
 });
+
+/** The local service keeps this order of the machines (for the harness's `configure`). */
+export const ordered =
+  (...ids: string[]) =>
+  (server: FakeServer): void => {
+    const get = server.handlers['uiState.get']!;
+    server.handlers['uiState.get'] = (p) =>
+      (p as { key: string }).key === ORDER_KEY ? { value: ids } : get(p);
+  };
 
 /** What every fake service of the harness answers (a test's `configure` adds to it). */
 const serve = (server: FakeServer, machine: MachineInfo): void => {
@@ -280,6 +290,7 @@ export const setup = async (configure?: (server: FakeServer) => void) => {
   const app = wire(client, server.Impl, {});
   // The bar draws nothing before.
   await app.bottomBar.restore();
+  await app.machines.order.restore();
   const context = new Map<unknown, unknown>([[APP_CONTEXT, app]]);
   return { server, client, app, context };
 };
@@ -345,6 +356,7 @@ export const setupTwoMachines = async (
   );
   const app = wire(client, impl, tokens, passwords, o.dropGraceMs);
   await app.bottomBar.restore();
+  await app.machines.order.restore();
   if (o.waitForOn !== false)
     await vi.waitFor(() => expect(app.machines.get(M1)?.status).toBe('on'));
   const status = o.m1Status ?? 'on';

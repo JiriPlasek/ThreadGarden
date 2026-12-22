@@ -42,12 +42,12 @@
    * Analytics (v1.3 §4), below Running, opens its view in the main pane.
    *
    * Machines (layout A): Needs you, Running, Analytics and the buckets stay on
-   * top and cover every machine. Below them, one group per machine (This PC
-   * first): a `MachineHeading` with its name and state, which collapses the
-   * group (remembered), then that machine's projects with their own "Missing
-   * folders" and "Hidden projects"; pinning and hiding act on the project's
-   * machine. With This PC alone there is no group: the projects sit under a
-   * plain "This PC" heading, as they always sat under "Projects".
+   * top and cover every machine. Below them, one group per machine, in the
+   * user's order: a `MachineHeading` with its name and state, which collapses
+   * the group (remembered), then that machine's projects with their own
+   * "Missing folders" and "Hidden projects"; pinning and hiding act on the
+   * project's machine. With This PC alone there is no group: the projects sit
+   * under a plain "This PC" heading, as they always sat under "Projects".
    *
    * The phone (`isPhone`) has no local machine: no This PC group, every paired
    * machine under its own heading, and no Analytics (This PC's history): a
@@ -68,15 +68,14 @@
 
   type Group = { machine: MachineEntry | undefined; scope: MachineScope };
 
-  /** This PC first (also before its service said who it is), then the paired machines. */
+  /** The machines in the user's order; This PC also before its service said who it is. */
   const groups = $derived.by((): Group[] => {
-    const here = machines.get(local.machineId) ?? machines.local ?? undefined;
-    const out: Group[] = isPhone ? [] : [{ machine: here, scope: local }];
-    for (const m of machines.list) {
-      const scope = m.local ? undefined : scopes.get(m.id);
-      if (scope && scope !== local) out.push({ machine: m, scope });
-    }
-    return out;
+    const listed = machines.list.flatMap((machine): Group[] => {
+      if (machine.local) return isPhone ? [] : [{ machine, scope: local }];
+      const scope = scopes.get(machine.id);
+      return scope && scope !== local ? [{ machine, scope }] : [];
+    });
+    return isPhone || machines.local ? listed : [{ machine: undefined, scope: local }, ...listed];
   });
   /** Grouped by machine: the same test as the machine chips (always on the phone, which has no This PC). */
   const multi = $derived(isPhone || machines.several);

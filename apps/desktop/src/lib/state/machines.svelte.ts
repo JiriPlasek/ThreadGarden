@@ -13,6 +13,7 @@ import {
   type ClientStatus,
 } from '../service/client';
 import { quietly, type Api } from './api';
+import { MachineOrder } from './machine-order.svelte';
 import { LOCAL_FALLBACK_ID, THIS_PC } from './refs';
 
 /**
@@ -154,8 +155,8 @@ export const machineAway = (machines: Pick<MachinesState, 'get'>, id: string): b
 };
 
 /**
- * The names of the machines that are on (This PC first), e.g. for "Stop all
- * work". The phone's own entry is its core, which runs nothing: never named.
+ * The names of the machines that are on, in the user's order, e.g. for "Stop
+ * all work". The phone's own entry is its core, which runs nothing: never named.
  */
 export const onMachineNames = (machines: Pick<MachinesState, 'list'>): string[] =>
   machines.list.filter((m) => m.status === 'on' && !(isPhone && m.local)).map(machineLabel);
@@ -200,13 +201,14 @@ export class MachinesState {
   private iconsRestored = false;
 
   /**
-   * Distinct icons for the machines that have none yet, in list order (This PC
-   * first, so it gets the monitor), skipping the icons already in use.
+   * Distinct icons for the machines that have none yet, skipping the icons
+   * already in use. In the order without the user's own, so This PC gets the
+   * monitor wherever it stands.
    */
   private newIcons = $derived.by(() => {
     const used = new Set(Object.values(this.icons));
     const defaults = new Map<string, MachineIconId>();
-    for (const m of this.list) {
+    for (const m of this.usual) {
       if ((isPhone && m.local) || Object.hasOwn(this.icons, m.id)) continue;
       const icon =
         MACHINE_ICON_IDS.find((id) => !used.has(id)) ??
@@ -248,10 +250,16 @@ export class MachinesState {
     (_, link) => link,
   );
 
-  /** This PC first, then the paired machines in the service's order. */
-  get list(): MachineEntry[] {
+  /** The order the user gave the machines (never on the phone, which keeps the service's). */
+  readonly order = new MachineOrder(() => this.usual.map((m) => m.id));
+
+  /** The machines as they stand without an order: This PC, then the service's. */
+  private get usual(): MachineEntry[] {
     return this.localEntry ? [this.localEntry, ...this.paired] : this.paired;
   }
+
+  /** Every machine, in the user's order: This PC stands wherever they put it (`local`). */
+  readonly list: MachineEntry[] = $derived(this.order.sort(this.usual));
 
   get local(): MachineEntry | null {
     return this.localEntry;
@@ -285,6 +293,7 @@ export class MachinesState {
     this.opts = opts;
     if (opts.tokens) this.tokens = opts.tokens;
     if (opts.makeClient) this.makeClient = opts.makeClient;
+    this.order.init(localApi);
     localClient.onStatus((s) => {
       if (this.localEntry) this.localEntry.status = fromLocalStatus(s);
     });
