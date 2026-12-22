@@ -8,7 +8,15 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import pkg from '../package.json' with { type: 'json' };
 import { MOCK_PORT, MOCK_TOKEN } from './env';
-import { chatRow, markAllSeen, openApp, pairUbuntu, resetTabs, serviceCall } from './helpers';
+import {
+  chatRow,
+  enlarge,
+  markAllSeen,
+  openApp,
+  pairUbuntu,
+  resetTabs,
+  serviceCall,
+} from './helpers';
 
 /**
  * Chats no other spec uses, each with a dev server running, shared by the tests
@@ -410,13 +418,6 @@ test.describe('the bottom bar with everything on it', () => {
     expect(box.x + box.width).toBeLessThanOrEqual(width);
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.y + box.height).toBeLessThanOrEqual(height);
-  };
-
-  const enlarge = async (page: Page): Promise<void> => {
-    for (let i = 0; i < 5; i++) await page.keyboard.press('ControlOrMeta+Equal');
-    await expect
-      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize))
-      .toBe('25.5px');
   };
 
   /**

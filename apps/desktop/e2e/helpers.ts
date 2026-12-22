@@ -40,6 +40,14 @@ export const opened = async (dialog: Locator): Promise<void> => {
   });
 };
 
+/** The interface at 150 %, by its keys. */
+export const enlarge = async (page: Page): Promise<void> => {
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ControlOrMeta+Equal');
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize))
+    .toBe('25.5px');
+};
+
 /** One request to a mock service over its WebSocket, from the test process. */
 const mockCall = async <T>(
   port: number,

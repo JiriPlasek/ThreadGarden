@@ -130,7 +130,7 @@
       >
       {#each ticks as { minute, label } (minute)}
         <span
-          class="absolute top-full mt-1 -translate-x-1/2"
+          class="absolute top-full mt-1.5 -translate-x-1/2"
           style:left="{placeOf(span, minute) * 100}%"
           data-tick>{label}</span
         >

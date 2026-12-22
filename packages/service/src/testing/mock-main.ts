@@ -30,7 +30,8 @@
  * usage meter shows at once.
  *
  * How loaded the machine is (RAM, CPU, disk) is made up too (`mock-load.ts`),
- * never read from the computer the mock runs on.
+ * never read from the computer the mock runs on. So is its record of the last
+ * 24 hours, which it starts with.
  *
  * A new chat is named after its first turn (v1.2 C1): the fake small model
  * answers about half a second later with "Mock: " and the first words of the
@@ -166,6 +167,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
   CLAUDE_LOGIN_CAPABILITY,
@@ -196,7 +198,7 @@ import { startService, type ServiceHandle } from '../main.js';
 import type { McpConfig } from '../mcp/config.js';
 import type { McpProjectFiles } from '../mcp/project-files.js';
 import { CREATE_IN_KEY } from '../projects/maker.js';
-import { mockLoad, type MockMachine } from './mock-load.js';
+import { mockDay, mockLoad, type MockMachine } from './mock-load.js';
 import { mockKillTree, mockPty } from './mock-pty.js';
 import { MOCK_DIR_PREFIX, makeOwnedDir, removeOwnedDir, sweepOwnedDirs } from './owned-temp.js';
 import { startFakeTasmota, type FakeDevice, type FakeTasmota } from './fake-tasmota.js';
@@ -271,30 +273,45 @@ const MOCK_WEEKLY_READINGS: [number, number][] = [
   [0.5, 23],
 ];
 
-/**
- * Stores the mock account's weekly window with its readings before the service
- * starts (the tracker reads it at start), as a service running all week would have.
- */
-const seedWeeklyUsage = async (dataDir: string): Promise<void> => {
+/** The mock account's weekly window with its readings (the tracker reads it at start). */
+const seedWeeklyUsage = (db: DatabaseSync): void => {
+  const now = Date.now();
+  const history = MOCK_WEEKLY_READINGS.map(([hours, utilization]) => ({
+    at: Math.round(now - hours * 3_600_000),
+    utilization,
+  }));
+  const window = {
+    key: 'seven_day',
+    utilization: 23,
+    resetsAt: MOCK_WEEKLY_RESET,
+    observedAt: now,
+    source: 'usage',
+    history,
+  };
+  db.prepare('INSERT INTO usage_limits (key, json, observed_at) VALUES (?, ?, ?)').run(
+    'seven_day',
+    JSON.stringify(window),
+    now,
+  );
+};
+
+/** The machine's record of its last 24 hours. */
+const seedLastDay = (db: DatabaseSync, load: MockMachine): void => {
+  const insert = db.prepare(
+    'INSERT INTO machine_history (minute, ram, cpu, disk) VALUES (?, ?, ?, ?)',
+  );
+  db.exec('BEGIN');
+  for (const { minute, ram, cpu, disk } of mockDay(load)) insert.run(minute, ram, cpu, disk);
+  db.exec('COMMIT');
+};
+
+/** Fills the database before the service starts, as one that ran all week would have. */
+const seedDb = async (dataDir: string, load: MockMachine): Promise<void> => {
   await mkdir(dataDir, { recursive: true });
   const db = openDb(join(dataDir, DB_FILE));
   try {
-    const now = Date.now();
-    const history = MOCK_WEEKLY_READINGS.map(([hours, utilization]) => ({
-      at: Math.round(now - hours * 3_600_000),
-      utilization,
-    }));
-    const window = {
-      key: 'seven_day',
-      utilization: 23,
-      resetsAt: MOCK_WEEKLY_RESET,
-      observedAt: now,
-      source: 'usage',
-      history,
-    };
-    db.raw
-      .prepare('INSERT INTO usage_limits (key, json, observed_at) VALUES (?, ?, ?)')
-      .run('seven_day', JSON.stringify(window), now);
+    seedWeeklyUsage(db.raw);
+    seedLastDay(db.raw, load);
   } finally {
     db.close();
   }
@@ -2427,8 +2444,9 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       );
     }
     const updater = new MockUpdater(devices);
-    // The phone runs no chats, so it has no usage of its own.
-    if (!phone) await seedWeeklyUsage(dataDir);
+    const load = remote ? MOCK_UBUNTU : MOCK_THIS_PC;
+    // The phone runs no chats, so it has no usage of its own; nor has it a day to show.
+    if (!phone) await seedDb(dataDir, load);
     const svc = await startService({
       dataDir,
       serviceVersion: () => updater.version,
@@ -2439,7 +2457,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       externalRun: async () => JSON.stringify(externals),
       // The corpus's project folders (/work/proj-N) are not on disk: none is missing.
       folderStat: async () => true,
-      machineLoad: mockLoad(remote ? MOCK_UBUNTU : MOCK_THIS_PC),
+      machineLoad: mockLoad(load),
       moveGit: mockMoveGit,
       mcpFiles,
       shell: {
