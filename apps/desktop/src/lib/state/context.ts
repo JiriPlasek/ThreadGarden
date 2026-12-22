@@ -6,6 +6,7 @@ import { getContext } from 'svelte';
 import { agents, type AgentsState } from './agents.svelte';
 import { analytics, type AnalyticsState } from './analytics.svelte';
 import { away, type AwayState } from './away.svelte';
+import { bottomBar, type BottomBarState } from './bottom-bar.svelte';
 import { buckets, type BucketsState } from './buckets.svelte';
 import { chats, type ChatsState } from './chats.svelte';
 import { claudeAccounts, type ClaudeAccounts } from './claude-accounts.svelte';
@@ -53,6 +54,8 @@ export type AppState = {
   machineUpdates: MachineUpdatesState;
   /** Each machine's latest usage reading (memory, CPU, disk, uptime). */
   machineStats: MachineStatsState;
+  /** What is on the bottom bar, where, and how a machine looks there. */
+  bottomBar: BottomBarState;
   /** Signing a machine in to Claude and out of it (`/login`, `/logout`). */
   claudeAccounts: ClaudeAccounts;
   /** Power control of paired machines: plug readings, power status, Off / Starting… / Shutting down. */
@@ -89,6 +92,7 @@ const singletons: AppState = {
   machines,
   machineUpdates,
   machineStats,
+  bottomBar,
   claudeAccounts,
   power,
   away,

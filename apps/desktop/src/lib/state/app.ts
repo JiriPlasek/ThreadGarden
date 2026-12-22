@@ -16,6 +16,7 @@ import { followWindowTitle } from '../window-title.svelte';
 import { agents } from './agents.svelte';
 import { analytics } from './analytics.svelte';
 import { away } from './away.svelte';
+import { bottomBar } from './bottom-bar.svelte';
 import { connection } from './connection.svelte';
 import { copySync } from './copy-sync.svelte';
 import { lifecycle } from './lifecycle.svelte';
@@ -110,6 +111,7 @@ const wire = (): void => {
   machineUpdates.init({ api: client, machines, power });
   // Each machine's usage reading, likewise.
   machineStats.init(machines, client);
+  if (!isPhone) bottomBar.init(client);
   machines.init(client, client, {
     relayUrl: (id) => relayUrl(current?.port ?? 0, id),
     localToken: () => current?.token ?? '',
@@ -138,6 +140,7 @@ const connectTo = async (conn: ServiceConnection): Promise<void> => {
     tabs.restore(),
     workspaces.restore(),
     agents.restoreOrder(),
+    bottomBar.restore(),
   ]);
   workspaces.keep(tabs.open);
   loaded = true;

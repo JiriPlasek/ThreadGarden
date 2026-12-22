@@ -30,6 +30,22 @@ export const memoryPercent = (s: MachineStats): number => share(s.memory.used, s
 export const diskPercent = (s: MachineStats): number | null =>
   s.disk ? share(s.disk.total - s.disk.free, s.disk.total) : null;
 
+/** The figures of a machine's load, in the order they are shown everywhere. */
+export const LOAD_FIGURES = ['ram', 'cpu', 'disk'] as const;
+export type LoadFigure = (typeof LOAD_FIGURES)[number];
+
+export const FIGURE_LABELS: Record<LoadFigure, string> = { ram: 'RAM', cpu: 'CPU', disk: 'Disk' };
+
+/** One figure in whole percent; null: not read (a CPU's first reading, a disk that can't be). */
+export const figurePercent = (s: MachineStats, figure: LoadFigure): number | null =>
+  figure === 'ram'
+    ? memoryPercent(s)
+    : figure === 'disk'
+      ? diskPercent(s)
+      : s.cpu.percent === null
+        ? null
+        : Math.round(s.cpu.percent);
+
 const GB = 1024 ** 3;
 const TB = 1024 ** 4;
 

@@ -13,6 +13,7 @@ import { ServiceClient } from '../../src/lib/service/client';
 import { AgentsState } from '../../src/lib/state/agents.svelte';
 import { AnalyticsState } from '../../src/lib/state/analytics.svelte';
 import { AwayState } from '../../src/lib/state/away.svelte';
+import { BottomBarState } from '../../src/lib/state/bottom-bar.svelte';
 import { BucketsState } from '../../src/lib/state/buckets.svelte';
 import { ChatsState } from '../../src/lib/state/chats.svelte';
 import { ClaudeAccounts } from '../../src/lib/state/claude-accounts.svelte';
@@ -209,6 +210,7 @@ const wire = (
     machines,
     machineUpdates: new MachineUpdatesState(),
     machineStats: new MachineStatsState(),
+    bottomBar: new BottomBarState(),
     claudeAccounts: new ClaudeAccounts(machines),
     power: new PowerState(),
     away: new AwayState(),
@@ -251,6 +253,7 @@ const wire = (
   app.away.init(client);
   app.power.init(client, app.machines, { passwords });
   app.machineStats.init(machines, client);
+  app.bottomBar.init(client);
   app.machines.init(client, client, {
     relayUrl: (id) => `ws://fake:1/relay?machine=${id}`,
     localToken: () => 't',
@@ -269,6 +272,8 @@ export const setup = async (configure?: (server: FakeServer) => void) => {
   const client = new ServiceClient({ WebSocketImpl: server.Impl });
   await client.connect('ws://fake:1', 't');
   const app = wire(client, server.Impl, {});
+  // The bar draws nothing before.
+  await app.bottomBar.restore();
   const context = new Map<unknown, unknown>([[APP_CONTEXT, app]]);
   return { server, client, app, context };
 };
@@ -333,6 +338,7 @@ export const setupTwoMachines = async (
     [M1, ...more.map((m) => m.id)].map((id) => [id, 'device-token']),
   );
   const app = wire(client, impl, tokens, passwords, o.dropGraceMs);
+  await app.bottomBar.restore();
   if (o.waitForOn !== false)
     await vi.waitFor(() => expect(app.machines.get(M1)?.status).toBe('on'));
   const status = o.m1Status ?? 'on';
