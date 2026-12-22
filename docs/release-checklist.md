@@ -74,6 +74,10 @@ check in the pull request or release notes.
       right-click menu and make the window narrow: items leave for "⋯" and work
       there, and Stop all work stays in reach. Settings → Bottom bar → Reset
       brings the first arrangement back.
+- [ ] **Machines window:** click a machine on the bottom bar. Its last 24 hours
+      are there right after Threadgarden was started, with a gap where the machine
+      was off. Drag the machines into another order: the bar, the places column
+      and New chat follow at once, and keep it after a restart.
 - [ ] **Windows:** end Threadgarden with Task Manager → "End task" while a chat is
       working. The agent keeps running (the `threadgarden-node` service process
       survives); launching Threadgarden again reconnects to it. On macOS and Linux,
