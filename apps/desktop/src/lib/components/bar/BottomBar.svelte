@@ -129,6 +129,7 @@
     limits: 'min-w-0 shrink self-stretch overflow-clip px-0.5',
   };
 
+  let more = $state<BarMore>();
   let output = $state.raw<ShownRun | null>(null);
   let updateConfirm = $state<UpdateConfirm>();
 </script>
@@ -155,7 +156,13 @@
   {:else if id === 'updates'}
     <UpdateNotice onRestart={() => updateConfirm?.ask()} />
   {:else if id === 'processes'}
-    <ProcessesIndicator onShowOutput={(shown) => (output = shown)} />
+    <ProcessesIndicator
+      onOpened={() => more?.close()}
+      onShowOutput={(shown) => {
+        output = shown;
+        more?.close();
+      }}
+    />
   {:else if id === 'limits'}
     <UsageMeter />
   {:else if id === 'stopAll'}
@@ -190,7 +197,7 @@
               </div>
             {/if}
           {/each}
-          <BarMore {away} {item} />
+          <BarMore bind:this={more} {away} {item} />
         {/if}
         <span
           bind:this={sample}

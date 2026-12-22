@@ -248,6 +248,29 @@ describe('what is shown', () => {
     expect(pings.of(M1)).toBe(40);
   });
 
+  it('forgets them all once nobody looks any more, also one still to be answered', async () => {
+    const { pings, asked } = await started();
+    const stop = pings.watch();
+    const stopOther = pings.watch();
+    await pass(40);
+    stop();
+    expect(pings.of(M1)).toBe(40);
+    await pass(14_970);
+    expect(asked()).toBe(2);
+    stopOther();
+    // A card may still show the machine: with a time from an hour ago, it would say what is not so.
+    expect(pings.of(M1)).toBeNull();
+    await pass(HOUR);
+    expect(pings.of(M1)).toBeNull();
+    // Looked at again: nothing until the first new one.
+    delay = 300;
+    pings.watch();
+    await pass(299);
+    expect(pings.of(M1)).toBeNull();
+    await pass(1);
+    expect(pings.of(M1)).toBe(300);
+  });
+
   it('shows the last one until measuring goes on, then the first new one', async () => {
     const { pings, show } = await started();
     pings.watch();

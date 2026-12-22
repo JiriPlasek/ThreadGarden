@@ -10,7 +10,7 @@
    * The bottom bar's update notice (releases spec §6): quiet, dismissible,
    * never a popup. `onRestart` asks before it stops anything (`UpdateConfirm`);
    * deb and rpm installs get a download link instead. In short: the version,
-   * its button and ×.
+   * its button and ×. One line on the bar, as many as it takes in the panel of "⋯".
    */
   let { onRestart }: { onRestart: () => void } = $props();
 
@@ -30,7 +30,7 @@
 </script>
 
 {#if shown}
-  <div class="flex shrink-0 items-center gap-1 px-1" role="status">
+  <div class="flex flex-wrap items-center gap-1 px-1 whitespace-normal" role="status">
     {#if updates.phase === 'downloading'}
       <span class="text-muted-foreground tabular-nums"
         ><span data-words>{'Downloading update… '}</span>{updates.progress ?? 0}%</span

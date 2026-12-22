@@ -102,6 +102,8 @@ export class MachinePings {
       if (stopped) return;
       stopped = true;
       this.turn(() => this.watchers--);
+      // A machine's card shows its ping whoever watches: one nobody renews says what is not so.
+      if (this.watchers === 0) for (const l of this.links.values()) this.forget(l);
     };
   };
 
@@ -151,7 +153,7 @@ export class MachinePings {
     this.links.delete(id);
   };
 
-  /** Its link isn't open: nothing measured on it holds any more. */
+  /** Its link isn't open, or nobody looks: nothing measured on it holds any more. */
   private forget = (l: Link): void => {
     clearTimeout(l.next);
     clearTimeout(l.wait);

@@ -91,7 +91,7 @@ export class ItemDrag<Id extends string, Place> {
   private onMove = (e: PointerEvent): void => {
     const p = this.pressed;
     if (!p || e.pointerId !== p.pointerId) return;
-    // Let go where nobody heard it (outside the window): it never got to a place.
+    // Let go, and the page never heard of it (the screen was locked): it never got to a place.
     if ((e.buttons & 1) === 0) return this.end(false);
     p.now = { x: e.clientX, y: e.clientY };
     if (this.item === null) {

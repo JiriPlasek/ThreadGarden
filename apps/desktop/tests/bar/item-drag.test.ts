@@ -292,7 +292,17 @@ describe('a drag and a click', () => {
     expect(env.app.interaction.settingsMachine).toBeNull();
   });
 
-  it('let go outside the window puts it back, and the next click works', async () => {
+  it('let go outside the window stays where it is shown', async () => {
+    const env = await shown();
+    await drag(chips()[0]!, 50, 700);
+    // The bar is the window's last 32 px: a drag along it easily ends below the window.
+    pointer(window, 'pointerup', 700, { clientY: 900 });
+    await tick();
+    expect(sides()).toEqual(['agentCounts', '|', 'machines', 'stopAll']);
+    await waitFor(() => expect(stored(env.server)).toHaveLength(1));
+  });
+
+  it('a release nobody heard puts it back, and the next click works', async () => {
     const env = await shown();
     await drag(chips()[0]!, 50, 700);
     // The first the page hears of it: a move without a button held.

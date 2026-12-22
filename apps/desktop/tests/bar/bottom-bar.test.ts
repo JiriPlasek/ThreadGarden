@@ -233,6 +233,18 @@ describe('machines folded into +N', () => {
     expect(chips()).toHaveLength(3);
   });
 
+  it('is measured by the longest name it can show where icons are disabled', async () => {
+    const env = await fiveMachines([calm, calm, calm, calm, calm]);
+    render(BottomBar, { context: env.context });
+    await waitFor(() => expect(chips()).toHaveLength(5));
+    const sample = () => bar().querySelector('[data-probe="plusHigh"]')!.textContent!;
+    expect(sample().trim()).toBe('100%');
+    env.app.machines.setIconsDisabled(true);
+    // Any of them may be the worst one it names: each lies in the sample.
+    for (const name of ['This PC', 'Ubuntu PC', 'Studio', 'Rocket', 'Laptop'])
+      await waitFor(() => expect(sample()).toContain(name));
+  });
+
   it('closes the card of a machine that folds away under the pointer', async () => {
     const layout = fakeLayout(1000);
     const env = await fiveMachines([calm, calm, calm, calm, calm]);
@@ -306,6 +318,35 @@ describe('what gives way', () => {
     await press(within(panel).getByRole('button', { name: '▶ 2 processes' }));
     const list = await screen.findByRole('list', { name: 'Processes' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+    // The list opened on top of the panel; an output is a dialog, and the panel would lie over it.
+    expect(panel.isConnected).toBe(true);
+    await user().click(within(list).getByRole('button', { name: /^dev/ }));
+    expect(await screen.findByRole('dialog', { name: 'dev' })).toBeTruthy();
+    await waitFor(() => expect(panel.isConnected).toBe(false));
+  });
+
+  it('⋯ closes once a click in it leads elsewhere, so as not to lie over that', async () => {
+    fakeLayout(PX.short + PX.machine + PX.more);
+    const env = await setup((s) => {
+      reports(calm)(s);
+      runs(run())(s);
+    });
+    env.app.updates.kind = 'windows';
+    env.app.updates.available = { version: '0.22.0', notes: null };
+    env.app.updates.phase = 'available';
+    render(BottomBar, { context: env.context });
+    const more = await screen.findByRole('button', { name: /^More on the bar: .*Updates/ });
+    await press(more);
+    const panel = await screen.findByRole('dialog', { name: 'More on the bar' });
+    // A click beside the buttons leads nowhere.
+    await user().click(within(panel).getByText('Updates'));
+    expect(panel.isConnected).toBe(true);
+    // The update would stop the process: it asks first.
+    await press(within(panel).getByRole('button', { name: 'Restart to update' }));
+    const ask = await screen.findByRole('alertdialog', { name: 'Update and restart?' });
+    await waitFor(() => expect(panel.isConnected).toBe(false));
+    // The focus is where the question is, not on what opened the panel.
+    await waitFor(() => expect(ask.contains(document.activeElement)).toBe(true));
   });
 });
 

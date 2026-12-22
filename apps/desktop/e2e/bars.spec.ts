@@ -6,6 +6,8 @@
  * mouse wheel, and a drag on a tab, an agent or an item of the bottom bar moves it.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import pkg from '../package.json' with { type: 'json' };
+import { MOCK_PORT, MOCK_TOKEN } from './env';
 import { chatRow, markAllSeen, openApp, pairUbuntu, resetTabs, serviceCall } from './helpers';
 
 /**
@@ -175,6 +177,11 @@ const untidy = (page: Page) =>
     for (const chip of usage) {
       fits('usage chip', chip);
       holds('usage chip', chip);
+    }
+    // The panel of "⋯", while it is open: a row for each item that gave way.
+    for (const row of all('[role="dialog"][aria-label="More on the bar"] > *')) {
+      fits('row of "⋯"', row);
+      apart('row of "⋯"', [...row.children]);
     }
     return out;
   });
@@ -405,9 +412,22 @@ test.describe('the bottom bar with everything on it', () => {
     expect(box.y + box.height).toBeLessThanOrEqual(height);
   };
 
-  /** Tidy, "Stop all work" within reach, and all that gave way in "⋯", which fits too. */
-  const check = async (page: Page, bar: Locator): Promise<void> => {
-    expect(await untidy(page)).toEqual([]);
+  const enlarge = async (page: Page): Promise<void> => {
+    for (let i = 0; i < 5; i++) await page.keyboard.press('ControlOrMeta+Equal');
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize))
+      .toBe('25.5px');
+  };
+
+  /**
+   * Tidy, "Stop all work" within reach, and all that gave way in "⋯", which fits
+   * too. `bottom`: only the bottom bar (enlarged in a small window, a chat's
+   * header has no room for its last button).
+   */
+  const check = async (page: Page, bar: Locator, o: { bottom?: boolean } = {}): Promise<void> => {
+    const faults = async (): Promise<string[]> =>
+      (await untidy(page)).filter((line) => !o.bottom || !line.startsWith('header row'));
+    expect(await faults()).toEqual([]);
     expect(await bar.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
     await inWindow(page, bar.getByRole('button', { name: 'Stop all work' }));
     const away = await bar
@@ -420,11 +440,12 @@ test.describe('the bottom bar with everything on it', () => {
     const panel = page.getByRole('dialog', { name: 'More on the bar' });
     await expect(panel).toBeVisible();
     await inWindow(page, panel);
+    expect(await faults()).toEqual([]);
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
   };
 
-  test('it stays tidy at 1000 and 1400 px, and at 150 %', async ({ page }) => {
+  test('it stays tidy at 1000 and 1400 px, and both at 150 %', async ({ page }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 1400, height: 900 });
     await arrange(EVERYTHING);
@@ -445,12 +466,76 @@ test.describe('the bottom bar with everything on it', () => {
     await check(page, bar);
 
     await page.setViewportSize({ width: 1400, height: 900 });
-    for (let i = 0; i < 5; i++) await page.keyboard.press('ControlOrMeta+Equal');
-    await expect
-      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize))
-      .toBe('25.5px');
+    await enlarge(page);
     await page.screenshot({ path: 'test-results/bar-full-150.png' });
     await check(page, bar);
+
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.screenshot({ path: 'test-results/bar-full-1000-150.png' });
+    await check(page, bar, { bottom: true });
+  });
+
+  test('an update fits in "⋯", also once its download failed', async ({ page }) => {
+    // Stand in for the desktop shell: it finds an update, and can't download it.
+    await page.addInitScript(
+      ({ port, token, version }) => {
+        Object.assign(window, {
+          isTauri: true,
+          __TAURI_INTERNALS__: {
+            transformCallback: () => 1,
+            unregisterCallback: () => {},
+            metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+            invoke: async (cmd: string) => {
+              if (cmd === 'service_connection')
+                return { port, token, serviceVersion: version, appVersion: version };
+              if (cmd === 'install_kind') return 'windows';
+              if (cmd === 'plugin:updater|check')
+                return { rid: 1, currentVersion: version, version: '99.0.0' };
+              if (cmd === 'plugin:updater|download') throw new Error('not found');
+              if (cmd === 'plugin:event|listen') return 1;
+              return null;
+            },
+          },
+        });
+      },
+      { port: MOCK_PORT, token: MOCK_TOKEN, version: pkg.version },
+    );
+    await arrange(EVERYTHING);
+    await openApp(page);
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await page
+      .getByRole('navigation', { name: 'Places' })
+      .getByRole('button', { name: 'Settings' })
+      .click();
+    await settings.getByRole('tab', { name: 'Updates' }).click();
+    await settings.getByRole('button', { name: 'Check for updates' }).click();
+    await expect(settings.getByText('Threadgarden 99.0.0 is available.')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+
+    // The smallest window there is, with the interface enlarged.
+    await page.setViewportSize({ width: 720, height: 480 });
+    await enlarge(page);
+    const bar = page.locator('footer');
+    await expect(bar.locator('[data-bar-item="updates"][data-folded] > *')).toHaveCount(1);
+    await check(page, bar, { bottom: true });
+
+    await bar.getByRole('button', { name: /^More on the bar/ }).click();
+    const panel = page.getByRole('dialog', { name: 'More on the bar' });
+    await panel.getByRole('button', { name: 'Restart to update' }).click();
+    // It asks first when it would stop a chat (other specs leave some running); the panel makes way.
+    const failed = bar.locator('[data-bar-item="updates"] [role="alert"]');
+    const go = page.getByRole('button', { name: 'Update and restart' });
+    await expect(go.or(failed)).toHaveCount(1);
+    if (await go.isVisible()) await go.click();
+    await expect(failed).toHaveCount(1);
+    await expect(panel).toHaveCount(0);
+    await check(page, bar, { bottom: true });
+    await bar.getByRole('button', { name: /^More on the bar/ }).click();
+    await page.screenshot({ path: 'test-results/bar-more-update.png' });
+    await expect(panel.getByRole('button', { name: 'Dismiss update notice' })).toBeInViewport({
+      ratio: 1,
+    });
   });
 });
 

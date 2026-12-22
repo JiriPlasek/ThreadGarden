@@ -10,14 +10,27 @@
    * "⋯" at the end of the bottom bar: a small panel with the items the bar has
    * no room for (`away`), in full and working (`item` draws one). There only
    * while an item is away; the sample beside it tells the bar how wide it is.
+   *
+   * It closes (`close`) once a click in it leads elsewhere: it would lie over
+   * the dialog that opened.
    */
   let { away, item }: { away: readonly BarItemId[]; item: Snippet<[BarItemId]> } = $props();
 
   const names = $derived(away.map((id) => BAR_LABELS[id]).join(', '));
+
+  let open = $state(false);
+  export const close = (): void => {
+    open = false;
+  };
+  /** Each item's button leads elsewhere, but for one that opens a list of its own right there. */
+  const clicked = (e: MouseEvent): void => {
+    const button = e.target instanceof Element ? e.target.closest('button') : null;
+    if (button && !button.hasAttribute('aria-haspopup')) close();
+  };
 </script>
 
 {#if away.length > 0}
-  <Popover.Root>
+  <Popover.Root bind:open>
     <Popover.Trigger
       class={cn(barButton, 'text-muted-foreground hover:text-foreground')}
       aria-label="More on the bar: {names}"
@@ -33,6 +46,7 @@
         collisionPadding={8}
         role="dialog"
         aria-label="More on the bar"
+        onclick={clicked}
         class="bg-popover text-popover-foreground ring-foreground/10 z-50 grid max-w-[min(28rem,calc(100vw_-_1rem))] gap-0.5 rounded-md p-2 text-xs whitespace-nowrap shadow-md ring-1 outline-none"
       >
         {#each away as id (id)}

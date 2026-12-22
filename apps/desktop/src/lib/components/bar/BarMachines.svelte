@@ -118,7 +118,15 @@
 {#if on.length > 0}
   <div class="invisible absolute top-0 left-0 flex h-0 overflow-hidden" aria-hidden="true">
     <span class={barButton} data-probe="plus">+{on.length}</span>
-    <span data-probe="plusHigh">{@render figure(on[0]!.id, 'cpu', 100)}</span>
+    <span class="flex items-center gap-1 pl-1.5" data-probe="plusHigh">
+      <!-- Whichever machine it names. Icons are all as wide; names lie over each other here. -->
+      <span class="grid">
+        {#each machines.iconsDisabled ? on : on.slice(0, 1) as machine (machine.id)}
+          <span class="[grid-area:1/1]"><BarMachine machineId={machine.id} /></span>
+        {/each}
+      </span>
+      <LoadFigure figure="cpu" percent={100} />
+    </span>
     {#if bottomBar.setup.look === 'bars'}
       <span class="pl-1.5" data-probe="high"><LoadFigure figure="cpu" percent={100} /></span>
     {/if}
