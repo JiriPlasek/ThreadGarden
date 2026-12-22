@@ -23,6 +23,7 @@ import { LifecycleState } from '../../src/lib/state/lifecycle.svelte';
 import { APP_CONTEXT, type AppState } from '../../src/lib/state/context';
 import { MachineUpdatesState } from '../../src/lib/state/machine-updates.svelte';
 import { MachinePings } from '../../src/lib/state/machine-pings.svelte';
+import { MachineHistoryState } from '../../src/lib/state/machine-history.svelte';
 import { MachineStatsState } from '../../src/lib/state/machine-stats.svelte';
 import { ORDER_KEY } from '../../src/lib/state/machine-order.svelte';
 import { machineNameOf, MachinesState } from '../../src/lib/state/machines.svelte';
@@ -222,6 +223,7 @@ const wire = (
     machines,
     machineUpdates: new MachineUpdatesState(),
     machineStats: new MachineStatsState(),
+    machineHistory: new MachineHistoryState(),
     bottomBar: new BottomBarState(),
     pings: new MachinePings(),
     spend: new SpendState(),
@@ -266,6 +268,7 @@ const wire = (
   );
   app.away.init(client);
   app.power.init(client, app.machines, { passwords });
+  app.machineHistory.init(machines, app.machineStats);
   app.machineStats.init(machines, client);
   app.bottomBar.init(client);
   app.pings.init(machines);

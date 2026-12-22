@@ -24,6 +24,7 @@ import { pings } from './machine-pings.svelte';
 import { machineUpdates } from './machine-updates.svelte';
 import { machineNameOf, machines, relayUrl } from './machines.svelte';
 import { places } from './places.svelte';
+import { machineHistory } from './machine-history.svelte';
 import { machineStats } from './machine-stats.svelte';
 import { power } from './power.svelte';
 import { client, createScope, scopes, wireScope } from './scope';
@@ -114,6 +115,8 @@ const wire = (): void => {
   // Each machine's usage reading, likewise.
   machineStats.init(machines, client);
   if (!isPhone) {
+    // From the start, so that a machine without a record of its own has what was seen.
+    machineHistory.init(machines, machineStats);
     bottomBar.init(client);
     // How far each machine is and what its work cost, asked while the bar shows it.
     pings.init(machines);

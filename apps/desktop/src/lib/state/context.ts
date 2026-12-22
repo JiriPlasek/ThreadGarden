@@ -13,6 +13,7 @@ import { claudeAccounts, type ClaudeAccounts } from './claude-accounts.svelte';
 import { connection, type ConnectionState } from './connection.svelte';
 import { interaction, type InteractionState } from './interaction.svelte';
 import { lifecycle, type LifecycleState } from './lifecycle.svelte';
+import { machineHistory, type MachineHistoryState } from './machine-history.svelte';
 import { pings, type MachinePings } from './machine-pings.svelte';
 import { machineStats, type MachineStatsState } from './machine-stats.svelte';
 import { machineUpdates, type MachineUpdatesState } from './machine-updates.svelte';
@@ -56,6 +57,8 @@ export type AppState = {
   machineUpdates: MachineUpdatesState;
   /** Each machine's latest usage reading (memory, CPU, disk, uptime). */
   machineStats: MachineStatsState;
+  /** Each machine's last 24 hours, for the Machines window. */
+  machineHistory: MachineHistoryState;
   /** What is on the bottom bar, where, and how a machine looks there. */
   bottomBar: BottomBarState;
   /** How long each paired machine takes to answer, measured while somebody looks. */
@@ -98,6 +101,7 @@ const singletons: AppState = {
   machines,
   machineUpdates,
   machineStats,
+  machineHistory,
   bottomBar,
   pings,
   spend,
