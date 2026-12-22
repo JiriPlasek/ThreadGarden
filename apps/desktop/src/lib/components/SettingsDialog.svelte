@@ -27,6 +27,7 @@
   import AboutSettings from './settings/AboutSettings.svelte';
   import AgentsSettings from './settings/AgentsSettings.svelte';
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
+  import BottomBarSettings from './settings/BottomBarSettings.svelte';
   import EditorSettings from './settings/EditorSettings.svelte';
   import GeneralSettings from './settings/GeneralSettings.svelte';
   import NotificationSettings from './settings/NotificationSettings.svelte';
@@ -75,6 +76,13 @@
   /** The category shown; on the phone, null is the list. */
   let selected = $state<SettingsCategory | null>(isPhone ? null : 'general');
 
+  /** What has the focus in a category the opener asked for. */
+  const SECTION_FOCUS = {
+    machines: 'settings-machines',
+    agents: 'settings-api-key',
+    bottomBar: 'settings-bottom-bar',
+  } as const;
+
   /** The category the opener asked for (e.g. "Open settings" on a machine that needs attention), focused. */
   const showSection = (): void => {
     const section = interaction.settingsSection;
@@ -83,8 +91,7 @@
     selected = shown ?? (isPhone ? null : 'general');
     if (!shown) return;
     // The dialog's content mounts after `open` flips.
-    const target = shown === 'machines' ? 'settings-machines' : 'settings-api-key';
-    setTimeout(() => document.getElementById(target)?.focus(), 0);
+    setTimeout(() => document.getElementById(SECTION_FOCUS[shown])?.focus(), 0);
   };
 
   let wasOpen = false;
@@ -366,6 +373,8 @@
             <NotificationSettings bind:form />
           {:else if c.id === 'appearance'}
             <AppearanceSettings bind:form {serviceOlder} />
+          {:else if c.id === 'bottomBar'}
+            <BottomBarSettings />
           {:else if c.id === 'machines'}
             <MachinesSettings
               bind:this={machinesPage}

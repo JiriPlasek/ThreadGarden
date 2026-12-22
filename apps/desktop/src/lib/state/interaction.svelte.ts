@@ -113,7 +113,7 @@ export class InteractionState {
   /** The phone: the machine whose plug details are being entered (null: none). */
   plugFor = $state<string | null>(null);
   /** A section of the settings dialog to scroll to and focus when it opens (cleared once shown). */
-  settingsSection = $state<'machines' | 'agents' | null>(null);
+  settingsSection = $state<'machines' | 'agents' | 'bottomBar' | null>(null);
   /** The machine Settings → Machines selects, on its Connection tab, when it opens (cleared once shown). */
   settingsMachine = $state<string | null>(null);
   /** The chat (its key) that is to show its Git panel, as the bottom bar's Git asks (cleared once shown). */

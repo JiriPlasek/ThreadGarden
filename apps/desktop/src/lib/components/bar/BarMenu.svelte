@@ -8,12 +8,12 @@
   /**
    * The bottom bar's right-click menu: hide the item under the pointer (with
    * the keyboard's menu key: the one with the focus) or move it to the other
-   * side, show and hide any. `children` is the bar and takes the props it is
-   * given.
+   * side, show and hide any, and the way to all of it in Settings. `children`
+   * is the bar and takes the props it is given.
    */
   let { children }: { children: Snippet<[Record<string, unknown>]> } = $props();
 
-  const { bottomBar } = useApp();
+  const { bottomBar, interaction } = useApp();
 
   let clicked = $state<BarItemId | null>(null);
   /** From the pointer to the bar's upper side: the menu stands on the bar, so what it changes is seen. */
@@ -31,6 +31,11 @@
   const cross = (id: BarItemId): void => {
     if (list === 'right') bottomBar.place(id, 'left', null);
     else bottomBar.place(id, 'right', bottomBar.setup.right[0] ?? null);
+  };
+
+  const customize = (): void => {
+    interaction.settingsSection = 'bottomBar';
+    interaction.settingsOpen = true;
   };
 </script>
 
@@ -67,5 +72,8 @@
         {BAR_LABELS[id]}
       </ContextMenu.CheckboxItem>
     {/each}
+    <ContextMenu.Separator />
+    <ContextMenu.Item class="py-1 text-xs" onSelect={customize}>Customize the bar…</ContextMenu.Item
+    >
   </ContextMenu.Content>
 </ContextMenu.Root>

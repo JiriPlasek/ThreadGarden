@@ -42,7 +42,11 @@ describe('the right-click menu', () => {
   it('offers Hide, the other side and every item with a tick', async () => {
     await shown();
     const menu = await menuOn(chips()[0]!);
-    expect(names(menu, 'menuitem')).toEqual(['Hide Machines', 'Move to the right side']);
+    expect(names(menu, 'menuitem')).toEqual([
+      'Hide Machines',
+      'Move to the right side',
+      'Customize the bar…',
+    ]);
     expect(names(menu, 'menuitemcheckbox')).toEqual(BAR_ITEMS.map((id) => BAR_LABELS[id]));
     expect(ticked(menu)).toEqual(['Machines', 'Updates', 'Processes', 'Limits', 'Stop all work']);
   });
@@ -50,7 +54,7 @@ describe('the right-click menu', () => {
   it('on the free space leaves out the first two', async () => {
     await shown();
     const menu = await menuOn(space());
-    expect(names(menu, 'menuitem')).toEqual([]);
+    expect(names(menu, 'menuitem')).toEqual(['Customize the bar…']);
     expect(names(menu, 'menuitemcheckbox')).toHaveLength(BAR_ITEMS.length);
   });
 
@@ -60,7 +64,11 @@ describe('the right-click menu', () => {
     await userEvent.keyboard('{Escape}');
     await gone();
     const menu = await menuOn(item('stopAll').firstElementChild!);
-    expect(names(menu, 'menuitem')).toEqual(['Hide Stop all work', 'Move to the left side']);
+    expect(names(menu, 'menuitem')).toEqual([
+      'Hide Stop all work',
+      'Move to the left side',
+      'Customize the bar…',
+    ]);
   });
 
   it('hides, moves and shows again at the end of its side', async () => {
@@ -98,7 +106,7 @@ describe('the right-click menu', () => {
     await shown();
     const menu = await menuOn(chips()[0]!);
     await choose(menu, 'Machines', 'menuitemcheckbox');
-    await waitFor(() => expect(names(menu, 'menuitem')).toEqual([]));
+    await waitFor(() => expect(names(menu, 'menuitem')).toEqual(['Customize the bar…']));
   });
 
   it('opens for the item with the focus from the keyboard', async () => {
@@ -107,5 +115,12 @@ describe('the right-click menu', () => {
     // The menu key makes the browser ask for the menu of what has the focus.
     const menu = await menuOn(document.activeElement!);
     expect(names(menu, 'menuitem')[0]).toBe('Hide Machines');
+  });
+
+  it('Customize the bar… opens its page in Settings', async () => {
+    const env = await shown();
+    await choose(await menuOn(space()), 'Customize the bar…');
+    expect(env.app.interaction.settingsSection).toBe('bottomBar');
+    expect(env.app.interaction.settingsOpen).toBe(true);
   });
 });
