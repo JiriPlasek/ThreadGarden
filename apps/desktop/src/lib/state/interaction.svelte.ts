@@ -116,6 +116,8 @@ export class InteractionState {
   settingsSection = $state<'machines' | 'agents' | null>(null);
   /** The machine Settings → Machines selects, on its Connection tab, when it opens (cleared once shown). */
   settingsMachine = $state<string | null>(null);
+  /** The chat (its key) that is to show its Git panel, as the bottom bar's Git asks (cleared once shown). */
+  gitPanelFor = $state<string | null>(null);
   /** The keyboard shortcuts dialog (Ctrl/Cmd+/ or ?). */
   shortcutsOpen = $state(false);
   /** The user chose to browse history although Claude Code is missing. */

@@ -1,6 +1,7 @@
 import { FILES_CAPABILITY, GIT_CAPABILITY } from '@threadgarden/protocol';
 import { fireEvent, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GIT_KEY } from '../../src/lib/state/settings.svelte';
 import { renderChat } from '../files/chat-harness';
@@ -48,6 +49,21 @@ describe('the Git panel in a chat', () => {
     await user.click(within(gitPanel()!).getByRole('button', { name: 'Hide Git' }));
     await waitFor(() => expect(gitPanel()).toBeNull());
     expect(workspace.panel).toBeNull();
+  });
+
+  it("the bottom bar's Git opens it in the chat it is of, and never closes it", async () => {
+    const { app, workspace } = await start();
+    const key = app.tabs.active!;
+    app.interaction.gitPanelFor = `${key}-another`;
+    await tick();
+    expect(gitPanel()).toBeNull();
+    app.interaction.gitPanelFor = key;
+    await waitFor(() => expect(gitPanel()).toBeTruthy());
+    expect(workspace.panel).toBe('git');
+    expect(app.interaction.gitPanelFor).toBeNull();
+    app.interaction.gitPanelFor = key;
+    await waitFor(() => expect(app.interaction.gitPanelFor).toBeNull());
+    expect(gitPanel()).toBeTruthy();
   });
 
   it('Ctrl+Shift+G toggles it for the chat, and remembers it', async () => {

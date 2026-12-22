@@ -12,9 +12,16 @@
   import UpdateNotice from '#lib/components/UpdateNotice.svelte';
   import { useApp } from '#lib/state/context.js';
   import { cn } from '#lib/utils.js';
+  import BarAgentCounts from './BarAgentCounts.svelte';
   import BarAgents from './BarAgents.svelte';
+  import BarConnection from './BarConnection.svelte';
+  import BarForecast from './BarForecast.svelte';
+  import BarGit from './BarGit.svelte';
   import BarMachines from './BarMachines.svelte';
   import BarMore from './BarMore.svelte';
+  import BarPower from './BarPower.svelte';
+  import BarScheduled from './BarScheduled.svelte';
+  import BarSpend from './BarSpend.svelte';
   import BarStopAll from './BarStopAll.svelte';
 
   /**
@@ -87,8 +94,22 @@
 {#snippet item(id: BarItemId)}
   {#if id === 'machines'}
     <BarMachines shown={machinesShown} />
+  {:else if id === 'agentCounts'}
+    <BarAgentCounts />
   {:else if id === 'agents'}
     <BarAgents />
+  {:else if id === 'connection'}
+    <BarConnection />
+  {:else if id === 'power'}
+    <BarPower />
+  {:else if id === 'git'}
+    <BarGit />
+  {:else if id === 'scheduled'}
+    <BarScheduled />
+  {:else if id === 'spend'}
+    <BarSpend />
+  {:else if id === 'forecast'}
+    <BarForecast />
   {:else if id === 'updates'}
     <UpdateNotice onRestart={() => updateConfirm?.ask()} />
   {:else if id === 'processes'}

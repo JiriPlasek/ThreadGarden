@@ -17,13 +17,15 @@ export const ASK_EVERY_MS = 60_000;
 const LOOK_EVERY_MS = 60_000;
 const DAYS = 7;
 
-/** "≈ $14.20": with cents below $100, else as Analytics writes it (`usd`). */
-export const spendText = (n: number): string => {
-  // "Less than" says by itself that it isn't exact.
-  if (n > 0 && n < 0.01) return usd(n);
+/** "$14.20": with cents below $100, else as Analytics writes it (`usd`). */
+export const dollars = (n: number): string => {
   const cents = n.toFixed(2);
-  return `≈ ${n === 0 || Number(cents) >= 100 ? usd(n) : `$${cents}`}`;
+  return n < 0.01 || Number(cents) >= 100 ? usd(n) : `$${cents}`;
 };
+
+/** "≈ $14.20"; a cost under a cent says by itself that it isn't exact. */
+export const spendText = (n: number): string =>
+  n > 0 && n < 0.01 ? dollars(n) : `≈ ${dollars(n)}`;
 
 const pad = (n: number): string => String(n).padStart(2, '0');
 

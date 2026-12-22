@@ -1169,6 +1169,14 @@
       settings.setLastPanel(next);
     }
   };
+  // The bottom bar's Git asks the chat in front for its panel.
+  $effect(() => {
+    if (app.interaction.gitPanelFor !== chatKey(ref) || !chat?.loaded) return;
+    untrack(() => {
+      app.interaction.gitPanelFor = null;
+      if (sidePanel !== 'git') toggleSide('git');
+    });
+  });
   const toggleActivity = (): void => toggleSide('activity');
   const toggleTasks = (): void => toggleSide('tasks');
   /**
