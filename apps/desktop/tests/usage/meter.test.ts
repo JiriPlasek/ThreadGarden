@@ -42,7 +42,6 @@ type Waiting = { machineId: string; scheduled: { items: ScheduledSend[] } };
 const renderMeter = (
   machines: UsageMachine[],
   several = false,
-  compact?: boolean,
   nudge: { on: boolean; agents?: StripAgent[]; scopes?: Waiting[] } = { on: false },
 ) => {
   const open = vi.fn();
@@ -58,11 +57,17 @@ const renderMeter = (
       },
     ],
   ]);
-  render(UsageMeter, { context, props: compact === undefined ? {} : { compact } });
+  render(UsageMeter, { context });
   return { open };
 };
 
 const text = (el: HTMLElement): string => el.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+/** What is left of a chip in the bottom bar's short form. */
+const inShort = (el: HTMLElement): string => {
+  const short = el.cloneNode(true) as HTMLElement;
+  for (const words of short.querySelectorAll('[data-words]')) words.remove();
+  return text(short);
+};
 
 const mine = [
   win('five_hour', 42, { status: 'allowed' }),
@@ -197,18 +202,17 @@ describe('usage chips', () => {
     expect(text(chip)).toContain('Limit reached');
   });
 
-  it('compact keeps the logo and as-of, dropping only the breakdown', () => {
+  it('in short keeps the logo and as-of, dropping only the breakdown', () => {
     renderMeter(
       [
         machine('pc', login('me@x.cz'), mine),
         machine('m2', login('work@y.cz'), [win('five_hour', 7)], false),
       ],
       true,
-      true,
     );
     const chips = screen.getAllByRole('button', { name: /^usage/i });
-    expect(text(chips[0]!)).toBe('5h 42%');
-    expect(text(chips[1]!)).toBe('5h 7% · as of ' + clockTime(NOW - 60_000));
+    expect(inShort(chips[0]!)).toBe('5h 42%');
+    expect(inShort(chips[1]!)).toBe('5h 7% · as of ' + clockTime(NOW - 60_000));
     expect(chips[1]!.querySelector('[data-provider="claude"]')).not.toBeNull();
   });
 
@@ -257,13 +261,12 @@ describe('usage chips', () => {
     expect(chips.map(text)).toEqual(['5h 42% · Week 18% · Fable 30%', 'Week 40% · Fable 0%']);
   });
 
-  it('compact shows the weekly figure when the plan has no 5-hour limit', () => {
+  it('in short shows the weekly figure when the plan has no 5-hour limit', () => {
     renderMeter(
       [machine('m1', login('ultra@x.cz'), [win('seven_day', 40), win('model:fable', 0)])],
       true,
-      true,
     );
-    expect(text(screen.getByRole('button', { name: /^usage/i }))).toBe('Week 40%');
+    expect(inShort(screen.getByRole('button', { name: /^usage/i }))).toBe('Week 40%');
   });
 
   it('a Codex account shows the Codex logo, and says Codex in its label', () => {
@@ -291,7 +294,7 @@ describe('"Nudge me to use unused agents"', () => {
   });
 
   it('on: the chip of an account with usage left and nothing working is nudged, and says why', () => {
-    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, { on: true });
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, { on: true });
     const [chip] = screen.getAllByRole('button', { name: /^usage/i });
     expect(chip!.hasAttribute('data-nudge')).toBe(true);
     expect(chip!.getAttribute('aria-label')).toMatch(/ready for work/i);
@@ -299,7 +302,7 @@ describe('"Nudge me to use unused agents"', () => {
   });
 
   it('on: a working chat of the account keeps its chip still', () => {
-    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, {
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, {
       on: true,
       agents: [{ machineId: 'pc', sessionId: 's1', status: 'working' }],
     });
@@ -310,7 +313,6 @@ describe('"Nudge me to use unused agents"', () => {
     renderMeter(
       [machine('pc', login('me@x.cz'), [win('five_hour', 100, { status: 'rejected' })])],
       false,
-      undefined,
       { on: true },
     );
     expect(nudged()).toHaveLength(0);
@@ -330,7 +332,7 @@ describe('"Nudge me to use unused agents"', () => {
       auto: true,
       ...over,
     });
-    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, {
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, {
       on: true,
       scopes: [{ machineId: 'pc', scheduled: { items: [send({})] } }],
     });
@@ -338,7 +340,7 @@ describe('"Nudge me to use unused agents"', () => {
   });
 
   it('on: a message for a set time, or a failed one, does not', () => {
-    renderMeter([machine('pc', login('me@x.cz'), mine)], false, undefined, {
+    renderMeter([machine('pc', login('me@x.cz'), mine)], false, {
       on: true,
       scopes: [
         {

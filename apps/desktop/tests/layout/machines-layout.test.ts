@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import PlacesColumn from '../../src/lib/components/layout/PlacesColumn.svelte';
 import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
@@ -195,11 +195,12 @@ describe('machine chips', () => {
     const agent = (sessionId: string) => ({
       items: [summary(sessionId, { status: 'working', live: true, title: `agent ${sessionId}` })],
     });
-    const { context } = await setupTwoMachines({
+    const { app, context } = await setupTwoMachines({
       configure: (s) => (s.handlers['sessions.list'] = () => agent('a')),
       configureRemote: (s) => (s.handlers['sessions.list'] = () => agent('b')),
     });
-    render(AgentsStrip, { context });
+    app.bottomBar.show('agents');
+    render(BottomBar, { context });
     const remoteAgent = await screen.findByRole('button', { name: /agent b/i });
     expect(within(remoteAgent).getByText('Ubuntu PC')).toBeTruthy();
     const localAgent = screen.getByRole('button', { name: /agent a/i });
@@ -207,12 +208,13 @@ describe('machine chips', () => {
   });
 
   it('the agents strip shows no machine with This PC alone', async () => {
-    const { context } = await setup((s) => {
+    const { app, context } = await setup((s) => {
       s.handlers['sessions.list'] = () => ({
         items: [summary('a', { status: 'working', live: true, title: 'agent a' })],
       });
     });
-    render(AgentsStrip, { context });
+    app.bottomBar.show('agents');
+    render(BottomBar, { context });
     const localAgent = await screen.findByRole('button', { name: /agent a/i });
     expect(within(localAgent).queryByText('This PC')).toBeNull();
   });
@@ -416,24 +418,26 @@ describe('fix round 1', () => {
   });
 
   it('the agents strip keeps its single-machine title', async () => {
-    const { context } = await setup((s) => {
+    const { app, context } = await setup((s) => {
       s.handlers['sessions.list'] = () => ({
         items: [summary('a', { status: 'working', live: true, title: 'agent a', preview: '' })],
       });
     });
-    render(AgentsStrip, { context });
+    app.bottomBar.show('agents');
+    render(BottomBar, { context });
     const agent = await screen.findByRole('button', { name: /agent a/i });
     expect(agent.getAttribute('title')).toBe('agent a · alpha · Working');
   });
 
   it('the agents strip title names the machine with two machines', async () => {
-    const { context } = await setupTwoMachines({
+    const { app, context } = await setupTwoMachines({
       configureRemote: (s) =>
         (s.handlers['sessions.list'] = () => ({
           items: [summary('b', { status: 'working', live: true, title: 'agent b', preview: '' })],
         })),
     });
-    render(AgentsStrip, { context });
+    app.bottomBar.show('agents');
+    render(BottomBar, { context });
     const agent = await screen.findByRole('button', { name: /agent b/i });
     expect(agent.getAttribute('title')).toBe('agent b · Ubuntu PC · alpha · Working');
   });

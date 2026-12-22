@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import PlacesColumn from '../../src/lib/components/layout/PlacesColumn.svelte';
 import StatusIcon from '../../src/lib/components/layout/StatusIcon.svelte';
@@ -106,7 +106,7 @@ describe('chat list', () => {
 
 describe('agents strip', () => {
   it('strip lists needs-you before working', async () => {
-    const { context } = await setup((server) => {
+    const { app, context } = await setup((server) => {
       server.handlers['sessions.list'] = (p) => {
         const { place } = p as ListParams;
         if (place.kind === 'running') {
@@ -136,7 +136,8 @@ describe('agents strip', () => {
         };
       };
     });
-    render(AgentsStrip, { context });
+    app.bottomBar.show('agents');
+    render(BottomBar, { context });
     const strip = await screen.findByRole('list', { name: /running agents/i });
     await waitFor(() => expect(within(strip).getAllByRole('listitem')).toHaveLength(4));
     const titles = within(strip)
@@ -154,7 +155,7 @@ describe('agents strip', () => {
       server.handlers['sessions.list'] = (p) =>
         (p as ListParams).place.kind === 'active' ? { items } : { items: [] };
     });
-    render(AgentsStrip, { context });
+    render(BottomBar, { context });
     const stop = await screen.findByRole('button', { name: /stop all work/i });
     await waitFor(() => expect((stop as HTMLButtonElement).disabled).toBe(false));
 
@@ -176,7 +177,7 @@ describe('agents strip', () => {
           : { items: [] };
       server.handlers['work.stopAll'] = () => ({ stopped: 1 });
     });
-    render(AgentsStrip, { context });
+    render(BottomBar, { context });
     const stop = await screen.findByRole('button', { name: /stop all work/i });
     await waitFor(() => expect((stop as HTMLButtonElement).disabled).toBe(false));
     await userEvent.click(stop);

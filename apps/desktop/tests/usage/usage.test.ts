@@ -8,7 +8,7 @@ import {
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
@@ -63,7 +63,7 @@ describe('usage meter and dialog', () => {
     const { server, context } = await setup((s) => {
       s.handlers['usage.get'] = () => ({ windows: [], refused: [] });
     });
-    render(AgentsStrip, { context });
+    render(BottomBar, { context });
     await screen.findByRole('button', { name: /stop all work/i });
     expect(screen.queryByRole('button', { name: /^usage/i })).toBeNull();
 
@@ -92,7 +92,7 @@ describe('usage meter and dialog', () => {
           ? usageState({ subscriptionType: 'max', rateLimitsAvailable: true })
           : usageState();
     });
-    render(AgentsStrip, { context });
+    render(BottomBar, { context });
     render(UsageDialog, { context });
     await userEvent.click(await screen.findByRole('button', { name: /^usage/i }));
     const dialog = await screen.findByRole('dialog', { name: 'Usage' });
@@ -530,8 +530,10 @@ describe('clock badges', () => {
     render(ChatList, { context });
     render(TabsBar, { context });
     app.tabs.openTab('a');
-    const badges = await screen.findAllByRole('img', { name: /1 scheduled message, next/i });
-    expect(badges).toHaveLength(2); // the row and the tab
+    // The row and the tab.
+    await waitFor(() =>
+      expect(screen.getAllByRole('img', { name: /1 scheduled message, next/i })).toHaveLength(2),
+    );
     server.push('scheduled.changed', {
       items: [send({ sessionId: 'a', state: 'failed', error: 'x' })],
     });

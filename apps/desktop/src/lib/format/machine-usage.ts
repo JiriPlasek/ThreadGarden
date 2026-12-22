@@ -34,13 +34,28 @@ export const FIGURE_LABELS: Record<LoadFigure, string> = { ram: 'RAM', cpu: 'CPU
 
 /** One figure in whole percent; null: not read (a CPU's first reading, a disk that can't be). */
 export const figurePercent = (s: MachineStats, figure: LoadFigure): number | null =>
-  figure === 'ram'
-    ? memoryPercent(s)
-    : figure === 'disk'
-      ? diskPercent(s)
-      : s.cpu.percent === null
-        ? null
-        : Math.round(s.cpu.percent);
+  loadOf(s)[figure];
+
+/**
+ * The figures to show of a reading: a CPU not read yet stays (null, shown as
+ * a dash), a disk that can't be read is left out.
+ */
+export const figuresOf = (
+  s: MachineStats,
+  figures: readonly LoadFigure[],
+): { figure: LoadFigure; percent: number | null }[] =>
+  figures
+    .map((figure) => ({ figure, percent: figurePercent(s, figure) }))
+    .filter((f) => f.percent !== null || f.figure !== 'disk');
+
+/** The same in words: 'RAM 48%, CPU 12%, disk 61%'. */
+export const loadWords = (s: MachineStats, figures: readonly LoadFigure[]): string =>
+  figuresOf(s, figures)
+    .map(({ figure, percent }) => {
+      const name = figure === 'disk' ? 'disk' : FIGURE_LABELS[figure];
+      return percent === null ? `${name} not read yet` : `${name} ${percent}%`;
+    })
+    .join(', ');
 
 const GB = 1024 ** 3;
 const TB = 1024 ** 4;
@@ -61,13 +76,26 @@ export const uptimeText = (seconds: number): string => {
   return `up ${days} ${days === 1 ? 'day' : 'days'}`;
 };
 
-const ramText = (s: MachineStats, wsl: boolean): string => {
+const memoryText = (s: MachineStats, wsl: boolean, of: string): string => {
   const total = bytesText(s.memory.total);
   const used = bytesText(s.memory.used);
   const unit = total.slice(total.indexOf(' '));
   const usedShort = used.endsWith(unit) ? used.slice(0, -unit.length) : used;
-  return `RAM ${usedShort} / ${total}${wsl ? " (WSL's share)" : ''}`;
+  return `${usedShort}${of}${total}${wsl ? " (WSL's share)" : ''}`;
 };
+const ramText = (s: MachineStats, wsl: boolean): string => `RAM ${memoryText(s, wsl, ' / ')}`;
+
+const coresText = (n: number): string => `${n} ${n === 1 ? 'core' : 'cores'}`;
+
+/** What a percentage is of: '29.1 of 32 GB', '16 cores', '446 GB free'. */
+export const figureDetail = (s: MachineStats, figure: LoadFigure, wsl: boolean): string =>
+  figure === 'ram'
+    ? memoryText(s, wsl, ' of ')
+    : figure === 'cpu'
+      ? coresText(s.cpu.cores)
+      : s.disk
+        ? `${bytesText(s.disk.free)} free`
+        : '';
 
 const diskText = (s: MachineStats): string | null =>
   s.disk ? `Disk ${bytesText(s.disk.free)} free` : null;
@@ -88,7 +116,7 @@ export const usageDetail = (s: MachineStats, wsl: boolean): string =>
     ramText(s, wsl),
     s.cpu.percent === null
       ? 'CPU —'
-      : `CPU ${Math.round(s.cpu.percent)}% of ${s.cpu.cores} ${s.cpu.cores === 1 ? 'core' : 'cores'}`,
+      : `CPU ${Math.round(s.cpu.percent)}% of ${coresText(s.cpu.cores)}`,
     diskText(s),
     uptimeText(s.uptime),
   ]);

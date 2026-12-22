@@ -142,6 +142,13 @@ export class InteractionState {
   /** Mounted composers, by draft key: each takes the messages given back to its chat. */
   private readonly takers = new Map<string, (messages: ReturnedMessage[]) => void>();
 
+  /** Shows machine `id`: its page in Settings → Machines. */
+  openMachine = (id: string): void => {
+    this.settingsSection = 'machines';
+    this.settingsMachine = id;
+    this.settingsOpen = true;
+  };
+
   init = (api: Api): void => {
     this.api = api;
     api.onOpen(() => this.loadStatus());

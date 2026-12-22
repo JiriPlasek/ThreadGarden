@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import PlacesColumn from '../../src/lib/components/layout/PlacesColumn.svelte';
 import StatusIcon from '../../src/lib/components/layout/StatusIcon.svelte';
@@ -54,7 +54,7 @@ describe('"Your turn" indicator (v1.1 §3)', () => {
   });
 
   it('the agents strip marks an idle chat whose turn finished unseen', async () => {
-    const { context } = await setup((server) => {
+    const { app, context } = await setup((server) => {
       server.handlers['sessions.list'] = (p) =>
         (p as ListParams).place.kind === 'running'
           ? { items: [] }
@@ -64,7 +64,8 @@ describe('"Your turn" indicator (v1.1 §3)', () => {
               ],
             };
     });
-    render(AgentsStrip, { context });
+    app.bottomBar.show('agents');
+    render(BottomBar, { context });
     const strip = await screen.findByRole('list', { name: /running agents/i });
     await waitFor(() => expect(within(strip).getAllByRole('listitem')).toHaveLength(1));
     expect(within(strip).getByRole('img', { name: 'Your turn' })).toBeTruthy();

@@ -29,9 +29,13 @@ const capable =
     if (percent !== null) s.handlers['machine.stats'] = () => reading(percent);
   };
 
+/** The headings show RAM while the bottom bar doesn't. */
+const offTheBar = (app: AppState): void => app.bottomBar.hide('machines');
+
 const heading = async (percent: number | null) => {
   const env = await setupTwoMachines({ configureRemote: capable(percent) });
   apps.push(env.app);
+  offTheBar(env.app);
   render(PlacesColumn, { context: env.context });
   return await waitFor(() => screen.getByRole('heading', { name: /ubuntu pc/i }));
 };
@@ -60,6 +64,7 @@ describe('machine heading usage', () => {
   it("shows nothing extra while the machine isn't On, even with a reading and an open link", async () => {
     const env = await setupTwoMachines({ configureRemote: capable(95) });
     apps.push(env.app);
+    offTheBar(env.app);
     render(PlacesColumn, { context: env.context });
     const h = await waitFor(() => screen.getByRole('heading', { name: /ubuntu pc/i }));
     await waitFor(() => expect(h.textContent).toContain('On · RAM 95%'));
@@ -68,5 +73,20 @@ describe('machine heading usage', () => {
     await waitFor(() => expect(within(h).getByText('Off')).toBeTruthy());
     expect(env.app.machineStats.reading(M1)).not.toBeNull();
     expect(h.textContent).not.toContain('RAM');
+  });
+
+  it('leaves RAM to the bottom bar while it is there', async () => {
+    const env = await setupTwoMachines({ configureRemote: capable(91) });
+    apps.push(env.app);
+    render(PlacesColumn, { context: env.context });
+    const h = await waitFor(() => screen.getByRole('heading', { name: /ubuntu pc/i }));
+    await waitFor(() => expect(env.app.machineStats.reading(M1)).not.toBeNull());
+    await waitFor(() => expect(within(h).getByText('On')).toBeTruthy());
+    expect(h.textContent).not.toContain('RAM');
+    // Machines is on the bar, but not with its RAM.
+    env.app.bottomBar.setFigure('ram', false);
+    await waitFor(() => expect(h.textContent).toContain('On · RAM 91%'));
+    env.app.bottomBar.setFigure('ram', true);
+    await waitFor(() => expect(h.textContent).not.toContain('RAM'));
   });
 });
