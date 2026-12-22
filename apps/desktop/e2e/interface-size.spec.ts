@@ -1,7 +1,7 @@
 /**
  * Dense, fixed-height rows must hold their content at every interface size
  * (80 %–150 % of the 17 px base): the chat list's virtual rows, the tabs bar,
- * the chat header, the running-agents strip and the places column.
+ * the chat header, the bottom bar and the places column.
  */
 import { expect, test, type Page } from '@playwright/test';
 import { chatRow, openApp, resetTabs, serviceCall } from './helpers';
@@ -23,7 +23,8 @@ const measure = (page: Page) =>
     const boxes: Box[] = [];
     const add = (name: string, el: Element | null): void => {
       if (!(el instanceof HTMLElement)) return;
-      const kids = [...el.children].map((c) => c.getBoundingClientRect());
+      // One that isn't on show (an item of the bottom bar with nothing to say) has no box.
+      const kids = [...el.children].map((c) => c.getBoundingClientRect()).filter((r) => r.height);
       const content = kids.length
         ? Math.max(...kids.map((r) => r.bottom)) - Math.min(...kids.map((r) => r.top))
         : 0;
@@ -43,7 +44,7 @@ const measure = (page: Page) =>
     document
       .querySelectorAll('#chat-panel header > div')
       .forEach((r, i) => add(`chat header line ${i}`, r));
-    add('agents strip', document.querySelector('footer'));
+    add('bottom bar', document.querySelector('footer'));
     document
       .querySelectorAll('nav[aria-label="Places"] button')
       .forEach((b, i) => i < 4 && add(`places button ${i}`, b));

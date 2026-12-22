@@ -378,8 +378,8 @@ test('screenshots of every look', async ({ page }) => {
   test.setTimeout(600_000);
   await markAllSeen();
   await openApp(page);
-  // A realistic window: four tabs, each a live chat in the running agents bar (one runs a
-  // server, one waits for a permission), the last with a code block and an edit.
+  // A realistic window: four tabs, each a live chat (one runs a server, one waits for a
+  // permission), the last with a code block and an edit.
   await chatIn(page, 'session-990', 'start the dev server', page.getByText(/npm run dev/).first());
   await chatIn(
     page,

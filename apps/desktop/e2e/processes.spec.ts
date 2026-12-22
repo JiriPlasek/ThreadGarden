@@ -120,9 +120,10 @@ test('dev runs from the Processes panel, shows its output and port, and stops', 
   await expect(output.locator('[data-terminal]')).toContainText('http://localhost:5173/');
   await expect(output.locator('[data-testid="process-header"]')).toContainText(':5173');
 
-  // The bottom strip counts it.
+  // The bottom bar counts it, in words that keep the space between them on screen.
   const pill = page.getByRole('button', { name: '▶ 1 process', exact: true });
   await expect(pill).toBeVisible();
+  await expect.poll(() => pill.innerText()).toBe('▶ 1 process');
 
   // Stop: Ctrl-C ends it; the tab offers Start again, and the pill is gone.
   await output.getByRole('button', { name: 'Stop', exact: true }).click();
