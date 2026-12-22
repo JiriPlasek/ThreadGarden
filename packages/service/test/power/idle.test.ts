@@ -1,21 +1,25 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  MachineHistorySchema,
   PROTOCOL_VERSION,
   PowerConfigSchema,
   type ChatStatus,
   type EventMsg,
   type UpdateStatus,
 } from '@threadgarden/protocol';
+import { HISTORY_INTERVAL_MS } from '../../src/machine/history.js';
 import { IdleMonitor } from '../../src/power/idle.js';
+import { ruleText } from '../../src/power/rules.js';
 import { PowerStore } from '../../src/power/store.js';
 import { registerPowerMachineHandlers } from '../../src/server/handlers/power.js';
 import { Router } from '../../src/server/router.js';
-import { startService } from '../../src/main.js';
+import { startService, type StartOptions } from '../../src/main.js';
 import type { Updater } from '../../src/update/updater.js';
 import { generateCorpus } from '../../src/testing/corpus.js';
+import { startFakeTasmota } from '../../src/testing/fake-tasmota.js';
 
 type S = {
   live: boolean;
@@ -374,7 +378,12 @@ describe('power on a service', () => {
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   });
-  const start = (headless: boolean, platform: NodeJS.Platform = 'linux', updater?: Updater) =>
+  const start = (
+    headless: boolean,
+    platform: NodeJS.Platform = 'linux',
+    updater?: Updater,
+    over: Partial<StartOptions> = {},
+  ) =>
     startService({
       platform,
       dataDir: join(dir, 'data'),
@@ -388,6 +397,7 @@ describe('power on a service', () => {
       update: { installBase: join(dir, 'install'), ...(updater ? { updater } : {}) },
       ...(headless ? { remote: { addresses: ['127.0.0.1'], port: 0 } } : {}),
       logger: { debug() {}, info() {}, warn() {}, error() {}, flush: async () => {} },
+      ...over,
     });
 
   it('keep awake survives a service restart', async () => {
@@ -456,6 +466,7 @@ describe('power on a service', () => {
       'github-pull-requests',
       'power',
       'machine-stats',
+      'machine-history',
     ]);
     await h.close();
     await rm(join(dir, 'data'), { recursive: true, force: true });
@@ -493,6 +504,7 @@ describe('power on a service', () => {
       'git',
       'github-pull-requests',
       'machine-stats',
+      'machine-history',
     ]);
     await d.close();
   });
@@ -521,6 +533,53 @@ describe('power on a service', () => {
       expect((await power()).busy).toBe(false);
     } finally {
       await svc.close();
+    }
+  });
+
+  it('a machine that records its load still shuts down once idle', async () => {
+    const plug = await startFakeTasmota({ password: 'pw' });
+    const config = PowerConfigSchema.parse({
+      kind: 'tasmota-zigbee',
+      address: plug.address,
+      device: 'UbuntuPlug',
+    });
+    plug.rules[1] = { text: ruleText(config), on: true };
+    await mkdir(join(dir, 'data'), { recursive: true });
+    new PowerStore(join(dir, 'data')).save(config, 'pw');
+    // Only the recorder's interval waits for the test (the service's own are `ticks`).
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.UTC(2026, 11, 22, 3, 41);
+    let poweredOff = 0;
+    const ticks: (() => void)[] = [];
+    const svc = await start(true, 'linux', undefined, {
+      clock: () => now,
+      setInterval: (fn) => {
+        ticks.push(fn);
+        return 1 as unknown as NodeJS.Timeout;
+      },
+      clearInterval: () => {},
+      poweroff: async () => void poweredOff++,
+    });
+    try {
+      const lastRam = async () => {
+        const res = await svc.router.dispatch(
+          { id: 1, method: 'machine.history', params: {} },
+          { clientId: 't', origin: 'local' },
+        );
+        return MachineHistorySchema.parse((res as { result?: unknown }).result).ram.at(-1);
+      };
+      ticks[0]!(); // idle from now on
+      now += 60 * MIN;
+      // A reading comes right before the check that finds the hour over.
+      await vi.advanceTimersByTimeAsync(HISTORY_INTERVAL_MS);
+      await expect.poll(lastRam, { timeout: 4_000 }).not.toBeNull();
+      expect(poweredOff).toBe(0);
+      ticks[0]!();
+      await expect.poll(() => poweredOff, { timeout: 4_000 }).toBe(1);
+    } finally {
+      await svc.close();
+      vi.useRealTimers();
+      await plug.close();
     }
   });
 
@@ -565,6 +624,7 @@ describe('power on a service', () => {
         'git',
         'github-pull-requests',
         'machine-stats',
+        'machine-history',
       ]);
       const power = await svc.router.dispatch(
         { id: 2, method: 'power.status', params: {} },

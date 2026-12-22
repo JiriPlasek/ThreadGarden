@@ -142,6 +142,7 @@
     "github.repos",
     "github.status",
     "machine.get",
+    "machine.history",
     "machine.rename",
     "machine.stats",
     "mcp.act",

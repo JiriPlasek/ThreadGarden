@@ -1,5 +1,5 @@
 /** How a machine's usage reading is worded and coloured (the Machines page, the machine's heading). */
-import type { MachineInfo, MachineStats } from '@threadgarden/protocol';
+import { loadOf, type MachineInfo, type MachineStats } from '@threadgarden/protocol';
 
 export type UsageTone = 'neutral' | 'amber' | 'red';
 
@@ -21,14 +21,10 @@ export const toneText = (t: UsageTone): string =>
 export const toneBar = (t: UsageTone): string =>
   t === 'red' ? 'bg-danger-500' : t === 'amber' ? 'bg-needs-you-500' : 'bg-primary';
 
-const share = (part: number, whole: number): number =>
-  whole > 0 ? Math.round((part / whole) * 100) : 0;
-
-export const memoryPercent = (s: MachineStats): number => share(s.memory.used, s.memory.total);
+export const memoryPercent = (s: MachineStats): number => loadOf(s).ram;
 
 /** The used share of the disk. */
-export const diskPercent = (s: MachineStats): number | null =>
-  s.disk ? share(s.disk.total - s.disk.free, s.disk.total) : null;
+export const diskPercent = (s: MachineStats): number | null => loadOf(s).disk;
 
 /** The figures of a machine's load, in the order they are shown everywhere. */
 export const LOAD_FIGURES = ['ram', 'cpu', 'disk'] as const;

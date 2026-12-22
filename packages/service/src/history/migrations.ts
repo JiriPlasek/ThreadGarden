@@ -321,6 +321,20 @@ const ENDED_JOBS = `
 `;
 
 /**
+ * This machine's load over its last 24 hours, a row a minute in whole percent
+ * (`MachineHistoryRecorder`). `minute` is counted from the epoch; `cpu` and
+ * `disk` are null when they weren't known.
+ */
+const MACHINE_HISTORY = `
+  CREATE TABLE IF NOT EXISTS machine_history (
+    minute INTEGER PRIMARY KEY,
+    ram INTEGER NOT NULL,
+    cpu INTEGER,
+    disk INTEGER
+  );
+`;
+
+/**
  * Ordered, append-only schema steps. `PRAGMA user_version` records how many
  * have run; every statement is also `IF NOT EXISTS` (a function step checks
  * first), so re-running is harmless.
@@ -712,6 +726,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   AGENT_PAIRS,
   // Chats started without a first message (see `ensured`).
   CHATS_WAITING,
+  // The machine's own record of its last 24 hours (see `ensured`).
+  MACHINE_HISTORY,
 ];
 
 /**
@@ -735,6 +751,7 @@ const ensured: string[] = [
   ENDED_JOBS,
   AGENT_PAIRS,
   CHATS_WAITING,
+  MACHINE_HISTORY,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */

@@ -39,6 +39,7 @@ import {
   TITLE_SUGGEST_CAPABILITY,
   PROTOCOL_VERSION,
   UPDATE_CAPABILITY,
+  MACHINE_HISTORY_CAPABILITY,
   MACHINE_STATS_CAPABILITY,
   draftWithReturned,
   CONTINUATION_ERRORS,
@@ -131,7 +132,9 @@ import { IdleMonitor } from './power/idle.js';
 import { ShutdownSequence } from './power/shutdown.js';
 import { PowerStore } from './power/store.js';
 import { detectWsl, windowsHost } from './power/windows-host.js';
+import { registerMachineHistoryHandlers } from './server/handlers/machine-history.js';
 import { registerMachineStatsHandlers } from './server/handlers/machine-stats.js';
+import { HISTORY_INTERVAL_MS, MachineHistoryRecorder } from './machine/history.js';
 import { MachineStatsSampler } from './machine/stats.js';
 import { readDistro } from './machine/distro.js';
 import { registerUpdateHandlers } from './server/handlers/update.js';
@@ -556,6 +559,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...(platform === 'linux' ? [POWER_CAPABILITY] : []),
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
             MACHINE_STATS_CAPABILITY,
+            ...(record ? [MACHINE_HISTORY_CAPABILITY] : []),
           ]
         : [
             ...CAPABILITIES,
@@ -584,6 +588,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...titleCapability,
             ...filesCapability,
             MACHINE_STATS_CAPABILITY,
+            ...(record ? [MACHINE_HISTORY_CAPABILITY] : []),
           ],
       ...(distro ? { distro } : {}),
       // The platform stays linux, as its paths are; the app shows it as Windows (WSL).
@@ -635,6 +640,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   const processEnvOf = (): Record<string, string | undefined> =>
     buildSessionEnv(opts.sessionEnv ?? process.env, null, sessionEnvOptions);
   let db: Db | undefined;
+  /** The recording of this machine's load (with a database); `close` writes the minute under way. */
+  let record: { close(): void } | undefined;
   /** Files in a chat: waits for its git runs and snapshots (set with the chats). */
   let closeFiles: (() => Promise<void>) | undefined;
   /** Git in a chat: stops watching the chats' repositories. */
@@ -862,6 +869,28 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const opened = openDb(path.join(dataDir, DB_FILE));
       db = opened;
       opened.pruneReceivedMessages(clock() - RECEIVED_MESSAGE_KEEP_MS);
+      // This machine's last 24 hours, recorded from now on whether or not anybody is connected.
+      // By a sampler of its own: the other one stops when nobody is, and each measures the CPU
+      // since its own last reading.
+      const onRecordError = (err: unknown) => log.error(`machine history: ${errorText(err)}`);
+      const recorder = new MachineHistoryRecorder(opened.raw, {
+        now: clock,
+        onError: onRecordError,
+      });
+      const recordSampler = new MachineStatsSampler({
+        emit: recorder.add,
+        now: clock,
+        intervalMs: HISTORY_INTERVAL_MS,
+        onError: onRecordError,
+      });
+      recordSampler.setActive(true);
+      record = {
+        close: () => {
+          recordSampler.stop();
+          recorder.flush();
+        },
+      };
+      registerMachineHistoryHandlers(router, { recorder });
       opts.adapter.configure?.(opened.getSettings());
       // One registry for the handlers and the remote listener: the live pairing
       // code and the revoke listeners belong to it.
@@ -2115,6 +2144,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   } catch (err) {
     // Before the database: their runs' ends are recorded in it.
     await step('machine stats', () => statsSampler.stop());
+    await step('machine history', () => record?.close());
     await step('processes', () => processes?.close());
     await step('away', () => away?.close());
     await step('moves', () => moveHandlers?.close());
@@ -2227,6 +2257,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         clearTimer(timer);
         stopFastFollow();
         await step('machine stats', () => statsSampler.stop());
+        await step('machine history', () => record?.close());
         await step('scheduled sends', () => scheduled?.dispose());
         await step('loops', () => loops?.dispose());
         // Its links close, and the rows going out wait for the next run.

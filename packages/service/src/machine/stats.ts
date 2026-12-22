@@ -87,8 +87,11 @@ export class MachineStatsSampler {
   async tick(): Promise<void> {
     if (this.running) return;
     this.running = true;
+    const timer = this.timer;
     try {
-      this.emit(await this.sample());
+      const reading = await this.sample();
+      // Stopped meanwhile: what it was for (a database) may be closed by now.
+      if (this.timer === timer) this.emit(reading);
     } finally {
       this.running = false;
     }
