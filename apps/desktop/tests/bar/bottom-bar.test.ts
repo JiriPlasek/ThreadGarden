@@ -162,14 +162,14 @@ describe('machines on the bottom bar', () => {
     await waitFor(() => expect(within(chips()[1]!).getByText('Ubuntu PC')).toBeTruthy());
   });
 
-  it('opens Settings on the machine', async () => {
+  it('opens the Machines window on the machine', async () => {
     const env = await setupTwoMachines({ configureRemote: reports(calm) });
     render(BottomBar, { context: env.context });
     await waitFor(() => expect(chips()).toHaveLength(1));
     await user().click(chips()[0]!);
-    expect(env.app.interaction.settingsSection).toBe('machines');
-    expect(env.app.interaction.settingsMachine).toBe(M1);
-    expect(env.app.interaction.settingsOpen).toBe(true);
+    expect(env.app.interaction.machinesShown).toBe(M1);
+    expect(env.app.interaction.machinesOpen).toBe(true);
+    expect(env.app.interaction.settingsOpen).toBe(false);
   });
 
   it('tells the whole story on hover', async () => {
@@ -217,7 +217,7 @@ describe('machines folded into +N', () => {
     ]);
 
     await user().click(plus()!);
-    expect(env.app.interaction.settingsMachine).toBe('m4');
+    expect(env.app.interaction.machinesShown).toBe('m4');
   });
 
   it('opens the first one while none is high', async () => {
@@ -227,7 +227,7 @@ describe('machines folded into +N', () => {
     await waitFor(() => expect(plus()?.getAttribute('aria-label')).toBe('2 more machines'));
     expect(plus()!.textContent?.trim()).toBe('+2');
     await user().click(plus()!);
-    expect(env.app.interaction.settingsMachine).toBe('m3');
+    expect(env.app.interaction.machinesShown).toBe('m3');
   });
 
   it('counts what is left when a folded machine goes off, and leaves no card behind', async () => {
@@ -418,6 +418,6 @@ describe('the bar itself', () => {
     render(BottomBar, { context: env.context });
     await waitFor(() => expect(chips()).toHaveLength(1));
     await user().click(chips()[0]!);
-    expect(env.app.interaction.settingsMachine).toBe(LOCAL);
+    expect(env.app.interaction.machinesShown).toBe(LOCAL);
   });
 });

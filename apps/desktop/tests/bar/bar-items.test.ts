@@ -199,7 +199,7 @@ describe('connection', () => {
     // Rocket is too old to be asked.
     expect(rows(await hover(b)).slice(1)).toEqual(['Ubuntu PC 42 ms', 'Studio 7 ms', 'Rocket —']);
     await user().click(b);
-    expect(env.app.interaction.settingsMachine).toBe(M1);
+    expect(env.app.interaction.machinesShown).toBe(M1);
   });
 
   it('turns amber and red, and puts one that does not answer first', async () => {
@@ -305,7 +305,7 @@ describe('power', () => {
       'Studio 25.6 W Shuts down in 40 min',
     ]);
     await user().click(b);
-    expect(env.app.interaction.settingsMachine).toBe(M1);
+    expect(env.app.interaction.machinesShown).toBe(M1);
     // It counts down.
     later(2 * MIN);
     await waitFor(() => expect(inFull(b)).toBe('86 W · off in 10 min'));

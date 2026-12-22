@@ -120,7 +120,7 @@ describe('quick switcher', () => {
     expect(screen.getByRole('option', { name: /result for ab/i })).toBeTruthy();
   });
 
-  it('hosts commands: New chat in…, Stop all work, Analytics, Settings, Keyboard shortcuts', async () => {
+  it('hosts commands: New chat in…, Stop all work, Analytics, Machines, Settings, Keyboard shortcuts', async () => {
     const { app, context } = await setup();
     render(QuickSwitcher, { context });
 
@@ -137,6 +137,7 @@ describe('quick switcher', () => {
       'Usage',
       // v1.3 §4
       'Analytics',
+      'Machines',
       'Settings',
       'Keyboard shortcuts',
       // v1.2 §3, in Active and in a project.

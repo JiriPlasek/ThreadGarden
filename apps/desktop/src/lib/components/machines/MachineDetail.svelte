@@ -15,6 +15,7 @@
     type MachineTab,
   } from '#lib/components/machines/tabs.js';
   import PlugCard from '#lib/components/phone/PlugCard.svelte';
+  import { Button } from '#lib/components/ui/button/index.js';
   import { usageDetail } from '#lib/format/machine-usage.js';
   import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
@@ -23,7 +24,8 @@
 
   /**
    * The selected machine in Settings → Machines: its name, state and exact
-   * figures on top, then its tabs (`tabsFor`). A paired machine has
+   * figures on top, with the way to its last day (`History`: the Machines
+   * window, not on the phone), then its tabs (`tabsFor`). A paired machine has
    * Connection, Power (the phone's own plug details on the phone), Updates
    * and Chats; This PC has Phone. When the open tab isn't there for this
    * machine, its first one shows. ← and → move along the tabs.
@@ -51,7 +53,7 @@
     startOnLogin: boolean;
   } = $props();
 
-  const { machines, machineStats, machineUpdates, power } = useApp();
+  const { interaction, machines, machineStats, machineUpdates, power } = useApp();
 
   const name = $derived(machineLabel(m));
   const status = $derived(machines.shown(m));
@@ -149,8 +151,17 @@
       {#if shown.reason}<span class="text-muted-foreground min-w-0 text-xs">{shown.reason}</span
         >{/if}
     </div>
-    {#if figures}
-      <span class="text-muted-foreground text-xs tabular-nums">{figures}</span>
+    {#if figures || !isPhone}
+      <div class="ml-auto flex items-baseline gap-2">
+        {#if figures}
+          <span class="text-muted-foreground text-xs tabular-nums">{figures}</span>
+        {/if}
+        {#if !isPhone}
+          <Button variant="outline" size="xs" onclick={() => interaction.openMachine(m.id)}>
+            History
+          </Button>
+        {/if}
+      </div>
     {/if}
   </div>
 

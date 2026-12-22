@@ -6,6 +6,7 @@ import type { BarItemId } from '../../src/lib/bar/items';
 import { LOCAL, setup, setupTwoMachines, summary } from '../layout/harness';
 import type { FakeServer } from '../service/fake-ws';
 import { bar, chips, fakeLayout, load, PX, reports, sides } from './helpers';
+import { frame, moveTo as mouseTo, pointer as mouse } from './pointer';
 
 /**
  * Arranging the bottom bar with the mouse (bottom bar design, "Dragging").
@@ -22,29 +23,10 @@ afterEach(() => {
 
 const calm = load(48, 12, 61);
 
+/** On the bar, 700 px from the window's top. */
 const pointer = (target: EventTarget, type: string, x: number, over: PointerEventInit = {}) =>
-  target.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      clientX: x,
-      clientY: 700,
-      button: 0,
-      buttons: type === 'pointerup' ? 0 : 1,
-      pointerId: 7,
-      pointerType: 'mouse',
-      ...over,
-    }),
-  );
-/** The frame a drag waits for before it looks where the pointer is. */
-const frame = async (): Promise<void> => {
-  await new Promise((done) => requestAnimationFrame(done));
-  await tick();
-};
-const moveTo = async (x: number): Promise<void> => {
-  pointer(window, 'pointermove', x);
-  await frame();
-};
+  mouse(target, type, x, 700, over);
+const moveTo = (x: number): Promise<void> => mouseTo(x, 700);
 /** Presses `el` at `x` and drags to `to`. */
 const drag = async (el: Element, x: number, to: number): Promise<void> => {
   pointer(el, 'pointerdown', x);
@@ -282,14 +264,14 @@ describe('a drag and a click', () => {
     await release(55);
     expect(ghost()).toBeNull();
     chip.click();
-    expect(env.app.interaction.settingsMachine).toBe(LOCAL);
+    expect(env.app.interaction.machinesShown).toBe(LOCAL);
 
-    env.app.interaction.settingsMachine = null;
+    env.app.interaction.machinesShown = null;
     await drag(chip, 50, 56);
     expect(ghost()).not.toBeNull();
     pointer(window, 'pointerup', 56);
     chip.click();
-    expect(env.app.interaction.settingsMachine).toBeNull();
+    expect(env.app.interaction.machinesShown).toBeNull();
   });
 
   it('let go outside the window stays where it is shown', async () => {
@@ -311,7 +293,7 @@ describe('a drag and a click', () => {
     expect(sides()).toEqual(['machines', 'agentCounts', '|', 'stopAll']);
     expect(ghost()).toBeNull();
     chips()[0]!.click();
-    expect(env.app.interaction.settingsMachine).toBe(LOCAL);
+    expect(env.app.interaction.machinesShown).toBe(LOCAL);
   });
 });
 
