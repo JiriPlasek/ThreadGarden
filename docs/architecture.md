@@ -99,7 +99,8 @@ flowchart TB
   Hiding the app, capture failures and the 90-minute limit stop into review.
   With the `yap` capability, `chat.yap` formats the full transcript on the
   chosen machine as an isolated tool-free one-shot. It checks Claude routing
-  like titles and keeps Codex account and provider selection. A paired device
+  like titles, naming the file and setting when it refuses, and keeps Codex
+  account and provider selection. A paired device
   may request formatting on its host. While formatting, a headless Linux
   host counts the query as active for idle shutdown. Audio stays on the
   recording device. The Markdown preview shares the chat
@@ -1181,10 +1182,14 @@ in all), `persistSession: false` (`--no-session-persistence`: no transcript),
 `settingSources: []`, no tools (`tools: []`, `strictMcpConfig`), one turn and
 no thinking, with the same `claude`, environment and authentication as the
 user's chats. Because it loads no settings, it is skipped (Ruling R33) when
-the user, project or local settings set `env`, `apiKeyHelper`,
-`awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh` or
-`otelHeadersHelper`, or cannot be parsed, so it never goes around the
-provider the user chose. The answer is cleaned (its first line, without
+the user, project or local settings set `apiKeyHelper`, `awsAuthRefresh`,
+`awsCredentialExport`, `customHeadersHelper`, `forceLoginGatewayUrl`,
+`gcpAuthRefresh`, `modelOverrides` or `otelHeadersHelper`, or an `env` variable
+about where a request goes, its account, its connection or what is reported
+about it (`ROUTING_ENV` in `chat/title-routing.ts`), or cannot be parsed, so it
+never goes around the provider the user chose. Such a variable counts even when
+set to `""`, which cancels one the shell exported. Any other variable, like a
+package manager's, does not stop it. The answer is cleaned (its first line, without
 quotes, labels or end punctuation; more than 10 words is no title) and stored
 in Threadgarden's own `chat_titles` table, next to the provisional title; any failure
 keeps the provisional title and is logged at debug level, without content. A
