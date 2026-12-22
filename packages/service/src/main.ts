@@ -135,7 +135,7 @@ import { detectWsl, windowsHost } from './power/windows-host.js';
 import { registerMachineHistoryHandlers } from './server/handlers/machine-history.js';
 import { registerMachineStatsHandlers } from './server/handlers/machine-stats.js';
 import { HISTORY_INTERVAL_MS, MachineHistoryRecorder } from './machine/history.js';
-import { MachineStatsSampler } from './machine/stats.js';
+import { MachineStatsSampler, type StatsSources } from './machine/stats.js';
 import { readDistro } from './machine/distro.js';
 import { registerUpdateHandlers } from './server/handlers/update.js';
 import { registerUsageHandlers } from './server/handlers/usage.js';
@@ -296,6 +296,8 @@ export type StartOptions = {
    * moved here (made when missing); default one `fs.stat` per folder.
    */
   folderStat?: (path: string) => Promise<boolean>;
+  /** Where this machine's load is read (the mock makes it up); default the computer itself. */
+  machineLoad?: StatsSources;
   /** Where a project's icon is looked up (v1.3 §5); default the project folder itself. */
   projectIconSearch?: (projectPath: string) => Promise<FoundIcon | null>;
   /** Fixed port and token (mock service, UI tests); default a random port and a fresh token. */
@@ -602,9 +604,11 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     supported: canUpdate,
   });
   const broadcastRef: { fn: (e: EventMsg) => void } = { fn: () => {} };
+  const load = opts.machineLoad ? { sources: opts.machineLoad } : {};
   const statsSampler = new MachineStatsSampler({
     emit: (s) => broadcastRef.fn({ event: 'machine.stats', data: s }),
     onError: (err) => log.error(`machine stats: ${errorText(err)}`),
+    ...load,
   });
   registerMachineStatsHandlers(router, { sampler: statsSampler });
   router.register('hello', async (p, ctx) => {
@@ -882,6 +886,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         now: clock,
         intervalMs: HISTORY_INTERVAL_MS,
         onError: onRecordError,
+        ...load,
       });
       recordSampler.setActive(true);
       record = {

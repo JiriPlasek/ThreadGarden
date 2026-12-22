@@ -3,8 +3,10 @@ import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import {
   PROTOCOL_VERSION,
+  loadOf,
   type ChatItem,
   type EventMsg,
+  type MachineStats,
   type PowerConfig,
 } from '@threadgarden/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -313,6 +315,34 @@ describe('mock service', () => {
       next.sessionId,
     );
   }, 30_000);
+});
+
+describe('mock service: how loaded it is', () => {
+  const small = { sessions: 1, projects: 1, bigSessionMessages: 2, installSignalHandlers: false };
+  const statsOf = async (m: MockService): Promise<MachineStats> => {
+    client = await TestClient.connect(m.svc.port, m.svc.token);
+    return client.call<MachineStats>('machine.stats', {});
+  };
+
+  it('makes its figures up, whatever computer it runs on', async () => {
+    mock = await startMockService(small);
+    const stats = await statsOf(mock);
+    expect(stats.memory.total).toBe(32 * 1024 ** 3);
+    expect(stats.cpu.cores).toBe(16);
+    expect(loadOf(stats).disk).toBe(61);
+  });
+
+  it('is another computer as the remote mock', async () => {
+    mock = await startMockService({
+      ...small,
+      remote: { port: await freePort(), pairingCode: 'TEST-TEST-TEST' },
+    });
+    const stats = await statsOf(mock);
+    expect(stats.memory.total).toBe(64 * 1024 ** 3);
+    expect(stats.cpu.cores).toBe(24);
+    // One that is worth a look.
+    expect(loadOf(stats).ram).toBeGreaterThanOrEqual(80);
+  });
 });
 
 describe('mock service: MCP servers in the chat (protocol 12)', () => {

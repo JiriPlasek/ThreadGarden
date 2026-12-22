@@ -29,6 +29,9 @@
  * per-model windows. The service starts with that usage already known, so the
  * usage meter shows at once.
  *
+ * How loaded the machine is (RAM, CPU, disk) is made up too (`mock-load.ts`),
+ * never read from the computer the mock runs on.
+ *
  * A new chat is named after its first turn (v1.2 C1): the fake small model
  * answers about half a second later with "Mock: " and the first words of the
  * first message. Once "Group by topic" is pressed in Analytics, it sorts the
@@ -193,6 +196,7 @@ import { startService, type ServiceHandle } from '../main.js';
 import type { McpConfig } from '../mcp/config.js';
 import type { McpProjectFiles } from '../mcp/project-files.js';
 import { CREATE_IN_KEY } from '../projects/maker.js';
+import { mockLoad, type MockMachine } from './mock-load.js';
 import { mockKillTree, mockPty } from './mock-pty.js';
 import { MOCK_DIR_PREFIX, makeOwnedDir, removeOwnedDir, sweepOwnedDirs } from './owned-temp.js';
 import { startFakeTasmota, type FakeDevice, type FakeTasmota } from './fake-tasmota.js';
@@ -1798,6 +1802,26 @@ export type MockService = {
   sampleProject?: string;
 };
 
+/** How loaded each mock says it is, about: Ubuntu enough for its RAM to turn amber. */
+const MOCK_THIS_PC: MockMachine = {
+  ram: 48,
+  cpu: 15,
+  disk: 61,
+  cores: 16,
+  memoryGb: 32,
+  diskGb: 1024,
+  upDays: 3,
+};
+const MOCK_UBUNTU: MockMachine = {
+  ram: 84,
+  cpu: 37,
+  disk: 52,
+  cores: 24,
+  memoryGb: 64,
+  diskGb: 2048,
+  upDays: 41,
+};
+
 /** A rounded square with a letter, as a mock project's favicon. */
 const iconSvg = (fill: string, letter: string): string =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">` +
@@ -2415,6 +2439,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       externalRun: async () => JSON.stringify(externals),
       // The corpus's project folders (/work/proj-N) are not on disk: none is missing.
       folderStat: async () => true,
+      machineLoad: mockLoad(remote ? MOCK_UBUNTU : MOCK_THIS_PC),
       moveGit: mockMoveGit,
       mcpFiles,
       shell: {
