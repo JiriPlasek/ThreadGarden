@@ -27,7 +27,6 @@
   import { appVersion } from '#lib/native.js';
   import { compareVersions } from '#lib/state/connection.svelte.js';
   import { useApp } from '#lib/state/context.js';
-  import { keepsRecord } from '#lib/state/machine-history.svelte.js';
   import { pingText, pingTone } from '#lib/state/machine-pings.svelte.js';
   import { reportsLoad } from '#lib/state/machine-stats.svelte.js';
   import { machineLabel, type MachineEntry } from '#lib/state/machines.svelte.js';
@@ -178,9 +177,9 @@
         : null,
   );
   const note = $derived.by((): string | null => {
-    if (!on) return keepsRecord(m) ? 'Its own record comes back with it.' : null;
+    if (!on) return m.keepsRecord ? 'Its own record comes back with it.' : null;
     if (!reportsLoad(m.client)) return remedy && `${remedy} to see how loaded it is.`;
-    if (keepsRecord(m))
+    if (m.keepsRecord)
       return record === 'failed'
         ? "Couldn't load the last day."
         : record === 'asking' && slow

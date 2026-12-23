@@ -6,7 +6,6 @@ import {
 } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../../src/lib/state/context';
-import { keepsRecord } from '../../src/lib/state/machine-history.svelte';
 import { load } from '../bar/helpers';
 import { advertise, LOCAL, M1, setup, setupTwoMachines } from '../layout/harness';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
@@ -113,6 +112,19 @@ describe("a machine's own record", () => {
     expect(ramAgo(env, 600, LOCAL)).toBe(70);
   });
 
+  it("is asked for once This PC's service was started again as one that keeps it", async () => {
+    const env = await setup((s) => advertise(s, MACHINE_STATS_CAPABILITY));
+    apps.push(env.app);
+    await flush();
+    env.app.machineHistory.show(LOCAL);
+    await flush();
+    expect(env.app.machineHistory.record(LOCAL)).toBe('none');
+    recording(env.server);
+    env.server.drop();
+    await vi.waitFor(() => expect(env.app.machineHistory.record(LOCAL)).toBe('here'));
+    expect(ramAgo(env, 600, LOCAL)).toBe(70);
+  });
+
   it('is not asked for where the service keeps none', async () => {
     const env = await started((s) => {
       const { hello } = s.handlers;
@@ -120,7 +132,7 @@ describe("a machine's own record", () => {
       s.handlers.hello = hello!;
       advertise(s, MACHINE_STATS_CAPABILITY);
     });
-    expect(keepsRecord(env.app.machines.get(M1)!)).toBe(false);
+    expect(env.app.machines.get(M1)!.keepsRecord).toBe(false);
     env.history.show(M1);
     env.history.again(M1);
     await flush();

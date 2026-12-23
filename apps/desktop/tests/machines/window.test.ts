@@ -9,6 +9,7 @@ import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { appVersion } from '../../src/lib/native';
 import type { AppState } from '../../src/lib/state/context';
+import { VERSIONS_KEY } from '../../src/lib/state/machines.svelte';
 import { chips, load } from '../bar/helpers';
 import { LOCAL, M1, ordered, setup, setupTwoMachines } from '../layout/harness';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
@@ -475,14 +476,30 @@ describe('what it says when there is less', () => {
     expect(linesOn('ram')[0]).toHaveLength(288);
   });
 
-  it('nothing yet', async () => {
+  /** Ubuntu PC off since the app was started; `seen`: what is remembered of it. */
+  const offSinceStart = async (seen?: object) => {
     const env = await setupTwoMachines({
       waitForOn: false,
+      configure: (s) => {
+        const get = s.handlers['uiState.get']!;
+        s.handlers['uiState.get'] = (p) =>
+          (p as { key: string }).key === VERSIONS_KEY ? { value: { [M1]: seen } } : get(p);
+      },
       configureRemote: (s: FakeServer) => (s.refuse = true),
     });
     apps.push(env.app);
     await waitFor(() => expect(env.app.machines.get(M1)).toBeTruthy());
-    await open(env);
+    return open(env);
+  };
+
+  it('off since the app was started: that its record comes back with it', async () => {
+    await offSinceStart({ version: '0.1.0', canUpdate: true, keepsRecord: true });
+    await waitFor(() => expect(note()).toBe('Its own record comes back with it.'));
+    expect(textOf(shownMachine('Ubuntu PC'))).toContain('No readings yet.');
+  });
+
+  it('nothing yet', async () => {
+    await offSinceStart({ version: '0.1.0', canUpdate: true });
     expect(textOf(shownMachine('Ubuntu PC'))).toContain('No readings yet.');
     expect(note()).toBeNull();
     await user().click(within(win()).getByRole('radio', { name: 'Last hour' }));

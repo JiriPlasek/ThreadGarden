@@ -1,5 +1,6 @@
 import {
   acceptsRemoteProtocol,
+  MACHINE_HISTORY_CAPABILITY,
   RELAY_CLOSE,
   UPDATE_CAPABILITY,
   type MachineInfo,
@@ -47,11 +48,16 @@ export type MachineEntry = {
   version: string | null;
   /** The last hello said the machine can update itself (`update` capability). */
   canUpdate: boolean;
+  /** The last hello said the machine keeps a record of its last 24 hours (`machine-history`). */
+  keepsRecord: boolean;
   client: ServiceClient;
 };
 
 /** What the desktop remembers of a machine's last hello. */
-type SeenVersion = { version: string; canUpdate: boolean };
+type SeenVersion = { version: string; canUpdate: boolean; keepsRecord: boolean };
+
+const keepsRecord = (info: MachineInfo | null | undefined): boolean =>
+  !!info?.capabilities.includes(MACHINE_HISTORY_CAPABILITY);
 
 /**
  * How long a paired machine whose link dropped still counts as on while it
@@ -91,7 +97,7 @@ const PASSING_UNLOCK_ERRORS: ReadonlySet<string> = new Set(['DISCONNECTED', 'TIM
 export const COLLAPSED_KEY = 'machines.collapsed';
 /** `uiState` key: the paired machines whose "Missing folders" group is expanded (their ids). */
 export const MISSING_OPEN_KEY = 'machines.missingOpen';
-/** `uiState` key: each paired machine's last seen version and updatability, by machine id. */
+/** `uiState` key: what each paired machine's last hello said (`SeenVersion`), by machine id. */
 export const VERSIONS_KEY = 'machines.versions';
 
 export const ICONS_KEY = 'machines.icons';
@@ -496,12 +502,14 @@ export class MachinesState {
     for (const [id, v] of Object.entries(stored)) {
       const seen = v as Partial<SeenVersion> | null;
       if (typeof seen?.version !== 'string' || id in this.versions) continue;
-      this.versions[id] = { version: seen.version, canUpdate: seen.canUpdate === true };
+      const kept = {
+        version: seen.version,
+        canUpdate: seen.canUpdate === true,
+        keepsRecord: seen.keepsRecord === true,
+      };
+      this.versions[id] = kept;
       const e = this.paired.find((x) => x.id === id);
-      if (e && e.version === null) {
-        e.version = seen.version;
-        e.canUpdate = seen.canUpdate === true;
-      }
+      if (e && e.version === null) Object.assign(e, kept);
     }
   };
 
@@ -512,11 +520,16 @@ export class MachinesState {
     const seen = {
       version: hello.serviceVersion,
       canUpdate: hello.machine?.capabilities.includes(UPDATE_CAPABILITY) ?? false,
+      keepsRecord: keepsRecord(hello.machine),
     };
-    e.version = seen.version;
-    e.canUpdate = seen.canUpdate;
+    Object.assign(e, seen);
     const before = this.versions[id];
-    if (before?.version === seen.version && before.canUpdate === seen.canUpdate) return;
+    if (
+      before?.version === seen.version &&
+      before.canUpdate === seen.canUpdate &&
+      before.keepsRecord === seen.keepsRecord
+    )
+      return;
     this.versions[id] = seen;
     this.saveVersions();
   };
@@ -592,10 +605,12 @@ export class MachinesState {
         info: machine,
         version: null,
         canUpdate: false,
+        keepsRecord: keepsRecord(machine),
         client: this.localClient,
       };
     } else {
       this.localEntry.info = machine;
+      this.localEntry.keepsRecord = keepsRecord(machine);
       if (machine) {
         this.localEntry.id = machine.id;
         this.localEntry.name = machine.name;
@@ -690,6 +705,7 @@ export class MachinesState {
       info: null,
       version: this.versions[id]?.version ?? null,
       canUpdate: this.versions[id]?.canUpdate ?? false,
+      keepsRecord: this.versions[id]?.keepsRecord ?? false,
       client,
     });
     const entry = this.paired.find((e) => e.id === id)!;
