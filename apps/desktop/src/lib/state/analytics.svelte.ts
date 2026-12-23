@@ -3,7 +3,7 @@ import { untrack } from 'svelte';
 import { RequestError } from '../service/client';
 import type { Api } from './api';
 import { mergeAnalytics, type AnalyticsSource } from './analytics-merge';
-import { machineLabel, type MachinesState } from './machines.svelte';
+import { machineLabel, type MachineEntry, type MachinesState } from './machines.svelte';
 
 export type MachineAnalyticsChat = AnalyticsChat & { machineId: string; machineName: string };
 
@@ -20,6 +20,20 @@ export const RANGES: { value: AnalyticsRange; label: string }[] = [
   { value: '90d', label: '90 days' },
   { value: 'all', label: 'All time' },
 ];
+
+/** Read the live link directly. A disconnected machine's local copy has no analytics. */
+const sourcesOf = (machines: readonly MachineEntry[]) =>
+  machines.map((m) => {
+    const name = machineLabel(m);
+    const ambiguous = machines.some((other) => m.id !== other.id && machineLabel(other) === name);
+    return {
+      machineId: m.id,
+      machineName: ambiguous ? `${name} (${m.id})` : name,
+      local: m.local,
+      connected: m.status === 'on',
+      api: m.client,
+    };
+  });
 
 /**
  * The Analytics view's controls and answers from connected machines. While
@@ -72,20 +86,9 @@ export class AnalyticsState {
     this.machines = machines;
   };
 
-  /** Read the live link directly. A disconnected machine's local copy has no analytics. */
+  /** The machines in the user's order. */
   get sources() {
-    const machines = this.machines?.list ?? [];
-    return machines.map((m) => {
-      const name = machineLabel(m);
-      const ambiguous = machines.some((other) => m.id !== other.id && machineLabel(other) === name);
-      return {
-        machineId: m.id,
-        machineName: ambiguous ? `${name} (${m.id})` : name,
-        local: m.local,
-        connected: m.status === 'on',
-        api: m.client,
-      };
-    });
+    return sourcesOf(this.machines?.list ?? []);
   }
 
   setMachine = (machineId: string | null): void => {
@@ -239,7 +242,8 @@ export class AnalyticsState {
     if (this.watchers === 1 && this.api) {
       this.stopWatching = $effect.root(() => {
         $effect(() => {
-          const sources = this.sources.filter((s) => s.connected);
+          // Whatever the user's order: moving a machine is no reason to ask them all again.
+          const sources = sourcesOf(this.machines?.usual ?? []).filter((s) => s.connected);
           return untrack(() => {
             const offs = sources.flatMap(({ api, machineId }) => {
               const changed = () => {

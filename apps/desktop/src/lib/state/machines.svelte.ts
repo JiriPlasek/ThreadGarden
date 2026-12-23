@@ -253,8 +253,11 @@ export class MachinesState {
   /** The order the user gave the machines (never on the phone, which keeps the service's). */
   readonly order = new MachineOrder(() => this.usual.map((m) => m.id));
 
-  /** The machines as they stand without an order: This PC, then the service's. */
-  private get usual(): MachineEntry[] {
+  /**
+   * The machines as they stand without an order: This PC, then the service's. For
+   * what follows each of them, and needn't start over when the user moves one.
+   */
+  get usual(): MachineEntry[] {
     return this.localEntry ? [this.localEntry, ...this.paired] : this.paired;
   }
 
