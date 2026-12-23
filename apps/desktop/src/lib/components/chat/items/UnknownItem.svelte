@@ -18,7 +18,7 @@
   );
 </script>
 
-<div class="text-muted-foreground text-xs">
+<div class="text-muted-foreground text-xs" data-chat-line>
   <button
     type="button"
     class="hover:text-foreground flex max-w-full items-center gap-1.5 rounded py-0.5 text-left"

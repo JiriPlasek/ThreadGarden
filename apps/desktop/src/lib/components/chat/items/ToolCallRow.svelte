@@ -51,7 +51,7 @@
 {:else if SUBAGENT_TOOLS.has(item.name)}
   <SubagentGroup {item} {children} />
 {:else}
-  <div class="text-xs">
+  <div class="text-xs" data-chat-line>
     <button
       type="button"
       class="hover:bg-muted/60 flex w-full max-w-full min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left"
