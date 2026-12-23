@@ -1184,7 +1184,7 @@ no thinking, with the same `claude`, environment and authentication as the
 user's chats. Because it loads no settings, it is skipped (Ruling R33) when
 the user, project or local settings set `apiKeyHelper`, `awsAuthRefresh`,
 `awsCredentialExport`, `customHeadersHelper`, `forceLoginGatewayUrl`,
-`gcpAuthRefresh`, `modelOverrides` or `otelHeadersHelper`, or an `env` variable
+`gcpAuthRefresh`, `modelOverrides`, `otelHeadersHelper` or `proxyAuthHelper`, or an `env` variable
 about where a request goes, its account, its connection or what is reported
 about it (`ROUTING_ENV` in `chat/title-routing.ts`), or cannot be parsed, so it
 never goes around the provider the user chose. Such a variable counts even when

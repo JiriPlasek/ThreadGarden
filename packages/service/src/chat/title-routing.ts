@@ -25,6 +25,7 @@ const ROUTING_KEYS = [
   'gcpAuthRefresh',
   'modelOverrides',
   'otelHeadersHelper',
+  'proxyAuthHelper',
 ] as const;
 
 /**

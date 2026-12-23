@@ -57,6 +57,7 @@ describe('RoutingSettingsCheck', () => {
     'gcpAuthRefresh',
     'modelOverrides',
     'otelHeadersHelper',
+    'proxyAuthHelper',
   ])('skips when a settings file sets %s', async (key) => {
     const { file, reason } = await checkUser({ [key]: 'x' });
     expect(reason).toBe(`${file} sets ${key}`);
