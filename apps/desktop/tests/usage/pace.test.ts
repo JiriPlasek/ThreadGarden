@@ -78,6 +78,11 @@ describe('lastReset', () => {
     expect(lastReset(at(23, 24, 23, 24, 22))).toBeUndefined();
     expect(lastReset(at(23))).toBeUndefined();
   });
+
+  it('goes by whole percent, as the service does', () => {
+    expect(lastReset(at(100, 97.4))).toEqual({ at: 1, utilization: 97.4 });
+    expect(lastReset(at(100, 97.6))).toBeUndefined();
+  });
 });
 
 describe('weeklyForecast', () => {

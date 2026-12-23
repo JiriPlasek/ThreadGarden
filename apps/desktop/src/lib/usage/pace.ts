@@ -41,11 +41,14 @@ export const weekSeries = (w: UsageWindow, now: number): UsageSample[] => {
 
 /**
  * The first reading after the window was last reset before its time, which shows
- * as the use going down (`USAGE_RESET_DROP`). Undefined when it wasn't.
+ * as the use going down (`USAGE_RESET_DROP`, in whole percent as the service
+ * judges it: the use now may not be). Undefined when it wasn't.
  */
 export const lastReset = (series: UsageSample[]): UsageSample | undefined =>
   series.findLast(
-    (s, i) => i > 0 && series[i - 1]!.utilization - s.utilization >= USAGE_RESET_DROP,
+    (s, i) =>
+      i > 0 &&
+      Math.round(series[i - 1]!.utilization) - Math.round(s.utilization) >= USAGE_RESET_DROP,
   );
 
 /**
