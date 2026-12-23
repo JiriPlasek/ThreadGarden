@@ -9,6 +9,13 @@ import { z } from 'zod';
  */
 export const USAGE_HISTORY_HEARTBEAT_MS = 3_600_000;
 
+/**
+ * Use going down by this much (whole percent) within a window means it was reset
+ * before its time (a reset the user asked for, or Anthropic gave). Less is one
+ * use rounded apart, by the event and the usage reading or by two machines.
+ */
+export const USAGE_RESET_DROP = 3;
+
 /** How much of a window was used at one moment (epoch ms, whole percent). */
 export const UsageSampleSchema = z.object({ at: z.number(), utilization: z.number() });
 export type UsageSample = z.infer<typeof UsageSampleSchema>;

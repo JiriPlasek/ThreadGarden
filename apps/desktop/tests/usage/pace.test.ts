@@ -4,6 +4,7 @@ import { atTimeText } from '../../src/lib/format/usage';
 import {
   WEEK_MS,
   elapsedShare,
+  lastReset,
   projectionText,
   weekSeries,
   weeklyForecast,
@@ -54,6 +55,28 @@ describe('weekSeries', () => {
       { at: now + 1, utilization: 30 },
     ];
     expect(weekSeries(week({ history }), now)).toEqual([...HISTORY, { at: now, utilization: 23 }]);
+  });
+
+  it('ends when the use was last seen, not now', () => {
+    const observedAt = now - 0.25 * H;
+    expect(weekSeries(week({ observedAt, history: HISTORY }), now).at(-1)).toEqual({
+      at: observedAt,
+      utilization: 23,
+    });
+  });
+});
+
+describe('lastReset', () => {
+  const at = (...uses: number[]) => uses.map((utilization, i) => ({ at: i, utilization }));
+
+  it('is the first reading after the use last went down', () => {
+    expect(lastReset(at(90, 100, 0, 5, 40, 2, 7))).toEqual({ at: 5, utilization: 2 });
+  });
+
+  it('is none while the use only grows, or two machines round it apart', () => {
+    expect(lastReset(at(5, 9, 23))).toBeUndefined();
+    expect(lastReset(at(23, 24, 23, 24, 22))).toBeUndefined();
+    expect(lastReset(at(23))).toBeUndefined();
   });
 });
 
@@ -121,6 +144,29 @@ describe('weeklyForecast', () => {
     const history = [{ at: now - 10 * H, utilization: 20 }];
     const gap = weeklyForecast(week({ utilization: 20.4, history }), now)!;
     expect(gap.recent).toEqual({ kind: 'idle' });
+  });
+
+  it('after a reset before its time, only the use since then predicts', () => {
+    const history = [
+      { at: now - 20 * H, utilization: 90 },
+      { at: now - 12 * H, utilization: 100 },
+      { at: now - 10 * H, utilization: 3 },
+      { at: now - 3.5 * H, utilization: 17 },
+      { at: now - 2.75 * H, utilization: 19 },
+    ];
+    const f = weeklyForecast(week({ history }), now)!;
+    expect(f.week).toEqual({ kind: 'limit', at: now + 38.5 * H });
+    expect(f.recent).toEqual({ kind: 'limit', at: now + 38.5 * H });
+  });
+
+  it('in the first 3 hours after such a reset, nothing is predicted yet', () => {
+    const history = [
+      { at: now - 12 * H, utilization: 100 },
+      { at: now - 2 * H, utilization: 0 },
+      { at: now - 1 * H, utilization: 10 },
+    ];
+    const f = weeklyForecast(week({ history }), now)!;
+    expect(f).toEqual({ week: { kind: 'unknown' }, recent: { kind: 'unknown' } });
   });
 
   it('predicts nothing once the limit is reached, for other windows, or after the reset', () => {

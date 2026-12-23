@@ -1,4 +1,8 @@
-import { USAGE_HISTORY_HEARTBEAT_MS, type UsageState } from '@threadgarden/protocol';
+import {
+  USAGE_HISTORY_HEARTBEAT_MS,
+  USAGE_RESET_DROP,
+  type UsageState,
+} from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../../src/history/db.js';
 import {
@@ -253,6 +257,42 @@ describe('mergeWindow history', () => {
     const later = R + 7 * 24 * 3_600_000;
     const reset = mergeWindow(hour, week(1, R + 5000, later));
     expect(reset.history).toEqual([{ at: R + 5000, utilization: 1 }]);
+  });
+
+  it('use going down is a reset before its time: recorded, and the week goes on from there', () => {
+    const H = USAGE_HISTORY_HEARTBEAT_MS;
+    let w = mergeWindow(undefined, week(98, T0));
+    // Reset by hand: the window still ends at R.
+    const uses: [hours: number, use: number][] = [
+      [1, 100],
+      [1.5, 0.4],
+      [2.5, 0.4],
+      [3, 61],
+    ];
+    for (const [h, u] of uses) w = mergeWindow(w, week(u, T0 + h * H));
+    expect(w.history).toEqual([
+      { at: T0, utilization: 98 },
+      { at: T0 + H, utilization: 100 },
+      { at: T0 + 1.5 * H, utilization: 0 },
+      { at: T0 + 2.5 * H, utilization: 0 },
+      { at: T0 + 3 * H, utilization: 61 },
+    ]);
+  });
+
+  it('a drop counts as a reset from USAGE_RESET_DROP on', () => {
+    const first = mergeWindow(undefined, week(50, T0));
+    const less = mergeWindow(first, week(50 - USAGE_RESET_DROP + 1, T0 + 1000));
+    expect(less.history).toEqual([{ at: T0, utilization: 50 }]);
+    const reset = mergeWindow(first, week(50 - USAGE_RESET_DROP, T0 + 1000));
+    expect(reset.history!.at(-1)).toEqual({ at: T0 + 1000, utilization: 50 - USAGE_RESET_DROP });
+  });
+
+  it('a status from before the use went down is gone, on any window', () => {
+    for (const key of ['seven_day', 'five_hour']) {
+      const full = mergeWindow(undefined, { ...week(100, T0), key, status: 'rejected' as const });
+      expect(mergeWindow(full, { ...week(99, T0 + 1000), key }).status).toBe('rejected');
+      expect(mergeWindow(full, { ...week(0, T0 + 1000), key }).status).toBeUndefined();
+    }
   });
 
   it('keeps the newest 500 readings', () => {

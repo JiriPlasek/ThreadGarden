@@ -1726,8 +1726,11 @@ The weekly window also keeps its readings (`history`, `historyAfter`): its use
 in whole percent, recorded when it changes and at least every
 `USAGE_HISTORY_HEARTBEAT_MS` (an hour) while the service reads it, in the same
 `usage_limits` row, at most 500 (the newest kept), and started over when the
-window resets. A reading below the last one counts as the last: use doesn't
-go down within a window, but events and usage readings round apart. The
+window resets. A reading a little below the last one counts as the last: events
+and usage readings round apart. Use that goes down by `USAGE_RESET_DROP` (3) or
+more means the limit was reset before its time (by the user or by Anthropic; the
+window still ends when it did): the reading is recorded as it is, the week's
+readings stay, and a status from before it goes. The
 desktop reads a gap longer than the heartbeat as hours nobody watched, so the
 heartbeat is a contract between a remote machine's service and the desktop:
 changing it needs both sides to agree. A reading that only adds a heartbeat
@@ -1736,7 +1739,9 @@ it from `usage.get` when it opens. An account used on several machines merges
 their readings of the same window (`groupUsage`). Under the weekly bar,
 `WeeklyGraph` draws the readings over the week, the even pace and two
 predictions to the reset: at the week's average rate, and at the rate of the
-last 3 hours (not known across hours nobody watched).
+last 3 hours (not known across hours nobody watched). After a reset before its
+time (`lastReset`) the readings from before are drawn faint and the predictions
+go only by those since, so for 3 hours neither is known.
 No protocol bump: `history` is optional, and a malformed list reads as absent.
 An older desktop ignores it; with an older service the graph has no readings
 and no "Last 3 h" prediction.
