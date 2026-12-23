@@ -168,8 +168,9 @@
   });
 </script>
 
+<!-- `relative overflow-clip`: as in `AppShell`, nothing inside stretches or scrolls the page. -->
 <div
-  class="bg-background text-foreground flex flex-col overflow-hidden"
+  class="bg-background text-foreground relative flex flex-col overflow-clip"
   style:height="var(--phone-vh, 100dvh)"
   style:padding={SAFE_PADDING}
   data-phone-shell
