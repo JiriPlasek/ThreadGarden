@@ -73,8 +73,15 @@ export class LoadHistory {
     this.readIn = first + record.ram.length - 1;
   };
 
+  /**
+   * The 24 hours up to the newest reading while they come, else up to `now`. The
+   * newest may stand a minute before this PC's or after it: no clock is right to
+   * the second, and one minute turns before its first reading is there.
+   */
   day = (now: number): Day => {
-    const minute = minuteOf(now);
+    const today = minuteOf(now);
+    const newest = this.sums ? this.sums.minute + this.shift : today;
+    const minute = Math.abs(newest - today) <= 1 ? newest : today;
     const first = minute - MACHINE_HISTORY_MINUTES + 1 - this.shift;
     const minutes = Array.from({ length: MACHINE_HISTORY_MINUTES }, (_, i) => {
       const recorded = this.recorded.get(first + i);

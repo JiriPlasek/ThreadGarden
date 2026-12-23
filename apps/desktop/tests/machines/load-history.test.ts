@@ -106,12 +106,35 @@ describe('LoadHistory', () => {
   it("doesn't move by a minute when the clocks are half a minute apart", () => {
     const h = new LoadHistory();
     h.take(record(NOW, { 90: 80 }));
-    const places = [29, 31, 30, 32, 28].map((ahead, i) => {
+    const places = [29, 31, 30, 32, 28].map((behind, i) => {
       const now = NOW + i * 5 * SECOND;
-      h.add(reading(now - ahead * SECOND, 40), now);
-      return byAge(h.day(now).ram)[90];
+      h.add(reading(now - behind * SECOND, 40), now);
+      const day = h.day(now);
+      return day.minute - Number(Object.entries(byAge(day.ram)).find(([, v]) => v === 80)![0]);
     });
-    expect(places).toEqual([80, 80, 80, 80, 80]);
+    expect(new Set(places)).toEqual(new Set([NOW / MINUTE - 90]));
+  });
+
+  it('ends with the newest reading, however far the clocks are apart', () => {
+    for (const off of [0, -5, -40, 20, 40, 125, -140]) {
+      const h = new LoadHistory();
+      for (let i = 0; i < 36; i++) {
+        const now = NOW + (2 + i * 5) * SECOND;
+        h.add(reading(now + off * SECOND, 40 + i), now);
+        // The minute may turn before the next one is there.
+        for (const later of [0, 4]) {
+          const day = h.day(now + later * SECOND);
+          expect(day.ram.at(-1), `clock off by ${off} s, reading ${i}`).toBe(40 + i);
+          expect(Math.abs(day.minute - Math.floor(now / MINUTE))).toBeLessThanOrEqual(1);
+        }
+      }
+    }
+  });
+
+  it('goes on with the time when no more readings come', () => {
+    const h = new LoadHistory();
+    h.add(reading(NOW, 40), NOW);
+    expect(byAge(h.day(NOW + 2 * MINUTE).ram)).toEqual({ 2: 40 });
   });
 
   it('leaves the hours this PC slept empty, and is right before the next reading', () => {
@@ -133,19 +156,30 @@ describe('LoadHistory', () => {
     expect(byAge(h.day(NOW + 24 * HOUR).ram)).toEqual({ [1438]: 41, 0: 45 });
   });
 
-  it("has the hour before a crash back once the machine's clock is right again", () => {
+  it("has the day before a crash back once the machine's clock is right again", () => {
     const h = new LoadHistory();
-    expect(h.add(reading(NOW - HOUR, 95), NOW - HOUR)).toBe(false);
-    h.add(reading(NOW - HOUR + MINUTE, 99), NOW - HOUR + MINUTE);
+    for (let ago = MACHINE_HISTORY_MINUTES; ago > 0; ago--)
+      expect(h.add(reading(NOW - ago * MINUTE, 95), NOW - ago * MINUTE)).toBe(false);
     // It has no battery for its clock: that starts three days behind.
     expect(h.add(reading(NOW - 72 * HOUR, 30), NOW)).toBe(true);
     expect(byAge(h.day(NOW).ram)).toEqual({ 0: 30 });
     expect(h.since()).toBe(NOW);
     // The network is there, and the right time with it.
     expect(h.add(reading(NOW + MINUTE, 31), NOW + MINUTE)).toBe(true);
-    expect(byAge(h.day(NOW + MINUTE).ram)).toEqual({ 61: 95, 60: 99, 0: 31 });
-    expect(h.since()).toBe(NOW - HOUR);
+    const { ram } = h.day(NOW + MINUTE);
+    expect(ram.slice(-3)).toEqual([95, null, 31]);
+    expect(ram.filter((v) => v === 95)).toHaveLength(MACHINE_HISTORY_MINUTES - 2);
     expect(h.add(reading(NOW + 2 * MINUTE, 32), NOW + 2 * MINUTE)).toBe(false);
+  });
+
+  it('tells a clock that was set from one that is slowly behind', () => {
+    const h = new LoadHistory();
+    h.add(reading(NOW, 40), NOW);
+    // By now it counts as a whole minute behind.
+    expect(h.add(reading(NOW + 10 * SECOND, 41), NOW + MINUTE)).toBe(false);
+    expect(byAge(h.day(NOW + MINUTE).ram)).toEqual({ 0: 41 });
+    // Two more at once.
+    expect(h.add(reading(NOW + 10 * SECOND, 42), NOW + 3 * MINUTE)).toBe(true);
   });
 
   it('keeps no more than two days of minutes, whatever its clock said', () => {
