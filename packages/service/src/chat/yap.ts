@@ -71,10 +71,11 @@ export class YapFormatter {
 
   async format(p: Params<'chat.yap'>) {
     const codex = isCodexModel(p.model);
-    if (!codex && (await this.routedElsewhere(p.cwd)))
+    const routed = codex ? undefined : await this.routedElsewhere(p.cwd);
+    if (routed)
       throw new ServiceError(
         'YAP_ROUTING',
-        'Yap mode cannot safely use this folder’s Claude provider settings. You can still copy the transcript.',
+        `The transcript can’t be formatted with your Claude settings (${routed}): Threadgarden’s own request wouldn’t follow them. You can still copy it or insert it into the draft.`,
       );
     const run = this.run(codex);
     if (!run || this.shutdown.signal.aborted)

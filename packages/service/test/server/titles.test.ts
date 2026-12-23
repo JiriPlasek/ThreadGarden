@@ -276,6 +276,23 @@ describe('chat titles (service)', () => {
     expect(await titleOf(c, sessionId)).toBe('Fix the login bug');
   });
 
+  it('R33: a variable that routes nothing leaves chat names alone', async () => {
+    const adapter = new FakeAdapter();
+    answering(adapter, 'Login bug fix');
+    await mkdir(join(dir, 'claude'), { recursive: true });
+    await writeFile(
+      join(dir, 'claude', 'settings.json'),
+      '{"env":{"pnpm_config_verify_deps_before_run":"false"}}',
+    );
+    const c = await start(adapter);
+    const { sessionId } = await c.call<{ sessionId: string }>('chat.create', {
+      cwd: dir,
+      text: 'Fix the login bug',
+    });
+    await firstTurn(c, adapter, sessionId, 'On it.');
+    await eventually(async () => (await titleOf(c, sessionId)) === 'Login bug fix');
+  });
+
   it('R33: project-local settings of the chat folder count too', async () => {
     const adapter = new FakeAdapter();
     answering(adapter, 'Should not appear');
