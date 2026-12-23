@@ -3168,8 +3168,8 @@ unlock or an opened link looks fast again), for each machine with rows waiting:
 Each machine's memory, processor and disk use is on show (designs:
 [`2026-12-11-machine-usage-design.md`](superpowers/specs/2026-12-11-machine-usage-design.md),
 [`2026-12-22-bottom-bar-design.md`](superpowers/specs/2026-12-22-bottom-bar-design.md)).
-The service samples itself (`machine/stats.ts`, with Node's `os` and `fs`: no
-child processes) every 5 s for its clients, whether the local window, a relayed
+The service samples itself (`machine/stats.ts`, with Node's `os` and `fs`; only
+a Mac's memory takes a child process) every 5 s for its clients, whether the local window, a relayed
 one or a paired device; with none connected, that timer is stopped.
 `machine.stats` returns the latest reading and the same reading is
 pushed as an event; both sit behind the `machine-stats` capability, and the
@@ -3180,8 +3180,10 @@ RAM, CPU and disk, Settings → Machines shows them as meters, and the places
 column shows RAM beside the machine's state while the bar doesn't (amber from
 80 %, red from 90 %; the figure is written out, or is in the hover of a little
 bar). Nothing is ever limited or disabled because a machine is busy. In WSL the
-reading is WSL's own share, not the Windows PC's; macOS counts cached memory as
-used, so it reads fuller than Activity Monitor.
+reading is WSL's own share, not the Windows PC's. On macOS Node counts files kept
+in memory as used, so a healthy Mac would read as nearly full: `vm_stat` is asked
+instead and counted as Activity Monitor does (`machine/mac-memory.ts`), with
+Node's figure as the fallback.
 
 **The last 24 hours.** The service also keeps a record of itself
 (`machine/history.ts`), whether or not anybody is connected, so that what went
