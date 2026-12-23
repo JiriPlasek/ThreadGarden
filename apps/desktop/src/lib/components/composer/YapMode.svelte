@@ -751,7 +751,7 @@
           before leaving the app.
         </p>
       {/if}
-      {#if error}<p role="alert" class="text-destructive text-sm">{error}</p>{/if}
+      {#if error}<p role="alert" class="text-destructive text-sm break-words">{error}</p>{/if}
       <div class="flex flex-wrap items-center justify-end gap-2 empty:hidden">
         {#if recording}
           <Button variant="outline" onclick={() => stop(false)}>Stop only</Button>

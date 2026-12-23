@@ -28,8 +28,8 @@
    *
    * The software keyboard resizes the page (`interactive-widget`, and the
    * visual viewport's height where a webview ignores it), so the composer
-   * stays above it. Interactive elements are at least 44 px (`data-phone`,
-   * layout.css).
+   * stays above it. Interactive elements are at least 44 px, except a chat's
+   * one-line rows (`data-phone`, layout.css).
    */
   /**
    * Clear of Android's status bar, gesture bar and a cutout (the app draws
@@ -168,8 +168,9 @@
   });
 </script>
 
+<!-- `relative overflow-clip`: as in `AppShell`, nothing inside stretches or scrolls the page. -->
 <div
-  class="bg-background text-foreground flex flex-col overflow-hidden"
+  class="bg-background text-foreground relative flex flex-col overflow-clip"
   style:height="var(--phone-vh, 100dvh)"
   style:padding={SAFE_PADDING}
   data-phone-shell

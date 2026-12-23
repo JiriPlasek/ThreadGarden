@@ -53,7 +53,8 @@
     </p>
     <details class="text-muted-foreground pl-6 text-xs">
       <summary class="cursor-pointer">Which settings affect titles?</summary>
-      These include environment variables, apiKeyHelper and cloud credentials.
+      These include apiKeyHelper, cloud credentials and environment variables about the provider, sign-in,
+      proxy or telemetry. Other variables don’t matter.
     </details>
   </div>
   <div class="grid gap-0.5">

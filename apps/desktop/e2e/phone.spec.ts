@@ -60,7 +60,8 @@ const titleOf = async (sessionId: string): Promise<string> => {
 
 const send = async (page: Page, text: string): Promise<void> => {
   await composer(page).fill(text);
-  await composer(page).press('Enter');
+  // The keyboard's Enter adds a line here: the button sends (or queues, while a turn runs).
+  await page.getByRole('button', { name: /^(Send|Queue message)$/ }).tap();
 };
 
 test('a chat opens from a machine, and back returns to its list', async ({ page }) => {
@@ -186,7 +187,7 @@ test('a new chat starts on the chosen machine', async ({ page }) => {
     limit: 200,
   });
   await dialog.getByRole('textbox', { name: 'Message' }).fill('Set up the phone test');
-  await dialog.getByRole('textbox', { name: 'Message' }).press('Enter');
+  await dialog.getByRole('button', { name: 'Send', exact: true }).tap();
   // The new chat is shown, on Ubuntu.
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('Set up the phone test').first()).toBeVisible();
@@ -519,7 +520,10 @@ test("the shell keeps clear of Android's system bars", async ({ page }) => {
   expect(box!.y + box!.height).toBeLessThanOrEqual(height - 24);
 });
 
-/** Every visible control under the phone's rule that is smaller than 44 px either way. */
+/**
+ * Every visible control under the phone's rule that is smaller than 44 px either way. A
+ * chat's one-line rows are exempt (`data-chat-line`, layout.css).
+ */
 const smallTargets = (page: Page) =>
   page.evaluate(() => {
     const selector = [
@@ -532,6 +536,7 @@ const smallTargets = (page: Page) =>
       'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"])',
     ].join(',');
     return [...document.querySelectorAll<HTMLElement>(selector)]
+      .filter((el) => !el.matches('[data-chat-line] > button'))
       .filter((el) => {
         const r = el.getBoundingClientRect();
         const style = getComputedStyle(el);
@@ -556,6 +561,30 @@ test('targets are at least 44 px', async ({ page }) => {
   await row(page, 'session-12').tap();
   await expect(composer(page)).toBeVisible();
   expect(await smallTargets(page)).toEqual([]);
+});
+
+test("a chat's one-line rows are close together, and open by touch", async ({ page }) => {
+  await openPhone(page);
+  await openChat(page, 'session-1');
+  const messages = page.getByRole('region', { name: 'Messages', exact: true });
+  await expect(messages.getByRole('button', { name: /^Copy/ }).last()).toBeVisible();
+  await page.screenshot({ path: 'test-results/chat-rows-phone.png' });
+
+  // A tool call's row is as tall as on the desktop, and all of it is the button.
+  const line = messages
+    .locator('[data-row]')
+    .filter({ has: page.getByRole('button', { name: /\bEdit\b/ }) })
+    .last();
+  const call = line.getByRole('button').first();
+  const height = (await line.boundingBox())!.height;
+  expect(height).toBeLessThanOrEqual(32);
+  expect((await call.boundingBox())!.height).toBeGreaterThanOrEqual(height - 1);
+  // The rest of the chat keeps its full-size targets.
+  expect(await smallTargets(page)).toEqual([]);
+
+  await expect(call).toHaveAttribute('aria-expanded', 'false');
+  await call.tap();
+  await expect(call).toHaveAttribute('aria-expanded', 'true');
 });
 
 test('an image can be attached through the picker', async ({ page }) => {

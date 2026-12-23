@@ -1,6 +1,7 @@
 import * as os from 'node:os';
 import { statfs } from 'node:fs/promises';
 import type { MachineStats } from '@threadgarden/protocol';
+import { macFreemem } from './mac-memory.js';
 
 /** How often a connected machine reports its usage. */
 export const STATS_INTERVAL_MS = 5_000;
@@ -8,7 +9,7 @@ export const STATS_INTERVAL_MS = 5_000;
 /** Where the readings come from; tests replace these. */
 export type StatsSources = {
   totalmem(): number;
-  freemem(): number;
+  freemem(): number | Promise<number>;
   cpus(): os.CpuInfo[];
   uptime(): number;
   statfs(path: string): Promise<{ bsize: number; blocks: number; bavail: number }>;
@@ -52,7 +53,7 @@ export class MachineStatsSampler {
     this.emit = opts.emit;
     this.sources = {
       totalmem: os.totalmem,
-      freemem: os.freemem,
+      freemem: process.platform === 'darwin' ? macFreemem : os.freemem,
       cpus: os.cpus,
       uptime: os.uptime,
       statfs,
@@ -121,9 +122,10 @@ export class MachineStatsSampler {
       // The home volume can't be read; report no disk figure.
     }
     const total = this.sources.totalmem();
+    const free = await this.sources.freemem();
     const stats: MachineStats = {
       at,
-      memory: { total, used: total - this.sources.freemem() },
+      memory: { total, used: total - free },
       cpu: { percent, cores: cpus.length },
       disk,
       uptime: this.sources.uptime(),

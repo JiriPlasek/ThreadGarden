@@ -7,7 +7,7 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import pkg from '../package.json' with { type: 'json' };
-import { MOCK_PORT, MOCK_TOKEN } from './env';
+import { MOCK_PORT, MOCK_TOKEN, REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
 import {
   chatRow,
   enlarge,
@@ -289,6 +289,48 @@ test('the running agents and the tabs scroll by drag and by wheel', async ({ pag
   await first.evaluate((el) => el.scrollIntoView({ inline: 'nearest' }));
   await first.click();
   await expect(active).not.toHaveAttribute('data-tab', quiet);
+});
+
+/**
+ * Text for screen readers only is `absolute`. The names of the machine icons on
+ * chips scrolled out of the strip, and the reason in a machine's heading far down
+ * the places, once stretched the page: page scrollbars around the whole window.
+ */
+test('what is scrolled out of sight never makes the page scroll', async ({ page }) => {
+  test.setTimeout(120_000);
+  // The icons only show with a second machine. Paired outside the UI, it has no token
+  // there: its heading says why it is off ("Pair again").
+  const { machine } = await serviceCall<{ machine: { id: string } }>('machines.pair', {
+    address: '127.0.0.1',
+    port: REMOTE_MOCK_PORT,
+    code: REMOTE_PAIRING_CODE,
+    deviceName: 'e2e',
+  });
+  try {
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await openApp(page);
+    await startAgents(page);
+    // An open chat hides the places in a window this narrow.
+    await page.getByRole('button', { name: 'Show places' }).click();
+
+    // Both have content past the window's edges.
+    const strip = page.getByRole('list', { name: 'Running agents' });
+    await expect(strip.locator('[data-machine-icon]').nth(AGENTS.length - 1)).toBeAttached();
+    expect(await strip.evaluate((el) => el.scrollWidth)).toBeGreaterThan(1000);
+    const heading = page
+      .getByRole('navigation', { name: 'Places' })
+      .getByRole('group', { name: 'Ubuntu' });
+    await expect(heading.getByText('(Pair again)')).toBeAttached();
+    expect((await heading.boundingBox())!.y).toBeGreaterThan(700);
+
+    const size = await page.evaluate(() => {
+      const { scrollWidth, scrollHeight } = document.documentElement;
+      return { width: scrollWidth, height: scrollHeight };
+    });
+    expect(size).toEqual({ width: 1000, height: 700 });
+  } finally {
+    await serviceCall('machines.remove', { machineId: machine.id, revoke: true });
+  }
 });
 
 test('a tab drags to a new place and keeps it after a reload', async ({ page }) => {

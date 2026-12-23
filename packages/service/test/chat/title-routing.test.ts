@@ -7,11 +7,7 @@ import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  ROUTING_KEYS,
-  RoutingSettingsCheck,
-  routingSettingsPaths,
-} from '../../src/chat/title-routing.js';
+import { RoutingSettingsCheck, routingSettingsPaths } from '../../src/chat/title-routing.js';
 
 let dir: string;
 beforeEach(async () => {
@@ -45,12 +41,106 @@ describe('RoutingSettingsCheck', () => {
     expect(await check.check(paths)).toBeUndefined();
   });
 
-  it.each(ROUTING_KEYS)('skips when a settings file sets %s', async (key) => {
-    const check = new RoutingSettingsCheck();
+  /** What the check says of a user settings file holding `settings`. */
+  const checkUser = async (settings: unknown) => {
     const paths = routingSettingsPaths(join(dir, 'cfg'), join(dir, 'work'));
-    const value = key === 'env' ? { ANTHROPIC_BASE_URL: 'https://gw' } : '/bin/helper';
-    await write(paths[0]!, JSON.stringify({ [key]: value }));
-    expect(await check.check(paths)).toMatch(new RegExp(`sets ${key}`));
+    await write(paths[0]!, JSON.stringify(settings));
+    return { file: paths[0]!, reason: await new RoutingSettingsCheck().check(paths) };
+  };
+
+  it.each([
+    'apiKeyHelper',
+    'awsAuthRefresh',
+    'awsCredentialExport',
+    'customHeadersHelper',
+    'forceLoginGatewayUrl',
+    'gcpAuthRefresh',
+    'modelOverrides',
+    'otelHeadersHelper',
+    'proxyAuthHelper',
+  ])('skips when a settings file sets %s', async (key) => {
+    const { file, reason } = await checkUser({ [key]: 'x' });
+    expect(reason).toBe(`${file} sets ${key}`);
+  });
+
+  // The names are Claude Code's documented ones (code.claude.com/docs/en/env-vars) and its SDKs'.
+  it.each([
+    // Where a request goes, and what is sent along.
+    'ANTHROPIC_BASE_URL',
+    'ANTHROPIC_CUSTOM_HEADERS',
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_A_LATER_PROVIDER',
+    'CLAUDE_CODE_ATTRIBUTION_HEADER',
+    'CLAUDE_CODE_EXTRA_BODY',
+    'CLOUD_ML_REGION',
+    'VERTEX_REGION_CLAUDE_HAIKU_4_5',
+    // The account it is made with.
+    'ANTHROPIC_AUTH_TOKEN',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+    'CLAUDE_CONFIG_DIR',
+    'HOME',
+    'AWS_PROFILE',
+    'AZURE_CLIENT_ID',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    // The connection.
+    'HTTPS_PROXY',
+    'http_proxy',
+    'NO_PROXY',
+    'CLAUDE_CODE_PROXY_RESOLVES_HOSTS',
+    'CLAUDE_CODE_CERT_STORE',
+    'CLAUDE_CODE_CLIENT_KEY',
+    'NODE_EXTRA_CA_CERTS',
+    'NODE_OPTIONS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
+    'SSL_CERT_FILE',
+    // What is reported about it, and opting out of that.
+    'OTEL_EXPORTER_OTLP_ENDPOINT',
+    'BETA_TRACING_ENDPOINT',
+    'CLAUDE_CODE_ENABLE_TELEMETRY',
+    'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+    'CLAUDE_CODE_DISABLE_FEATURE_FLAGS',
+    'DISABLE_TELEMETRY',
+    'DO_NOT_TRACK',
+  ])('skips when env sets %s, and names it without its value', async (name) => {
+    const { file, reason } = await checkUser({ env: { EDITOR: 'vim', [name]: 'secret' } });
+    expect(reason).toBe(`${file} sets env.${name}`);
+  });
+
+  it.each([
+    'pnpm_config_verify_deps_before_run',
+    'EDITOR',
+    'NODE_ENV',
+    'GOPROXY',
+    // Another tool's address or key.
+    'DATABASE_URL',
+    'GITHUB_TOKEN',
+    'NEXT_TELEMETRY_DISABLED',
+    // Claude Code's own, about tools, limits and looks.
+    'BASH_DEFAULT_TIMEOUT_MS',
+    'DISABLE_AUTOUPDATER',
+    'MAX_THINKING_TOKENS',
+    'MCP_TIMEOUT',
+    'CLAUDE_CODE_DISABLE_TERMINAL_TITLE',
+    'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS',
+    'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+    'CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY',
+    'CLAUDE_CODE_SUBAGENT_MODEL',
+    'CLAUDE_CODE_USE_POWERSHELL_TOOL',
+  ])('lets a title through when env sets only %s', async (name) => {
+    expect((await checkUser({ env: { [name]: '1' } })).reason).toBeUndefined();
+  });
+
+  it('counts a routing variable set to nothing: it cancels the one the shell exported', async () => {
+    const { reason } = await checkUser({ env: { ANTHROPIC_BASE_URL: '' } });
+    expect(reason).toMatch(/sets env\.ANTHROPIC_BASE_URL$/);
+  });
+
+  it('skips when env is no object: what it means to set is unknown', async () => {
+    const { file, reason } = await checkUser({ env: 'ANTHROPIC_BASE_URL=https://gw' });
+    expect(reason).toBe(`${file} sets env`);
   });
 
   it('checks the project and local settings of the chat’s folder too', async () => {

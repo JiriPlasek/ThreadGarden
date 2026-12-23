@@ -54,10 +54,8 @@ describe('New chat on the phone', () => {
     expect(machine.value).toBe(M1);
 
     await userEvent.selectOptions(machine, M2);
-    await userEvent.type(
-      within(dialog).getByRole('textbox', { name: /message/i }),
-      'Set up CI{Enter}',
-    );
+    await userEvent.type(within(dialog).getByRole('textbox', { name: /message/i }), 'Set up CI');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(env.others[M2]!.calls('chat.create')).toHaveLength(1));
     expect(env.server.calls('chat.create')).toHaveLength(0);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

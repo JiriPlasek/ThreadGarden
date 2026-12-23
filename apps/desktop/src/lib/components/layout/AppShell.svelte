@@ -115,7 +115,9 @@
 {#if isPhone}
   <PhoneShell />
 {:else}
-  <div class="bg-background text-foreground flex h-screen flex-col overflow-hidden">
+  <!-- `relative`: absolute content (`sr-only` text in a scrolled list, say) is clipped here
+       instead of stretching the page. `overflow-clip`: nor can it scroll the shell. -->
+  <div class="bg-background text-foreground relative flex h-screen flex-col overflow-clip">
     {#if connection.status === 'reconnecting'}
       <ReconnectingBar />
     {:else}

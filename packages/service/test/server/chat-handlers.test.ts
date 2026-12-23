@@ -229,12 +229,27 @@ it('keeps provider errors private and refuses to bypass Claude routing for Yap',
   expect(failed.error?.code).toBe('YAP_FAILED');
   expect(failed.error?.message).not.toContain('private');
   await mkdir(join(dir, '.claude'));
-  await writeFile(
-    join(dir, '.claude', 'settings.json'),
-    JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'custom' } }),
-  );
-  expect(await code('chat.yap', p)).toBe('YAP_ROUTING');
+  const settings = join(dir, '.claude', 'settings.json');
+  await writeFile(settings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://gw.example' } }));
+  const refused = await call('chat.yap', p);
+  expect(refused.error?.code).toBe('YAP_ROUTING');
+  // Which file and setting, so the user can tell what to change; never the value.
+  expect(refused.error?.message).toContain(`${settings} sets env.ANTHROPIC_BASE_URL`);
+  expect(refused.error?.message).not.toContain('gw.example');
   expect(adapter.oneShots).toHaveLength(1);
+});
+
+it('formats Yap with Claude when the settings only set variables that route nothing', async () => {
+  const adapter = new FakeAdapter();
+  adapter.oneShotReply = async () => '# Notes';
+  await start(adapter);
+  await mkdir(join(dir, 'claude'), { recursive: true });
+  await writeFile(
+    join(dir, 'claude', 'settings.json'),
+    JSON.stringify({ env: { pnpm_config_verify_deps_before_run: 'false' } }),
+  );
+  const p = { cwd: dir, model: 'sonnet', transcript: 'A thought', format: 'notes' };
+  expect(await ok('chat.yap', p)).toEqual({ text: '# Notes' });
 });
 
 type Opened = { items: ChatItem[]; hasMore: boolean; seq: number; summary: { live: boolean } };

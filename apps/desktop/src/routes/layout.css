@@ -432,7 +432,8 @@
 
 /*
  * The phone (`data-phone`, set by PhoneShell): every control is a touch target
- * of at least 44 px. Unlayered, so it wins over the utilities' fixed sizes.
+ * of at least 44 px, except a chat's one-line rows (below). Unlayered, so it
+ * wins over the utilities' fixed sizes.
  */
 :root[data-phone]
   :is(
@@ -453,6 +454,23 @@
 :root[data-phone] label:has(> input:is([type='checkbox'], [type='radio'])) {
   min-height: 44px;
   align-items: center;
+}
+
+/*
+ * A chat's one-line rows (a tool call, thinking, a turn's end line) come by the dozen: at
+ * 44 px each they'd push its text far apart. They're as close as on the desktop, and the
+ * button takes the row's padding, so all of the row is the target. A subagent's card has a
+ * border: its padding stays, to keep it off its neighbours.
+ */
+:root[data-phone] [data-chat-line] > button {
+  min-height: 1.75rem;
+}
+:root[data-phone]
+  [data-row]:has(
+    > [data-chat-line]:not([data-chat-line='card']),
+    > [data-item-id] > [data-chat-line]:not([data-chat-line='card'])
+  ) {
+  padding-block: 0;
 }
 
 /* The Files panel's tree rows are touch targets on the phone too. */

@@ -96,8 +96,8 @@ Node only:
 - A WSL worker sees WSL's own memory limit, not the Windows host's. The UI says
   "WSL's share" next to its memory.
 - macOS counts only free pages as free, so a Mac reads fuller than Activity
-  Monitor says. Left as is. The builder may correct it if it's cheap and has no
-  child process.
+  Monitor says. _Changed on 2026-12-23:_ with RAM on the bottom bar a healthy Mac
+  would be red all the time, so `vm_stat` is asked there, the one child process.
 
 ## The UI
 
