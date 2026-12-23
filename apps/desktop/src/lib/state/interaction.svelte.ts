@@ -113,9 +113,11 @@ export class InteractionState {
   /** The phone: the machine whose plug details are being entered (null: none). */
   plugFor = $state<string | null>(null);
   /** A section of the settings dialog to scroll to and focus when it opens (cleared once shown). */
-  settingsSection = $state<'machines' | 'agents' | null>(null);
+  settingsSection = $state<'machines' | 'agents' | 'bottomBar' | null>(null);
   /** The machine Settings → Machines selects, on its Connection tab, when it opens (cleared once shown). */
   settingsMachine = $state<string | null>(null);
+  /** The chat (its key) that is to show its Git panel, as the bottom bar's Git asks (cleared once shown). */
+  gitPanelFor = $state<string | null>(null);
   /** The keyboard shortcuts dialog (Ctrl/Cmd+/ or ?). */
   shortcutsOpen = $state(false);
   /** The user chose to browse history although Claude Code is missing. */
@@ -141,6 +143,13 @@ export class InteractionState {
   private readonly commandCache = new Map<string, Promise<SlashCommand[]>>();
   /** Mounted composers, by draft key: each takes the messages given back to its chat. */
   private readonly takers = new Map<string, (messages: ReturnedMessage[]) => void>();
+
+  /** Shows machine `id`: its page in Settings → Machines. */
+  openMachine = (id: string): void => {
+    this.settingsSection = 'machines';
+    this.settingsMachine = id;
+    this.settingsOpen = true;
+  };
 
   init = (api: Api): void => {
     this.api = api;

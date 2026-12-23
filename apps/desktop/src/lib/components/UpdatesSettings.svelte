@@ -7,7 +7,7 @@
   /**
    * Settings → Updates (releases spec §6): this version, the last check, a
    * manual check and what it found. The update notice itself lives in the
-   * bottom strip.
+   * bottom bar.
    */
   const { updates } = useApp();
 

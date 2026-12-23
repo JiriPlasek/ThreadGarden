@@ -12,40 +12,20 @@
   import ProviderIcon from './ProviderIcon.svelte';
 
   /**
-   * The bottom strip's usage: one chip per claude.ai account (usage-per-account
+   * The bottom bar's limits: one chip per claude.ai account (usage-per-account
    * design §4): its provider's logo (Claude or Codex), then its 5-hour, weekly
    * and per-model figures; amber at a warning, red while the limit refuses. The
    * chip names no account or machine: hovering (and its accessible name) gives
    * the provider, the email, the machines and every window with its reset, and
    * the Usage dialog it opens names them too. No chip for an API key, a provider, or an account
    * with none of those figures. A plan without a 5-hour limit (Ultra) leads
-   * with its weekly figure. A narrow bar shows each chip's first figure alone.
+   * with its weekly figure. In short, each chip has its first figure alone.
    * Any chip opens the Usage dialog. The rules are `usage/chips` (the phone's
    * Usage row shares them). With "Nudge me to use unused agents" on, the chip of
    * an account with usage left and no chat working or waiting is tinted and
    * gives a little shake now and then (tinted only, with reduced motion).
    */
-  type Props = {
-    /** Only the 5-hour figures; measured from the bar when not given. */
-    compact?: boolean;
-  };
-  const { compact }: Props = $props();
   const { usageAccounts, agents, settings, scopes } = useApp();
-
-  /** Below this bar width the chips shrink to their first figure. */
-  const NARROW = 1200;
-
-  let root = $state<HTMLElement>();
-  let narrow = $state(false);
-  const isCompact = $derived(compact ?? narrow);
-
-  $effect(() => {
-    const bar = root?.parentElement;
-    if (!bar || typeof ResizeObserver !== 'function') return;
-    const observer = new ResizeObserver(() => (narrow = bar.clientWidth < NARROW));
-    observer.observe(bar);
-    return () => observer.disconnect();
-  });
 
   const now = $derived(usageAccounts.now);
   const chips = $derived(usageChips(usageAccounts.entries, now));
@@ -70,9 +50,8 @@
 </script>
 
 {#if chips.length > 0}
-  <div bind:this={root} class="flex shrink-0 items-center gap-1 whitespace-nowrap">
+  <div class="flex shrink-0 items-center gap-1 whitespace-nowrap">
     {#each chips as chip (chip.key)}
-      {@const shown = isCompact ? chip.windows.slice(0, 1) : chip.windows}
       {@const nudge = idle.has(chip.key)}
       <button
         type="button"
@@ -87,8 +66,10 @@
         onclick={() => usageAccounts.open()}
       >
         <ProviderIcon codex={chip.codex} decorative />
-        {#each shown as w, i (w.key)}
-          <span class={cn(chipTone(w, now))}>{i > 0 ? ' · ' : ''}{chipFigure(w, now)}</span>
+        {#each chip.windows as w, i (w.key)}
+          <span class={cn(chipTone(w, now))} data-words={i > 0 || undefined}
+            >{i > 0 ? ' · ' : ''}{chipFigure(w, now)}</span
+          >
         {/each}
         {#if chip.asOf}
           <span class="opacity-70">· as of {chip.asOf}</span>

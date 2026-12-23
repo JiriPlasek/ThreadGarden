@@ -48,7 +48,8 @@
   import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
   import * as Tooltip from '#lib/components/ui/tooltip/index.js';
   import { memoryPercent, toneText, usageTitle, usageTone } from '#lib/format/machine-usage.js';
-  import { agoText, clockTime, spanText } from '#lib/format/usage.js';
+  import { idleShutdownAt, powerText } from '#lib/format/power.js';
+  import { agoText } from '#lib/format/usage.js';
   import { isPhone } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import { hostSuffix, machineLabel } from '#lib/state/machines.svelte.js';
@@ -84,15 +85,18 @@
     onToggle,
   }: { machine: MachineEntry; collapsed: boolean; onToggle: () => void } = $props();
 
-  const { interaction, machineStats, machines, power, scopes } = useApp();
+  const { bottomBar, interaction, machineStats, machines, power, scopes } = useApp();
 
   const name = $derived(machineLabel(machine));
   const hostTitle = $derived(hostSuffix(machine) ? `${name}${hostSuffix(machine)}` : undefined);
   const status = $derived(machines.shown(machine));
   const shown = $derived(machineState({ name: machine.name, status }));
-  /** The machine's memory use, shown beside "On" while it is on and has been read. */
+  /**
+   * The machine's memory use, beside "On" while it is on and has been read.
+   * Not while the bottom bar shows it: there it is in view all the time.
+   */
   const usage = $derived.by(() => {
-    const stats = status === 'on' ? machineStats.reading(machine.id) : null;
+    const stats = status === 'on' && !bottomBar.showsRam ? machineStats.reading(machine.id) : null;
     if (!stats) return null;
     const percent = memoryPercent(stats);
     return {
@@ -136,11 +140,7 @@
 
   /** A clock that ticks (twice a minute) only while an idle-shutdown countdown is shown. */
   let now = $state(Date.now());
-  const counting = $derived(
-    status === 'on' &&
-      power.machine(machine.id)?.keepAwake.mode === 'off' &&
-      power.machine(machine.id)?.shutsDownAt != null,
-  );
+  const counting = $derived(status === 'on' && idleShutdownAt(power.machine(machine.id)) !== null);
   $effect(() => {
     if (!counting) return;
     now = Date.now();
@@ -149,17 +149,9 @@
   });
 
   /** The countdown to an idle shutdown, or how long the machine is kept awake. */
-  const powerTitle = $derived.by((): string | undefined => {
-    if (status !== 'on') return undefined;
-    const st = power.machine(machine.id);
-    if (!st) return undefined;
-    if (st.keepAwake.mode === 'always') return 'Kept awake';
-    if (st.keepAwake.mode === 'until' && st.keepAwake.until !== null)
-      return `Kept awake until ${clockTime(st.keepAwake.until)}`;
-    if (st.shutsDownAt !== null)
-      return `Shuts down in ${spanText(Math.max(0, st.shutsDownAt - now))}`;
-    return undefined;
-  });
+  const powerTitle = $derived(
+    status === 'on' ? powerText(power.machine(machine.id), now) : undefined,
+  );
 
   /** When its copy was made, while it is away and has one. */
   const seenAt = $derived(
@@ -320,11 +312,7 @@
                 type="button"
                 class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 shrink-0 rounded-sm px-1 text-[0.6875rem] underline underline-offset-2 outline-none focus-visible:ring-2"
                 aria-describedby={reasonId}
-                onclick={() => {
-                  interaction.settingsSection = 'machines';
-                  interaction.settingsMachine = machine.id;
-                  interaction.settingsOpen = true;
-                }}>Open settings</button
+                onclick={() => interaction.openMachine(machine.id)}>Open settings</button
               >
             {/snippet}
           </Tooltip.Trigger>

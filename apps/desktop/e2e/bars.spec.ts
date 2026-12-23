@@ -1,13 +1,14 @@
 /**
  * The top and bottom bars stay tidy with several running agents: the tabs, the
- * chat header's rows, the running-agents strip and the usage chips never spill
- * out of their boxes or overlap, at a narrow window and a normal one. The tab
- * strip and the running-agents list scroll by dragging and by the mouse wheel,
- * and a drag on a tab or a chip moves it.
+ * chat header's rows and what is on the bottom bar never spill out of their
+ * boxes or overlap, at a narrow window and a normal one, with every item on the
+ * bottom bar too. The tabs and the running agents scroll by dragging and by the
+ * mouse wheel, and a drag on a tab, an agent or an item of the bottom bar moves it.
  */
-import { expect, test, type Page } from '@playwright/test';
-import { REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
-import { chatRow, markAllSeen, openApp, resetTabs, serviceCall } from './helpers';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import pkg from '../package.json' with { type: 'json' };
+import { MOCK_PORT, MOCK_TOKEN, REMOTE_MOCK_PORT, REMOTE_PAIRING_CODE } from './env';
+import { chatRow, markAllSeen, openApp, pairUbuntu, resetTabs, serviceCall } from './helpers';
 
 /**
  * Chats no other spec uses, each with a dev server running, shared by the tests
@@ -15,13 +16,21 @@ import { chatRow, markAllSeen, openApp, resetTabs, serviceCall } from './helpers
  */
 const AGENTS = ['session-940', 'session-941', 'session-942', 'session-943'];
 
-/** `uiState` key of the strip's dragged order (`AGENTS_ORDER_KEY`); null: the automatic order. */
+/** `uiState` key of the agents' dragged order (`AGENTS_ORDER_KEY`); null: the automatic order. */
 const ORDER = 'agents.order';
+
+/** `uiState` key of the bottom bar's arrangement (`BOTTOM_BAR_KEY`); null: as at first. */
+const BAR = 'bottomBar';
+const arrange = (value: { left: string[]; right?: string[] } | null): Promise<unknown> =>
+  serviceCall('uiState.set', { key: BAR, value });
+/** As at first, and the running agents beside the machines. */
+const WITH_AGENTS = { left: ['machines', 'agents'] };
 
 test.beforeEach(async () => {
   await markAllSeen();
   await resetTabs();
   await serviceCall('uiState.set', { key: ORDER, value: null });
+  await arrange(WITH_AGENTS);
 });
 // Ends only these chats: other specs' live chats stay live (ending one makes its
 // next message ask "Continue this chat here?").
@@ -30,6 +39,7 @@ test.afterAll(async () => {
   await markAllSeen();
   await resetTabs();
   await serviceCall('uiState.set', { key: ORDER, value: null });
+  await arrange(null);
 });
 
 /** Opens each chat in a tab, starting its dev server unless an earlier test did. */
@@ -46,12 +56,16 @@ const startAgents = async (page: Page): Promise<void> => {
     if (!items.some((s) => s.sessionId === id && (s.runningTasks ?? 0) > 0)) {
       await composer.fill('Start the dev server');
       await composer.press('Enter');
+      // A try after a failed one finds them just ended (`afterAll`), and is asked first.
+      const goOn = page.getByRole('button', { name: 'Continue here' });
+      await expect(tab.filter({ hasText: '1 running' }).or(goOn)).toBeVisible();
+      if (await goOn.isVisible()) await goOn.click();
     }
     await expect(tab).toContainText('1 running');
   }
-  const strip = page.getByRole('list', { name: 'Running agents' });
+  const agents = page.getByRole('list', { name: 'Running agents' });
   await expect
-    .poll(() => strip.getByRole('listitem').filter({ hasText: 'running' }).count())
+    .poll(() => agents.getByRole('listitem').filter({ hasText: 'running' }).count())
     .toBeGreaterThanOrEqual(AGENTS.length);
 };
 
@@ -83,10 +97,14 @@ const untidy = (page: Page) =>
         out.push(`${what} "${label(el)}" overflows: ${el.scrollWidth} > ${el.clientWidth}`);
     };
     /** Its children sit inside its box. */
-    const holds = (what: string, el: Element | null): void => {
+    const holds = (
+      what: string,
+      el: Element | null,
+      children = [...(el?.children ?? [])],
+    ): void => {
       if (!el) return;
       const box = el.getBoundingClientRect();
-      for (const child of el.children) {
+      for (const child of children) {
         const r = child.getBoundingClientRect();
         if (!shown(r)) continue;
         if (r.left < box.left - 1 || r.right > box.right + 1)
@@ -132,11 +150,22 @@ const untidy = (page: Page) =>
       apart('header row', [...row.children]);
     }
 
-    // Bottom: the strip, its chips and the usage chips.
+    // Bottom: the bar, its items and what is in them. What gave way, and the samples the bar
+    // measures by, lie unseen over the rest.
+    const seen = (el: Element): boolean => getComputedStyle(el).visibility !== 'hidden';
+    const seenIn = (el: Element | null): Element[] => [...(el?.children ?? [])].filter(seen);
     const footer = document.querySelector('footer');
-    fits('strip', footer);
-    holds('strip', footer);
-    apart('strip', footer ? [...footer.children] : []);
+    holds('bottom bar', footer, seenIn(footer));
+    apart('bottom bar', seenIn(footer));
+    for (const item of all('footer > [data-bar-item]').filter(seen)) {
+      holds('bar item', item, seenIn(item));
+      apart('bar item', seenIn(item));
+    }
+    for (const button of all('footer > [data-bar-item] > button').filter(seen)) {
+      fits('bar button', button);
+      holds('bar button', button);
+      apart('bar button', [...button.children]);
+    }
     const items = all('[aria-label="Running agents"] > li');
     apart('agent chips', items);
     for (const chip of all('[aria-label="Running agents"] > li > button')) {
@@ -148,6 +177,11 @@ const untidy = (page: Page) =>
     for (const chip of usage) {
       fits('usage chip', chip);
       holds('usage chip', chip);
+    }
+    // The panel of "⋯", while it is open: a row for each item that gave way.
+    for (const row of all('[role="dialog"][aria-label="More on the bar"] > *')) {
+      fits('row of "⋯"', row);
+      apart('row of "⋯"', [...row.children]);
     }
     return out;
   });
@@ -174,7 +208,7 @@ for (const size of [
   });
 }
 
-test('the running-agents strip and the tabs scroll by drag and by wheel', async ({ page }) => {
+test('the running agents and the tabs scroll by drag and by wheel', async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1000, height: 700 });
   await openApp(page);
@@ -185,10 +219,10 @@ test('the running-agents strip and the tabs scroll by drag and by wheel', async 
   const active = page.getByRole('tab', { selected: true });
   await expect(active).toHaveAttribute('data-tab', quiet);
 
-  const strip = page.getByRole('list', { name: 'Running agents' });
+  const agents = page.getByRole('list', { name: 'Running agents' });
   const tablist = page.getByRole('tablist', { name: 'Open chats' });
   for (const [name, list] of [
-    ['strip', strip],
+    ['agents', agents],
     ['tabs', tablist],
   ] as const) {
     const scroll = () => list.evaluate((el) => el.scrollLeft);
@@ -196,12 +230,14 @@ test('the running-agents strip and the tabs scroll by drag and by wheel', async 
     expect(room, `${name} overflows`).toBeGreaterThan(40);
     await list.evaluate((el) => (el.scrollLeft = 0));
     // Chips reorder in place; tabs are dragged between editor groups (`[data-drag-tab]`).
-    const first = list.locator(name === 'strip' ? '[data-reorder-key]' : '[data-drag-tab]').first();
+    const first = list
+      .locator(name === 'agents' ? '[data-reorder-key]' : '[data-drag-tab]')
+      .first();
     const box = (await first.boundingBox())!;
     const y = box.y + box.height / 2;
 
-    if (name === 'strip') {
-      // A drag on the space between two chips scrolls the strip.
+    if (name === 'agents') {
+      // A drag on the space between two chips scrolls them.
       const next = (await list.locator('[data-reorder-key]').nth(1).boundingBox())!;
       const x = (box.x + box.width + next.x) / 2;
       const hit = await page.evaluate(
@@ -216,7 +252,7 @@ test('the running-agents strip and the tabs scroll by drag and by wheel', async 
       await page.mouse.up();
       await expect.poll(scroll, `${name} drags`).toBeGreaterThan(20);
     } else {
-      // A tab held at the strip's side scrolls it until released.
+      // A tab held at the side of the tabs scrolls them until released.
       const side = (await list.boundingBox())!;
       await page.mouse.move(box.x + box.width / 2, y);
       await page.mouse.down();
@@ -241,7 +277,7 @@ test('the running-agents strip and the tabs scroll by drag and by wheel', async 
   }
 
   // A plain click still opens a chat.
-  const first = strip.getByRole('button').first();
+  const first = agents.getByRole('button').first();
   await first.evaluate((el) => el.scrollIntoView({ inline: 'nearest' }));
   await first.click();
   await expect(active).not.toHaveAttribute('data-tab', quiet);
@@ -324,7 +360,7 @@ test('a tab drags to a new place and keeps it after a reload', async ({ page }) 
   await expect.poll(order).toEqual([ids[1], ids[2], ids[0]]);
 });
 
-test('a running agent drags to a new place in the strip and keeps it after a reload', async ({
+test('a running agent drags to a new place among them and keeps it after a reload', async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -334,14 +370,14 @@ test('a running agent drags to a new place in the strip and keeps it after a rel
   await (await chatRow(page, quiet)).click();
   const active = page.getByRole('tab', { selected: true });
   await expect(active).toHaveAttribute('data-tab', quiet);
-  // Turns that are still finishing would re-sort the strip under the drag.
+  // Turns that are still finishing would re-sort the agents under the drag.
   await markAllSeen();
 
-  const strip = page.getByRole('list', { name: 'Running agents' });
-  const chips = strip.locator('[data-reorder-key]');
+  const agents = page.getByRole('list', { name: 'Running agents' });
+  const chips = agents.locator('[data-reorder-key]');
   const keys = () =>
     chips.evaluateAll((els) => els.map((el) => el.getAttribute('data-reorder-key')));
-  await strip.evaluate((el) => (el.scrollLeft = 0));
+  await agents.evaluate((el) => (el.scrollLeft = 0));
   const [a, b] = await keys();
   const from = (await chips.nth(0).boundingBox())!;
   const to = (await chips.nth(1).boundingBox())!;
@@ -352,7 +388,7 @@ test('a running agent drags to a new place in the strip and keeps it after a rel
   await expect.poll(async () => (await keys()).slice(0, 2)).toEqual([b, a]);
   await page.mouse.up();
   await expect(active).toHaveAttribute('data-tab', quiet);
-  // What is saved is the whole strip as shown.
+  // What is saved is all of them as shown.
   const shown = await keys();
   await expect
     .poll(async () => (await serviceCall<{ value: unknown }>('uiState.get', { key: ORDER })).value)
@@ -360,4 +396,226 @@ test('a running agent drags to a new place in the strip and keeps it after a rel
 
   await openApp(page);
   await expect.poll(async () => (await keys()).slice(0, 2)).toEqual([b, a]);
+});
+
+test.describe('the bottom bar with everything on it', () => {
+  /** A chat of the mock's sample project, a git repository with a `dev` script. */
+  const IN_GIT = 'session-947';
+  const EVERYTHING = {
+    left: ['machines', 'agentCounts', 'agents', 'connection', 'power', 'git'],
+    right: ['scheduled', 'spend', 'forecast', 'updates', 'processes', 'limits', 'stopAll'],
+  };
+  const SCALE = 'interface.scale';
+
+  /** The bar as at first again, and nothing left of what `fill` made. */
+  const empty = async (): Promise<void> => {
+    await serviceCall('uiState.set', { key: SCALE, value: 1 });
+    const { items } = await serviceCall<{ items: { id: string }[] }>('scheduled.list', {});
+    for (const { id } of items) await serviceCall('scheduled.cancel', { id });
+    const { runs } = await serviceCall<{ runs: { runId: string }[] }>('processes.all', {});
+    for (const { runId } of runs) await serviceCall('processes.stop', { runId });
+    await expect
+      .poll(async () => {
+        const now = await serviceCall<{ runs: { state: string }[] }>('processes.all', {});
+        return now.runs.filter((r) => r.state !== 'ended').length;
+      })
+      .toBe(0);
+    for (const { runId } of runs) await serviceCall('processes.dismiss', { runId });
+    const machines = await serviceCall<{ id: string }[]>('machines.list', {});
+    for (const m of machines)
+      await serviceCall('machines.remove', { machineId: m.id, revoke: true });
+  };
+  test.beforeEach(empty);
+  test.afterEach(empty);
+
+  /** Something to show in every item but Updates: Ubuntu on a plug, a process, a message for later. */
+  const fill = async (page: Page): Promise<void> => {
+    await pairUbuntu(page, { power: true });
+    await serviceCall('processes.start', {
+      sessionId: IN_GIT,
+      folder: '',
+      entry: { kind: 'script', file: 'package.json', name: 'dev' },
+      cols: 80,
+      rows: 24,
+    });
+    await serviceCall('scheduled.create', {
+      sessionId: IN_GIT,
+      text: 'Good morning, please carry on with the list',
+      sendAt: Date.now() + 14 * 3_600_000,
+    });
+  };
+
+  const inWindow = async (page: Page, el: Locator): Promise<void> => {
+    const box = (await el.boundingBox())!;
+    const { width, height } = page.viewportSize()!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(height);
+  };
+
+  const enlarge = async (page: Page): Promise<void> => {
+    for (let i = 0; i < 5; i++) await page.keyboard.press('ControlOrMeta+Equal');
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize))
+      .toBe('25.5px');
+  };
+
+  /**
+   * Tidy, "Stop all work" within reach, and all that gave way in "⋯", which fits
+   * too. `bottom`: only the bottom bar (enlarged in a small window, a chat's
+   * header has no room for its last button).
+   */
+  const check = async (page: Page, bar: Locator, o: { bottom?: boolean } = {}): Promise<void> => {
+    const faults = async (): Promise<string[]> =>
+      (await untidy(page)).filter((line) => !o.bottom || !line.startsWith('header row'));
+    expect(await faults()).toEqual([]);
+    expect(await bar.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+    await inWindow(page, bar.getByRole('button', { name: 'Stop all work' }));
+    const away = await bar
+      .locator(':scope > [data-bar-item][data-folded]')
+      .evaluateAll((els) => els.filter((el) => el.childElementCount > 0).length);
+    const more = bar.getByRole('button', { name: /^More on the bar/ });
+    await expect(more).toHaveCount(away > 0 ? 1 : 0);
+    if (away === 0) return;
+    await more.click();
+    const panel = page.getByRole('dialog', { name: 'More on the bar' });
+    await expect(panel).toBeVisible();
+    await inWindow(page, panel);
+    expect(await faults()).toEqual([]);
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+  };
+
+  test('it stays tidy at 1000 and 1400 px, and both at 150 %', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await arrange(EVERYTHING);
+    await openApp(page);
+    await fill(page);
+    await startAgents(page);
+    await (await chatRow(page, IN_GIT)).click();
+    const bar = page.locator('footer');
+    // All of it is in the page, also what gave way.
+    await expect(bar.locator('[data-bar-machine]')).toHaveCount(2);
+    for (const item of [...EVERYTHING.left, ...EVERYTHING.right].filter((i) => i !== 'updates'))
+      await expect(bar.locator(`[data-bar-item="${item}"] > *`), item).not.toHaveCount(0);
+    await page.screenshot({ path: 'test-results/bar-full-1400.png' });
+    await check(page, bar);
+
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.screenshot({ path: 'test-results/bar-full-1000.png' });
+    await check(page, bar);
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await enlarge(page);
+    await page.screenshot({ path: 'test-results/bar-full-150.png' });
+    await check(page, bar);
+
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.screenshot({ path: 'test-results/bar-full-1000-150.png' });
+    await check(page, bar, { bottom: true });
+  });
+
+  test('an update fits in "⋯", also once its download failed', async ({ page }) => {
+    // Stand in for the desktop shell: it finds an update, and can't download it.
+    await page.addInitScript(
+      ({ port, token, version }) => {
+        Object.assign(window, {
+          isTauri: true,
+          __TAURI_INTERNALS__: {
+            transformCallback: () => 1,
+            unregisterCallback: () => {},
+            metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+            invoke: async (cmd: string) => {
+              if (cmd === 'service_connection')
+                return { port, token, serviceVersion: version, appVersion: version };
+              if (cmd === 'install_kind') return 'windows';
+              if (cmd === 'plugin:updater|check')
+                return { rid: 1, currentVersion: version, version: '99.0.0' };
+              if (cmd === 'plugin:updater|download') throw new Error('not found');
+              if (cmd === 'plugin:event|listen') return 1;
+              return null;
+            },
+          },
+        });
+      },
+      { port: MOCK_PORT, token: MOCK_TOKEN, version: pkg.version },
+    );
+    await arrange(EVERYTHING);
+    await openApp(page);
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    await page
+      .getByRole('navigation', { name: 'Places' })
+      .getByRole('button', { name: 'Settings' })
+      .click();
+    await settings.getByRole('tab', { name: 'Updates' }).click();
+    await settings.getByRole('button', { name: 'Check for updates' }).click();
+    await expect(settings.getByText('Threadgarden 99.0.0 is available.')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+
+    // The smallest window there is, with the interface enlarged.
+    await page.setViewportSize({ width: 720, height: 480 });
+    await enlarge(page);
+    const bar = page.locator('footer');
+    await expect(bar.locator('[data-bar-item="updates"][data-folded] > *')).toHaveCount(1);
+    await check(page, bar, { bottom: true });
+
+    await bar.getByRole('button', { name: /^More on the bar/ }).click();
+    const panel = page.getByRole('dialog', { name: 'More on the bar' });
+    await panel.getByRole('button', { name: 'Restart to update' }).click();
+    // It asks first when it would stop a chat (other specs leave some running); the panel makes way.
+    const failed = bar.locator('[data-bar-item="updates"] [role="alert"]');
+    const go = page.getByRole('button', { name: 'Update and restart' });
+    await expect(go.or(failed)).toHaveCount(1);
+    if (await go.isVisible()) await go.click();
+    await expect(failed).toHaveCount(1);
+    await expect(panel).toHaveCount(0);
+    await check(page, bar, { bottom: true });
+    await bar.getByRole('button', { name: /^More on the bar/ }).click();
+    await page.screenshot({ path: 'test-results/bar-more-update.png' });
+    await expect(panel.getByRole('button', { name: 'Dismiss update notice' })).toBeInViewport({
+      ratio: 1,
+    });
+  });
+});
+
+test('an item of the bottom bar drags to the other side and is still there after a reload', async ({
+  page,
+}) => {
+  await arrange(null);
+  await openApp(page);
+  const bar = page.locator('footer');
+  /** What is on the bar from the left, the free space as "|". */
+  const items = () =>
+    bar
+      .locator(':scope > [data-bar-item], :scope > [data-bar-space]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-bar-item') ?? '|'));
+  const before = ['machines', '|', 'updates', 'processes', 'limits', 'stopAll'];
+  await expect.poll(items).toEqual(before);
+  const usage = bar.locator('button[aria-label^="Usage"]').first();
+  await expect(usage).toBeVisible();
+
+  const from = (await usage.boundingBox())!;
+  const space = (await bar.locator('[data-bar-space]').boundingBox())!;
+  const y = from.y + from.height / 2;
+  await page.mouse.move(from.x + from.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(space.x + space.width / 4, y, { steps: 10 });
+  const after = ['machines', 'limits', '|', 'updates', 'processes', 'stopAll'];
+  await expect.poll(items).toEqual(after);
+  await page.mouse.up();
+  // The press ended as a drag: it opens nothing.
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect
+    .poll(
+      async () =>
+        (await serviceCall<{ value: { left?: string[] } | null }>('uiState.get', { key: BAR }))
+          .value?.left,
+    )
+    .toEqual(['machines', 'limits']);
+
+  await openApp(page);
+  await expect.poll(items).toEqual(after);
 });

@@ -4,9 +4,15 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { MachineStatsSchema, PROTOCOL_VERSION } from '@threadgarden/protocol';
+import {
+  MachineHistorySchema,
+  MachineStatsSchema,
+  PROTOCOL_VERSION,
+  type MachineHistory,
+} from '@threadgarden/protocol';
 import { acquireInstanceLock, readDiscovery } from '../src/discovery.js';
 import { openDb } from '../src/history/db.js';
+import { HISTORY_INTERVAL_MS } from '../src/machine/history.js';
 import { PairedMachines } from '../src/machine/paired-machines.js';
 import { createLogger } from '../src/logger.js';
 import * as codexClient from '../src/sdk/codex-client.js';
@@ -196,6 +202,7 @@ describe('startService', () => {
         'git',
         'github-pull-requests',
         'machine-stats',
+        'machine-history',
       ],
     });
     const renamed = (await rpc(svc.port, svc.token, 'machine.rename', { name: ' Den ' })) as {
@@ -227,6 +234,47 @@ describe('startService', () => {
     const stats = MachineStatsSchema.parse(res.result);
     expect(stats.memory.total).toBeGreaterThan(0);
     await svc.close();
+  });
+
+  it('answers machine.history with 1440 minutes to a paired device', async () => {
+    const svc = await startService(desktop());
+    const history = await historyOf(svc);
+    for (const part of [history.ram, history.cpu, history.disk]) expect(part).toHaveLength(1440);
+    await svc.close();
+  });
+
+  it('keeps no history of the machine without a database', async () => {
+    const svc = await startService({ dataDir: dir, installSignalHandlers: false });
+    const hello = (await rpc(svc.port, svc.token, 'hello', {
+      protocolVersion: PROTOCOL_VERSION,
+      client: 't',
+    })) as { result: { machine?: { capabilities: string[] } } };
+    expect(hello.result.machine?.capabilities ?? []).not.toContain('machine-history');
+    expect(await rpc(svc.port, svc.token, 'machine.history', {})).toMatchObject({
+      error: { code: 'METHOD_NOT_FOUND' },
+    });
+    await svc.close();
+  });
+
+  it('records its load with nobody connected, and still knows it after a restart', async () => {
+    // Only the intervals wait for the test (the recorder's is one): the readings are real.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.UTC(2026, 11, 22, 3, 41);
+    try {
+      const svc = await startService({ ...desktop(), clock: () => now });
+      expect((await historyOf(svc)).ram.filter((r) => r !== null)).toEqual([]);
+      now += HISTORY_INTERVAL_MS;
+      await vi.advanceTimersByTimeAsync(HISTORY_INTERVAL_MS);
+      await poll(async () => (await historyOf(svc)).ram.at(-1)).not.toBeNull();
+      await svc.close();
+      // The minute hadn't ended: it was written as the service stopped.
+      now += 60_000;
+      const again = await startService({ ...desktop(), clock: () => now });
+      expect((await historyOf(again)).ram.slice(-3)).toEqual([null, expect.any(Number), null]);
+      await again.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('polls external sessions, answers resume checks and reports system status', async () => {
@@ -524,6 +572,34 @@ describe('startService', () => {
     await done;
     expect(await readDiscovery(dir)).toBeNull();
     expect(infos.slice(-2)).toEqual(['stopping: idle for 30 minutes', 'stopped']);
+  });
+
+  it('exits when idle although it records its load', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now = Date.UTC(2026, 11, 22, 3, 41);
+    const timers: (() => void)[] = [];
+    try {
+      const svc = await startService({
+        ...desktop(),
+        liveCount: () => 0,
+        clock: () => now,
+        setInterval: (fn) => {
+          timers.push(fn);
+          return 1 as unknown as NodeJS.Timeout;
+        },
+        clearInterval: () => {},
+      });
+      const done = new Promise<void>((r) => svc.onClosed(r));
+      now += 30 * 60_000;
+      // A reading comes right before the idle check.
+      await vi.advanceTimersByTimeAsync(HISTORY_INTERVAL_MS);
+      await poll(async () => (await historyOf(svc)).ram.at(-1)).not.toBeNull();
+      timers[0]!();
+      await done;
+      expect(await readDiscovery(join(dir, 'data'))).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('live sessions keep the service alive', async () => {
@@ -933,6 +1009,22 @@ describe('startService', () => {
   });
 });
 
+/** This PC's service, with history (and so a database). */
+const desktop = () => ({
+  dataDir: join(dir, 'data'),
+  claudeConfigDir: join(dir, 'claude-missing'),
+  adapter: generateCorpus({ sessions: 1, projects: 1, bigSessionMessages: 0 }),
+  installSignalHandlers: false,
+  logger: quietLogger(),
+});
+/** The load the service recorded, as a paired device gets it. */
+const historyOf = async (svc: ServiceHandle): Promise<MachineHistory> => {
+  const res = await svc.router.dispatch(
+    { id: 1, method: 'machine.history', params: {} },
+    { clientId: 'd', origin: 'remote', deviceId: 'dev' },
+  );
+  return MachineHistorySchema.parse((res as { result?: unknown }).result);
+};
 /** A headless service with history, listening for devices on loopback (tests only). */
 const headless = () => ({
   dataDir: join(dir, 'data'),

@@ -61,6 +61,7 @@ describe('the messages waiting for a machine that is away', () => {
       expect(away.items({ machineId: 'm1', sessionId: 's1' }).map((i) => i.id)).toEqual(['a']),
     );
     expect(away.items({ machineId: 'm2', sessionId: 's1' }).map((i) => i.id)).toEqual(['c']);
+    expect(away.all().map((i) => i.id)).toEqual(['a', 'b', 'c']);
     expect(away.starting('m1')).toBe(true);
     expect(away.starting('m2')).toBe(false);
 
@@ -72,6 +73,7 @@ describe('the messages waiting for a machine that is away', () => {
       item('a', { state: 'failed', reason: 'start' }),
     ]);
     expect(away.items({ machineId: 'm1', sessionId: 's2' })).toEqual([]);
+    expect(away.all().map((i) => i.id)).toEqual(['a']);
     expect(away.starting('m1')).toBe(false);
 
     // The local service restarted: the list is read again.

@@ -4,6 +4,7 @@
   import InfoIcon from '@lucide/svelte/icons/info';
   import MicIcon from '@lucide/svelte/icons/mic';
   import PaletteIcon from '@lucide/svelte/icons/palette';
+  import PanelBottomIcon from '@lucide/svelte/icons/panel-bottom';
   import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
   import ServerIcon from '@lucide/svelte/icons/server';
   import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
@@ -19,6 +20,7 @@
     voice: MicIcon,
     notifications: BellIcon,
     appearance: PaletteIcon,
+    bottomBar: PanelBottomIcon,
     machines: ServerIcon,
     updates: RefreshCwIcon,
     about: InfoIcon,

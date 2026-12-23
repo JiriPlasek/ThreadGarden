@@ -58,6 +58,7 @@ describe('settings in categories', () => {
       'Voice',
       'Notifications',
       'Appearance',
+      'Bottom bar',
       'Machines',
       'Updates',
       'About',

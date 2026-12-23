@@ -34,6 +34,11 @@ export const dateOf = (day: string): Date => {
 };
 
 const SHORT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+const WITH_WEEKDAY = new Intl.DateTimeFormat('en-US', {
+  weekday: 'short',
+  month: 'short',
+  day: 'numeric',
+});
 const LONG = new Intl.DateTimeFormat('en-US', {
   weekday: 'short',
   month: 'short',
@@ -43,6 +48,8 @@ const LONG = new Intl.DateTimeFormat('en-US', {
 
 /** "Oct 31". */
 export const shortDay = (day: string): string => SHORT.format(dateOf(day));
+/** "Sat, Oct 31". */
+export const weekdayOf = (day: string): string => WITH_WEEKDAY.format(dateOf(day));
 /** "Sat, Oct 31, 2026"; a week bucket reads "Week of Oct 26, 2026". */
 export const longDay = (day: string, week = false): string =>
   week

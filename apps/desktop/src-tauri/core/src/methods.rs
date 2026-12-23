@@ -479,6 +479,7 @@ pub const REFUSED: &[&str] = &[
     "files.mkdir",
     // machine usage: the phone asks each machine
     "machine.stats",
+    "machine.history",
     // A chat's repository (`git`): the phone's own core has no chats (the phone asks the chat's machine).
     "git.status",
     "git.stage",

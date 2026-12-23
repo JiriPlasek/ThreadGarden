@@ -2,28 +2,31 @@
   import { Popover } from 'bits-ui';
   import * as Dialog from '#lib/components/ui/dialog/index.js';
   import { useApp } from '#lib/state/context.js';
-  import { machineAway, machineNameOf, opensLocally } from '#lib/state/machines.svelte.js';
+  import { machineAway } from '#lib/state/machines.svelte.js';
   import { cn } from '#lib/utils.js';
   import ProcessesList, { type ShownRun } from './ProcessesList.svelte';
-  import ProcessTab from './ProcessTab.svelte';
+  import ProcessOutputDialog from './ProcessOutputDialog.svelte';
 
   /**
    * "▶ N processes" (spec "The bottom-strip indicator"): the processes
    * running on the connected machines, and the crashed ones waiting to be
    * dismissed (then it's red); hidden with neither. It opens their list
-   * (`ProcessesList`): a popover over the bottom strip, or on the phone
+   * (`ProcessesList`): a popover over the bottom bar, or on the phone
    * (`phone`, a row of the home screen) a sheet. A run with no chat of its
-   * folder shows its output in a dialog of its own.
+   * folder shows its output in a dialog: `onShowOutput`'s, which then
+   * outlasts this indicator, or else its own.
    */
   let {
     phone = false,
     class: className,
     onOpened,
+    onShowOutput,
   }: {
     phone?: boolean;
     class?: string;
     /** A row opened its chat. */
     onOpened?: () => void;
+    onShowOutput?: (shown: ShownRun) => void;
   } = $props();
 
   const { scopes, machines } = useApp();
@@ -32,11 +35,11 @@
   const running = $derived(connected.reduce((n, s) => n + s.processes.running.length, 0));
   const failed = $derived(connected.reduce((n, s) => n + s.processes.failed.length, 0));
   const count = $derived(running + failed);
-  const label = $derived(`▶ ${count} ${count === 1 ? 'process' : 'processes'}`);
+  const noun = $derived(count === 1 ? 'process' : 'processes');
+  const label = $derived(`▶ ${count} ${noun}`);
 
   let open = $state(false);
   let shown = $state.raw<ShownRun | null>(null);
-  const shownScope = $derived(shown ? scopes.get(shown.machineId) : undefined);
 
   const opened = (): void => {
     open = false;
@@ -44,7 +47,8 @@
   };
   const showOutput = (s: ShownRun): void => {
     open = false;
-    shown = s;
+    if (onShowOutput) onShowOutput(s);
+    else shown = s;
   };
 </script>
 
@@ -73,7 +77,11 @@
           failed > 0 ? 'text-destructive' : 'text-muted-foreground hover:text-foreground',
           className,
         )}
-        data-failed={failed > 0 || undefined}>{label}</Popover.Trigger
+        aria-label={label}
+        data-failed={failed > 0 || undefined}
+        ><!-- One box: as two in this flex button they would lose the space between them. --><span
+          >▶ {count}<span data-words>{` ${noun}`}</span></span
+        ></Popover.Trigger
       >
       <Popover.Portal>
         <Popover.Content
@@ -89,33 +97,6 @@
   {/if}
 {/if}
 
-<Dialog.Root
-  open={shown !== null}
-  onOpenChange={(o) => {
-    if (!o) shown = null;
-  }}
->
-  <Dialog.Content class="flex h-[70vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
-    {#if shown && shownScope}
-      <Dialog.Header class="shrink-0 px-4 py-3 pr-12">
-        <Dialog.Title class="truncate text-sm">{shown.run.name}</Dialog.Title>
-        <Dialog.Description class="sr-only">The output of {shown.run.name}</Dialog.Description>
-      </Dialog.Header>
-      <div class="flex min-h-0 flex-1 border-t">
-        <ProcessTab
-          scope={shownScope}
-          sessionId={null}
-          tab={{
-            kind: 'process',
-            key: shown.run.key,
-            name: shown.run.name,
-            folder: '',
-            entry: shown.run.entry,
-          }}
-          machineName={machineNameOf(machines, shown.machineId)}
-          local={opensLocally(machines, shown.machineId)}
-        />
-      </div>
-    {/if}
-  </Dialog.Content>
-</Dialog.Root>
+{#if !onShowOutput}
+  <ProcessOutputDialog bind:shown />
+{/if}

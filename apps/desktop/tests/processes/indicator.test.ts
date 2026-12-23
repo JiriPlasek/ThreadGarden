@@ -2,7 +2,7 @@ import { PROCESSES_CAPABILITY, type ProcessRun } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import ProcessesIndicator from '../../src/lib/components/processes/ProcessesIndicator.svelte';
 import { folderIn } from '../../src/lib/components/processes/run-chat';
 import {
@@ -254,7 +254,7 @@ describe('the processes indicator', () => {
 
   it('sits in the bottom strip', async () => {
     const env = await setup((s) => (s.handlers['processes.all'] = () => ({ runs: [run()] })));
-    render(AgentsStrip, { context: env.context });
+    render(BottomBar, { context: env.context });
     expect(await screen.findByRole('button', { name: '▶ 1 process' })).toBeTruthy();
   });
 

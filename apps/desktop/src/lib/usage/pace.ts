@@ -82,7 +82,7 @@ const recentBaseline = (
 };
 
 /** Use going on at `rate` (percent per ms) from `used` now until the reset. */
-const project = (used: number, rate: number, now: number, resetsAt: number): Projection => {
+export const project = (used: number, rate: number, now: number, resetsAt: number): Projection => {
   if (rate <= 0) return { kind: 'idle' };
   const end = used + rate * (resetsAt - now);
   return end >= 100

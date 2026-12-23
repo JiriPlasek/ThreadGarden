@@ -206,6 +206,7 @@ describe('protocol schemas', () => {
       'machine.get',
       'machine.rename',
       'machine.stats',
+      'machine.history',
       'pairing.create',
       'devices.list',
       'devices.revoke',

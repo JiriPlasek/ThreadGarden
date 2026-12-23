@@ -1,16 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
-  FAKE_PLUG,
-  FAKE_SWITCH_PASSWORD,
-  FAKE_SWITCH_PORT,
-  REMOTE_MOCK_PORT,
-  REMOTE_PAIRING_CODE,
-} from './env';
-import {
   chatRow,
   markAllSeen,
   openApp,
-  openMachine,
+  pairUbuntu,
   remoteCall,
   resetTabs,
   serviceCall,
@@ -84,43 +77,6 @@ test.afterEach(async () => {
   await markAllSeen();
   await markAllSeen(remoteCall);
 });
-
-/** Settings → Machines → Add machine… with the remote mock's code; returns its machine id. */
-const pairUbuntu = async (page: Page, o: { power?: boolean } = {}): Promise<string> => {
-  const places = page.getByRole('navigation', { name: 'Places' });
-  await places.getByRole('button', { name: 'Settings' }).click();
-  const settings = page.getByRole('dialog', { name: 'Settings' });
-  await settings.getByRole('tab', { name: 'Machines' }).click();
-  await settings.getByRole('button', { name: 'Add machine…' }).click();
-  const add = page.getByRole('dialog', { name: 'Add machine' });
-  await add.getByLabel('Address').fill('127.0.0.1');
-  await add.getByText('More').click();
-  await add.getByLabel('Port').fill(String(REMOTE_MOCK_PORT));
-  await add.getByLabel('Pairing code').fill(REMOTE_PAIRING_CODE);
-  await add.getByRole('button', { name: 'Pair' }).click();
-  await expect(add).toBeHidden();
-  const entry = await openMachine(settings, MACHINE);
-  await expect(entry.getByText('On', { exact: true })).toBeVisible();
-  if (o.power) {
-    // Power control with the fake switch's plug, as power.spec.ts sets it up.
-    await openMachine(settings, MACHINE, 'Power');
-    const power = entry.getByRole('group', { name: 'Power control' });
-    await power.getByRole('button', { name: 'Set up power control…' }).click();
-    const setup = page.getByRole('dialog', { name: 'Set up power control' });
-    await setup.getByLabel('Address').fill(`127.0.0.1:${FAKE_SWITCH_PORT}`);
-    await setup.getByLabel('Password').fill(FAKE_SWITCH_PASSWORD);
-    await setup.getByRole('button', { name: 'Connect' }).click();
-    await setup.getByRole('radio', { name: new RegExp(`^${FAKE_PLUG} — `) }).check();
-    await setup.getByRole('button', { name: 'Next' }).click();
-    await setup.getByRole('button', { name: 'Save' }).click();
-    await expect(setup).toBeHidden();
-    await expect(power.getByText(FAKE_PLUG, { exact: true })).toBeVisible();
-  }
-  await page.keyboard.press('Escape');
-  await expect(settings).toBeHidden();
-  const paired = await serviceCall<{ id: string; name: string }[]>('machines.list', {});
-  return paired.find((m) => m.name === MACHINE)!.id;
-};
 
 /**
  * Waits until This PC's copy of Ubuntu's chat `sessionId` has a message

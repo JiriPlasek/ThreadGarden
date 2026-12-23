@@ -10,6 +10,7 @@
 <script lang="ts">
   import YapHost from '#lib/components/composer/YapHost.svelte';
   import PanelLeftOpenIcon from '@lucide/svelte/icons/panel-left-open';
+  import BottomBar from '#lib/components/bar/BottomBar.svelte';
   import BucketDialogs from '#lib/components/BucketDialogs.svelte';
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import KeyboardShortcutsDialog from '#lib/components/KeyboardShortcutsDialog.svelte';
@@ -28,7 +29,6 @@
   import { CHATGPT_TAB } from '#lib/state/tabs.svelte.js';
   import PhoneShell from '#lib/components/phone/PhoneShell.svelte';
   import { useApp } from '#lib/state/context.js';
-  import AgentsStrip from './AgentsStrip.svelte';
   import ChatList from './ChatList.svelte';
   import ChatPane from './ChatPane.svelte';
   import IconButton from './IconButton.svelte';
@@ -37,7 +37,7 @@
 
   /**
    * Main window (spec §6.1): places | chat list | open chat with tabs, and the
-   * running-agents strip along the bottom. The first two columns resize and collapse.
+   * bar along the bottom. The first two columns resize and collapse.
    * Without a usable Claude Code the setup screen comes first (spec §6.4); the
    * user can still browse history without it. Ctrl/Cmd+K opens the quick
    * switcher from anywhere, Ctrl/Cmd+P quick open (a file of the chat in
@@ -211,7 +211,7 @@
         </main>
       </div>
 
-      <AgentsStrip />
+      <BottomBar />
     {/if}
   </div>
 {/if}

@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { PROCESSES_CAPABILITY, type ProcessRun, type ScheduledSend } from '@threadgarden/protocol';
 import { describe, expect, it, vi } from 'vitest';
-import UpdateNotice from '../../src/lib/components/UpdateNotice.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import * as native from '../../src/lib/native';
 import type { MachineChat } from '../../src/lib/state/merged-list.svelte';
@@ -26,8 +26,10 @@ describe('update notice', () => {
   it('shows the new version and hides after dismissing', async () => {
     const env = await withUpdate();
     const dismiss = vi.spyOn(env.app.updates, 'dismiss');
-    render(UpdateNotice, { context: env.context });
-    expect(screen.getByText('Threadgarden 0.3.1 is available.')).toBeTruthy();
+    render(BottomBar, { context: env.context });
+    expect(screen.getByTitle('Threadgarden 0.3.1 is available.').textContent).toBe(
+      'Threadgarden 0.3.1 is available.',
+    );
     await userEvent.click(screen.getByRole('button', { name: 'Dismiss update notice' }));
     expect(dismiss).toHaveBeenCalledOnce();
   });
@@ -36,7 +38,7 @@ describe('update notice', () => {
     const env = await withUpdate();
     vi.spyOn(env.app.lifecycle, 'running', 'get').mockReturnValue([chat('s1', 'Fix tabs')]);
     const install = vi.spyOn(env.app.updates, 'install').mockResolvedValue();
-    render(UpdateNotice, { context: env.context });
+    render(BottomBar, { context: env.context });
     await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Update and restart?' });
     expect(dialog.textContent).toContain(
@@ -68,7 +70,7 @@ describe('update notice', () => {
         { ...waits, sessionId: 's4', title: 'Dev server', runningTasks: 1 },
       ]);
     const install = vi.spyOn(env.app.updates, 'install').mockResolvedValue();
-    render(UpdateNotice, { context: env.context });
+    render(BottomBar, { context: env.context });
     await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toContain('which stops: Fix tabs, In a run, Dev server.');
@@ -91,7 +93,7 @@ describe('update notice', () => {
       { id: 'x', sessionId: 's9', state: 'pending' } as ScheduledSend,
       { id: 'y', sessionId: 's9', state: 'pending' } as ScheduledSend,
     ];
-    render(UpdateNotice, { context: env.context });
+    render(BottomBar, { context: env.context });
     await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog.textContent).toContain(
@@ -107,7 +109,7 @@ describe('update notice', () => {
     });
     await env.app.scopes.local().processes.refresh();
     const install = vi.spyOn(env.app.updates, 'install').mockResolvedValue();
-    render(UpdateNotice, { context: env.context });
+    render(BottomBar, { context: env.context });
     await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Update and restart?' });
     expect(dialog.textContent).toContain(
@@ -120,7 +122,7 @@ describe('update notice', () => {
     const env = await withUpdate();
     vi.spyOn(env.app.lifecycle, 'running', 'get').mockReturnValue([]);
     const install = vi.spyOn(env.app.updates, 'install').mockResolvedValue();
-    render(UpdateNotice, { context: env.context });
+    render(BottomBar, { context: env.context });
     await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
     expect(install).toHaveBeenCalledOnce();
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -129,7 +131,7 @@ describe('update notice', () => {
   it('offers a download for deb and rpm installs', async () => {
     const env = await withUpdate('0.3.1', 'linux-package');
     const open = vi.spyOn(native, 'openExternal').mockResolvedValue(true);
-    render(UpdateNotice, { context: env.context });
+    render(BottomBar, { context: env.context });
     expect(screen.queryByRole('button', { name: 'Restart to update' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Download' }));
     expect(open).toHaveBeenCalledWith(
@@ -141,10 +143,14 @@ describe('update notice', () => {
     const env = await withUpdate();
     env.app.updates.lastError =
       "The update couldn't be downloaded or verified. Nothing was changed.";
-    render(UpdateNotice, { context: env.context });
-    expect(screen.getByRole('alert').textContent).toBe(
+    render(BottomBar, { context: env.context });
+    const alert = screen.getByRole('alert');
+    expect(alert.querySelector('[data-words]')?.textContent).toBe(
       "The update couldn't be downloaded or verified. Nothing was changed.",
     );
+    // In short it says that much, with the whole of it on hover.
+    expect(alert.querySelector('[data-brief]')?.textContent).toBe('Update failed');
+    expect(alert.title).toContain('Nothing was changed.');
   });
 
   it('closes the confirmation at once, so the strip shows the download', async () => {
@@ -154,7 +160,7 @@ describe('update notice', () => {
     const install = vi
       .spyOn(env.app.updates, 'install')
       .mockImplementation(() => new Promise<void>((r) => (finish = r)));
-    render(UpdateNotice, { context: env.context });
+    render(BottomBar, { context: env.context });
     await userEvent.click(screen.getByRole('button', { name: 'Restart to update' }));
     await userEvent.click(
       within(await screen.findByRole('alertdialog')).getByRole('button', {
@@ -170,8 +176,8 @@ describe('update notice', () => {
     const env = await withUpdate();
     env.app.updates.phase = 'downloading';
     env.app.updates.progress = 42;
-    render(UpdateNotice, { context: env.context });
-    expect(screen.getByText('Downloading update… 42%')).toBeTruthy();
+    render(BottomBar, { context: env.context });
+    expect(screen.getByRole('status').textContent?.trim()).toBe('Downloading update… 42%');
   });
 });
 

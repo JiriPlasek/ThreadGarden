@@ -378,8 +378,8 @@ test('screenshots of every look', async ({ page }) => {
   test.setTimeout(600_000);
   await markAllSeen();
   await openApp(page);
-  // A realistic window: four tabs, each a live chat in the running agents bar (one runs a
-  // server, one waits for a permission), the last with a code block and an edit.
+  // A realistic window: four tabs, each a live chat (one runs a server, one waits for a
+  // permission), the last with a code block and an edit.
   await chatIn(page, 'session-990', 'start the dev server', page.getByText(/npm run dev/).first());
   await chatIn(
     page,
@@ -452,7 +452,7 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
   // opens, and none scrolls sideways.
   await page.setViewportSize({ width: 600, height: 800 });
   const tabs = dialog.getByRole('tab');
-  await expect(tabs).toHaveCount(9);
+  await expect(tabs).toHaveCount(10);
   await expect(dialog.getByRole('tab', { name: 'General' })).toHaveAttribute('title', 'General');
   const label = dialog.locator('#settings-tab-general-label');
   expect((await label.boundingBox())!.width).toBeLessThanOrEqual(1);
@@ -463,6 +463,7 @@ test('the Settings dialog is wide, and does not scroll sideways', async ({ page 
     'Voice',
     'Notifications',
     'Appearance',
+    'Bottom bar',
     'Machines',
     'Updates',
     'About',

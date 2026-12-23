@@ -13,6 +13,7 @@ export type SettingsCategory =
   | 'voice'
   | 'notifications'
   | 'appearance'
+  | 'bottomBar'
   | 'machines'
   | 'updates'
   | 'about'
@@ -46,6 +47,7 @@ const DESKTOP: { id: SettingsCategory; label: string }[] = [
   { id: 'voice', label: 'Voice' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'appearance', label: 'Appearance' },
+  { id: 'bottomBar', label: 'Bottom bar' },
   { id: 'machines', label: 'Machines' },
   { id: 'updates', label: 'Updates' },
   { id: 'about', label: 'About' },

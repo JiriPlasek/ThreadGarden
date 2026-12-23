@@ -1,5 +1,5 @@
 /**
- * v1.3 B: one machine's plan usage (spec §3) — what the bottom strip's chips
+ * v1.3 B: one machine's plan usage (spec §3) — what the bottom bar's chips
  * and the Usage dialog show (grouped by account in `usage-accounts`), and
  * which chats a usage limit refused (their limit notice and "Send when the
  * limit resets"). The machine's service keeps the state; this mirrors it

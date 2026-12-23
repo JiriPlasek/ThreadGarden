@@ -124,6 +124,29 @@ describe('MachineStatsSampler', () => {
     expect(emit).toHaveBeenCalledTimes(1);
   });
 
+  it('stop() drops the reading under way', async () => {
+    let answer = () => {};
+    const { sampler, emit } = make({
+      statfs: () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ bsize: 4096, blocks: 1000, bavail: 250 });
+        }),
+    });
+    sampler.setActive(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    sampler.stop();
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(emit).not.toHaveBeenCalled();
+    // The next one, once it is active again, comes through.
+    sampler.setActive(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(emit).toHaveBeenCalledTimes(1);
+    sampler.stop();
+  });
+
   it('a failing tick goes to onError', async () => {
     const onError = vi.fn();
     const boom = new Error('boom');

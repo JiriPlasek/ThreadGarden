@@ -2,7 +2,7 @@ import type { ChatSummary } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import { startAttention } from '../../src/lib/notifications';
 import { LINK_DROP_GRACE_MS } from '../../src/lib/state/machines.svelte';
@@ -571,7 +571,7 @@ describe('Stop all work across machines (fix round 1)', () => {
             : { items: [] };
       },
     });
-    render(AgentsStrip, { context });
+    render(BottomBar, { context });
     const stop = await screen.findByRole('button', { name: 'Stop all work' });
     // Only Ubuntu PC runs something: the button is enabled all the same.
     await waitFor(() => expect((stop as HTMLButtonElement).disabled).toBe(false));

@@ -9,7 +9,7 @@
   /**
    * The phone menu's Usage row (phone usage row design), where the desktop's
    * Analytics row sits: "Usage", then each account's provider logo and first
-   * figure, as the bottom strip's chips show them on a narrow bar (the same
+   * figure, as the bottom bar's chips show them in short (the same
    * rules, `usage/chips`). More than two accounts show the first two and
    * "+N". An account whose machines are all off shows its last figure dimmed.
    * No figure when no account has one. Opens the Usage dialog and stays on

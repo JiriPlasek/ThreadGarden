@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { tick } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ChatView from '../../src/lib/components/chat/ChatView.svelte';
-import AgentsStrip from '../../src/lib/components/layout/AgentsStrip.svelte';
+import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import ChatListRow from '../../src/lib/components/layout/ChatListRow.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
@@ -886,7 +886,7 @@ describe('running badge', () => {
   });
 
   it('R29: an idle chat with running tasks shows its pill in the list and strip, unopened', async () => {
-    const { context } = await setup((server) => {
+    const { app, context } = await setup((server) => {
       server.handlers['sessions.list'] = (p) =>
         (p as { place: { kind: string } }).place.kind === 'needsYou'
           ? { items: [] }
@@ -905,7 +905,8 @@ describe('running badge', () => {
     expect(within(dev!).getByRole('img', { name: 'Idle' })).toBeTruthy();
     expect(quiet!.textContent).not.toContain('running');
 
-    render(AgentsStrip, { context });
+    app.bottomBar.show('agents');
+    render(BottomBar, { context });
     const strip = await screen.findByRole('list', { name: /running agents/i });
     await waitFor(() => expect(within(strip).getAllByRole('listitem')).toHaveLength(2));
     const [first, second] = within(strip).getAllByRole('listitem');

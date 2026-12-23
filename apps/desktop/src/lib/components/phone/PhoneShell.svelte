@@ -22,8 +22,8 @@
    * The phone's layout (spec "The screens"): one column at a time, from the
    * machines and places to a place's chats to a chat, each a level of
    * `PhoneNavState` (Back, the on-screen one or the gesture, goes up one).
-   * Tabs become Recent chats. The desktop's columns, strip and tabs aren't
-   * used; the stores and dialogs are the same. The bottom strip's "▶ N
+   * Tabs become Recent chats. The desktop's columns, bottom bar and tabs
+   * aren't used; the stores and dialogs are the same. The bar's "▶ N
    * processes" is a row under the places, opening their list as a sheet.
    *
    * The software keyboard resizes the page (`interactive-widget`, and the

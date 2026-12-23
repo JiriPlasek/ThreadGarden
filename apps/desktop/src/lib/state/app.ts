@@ -16,9 +16,11 @@ import { followWindowTitle } from '../window-title.svelte';
 import { agents } from './agents.svelte';
 import { analytics } from './analytics.svelte';
 import { away } from './away.svelte';
+import { bottomBar } from './bottom-bar.svelte';
 import { connection } from './connection.svelte';
 import { copySync } from './copy-sync.svelte';
 import { lifecycle } from './lifecycle.svelte';
+import { pings } from './machine-pings.svelte';
 import { machineUpdates } from './machine-updates.svelte';
 import { machineNameOf, machines, relayUrl } from './machines.svelte';
 import { places } from './places.svelte';
@@ -26,6 +28,7 @@ import { machineStats } from './machine-stats.svelte';
 import { power } from './power.svelte';
 import { client, createScope, scopes, wireScope } from './scope';
 import { settings } from './settings.svelte';
+import { spend } from './spend.svelte';
 import { tabs } from './tabs.svelte';
 import { updates } from './updates.svelte';
 import { usage } from './usage.svelte';
@@ -76,7 +79,7 @@ const wire = (): void => {
   // The window's title names the chat in front (the phone has no window title).
   if (!isPhone) followWindowTitle({ tabs, scopes, set: setWindowTitle });
   // Paired machines: a scope each, on its relay client through the local service.
-  // Needs you, Running, the bucket counts and the agents strip add up every machine's.
+  // Needs you, Running, the bucket counts and the running agents add up every machine's.
   places.follow(scopes);
   agents.follow(scopes);
   // While a machine is away, its scope reads the copy on the local service.
@@ -110,6 +113,12 @@ const wire = (): void => {
   machineUpdates.init({ api: client, machines, power });
   // Each machine's usage reading, likewise.
   machineStats.init(machines, client);
+  if (!isPhone) {
+    bottomBar.init(client);
+    // How far each machine is and what its work cost, asked while the bar shows it.
+    pings.init(machines);
+    spend.init(machines, client);
+  }
   machines.init(client, client, {
     relayUrl: (id) => relayUrl(current?.port ?? 0, id),
     localToken: () => current?.token ?? '',
@@ -138,6 +147,7 @@ const connectTo = async (conn: ServiceConnection): Promise<void> => {
     tabs.restore(),
     workspaces.restore(),
     agents.restoreOrder(),
+    bottomBar.restore(),
   ]);
   workspaces.keep(tabs.open);
   loaded = true;

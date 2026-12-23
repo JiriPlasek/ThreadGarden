@@ -18,9 +18,9 @@
    * Threadgarden last saw it, plus the plan when known. A tick on each bar of
    * a window of known length marks how much of it has passed (use short of it:
    * under pace); the weekly bar also has its graph with predictions
-   * (`WeeklyGraph`, usage-pace design). Opened from the strip's
-   * meter or "Usage" in Ctrl/Cmd+K; opening asks a running chat for a fresh
-   * reading (the service never starts one for it).
+   * (`WeeklyGraph`, usage-pace design). Opened from the bottom
+   * bar's limits or "Usage" in Ctrl/Cmd+K; opening asks a running chat for a
+   * fresh reading (the service never starts one for it).
    */
   const { usageAccounts } = useApp();
 

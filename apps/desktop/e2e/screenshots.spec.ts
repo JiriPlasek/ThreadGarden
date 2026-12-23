@@ -50,6 +50,20 @@ const shot = async (target: Page | Locator, name: string): Promise<void> => {
   await target.screenshot({ path: `${OUT}${name}.png`, animations: 'disabled' });
 };
 
+/** The bottom bar's machines with their CPU too: it takes two readings, five seconds apart. */
+const loadRead = async (page: Page): Promise<void> => {
+  await expect(page.locator('footer [data-bar-machine]').first()).toHaveAccessibleName(/CPU \d+%/);
+};
+
+/**
+ * Writes a made-up path over one on show: the mocks keep their folders in this
+ * PC's temp directory, which names the user.
+ */
+const showAs = (line: Locator, path: string): Promise<void> =>
+  line.evaluate((el, text) => {
+    el.textContent = text;
+  }, path);
+
 /** Settings → Machines → Add machine… with the remote mock's code; leaves Settings open. */
 const pairUbuntu = async (page: Page): Promise<void> => {
   const places = page.getByRole('navigation', { name: 'Places' });
@@ -88,6 +102,7 @@ test('the pictures', async ({ page }) => {
     'data-status',
     /^(idle|yourTurn)$/,
   );
+  await loadRead(page);
   await page.mouse.move(0, 0);
   await shot(page, 'main-window');
 
@@ -98,6 +113,7 @@ test('the pictures', async ({ page }) => {
   await expect(page.getByRole('group', { name: 'Permission request: Bash' })).toBeVisible();
   await places.getByRole('button', { name: /Needs you/ }).click();
   await expect(page.getByRole('region', { name: 'Chat list' }).getByRole('option')).toHaveCount(1);
+  await loadRead(page);
   await page.mouse.move(0, 0);
   await shot(page, 'needs-you');
 
@@ -110,6 +126,7 @@ test('the pictures', async ({ page }) => {
   await expect(
     card.getByRole('button', { name: `Update to ${LATEST} on ${MACHINE}` }),
   ).toBeVisible();
+  await expect(settings.getByRole('meter', { name: / CPU used$/ })).toHaveCount(2);
   // Just the Machines section, from its heading to the bottom of Ubuntu's Updates tab.
   const heading = settings.getByRole('heading', { name: 'Machines' });
   await heading.scrollIntoViewIfNeeded();
@@ -140,15 +157,14 @@ test('the pictures', async ({ page }) => {
   await expect(move.getByText("The chat isn't busy.")).toBeVisible();
   await expect(move.getByText(/^The project is clean/)).toBeVisible();
   await expect(move.getByText(`${MACHINE} is on.`)).toBeVisible();
-  // The mock's Ubuntu keeps its folders in this PC's temp directory, which names the user.
-  // Show the folder a real Ubuntu PC would offer the first time (docs/remote-machines.md).
-  await move
-    .locator('[title]')
-    .filter({ hasText: /threadgarden/i })
-    .first()
-    .evaluate((el) => {
-      el.textContent = '~/threadgarden/projects/proj-45';
-    });
+  // The folder a real Ubuntu PC would offer the first time (docs/remote-machines.md).
+  await showAs(
+    move
+      .locator('[title]')
+      .filter({ hasText: /threadgarden/i })
+      .first(),
+    '~/threadgarden/projects/proj-45',
+  );
   await shot(move, 'move-chat');
   await page.keyboard.press('Escape');
   await expect(move).toBeHidden();
@@ -181,6 +197,7 @@ test('the newer pictures: Git and a diff, a Claude + Codex team, Analytics', asy
     const unstaged = git.getByRole('list', { name: 'Unstaged', exact: true });
     await unstaged.getByRole('button', { name: /^src\/greet\.ts,/ }).click();
     await expect(page.locator('.cm-content').first()).toContainText('greet');
+    await loadRead(page);
     await page.mouse.move(0, 0);
     await shot(page, 'git-diff');
     await serviceCall('uiState.set', { key: 'git.open', value: false });
@@ -198,6 +215,7 @@ test('the newer pictures: Git and a diff, a Claude + Codex team, Analytics', asy
     await dialog.getByRole('combobox', { name: 'Max rounds' }).selectOption('1');
     const first = dialog.getByRole('textbox', { name: 'First message' });
     await first.fill('Check the workspace together.');
+    await showAs(dialog.locator('p[title*="proj-47"]'), '~/projects/proj-47');
     await shot(dialog, 'new-chat-team');
     await first.press('Enter');
     await expect(dialog).toBeHidden();
@@ -208,7 +226,9 @@ test('the newer pictures: Git and a diff, a Claude + Codex team, Analytics', asy
     await expect(
       page.getByText('Codex completed its team turn.', { exact: true }).last(),
     ).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Agent team' })).toBeVisible();
+    const team = page.getByRole('region', { name: 'Agent team' });
+    await expect(team.getByRole('combobox', { name: 'Team', exact: true })).toBeVisible();
+    await loadRead(page);
     await page.mouse.move(0, 0);
     await shot(page, 'team-chat');
 
@@ -217,6 +237,7 @@ test('the newer pictures: Git and a diff, a Claude + Codex team, Analytics', asy
     const analytics = page.getByRole('region', { name: 'Analytics' });
     await expect(analytics.getByRole('figure', { name: 'Activity' })).toBeVisible();
     await expect(analytics.getByRole('region', { name: 'Usage by chat' })).toBeVisible();
+    await loadRead(page);
     await page.mouse.move(0, 0);
     await shot(page, 'analytics');
   } finally {
