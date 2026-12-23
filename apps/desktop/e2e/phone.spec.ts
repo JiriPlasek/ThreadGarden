@@ -60,7 +60,8 @@ const titleOf = async (sessionId: string): Promise<string> => {
 
 const send = async (page: Page, text: string): Promise<void> => {
   await composer(page).fill(text);
-  await composer(page).press('Enter');
+  // The keyboard's Enter adds a line here: the button sends (or queues, while a turn runs).
+  await page.getByRole('button', { name: /^(Send|Queue message)$/ }).tap();
 };
 
 test('a chat opens from a machine, and back returns to its list', async ({ page }) => {
@@ -186,7 +187,7 @@ test('a new chat starts on the chosen machine', async ({ page }) => {
     limit: 200,
   });
   await dialog.getByRole('textbox', { name: 'Message' }).fill('Set up the phone test');
-  await dialog.getByRole('textbox', { name: 'Message' }).press('Enter');
+  await dialog.getByRole('button', { name: 'Send', exact: true }).tap();
   // The new chat is shown, on Ubuntu.
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('Set up the phone test').first()).toBeVisible();

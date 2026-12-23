@@ -34,6 +34,25 @@ describe('the composer on the phone', () => {
     });
   });
 
+  it("the keyboard's Enter adds a line, and the Send button sends", async () => {
+    const { app, server } = await renderChat();
+    // The desktop's setting, on by default; the phone's Settings doesn't show it.
+    expect(app.settings.value.enterToSend).toBe(true);
+    await userEvent.type(box(), 'first line{Enter}second line');
+    expect(box().value).toBe('first line\nsecond line');
+    expect(server.calls('chat.send')).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    expect(server.calls('chat.send')[0]!.params).toMatchObject({
+      text: 'first line\nsecond line',
+    });
+  });
+  it('Ctrl+Enter on a hardware keyboard sends', async () => {
+    const { server } = await renderChat();
+    await userEvent.type(box(), 'hello{Control>}{Enter}{/Control}');
+    await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
+    expect(server.calls('chat.send')[0]!.params).toMatchObject({ text: 'hello' });
+  });
   it('browses sent messages with a hardware keyboard until the recalled text is edited', async () => {
     await renderChat({ items: [user('first', 'First'), user('last', 'Last')] });
     box().focus();
@@ -68,7 +87,7 @@ describe('the composer on the phone', () => {
     // The platform's undo brings the draft's text back: its tag still means its own paste.
     box().value = label;
     await fireEvent.input(box());
-    await fireEvent.keyDown(box(), { key: 'Enter' });
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(server.calls('chat.send')).toHaveLength(1));
     const text = (server.calls('chat.send')[0]!.params as { text: string }).text;
     expect(text).toContain('my line 12');
