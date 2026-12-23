@@ -86,6 +86,7 @@
   class="flex items-center gap-2 text-[0.6875rem] {item.isError
     ? 'text-destructive'
     : 'text-muted-foreground'}"
+  data-chat-line
 >
   <span class="bg-border h-px flex-1" aria-hidden="true"></span>
   <span
@@ -97,7 +98,7 @@
          the last footer would make the list scrollable past its bottom. -->
     <button
       type="button"
-      class="text-muted-foreground hover:text-foreground focus-visible:outline-ring -mx-1.5 flex rounded px-1.5 py-px focus-visible:outline"
+      class="text-muted-foreground hover:text-foreground focus-visible:outline-ring -mx-1.5 flex items-center justify-center rounded px-1.5 py-px focus-visible:outline"
       aria-label={copyLabel}
       title={copyLabel}
       onclick={() => void copy()}

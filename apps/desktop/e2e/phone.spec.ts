@@ -519,7 +519,10 @@ test("the shell keeps clear of Android's system bars", async ({ page }) => {
   expect(box!.y + box!.height).toBeLessThanOrEqual(height - 24);
 });
 
-/** Every visible control under the phone's rule that is smaller than 44 px either way. */
+/**
+ * Every visible control under the phone's rule that is smaller than 44 px either way. A
+ * chat's one-line rows are exempt (`data-chat-line`, layout.css).
+ */
 const smallTargets = (page: Page) =>
   page.evaluate(() => {
     const selector = [
@@ -532,6 +535,7 @@ const smallTargets = (page: Page) =>
       'input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"])',
     ].join(',');
     return [...document.querySelectorAll<HTMLElement>(selector)]
+      .filter((el) => !el.matches('[data-chat-line] > button'))
       .filter((el) => {
         const r = el.getBoundingClientRect();
         const style = getComputedStyle(el);
@@ -556,6 +560,30 @@ test('targets are at least 44 px', async ({ page }) => {
   await row(page, 'session-12').tap();
   await expect(composer(page)).toBeVisible();
   expect(await smallTargets(page)).toEqual([]);
+});
+
+test("a chat's one-line rows are close together, and open by touch", async ({ page }) => {
+  await openPhone(page);
+  await openChat(page, 'session-1');
+  const messages = page.getByRole('region', { name: 'Messages', exact: true });
+  await expect(messages.getByRole('button', { name: /^Copy/ }).last()).toBeVisible();
+  await page.screenshot({ path: 'test-results/chat-rows-phone.png' });
+
+  // A tool call's row is as tall as on the desktop, and all of it is the button.
+  const line = messages
+    .locator('[data-row]')
+    .filter({ has: page.getByRole('button', { name: /\bEdit\b/ }) })
+    .last();
+  const call = line.getByRole('button').first();
+  const height = (await line.boundingBox())!.height;
+  expect(height).toBeLessThanOrEqual(32);
+  expect((await call.boundingBox())!.height).toBeGreaterThanOrEqual(height - 1);
+  // The rest of the chat keeps its full-size targets.
+  expect(await smallTargets(page)).toEqual([]);
+
+  await expect(call).toHaveAttribute('aria-expanded', 'false');
+  await call.tap();
+  await expect(call).toHaveAttribute('aria-expanded', 'true');
 });
 
 test('an image can be attached through the picker', async ({ page }) => {

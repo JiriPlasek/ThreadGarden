@@ -64,7 +64,7 @@
   );
 </script>
 
-<div class="rounded-md border text-xs">
+<div class="rounded-md border text-xs" data-chat-line="card">
   <button
     type="button"
     class="hover:bg-muted/60 flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left"
