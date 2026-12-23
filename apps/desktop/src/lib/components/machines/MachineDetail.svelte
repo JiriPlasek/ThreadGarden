@@ -152,7 +152,7 @@
         >{/if}
     </div>
     {#if figures || !isPhone}
-      <div class="ml-auto flex items-baseline gap-2">
+      <div class={cn('flex items-baseline gap-2', !isPhone && 'ml-auto')}>
         {#if figures}
           <span class="text-muted-foreground text-xs tabular-nums">{figures}</span>
         {/if}
