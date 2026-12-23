@@ -88,10 +88,11 @@
 
   /**
    * The message box (spec §6.4 "Input"): multi-line, Enter sends (Shift+Enter
-   * for a new line; with `enterToSend` off, Ctrl/Cmd+Enter sends), `@` opens
-   * the file picker, `/` at the start the command menu, pasted or dropped
-   * images are attached. The editor keeps attachment chips atomic; the draft
-   * is kept per `draftKey` (saved debounced).
+   * for a new line; with `enterToSend` off, and always on the phone, Enter is
+   * the new line and Ctrl/Cmd+Enter sends), `@` opens the file picker, `/` at
+   * the start the command menu, pasted or dropped images are attached. The
+   * editor keeps attachment chips atomic; the draft is kept per `draftKey`
+   * (saved debounced).
    *
    * Keystroke budget (spec §8, ≤ 16 ms): per input event this only reads the
    * caret and scans displayed text. Collapsed payloads are not re-scanned;
@@ -1077,6 +1078,9 @@
     return true;
   };
 
+  /** Never on the phone: its keyboard has no Shift+Enter for a new line, and the button sends. */
+  const enterSends = $derived(!isPhone && settings.value.enterToSend);
+
   const onkeydown = (e: KeyboardEvent): void => {
     if (e.isComposing || e.keyCode === 229) return;
     if (picker && e.key === 'Escape') {
@@ -1139,7 +1143,7 @@
     }
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     const mod = e.ctrlKey || e.metaKey;
-    const sends = settings.value.enterToSend ? !e.shiftKey && !e.altKey : mod;
+    const sends = enterSends ? !e.shiftKey && !e.altKey : mod;
     if (sends) {
       e.preventDefault();
       void submit();
@@ -1332,9 +1336,7 @@
   });
 
   const stopKeys = shortcut('composer-stop').combos;
-  const sendKeys = $derived(
-    shortcut(settings.value.enterToSend ? 'composer-send' : 'composer-send-mod').combos,
-  );
+  const sendKeys = $derived(shortcut(enterSends ? 'composer-send' : 'composer-send-mod').combos);
 
   const hint = $derived(
     working && text.trim() && !editing && !commandMode && !clearsGoal
