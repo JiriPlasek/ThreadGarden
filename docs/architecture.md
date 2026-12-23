@@ -3212,19 +3212,25 @@ other's place. The phone has none.
   reading. The record is asked for while somebody looks at the machine
   (`state/machine-history.svelte.ts`), and again when it connects or its clock
   was set. A machine too old to keep one has only what the app saw, and the
-  window says since when. Minutes are kept by the machine's own clock and shown
-  by this PC's: the readings tell how far apart the two are.
+  window says since when. That a machine keeps one is remembered with its version
+  (`machines.versions`), for the window to say so of a machine that is off.
+  Minutes are kept by the machine's own clock and shown by this PC's: the
+  readings tell how far apart the two are. While they come, the newest is the
+  last minute of the day, though it may be a minute off this PC's.
 - **The graphs** (`lib/machines/graph.ts`, `LoadGraph.svelte`) have a point for
   every minute of the hour, or for every five of the day: the highest RAM and the
   average CPU. A line goes over two missing minutes; after more the machine
   wasn't running, and it breaks. The pointer or the arrow keys read both graphs
   at one moment. The drawing is hidden from screen readers, which get the same
-  from the titles and a live region.
+  from the titles and a live region. That one is filled by a key, never by a
+  reading: these come every five seconds.
 - **The order of the machines** is made in its list: by dragging, with Alt+↑ and
   Alt+↓ or by the right-click menu. It is stored as the drag ends (`uiState` key
   `machines.order` on This PC's service, `state/machine-order.svelte.ts`), and
   `MachinesState.list` has it for every place that lists machines. So the first
-  one may be any: code that means This PC asks for `machines.local`. A machine
+  one may be any: code that means This PC asks for `machines.local`. A drag makes
+  a new `list` at every step, so an effect that asks something of each machine
+  reads `machines.usual`, which has them without the user's order. A machine
   not in it, such as one paired later, comes after the others. The default icons
   still follow the service's order, and so does the phone.
 

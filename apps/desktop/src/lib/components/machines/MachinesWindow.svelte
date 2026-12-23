@@ -76,7 +76,8 @@
       </fieldset>
     </Dialog.Header>
     <!-- Beside each other where there is room for it, by the size of the text. Else on top of
-         each other, and scrolled as one: the smallest window at 150 % has a few lines for both. -->
+         each other in one scroller: the smallest window at 150 % has a few lines for both. Only
+         a list longer than its part scrolls by itself in there. -->
     <div class="@container min-h-0 flex-1">
       <div
         class="flex h-full flex-col overflow-y-auto [scrollbar-width:thin] @xl:flex-row @xl:overflow-visible"
