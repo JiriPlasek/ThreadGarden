@@ -341,6 +341,54 @@ describe('reading the graphs', () => {
     expect(said()).toBe('12:00: RAM 91%, CPU 37%');
   });
 
+  /** The machine says how loaded it is now. */
+  const reads = async (env: { remote: FakeServer }, ram: number, cpu: number) => {
+    env.remote.push('machine.stats', { ...load(ram, cpu, 52), at: Date.now() });
+    await waitFor(() =>
+      expect(textOf(within(win()).getByRole('heading', { name: /^RAM/ }))).toContain(`RAM ${ram}%`),
+    );
+  };
+
+  it('says only what it was asked for, whatever the machine goes on to say', async () => {
+    const env = await open(await two());
+    await waitFor(() => expect(linesOn('ram')[0]).toHaveLength(288));
+    graphs().focus();
+    await waitFor(() => expect(said()).toBe('12:00: RAM 91%, CPU 37%'));
+    // To see, it is the newest all the time.
+    vi.setSystemTime(NOON + 5 * MINUTE);
+    await reads(env, 95, 51);
+    expect(textOf(tip()!)).toBe('12:05 95% RAM 51% CPU');
+    expect(said()).toBe('12:00: RAM 91%, CPU 37%');
+    await userEvent.keyboard('{End}');
+    expect(said()).toBe('12:05: RAM 95%, CPU 51%');
+    vi.setSystemTime(NOON + 10 * MINUTE);
+    await reads(env, 62, 9);
+    expect(textOf(tip()!)).toBe('12:10 62% RAM 9% CPU');
+    expect(said()).toBe('12:05: RAM 95%, CPU 51%');
+    // The pointer has the figures beside it.
+    await point(0);
+    expect(textOf(tip()!)).toMatch(/^12:15/);
+    expect(said()).toBe('12:05: RAM 95%, CPU 51%');
+    graphs().blur();
+    await waitFor(() => expect(tip()).toBeNull());
+    expect(said()).toBe('');
+  });
+
+  it('stays at the moment the arrow keys went to while the time goes on', async () => {
+    const env = await open(await two());
+    await waitFor(() => expect(linesOn('ram')[0]).toHaveLength(288));
+    graphs().focus();
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}');
+    expect(said()).toBe('11:50: RAM 60%, CPU 22%');
+    vi.setSystemTime(NOON + 5 * MINUTE);
+    await reads(env, 70, 20);
+    expect(textOf(tip()!)).toBe('11:50 60% RAM 22% CPU');
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(said()).toBe('11:45: RAM 60%, CPU 22%');
+    await userEvent.keyboard('{End}');
+    expect(said()).toBe('12:05: RAM 70%, CPU 20%');
+  });
+
   it('says so where nothing is known', async () => {
     const asleep = () =>
       recordOf(
@@ -350,13 +398,14 @@ describe('reading the graphs', () => {
       );
     await open(await two({ configureRemote: loaded(load(91, 37, 52), asleep) }));
     await waitFor(() => expect(linesOn('ram')).toHaveLength(2));
-    // 200 minutes ago.
-    await point(((1435 - 200) / 1435) * 620);
+    graphs().focus();
+    // 200 minutes back.
+    await userEvent.keyboard('{ArrowLeft>40/}');
     expect(textOf(tip()!)).toBe('08:40 No readings');
     expect(dots()).toEqual([]);
     expect(said()).toBe('08:40: no readings');
     // A CPU that wasn't read is no 0 %.
-    await point(0);
+    await userEvent.keyboard('{Home}');
     expect(textOf(tip()!)).toBe('12:05 60% RAM — CPU');
     expect(said()).toBe('12:05: RAM 60%, CPU not read');
   });

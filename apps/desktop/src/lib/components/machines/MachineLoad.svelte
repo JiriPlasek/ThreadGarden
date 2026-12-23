@@ -92,12 +92,17 @@
     };
   });
 
-  /** The step under the pointer or the arrow keys; null: none. */
-  let at = $state<number | null>(null);
+  /**
+   * What is read: the step under the pointer, or the minute the arrow keys went
+   * to, which moves to the left as time goes on. At the right end both read the
+   * newest, whatever comes. Null: nothing.
+   */
+  let at = $state.raw<{ step: number } | { minute: number } | null>(null);
   const last = $derived(span.count - 1);
+  const onGraph = (step: number): number => Math.min(last, Math.max(0, step));
   const reading = $derived.by(() => {
     if (at === null) return null;
-    const step = Math.min(at, last);
+    const step = onGraph('step' in at ? at.step : Math.floor((at.minute - span.first) / span.step));
     return {
       step,
       time: timeOf(span.first + step * span.step),
@@ -105,28 +110,30 @@
       cpu: valueAt(cpu, step),
     };
   });
-  const said = $derived(
-    !reading
-      ? ''
-      : reading.ram === null
-        ? `${reading.time}: no readings`
-        : `${reading.time}: RAM ${reading.ram}%, CPU ${reading.cpu === null ? 'not read' : `${reading.cpu}%`}`,
-  );
+  /** For a screen reader: said when a key asks for it, not with each reading that comes. */
+  let said = $state('');
+  const say = (): void => {
+    if (!reading) return;
+    const { time } = reading;
+    said =
+      reading.ram === null
+        ? `${time}: no readings`
+        : `${time}: RAM ${reading.ram}%, CPU ${reading.cpu === null ? 'not read' : `${reading.cpu}%`}`;
+  };
 
   /** The step nearest to the pointer, also from beside the graphs. */
   const follow = (e: PointerEvent & { currentTarget: HTMLElement }): void => {
     const plot = e.currentTarget.querySelector('[data-load-plot]')!.getBoundingClientRect();
     if (plot.width === 0) return;
-    const along = (e.clientX - plot.left) / plot.width;
-    at = Math.round(Math.min(1, Math.max(0, along)) * last);
+    at = { step: onGraph(Math.round(((e.clientX - plot.left) / plot.width) * last)) };
   };
   const onkeydown = (e: KeyboardEvent): void => {
     const from = reading?.step ?? last;
     const to =
       e.key === 'ArrowLeft'
-        ? Math.max(0, from - 1)
+        ? from - 1
         : e.key === 'ArrowRight'
-          ? Math.min(last, from + 1)
+          ? from + 1
           : e.key === 'Home'
             ? 0
             : e.key === 'End'
@@ -134,7 +141,9 @@
               : null;
     if (to === null) return;
     e.preventDefault();
-    at = to;
+    const step = onGraph(to);
+    at = step === last ? { step } : { minute: span.first + step * span.step };
+    say();
   };
 
   const record = $derived(machineHistory.record(m.id));
@@ -277,8 +286,14 @@
     {onkeydown}
     onpointermove={follow}
     onpointerleave={() => (at = null)}
-    onfocus={() => (at ??= last)}
-    onblur={() => (at = null)}
+    onfocus={() => {
+      at ??= { step: last };
+      say();
+    }}
+    onblur={() => {
+      at = null;
+      said = '';
+    }}
   >
     {@render graph('ram', ram)}
     {@render graph('cpu', cpu)}
