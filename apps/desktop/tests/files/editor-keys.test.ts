@@ -335,6 +335,15 @@ const editorCombos = (platform: Platform): Combo[] =>
     .filter((c) => !c.some((k) => MOUSE.includes(k)));
 
 describe('no key does two things', () => {
+  /**
+   * Keys the app takes anywhere in the window; the composer's, the lists' and
+   * the pickers' own keys act only where the focus is in them. So does the one
+   * that moves a machine, in the list of the Machines window.
+   */
+  const APP_KEYS = SHORTCUTS.filter(
+    (s) => ['Global', 'Tabs', 'Files', 'Interface'].includes(s.group) && s.id !== 'machine-move',
+  );
+
   it('the editor takes every key it lists, so no app action runs on it', async () => {
     for (const [platform, name] of [
       ['other', 'Linux x86_64'],
@@ -395,12 +404,11 @@ describe('no key does two things', () => {
       ['Comma', ','],
       ['KeyK', 'k'],
     ]);
-    const WINDOW = ['Global', 'Tabs', 'Files', 'Interface'];
     const same = (a: Combo, b: Combo) => a.length === b.length && a.every((k) => b.includes(k));
     const czech = editorCombos('other').map((c) => onLayout(c, CZECH));
-    const shared = SHORTCUTS.filter((s) => WINDOW.includes(s.group))
-      .filter((s) => s.combos.some((c) => czech.some((d) => same(c, d))))
-      .map((s) => s.id);
+    const shared = APP_KEYS.filter((s) => s.combos.some((c) => czech.some((d) => same(c, d)))).map(
+      (s) => s.id,
+    );
     expect(shared).toEqual(['scale-down']);
 
     const env = await setup();
@@ -435,14 +443,10 @@ describe('no key does two things', () => {
   });
 
   it('only Ctrl+/ is both an editor key and an app key: in the editor it comments', async () => {
-    // Keys the app takes anywhere in the window; the composer's, the lists' and
-    // the pickers' own keys act only where the focus is in them.
-    const WINDOW = ['Global', 'Tabs', 'Files', 'Interface'];
-    const appKeys = SHORTCUTS.filter((s) => WINDOW.includes(s.group));
     const same = (a: Combo, b: Combo) => a.length === b.length && a.every((k) => b.includes(k));
-    const shared = appKeys
-      .filter((s) => s.combos.some((c) => editorCombos('other').some((d) => same(c, d))))
-      .map((s) => s.id);
+    const shared = APP_KEYS.filter((s) =>
+      s.combos.some((c) => editorCombos('other').some((d) => same(c, d))),
+    ).map((s) => s.id);
     expect(shared).toEqual(['shortcuts']);
 
     const env = await setup();

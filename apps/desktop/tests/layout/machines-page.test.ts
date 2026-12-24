@@ -14,7 +14,7 @@ import { usageDetail } from '../../src/lib/format/machine-usage';
 import type { AppState } from '../../src/lib/state/context';
 import type { FakeServer } from '../service/fake-ws';
 import { selectMachine, showCategory, showTab } from '../settings/category';
-import { advertise, M1, pairedMachine, setupTwoMachines } from './harness';
+import { advertise, LOCAL, M1, ordered, pairedMachine, setupTwoMachines } from './harness';
 
 const GB = 1024 ** 3;
 /** Ubuntu PC's figures in the spec: RAM 14.6 / 16 GB (91%), CPU 37% of 8 cores, 120 GB of 250 free. */
@@ -46,8 +46,11 @@ const ubuntu =
     s.handlers['machine.stats'] = () => stats;
   };
 
-const open = async (o: { stats?: MachineStats } = {}) => {
-  const env = await setupTwoMachines({ configureRemote: ubuntu(o.stats ?? reading()) });
+const open = async (o: { stats?: MachineStats; configure?: (s: FakeServer) => void } = {}) => {
+  const env = await setupTwoMachines({
+    configure: o.configure,
+    configureRemote: ubuntu(o.stats ?? reading()),
+  });
   apps.push(env.app);
   render(SettingsDialog, { context: env.context });
   env.app.interaction.settingsOpen = true;
@@ -69,6 +72,12 @@ describe('Settings → Machines: the list', () => {
     const detail = within(section).getByRole('group', { name: 'This PC' });
     const tab = within(detail).getByRole('tab', { name: 'Phone' });
     expect(tab.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('selects This PC wherever the user put it', async () => {
+    const { list, option } = await open({ configure: ordered(M1, LOCAL) });
+    expect(within(list).getAllByRole('option')).toEqual([option(/^Ubuntu PC/), option(/^This PC/)]);
+    expect(option(/^This PC/).getAttribute('aria-selected')).toBe('true');
   });
 
   it('a row shows state, OS, version and three meters', async () => {

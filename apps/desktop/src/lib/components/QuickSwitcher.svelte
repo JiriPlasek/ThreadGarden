@@ -14,6 +14,7 @@
   import KeyboardIcon from '@lucide/svelte/icons/keyboard';
   import PlusIcon from '@lucide/svelte/icons/plus';
   import SearchIcon from '@lucide/svelte/icons/search';
+  import ServerIcon from '@lucide/svelte/icons/server';
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import { untrack, type Component } from 'svelte';
   import ProjectIcon from '#lib/components/layout/ProjectIcon.svelte';
@@ -39,7 +40,7 @@
    * service answers within its 50 ms budget; an answer overtaken by a newer
    * query is dropped). Enter opens the chat or focuses its tab. Also hosts
    * commands: "New chat in…", "Stop all work", "Usage" (v1.3), "Analytics" (v1.3),
-   * "Settings", "Keyboard shortcuts",
+   * "Machines", "Settings", "Keyboard shortcuts",
    * and in Active or a project "Archive chats older than 30 days…"; with more
    * than one machine, "Move to…" for the active tab's chat (move-chat §3). Archived
    * matches come last, in their own "Archived" group (v1.2 §3).
@@ -109,7 +110,7 @@
       run: () => (lifecycle.dialog = 'stopAll'),
     },
     { id: 'usage', label: 'Usage', icon: GaugeIcon, run: () => usageAccounts.open() },
-    // Analytics is This PC's history: the phone has none.
+    // Analytics is This PC's history: the phone has none, nor the Machines window.
     ...(isPhone
       ? []
       : [
@@ -119,6 +120,7 @@
             icon: ChartColumnIcon,
             run: () => tabs.showAnalytics(),
           },
+          { id: 'machines', label: 'Machines', icon: ServerIcon, run: interaction.openMachines },
         ]),
     {
       id: 'settings',

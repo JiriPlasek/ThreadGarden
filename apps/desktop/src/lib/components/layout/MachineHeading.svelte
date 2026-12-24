@@ -312,7 +312,7 @@
                 type="button"
                 class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 shrink-0 rounded-sm px-1 text-[0.6875rem] underline underline-offset-2 outline-none focus-visible:ring-2"
                 aria-describedby={reasonId}
-                onclick={() => interaction.openMachine(machine.id)}>Open settings</button
+                onclick={() => interaction.openMachineSettings(machine.id)}>Open settings</button
               >
             {/snippet}
           </Tooltip.Trigger>

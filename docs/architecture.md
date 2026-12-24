@@ -2839,8 +2839,9 @@ side's at the right, the free space between. The phone has none.
   The panel of "⋯" (`BarMore`) closes when a click in it leads elsewhere.
 - **Machines** are those that are on and report their load, as icons with
   percentages or as little bars, where a high figure is written out too. "+N"
-  shows the worst high figure of the machines in it. While RAM is on the bar it
-  isn't in the machines' headings (`BottomBarState.showsRam`).
+  shows the worst high figure of the machines in it. A click on either opens
+  [the Machines window](#the-machines-window). While RAM is on the bar it isn't
+  in the machines' headings (`BottomBarState.showsRam`).
 - **Asked only while it is on the bar.** Connection times a `machine.stats`
   request to each paired machine every 15 s (`state/machine-pings.svelte.ts`,
   which forgets the times once nobody watches), Spend asks each machine for seven
@@ -2984,8 +2985,9 @@ the token itself, so a 4404 there is Pair again at once.
 A request for a method a machine's older service lacks (`METHOD_NOT_FOUND`)
 fails with "Not supported on ‹machine›. Update Threadgarden there." (its
 client knows the name; This PC's keeps the raw error). With a paired
-machine the places column shows one group per machine (This PC first: name,
-state, its projects; collapsible); Needs you, Running, the bottom bar,
+machine the places column shows one group per machine (name, state, its
+projects; collapsible), in [the user's order](#the-machines-window), This PC
+first until there is one; Needs you, Running, the bottom bar,
 buckets and Ctrl/Cmd+K cover every connected machine, and their rows carry
 a machine chip. A chat's header names its machine; the New chat dialog has a
 machine picker. Notifications come from every connected machine and name it.
@@ -3203,6 +3205,44 @@ an entry for each of the last 1,440 minutes, null where the service didn't run,
 behind the `machine-history` capability, which a service without its database
 doesn't have. The timer holds no process open, and neither the idle exit nor the
 idle shutdown counts it as activity.
+
+### The Machines window
+
+`components/machines/MachinesWindow.svelte` shows one machine's RAM and CPU over
+the last hour or day, beside the list of them all. A click on a machine on the
+bottom bar opens it, as do "+N", Connection and Power there, "Machines" in
+Ctrl/Cmd+K and "History" in Settings → Machines. It and Settings take each
+other's place. The phone has none.
+
+- **A machine's day** (`lib/machines/load-history.ts`) is the record it keeps of
+  itself, and what the app saw since it started, which goes on with every
+  reading. The record is asked for while somebody looks at the machine
+  (`state/machine-history.svelte.ts`), and again when it connects or its clock
+  was set. A machine too old to keep one has only what the app saw, and the
+  window says since when. That a machine keeps one is remembered with its version
+  (`machines.versions`), for the window to say so of a machine that is off.
+  Minutes are kept by the machine's own clock and shown by this PC's: the
+  readings tell how far apart the two are. While they come, the newest is the
+  last minute of the day, though it may be a minute off this PC's.
+- **The graphs** (`lib/machines/graph.ts`, `LoadGraph.svelte`) have a point for
+  every minute of the hour, or for every five of the day: the highest RAM and the
+  average CPU. A line goes over two missing minutes; after more the machine
+  wasn't running, and it breaks. The pointer or the arrow keys read both graphs
+  at one moment. The drawing is hidden from screen readers, which get the same
+  from the titles and a live region. That one is filled by a key, never by a
+  reading: these come every five seconds.
+- **The order of the machines** is made in its list: by dragging, with Alt+↑ and
+  Alt+↓ or by the right-click menu. It is stored as the drag ends (`uiState` key
+  `machines.order` on This PC's service, `state/machine-order.svelte.ts`), and
+  `MachinesState.list` has it for every place that lists machines. So the first
+  one may be any: code that means This PC asks for `machines.local`. A drag makes
+  a new `list` at every step, so an effect that asks something of each machine
+  reads `machines.usual`, which has them without the user's order. A machine
+  not in it, such as one paired later, comes after the others. The default icons
+  still follow the service's order, and so does the phone.
+
+The mock service starts with a made-up day behind it (`testing/mock-load.ts`):
+a build, a peak of its RAM and a while when it was off.
 
 ### Updating a machine
 

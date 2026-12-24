@@ -1,14 +1,18 @@
-import { loadOf, type MachineStats } from '@threadgarden/protocol';
+import {
+  MACHINE_HISTORY_MINUTES,
+  loadOf,
+  minuteOf,
+  type MachineStats,
+} from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { MachineStatsSampler } from '../../src/machine/stats.js';
-import { mockLoad } from '../../src/testing/mock-load.js';
+import { MOCK_OFF, MOCK_PEAK, mockDay, mockLoad } from '../../src/testing/mock-load.js';
 
 const GB = 1024 ** 3;
+const machine = { ram: 48, cpu: 15, disk: 61, cores: 16, memoryGb: 32, diskGb: 1024, upDays: 3 };
 
 /** The README's pictures come from the mock: what it says of itself must be nobody's real machine. */
 describe('a mock machine’s made-up load', () => {
-  const machine = { ram: 48, cpu: 15, disk: 61, cores: 16, memoryGb: 32, diskGb: 1024, upDays: 3 };
-
   it('is the machine it was told to be', async () => {
     let now = 1_000_000;
     const clock = () => now;
@@ -70,5 +74,51 @@ describe('a mock machine’s made-up load', () => {
 
     expect(whole).toBeGreaterThanOrEqual(Math.min(...parts));
     expect(whole).toBeLessThanOrEqual(Math.max(...parts));
+  });
+});
+
+describe('a mock machine’s made-up last day', () => {
+  const NOW = 1_797_000_000_000;
+  const last = minuteOf(NOW);
+  const day = mockDay(machine, NOW);
+  const ago = (minute: number): number => last - minute;
+
+  it('has every minute of 24 hours, but for a while when it was off', () => {
+    const missing = Array.from({ length: MACHINE_HISTORY_MINUTES }, (_, i) => i).filter(
+      (i) => !day.some((l) => ago(l.minute) === i),
+    );
+    expect(day[0]!.minute).toBe(last - MACHINE_HISTORY_MINUTES + 1);
+    expect(day.at(-1)!.minute).toBe(last);
+    expect(missing).toEqual(
+      Array.from({ length: MOCK_OFF.from - MOCK_OFF.to }, (_, i) => MOCK_OFF.to + i),
+    );
+  });
+
+  it('nearly fills its memory once, and is itself for the rest of it', () => {
+    const top = day.reduce((a, b) => (b.ram > a.ram ? b : a));
+    expect(ago(top.minute)).toBe(MOCK_PEAK);
+    expect(top.ram).toBeGreaterThanOrEqual(90);
+    const calm = day.filter((l) => Math.abs(ago(l.minute) - MOCK_PEAK) > 120);
+    expect(Math.min(...calm.map((l) => l.ram))).toBeGreaterThanOrEqual(30);
+    expect(Math.max(...calm.map((l) => l.ram))).toBeLessThanOrEqual(55);
+    // Where its figures now go on.
+    expect(Math.abs(day.at(-1)!.ram - machine.ram)).toBeLessThanOrEqual(3);
+    expect(Math.abs(day.at(-1)!.cpu! - machine.cpu)).toBeLessThanOrEqual(6);
+  });
+
+  it('stays within whole percents, also for a machine that is full', () => {
+    for (const l of [...day, ...mockDay({ ...machine, ram: 97, cpu: 95 }, NOW)])
+      for (const percent of [l.ram, l.cpu!, l.disk!]) {
+        expect(Number.isInteger(percent)).toBe(true);
+        expect(percent).toBeGreaterThanOrEqual(0);
+        expect(percent).toBeLessThanOrEqual(100);
+      }
+  });
+
+  it('looks the same whenever it is asked for', () => {
+    const later = mockDay(machine, NOW + 12_345_678);
+    expect(later.map((l) => [l.ram, l.cpu, l.disk])).toEqual(
+      day.map((l) => [l.ram, l.cpu, l.disk]),
+    );
   });
 });

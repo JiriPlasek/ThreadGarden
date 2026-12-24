@@ -62,10 +62,14 @@ The screenshots here come from a test build with made-up data, so the chat text 
 
 ### Your other computers, and your phone
 
-- **Remote machines.** Run chats on another computer from the same window. Start a project there, clone a repo, or move a chat over with its whole conversation. You see how loaded each machine is, and update it from Settings.
+- **Remote machines.** Run chats on another computer from the same window. Start a project there, clone a repo, or move a chat over with its whole conversation. You see how loaded each machine is, now and over the last 24 hours, and update it from Settings.
 - **Power.** Turn a remote machine on and off through a Tasmota smart plug.
 - **Machines that are off.** You can still read their recent chats from a local copy. A reply waits, and goes out once the machine is on.
 - **Android app.** Every machine's chats on your phone, an alert the moment one needs you, and Turn on through the plug. See [Threadgarden on the phone](docs/phone.md). There's no iPhone app.
+
+<p align="center">
+  <img src="docs/images/machines.png" alt="The Machines window: This PC and a paired machine in a list with their RAM and CPU. Beside it, the paired machine's RAM and CPU over the last 24 hours as two graphs, with a peak of 98% RAM and a gap where the machine was off." width="800">
+</p>
 
 <details>
 <summary><b>More screenshots</b></summary>

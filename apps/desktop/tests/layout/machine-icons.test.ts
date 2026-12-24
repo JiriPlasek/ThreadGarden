@@ -2,10 +2,11 @@ import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import MachinesSettings from '../../src/lib/components/MachinesSettings.svelte';
-import { setupTwoMachines } from './harness';
+import type { FakeServer } from '../service/fake-ws';
+import { LOCAL, M1, ordered, setupTwoMachines } from './harness';
 
-const open = async () => {
-  const { app, context } = await setupTwoMachines();
+const open = async (configure?: (server: FakeServer) => void) => {
+  const { app, context } = await setupTwoMachines({ configure });
   onTestFinished(() => app.machineStats.dispose());
   // As at app start: from here on, a default icon is kept once given.
   await app.machines.restoreIcons();
@@ -29,6 +30,12 @@ describe('Settings → Machines icons', () => {
     expect(remote.querySelector('[data-machine-icon="rocket"]')).toBeTruthy();
     await userEvent.click(local);
     expect(screen.getByRole('radio', { name: 'Laptop', checked: true })).toBeTruthy();
+  });
+
+  it("gives the same defaults whatever the machines' order", async () => {
+    const { local, remote } = await open(ordered(M1, LOCAL));
+    expect(local.querySelector('[data-machine-icon="monitor"]')).toBeTruthy();
+    expect(remote.querySelector('[data-machine-icon="server"]')).toBeTruthy();
   });
 
   it('hides all machine icons and the picker without losing the choice', async () => {

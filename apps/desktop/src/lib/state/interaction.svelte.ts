@@ -116,6 +116,10 @@ export class InteractionState {
   settingsSection = $state<'machines' | 'agents' | 'bottomBar' | null>(null);
   /** The machine Settings → Machines selects, on its Connection tab, when it opens (cleared once shown). */
   settingsMachine = $state<string | null>(null);
+  /** The Machines window. */
+  machinesOpen = $state(false);
+  /** The machine it is on. Null, or one that isn't listed any more: This PC. */
+  machinesShown = $state<string | null>(null);
   /** The chat (its key) that is to show its Git panel, as the bottom bar's Git asks (cleared once shown). */
   gitPanelFor = $state<string | null>(null);
   /** The keyboard shortcuts dialog (Ctrl/Cmd+/ or ?). */
@@ -144,8 +148,21 @@ export class InteractionState {
   /** Mounted composers, by draft key: each takes the messages given back to its chat. */
   private readonly takers = new Map<string, (messages: ReturnedMessage[]) => void>();
 
-  /** Shows machine `id`: its page in Settings → Machines. */
+  /** The Machines window, on the machine it was last on. It takes the place of Settings. */
+  openMachines = (): void => {
+    this.settingsOpen = false;
+    this.machinesOpen = true;
+  };
+
+  /** The Machines window on machine `id`. */
   openMachine = (id: string): void => {
+    this.machinesShown = id;
+    this.openMachines();
+  };
+
+  /** Machine `id`'s page in Settings → Machines, in place of the Machines window. */
+  openMachineSettings = (id: string): void => {
+    this.machinesOpen = false;
     this.settingsSection = 'machines';
     this.settingsMachine = id;
     this.settingsOpen = true;

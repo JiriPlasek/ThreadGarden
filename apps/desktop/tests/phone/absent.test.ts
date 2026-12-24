@@ -67,7 +67,7 @@ describe('desktop-only parts on the phone', () => {
     const env = await start();
     await env.app.settings.load();
 
-    // Analytics: not among the places, nor in the quick switcher.
+    // Analytics: not among the places, nor in the quick switcher. The Machines window neither.
     render(PlacesColumn, { context: env.context });
     await screen.findByRole('group', { name: 'Ubuntu PC' });
     expect(screen.queryByRole('button', { name: /analytics/i })).toBeNull();
@@ -78,6 +78,7 @@ describe('desktop-only parts on the phone', () => {
       .getAllByRole('option')
       .map((o) => o.querySelector('[data-label]')?.textContent?.trim());
     expect(commands).not.toContain('Analytics');
+    expect(commands).not.toContain('Machines');
 
     // The tray's menu is never listened to.
     render(ServiceDialogs, { context: env.context });
@@ -96,7 +97,8 @@ describe('desktop-only parts on the phone', () => {
     expect(within(dialog).queryByText(/^This PC · Threadgarden/)).toBeNull();
     // The paired machine's card is still there.
     await showCategory(dialog, 'Machines');
-    expect(await selectMachine(dialog, 'Ubuntu PC')).toBeTruthy();
+    const machine = await selectMachine(dialog, 'Ubuntu PC');
+    expect(within(machine).queryByRole('button', { name: 'History' })).toBeNull();
     await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
     expect(native.setAutostart).not.toHaveBeenCalled();
   });

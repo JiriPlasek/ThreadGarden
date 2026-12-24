@@ -9,7 +9,7 @@ import { machineState } from '../../src/lib/components/layout/MachineHeading.sve
 import type { MachineStatus } from '../../src/lib/state/machines.svelte';
 import { mergeQuickHits } from '../../src/lib/state/quick-search';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
-import { LOCAL, M1, project, setup, setupTwoMachines, summary } from './harness';
+import { LOCAL, M1, ordered, project, setup, setupTwoMachines, summary } from './harness';
 
 type ListParams = { place: { kind: string; projectId?: string } };
 
@@ -53,6 +53,25 @@ describe('places column with machines', () => {
     ).toBeTruthy();
     expect(within(groupOf('This PC')).getByRole('button', { name: /alpha/i })).toBeTruthy();
     expect(within(groupOf('This PC')).queryByRole('button', { name: /tg-cli/i })).toBeNull();
+  });
+
+  it("stands in the user's order, This PC wherever they put it", async () => {
+    const { context, app } = await setupTwoMachines({
+      configure: ordered('m2', LOCAL),
+      more: [{ id: 'm2', name: 'Studio' }],
+    });
+    render(PlacesColumn, { context });
+    const names = () => screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+    await waitFor(() =>
+      expect(names()).toEqual([
+        expect.stringContaining('Studio'),
+        expect.stringContaining('This PC'),
+        expect.stringContaining('Ubuntu PC'),
+      ]),
+    );
+    app.machines.order.place('m2', null);
+    await waitFor(() => expect(names()[2]).toContain('Studio'));
+    expect(names()[0]).toContain('This PC');
   });
 
   it('says why a machine needs attention, and links to Settings', async () => {

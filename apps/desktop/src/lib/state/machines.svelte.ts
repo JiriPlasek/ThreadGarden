@@ -1,5 +1,6 @@
 import {
   acceptsRemoteProtocol,
+  MACHINE_HISTORY_CAPABILITY,
   RELAY_CLOSE,
   UPDATE_CAPABILITY,
   type MachineInfo,
@@ -13,6 +14,7 @@ import {
   type ClientStatus,
 } from '../service/client';
 import { quietly, type Api } from './api';
+import { MachineOrder } from './machine-order.svelte';
 import { LOCAL_FALLBACK_ID, THIS_PC } from './refs';
 
 /**
@@ -46,11 +48,16 @@ export type MachineEntry = {
   version: string | null;
   /** The last hello said the machine can update itself (`update` capability). */
   canUpdate: boolean;
+  /** The last hello said the machine keeps a record of its last 24 hours (`machine-history`). */
+  keepsRecord: boolean;
   client: ServiceClient;
 };
 
 /** What the desktop remembers of a machine's last hello. */
-type SeenVersion = { version: string; canUpdate: boolean };
+type SeenVersion = { version: string; canUpdate: boolean; keepsRecord: boolean };
+
+const keepsRecord = (info: MachineInfo | null | undefined): boolean =>
+  !!info?.capabilities.includes(MACHINE_HISTORY_CAPABILITY);
 
 /**
  * How long a paired machine whose link dropped still counts as on while it
@@ -90,7 +97,7 @@ const PASSING_UNLOCK_ERRORS: ReadonlySet<string> = new Set(['DISCONNECTED', 'TIM
 export const COLLAPSED_KEY = 'machines.collapsed';
 /** `uiState` key: the paired machines whose "Missing folders" group is expanded (their ids). */
 export const MISSING_OPEN_KEY = 'machines.missingOpen';
-/** `uiState` key: each paired machine's last seen version and updatability, by machine id. */
+/** `uiState` key: what each paired machine's last hello said (`SeenVersion`), by machine id. */
 export const VERSIONS_KEY = 'machines.versions';
 
 export const ICONS_KEY = 'machines.icons';
@@ -154,8 +161,8 @@ export const machineAway = (machines: Pick<MachinesState, 'get'>, id: string): b
 };
 
 /**
- * The names of the machines that are on (This PC first), e.g. for "Stop all
- * work". The phone's own entry is its core, which runs nothing: never named.
+ * The names of the machines that are on, in the user's order, e.g. for "Stop
+ * all work". The phone's own entry is its core, which runs nothing: never named.
  */
 export const onMachineNames = (machines: Pick<MachinesState, 'list'>): string[] =>
   machines.list.filter((m) => m.status === 'on' && !(isPhone && m.local)).map(machineLabel);
@@ -200,13 +207,14 @@ export class MachinesState {
   private iconsRestored = false;
 
   /**
-   * Distinct icons for the machines that have none yet, in list order (This PC
-   * first, so it gets the monitor), skipping the icons already in use.
+   * Distinct icons for the machines that have none yet, skipping the icons
+   * already in use. In the order without the user's own, so This PC gets the
+   * monitor wherever it stands.
    */
   private newIcons = $derived.by(() => {
     const used = new Set(Object.values(this.icons));
     const defaults = new Map<string, MachineIconId>();
-    for (const m of this.list) {
+    for (const m of this.usual) {
       if ((isPhone && m.local) || Object.hasOwn(this.icons, m.id)) continue;
       const icon =
         MACHINE_ICON_IDS.find((id) => !used.has(id)) ??
@@ -248,10 +256,19 @@ export class MachinesState {
     (_, link) => link,
   );
 
-  /** This PC first, then the paired machines in the service's order. */
-  get list(): MachineEntry[] {
+  /** The order the user gave the machines (never on the phone, which keeps the service's). */
+  readonly order = new MachineOrder(() => this.usual.map((m) => m.id));
+
+  /**
+   * The machines as they stand without an order: This PC, then the service's. For
+   * what follows each of them, and needn't start over when the user moves one.
+   */
+  get usual(): MachineEntry[] {
     return this.localEntry ? [this.localEntry, ...this.paired] : this.paired;
   }
+
+  /** Every machine, in the user's order: This PC stands wherever they put it (`local`). */
+  readonly list: MachineEntry[] = $derived(this.order.sort(this.usual));
 
   get local(): MachineEntry | null {
     return this.localEntry;
@@ -285,6 +302,7 @@ export class MachinesState {
     this.opts = opts;
     if (opts.tokens) this.tokens = opts.tokens;
     if (opts.makeClient) this.makeClient = opts.makeClient;
+    this.order.init(localApi);
     localClient.onStatus((s) => {
       if (this.localEntry) this.localEntry.status = fromLocalStatus(s);
     });
@@ -484,12 +502,14 @@ export class MachinesState {
     for (const [id, v] of Object.entries(stored)) {
       const seen = v as Partial<SeenVersion> | null;
       if (typeof seen?.version !== 'string' || id in this.versions) continue;
-      this.versions[id] = { version: seen.version, canUpdate: seen.canUpdate === true };
+      const kept = {
+        version: seen.version,
+        canUpdate: seen.canUpdate === true,
+        keepsRecord: seen.keepsRecord === true,
+      };
+      this.versions[id] = kept;
       const e = this.paired.find((x) => x.id === id);
-      if (e && e.version === null) {
-        e.version = seen.version;
-        e.canUpdate = seen.canUpdate === true;
-      }
+      if (e && e.version === null) Object.assign(e, kept);
     }
   };
 
@@ -500,11 +520,16 @@ export class MachinesState {
     const seen = {
       version: hello.serviceVersion,
       canUpdate: hello.machine?.capabilities.includes(UPDATE_CAPABILITY) ?? false,
+      keepsRecord: keepsRecord(hello.machine),
     };
-    e.version = seen.version;
-    e.canUpdate = seen.canUpdate;
+    Object.assign(e, seen);
     const before = this.versions[id];
-    if (before?.version === seen.version && before.canUpdate === seen.canUpdate) return;
+    if (
+      before?.version === seen.version &&
+      before.canUpdate === seen.canUpdate &&
+      before.keepsRecord === seen.keepsRecord
+    )
+      return;
     this.versions[id] = seen;
     this.saveVersions();
   };
@@ -580,10 +605,12 @@ export class MachinesState {
         info: machine,
         version: null,
         canUpdate: false,
+        keepsRecord: keepsRecord(machine),
         client: this.localClient,
       };
     } else {
       this.localEntry.info = machine;
+      this.localEntry.keepsRecord = keepsRecord(machine);
       if (machine) {
         this.localEntry.id = machine.id;
         this.localEntry.name = machine.name;
@@ -678,6 +705,7 @@ export class MachinesState {
       info: null,
       version: this.versions[id]?.version ?? null,
       canUpdate: this.versions[id]?.canUpdate ?? false,
+      keepsRecord: this.versions[id]?.keepsRecord ?? false,
       client,
     });
     const entry = this.paired.find((e) => e.id === id)!;

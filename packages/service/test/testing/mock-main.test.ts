@@ -4,8 +4,10 @@ import { dirname, join } from 'node:path';
 import {
   PROTOCOL_VERSION,
   loadOf,
+  minuteOf,
   type ChatItem,
   type EventMsg,
+  type MachineHistory,
   type MachineStats,
   type PowerConfig,
 } from '@threadgarden/protocol';
@@ -24,6 +26,7 @@ import {
   startMockService,
   type MockService,
 } from '../../src/testing/mock-main.js';
+import { MOCK_OFF, MOCK_PEAK } from '../../src/testing/mock-load.js';
 import { TestClient, chatStatus, eventually } from '../e2e/ws-client.js';
 
 const freePort = () =>
@@ -330,6 +333,19 @@ describe('mock service: how loaded it is', () => {
     expect(stats.memory.total).toBe(32 * 1024 ** 3);
     expect(stats.cpu.cores).toBe(16);
     expect(loadOf(stats).disk).toBe(61);
+  });
+
+  it('has a day behind it when it starts', async () => {
+    const started = minuteOf(Date.now());
+    mock = await startMockService(small);
+    client = await TestClient.connect(mock.svc.port, mock.svc.token);
+    const { from, ram, cpu } = await client.call<MachineHistory>('machine.history', {});
+    const top = minuteOf(from) + ram.indexOf(Math.max(...ram.map((v) => v ?? 0)));
+    // The minute may change while it starts.
+    expect(Math.abs(started - MOCK_PEAK - top)).toBeLessThanOrEqual(1);
+    const off = ram.filter((v) => v === null).length;
+    expect(Math.abs(off - (MOCK_OFF.from - MOCK_OFF.to))).toBeLessThanOrEqual(1);
+    expect(cpu.filter((v) => v === null)).toHaveLength(off);
   });
 
   it('is another computer as the remote mock', async () => {

@@ -178,6 +178,24 @@ test('the pictures', async ({ page }) => {
   await page.keyboard.press('Escape');
 });
 
+test('the Machines window, on the paired machine', async ({ page }) => {
+  await openApp(page);
+  await pairUbuntu(page);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeHidden();
+  await page
+    .locator('footer')
+    .getByRole('button', { name: /^Ubuntu: RAM/ })
+    .click();
+  const machines = page.getByRole('dialog', { name: 'Machines' });
+  // The CPU takes two readings, and a line is in two parts where the machine was off.
+  await expect(machines.getByRole('option', { name: /: RAM \d+%, CPU \d+%$/ })).toHaveCount(2);
+  await expect(machines.locator('[data-line]')).toHaveCount(4);
+  await expect(machines.locator('[data-machine-facts]')).toHaveText(/Ping\s*\d+ ms/);
+  await page.mouse.move(0, 0);
+  await shot(machines, 'machines');
+});
+
 test('the newer pictures: Git and a diff, a Claude + Codex team, Analytics', async ({ page }) => {
   test.setTimeout(180_000);
   const teamKey = 'experimental.agentTeam';

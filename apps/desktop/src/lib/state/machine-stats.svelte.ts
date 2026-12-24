@@ -32,8 +32,15 @@ export class MachineStatsState {
   private followed = new Map<string, () => void>();
   private offs: (() => void)[] = [];
   private machines: Pick<MachinesState, 'local'> | null = null;
+  private readonly listeners = new Set<(id: string, s: MachineStats) => void>();
 
   reading = (id: string): MachineStats | null => this.readings[id] ?? null;
+
+  /** Calls `cb` with every reading as it arrives, whichever machine it is of. */
+  onReading = (cb: (id: string, s: MachineStats) => void): (() => void) => {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  };
 
   /**
    * The machine's figures at 80 % or more, each kept until it was below 75 %
@@ -82,6 +89,7 @@ export class MachineStatsState {
       if (!p.success || id === null) return;
       this.readings[id] = p.data;
       this.judge(id, p.data);
+      for (const cb of this.listeners) cb(id, p.data);
     };
     const ask = (): void => {
       if (!reportsLoad(client)) return;

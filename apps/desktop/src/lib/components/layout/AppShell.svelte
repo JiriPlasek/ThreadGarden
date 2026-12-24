@@ -14,6 +14,7 @@
   import BucketDialogs from '#lib/components/BucketDialogs.svelte';
   import SettingsIcon from '@lucide/svelte/icons/settings';
   import KeyboardShortcutsDialog from '#lib/components/KeyboardShortcutsDialog.svelte';
+  import MachinesWindow from '#lib/components/machines/MachinesWindow.svelte';
   import MoveChatDialog from '#lib/components/MoveChatDialog.svelte';
   import NewChatDialog from '#lib/components/NewChatDialog.svelte';
   import QuickSwitcher from '#lib/components/QuickSwitcher.svelte';
@@ -221,6 +222,7 @@
 <QuickSwitcher />
 {#if !isPhone}
   <QuickOpen />
+  <MachinesWindow />
 {/if}
 <SettingsDialog />
 <KeyboardShortcutsDialog />

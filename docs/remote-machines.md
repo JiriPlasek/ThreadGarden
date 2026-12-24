@@ -48,7 +48,10 @@ without deleting its data.
   chats reach further: see [Things to know](#things-to-know).)
 - Each machine's memory, processor and disk use is shown on the bottom bar and
   in Settings → Machines, amber from 80 % and red from 90 %. It only informs;
-  nothing is ever blocked because a machine is busy.
+  nothing is ever blocked because a machine is busy. Click a machine on the
+  bottom bar to see its last 24 hours: it keeps that record itself, also while
+  Threadgarden on the desktop is closed. Drag the machines there to put them in
+  your own order everywhere.
 - Optionally, Threadgarden turns the PC on and shuts it down through a
   Tasmota smart plug on your network: see [Power control](#4-power-control).
   Without it the PC simply stays on.

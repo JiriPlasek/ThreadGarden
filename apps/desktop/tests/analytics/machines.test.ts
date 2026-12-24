@@ -1,6 +1,7 @@
 import type { Analytics, AnalyticsDetails } from '@threadgarden/protocol';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { tick } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import AnalyticsView from '../../src/lib/components/analytics/AnalyticsView.svelte';
 import { mergeAnalytics } from '../../src/lib/state/analytics-merge';
@@ -349,6 +350,28 @@ describe('Analytics across machines', () => {
     server.push('machines.changed', []);
     await waitFor(() => expect(analytics.machineIds).toEqual([LOCAL]));
     expect(analytics.projectId).toBeNull();
+  });
+
+  it('asks nobody again when the machines are only put in another order', async () => {
+    const { app, server, remote, context } = await setup();
+    render(AnalyticsView, { context });
+    await waitFor(() => expect(app.analytics.machineIds).toEqual([LOCAL, M1]));
+    await waitFor(() => expect(app.analytics.loading).toBe(false));
+    const choices = () =>
+      within(screen.getByRole('combobox', { name: 'Machine' }))
+        .getAllByRole('option')
+        .map((o) => o.textContent?.trim());
+    expect(choices()).toEqual(['All connected machines', 'This PC', 'Ubuntu PC']);
+    const asked = () => [server, remote].map((s) => s.calls('analytics.get').length);
+    expect(asked()).toEqual([1, 1]);
+    // A step of a drag, then it is let go.
+    app.machines.order.try(M1, LOCAL);
+    await tick();
+    expect(app.analytics.loading).toBe(false);
+    expect(choices()).toEqual(['All connected machines', 'Ubuntu PC', 'This PC']);
+    app.machines.order.keep();
+    await tick();
+    expect(asked()).toEqual([1, 1]);
   });
 
   it('coalesces remote changes behind a slow relay and stops refreshing on close', async () => {

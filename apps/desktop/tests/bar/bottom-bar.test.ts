@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import BottomBar from '../../src/lib/components/bar/BottomBar.svelte';
 import { BAR_ITEMS } from '../../src/lib/bar/items';
 import { BottomBarState } from '../../src/lib/state/bottom-bar.svelte';
-import { LOCAL, advertise, setup, setupTwoMachines } from '../layout/harness';
+import { LOCAL, advertise, ordered, setup, setupTwoMachines } from '../layout/harness';
 import type { FakeServer } from '../service/fake-ws';
 import {
   bar,
@@ -91,6 +91,23 @@ describe('machines on the bottom bar', () => {
     await waitFor(() => expect(chipNames()).toEqual(['This PC: RAM 48%, CPU 12%, disk 61%']));
   });
 
+  it("shows them in the user's order", async () => {
+    const env = await setupTwoMachines({
+      configure: (s) => {
+        reports(calm)(s);
+        ordered('m2', LOCAL, M1)(s);
+      },
+      configureRemote: reports(load(91, 37, 52)),
+      more: [{ id: 'm2', name: 'Studio', capabilities: ['remote', 'machine-stats'] }],
+    });
+    env.others.m2!.push('machine.stats', load(30, 20, 10));
+    render(BottomBar, { context: env.context });
+    const names = () => chipNames().map((n) => n.split(':')[0]);
+    await waitFor(() => expect(names()).toEqual(['Studio', 'This PC', 'Ubuntu PC']));
+    env.app.machines.order.place(LOCAL, null);
+    await waitFor(() => expect(names()).toEqual(['Studio', 'Ubuntu PC', 'This PC']));
+  });
+
   it('shows — for a CPU not read yet and leaves out a disk that cannot be read', async () => {
     const env = await setup(reports(load(48, null, null)));
     render(BottomBar, { context: env.context });
@@ -145,14 +162,14 @@ describe('machines on the bottom bar', () => {
     await waitFor(() => expect(within(chips()[1]!).getByText('Ubuntu PC')).toBeTruthy());
   });
 
-  it('opens Settings on the machine', async () => {
+  it('opens the Machines window on the machine', async () => {
     const env = await setupTwoMachines({ configureRemote: reports(calm) });
     render(BottomBar, { context: env.context });
     await waitFor(() => expect(chips()).toHaveLength(1));
     await user().click(chips()[0]!);
-    expect(env.app.interaction.settingsSection).toBe('machines');
-    expect(env.app.interaction.settingsMachine).toBe(M1);
-    expect(env.app.interaction.settingsOpen).toBe(true);
+    expect(env.app.interaction.machinesShown).toBe(M1);
+    expect(env.app.interaction.machinesOpen).toBe(true);
+    expect(env.app.interaction.settingsOpen).toBe(false);
   });
 
   it('tells the whole story on hover', async () => {
@@ -200,7 +217,7 @@ describe('machines folded into +N', () => {
     ]);
 
     await user().click(plus()!);
-    expect(env.app.interaction.settingsMachine).toBe('m4');
+    expect(env.app.interaction.machinesShown).toBe('m4');
   });
 
   it('opens the first one while none is high', async () => {
@@ -210,7 +227,7 @@ describe('machines folded into +N', () => {
     await waitFor(() => expect(plus()?.getAttribute('aria-label')).toBe('2 more machines'));
     expect(plus()!.textContent?.trim()).toBe('+2');
     await user().click(plus()!);
-    expect(env.app.interaction.settingsMachine).toBe('m3');
+    expect(env.app.interaction.machinesShown).toBe('m3');
   });
 
   it('counts what is left when a folded machine goes off, and leaves no card behind', async () => {
@@ -401,6 +418,6 @@ describe('the bar itself', () => {
     render(BottomBar, { context: env.context });
     await waitFor(() => expect(chips()).toHaveLength(1));
     await user().click(chips()[0]!);
-    expect(env.app.interaction.settingsMachine).toBe(LOCAL);
+    expect(env.app.interaction.machinesShown).toBe(LOCAL);
   });
 });

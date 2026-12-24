@@ -3,6 +3,7 @@
  * on. The README's pictures come from the mock, and a test that looks at a
  * figure must see the same one everywhere.
  */
+import { MACHINE_HISTORY_MINUTES, minuteOf, type MinuteLoad } from '@threadgarden/protocol';
 import type { StatsSources } from '../machine/stats.js';
 
 export type MockMachine = {
@@ -48,4 +49,43 @@ export const mockLoad = (m: MockMachine, now: () => number = Date.now): StatsSou
     },
     home: '/home/mock',
   };
+};
+
+/** How long ago, in minutes, a mock machine nearly filled its memory. */
+export const MOCK_PEAK = 540;
+/** When it was off, in minutes ago. */
+export const MOCK_OFF = { from: 300, to: 210 };
+/** When it built something for a while. */
+const BUILD = { from: 930, to: 860 };
+
+/** 1 at `at` minutes ago, and quickly less before and after it. */
+const spike = (ago: number, at: number, minutes: number): number =>
+  Math.exp(-Math.abs(ago - at) / minutes);
+
+const whole = (percent: number): number => Math.round(Math.min(99, Math.max(1, percent)));
+
+/**
+ * The last 24 hours of a mock machine, the oldest minute first: calmer than it is
+ * now, but for a build and a peak of its RAM, and with a gap. The same whenever
+ * it is asked for.
+ */
+export const mockDay = (m: MockMachine, now: number = Date.now()): MinuteLoad[] => {
+  const last = minuteOf(now);
+  const full = m.ram + 0.85 * (100 - m.ram);
+  const day: MinuteLoad[] = [];
+  for (let ago = MACHINE_HISTORY_MINUTES - 1; ago >= 0; ago--) {
+    if (ago < MOCK_OFF.from && ago >= MOCK_OFF.to) continue;
+    const recent = spike(ago, 0, 40);
+    const peak = spike(ago, MOCK_PEAK, 25);
+    const building = ago < BUILD.from && ago >= BUILD.to;
+    const ram = m.ram - 8 * (1 - recent) + 4 * sway(ago, 400);
+    const cpu = m.cpu * (0.55 + 0.45 * recent + 0.25 * sway(ago, 47));
+    day.push({
+      minute: last - ago,
+      ram: whole(ram + (full - ram) * peak + (building ? 0.2 * (full - ram) : 0)),
+      cpu: whole(cpu + 35 * peak + (building ? 45 : 0)),
+      disk: m.disk,
+    });
+  }
+  return day;
 };

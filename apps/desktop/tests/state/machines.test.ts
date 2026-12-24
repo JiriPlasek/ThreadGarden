@@ -1,5 +1,9 @@
 import type { MachineInfo, PairedMachine } from '@threadgarden/protocol';
-import { PROTOCOL_VERSION, UPDATE_CAPABILITY } from '@threadgarden/protocol';
+import {
+  MACHINE_HISTORY_CAPABILITY,
+  PROTOCOL_VERSION,
+  UPDATE_CAPABILITY,
+} from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ServiceClient } from '../../src/lib/service/client';
 import { LINK_DROP_GRACE_MS, MachinesState } from '../../src/lib/state/machines.svelte';
@@ -617,7 +621,7 @@ describe('MachinesState', () => {
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
     await vi.advanceTimersByTimeAsync(0);
     expect(uiStore.get('machines.versions')).toEqual({
-      [M1]: { version: '0.9.0', canUpdate: true },
+      [M1]: { version: '0.9.0', canUpdate: true, keepsRecord: false },
     });
     localClient.close();
     machines.get(M1)!.client.close();
@@ -626,6 +630,35 @@ describe('MachinesState', () => {
     await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
     await vi.advanceTimersByTimeAsync(0);
     expect(machines.get(M1)).toMatchObject({ version: '0.9.0', canUpdate: true });
+  });
+
+  it('remembers that a machine keeps a record of its last day, as its version', async () => {
+    const hello = (...capabilities: string[]) => ({
+      serviceVersion: '0.9.0',
+      protocolVersion: PROTOCOL_VERSION,
+      machine: { ...info(M1, M1), capabilities: ['remote', ...capabilities] },
+    });
+    /** What the app knows of it right after a start. */
+    const afterStart = async () => {
+      await setup([paired(M1, 'Ubuntu PC')], { [M1]: 'tok' });
+      await vi.advanceTimersByTimeAsync(0);
+      const { status, info, keepsRecord } = machines.get(M1)!;
+      localClient.close();
+      machines.get(M1)!.client.close();
+      return { on: status === 'on', known: info !== null, keepsRecord };
+    };
+    // Off, and stored by an app that didn't know of records.
+    uiStore.set('machines.versions', { [M1]: { version: '0.9.0', canUpdate: false } });
+    remote(M1).refuse = true;
+    expect(await afterStart()).toEqual({ on: false, known: false, keepsRecord: false });
+    remote(M1).refuse = false;
+    remote(M1).handlers.hello = () => hello();
+    expect(await afterStart()).toEqual({ on: true, known: true, keepsRecord: false });
+    remote(M1).handlers.hello = () => hello(MACHINE_HISTORY_CAPABILITY);
+    expect(await afterStart()).toEqual({ on: true, known: true, keepsRecord: true });
+    // Off again when the app is started.
+    remote(M1).refuse = true;
+    expect(await afterStart()).toEqual({ on: false, known: false, keepsRecord: true });
   });
 
   it('forgets the version of a removed machine', async () => {

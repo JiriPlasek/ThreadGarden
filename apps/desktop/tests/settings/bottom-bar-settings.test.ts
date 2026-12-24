@@ -6,6 +6,7 @@ import { BAR_AT_FIRST, BAR_LABELS } from '../../src/lib/bar/items';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import BottomBarSettings from '../../src/lib/components/settings/BottomBarSettings.svelte';
 import { categoriesFor } from '../../src/lib/settings/categories';
+import { moveTo, pointer } from '../bar/pointer';
 import { setup } from '../layout/harness';
 
 /** Settings → Bottom bar (bottom bar design): the same arrangement as on the bar, applied at once. */
@@ -44,24 +45,6 @@ const layOut = (): void => {
     const rows = [...holder.querySelectorAll('[data-bar-row]')];
     return new DOMRect(x, 20 * rows.indexOf(this), 200, 20);
   });
-};
-const pointer = (target: EventTarget, type: string, x: number, y: number) =>
-  target.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      clientX: x,
-      clientY: y,
-      button: 0,
-      buttons: type === 'pointerup' ? 0 : 1,
-      pointerId: 7,
-      pointerType: 'mouse',
-    }),
-  );
-const moveTo = async (x: number, y: number): Promise<void> => {
-  pointer(window, 'pointermove', x, y);
-  await new Promise((done) => requestAnimationFrame(done));
-  await tick();
 };
 
 describe('Settings → Bottom bar', () => {

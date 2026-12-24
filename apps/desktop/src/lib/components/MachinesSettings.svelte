@@ -18,7 +18,8 @@
    * Settings → Machines: This PC and every paired machine as a list (each
    * with its state and, while it is on, its RAM, CPU and disk), and the
    * selected machine's tabs under it (`MachineDetail`). This PC is selected
-   * first; when the selected machine is removed, This PC is again. Edits here
+   * at first, wherever the user put it in their order; when the selected
+   * machine is removed, This PC is again. Edits here
    * are immediate (they are not part of the dialog's Save), and Remove, which
    * asks first, also asks the machine to forget this PC when it can be
    * reached. The phone has no This PC to list, and keeps its own plug details
@@ -50,12 +51,12 @@
   const listed = $derived(isPhone ? paired : machines.list);
 
   /**
-   * The machine chosen in the list; one that is gone falls back to the first
-   * (This PC). On the phone, the machine whose page is open: none is the list.
+   * The machine chosen in the list; one that is gone falls back to This PC. On
+   * the phone, the machine whose page is open: none is the list.
    */
   let chosen = $state<string | null>(null);
   const selected = $derived(
-    listed.find((m) => m.id === chosen) ?? (isPhone ? null : (listed[0] ?? null)),
+    listed.find((m) => m.id === chosen) ?? (isPhone ? null : machines.local),
   );
   let tab = $state<MachineTab>('connection');
 

@@ -127,6 +127,15 @@ describe("the phone's Machines: a list, then each machine's page", () => {
     await waitFor(() => expect(document.activeElement).toBe(row('Ubuntu PC')));
   });
 
+  it("a machine's figures stay under its name", async () => {
+    const { section, row } = await openMachines();
+    await userEvent.click(row('Ubuntu PC'));
+    const page = within(section).getByRole('group', { name: 'Ubuntu PC' });
+    const figures = await within(page).findByText(/^RAM 14\.6/);
+    // On the desktop they stand at the right, beside History.
+    expect(figures.closest('.ml-auto')).toBeNull();
+  });
+
   it('Open settings for a machine goes straight to its page', async () => {
     const env = await start();
     env.app.interaction.settingsSection = 'machines';
