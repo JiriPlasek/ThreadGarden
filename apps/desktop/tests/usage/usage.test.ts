@@ -13,7 +13,7 @@ import ChatList from '../../src/lib/components/layout/ChatList.svelte';
 import TabsBar from '../../src/lib/components/layout/TabsBar.svelte';
 import QuickSwitcher from '../../src/lib/components/QuickSwitcher.svelte';
 import UsageDialog from '../../src/lib/components/UsageDialog.svelte';
-import { atTimeText, clockTime } from '../../src/lib/format/usage';
+import { atTimeText, clockTime, dayTimeText } from '../../src/lib/format/usage';
 import { APP_CONTEXT } from '../../src/lib/state/context';
 import { UsageStore, windowStatus } from '../../src/lib/state/usage.svelte';
 import { groupUsage, type UsageMachine } from '../../src/lib/usage/accounts';
@@ -154,6 +154,32 @@ describe('usage meter and dialog', () => {
     const at = base + 38.5 * HOUR;
     const limits = [at, at + 60_000].map((t) => `Last 3 h: limit ${atTimeText(t, base)}`);
     expect(limits.some((t) => dialog.textContent!.includes(t))).toBe(true);
+  });
+
+  it('a weekly limit reset before its time says when, and predicts from there', async () => {
+    const base = Date.now();
+    const { app, context } = await setup((s) => {
+      s.handlers['usage.get'] = () => {
+        const state = usageState();
+        state.windows[1] = {
+          ...state.windows[1]!,
+          history: [
+            { at: base - 20 * HOUR, utilization: 100 },
+            { at: base - 10 * HOUR, utilization: 3 },
+            { at: base - 1 * HOUR, utilization: 20 },
+          ],
+        };
+        return state;
+      };
+    });
+    render(UsageDialog, { context });
+    app.usageAccounts.open();
+    const dialog = await screen.findByRole('dialog', { name: 'Usage' });
+    await waitFor(() =>
+      expect(dialog.textContent).toContain(`Reset seen ${dayTimeText(base - 10 * HOUR)}`),
+    );
+    expect(dialog.textContent).toContain('Since reset: limit');
+    expect(dialog.textContent).not.toContain('Week pace');
   });
 
   it('without readings from an older service, the weekly graph has only the week pace', async () => {

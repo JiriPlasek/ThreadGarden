@@ -5,6 +5,7 @@
  */
 import {
   USAGE_HISTORY_HEARTBEAT_MS,
+  USAGE_RESET_DROP,
   type UsageSample,
   type UsageWindow,
 } from '@threadgarden/protocol';
@@ -28,14 +29,27 @@ export const elapsedShare = (w: UsageWindow, now: number): number | undefined =>
 };
 
 /**
- * What the weekly graph draws: this window's readings up to now (another
- * machine's clock may be ahead), then the use now.
+ * This window's readings, the latest last: what the weekly graph draws. None is
+ * later than now (another machine's clock may be ahead).
  */
 export const weekSeries = (w: UsageWindow, now: number): UsageSample[] => {
   const start = (w.resetsAt ?? now) - WEEK_MS;
-  const kept = (w.history ?? []).filter((s) => s.at >= start && s.at <= now);
-  return [...kept, { at: now, utilization: w.utilization ?? kept.at(-1)?.utilization ?? 0 }];
+  const at = Math.min(w.observedAt, now);
+  const kept = (w.history ?? []).filter((s) => s.at >= start && s.at < at);
+  return [...kept, { at, utilization: w.utilization ?? kept.at(-1)?.utilization ?? 0 }];
 };
+
+/**
+ * The first reading after the window was last reset before its time, which shows
+ * as the use going down (`USAGE_RESET_DROP`, in whole percent as the service
+ * judges it: the use now may not be). Undefined when it wasn't.
+ */
+export const lastReset = (series: UsageSample[]): UsageSample | undefined =>
+  series.findLast(
+    (s, i) =>
+      i > 0 &&
+      Math.round(series[i - 1]!.utilization) - Math.round(s.utilization) >= USAGE_RESET_DROP,
+  );
 
 /**
  * Where a straight-line prediction takes the window: what it ends at, when it
@@ -54,25 +68,14 @@ export type Projection =
 const UNWATCHED_MS = 1.5 * USAGE_HISTORY_HEARTBEAT_MS;
 
 /**
- * The use `RECENT_MS` ago, when it is known: the last reading at or before then
- * (0 at the window's start). Unknown when nothing has been seen since then, or
- * when the use changed between that reading and the next across a gap nobody
- * watched (say on claude.ai overnight): the change may be older.
+ * The use `RECENT_MS` ago, when it is known: the last of `points` (oldest first)
+ * at or before then. Unknown when they start later, when nothing has been seen
+ * since then, or when the use changed between that reading and the next across a
+ * gap nobody watched (say on claude.ai overnight): the change may be older.
  */
-const recentBaseline = (
-  w: UsageWindow,
-  used: number,
-  start: number,
-  now: number,
-): number | undefined => {
+const recentBaseline = (points: UsageSample[], now: number): number | undefined => {
   const from = now - RECENT_MS;
-  if (w.observedAt <= from) return undefined;
-  if (from <= start) return 0;
-  const points: UsageSample[] = [
-    { at: start, utilization: 0 },
-    ...(w.history ?? []).filter((s) => s.at > start && s.at < w.observedAt),
-    { at: w.observedAt, utilization: used },
-  ];
+  if (points[0]!.at > from || points.at(-1)!.at <= from) return undefined;
   let i = 0;
   while (points[i + 1]!.at <= from) i++;
   const before = points[i]!;
@@ -94,9 +97,11 @@ export const project = (used: number, rate: number, now: number, resetsAt: numbe
  * The weekly window's two predictions: at the whole window's average rate
  * (not known in its first `RECENT_MS`, when a few minutes' use would
  * extrapolate to an alarm), and at the rate of the last `RECENT_MS`
- * (`recentBaseline`). None for other windows, once the window has reset, or
- * once its limit is reached. The recent one is left out when the service
- * keeps no readings at all (an older one): it would never be known.
+ * (`recentBaseline`). After a reset before the window's time (`lastReset`) both
+ * go by the readings since then only, and neither is known in the `RECENT_MS`
+ * after it. None for other windows, once the window has reset, or once its limit
+ * is reached. The recent one is left out when the service keeps no readings at
+ * all (an older one): it would never be known.
  */
 export const weeklyForecast = (
   w: UsageWindow,
@@ -106,15 +111,23 @@ export const weeklyForecast = (
   if (windowSpan(w.key) !== WEEK_MS || w.resetsAt === undefined || used === undefined)
     return undefined;
   if (hasReset(w, now) || windowStatus(w, now) === 'rejected' || used >= 100) return undefined;
-  const start = w.resetsAt - WEEK_MS;
-  const elapsed = now - start;
-  const week: Projection =
-    elapsed < RECENT_MS ? { kind: 'unknown' } : project(used, used / elapsed, now, w.resetsAt);
-  if (w.history === undefined) return { week };
   // The readings are whole percent, so the use now is too when set against them:
   // a flat 20.4 % against a stored 20 is no use, not 0.4 % in 3 hours.
   const whole = Math.round(used);
-  const then = recentBaseline(w, whole, start, now);
+  const series = weekSeries({ ...w, utilization: whole }, now);
+  const reset = lastReset(series);
+  const from = reset ?? { at: w.resetsAt - WEEK_MS, utilization: 0 };
+  const elapsed = now - from.at;
+  const week: Projection =
+    elapsed < RECENT_MS
+      ? { kind: 'unknown' }
+      : project(used, (used - from.utilization) / elapsed, now, w.resetsAt);
+  if (w.history === undefined) return { week };
+  // All the use of a window younger than `RECENT_MS` is recent.
+  const then =
+    !reset && elapsed < RECENT_MS
+      ? 0
+      : recentBaseline([from, ...series.filter((s) => s.at > from.at)], now);
   const recent: Projection =
     then === undefined
       ? { kind: 'unknown' }

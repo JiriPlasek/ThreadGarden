@@ -16,6 +16,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   USAGE_HISTORY_HEARTBEAT_MS,
+  USAGE_RESET_DROP,
   UsageAccountSchema,
   UsageWindowSchema,
   type RefusedChat,
@@ -272,14 +273,21 @@ const sameWindow = (prev: UsageWindow, next: UsageWindow): boolean =>
   next.resetsAt === undefined ||
   Math.abs(prev.resetsAt - next.resetsAt) < SAME_RESET_MS;
 
+/** The use went down from `before` to `after`: the window was reset before its time. */
+const wentDown = (before: number | undefined, after: number | undefined): boolean =>
+  before !== undefined &&
+  after !== undefined &&
+  Math.round(before) - Math.round(after) >= USAGE_RESET_DROP;
+
 /**
  * The readings a window keeps after `next`: the known ones while it is the same
  * window, plus `next`'s use in whole percent when that differs from the last,
  * or when the last is `USAGE_HISTORY_HEARTBEAT_MS` old (the app tells watched
- * hours from unwatched ones by it). A reading below the last counts as the
- * last: use doesn't go down within a window, but events and usage readings
- * round apart (23.6 is 24 from one, 23 from the other), and flipping between
- * them would fill `HISTORY_MAX` in a day or two and drop the week's start.
+ * hours from unwatched ones by it). A reading a little below the last counts as
+ * the last: events and usage readings round apart (23.6 is 24 from one, 23 from
+ * the other), and flipping between them would fill `HISTORY_MAX` in a day or two
+ * and drop the week's start. One well below it (`wentDown`) is a reset before
+ * the window's time, and goes in as it is.
  */
 const historyAfter = (
   prev: UsageWindow | undefined,
@@ -288,7 +296,9 @@ const historyAfter = (
   const kept = prev && sameWindow(prev, next) ? prev.history : undefined;
   if (!HISTORY_KEYS.has(next.key) || next.utilization === undefined) return kept;
   const last = kept?.at(-1);
-  const utilization = Math.max(Math.round(next.utilization), last?.utilization ?? 0);
+  const whole = Math.round(next.utilization);
+  const utilization =
+    last && !wentDown(last.utilization, whole) ? Math.max(whole, last.utilization) : whole;
   if (last?.utilization === utilization && next.observedAt - last.at < USAGE_HISTORY_HEARTBEAT_MS)
     return kept;
   return [...(kept ?? []), { at: next.observedAt, utilization }].slice(-HISTORY_MAX);
@@ -297,12 +307,17 @@ const historyAfter = (
 /**
  * Folds a newer observation of a window into the known one. A reading
  * without a status keeps the event's status while the window's reset time is
- * the same (a reset starts a new window, whose status is not known yet). The
- * weekly window also keeps its readings (`historyAfter`).
+ * the same and its use hasn't gone down (after a reset, the status is not known
+ * yet). The weekly window also keeps its readings (`historyAfter`).
  */
 export const mergeWindow = (prev: UsageWindow | undefined, next: UsageWindow): UsageWindow => {
   const merged: UsageWindow = { ...prev, ...next };
-  if (prev && next.status === undefined && !sameWindow(prev, next)) delete merged.status;
+  if (
+    prev &&
+    next.status === undefined &&
+    (!sameWindow(prev, next) || wentDown(prev.utilization, next.utilization))
+  )
+    delete merged.status;
   const history = historyAfter(prev, next);
   if (history) merged.history = history;
   else delete merged.history;

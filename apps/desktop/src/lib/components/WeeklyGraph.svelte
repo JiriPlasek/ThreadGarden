@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type { UsageWindow } from '@threadgarden/protocol';
+  import type { UsageSample, UsageWindow } from '@threadgarden/protocol';
   import { dayTimeText } from '#lib/format/usage.js';
   import {
     WEEK_MS,
+    lastReset,
     projectionText,
     weekSeries,
     weeklyForecast,
@@ -15,8 +16,10 @@
    * (the stretch before the first reading drawn faint: not known), the even
    * pace as a dotted diagonal, a line at now, and two dashed predictions out
    * to the reset, each with a line of text below (no "Last 3 h" from an older
-   * service, which keeps no readings). The picture is decoration (`aria-hidden`);
-   * the text says what it shows. `color` is the bar's color.
+   * service, which keeps no readings). When the limit was reset before its time,
+   * the readings from before are drawn faint: the predictions leave them out. The
+   * picture is decoration (`aria-hidden`); the text says what it shows. `color`
+   * is the bar's color.
    */
   type Props = { window: UsageWindow; now: number; color: string };
   const { window: w, now, color }: Props = $props();
@@ -35,15 +38,19 @@
   const x = (t: number): number => ((t - start) / WEEK_MS) * width;
   const y = (u: number): number => BOTTOM - (Math.min(100, Math.max(0, u)) / 100) * (BOTTOM - TOP);
 
-  /** The readings as steps: each holds until the next. */
-  const steps = $derived.by((): string => {
-    if (series.length < 2) return '';
-    const [first, ...rest] = series;
-    return `M${x(first!.at)},${y(first!.utilization)}${rest
+  /** Readings as steps: each holds until the next, the last until `until`. */
+  const stepped = (points: UsageSample[], until: number): { line: string; area: string } => {
+    const [first, ...rest] = points;
+    const line = `M${x(first!.at)},${y(first!.utilization)}${rest
       .map((s) => `H${x(s.at)}V${y(s.utilization)}`)
-      .join('')}`;
-  });
-  const area = $derived(steps ? `${steps}V${BOTTOM}H${x(series[0]!.at)}Z` : '');
+      .join('')}H${x(until)}`;
+    return { line, area: `${line}V${BOTTOM}H${x(first!.at)}Z` };
+  };
+  /** The limit was last reset before its time here; what came before counts no more. */
+  const reset = $derived(lastReset(series));
+  const resetIndex = $derived(reset ? series.indexOf(reset) : 0);
+  const before = $derived(reset && stepped(series.slice(0, resetIndex), reset.at));
+  const since = $derived(stepped(series.slice(resetIndex), now));
 
   /** Where a prediction's line ends: the use at the reset, or the limit when it is reached. */
   const end = (p: Projection): { at: number; utilization: number } | undefined =>
@@ -57,7 +64,11 @@
   const predictions = $derived(
     forecast
       ? [
-          { label: 'Week pace', p: forecast.week, color: 'var(--pace-week)' },
+          {
+            label: reset ? 'Since reset' : 'Week pace',
+            p: forecast.week,
+            color: 'var(--pace-week)',
+          },
           ...(forecast.recent
             ? [{ label: 'Last 3 h', p: forecast.recent, color: 'var(--pace-recent)' }]
             : []),
@@ -91,10 +102,19 @@
         stroke-opacity="0.4"
         stroke-dasharray="2 2"
       />
-      {#if steps}
-        <path d={area} fill={color} fill-opacity="0.12" />
-        <path d={steps} fill="none" stroke={color} stroke-width="1.5" stroke-linejoin="round" />
+      {#if reset && before}
+        <path d={before.area} fill={color} fill-opacity="0.05" />
+        <path
+          d="{before.line}V{y(reset.utilization)}"
+          fill="none"
+          stroke={color}
+          stroke-opacity="0.4"
+          stroke-width="1.5"
+          stroke-linejoin="round"
+        />
       {/if}
+      <path d={since.area} fill={color} fill-opacity="0.12" />
+      <path d={since.line} fill="none" stroke={color} stroke-width="1.5" stroke-linejoin="round" />
       <line
         x1={x(now)}
         x2={x(now)}
@@ -123,6 +143,9 @@
     <span>{dayTimeText(start)}</span>
     <span>{dayTimeText(resetsAt)}</span>
   </div>
+  {#if reset}
+    <p class="text-muted-foreground text-xs">Reset seen {dayTimeText(reset.at)}</p>
+  {/if}
   {#each predictions as pr (pr.label)}
     <p class="text-muted-foreground flex items-center gap-1.5 text-xs">
       <span class="h-0.5 w-3 shrink-0 rounded-full" style:background={pr.color} aria-hidden="true"
