@@ -1998,6 +1998,10 @@
             hasMore={chat.moreTurns}
             loadingOlder={chat.loadingOlder || !!chat.peer?.loadingOlder}
             onLoadOlder={() => void chats.loadOlder(sessionId)}
+            historyBytes={chat.historyBytes}
+            whole={chat.whole ?? chat.peer?.whole ?? null}
+            onLoadWhole={() => void chats.loadWhole(sessionId)}
+            onStopWhole={() => chats.stopWhole(sessionId)}
             onFork={forkOn ? fork : undefined}
             {canFork}
             onSignIn={signInOn ? () => (signInOpen = true) : undefined}

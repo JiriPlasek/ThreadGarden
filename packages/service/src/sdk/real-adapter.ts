@@ -53,7 +53,16 @@ import type {
   StartOptions,
 } from './adapter.js';
 import { CLAUDE_EFFORT_LEVELS, OneShotError } from './adapter.js';
-import { LARGE_TRANSCRIPT_BYTES, ReadBudget, markPartial, readRecent } from './history-reads.js';
+import {
+  LARGE_TRANSCRIPT_BYTES,
+  ReadBudget,
+  followsCompaction,
+  fromPrompt,
+  markPartial,
+  readEarlier,
+  readRecent,
+  type EarlierPart,
+} from './history-reads.js';
 
 /** The SDK functions the adapter uses; injectable so tests need no `claude` process. */
 export type SdkApi = {
@@ -494,6 +503,7 @@ export class RealAdapter implements AgentAdapter {
   private readonly budget: ReadBudget;
   /** Reads under way, by chat, page and transcript state (`getSessionMessages`). */
   private readonly reading = new Map<string, Promise<SessionMessage[]>>();
+  private readonly readingEarlier = new Map<string, Promise<EarlierPart | undefined>>();
 
   constructor(
     private readonly sdk: SdkApi = realSdk,
@@ -501,6 +511,8 @@ export class RealAdapter implements AgentAdapter {
       largeBytes?: number;
       budgetBytes?: number;
       blockChars?: number;
+      earlierBlockChars?: number;
+      earlierBlocks?: number;
     } = {},
   ) {
     this.budget = new ReadBudget(limits.budgetBytes);
@@ -562,9 +574,46 @@ export class RealAdapter implements AgentAdapter {
       (into) => this.sdk.importSessionToStore(id, into, { includeSubagents: false }),
       this.limits.blockChars,
     );
-    const messages = await this.sdk.getSessionMessages(id, { ...options, sessionStore: store });
-    if (dropped) markPartial(messages);
+    const kept = await this.sdk.getSessionMessages(id, { ...options, sessionStore: store });
+    // Compacted since: nothing of what was let go belongs to this part.
+    if (!dropped || followsCompaction(kept)) return kept;
+    const messages = fromPrompt(kept);
+    markPartial(messages);
     return messages;
+  }
+
+  /**
+   * The part of a chat before the message `before` (`readEarlier`), also from
+   * before a compaction. Callers asking for the same part share one read, and it
+   * runs alone.
+   */
+  async getEarlierMessages(
+    id: string,
+    before: string,
+    o?: HistoryOptions,
+  ): Promise<EarlierPart | undefined> {
+    const { sessionStore, dir } = from(o);
+    const key = [id, 'before', before].join(':');
+    const running = this.readingEarlier.get(key);
+    if (running) return running;
+    const stream = async (into: SessionStore): Promise<void> => {
+      if (!sessionStore)
+        return this.sdk.importSessionToStore(id, into, { includeSubagents: false });
+      const at = { projectKey: dir ?? '', sessionId: id };
+      await into.append(at, (await sessionStore.load(at)) ?? []);
+    };
+    const started = this.budget
+      .run(Infinity, () =>
+        readEarlier(
+          stream,
+          (store) => this.sdk.getSessionMessages(id, { sessionStore: store }),
+          before,
+          { blockChars: this.limits.earlierBlockChars, blocks: this.limits.earlierBlocks },
+        ),
+      )
+      .finally(() => this.readingEarlier.delete(key));
+    this.readingEarlier.set(key, started);
+    return started;
   }
 
   getSubagentMessages(

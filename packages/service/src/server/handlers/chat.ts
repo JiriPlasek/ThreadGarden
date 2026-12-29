@@ -76,11 +76,7 @@ import type { ClaudeFound, ClaudeProblem } from '../../sdk/claude-path.js';
 import { ServiceError, type Router } from '../router.js';
 import { isCodexModel, isCodexSession } from '../../sdk/providers.js';
 import { CLAUDE_EFFORT_LEVELS } from '../../sdk/adapter.js';
-import { isPartial } from '../../sdk/history-reads.js';
-
-/** Shown above a chat whose history is too large to load whole (`isPartial`). */
-export const PARTIAL_NOTE =
-  'This chat is very long, so only its recent part is shown. Nothing was deleted.';
+import { followsCompaction, isPartial } from '../../sdk/history-reads.js';
 
 /** Permission modes Threadgarden offers; each runtime validates its own subset. */
 export { PERMISSION_MODES } from '@threadgarden/protocol';
@@ -92,6 +88,13 @@ export const EFFORT_LEVELS: readonly Effort[] = CLAUDE_EFFORT_LEVELS;
  * one is always kept).
  */
 export const HISTORY_CACHE_CHARS = 32 * 1024 * 1024;
+
+/** How long an earlier part of a chat (`chat.older`) is held for the next page. */
+export const EARLIER_KEPT_MS = 5 * 60_000;
+/** Chats whose earlier part is held at once. */
+const EARLIER_CHATS = 2;
+/** A page of `chat.older` ends early past this many characters (but has an item). */
+export const OLDER_PAGE_CHARS = 8 * 1024 * 1024;
 
 /**
  * How long `chat.end` waits for the ended chat to be indexed. The index
@@ -201,6 +204,8 @@ type CacheEntry = {
   timeline?: { revision: string; minute?: number; projection: TimelineProjection; chars: number };
   /** The history's last main-thread reply (the header's fallback). */
   lastReply: LastReply | undefined;
+  /** The SDK message the history starts at, when the chat has more before it. */
+  earlierThan: string | undefined;
   chars: number;
 };
 
@@ -531,6 +536,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
   ): Promise<{
     items: ChatItem[];
     lastReply: LastReply | undefined;
+    earlierThan?: string | undefined;
     observations?: ReadonlyMap<string, TimelineObservation> | undefined;
   }> => {
     const owner = host.get(sessionId);
@@ -558,13 +564,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     for (const m of messages) for (const item of normalizer.push(m).items) byId.set(item.id, item);
     for (const item of normalizer.finish().items) byId.set(item.id, item);
     const items = [...byId.values()];
-    if (isPartial(messages))
-      items.unshift({
-        kind: 'system',
-        id: `${sessionId}-partial`,
-        level: 'info',
-        text: PARTIAL_NOTE,
-      });
+    const earlierThan =
+      adapter.getEarlierMessages !== undefined &&
+      !isCodexSession(sessionId) &&
+      (isPartial(messages) || followsCompaction(messages))
+        ? messages[0]?.uuid
+        : undefined;
     const lastReply = normalizer.lastReply();
     const observations = observe ? normalizer.activityTimes() : undefined;
     forget(sessionId);
@@ -579,6 +584,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         key,
         items,
         lastReply,
+        earlierThan,
         chars,
         ...(observations ? { observations } : {}),
       });
@@ -588,7 +594,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         forget(old);
       }
     }
-    return { items, lastReply, observations };
+    return { items, lastReply, earlierThan, observations };
   };
 
   /**
@@ -642,14 +648,22 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     tasks: ChatTask[];
     promptSuggestion?: PromptSuggestion | null;
     queued: QueuedMessage[];
+    /** The SDK message all this starts at, when the chat has more before it. */
+    earlierThan?: string | undefined;
     /** Reply timing, for the Timeline (`timeline`) only. */
     observations?: ReadonlyMap<string, TimelineObservation> | undefined;
   }> => {
     let history: ChatItem[];
     let lastReply: LastReply | undefined;
+    let earlierThan: string | undefined;
     let observations: ReadonlyMap<string, TimelineObservation> | undefined;
     try {
-      ({ items: history, lastReply, observations } = await historyItems(sessionId, timeline));
+      ({
+        items: history,
+        lastReply,
+        earlierThan,
+        observations,
+      } = await historyItems(sessionId, timeline));
     } catch (err) {
       // A chat Threadgarden runs may not have a transcript yet; a history-only chat needs one.
       if (requireHistory || !host.get(sessionId)) throw err;
@@ -676,6 +690,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         header: { ...fallback, ...saved },
         tasks: [],
         queued: [],
+        earlierThan,
         observations,
       };
     }
@@ -694,6 +709,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       tasks: snap.tasks,
       promptSuggestion: snap.promptSuggestion,
       queued: snap.queued,
+      earlierThan,
       ...(timeline
         ? {
             observations: new Map([...(observations ?? []), ...s.activityTimes()]),
@@ -840,6 +856,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     return {};
   });
 
+  /** The chat's saved history on disk, for "Load whole chat"; unknown for one only just begun. */
+  const historyBytes = (sessionId: string): { historyBytes?: number } => {
+    const size = db.getSession(sessionId)?.fileSize;
+    return typeof size === 'number' ? { historyBytes: size } : {};
+  };
+
   router.register('chat.open', async (p) => {
     if (!catalog.summary(p.sessionId)) {
       throw new ServiceError('NOT_FOUND', `Unknown chat ${p.sessionId}`);
@@ -854,7 +876,8 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       summary,
       header: v.header,
       items,
-      hasMore: v.items.length > items.length,
+      hasMore: v.items.length > items.length || v.earlierThan !== undefined,
+      ...historyBytes(p.sessionId),
       seq: v.seq,
       tasks: v.tasks,
       promptSuggestion: v.promptSuggestion ?? null,
@@ -866,12 +889,115 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     };
   });
 
-  router.register('chat.older', async (p) => {
-    const { items } = await view(p.sessionId);
-    const end = items.findIndex((i) => i.id === p.beforeItemId);
-    if (end < 0) throw new ServiceError('NOT_FOUND', `No item ${p.beforeItemId} in this chat`);
-    const start = Math.max(0, end - Math.max(1, Math.floor(p.limit)));
+  const pageBefore = (
+    items: ChatItem[],
+    end: number,
+    limit: number,
+  ): { items: ChatItem[]; hasMore: boolean } => {
+    const first = Math.max(0, end - Math.max(1, Math.floor(limit)));
+    let start = end;
+    let chars = 0;
+    while (start > first) {
+      chars += itemChars(items[start - 1]!);
+      if (start < end && chars > OLDER_PAGE_CHARS) break;
+      start--;
+    }
     return { items: onWire(items.slice(start, end)), hasMore: start > 0 };
+  };
+
+  /**
+   * The earlier part of a chat someone is paging through (`getEarlierMessages`),
+   * the one read last: a chat's history only grows at its end, so it stays right.
+   */
+  type HeldPart = {
+    before: string;
+    /** The SDK message it starts at. */
+    first: string;
+    items: ChatItem[];
+    more: boolean;
+    leftBytes: number;
+  };
+  const earlierParts = new Map<string, HeldPart>();
+  const earlierTimers = new Map<string, unknown>();
+  const dropPart = (sessionId: string): void => {
+    const timers = deps.timers ?? realTimers;
+    const timer = earlierTimers.get(sessionId);
+    if (timer !== undefined) timers.clearTimeout(timer);
+    earlierTimers.delete(sessionId);
+    earlierParts.delete(sessionId);
+  };
+  const keepPart = (sessionId: string, part: HeldPart): void => {
+    dropPart(sessionId);
+    earlierParts.set(sessionId, part);
+    earlierTimers.set(
+      sessionId,
+      (deps.timers ?? realTimers).setTimeout(() => dropPart(sessionId), EARLIER_KEPT_MS),
+    );
+    for (const other of [...earlierParts.keys()].slice(0, -EARLIER_CHATS)) dropPart(other);
+  };
+  const readPart = async (
+    sessionId: string,
+    before: string,
+    shown: readonly ChatItem[],
+  ): Promise<HeldPart | undefined> => {
+    // Let go of the last one first: two at once are not needed.
+    dropPart(sessionId);
+    const read = await adapter.getEarlierMessages?.(sessionId, before, historyOf(sessionId));
+    if (!read) return undefined;
+    const normalizer = new Normalizer({ turnEnds: true, imageNumbers: (u) => db.imageNumbers(u) });
+    const byId = new Map<string, ChatItem>();
+    for (const m of read.messages)
+      for (const item of normalizer.push(m).items) byId.set(item.id, item);
+    for (const item of normalizer.finish().items) byId.set(item.id, item);
+    // A chat running since before a compaction still has those items itself, some under other ids.
+    const known = new Set(shown.map((i) => i.id));
+    const s = host.get(sessionId);
+    const items = [...byId.values()].filter(
+      (i) => !known.has(i.id) && !known.has(s?.resolveItemId(i.id) ?? ''),
+    );
+    return {
+      before,
+      first: read.messages[0]?.uuid ?? before,
+      items,
+      more: read.more,
+      leftBytes: read.leftBytes,
+    };
+  };
+
+  router.register('chat.older', async (p) => {
+    const v = await view(p.sessionId);
+    const end = v.items.findIndex((i) => i.id === p.beforeItemId);
+    if (end > 0) {
+      const page = pageBefore(v.items, end, p.limit);
+      return { ...page, hasMore: page.hasMore || v.earlierThan !== undefined };
+    }
+    if (v.earlierThan === undefined) {
+      if (end === 0) return { items: [], hasMore: false };
+      throw new ServiceError('NOT_FOUND', `No item ${p.beforeItemId} in this chat`);
+    }
+
+    // Before what `view` has: read part by part, each paged like it.
+    let part = earlierParts.get(p.sessionId);
+    let at = part?.items.findIndex((i) => i.id === p.beforeItemId) ?? -1;
+    let before: string | undefined;
+    if (end === 0) before = v.earlierThan;
+    else if (part && at === 0) before = part.first;
+    // The part it was in is no longer held.
+    else if (at < 0) before = p.beforeItemId.replace(/^turn-end:/, '').split(':')[0];
+    if (before !== undefined) {
+      if (part && !part.more && at === 0) return { items: [], hasMore: false };
+      if (part?.before !== before) part = await readPart(p.sessionId, before, v.items);
+      while (part && part.items.length === 0 && part.more)
+        part = await readPart(p.sessionId, part.first, v.items);
+      if (!part) throw new ServiceError('NOT_FOUND', `No item ${p.beforeItemId} in this chat`);
+      at = part.items.length;
+    }
+    const page = pageBefore(part!.items, at, p.limit);
+    const hasMore = page.hasMore || part!.more;
+    // At the first message nobody asks for the part again.
+    if (hasMore) keepPart(p.sessionId, part!);
+    else dropPart(p.sessionId);
+    return { ...page, hasMore, leftBytes: part!.leftBytes };
   });
 
   router.register('chat.since', async (p) => {

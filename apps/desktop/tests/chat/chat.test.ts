@@ -276,6 +276,30 @@ describe('message list', () => {
     await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(bottom));
   });
 
+  it('keeps following when the list grew and shrank before either was measured', async () => {
+    const items = manyItems(300);
+    const { container, rerender } = render(MessageList, { items, fallbackHeight: 600 });
+    const viewport = container.querySelector<HTMLElement>('[data-viewport]')!;
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    const bottom = viewport.scrollTop;
+
+    // A line under the list went away (23px taller, the browser pulled the scroll back),
+    // then a panel came: 43px shorter than before.
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 557 });
+    viewport.scrollTop = bottom - 23;
+    await fireEvent.scroll(viewport);
+    expect(screen.queryByRole('button', { name: /jump to latest/i })).toBeNull();
+
+    await rerender({ items: [...items, text('new1', 'brand new')], fallbackHeight: 600 });
+    await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(bottom));
+
+    // The user's own scroll, with the height known, still stops it.
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 600 });
+    viewport.scrollTop = bottom - 100;
+    await fireEvent.scroll(viewport);
+    expect(screen.getByRole('button', { name: /jump to latest/i })).toBeTruthy();
+  });
+
   it('asks for older items near the top', async () => {
     const onLoadOlder = vi.fn();
     const { container } = render(MessageList, {

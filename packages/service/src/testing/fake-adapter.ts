@@ -38,6 +38,7 @@ import type {
   SlashCommand,
   StartOptions,
 } from '../sdk/adapter.js';
+import { markPartial, type EarlierPart } from '../sdk/history-reads.js';
 
 type PermissionOptions = Parameters<CanUseTool>[2];
 
@@ -293,6 +294,11 @@ export class FakeAdapter implements AgentAdapter {
    * copies them, `listSubagents` and `getSubagentMessages` read them).
    */
   readonly subagents = new Map<string, { subpath: string; entries: SessionStoreEntry[] }[]>();
+  /**
+   * What a local session has before the messages above, in parts, oldest first
+   * (a compaction, a very long chat): `getEarlierMessages` answers with one at a time.
+   */
+  readonly earlier = new Map<string, SessionMessage[][]>();
   /** Every `importSession` call, in order. */
   readonly imports: { sessionId: string; options: ImportOptions }[] = [];
   /** v1.2 C1: every `oneShot` request, in order. */
@@ -358,7 +364,24 @@ export class FakeAdapter implements AgentAdapter {
     if (o?.sessionStore) {
       return page(storeMessages(id, await storeEntries(o.sessionStore, id, o.dir)), o);
     }
-    return page(this.sessions.get(id)?.messages ?? [], o);
+    const messages = page(this.sessions.get(id)?.messages ?? [], o);
+    if (this.earlier.has(id)) markPartial(messages);
+    return messages;
+  }
+
+  async getEarlierMessages(id: string, before: string): Promise<EarlierPart | undefined> {
+    const parts = [...(this.earlier.get(id) ?? []), this.sessions.get(id)?.messages ?? []];
+    const at = parts.findIndex((p) => p.some((m) => m.uuid === before));
+    if (at < 0) return undefined;
+    const cut = parts[at]!.findIndex((m) => m.uuid === before);
+    const from = cut > 0 ? at : at - 1;
+    return {
+      messages: cut > 0 ? parts[at]!.slice(0, cut) : (parts[from] ?? []),
+      more: from > 0,
+      leftBytes: Math.round(
+        (Math.max(from, 0) / parts.length) * (this.sessions.get(id)?.info.fileSize ?? 0),
+      ),
+    };
   }
 
   async listSubagents(id: string, o?: HistoryOptions): Promise<string[]> {

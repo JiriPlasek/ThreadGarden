@@ -12,7 +12,7 @@ import {
   SettingsState,
 } from '../../src/lib/state/settings.svelte';
 import { ANALYTICS_TAB, TabsState } from '../../src/lib/state/tabs.svelte';
-import { FakeServer } from '../service/fake-ws';
+import { FakeServer, RpcFail } from '../service/fake-ws';
 
 const summary = (sessionId: string): ChatSummary => ({
   sessionId,
@@ -331,6 +331,70 @@ describe('chats', () => {
     finish({ items: [text('old', 'Older')], hasMore: false });
     await Promise.all([first, second]);
     expect(chats.get('s1')!.items[0]?.id).toBe('old');
+  });
+
+  describe('loadWhole', () => {
+    /** Older pages p5 … p1, one item each. */
+    const pages = (o: { until?: (n: number) => unknown } = {}) => {
+      const open = server.handlers['chat.open']!;
+      server.handlers['chat.open'] = (p) => ({ ...(open(p) as object), historyBytes: 1000 });
+      server.handlers['chat.older'] = async (p) => {
+        const before = (p as { beforeItemId: string }).beforeItemId;
+        const n = before === 'a' ? 5 : Number(before.slice(1)) - 1;
+        await o.until?.(n);
+        return { items: [text(`p${n}`, 'x')], hasMore: n > 1, leftBytes: (n - 1) * 200 };
+      };
+    };
+    const idsOf = (chats: ChatsState) => chats.get('s1')!.items.map((i) => i.id);
+
+    it('loads every page to the first message', async () => {
+      const { chats } = setup();
+      const seen: (string | null)[] = [];
+      pages({ until: () => void seen.push(chats.get('s1')!.whole?.done?.toFixed(1) ?? null) });
+      await chats.open('s1');
+      await chats.loadWhole('s1');
+      expect(idsOf(chats)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5', 'a']);
+      expect(seen).toEqual([null, '0.2', '0.4', '0.6', '0.8']);
+      expect(chats.get('s1')).toMatchObject({ hasMore: false, whole: null, loadingOlder: false });
+    });
+
+    it('keeps what it read when stopped, and goes on from there', async () => {
+      const { chats } = setup();
+      pages({ until: (n) => n === 3 && chats.stopWhole('s1') });
+      await chats.open('s1');
+      await chats.loadWhole('s1');
+      expect(idsOf(chats)).toEqual(['p3', 'p4', 'p5', 'a']);
+      expect(chats.get('s1')).toMatchObject({ hasMore: true, whole: null });
+      await chats.loadWhole('s1');
+      expect(idsOf(chats)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5', 'a']);
+    });
+
+    it('keeps what it read when a page fails, and says so', async () => {
+      const { chats } = setup();
+      pages({
+        until: (n) => {
+          if (n === 3) throw new RpcFail('INTERNAL', 'gone');
+        },
+      });
+      await chats.open('s1');
+      await chats.loadWhole('s1');
+      expect(idsOf(chats)).toEqual(['p4', 'p5', 'a']);
+      expect(chats.get('s1')).toMatchObject({ hasMore: true, whole: null });
+      expect(chats.get('s1')!.error).toBeTruthy();
+    });
+
+    it('adds nothing to a chat that was reloaded meanwhile', async () => {
+      const { chats } = setup();
+      pages({
+        until: (n) => {
+          if (n === 4) chats.get('s1')!.items = [text('new', 'after a reload')];
+        },
+      });
+      await chats.open('s1');
+      await chats.loadWhole('s1');
+      expect(idsOf(chats)).toEqual(['new']);
+      expect(chats.get('s1')).toMatchObject({ whole: null, loadingOlder: false });
+    });
   });
 });
 

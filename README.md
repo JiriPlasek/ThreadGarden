@@ -247,7 +247,6 @@ Anthropic's Agent SDK docs say third-party products shouldn't offer claude.ai lo
 - There's no free-standing terminal: only `!` commands and the Processes tabs.
 - Terminal-only commands like `/config` don't work.
 - Chats running in another terminal are shown, not driven.
-- After Claude Code compacts a chat, history starts at the compaction.
 - Clicking a notification brings the window forward, but doesn't open the chat.
 - A moved chat isn't listed by `claude --resume` on its new machine, and can't be forked yet.
 - Codex chats have no `!` commands and can't be moved to another machine. Neither can a chat shared by Claude and Codex.

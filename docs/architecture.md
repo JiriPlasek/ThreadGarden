@@ -813,12 +813,35 @@ several times its size in memory, and a long-running chat's transcript can pass
 bounded: callers asking for the same state of a chat share one read; reads run
 together only while their files total at most 128 MB, a larger one runs alone;
 and a transcript of 64 MB or more is streamed through the SDK's
-`importSessionToStore`, keeping only its newest 32 to 64 million characters.
-Such a chat starts with a line saying that only its recent part is shown, and
-search and the message counts of Analytics cover that part. Its tokens are still
-counted from the whole transcript. Measured on Windows on 2026-12-29 with two
-1 GB chats, indexed at start while three clients opened both: 683 MB at the
-highest and 131 MB afterwards; before, over 4.6 GB within 8 seconds.
+`importSessionToStore`, which takes about half the memory of a whole read. Of
+those, the newest 128 to 256 million characters are kept, so a chat under 256 MB
+is there in full, and nothing from before the compaction before the last one.
+Search, the changed files and the message counts of Analytics cover what is kept
+and, as in every chat, follows the last compaction. Tokens are still counted
+from the whole transcript.
+
+**Before that.** `getSessionMessages` answers only from a chat's last compaction
+on. What comes before it, and what is not kept of a very long chat, is read when
+someone goes back that far: `chat.open` answers `hasMore`, and once `chat.older`
+runs out of items it asks `getEarlierMessages` for the part before.
+`readEarlier` streams the transcript again, holds the newest 112 to 128 million
+characters and stops at the message it was given. It then hands the SDK those
+entries cut off where the conversation went on from (`parentUuid`, or
+`logicalParentUuid` across a compaction), so the SDK answers with the stretch
+before; and again, until what it holds is used up. Turns the user rewound away
+from stay out, a part starts at a prompt, and compactions show as dividers. The
+service holds the last part read for 5 minutes, for two chats at most. **Load
+whole chat** in the app asks for page after page until the first message, shows
+how far it is and can be stopped. Codex answers with its whole history.
+
+Measured on Windows on 2026-12-29 with made-up 1 GB chats of 106,000 messages.
+Opened: 360 MB at the highest for one compacted every 20 MB, 1.1 GB for one never
+compacted. Read back to the first message: 40 to 50 seconds in 7 to 9 parts of
+1 to 9 seconds, 1.3 GB at the highest, no step blocking the service for more than
+0.2 seconds. The bundled service, started on both while three clients opened
+them: 840 MB at the highest, 94 MB once idle. Before 0.22.1, two such chats took
+over 4.6 GB within 8 seconds of the start. The app with 108,000 messages (430 MB
+of text) loaded: 600 MB, and typing and scrolling as quick as before.
 
 **Watcher.** The service watches `<config>/projects` recursively for
 file-system events and maps event names of the form
@@ -3909,8 +3932,8 @@ Windows 11, signed in with a subscription. What it established:
   absent, the summary is a user message flagged `isCompactSummary`, and
   **only the compacted conversation is returned**: messages from before the
   compaction (except those Claude Code preserves) no longer appear when the
-  chat is reopened. This is the SDK's view of the transcript; Threadgarden cannot
-  show more without parsing transcript files, which it never does.
+  chat is reopened. This is the SDK's view of the transcript; Threadgarden reads
+  what came before on demand, through the SDK too (*Very long histories*).
 - **CLI-written user messages.** History stores slash commands as
   `<command-name>/x</command-name>…<command-args>…</command-args>` and their
   output as `<local-command-stdout>`, and `!` shell commands as

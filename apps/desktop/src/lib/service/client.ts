@@ -82,6 +82,9 @@ type Pending = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+/** An older page can be read from a chat of gigabytes, on a slow machine. */
+const OLDER_TIMEOUT_MS = 180_000;
+
 export class ServiceClient {
   status: ClientStatus = 'connecting';
   /** The last successful `hello` answer (null before the first). */
@@ -270,7 +273,11 @@ export class ServiceClient {
           this.pending.delete(id);
           reject(new RequestError('TIMEOUT', `${method} timed out`));
         },
-        method === 'chat.yap' ? YAP_TIMEOUT_MS + 10_000 : this.timeoutMs,
+        method === 'chat.yap'
+          ? YAP_TIMEOUT_MS + 10_000
+          : method === 'chat.older'
+            ? Math.max(this.timeoutMs, OLDER_TIMEOUT_MS)
+            : this.timeoutMs,
       );
       this.pending.set(id, { resolve, reject, timer });
       try {

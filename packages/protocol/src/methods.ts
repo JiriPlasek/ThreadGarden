@@ -347,6 +347,8 @@ export const methods = {
       header: ChatHeaderInfoSchema,
       items: z.array(ChatItemSchema),
       hasMore: z.boolean(),
+      /** The size of the chat's saved history on disk; absent from older services and when not known. */
+      historyBytes: z.number().optional(),
       seq: z.number(),
       /** Tasks of the chat's running process (empty unless Threadgarden runs it). */
       tasks: z.array(ChatTaskSchema),
@@ -369,7 +371,15 @@ export const methods = {
   ),
   'chat.older': def(
     z.object({ sessionId: z.string(), beforeItemId: z.string(), limit: z.number() }),
-    z.object({ items: z.array(ChatItemSchema), hasMore: z.boolean() }),
+    z.object({
+      items: z.array(ChatItemSchema),
+      hasMore: z.boolean(),
+      /**
+       * About how much of the saved history is still before the stretch this page is from.
+       * Only for pages from before what `chat.open` read (a compaction, a very long chat).
+       */
+      leftBytes: z.number().optional(),
+    }),
   ),
   'chat.timeline': def(
     sessionIdOnly,

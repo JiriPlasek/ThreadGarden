@@ -7,6 +7,11 @@
     ShellRun,
   } from '@threadgarden/protocol';
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
+  import HistoryIcon from '@lucide/svelte/icons/history';
+  import ActionTooltip from '#lib/components/ActionTooltip.svelte';
+  import { isPhone } from '#lib/native.js';
+  import { sizeText } from '#lib/files/paths.js';
+  import { bytesText } from '#lib/format/machine-usage.js';
   import LoaderCircleIcon from '@lucide/svelte/icons/loader-circle';
   import XIcon from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
@@ -84,6 +89,10 @@
     hasMore = false,
     loadingOlder = false,
     onLoadOlder,
+    historyBytes = null,
+    whole = null,
+    onLoadWhole,
+    onStopWhole,
     onFork,
     canFork,
     onSignIn,
@@ -110,6 +119,12 @@
     hasMore?: boolean;
     loadingOlder?: boolean;
     onLoadOlder?: () => void;
+    /** The size of the chat's saved history, for "Load whole chat"; null when not known. */
+    historyBytes?: number | null;
+    /** The whole chat is being loaded: how much of it is (0 to 1), once known. */
+    whole?: { done: number | null } | null;
+    onLoadWhole?: () => void;
+    onStopWhole?: () => void;
     onFork?: (itemId: string) => void;
     /** Whether a user message offers fork; absent, every one with `onFork` does. */
     canFork?: (itemId: string) => boolean;
@@ -141,8 +156,28 @@
 
   /** Within this distance of the bottom the list sticks to new output. */
   const STICK_PX = 8;
+  /** At most what appears or goes away under the list at once (`pulled`). */
+  const RESIZE_PULL_PX = 200;
   /** Within this distance of the top older items are requested. */
   const LOAD_OLDER_PX = 800;
+  /** From this size on, loading a whole chat is worth a warning. */
+  const BIG_HISTORY_BYTES = 64 * 1024 * 1024;
+  /** Not a big one on the phone: it has the least memory, and no hover to show the warning. */
+  const wholeOffered = $derived(!isPhone || (historyBytes ?? 0) < BIG_HISTORY_BYTES);
+  const historySize = $derived(
+    historyBytes === null
+      ? ''
+      : historyBytes >= 1024 ** 3
+        ? bytesText(historyBytes)
+        : sizeText(historyBytes),
+  );
+  const wholeHint = $derived.by(() => {
+    if (historyBytes === null) return 'Loads every earlier message of this chat.';
+    const size = `Its saved history is ${historySize}`;
+    return historyBytes < BIG_HISTORY_BYTES
+      ? `Loads every earlier message of this chat. ${size}.`
+      : `Loads every earlier message of this chat. ${size}: this can take a minute or more and a lot of memory, and the app may get slow. Scrolling up loads it part by part instead.`;
+  });
 
   const taskByToolUse = $derived(
     new Map(tasks.flatMap((t) => (t.toolUseId === undefined ? [] : [[t.toolUseId, t] as const]))),
@@ -408,6 +443,19 @@
   const nearBottom = (top: number): boolean =>
     total - (top + (viewport?.clientHeight || height)) <= STICK_PX;
 
+  /**
+   * A small move up in a frame in which the list's height changed is the browser's,
+   * not the user's. After a send, a line under the list goes away and a panel comes:
+   * the list grows, which pulls the scroll back, and shrinks before anything is
+   * reported, so by neither height is the view at the bottom. (A wheel turned up
+   * stops following by itself, and any other scroll goes on in the next frame.)
+   */
+  const pulled = (moved: number): boolean =>
+    moved < 0 &&
+    moved > -RESIZE_PULL_PX &&
+    !!viewport?.clientHeight &&
+    Math.abs(viewport.clientHeight - height) >= 1;
+
   /** Where the anchored row puts the view now; null if there is none. */
   const anchored = (): number | null =>
     mem.anchor ? restoreAnchor(mem.anchor, (id) => rowOfItem.get(id) ?? -1, offsets) : null;
@@ -433,7 +481,10 @@
     // A scroll not reported yet is kept, not undone, counted from where the view
     // belongs now. At the bottom while following, it's the browser pulling the
     // scroll back (the list got shorter), or the user staying there.
-    if (moved !== 0 && !(mem.stick && (atEnd() || nearBottom(scrollTop + moved)))) {
+    if (
+      moved !== 0 &&
+      !(mem.stick && (atEnd() || nearBottom(scrollTop + moved) || pulled(moved)))
+    ) {
       setScroll((anchored() ?? scrollTop) + moved);
       mem.stick = nearBottom(scrollTop);
       stuck = mem.stick;
@@ -454,8 +505,9 @@
     const top = viewport.scrollTop;
     if (Math.abs(top - expected) < 1) return;
     expected = -1;
+    const kept = mem.stick && pulled(top - scrollTop);
     scrollTop = top;
-    mem.stick = nearBottom(top);
+    mem.stick = kept || nearBottom(top);
     stuck = mem.stick;
     remember();
     maybeLoadOlder();
@@ -759,7 +811,7 @@
       </div>
     </div>
   </div>
-  {#if loadingOlder}
+  {#if loadingOlder && !whole}
     <div
       class="bg-background/90 text-muted-foreground absolute top-2 left-1/2 -translate-x-1/2 rounded-full border px-2.5 py-0.5 text-xs"
       role="status"
@@ -767,13 +819,50 @@
       Loading earlier messages…
     </div>
   {/if}
-  {#if !stuck && total > height}
-    <button
-      type="button"
-      class="bg-background text-muted-foreground hover:text-foreground absolute right-4 bottom-3 flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs shadow-sm"
-      onclick={scrollToBottom}
-    >
-      <ArrowDownIcon class="size-4" aria-hidden="true" /> Jump to latest
-    </button>
+  {#if whole || (!stuck && total > height)}
+    <div class="absolute right-4 bottom-3 flex items-center gap-2">
+      {#if whole}
+        <div
+          class="bg-background text-muted-foreground flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs shadow-sm"
+        >
+          <span role="status">
+            Loading the whole chat…{whole.done === null ? '' : ` ${Math.round(whole.done * 100)}%`}
+          </span>
+          <button
+            type="button"
+            class="text-foreground font-medium underline-offset-2 hover:underline"
+            title="Keeps what is loaded so far"
+            onclick={onStopWhole}
+          >
+            Stop
+          </button>
+        </div>
+      {:else if hasMore && onLoadWhole && wholeOffered}
+        <ActionTooltip label={wholeHint} side="top">
+          {#snippet children({ props })}
+            <button
+              {...props}
+              type="button"
+              class="bg-background text-muted-foreground hover:text-foreground flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs shadow-sm"
+              onclick={onLoadWhole}
+            >
+              <HistoryIcon class="size-4" aria-hidden="true" /> Load whole chat{historyBytes !==
+                null && historyBytes >= BIG_HISTORY_BYTES
+                ? ` (${historySize})`
+                : ''}
+            </button>
+          {/snippet}
+        </ActionTooltip>
+      {/if}
+      {#if !stuck && total > height}
+        <button
+          type="button"
+          class="bg-background text-muted-foreground hover:text-foreground flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs shadow-sm"
+          onclick={scrollToBottom}
+        >
+          <ArrowDownIcon class="size-4" aria-hidden="true" /> Jump to latest
+        </button>
+      {/if}
+    </div>
   {/if}
 </div>

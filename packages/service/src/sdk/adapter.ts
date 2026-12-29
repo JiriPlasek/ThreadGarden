@@ -28,6 +28,7 @@ import type {
 } from '@threadgarden/protocol';
 import type { ExternalSession } from '../external/poller.js';
 import type { ThreadgardenContext } from '../chat/tg-tools.js';
+import type { EarlierPart } from './history-reads.js';
 
 export type {
   AccountInfo,
@@ -273,6 +274,16 @@ export interface AgentAdapter {
   /** Codex only: a freshly read history fingerprint, to compare with an idle checkpoint. */
   historyRevision?(id: string): Promise<HistoryRevision | undefined>;
   getSessionMessages(id: string, o?: PageOptions & HistoryOptions): Promise<SessionMessage[]>;
+  /**
+   * The part of a chat before the message `before` (an SDK uuid), which
+   * `getSessionMessages` leaves out: from before a compaction, or beyond what is
+   * kept of a very long chat. Undefined when the chat has no such message. Claude only.
+   */
+  getEarlierMessages?(
+    id: string,
+    before: string,
+    o?: HistoryOptions,
+  ): Promise<EarlierPart | undefined>;
   getSubagentMessages?(
     id: string,
     agentId: string,

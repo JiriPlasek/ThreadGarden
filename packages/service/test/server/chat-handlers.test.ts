@@ -17,7 +17,6 @@ import type { PermissionUpdate, SessionMessage } from '../../src/sdk/adapter.js'
 import type { ExternalSession } from '../../src/external/poller.js';
 import { RESUME_VERIFIED_MS } from '../../src/chat/session-host.js';
 import { markPartial } from '../../src/sdk/history-reads.js';
-import { PARTIAL_NOTE } from '../../src/server/handlers/chat.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import {
@@ -1977,19 +1976,83 @@ describe('chat handlers', () => {
     expect(await code('chat.send', { sessionId: 'h1', text: 'x' })).toBe('API_KEY_REQUIRED');
   });
 
-  it('says so when only the recent part of a very long chat is shown', async () => {
-    const adapter = new FakeAdapter();
-    addHistory(adapter, 'long', 2);
-    const read = adapter.getSessionMessages.bind(adapter);
-    vi.spyOn(adapter, 'getSessionMessages').mockImplementation(async (...args) => {
-      const messages = await read(...args);
-      markPartial(messages);
-      return messages;
+  describe('before what the SDK answers with', () => {
+    /** Turns `from` to `to` of the chat, as `addHistory` names them. */
+    const turns = (id: string, from: number, to: number): SessionMessage[] => {
+      const all = new FakeAdapter();
+      addHistory(all, id, to + 1);
+      return all.sessions.get(id)!.messages.slice(from * 2);
+    };
+    /** Turn 4 on is what the SDK gives; 2-3 and 0-1 are the parts before. */
+    const long = () => {
+      const adapter = new FakeAdapter();
+      addHistory(adapter, 'long', 6);
+      adapter.sessions.get('long')!.messages.splice(0, 8);
+      const parts = new Map([
+        ['long-u4', { messages: turns('long', 2, 3), more: true, leftBytes: 500 }],
+        ['long-u2', { messages: turns('long', 0, 1), more: false, leftBytes: 0 }],
+      ]);
+      const read = adapter.getSessionMessages.bind(adapter);
+      vi.spyOn(adapter, 'getSessionMessages').mockImplementation(async (...args) => {
+        const messages = await read(...args);
+        markPartial(messages);
+        return messages;
+      });
+      const earlier = vi.fn(async (_id: string, before: string) => parts.get(before));
+      return { adapter: Object.assign(adapter, { getEarlierMessages: earlier }), earlier };
+    };
+    type Page = { items: ChatItem[]; hasMore: boolean; leftBytes?: number };
+    const before = (beforeItemId: string, limit = 3) =>
+      ok<Page>('chat.older', { sessionId: 'long', beforeItemId, limit });
+
+    it('chat.older goes on through every earlier part to the first message', async () => {
+      const { adapter, earlier } = long();
+      await start(adapter);
+      const opened = await ok<Opened>('chat.open', { sessionId: 'long', tail: 50 });
+      expect(ids(opened.items)[0]).toBe('long-u4');
+      expect(opened.hasMore).toBe(true);
+      const seen: string[] = [];
+      let first = 'long-u4';
+      for (let more = true; more;) {
+        const page = await before(first);
+        seen.unshift(...ids(page.items));
+        first = page.items[0]!.id;
+        more = page.hasMore;
+      }
+      expect(seen).toEqual(
+        [0, 1, 2, 3].flatMap((n) => [`long-u${n}`, `long-a${n}`, `turn-end:long-a${n}`]),
+      );
+      expect(earlier).toHaveBeenCalledTimes(2); // a part is read once for all its pages
     });
-    await start(adapter);
-    const { items } = await ok<Opened>('chat.open', { sessionId: 'long', tail: 50 });
-    expect(items[0]).toMatchObject({ kind: 'system', level: 'info', text: PARTIAL_NOTE });
-    expect(items.filter((i) => i.kind === 'system')).toHaveLength(1);
+
+    it('reads the part again when it is no longer held', async () => {
+      const { adapter, earlier } = long();
+      earlier.mockImplementation(async (_id, uuid) =>
+        uuid === 'long-a3' || uuid === 'long-u3'
+          ? { messages: turns('long', 2, 2), more: true, leftBytes: 500 }
+          : undefined,
+      );
+      await start(adapter);
+      const page = await before('turn-end:long-a3', 2);
+      expect(ids(page.items)).toEqual(['long-a2', 'turn-end:long-a2']);
+      expect(page).toMatchObject({ hasMore: true, leftBytes: 500 });
+      expect(await code('chat.older', { sessionId: 'long', beforeItemId: 'nope', limit: 3 })).toBe(
+        'NOT_FOUND',
+      );
+    });
+
+    it('offers nothing more for a chat the SDK gives whole', async () => {
+      const { adapter, earlier } = long();
+      addHistory(adapter, 'short', 1);
+      vi.mocked(adapter.getSessionMessages).mockRestore();
+      await start(adapter);
+      const opened = await ok<Opened>('chat.open', { sessionId: 'short', tail: 50 });
+      expect(opened.hasMore).toBe(false);
+      expect(
+        await ok('chat.older', { sessionId: 'short', beforeItemId: 'short-u0', limit: 3 }),
+      ).toEqual({ items: [], hasMore: false });
+      expect(earlier).not.toHaveBeenCalled();
+    });
   });
 
   it('bounds the history cache by size', async () => {
