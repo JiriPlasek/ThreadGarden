@@ -6,6 +6,8 @@
 
 <p align="center">One window for all your <a href="https://code.claude.com/docs">Claude Code</a> and <a href="https://github.com/openai/codex">Codex</a> chats.</p>
 
+<p align="center"><a href="https://threadgarden.jiriplasek.dev">Website and downloads</a></p>
+
 If you work with coding agents all day, you know the mess: a dozen terminals, each with an agent in it, and no idea which one finished, which one is stuck on a permission prompt, and which one you forgot about on Tuesday.
 
 Threadgarden puts them in one place. Every chat you've ever had is there, sorted by project. New ones run in tabs. When an agent needs you, the app tells you. Close the window and the agents keep working. And if you have a second computer gathering dust, it can run them there instead.
