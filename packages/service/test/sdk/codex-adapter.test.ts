@@ -2648,6 +2648,36 @@ describe('Codex provider', () => {
     expect(c.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
   });
 
+  it('does not reapply the previous model’s effort after a paused model change', async () => {
+    const h = harness();
+    const id = 'codex-00000000-0000-4000-8000-000000000002';
+    h.codex.store.save({
+      id,
+      threadId: 'thread-123',
+      cwd: dir,
+      home: dir,
+      createdAt: 1,
+      updatedAt: 1,
+      model: 'codex:deep',
+      effort: 'xhigh',
+    });
+    const session = LiveSession.resume(id, dir, {
+      adapter: h.adapter,
+      registry: new MemoryRegistry(),
+      model: 'codex:test-model',
+      env: {},
+      claudePath: '',
+      now: Date.now,
+      emit: () => {},
+      onError: () => {},
+    });
+    sessions.push(session);
+    session.send({ text: 'Continue' });
+    const c = await h.running();
+    expect(c.calls.find((call) => call.method === 'turn/start')?.params.effort).toBeUndefined();
+    expect(h.codex.store.read(id)?.effort).toBeUndefined();
+  });
+
   it('resumes the saved Codex thread with the saved model and permission policy after restart', async () => {
     const h = harness();
     const session = h.create('bypassPermissions');

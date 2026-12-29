@@ -16,16 +16,18 @@ export function modelChoices(chat: ChatState, codex: boolean) {
    * The model shown: the chat's own, else (none named, or Claude's `default`)
    * its runtime's default row; an older service's `default` row matches as is.
    */
-  const shownModel =
-    header.model && header.model !== LEGACY_DEFAULT
-      ? header.model
-      : (ownModels.find((m) => m.isDefault)?.value ?? header.model);
+  const selected =
+    header.model && header.model !== LEGACY_DEFAULT && header.model !== 'codex:default'
+      ? (ownModels.find((m) => m.value === header.model) ??
+        ownModels.find((m) => m.resolvedModel === header.model))
+      : (ownModels.find((m) => m.isDefault) ?? ownModels.find((m) => m.value === header.model));
+  const shownModel = selected?.value ?? header.model;
   const modelOptions = withCurrent(
     ownModels.map((m) => ({ value: m.value, label: m.displayName || m.value })),
     shownModel,
   ).map((option) => ({ ...option, label: modelLabel(option.label) }));
   const effortOptions = withCurrent(
-    (ownModels.find((m) => m.value === shownModel)?.supportedEffortLevels ?? []).map((e) => ({
+    (selected?.supportedEffortLevels ?? []).map((e) => ({
       value: e,
       label: e,
     })),
@@ -40,5 +42,5 @@ export function modelChoices(chat: ChatState, codex: boolean) {
         : header.effortState === 'default'
           ? 'Default effort'
           : 'Effort (unreported)';
-  return { shownModel, modelOptions, effortOptions, noEffortLabel };
+  return { shownModel, modelOptions, effortOptions, noEffortLabel, knownModel: !!selected };
 }

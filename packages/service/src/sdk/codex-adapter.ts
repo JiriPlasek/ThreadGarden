@@ -2013,7 +2013,10 @@ export class CodexAdapter {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    if (options.model !== undefined) record.model = options.model;
+    if (options.model !== undefined && options.model !== record.model) {
+      if (options.model !== 'codex:default') delete record.effort;
+      record.model = options.model;
+    }
     if (options.effort !== undefined) record.effort = options.effort;
     if (options.permissionMode !== undefined) {
       record.permissionMode = options.permissionMode;

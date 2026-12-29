@@ -738,6 +738,13 @@ export class LiveSession {
     return { ...this.chosen };
   }
 
+  setPausedChoices({ model, effort }: Pick<SessionChoices, 'model' | 'effort'>): void {
+    if (this.live) throw new Error('Cannot replace choices on a running chat');
+    if (model) this.chosen.model = model;
+    if (effort) this.chosen.effort = effort;
+    else delete this.chosen.effort;
+  }
+
   /** The store a chat moved here lives in; undefined for a local chat. */
   get sessionStore(): SessionStore | undefined {
     return this.deps.sessionStore;
