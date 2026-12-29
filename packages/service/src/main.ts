@@ -40,6 +40,7 @@ import {
   PROTOCOL_VERSION,
   UPDATE_CAPABILITY,
   MACHINE_HISTORY_CAPABILITY,
+  MEMORY_LIMIT_CAPABILITY,
   MACHINE_STATS_CAPABILITY,
   draftWithReturned,
   CONTINUATION_ERRORS,
@@ -137,6 +138,8 @@ import { registerMachineStatsHandlers } from './server/handlers/machine-stats.js
 import { HISTORY_INTERVAL_MS, MachineHistoryRecorder } from './machine/history.js';
 import { MachineStatsSampler, type StatsSources } from './machine/stats.js';
 import { readDistro } from './machine/distro.js';
+import { findMemoryLimiter, type MemoryLimiter } from './machine/memory-limit.js';
+import { registerMemoryLimitHandlers } from './server/handlers/memory-limit.js';
 import { registerUpdateHandlers } from './server/handlers/update.js';
 import { registerUsageHandlers } from './server/handlers/usage.js';
 import { LatestRelease, type Fetch } from './update/github.js';
@@ -318,6 +321,11 @@ export type StartOptions = {
   headless?: boolean;
   /** The platform `hello` reports and capabilities follow. Default `process.platform` (tests replace it). */
   platform?: NodeJS.Platform;
+  /**
+   * Headless Linux only: the limit on this service's memory; null: none can be set. Default:
+   * its systemd unit's (`findMemoryLimiter`), when it runs as one.
+   */
+  memoryLimiter?: MemoryLimiter | null;
   /** Headless Linux only: `systemctl poweroff`, or Windows' `shutdown.exe` in WSL. */
   poweroff?: () => Promise<void>;
   /**
@@ -517,6 +525,12 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   const canUpdate = (): boolean => headless && updater.supported();
   /** The Linux distribution, read once at start (only on Linux). */
   const distro = platform === 'linux' ? await readDistro() : undefined;
+  const memoryLimiter =
+    headless && platform === 'linux'
+      ? opts.memoryLimiter === undefined
+        ? await findMemoryLimiter()
+        : opts.memoryLimiter
+      : null;
   /** This machine's identity; it lives in the database, so there is none without one. */
   const machineOf = (d: Db): MachineInfo => {
     const { id, name } = loadMachineIdentity(d, os.hostname());
@@ -562,6 +576,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             ...(canUpdate() ? [UPDATE_CAPABILITY] : []),
             MACHINE_STATS_CAPABILITY,
             ...(record ? [MACHINE_HISTORY_CAPABILITY] : []),
+            ...(memoryLimiter ? [MEMORY_LIMIT_CAPABILITY] : []),
           ]
         : [
             ...CAPABILITIES,
@@ -611,6 +626,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     ...load,
   });
   registerMachineStatsHandlers(router, { sampler: statsSampler });
+  if (memoryLimiter) registerMemoryLimitHandlers(router, memoryLimiter);
   router.register('hello', async (p, ctx) => {
     // A device socket may want only some events (the phone's alert links).
     ctx.setEvents?.(p.events);

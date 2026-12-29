@@ -3224,6 +3224,17 @@ behind the `machine-history` capability, which a service without its database
 doesn't have. The timer holds no process open, and neither the idle exit nor the
 idle shutdown counts it as activity.
 
+**Memory limit.** On Linux the headless service and the agents it runs share one
+limit, `MemoryMax` of its systemd unit (75 % in `packaging/headless`). Settings →
+Machines → Memory changes it: `machine.memoryLimit` and `machine.setMemoryLimit`,
+behind the `memory-limit` capability (`machine/memory-limit.ts`). systemd alone
+keeps the value: `systemctl --user set-property` applies it at once and writes a
+drop-in that updates leave alone, and the service reads `memory.max` of its own
+cgroup, so a limit set in a terminal shows too. A limit under 2 GB, or under 1.1
+times what the programs use now, is refused, since Linux would end agents to get
+below it. The capability is missing when the service does not run as its unit, or
+when the unit has no `memory.max` (cgroup v1, as in some WSL installs).
+
 ### The Machines window
 
 `components/machines/MachinesWindow.svelte` shows one machine's RAM and CPU over

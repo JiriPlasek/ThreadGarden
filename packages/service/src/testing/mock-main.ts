@@ -198,7 +198,7 @@ import { startService, type ServiceHandle } from '../main.js';
 import type { McpConfig } from '../mcp/config.js';
 import type { McpProjectFiles } from '../mcp/project-files.js';
 import { CREATE_IN_KEY } from '../projects/maker.js';
-import { mockDay, mockLoad, type MockMachine } from './mock-load.js';
+import { mockDay, mockLoad, mockMemoryLimiter, type MockMachine } from './mock-load.js';
 import { mockKillTree, mockPty } from './mock-pty.js';
 import { MOCK_DIR_PREFIX, makeOwnedDir, removeOwnedDir, sweepOwnedDirs } from './owned-temp.js';
 import { startFakeTasmota, type FakeDevice, type FakeTasmota } from './fake-tasmota.js';
@@ -2477,6 +2477,7 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
       poweroff: mockPoweroff,
       // The mock worker models the Linux power-capable worker on every test host.
       platform: remote ? 'linux' : process.platform,
+      memoryLimiter: mockMemoryLimiter(load),
       // Never detected: a mock run inside WSL is not a Windows worker.
       host: null,
       filesTrash: { platform: 'linux', home: mockHome },

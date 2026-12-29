@@ -282,7 +282,7 @@ export const sectionHeader = (page: Page, kind: string): Promise<Locator> =>
 export const openMachine = async (
   settings: Locator,
   name: string,
-  tab?: 'Connection' | 'Power' | 'Updates' | 'Chats' | 'Phone',
+  tab?: 'Connection' | 'Power' | 'Memory' | 'Updates' | 'Chats' | 'Phone',
 ): Promise<Locator> => {
   const option = settings
     .getByRole('listbox', { name: 'Machines' })

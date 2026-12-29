@@ -6,7 +6,7 @@ import {
   REMOTE_MOCK_PORT,
   REMOTE_PAIRING_CODE,
 } from './env';
-import { markAllSeen, openApp, openMachine, resetTabs, serviceCall } from './helpers';
+import { markAllSeen, openApp, openMachine, pairUbuntu, resetTabs, serviceCall } from './helpers';
 
 /**
  * Power control (plan 4) end to end: This PC pairs with the headless mock
@@ -118,4 +118,32 @@ test('set up power control against a fake switch: the ⏻ button and the plug’
   await expect(page.getByRole('menuitem', { name: 'Shut down now' })).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Turn on' })).toHaveCount(0);
   await page.keyboard.press('Escape');
+});
+
+test('the memory limit of a Linux machine changes in Settings and is still so when reopened', async ({
+  page,
+}) => {
+  await openApp(page);
+  await pairUbuntu(page);
+  const places = page.getByRole('navigation', { name: 'Places' });
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const open = async () => {
+    await places.getByRole('button', { name: 'Settings' }).click();
+    await settings.getByRole('tab', { name: 'Machines' }).click();
+    const detail = await openMachine(settings, MACHINE, 'Memory');
+    return detail.getByLabel('Most memory Threadgarden may use');
+  };
+
+  const limit = await open();
+  await expect(limit).toHaveValue('75');
+  await limit.selectOption('50');
+  await expect(limit).toBeEnabled();
+  await expect(limit).toHaveValue('50');
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+
+  const again = await open();
+  await expect(again).toHaveValue('50');
+  await again.selectOption('75');
+  await expect(again).toHaveValue('75');
 });

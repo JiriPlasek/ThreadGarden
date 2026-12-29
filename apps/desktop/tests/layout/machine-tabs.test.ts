@@ -1,4 +1,8 @@
-import { AUTO_RESUME_CAPABILITY, POWER_CAPABILITY } from '@threadgarden/protocol';
+import {
+  AUTO_RESUME_CAPABILITY,
+  MEMORY_LIMIT_CAPABILITY,
+  POWER_CAPABILITY,
+} from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { hasPowerControl, tabsFor } from '../../src/lib/components/machines/tabs';
 import type { MachineEntry } from '../../src/lib/state/machines.svelte';
@@ -32,6 +36,11 @@ describe('tabsFor', () => {
   it('a Linux machine with power has all four', () => {
     const m = entry({ caps: ['remote', POWER_CAPABILITY, AUTO_RESUME_CAPABILITY] });
     expect(tabsFor(m, desktop(true))).toEqual(['connection', 'power', 'updates', 'chats']);
+  });
+
+  it('a machine whose memory limit can be changed has Memory', () => {
+    const m = entry({ caps: ['remote', POWER_CAPABILITY, MEMORY_LIMIT_CAPABILITY] });
+    expect(tabsFor(m, desktop(true))).toEqual(['connection', 'power', 'memory', 'updates']);
   });
 
   it('a Windows machine without power has no Power tab', () => {

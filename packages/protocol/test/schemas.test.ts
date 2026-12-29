@@ -207,6 +207,8 @@ describe('protocol schemas', () => {
       'machine.rename',
       'machine.stats',
       'machine.history',
+      'machine.memoryLimit',
+      'machine.setMemoryLimit',
       'pairing.create',
       'devices.list',
       'devices.revoke',

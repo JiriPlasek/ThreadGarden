@@ -100,6 +100,7 @@ import {
 import { ChatTaskSchema } from './tasks.js';
 import { MachineHistorySchema } from './machine-history.js';
 import { MachineStatsSchema } from './machine-stats.js';
+import { MemoryLimitSchema } from './memory-limit.js';
 import { RegenerateTitleResultSchema } from './titles.js';
 import { TimelineBlockSchema } from './timeline.js';
 import { UpdateStartResultSchema, UpdateStatusSchema } from './update.js';
@@ -180,6 +181,13 @@ export const methods = {
   'machine.stats': def(empty, MachineStatsSchema),
   /** `machine-history` capability: the usage this machine recorded over its last 24 hours. */
   'machine.history': def(empty, MachineHistorySchema),
+  /** `memory-limit` capability: how much memory the service and its agents may use together. */
+  'machine.memoryLimit': def(empty, MemoryLimitSchema),
+  /** `memory-limit` capability: changes it, at once and for good; null takes the limit away. */
+  'machine.setMemoryLimit': def(
+    z.object({ percent: z.number().int().min(1).max(100).nullable() }),
+    MemoryLimitSchema,
+  ),
   'machine.rename': def(z.object({ name: z.string().trim().min(1).max(40) }), MachineInfoSchema),
   /** v1.4, local only: a one-time code (`XXXX-XXXX-XXXX`, 5 minutes) that pairs one device. */
   'pairing.create': def(empty, z.object({ code: z.string(), expiresAt: z.number() })),
