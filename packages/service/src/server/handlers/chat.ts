@@ -76,6 +76,11 @@ import type { ClaudeFound, ClaudeProblem } from '../../sdk/claude-path.js';
 import { ServiceError, type Router } from '../router.js';
 import { isCodexModel, isCodexSession } from '../../sdk/providers.js';
 import { CLAUDE_EFFORT_LEVELS } from '../../sdk/adapter.js';
+import { isPartial } from '../../sdk/history-reads.js';
+
+/** Shown above a chat whose history is too large to load whole (`isPartial`). */
+export const PARTIAL_NOTE =
+  'This chat is very long, so only its recent part is shown. Nothing was deleted.';
 
 /** Permission modes Threadgarden offers; each runtime validates its own subset. */
 export { PERMISSION_MODES } from '@threadgarden/protocol';
@@ -553,6 +558,13 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     for (const m of messages) for (const item of normalizer.push(m).items) byId.set(item.id, item);
     for (const item of normalizer.finish().items) byId.set(item.id, item);
     const items = [...byId.values()];
+    if (isPartial(messages))
+      items.unshift({
+        kind: 'system',
+        id: `${sessionId}-partial`,
+        level: 'info',
+        text: PARTIAL_NOTE,
+      });
     const lastReply = normalizer.lastReply();
     const observations = observe ? normalizer.activityTimes() : undefined;
     forget(sessionId);

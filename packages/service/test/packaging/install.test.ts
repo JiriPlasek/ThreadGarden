@@ -121,6 +121,9 @@ describe.skipIf(process.platform === 'win32' || isRoot)('headless install.sh', (
     const unit = await readFile(join(home, '.config/systemd/user/threadgarden.service'), 'utf8');
     expect(unit).toContain('serve --headless');
     expect(unit).not.toContain('network-online');
+    // The service must neither take the machine down nor stay down.
+    expect(unit).toMatch(/^MemoryMax=\d+%$/m);
+    expect(unit).toMatch(/^Restart=on-failure$/m);
     expect(stdout).toContain('systemctl --user enable threadgarden');
     expect(stdout).toContain('threadgarden pair');
     expect(stdout).toContain('systemctl --user edit threadgarden');

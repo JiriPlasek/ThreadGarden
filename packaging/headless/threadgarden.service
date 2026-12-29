@@ -4,7 +4,17 @@ Description=Threadgarden headless service
 [Service]
 ExecStart=%h/.local/share/threadgarden-headless/current/bin/threadgarden serve --headless
 Restart=on-failure
+# A service that keeps failing is tried less and less often, up to once a minute
+# (systemd 254 and newer; older ones ignore the two lines and keep to 5 seconds).
 RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60
+# The service and the agents it runs never take the whole machine down: past this
+# the kernel ends the largest process in here, not the desktop or sshd. An agent's
+# runaway build then dies alone; the service itself is started again.
+MemoryMax=75%
+MemorySwapMax=1G
+OOMPolicy=continue
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]
