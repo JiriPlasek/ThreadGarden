@@ -12,6 +12,7 @@ import type {
   StartOptions,
   ModelInfo,
 } from './adapter.js';
+import type { EarlierPart } from './history-reads.js';
 import { CodexAdapter } from './codex-adapter.js';
 import { CodexNotFoundError, findCodex } from './codex-client.js';
 import { isCodexModel, isCodexSession } from './providers.js';
@@ -179,6 +180,14 @@ export class MultiAdapter implements AgentAdapter {
       options?.offset ?? 0,
       options?.limit === undefined ? undefined : (options.offset ?? 0) + options.limit,
     );
+  }
+  async getEarlierMessages(
+    id: string,
+    before: string,
+    options?: HistoryOptions,
+  ): Promise<EarlierPart | undefined> {
+    // Codex answers with its whole history: nothing is left out of it.
+    return isCodexSession(id) ? undefined : this.claude.getEarlierMessages?.(id, before, options);
   }
   async forkSession(
     id: string,

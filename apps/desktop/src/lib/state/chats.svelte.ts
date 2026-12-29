@@ -35,6 +35,9 @@ import { ShellOutput } from './shell-output';
 
 export const OPEN_TAIL = 200;
 export const OLDER_PAGE = 200;
+/** "Load whole chat": items per request, and how many are gathered before the list shows them. */
+export const WHOLE_PAGE = 1000;
+const WHOLE_SHOWN_AT = 5000;
 
 type ChatEvent = ChatItemsEvent | ChatStatusEvent | ChatTasksEvent;
 export type ModelInfo = Result<'chat.models'>[number];
@@ -237,6 +240,11 @@ export class ChatState {
   resyncing = false;
   loadingOlder = $state(false);
   olderRequest: Promise<void> | null = null;
+  /** The size of the saved history on disk; null from an older service. */
+  historyBytes = $state<number | null>(null);
+  /** "Load whole chat" is under way: the part of the history read so far (0 to 1), once known. */
+  whole = $state.raw<{ done: number | null } | null>(null);
+  wholeStopped = false;
   error = $state<string | null>(null);
   /** `chat.models` for this chat; null until loaded. */
   models = $state.raw<ModelInfo[] | null>(null);
@@ -579,6 +587,7 @@ export class ChatsState {
       chat.status = r.summary.status;
       chat.waitingFor = r.summary.waitingFor;
       chat.hasMore = r.hasMore;
+      chat.historyBytes = r.historyBytes ?? null;
       // An older service has no task tracking: no tasks.
       chat.tasks = Array.isArray(r.tasks) ? r.tasks : [];
       chat.promptSuggestion =
@@ -710,13 +719,97 @@ export class ChatsState {
           beforeItemId: first.id,
           limit: OLDER_PAGE,
         });
-        if (this.byId.get(sessionId) !== chat) return;
-        const known = new Set(chat.items.map((i) => i.id));
-        chat.items = [...r.items.filter((i) => !known.has(i.id)), ...chat.items];
+        if (!this.startsAt(sessionId, chat, first.id)) return;
+        this.prepend(chat, r.items);
         chat.hasMore = r.hasMore;
       } catch (err) {
         chat.error = err instanceof Error ? err.message : String(err);
       } finally {
+        chat.loadingOlder = false;
+        chat.olderRequest = null;
+      }
+    });
+    return chat.olderRequest;
+  };
+
+  /** The chat is still held and starts where it did: a reload meanwhile gave it a new start. */
+  private startsAt = (sessionId: string, chat: ChatState, firstId: string): boolean =>
+    this.byId.get(sessionId) === chat && chat.items[0]?.id === firstId;
+
+  private prepend = (chat: ChatState, older: ChatItem[]): void => {
+    const known = new Set(chat.items.map((i) => i.id));
+    chat.items = [...older.filter((i) => !known.has(i.id)), ...chat.items];
+  };
+
+  /**
+   * Loads everything before what is shown, to the chat's first message. What was
+   * read is kept when it is stopped (`stopWhole`) or fails.
+   */
+  loadWhole = async (sessionId: string): Promise<void> => {
+    const peer = this.byId.get(sessionId)?.peer;
+    await Promise.all([
+      this.loadNativeWhole(sessionId),
+      peer ? this.loadNativeWhole(peer.sessionId) : undefined,
+    ]);
+  };
+
+  stopWhole = (sessionId: string): void => {
+    const chat = this.byId.get(sessionId);
+    for (const c of [chat, chat?.peer]) if (c?.whole) c.wholeStopped = true;
+  };
+
+  private loadNativeWhole = async (sessionId: string): Promise<void> => {
+    const chat = this.byId.get(sessionId);
+    const api = this.api;
+    if (!api || !chat || chat.whole) return;
+    chat.wholeStopped = false;
+    chat.whole = { done: null };
+    await chat.olderRequest;
+    let first = chat.items[0]?.id;
+    if (first === undefined || !chat.hasMore || !this.startsAt(sessionId, chat, first)) {
+      chat.whole = null;
+      return;
+    }
+    // Scrolling and composer recall wait for this instead of asking for pages of their own.
+    chat.loadingOlder = true;
+    chat.olderRequest = Promise.resolve().then(async () => {
+      let pages: ChatItem[][] = [];
+      let gathered = 0;
+      let hasMore = true;
+      /** Shows what was gathered; false when the chat was reloaded meanwhile. */
+      const show = (): boolean => {
+        if (first === undefined || !this.startsAt(sessionId, chat, first)) return false;
+        this.prepend(chat, pages.reverse().flat());
+        chat.hasMore = hasMore;
+        first = chat.items[0]?.id;
+        pages = [];
+        gathered = 0;
+        return true;
+      };
+      let before = first;
+      try {
+        while (hasMore && !chat.wholeStopped && before !== undefined) {
+          const r = await api.request('chat.older', {
+            sessionId,
+            beforeItemId: before,
+            limit: WHOLE_PAGE,
+          });
+          if (first === undefined || !this.startsAt(sessionId, chat, first)) return;
+          hasMore = r.hasMore && r.items.length > 0;
+          pages.push(r.items);
+          gathered += r.items.length;
+          before = r.items[0]?.id ?? before;
+          if (r.leftBytes !== undefined && chat.historyBytes)
+            chat.whole = { done: Math.min(1, Math.max(0, 1 - r.leftBytes / chat.historyBytes)) };
+          if (gathered >= WHOLE_SHOWN_AT && !show()) return;
+        }
+        show();
+      } catch (err) {
+        show();
+        if (this.byId.get(sessionId) === chat)
+          chat.error = err instanceof Error ? err.message : String(err);
+      } finally {
+        chat.whole = null;
         chat.loadingOlder = false;
         chat.olderRequest = null;
       }

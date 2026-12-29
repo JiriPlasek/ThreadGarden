@@ -2409,6 +2409,30 @@ export const startMockService = async (o: MockOptions = {}): Promise<MockService
     }
     adapter.sessions.set(id, s);
   }
+  // The long chat goes on before what the SDK gives of it: parts of 1,000 short turns.
+  const long = adapter.sessions.get('session-big');
+  if (long) {
+    long.info.fileSize = Math.round(1.1 * 1024 ** 3);
+    adapter.earlier.set(
+      'session-big',
+      [0, 1, 2].map((part) =>
+        Array.from({ length: 2000 }, (_, i) => {
+          const n = part * 1000 + (i >> 1) + 1;
+          const asks = i % 2 === 0;
+          return {
+            type: asks ? 'user' : 'assistant',
+            uuid: `big-${asks ? 'q' : 'a'}${n}`,
+            session_id: 'session-big',
+            parent_tool_use_id: null,
+            timestamp: new Date(long.info.createdAt! - (3001 - n) * 60_000).toISOString(),
+            message: asks
+              ? { role: 'user', content: `Earlier question ${n}` }
+              : { role: 'assistant', content: [{ type: 'text', text: `Earlier answer ${n}` }] },
+          } as unknown as SessionMessage;
+        }),
+      ),
+    );
+  }
   const iconDirs = remote || phone ? new Map<string, string>() : await writeMockIcons(root);
 
   // One "external" Claude Code session (This PC's mock only), so the UI's
