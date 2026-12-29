@@ -998,6 +998,11 @@ journalctl --user -u threadgarden -e    # why it failed to start or crashed
 tail -n 50 ~/.local/share/threadgarden/logs/service.log   # the service's own log
 ```
 
+- The service and the agents it runs may use up to 75% of the machine's memory
+  together (`MemoryMax` in the unit). Past that, Linux ends the largest process
+  among them, not your desktop or SSH; if that is the service, it starts again
+  by itself. To change the limit:
+  `systemctl --user set-property threadgarden.service MemoryMax=8G`.
 - `threadgarden: command not found`: `~/.local/bin` is not on your `PATH`
   yet; log out and in again, or run `~/.local/bin/threadgarden`.
 - `Threadgarden is not running.`: start it with

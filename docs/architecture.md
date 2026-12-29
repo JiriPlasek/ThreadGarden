@@ -807,6 +807,19 @@ transcripts and what a compaction left behind: the SDK reads those too, in the
 background (*Tokens of every reply* under Analytics), and Threadgarden itself
 looks only at the sizes and times of the subagents' files.
 
+**Very long histories.** The SDK parses a whole transcript at once, which takes
+several times its size in memory, and a long-running chat's transcript can pass
+1 GB. `RealAdapter.getSessionMessages` (`src/sdk/history-reads.ts`) keeps that
+bounded: callers asking for the same state of a chat share one read; reads run
+together only while their files total at most 128 MB, a larger one runs alone;
+and a transcript of 64 MB or more is streamed through the SDK's
+`importSessionToStore`, keeping only its newest 32 to 64 million characters.
+Such a chat starts with a line saying that only its recent part is shown, and
+search and the message counts of Analytics cover that part. Its tokens are still
+counted from the whole transcript. Measured on Windows on 2026-12-29 with two
+1 GB chats, indexed at start while three clients opened both: 683 MB at the
+highest and 131 MB afterwards; before, over 4.6 GB within 8 seconds.
+
 **Watcher.** The service watches `<config>/projects` recursively for
 file-system events and maps event names of the form
 `<project>/<session-id>.jsonl` to session ids (debounced 500 ms); it never
@@ -3759,7 +3772,7 @@ temporary data dir, `~/.claude` only read): 77 s with one read per session
 (512 SDK reads), against 108 s for the paged version (718 SDK reads). The
 peak memory stayed about the same (558 MB vs 552 MB): it is set by the SDK
 holding the largest transcript fully parsed, which one read per session
-cannot avoid. Threadgarden's own chats are not re-indexed while a turn streams; they
+cannot avoid (since 0.22.1 one of 64 MB or more is not: *Very long histories*). Threadgarden's own chats are not re-indexed while a turn streams; they
 are indexed once the turn ends. App launch times (§8: 800 ms warm, 2 s cold) are not
 measured automatically; the release checklist covers them by hand.
 

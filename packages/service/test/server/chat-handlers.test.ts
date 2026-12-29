@@ -16,6 +16,8 @@ import { startService, type ServiceHandle, type StartOptions } from '../../src/m
 import type { PermissionUpdate, SessionMessage } from '../../src/sdk/adapter.js';
 import type { ExternalSession } from '../../src/external/poller.js';
 import { RESUME_VERIFIED_MS } from '../../src/chat/session-host.js';
+import { markPartial } from '../../src/sdk/history-reads.js';
+import { PARTIAL_NOTE } from '../../src/server/handlers/chat.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { Normalizer } from '../../src/chat/normalize.js';
 import {
@@ -1973,6 +1975,21 @@ describe('chat handlers', () => {
     expect(adapter.lastSession().options.env?.ANTHROPIC_API_KEY).toBe('sk-ant-test');
     await ok('auth.setApiKey', { key: null });
     expect(await code('chat.send', { sessionId: 'h1', text: 'x' })).toBe('API_KEY_REQUIRED');
+  });
+
+  it('says so when only the recent part of a very long chat is shown', async () => {
+    const adapter = new FakeAdapter();
+    addHistory(adapter, 'long', 2);
+    const read = adapter.getSessionMessages.bind(adapter);
+    vi.spyOn(adapter, 'getSessionMessages').mockImplementation(async (...args) => {
+      const messages = await read(...args);
+      markPartial(messages);
+      return messages;
+    });
+    await start(adapter);
+    const { items } = await ok<Opened>('chat.open', { sessionId: 'long', tail: 50 });
+    expect(items[0]).toMatchObject({ kind: 'system', level: 'info', text: PARTIAL_NOTE });
+    expect(items.filter((i) => i.kind === 'system')).toHaveLength(1);
   });
 
   it('bounds the history cache by size', async () => {

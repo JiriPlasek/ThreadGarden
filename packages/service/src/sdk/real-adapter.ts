@@ -53,6 +53,7 @@ import type {
   StartOptions,
 } from './adapter.js';
 import { CLAUDE_EFFORT_LEVELS, OneShotError } from './adapter.js';
+import { LARGE_TRANSCRIPT_BYTES, ReadBudget, markPartial, readRecent } from './history-reads.js';
 
 /** The SDK functions the adapter uses; injectable so tests need no `claude` process. */
 export type SdkApi = {
@@ -490,7 +491,20 @@ const from = (o: HistoryOptions = {}): HistoryOptions =>
     : { sessionStore: o.sessionStore, ...(o.dir === undefined ? {} : { dir: o.dir }) };
 
 export class RealAdapter implements AgentAdapter {
-  constructor(private readonly sdk: SdkApi = realSdk) {}
+  private readonly budget: ReadBudget;
+  /** Reads under way, by chat, page and transcript state (`getSessionMessages`). */
+  private readonly reading = new Map<string, Promise<SessionMessage[]>>();
+
+  constructor(
+    private readonly sdk: SdkApi = realSdk,
+    private readonly limits: {
+      largeBytes?: number;
+      budgetBytes?: number;
+      blockChars?: number;
+    } = {},
+  ) {
+    this.budget = new ReadBudget(limits.budgetBytes);
+  }
 
   start(o: StartOptions): AgentSession {
     const input = new InputQueue();
@@ -509,8 +523,48 @@ export class RealAdapter implements AgentAdapter {
       : this.sdk.getSessionInfo(id, where);
   }
 
-  getSessionMessages(id: string, o?: PageOptions & HistoryOptions): Promise<SessionMessage[]> {
-    return this.sdk.getSessionMessages(id, paging(o));
+  /**
+   * The SDK reads and parses a whole transcript at once, which takes several
+   * times its size in memory, and a long-running chat's can pass 1 GB. So:
+   * - callers that ask for the same state of a chat share one read;
+   * - reads together stay within a budget, a large one runs alone;
+   * - of a large transcript only the recent part is kept (`readRecent`), and
+   *   the answer is marked (`isPartial`).
+   */
+  async getSessionMessages(
+    id: string,
+    o?: PageOptions & HistoryOptions,
+  ): Promise<SessionMessage[]> {
+    const options = paging(o);
+    // A chat in Threadgarden's own store has no file to ask the size of: it runs alone.
+    if (options.sessionStore)
+      return this.budget.run(Infinity, () => this.sdk.getSessionMessages(id, options));
+    const info = await this.sdk.getSessionInfo(id);
+    const size = info?.fileSize;
+    const read = (): Promise<SessionMessage[]> =>
+      this.budget.run(size ?? Infinity, () =>
+        size !== undefined && size >= (this.limits.largeBytes ?? LARGE_TRANSCRIPT_BYTES)
+          ? this.recentMessages(id, options)
+          : this.sdk.getSessionMessages(id, options),
+      );
+    if (!info || size === undefined) return read();
+    // The state is in the key: a caller that saw a newer one must not get an older read.
+    const key = [id, info.lastModified, size, options.offset, options.limit].join(':');
+    const running = this.reading.get(key);
+    if (running) return running;
+    const started = read().finally(() => this.reading.delete(key));
+    this.reading.set(key, started);
+    return started;
+  }
+
+  private async recentMessages(id: string, options: PageOptions): Promise<SessionMessage[]> {
+    const { store, dropped } = await readRecent(
+      (into) => this.sdk.importSessionToStore(id, into, { includeSubagents: false }),
+      this.limits.blockChars,
+    );
+    const messages = await this.sdk.getSessionMessages(id, { ...options, sessionStore: store });
+    if (dropped) markPartial(messages);
+    return messages;
   }
 
   getSubagentMessages(
@@ -518,7 +572,11 @@ export class RealAdapter implements AgentAdapter {
     agentId: string,
     o?: PageOptions & HistoryOptions,
   ): Promise<SessionMessage[]> {
-    return this.sdk.getSubagentMessages?.(id, agentId, paging(o)) ?? Promise.resolve([]);
+    // Its size is not known, and a long-running agent's can be large: one at a time.
+    return this.budget.run(
+      Infinity,
+      () => this.sdk.getSubagentMessages?.(id, agentId, paging(o)) ?? Promise.resolve([]),
+    );
   }
 
   listSubagents(id: string, o?: HistoryOptions): Promise<string[]> {
