@@ -4,6 +4,7 @@
  * figure must see the same one everywhere.
  */
 import { MACHINE_HISTORY_MINUTES, minuteOf, type MinuteLoad } from '@threadgarden/protocol';
+import type { MemoryLimiter } from '../machine/memory-limit.js';
 import type { StatsSources } from '../machine/stats.js';
 
 export type MockMachine = {
@@ -88,4 +89,17 @@ export const mockDay = (m: MockMachine, now: number = Date.now()): MinuteLoad[] 
     });
   }
   return day;
+};
+
+/** A memory limit that is only remembered: a mock never touches the systemd of the computer it runs on. */
+export const mockMemoryLimiter = (m: MockMachine): MemoryLimiter => {
+  let percent: number | null = 75;
+  const read = () => Promise.resolve({ percent, totalBytes: m.memoryGb * GB, usedBytes: 3.2 * GB });
+  return {
+    read,
+    set: (p) => {
+      percent = p;
+      return read();
+    },
+  };
 };

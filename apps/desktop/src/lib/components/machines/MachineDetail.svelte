@@ -1,6 +1,7 @@
 <script lang="ts">
   import AutoResumeSetting from '#lib/components/AutoResumeSetting.svelte';
   import MachineUpdate from '#lib/components/MachineUpdate.svelte';
+  import MemoryLimitSetting from '#lib/components/MemoryLimitSetting.svelte';
   import PhoneAccess from '#lib/components/PhoneAccess.svelte';
   import PowerSettings from '#lib/components/PowerSettings.svelte';
   import { machineState } from '#lib/components/layout/MachineHeading.svelte';
@@ -26,7 +27,7 @@
    * The selected machine in Settings → Machines: its name, state and exact
    * figures on top, with the way to its last day (`History`: the Machines
    * window, not on the phone), then its tabs (`tabsFor`). A paired machine has
-   * Connection, Power (the phone's own plug details on the phone), Updates
+   * Connection, Power (the phone's own plug details on the phone), Memory, Updates
    * and Chats; This PC has Phone. When the open tab isn't there for this
    * machine, its first one shows. ← and → move along the tabs.
    *
@@ -112,6 +113,8 @@
     {:else}
       <PowerSettings machine={m} />
     {/if}
+  {:else if t === 'memory'}
+    <MemoryLimitSetting machine={m} />
   {:else if t === 'updates'}
     {#if m.version}
       <p class="text-muted-foreground text-xs break-words">

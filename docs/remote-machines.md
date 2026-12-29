@@ -52,6 +52,9 @@ without deleting its data.
   bottom bar to see its last 24 hours: it keeps that record itself, also while
   Threadgarden on the desktop is closed. Drag the machines there to put them in
   your own order everywhere.
+- Threadgarden and the agents it runs may use up to 75 % of the machine's memory
+  together, so they can't make the whole PC stop responding. Change that share,
+  or take the limit away, in **Settings → Machines → the machine → Memory**.
 - Optionally, Threadgarden turns the PC on and shuts it down through a
   Tasmota smart plug on your network: see [Power control](#4-power-control).
   Without it the PC simply stays on.
@@ -1001,8 +1004,11 @@ tail -n 50 ~/.local/share/threadgarden/logs/service.log   # the service's own lo
 - The service and the agents it runs may use up to 75% of the machine's memory
   together (`MemoryMax` in the unit). Past that, Linux ends the largest process
   among them, not your desktop or SSH; if that is the service, it starts again
-  by itself. To change the limit:
-  `systemctl --user set-property threadgarden.service MemoryMax=8G`.
+  by itself. Change the limit in Settings → Machines → the machine → **Memory**,
+  or here with
+  `systemctl --user set-property threadgarden.service MemoryMax=60%`. Updates
+  keep it. No **Memory** tab means that this Linux gives user services no memory
+  limit, as in a WSL with the old cgroup layout: there is none then.
 - `threadgarden: command not found`: `~/.local/bin` is not on your `PATH`
   yet; log out and in again, or run `~/.local/bin/threadgarden`.
 - `Threadgarden is not running.`: start it with

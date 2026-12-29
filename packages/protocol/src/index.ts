@@ -14,6 +14,7 @@ export * from './analytics.js';
 export * from './machines.js';
 export * from './machine-stats.js';
 export * from './machine-history.js';
+export * from './memory-limit.js';
 export * from './power.js';
 export * from './projects.js';
 export * from './move.js';

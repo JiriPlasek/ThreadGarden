@@ -480,6 +480,9 @@ pub const REFUSED: &[&str] = &[
     // machine usage: the phone asks each machine
     "machine.stats",
     "machine.history",
+    // the memory limit is each machine's own, too
+    "machine.memoryLimit",
+    "machine.setMemoryLimit",
     // A chat's repository (`git`): the phone's own core has no chats (the phone asks the chat's machine).
     "git.status",
     "git.stage",
