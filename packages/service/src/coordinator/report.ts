@@ -12,7 +12,8 @@ export type ReportInput = {
   agent: ThreadAgent;
   outcome: 'finished' | 'failed' | 'interrupted';
   branch: string;
-  changes: NonNullable<ChatThread['changes']>;
+  /** Absent when they are not known. */
+  changes?: ChatThread['changes'];
   reply: string;
   byOwner: boolean;
 };
@@ -25,10 +26,13 @@ const oneLine = (text: string) => text.split(LINE_BREAK).join(' ');
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
-const changed = ({ files, added, removed, uncommitted }: ReportInput['changes']) =>
-  files
+const changed = (changes: ReportInput['changes']) => {
+  if (!changes) return 'not known';
+  const { files, added, removed, uncommitted } = changes;
+  return files
     ? `${count(files, 'file')}, ${count(added, 'line')} added, ${removed} removed${uncommitted ? ', some not committed' : ''}`
     : 'none';
+};
 
 const lastMessage = (reply: string) => {
   const text = reply.trim();

@@ -30,6 +30,10 @@ const split = (message: string) => {
 };
 
 describe('reportText', () => {
+  it('says so when the changes are not known', () => {
+    expect(reportText(input({ changes: undefined }))).toContain('\nChanges: not known\n');
+  });
+
   it('names the thread, its agent, outcome, branch, changes and last message', () => {
     expect(reportText(input())).toBe(
       [

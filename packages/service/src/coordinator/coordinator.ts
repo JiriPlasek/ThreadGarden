@@ -54,8 +54,6 @@ type Deps = {
 
 type Changes = NonNullable<ChatThread['changes']>;
 
-const UNKNOWN_CHANGES: Changes = { files: 0, added: 0, removed: 0, uncommitted: false };
-
 /** The states that hold one of the coordinator's places, and the statuses that lead to them. */
 const isRunning = (s: ChatThread['state'] | ChatStatus | undefined): s is 'working' | 'needsYou' =>
   s === 'working' || s === 'needsYou';
@@ -135,7 +133,7 @@ export class Coordinator {
       }
       this.deps.store.add(rows);
       const ids = new Set(rows.map((r) => r.sessionId));
-      this.deps.changed([coordinatorId, ...ids]);
+      this.tell([coordinatorId, ...ids]);
       this.fill(coordinatorId);
       return this.list(coordinatorId).filter((t) => ids.has(t.sessionId));
     };
@@ -210,11 +208,16 @@ export class Coordinator {
     const changes = await this.measure(row);
     // Meanwhile it was stopped, or the owner began the next turn.
     if (this.ending.get(sessionId) !== end) return;
-    this.ending.delete(sessionId);
     if (changes) this.changes.set(sessionId, changes);
     else this.changes.delete(sessionId);
     const nothing = changes?.files === 0 && !changes.uncommitted;
-    this.set(row, { state: !ok ? 'failed' : nothing ? 'done' : 'ready', turnBy: null });
+    try {
+      this.set(row, { state: !ok ? 'failed' : nothing ? 'done' : 'ready', turnBy: null });
+      this.ending.delete(sessionId);
+    } catch (err) {
+      // It keeps its place and its `ending`: it can end again, be stopped or be continued.
+      this.deps.onError(err, `storing the end of a turn of thread ${sessionId}`);
+    }
     this.fill(row.coordinatorId);
   }
 
@@ -244,21 +247,37 @@ export class Coordinator {
    * on by itself until the owner writes to the coordinator.
    */
   recover(): void {
-    const { store, chats } = this.deps;
-    const rows = store.all();
+    const rows = this.deps.store.all();
     for (const coordinatorId of new Set(rows.map((r) => r.coordinatorId))) {
-      const own = rows.filter((r) => r.coordinatorId === coordinatorId);
-      const cut = own.filter((r) => isRunning(r.state));
-      if (cut.length === 0 && !own.some((r) => r.state === 'queued')) continue;
-      store.setHeld(coordinatorId, true);
-      // Neither a status nor a folder: the chat was deleted, and nobody would read a report.
-      const gone =
-        chats.status(coordinatorId) === undefined && chats.cwd(coordinatorId) === undefined;
-      for (const row of cut) {
-        store.update(row.sessionId, { state: 'interrupted', turnBy: null });
-        if (!gone) this.reportInterrupted(row);
+      try {
+        this.recoverThreads(
+          coordinatorId,
+          rows.filter((r) => r.coordinatorId === coordinatorId),
+        );
+      } catch (err) {
+        this.deps.onError(err, `recovering the threads of ${coordinatorId}`);
       }
-      if (cut.length > 0) this.deps.changed([coordinatorId, ...cut.map((r) => r.sessionId)]);
+    }
+  }
+
+  private recoverThreads(coordinatorId: string, rows: ThreadRow[]): void {
+    const { store, chats } = this.deps;
+    const cut = rows.filter((r) => isRunning(r.state));
+    if (cut.length === 0 && !rows.some((r) => r.state === 'queued')) return;
+    store.setHeld(coordinatorId, true);
+    // Neither a status nor a folder: the chat was deleted, and nobody would read a report.
+    const gone =
+      chats.status(coordinatorId) === undefined && chats.cwd(coordinatorId) === undefined;
+    const stored: string[] = [];
+    try {
+      for (const row of cut) {
+        // The report first: cut off in between, the next start makes it again.
+        if (!gone) this.reportInterrupted(row);
+        store.update(row.sessionId, { state: 'interrupted', turnBy: null });
+        stored.push(row.sessionId);
+      }
+    } finally {
+      if (stored.length > 0) this.tell([coordinatorId, ...stored]);
     }
   }
 
@@ -267,22 +286,33 @@ export class Coordinator {
    * two calls can't give one place, or start one thread, twice.
    */
   private fill(coordinatorId: string): void {
-    const { store } = this.deps;
-    for (;;) {
-      if (store.held(coordinatorId)) return;
-      const rows = store.of(coordinatorId);
-      const next = rows.find((r) => r.state === 'queued');
-      if (!next || rows.filter((r) => isRunning(r.state)).length >= this.deps.atOnce()) return;
-      void this.begin(next);
+    const { store, onError } = this.deps;
+    try {
+      while (!store.held(coordinatorId)) {
+        const rows = store.of(coordinatorId);
+        const next = rows.find((r) => r.state === 'queued');
+        if (!next || rows.filter((r) => isRunning(r.state)).length >= this.deps.atOnce()) return;
+        const { sessionId } = next;
+        // Before the place is told: a stop then waits for the chat to exist.
+        this.creating.add(sessionId);
+        try {
+          this.set(next, { state: 'working', turnBy: 'coordinator' });
+        } catch (err) {
+          this.creating.delete(sessionId);
+          throw err;
+        }
+        this.begin(next).catch((err: unknown) => onError(err, `starting thread ${sessionId}`));
+      }
+    } catch (err) {
+      // No second try here: the thread is still queued, so it would never end.
+      onError(err, `starting the queued threads of ${coordinatorId}`);
     }
   }
 
-  /** Takes a place for the thread at once, then makes its chat. */
+  /** Makes the chat of a thread that has its place and is in `creating`. */
   private async begin(row: ThreadRow): Promise<void> {
     const { store, chats } = this.deps;
     const { sessionId, cwd, permissionMode } = row;
-    this.creating.add(sessionId);
-    this.set(row, { state: 'working', turnBy: 'coordinator' });
     try {
       await chats.create({ sessionId, cwd, permissionMode, text: taskMessage(row, row.branch) });
     } catch (err) {
@@ -345,14 +375,17 @@ export class Coordinator {
     }
   }
 
+  /** Stores the report of a cut off turn in place of any unsent one of the thread. */
   private reportInterrupted(row: ThreadRow): void {
+    const { store } = this.deps;
+    const unsent = store.reports(row.coordinatorId).filter((r) => r.sessionId === row.sessionId);
     let reply = '';
     try {
       reply = this.deps.chats.lastReply(row.sessionId);
     } catch (err) {
       this.deps.onError(err, `reading the last reply of thread ${row.sessionId}`);
     }
-    this.deps.store.addReport(row.coordinatorId, {
+    store.addReport(row.coordinatorId, {
       sessionId: row.sessionId,
       wake: true,
       text: reportText({
@@ -360,16 +393,25 @@ export class Coordinator {
         agent: row.agent,
         outcome: 'interrupted',
         branch: row.branch,
-        // Measuring takes git, and the service does not wait for it at its start.
-        changes: UNKNOWN_CHANGES,
+        // No `changes`: measuring takes git, and the service's start does not wait for it.
         reply,
         byOwner: row.turnBy === 'owner',
       }),
     });
+    store.takeReports(unsent.map((r) => r.id));
   }
 
+  /** Throws only when nothing was stored. */
   private set(row: ThreadRow, patch: Partial<ThreadRow>): void {
     this.deps.store.update(row.sessionId, patch);
-    this.deps.changed([row.coordinatorId, row.sessionId]);
+    this.tell([row.coordinatorId, row.sessionId]);
+  }
+
+  private tell(ids: string[]): void {
+    try {
+      this.deps.changed(ids);
+    } catch (err) {
+      this.deps.onError(err, 'telling of changed threads');
+    }
   }
 }
