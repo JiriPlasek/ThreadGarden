@@ -69,6 +69,11 @@ export class Coordinator {
   private readonly creating = new Set<string>();
   /** Stopped threads whose turn may still run: what it tells is not a new turn. */
   private readonly stopping = new Set<string>();
+  /**
+   * Threads whose stop could not be stored, and who stopped them: a queued one
+   * does not start, a running one is stored as stopped once its turn ends.
+   */
+  private readonly unstoredStops = new Map<string, 'owner' | 'coordinator'>();
   /** The turn end each thread's changes are being measured for. */
   private readonly ending = new Map<string, symbol>();
   /** Each thread's changes when its last turn ended, as far as this run knows. */
@@ -190,9 +195,11 @@ export class Coordinator {
       return;
     }
     if (!isRunning(status) || row.state === 'queued') return;
-    // A turn whose changes are being measured is over, so this is the next one.
-    const sameTurn = isRunning(row.state) && !this.ending.delete(sessionId);
-    if (!sameTurn) this.set(row, { state: status, turnBy: 'owner', error: null });
+    // A turn that was stopped, or whose changes are being measured, is over: this is the next one.
+    const stopped = this.unstoredStops.delete(sessionId);
+    const ended = this.ending.delete(sessionId);
+    if (!isRunning(row.state) || stopped || ended)
+      this.set(row, { state: status, turnBy: 'owner', error: null });
     else if (row.state !== status) this.set(row, { state: status });
   }
 
@@ -203,6 +210,12 @@ export class Coordinator {
     // A stopped chat still being made is interrupted once it exists, whatever it told before.
     if (!this.creating.has(sessionId)) this.stopping.delete(sessionId);
     if (!isRunning(row.state)) return;
+    const stoppedBy = this.unstoredStops.get(sessionId);
+    if (stoppedBy) {
+      this.storeStop(row, stoppedBy);
+      this.fill(row.coordinatorId);
+      return;
+    }
     const end = Symbol(sessionId);
     this.ending.set(sessionId, end);
     const changes = await this.measure(row);
@@ -221,16 +234,16 @@ export class Coordinator {
     this.fill(row.coordinatorId);
   }
 
-  /** Stops one thread; one that neither runs nor waits for a place stays as it is. */
+  /**
+   * Stops one thread; one that neither runs nor waits for a place stays as it
+   * is. Rejects when the stop could not be stored, but interrupts all the same.
+   */
   async stop(sessionId: string, by: 'owner' | 'coordinator'): Promise<void> {
     const row = this.deps.store.get(sessionId);
-    if (!row) return;
-    const stopped = this.stopRows([row], by);
-    this.fill(row.coordinatorId);
-    await stopped;
+    if (row) await this.stopRows([row], by);
   }
 
-  /** The owner's Stop all: the queued threads too, and plans still being started. */
+  /** The owner's Stop all: the queued threads too, and plans still being started. Rejects as `stop`. */
   async stopAll(coordinatorId: string): Promise<void> {
     for (const plan of this.unstored) {
       if (plan.coordinatorId === coordinatorId) plan.stopped = true;
@@ -271,9 +284,7 @@ export class Coordinator {
     const stored: string[] = [];
     try {
       for (const row of cut) {
-        // The report first: cut off in between, the next start makes it again.
-        if (!gone) this.reportInterrupted(row);
-        store.update(row.sessionId, { state: 'interrupted', turnBy: null });
+        store.interrupt(row.sessionId, gone ? undefined : this.interruptedReport(row));
         stored.push(row.sessionId);
       }
     } finally {
@@ -290,7 +301,7 @@ export class Coordinator {
     try {
       while (!store.held(coordinatorId)) {
         const rows = store.of(coordinatorId);
-        const next = rows.find((r) => r.state === 'queued');
+        const next = rows.find((r) => r.state === 'queued' && !this.unstoredStops.has(r.sessionId));
         if (!next || rows.filter((r) => isRunning(r.state)).length >= this.deps.atOnce()) return;
         const { sessionId } = next;
         // Before the place is told: a stop then waits for the chat to exist.
@@ -322,8 +333,13 @@ export class Coordinator {
       const now = store.get(sessionId);
       // Not when it was stopped meanwhile, or had its turn after all.
       if (!now || !isRunning(now.state) || now.turnBy !== 'coordinator') return;
-      this.ending.delete(sessionId);
-      this.set(now, { state: 'failed', error: messageOf(err), turnBy: null });
+      const stoppedBy = this.unstoredStops.get(sessionId);
+      if (stoppedBy) {
+        this.storeStop(now, stoppedBy);
+      } else {
+        this.ending.delete(sessionId);
+        this.set(now, { state: 'failed', error: messageOf(err), turnBy: null });
+      }
       this.fill(now.coordinatorId);
       return;
     }
@@ -331,9 +347,14 @@ export class Coordinator {
     if (this.stopping.has(sessionId)) await this.interrupt(sessionId);
   }
 
-  /** Marks all of `rows` that can be stopped, in order, before it interrupts any. */
+  /**
+   * Marks all of one coordinator's `rows` that can be stopped, in order, before
+   * it interrupts any. A failed write keeps no chat running: it rejects with
+   * the first one after every interrupt was tried.
+   */
   private async stopRows(rows: ThreadRow[], by: 'owner' | 'coordinator'): Promise<void> {
     const toInterrupt: string[] = [];
+    const failures: unknown[] = [];
     for (const row of rows) {
       const { sessionId, state } = row;
       // `stopping`: stopped before, but its turn may run on (the interrupt failed, say).
@@ -345,13 +366,31 @@ export class Coordinator {
         // `begin` interrupts one whose chat is still being made.
         if (!this.creating.has(sessionId)) toInterrupt.push(sessionId);
       }
+      const failure = this.storeStop(row, by);
+      if (failure) failures.push(failure.err);
+    }
+    // After a failed write the owner may have to stop again: nothing new starts meanwhile.
+    if (rows[0] && failures.length === 0) this.fill(rows[0].coordinatorId);
+    await Promise.all(toInterrupt.map((id) => this.interrupt(id)));
+    if (failures.length > 0) throw failures[0];
+  }
+
+  /** Gives the failure when the stop can't be stored, and remembers the stop. */
+  private storeStop(row: ThreadRow, by: 'owner' | 'coordinator'): { err: unknown } | undefined {
+    const { sessionId } = row;
+    try {
       this.set(row, {
         state: 'stopped',
         turnBy: null,
         ...(by === 'owner' && { ownerStopped: true }),
       });
+      this.unstoredStops.delete(sessionId);
+      return undefined;
+    } catch (err) {
+      if (row.state !== 'stopped') this.unstoredStops.set(sessionId, by);
+      this.deps.onError(err, `storing the stop of thread ${sessionId}`);
+      return { err };
     }
-    await Promise.all(toInterrupt.map((id) => this.interrupt(id)));
   }
 
   private async interrupt(sessionId: string): Promise<void> {
@@ -375,18 +414,15 @@ export class Coordinator {
     }
   }
 
-  /** Stores the report of a cut off turn in place of any unsent one of the thread. */
-  private reportInterrupted(row: ThreadRow): void {
-    const { store } = this.deps;
-    const unsent = store.reports(row.coordinatorId).filter((r) => r.sessionId === row.sessionId);
+  /** The report of a turn cut off by a restart. */
+  private interruptedReport(row: ThreadRow): { wake: boolean; text: string } {
     let reply = '';
     try {
       reply = this.deps.chats.lastReply(row.sessionId);
     } catch (err) {
       this.deps.onError(err, `reading the last reply of thread ${row.sessionId}`);
     }
-    store.addReport(row.coordinatorId, {
-      sessionId: row.sessionId,
+    return {
       wake: true,
       text: reportText({
         title: row.title,
@@ -397,8 +433,7 @@ export class Coordinator {
         reply,
         byOwner: row.turnBy === 'owner',
       }),
-    });
-    store.takeReports(unsent.map((r) => r.id));
+    };
   }
 
   /** Throws only when nothing was stored. */

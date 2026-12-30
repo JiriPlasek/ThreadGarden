@@ -639,6 +639,82 @@ describe('stopping', () => {
   });
 });
 
+describe('stopping when the stop cannot be stored', () => {
+  it('interrupts and marks the others, then rejects with the first error', async () => {
+    await c.start('lead', planOf(5));
+    const [first, third] = [id(0), id(2)];
+    failUpdates(2, (s, p) => p.state === 'stopped' && (s === first || s === third));
+    const gate = chats.interrupting.close(id(1));
+    let settled = false;
+    const stopped = c.stopAll('lead').finally(() => (settled = true));
+    stopped.catch(() => {});
+    await settle();
+    expect(chats.interrupted).toEqual([id(0), id(1), id(2)]);
+    expect(states()).toEqual(['working', 'stopped', 'working', 'stopped', 'stopped']);
+    // It waits for every interrupt before it tells.
+    expect(settled).toBe(false);
+    gate.resolve();
+    await expect(stopped).rejects.toThrow('Disk full.');
+    expect(errors.map((e) => e.message)).toEqual(['Disk full.', 'Disk full.']);
+    expect(chats.created).toHaveLength(3);
+  });
+
+  it('starts no queued thread whose stop was not stored, also when the others end', async () => {
+    atOnce = 2;
+    await c.start('lead', planOf(3));
+    failUpdates(2, (s, p) => p.state === 'stopped' && s !== id(1));
+    await expect(c.stopAll('lead')).rejects.toThrow('Disk full.');
+    expect(states()).toEqual(['working', 'stopped', 'queued']);
+    await endTurn(id(0), false);
+    await endTurn(id(1), false);
+    // The first thread's end stores its stop after all.
+    expect(states()).toEqual(['stopped', 'stopped', 'queued']);
+    expect(store.get(id(0))!.ownerStopped).toBe(true);
+    expect(chats.created).toHaveLength(2);
+    // Threads approved later are not kept waiting by it.
+    await c.start('lead', planOf(1));
+    expect(states()).toEqual(['stopped', 'stopped', 'queued', 'working']);
+    await c.stop(id(2), 'owner');
+    expect(states()[2]).toBe('stopped');
+  });
+
+  it('fills no place when a single stop is not stored, but does when its turn ends', async () => {
+    atOnce = 1;
+    await c.start('lead', planOf(2));
+    failUpdates(1, (_, p) => p.state === 'stopped');
+    // Room for one more: the failed stop itself must not use it.
+    atOnce = 2;
+    await expect(c.stop(id(0), 'coordinator')).rejects.toThrow('Disk full.');
+    expect(chats.interrupted).toEqual([id(0)]);
+    expect(states()).toEqual(['working', 'queued']);
+    await endTurn(id(0), false);
+    expect(states()).toEqual(['stopped', 'working']);
+    expect(store.get(id(0))!.ownerStopped).toBe(false);
+  });
+
+  it('takes what follows such a stop for a turn of the owner', async () => {
+    await c.start('lead', planOf(1));
+    failUpdates(1, (_, p) => p.state === 'stopped');
+    await expect(c.stop(id(0), 'owner')).rejects.toThrow('Disk full.');
+    c.statusChanged(id(0), 'working');
+    expect(store.get(id(0))!.turnBy).toBe('owner');
+    await endTurn(id(0));
+    expect(states()).toEqual(['ready']);
+  });
+
+  it('interrupts a chat still being made, and stores the stop when it cannot be made', async () => {
+    const gates = ['claude-0', 'claude-1'].map((s) => chats.creating.close(s));
+    await c.start('lead', planOf(2));
+    failUpdates(2, (_, p) => p.state === 'stopped');
+    await expect(c.stopAll('lead')).rejects.toThrow('Disk full.');
+    gates[0]!.resolve();
+    gates[1]!.reject(new Error('Offline.'));
+    await settle();
+    expect(chats.interrupted).toEqual([id(0)]);
+    expect(states()).toEqual(['working', 'stopped']);
+  });
+});
+
 describe('recovering after a restart', () => {
   it('marks what ran as interrupted, reports it and holds the queue', async () => {
     await c.start('lead', planOf(5));
@@ -703,18 +779,19 @@ describe('recovering after a restart', () => {
     expect(store.reports('lead')).toEqual([]);
   });
 
-  it('has the report before the state, and one only after a start cut in between', async () => {
+  it('stores the state and its report together, and leaves earlier reports waiting', async () => {
     await c.start('lead', planOf(1));
+    store.addReport('lead', { sessionId: id(0), wake: true, text: 'An earlier turn.' });
     failUpdates(1, (_, p) => p.state === 'interrupted');
     c.recover();
     expect(states()).toEqual(['working']);
     expect(store.reports('lead')).toHaveLength(1);
-    chats.lastReply = () => 'Read later.';
     c.recover();
     expect(states()).toEqual(['interrupted']);
-    const reports = store.reports('lead');
-    expect(reports).toHaveLength(1);
-    expect(reports[0]!.text).toContain('Read later.');
+    expect(store.reports('lead').map((r) => r.text)).toEqual([
+      'An earlier turn.',
+      expect.stringContaining('Outcome: interrupted'),
+    ]);
   });
 
   it('recovers the other coordinators when one cannot be stored', async () => {

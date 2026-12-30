@@ -83,6 +83,29 @@ describe('ThreadStore', () => {
     expect(s.get('a')?.state).toBe('failed');
   });
 
+  it('marks a thread interrupted together with its report, or neither', () => {
+    const { raw } = tempDb('tg-threads-');
+    const s = new ThreadStore(raw);
+    const running = row('a', { state: 'working', turnBy: 'coordinator' });
+    s.add([running, row('b', { position: 1, state: 'needsYou' })]);
+    s.addReport('lead', { sessionId: 'a', wake: false, text: 'Before.' });
+    for (const write of ['INSERT ON chat_thread_reports', 'UPDATE ON chat_threads']) {
+      raw.exec(`CREATE TRIGGER full BEFORE ${write} BEGIN SELECT RAISE(ABORT, 'full'); END`);
+      expect(() => s.interrupt('a', { wake: true, text: 'Cut off.' })).toThrow('full');
+      raw.exec('DROP TRIGGER full');
+      expect(s.get('a')).toEqual(running);
+      expect(s.reports('lead').map((r) => r.text)).toEqual(['Before.']);
+    }
+    s.interrupt('a', { wake: true, text: 'Cut off.' });
+    s.interrupt('b');
+    expect(s.get('a')).toEqual({ ...running, state: 'interrupted', turnBy: null });
+    expect(s.get('b')?.state).toBe('interrupted');
+    expect(s.reports('lead')).toMatchObject([
+      { sessionId: 'a', wake: false, text: 'Before.' },
+      { sessionId: 'a', wake: true, text: 'Cut off.' },
+    ]);
+  });
+
   it('holds a coordinator until the hold is lifted', () => {
     const s = store();
     expect(s.held('lead')).toBe(false);
