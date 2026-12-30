@@ -252,6 +252,10 @@ const inThreadgarden = (
       ...(threads ? { threads, threadGuard: tg.threadGuard } : {}),
     }),
   };
+  // With `CLAUDE_AUTO_BACKGROUND_TASKS=1` a call that takes two minutes moves to the
+  // background and the turn ends, which takes the plan away from the owner. This turns
+  // that off for MCP calls alone.
+  if (threads) opts.env = { ...opts.env, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0' };
   opts.allowedTools = [...TG_READ_TOOLS];
   opts.canUseTool = (toolName, input, options) =>
     // These SDK handlers themselves ask once, where the owner has to be asked. A

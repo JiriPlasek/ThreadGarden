@@ -622,6 +622,7 @@ describe('Claude thread tools over MCP', () => {
     expect(serverOf(off).timeout).toBeUndefined();
     const { env, systemPrompt, allowedTools } = without;
     expect(off).toMatchObject({ env, systemPrompt, allowedTools });
+    expect(off.env).not.toHaveProperty('CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS');
     const answer = await off.canUseTool!('mcp__threadgarden_app__list_threads', {}, {
       mcpServer: { source: 'sdk', name: 'threadgarden_app' },
       signal: new AbortController().signal,
@@ -635,6 +636,24 @@ describe('Claude thread tools over MCP', () => {
     const o = optionsWith({ threads: threads(false, true) });
     expect((await listed(o)).map((t) => t.name)).toEqual([...THREAD_TOOLS]);
     expect(o.systemPrompt).toMatchObject({ append: CLAUDE_APPEND });
+  });
+
+  it("keep a plan's call in the foreground, whatever the user has set for the rest", () => {
+    const env = { CLAUDE_AUTO_BACKGROUND_TASKS: '1' };
+    const o = buildQueryOptions({
+      cwd: chat,
+      env,
+      claudePath: '',
+      canUseTool: async () => ({ behavior: 'deny', message: '' }),
+      threadgarden: {
+        openTabs: () => [],
+        threads: threads(),
+        threadGuard: () => {
+          throw new Error('registration should not call a tool');
+        },
+      },
+    });
+    expect(o.env).toMatchObject({ ...env, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0' });
   });
 
   it('have strict inputs, and only the two that read are read-only', async () => {
