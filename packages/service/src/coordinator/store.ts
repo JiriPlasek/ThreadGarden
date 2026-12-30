@@ -108,6 +108,24 @@ export class ThreadStore {
       .map(toRow);
   }
 
+  /** Whether there is any thread at all. */
+  any(): boolean {
+    return !!this.raw.prepare('SELECT 1 FROM chat_threads LIMIT 1').get();
+  }
+
+  /** The threads among `ids`, and those of the coordinators among them, in plan order. */
+  about(ids: readonly string[]): ThreadRow[] {
+    const json = JSON.stringify(ids);
+    return this.raw
+      .prepare(
+        `${SELECT} WHERE session_id IN (SELECT value FROM json_each(?))
+           OR coordinator_id IN (SELECT value FROM json_each(?))
+         ORDER BY coordinator_id, position`,
+      )
+      .all(json, json)
+      .map(toRow);
+  }
+
   all(): ThreadRow[] {
     return this.raw.prepare(`${SELECT} ORDER BY coordinator_id, position`).all().map(toRow);
   }

@@ -214,6 +214,14 @@ export class Coordinator {
     return this.view(rows);
   }
 
+  /**
+   * What is known now of the threads among `ids` and of the coordinators' among
+   * them, or of every thread: for chat lists, so it starts no check.
+   */
+  known(ids?: readonly string[]): ChatThread[] {
+    return this.view(ids ? this.deps.store.about(ids) : this.deps.store.all());
+  }
+
   private view(rows: ThreadRow[]): ChatThread[] {
     return rows.map((row) => {
       const changes = this.changes.get(row.sessionId);

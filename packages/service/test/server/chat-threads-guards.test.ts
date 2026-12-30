@@ -792,3 +792,87 @@ describe.skipIf(!hasGit)('chats with threads: the machine and the lists', () => 
     withDb((db) => expect(new ThreadStore(db.raw).reports(c)).toEqual([]));
   });
 });
+
+describe.skipIf(!hasGit)('chats with threads: lists', () => {
+  useThreadService();
+
+  const rows = async (extra: object = {}) =>
+    (
+      await ok<{ items: ChatSummary[] }>('sessions.list', {
+        place: { kind: 'active' },
+        limit: 50,
+        order: 'stable',
+        ...extra,
+      })
+    ).items;
+
+  it('nests threads only for a client that asks, from their first moment on', async () => {
+    await ok('settings.set', { chatThreadsAtOnce: 1 });
+    const { c, ids } = await running('Parser', 'Docs');
+    const nested = await rows({ nest: true });
+    expect(nested.map((s) => s.sessionId)).toEqual([c]);
+    expect(nested[0]!.threads).toMatchObject([
+      { sessionId: ids[0], title: 'Parser', state: 'working' },
+      { sessionId: ids[1], title: 'Docs', state: 'queued' },
+    ]);
+    for (const extra of [{}, { nest: false }]) {
+      const flat = await rows(extra);
+      expect(flat.map((s) => s.sessionId).sort()).toEqual([c, ids[0]!].sort());
+      expect(flat.some((s) => s.threads ?? s.threadOf)).toBe(false);
+    }
+  });
+
+  it('ties a chat read by itself to its threads or its coordinator', async () => {
+    const { c, ids } = await running('Parser');
+    const title = (await summaryOf(c))!.title;
+    const open = async (sessionId: string) =>
+      (await ok<{ summary: ChatSummary }>('chat.open', { sessionId, tail: 1 })).summary;
+    for (const read of [summaryOf, open]) {
+      expect((await read(c))?.threads?.map((t) => t.sessionId)).toEqual(ids);
+      expect((await read(ids[0]!))?.threadOf).toEqual({ coordinatorId: c, title });
+    }
+  });
+
+  it('tells of the coordinator when a thread is renamed, moved or deleted', async () => {
+    const { c, ids } = await finished('Parser', 'Docs');
+    const client = await TestClient.connect(svc!.port, svc!.token);
+    const told = async (id: string, act: () => Promise<unknown>) => {
+      const from = client.events.length;
+      await act();
+      await eventually(() => client.events.slice(from).some((e) => tells(e, id) && tells(e, c)));
+    };
+    await told(ids[0]!, () => ok('meta.update', { sessionId: ids[0], customTitle: 'Renamed' }));
+    expect((await rows({ nest: true }))[0]!.threads![0]!.title).toBe('Renamed');
+    await told(ids[0]!, () => moveTo([ids[0]!], 'onHold'));
+    await told(ids[0]!, () => moveTo([ids[0]!], 'active'));
+    // Once for the move, and once for the folder that goes.
+    const before = client.events.length;
+    await ok('chat.end', { sessionId: ids[0] });
+    expect(await archive(ids[0]!)).toEqual({ updated: 1, skipped: [] });
+    await eventually(
+      () => client.events.slice(before).filter((e) => tells(e, ids[0]!) && tells(e, c)).length >= 2,
+    );
+    await told(ids[1]!, async () => {
+      await ok('chat.end', { sessionId: ids[1] });
+      adapter.sessions.delete(ids[1]!);
+      // Asks for a sync of the history, as a new Codex home does.
+      await ok('settings.set', { codexHome: join(dir, 'codex') });
+      await eventually(async () => (await rows({ nest: true }))[0]!.threads!.length === 0);
+    });
+    const from = client.events.length;
+    await ok('meta.update', { sessionId: c, customTitle: 'Lead' });
+    await eventually(() => client.events.slice(from).some((e) => tells(e, c)));
+    // A change of the coordinator is none of its threads.
+    expect(client.events.slice(from).some((e) => tells(e, ids[0]!))).toBe(false);
+    await client.close();
+  });
+
+  it('lists chats as ordinary ones when the threads can not be read', async () => {
+    const { c, ids } = await running('Parser');
+    withDb((db) => db.raw.exec('DROP TABLE chat_threads'));
+    const listed = await rows({ nest: true });
+    expect(listed.map((s) => s.sessionId).sort()).toEqual([c, ids[0]!].sort());
+    await ok('meta.update', { sessionId: c, customTitle: 'Lead' });
+    expect((await summaryOf(c))?.title).toBe('Lead');
+  });
+});

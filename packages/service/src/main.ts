@@ -1201,6 +1201,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const resumesRef: { current?: AutoResumes } = {};
       /** Coordinator threads; set once the chat handlers exist. */
       const threadsRef: { current?: ThreadWiring } = {};
+      /** For what may tell of a chat's row: a thread's shows under its coordinator. */
+      const broadcastChats = (e: EventMsg): void =>
+        broadcastRef.fn(threadsRef.current?.withCoordinators(e) ?? e);
       const inactiveAgent = (id: string): boolean => {
         const pair = opened.agentPair(id);
         return pair !== undefined && pair.activeId !== id;
@@ -1698,7 +1701,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
           if (e.event === 'sessions.changed') topics?.changed();
           if (e.event === 'index.progress') indexing = e.data as typeof indexing;
-          broadcastRef.fn(e);
+          broadcastChats(e);
         },
         {
           onError: (err, ctx) => log.error(`indexer ${JSON.stringify(ctx)}: ${String(err)}`),
@@ -1734,7 +1737,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         if (e.event === 'sessions.changed' || e.event === 'chat.status') {
           projectOrderRef.current?.notify();
         }
-        broadcastRef.fn(e);
+        broadcastChats(e);
         if (e.event === 'chat.status') {
           const { sessionId, status } = e.data as { sessionId: string; status: ChatStatus };
           threadsRef.current?.statusChanged(sessionId, status);
@@ -1771,6 +1774,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         folderExists: (p) => folders.exists(p),
         isAway: (id) => chatStore.isAway(id),
         threadProject: (id, cwd) => threadsRef.current?.projectOf(id, cwd)?.projectId,
+        threads: {
+          any: () => threadsRef.current?.lists.any() ?? false,
+          known: (ids) => threadsRef.current?.lists.known(ids) ?? [],
+        },
       });
       catalogRef.current = cat;
       const routing = new RoutingSettingsCheck();
@@ -1800,7 +1807,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // Ruling R33: never around the provider the user's settings choose.
         routedElsewhere: (cwd) => routing.check(routingSettingsPaths(claudeDir, cwd)),
         titleChanged: (id) => cat.titleChanged(id),
-        emit: (e) => broadcastRef.fn(e),
+        emit: broadcastChats,
         debug: (m) => log.debug(m),
         now: clock,
       });
@@ -1833,7 +1840,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const bucketList = new Buckets({
         db: opened,
         catalog: cat,
-        emit: (e) => broadcastRef.fn(e),
+        emit: broadcastChats,
         now: clock,
         onChanged: (ids, bucket) => {
           if (bucket === 'archived') {

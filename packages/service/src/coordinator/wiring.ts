@@ -25,6 +25,7 @@ import type { TitleMessage } from '../chat/titles.js';
 import { ServiceError } from '../errors.js';
 import { isInside } from '../files/project-path.js';
 import type { BucketThreads } from '../history/buckets.js';
+import type { CatalogThreads } from '../history/catalog.js';
 import type { Db } from '../history/db.js';
 import type { SDKMessage } from '../sdk/adapter.js';
 import { isCodexSession } from '../sdk/providers.js';
@@ -404,6 +405,28 @@ export class ThreadWiring {
       }
     },
   };
+
+  /** What the chat lists ask; without an answer they list threads as ordinary chats. */
+  readonly lists: CatalogThreads = {
+    any: () => this.reading('looking for threads', () => this.store.any()) ?? false,
+    known: (ids) => this.reading('listing threads', () => this.coordinator.known(ids)) ?? [],
+  };
+
+  /**
+   * A `sessions.changed` that names a thread names its coordinator too, whose
+   * row shows the thread; any other event stays as it is.
+   */
+  withCoordinators(e: EventMsg): EventMsg {
+    if (this.closed || e.event !== 'sessions.changed' || !this.lists.any()) return e;
+    const { sessionIds } = e.data as { sessionIds: string[] };
+    const named = new Set(sessionIds);
+    const rows = this.reading('the coordinators of changed threads', () =>
+      this.store.about(sessionIds),
+    );
+    const all = new Set(sessionIds);
+    for (const r of rows ?? []) if (named.has(r.sessionId)) all.add(r.coordinatorId);
+    return all.size === named.size ? e : { ...e, data: { sessionIds: [...all] } };
+  }
 
   /** Chats were archived: the folders of threads that hold nothing unsaved go. */
   archived(sessionIds: readonly string[]): void {

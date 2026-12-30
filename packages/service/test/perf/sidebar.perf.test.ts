@@ -6,6 +6,8 @@
  * walks one index entry per project, whatever the number of chats.
  */
 import { describe, expect, it } from 'vitest';
+import { Coordinator } from '../../src/coordinator/coordinator.js';
+import { ThreadStore } from '../../src/coordinator/store.js';
 import { Catalog, type LiveChat } from '../../src/history/catalog.js';
 import { openDb } from '../../src/history/db.js';
 import { bestOf, slack } from './perf-helpers.js';
@@ -19,6 +21,8 @@ const BASE = 1_700_000_000_000;
 const PAGE_MS = 5;
 /** The project list, refreshed whenever a chat moves a project. */
 const PROJECTS_MS = 5;
+/** A page of 50 coordinators with five threads each: it answers with 300 chats, not 50. */
+const NESTED_MS = 15;
 /** A query's page (§8 full-text search is 150 ms; titles and text are matched first). */
 const QUERY_MS = 50;
 
@@ -53,7 +57,16 @@ describe('sidebar order perf', () => {
       live: true,
       lastActivity: BASE + 2 * CHATS * 60_000,
     }));
-    const catalog = new Catalog({ db, live: { list: () => live }, externals: () => [], ...opts });
+    const store = new ThreadStore(db.raw);
+    // Only what is read of the threads: no chats, no git.
+    const coordinator = new Coordinator({ store } as never);
+    const catalog = new Catalog({
+      db,
+      live: { list: () => live },
+      externals: () => [],
+      threads: { any: () => store.any(), known: (ids) => coordinator.known(ids) },
+      ...opts,
+    });
 
     const active = { kind: 'active' } as const;
     catalog.list(active, undefined, 50); // the corpus snapshot is built once
@@ -78,9 +91,44 @@ describe('sidebar order perf', () => {
       projects: await bestOf(5, () => catalog.projects()),
     };
     const query = await bestOf(5, () => catalog.list(active, 'refactor', 50));
+    const nested = (query?: string, cursor?: string) =>
+      catalog.list(active, query, 50, cursor, 'stable', true);
+    times.nestedNoThreads = await bestOf(5, () => nested());
+    // Of the 3,000 newest chats, five in six are threads of the sixth.
+    const threadId = (i: number) => `session-${String(CHATS - 1 - i).padStart(5, '0')}`;
+    store.add(
+      Array.from({ length: 3000 }, (_, i) => i)
+        .filter((i) => i % 6 !== 0)
+        .map((i) => ({
+          sessionId: threadId(i),
+          coordinatorId: threadId(i - (i % 6)),
+          position: i % 6,
+          title: `thread ${i}`,
+          task: 'Do it. '.repeat(100),
+          agent: 'claude',
+          permissionMode: 'auto',
+          state: 'done',
+          branch: `threads/${i}`,
+          base: 'abc',
+          repo: '/work',
+          dir: `/trees/${i}`,
+          cwd: `/trees/${i}`,
+          projectId: '/work/p0',
+          worktree: 'present',
+          messagesLeft: 5,
+          ownerStopped: false,
+          error: null,
+          nextMessage: null,
+          turnBy: null,
+        })),
+    );
+    expect(nested().items.filter((s) => s.threads).length).toBeGreaterThan(0);
+    const nestedFirst = await bestOf(5, () => nested());
+    const nestedDeep = await bestOf(5, () => nested(undefined, deep));
+    const nestedQuery = await bestOf(5, () => nested('refactor'));
     console.info(
       `sidebar over ${CHATS} chats: ` +
-        Object.entries({ ...times, query })
+        Object.entries({ ...times, query, nestedFirst, nestedDeep, nestedQuery })
           .map(([k, v]) => `${k} ${v.toFixed(2)} ms`)
           .join(', '),
     );
@@ -88,6 +136,9 @@ describe('sidebar order perf', () => {
       expect(v, k).toBeLessThanOrEqual((k === 'projects' ? PROJECTS_MS : PAGE_MS) * slack);
     }
     expect(query).toBeLessThanOrEqual(QUERY_MS * slack);
+    expect(nestedFirst).toBeLessThanOrEqual(NESTED_MS * slack);
+    expect(nestedDeep).toBeLessThanOrEqual(NESTED_MS * slack);
+    expect(nestedQuery).toBeLessThanOrEqual(QUERY_MS * slack);
     // What the budgets rest on: pages walk the order index, not every chat.
     const plan = db.raw
       .prepare(
