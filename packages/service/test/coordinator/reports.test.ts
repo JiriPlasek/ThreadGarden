@@ -26,6 +26,7 @@ const coordinator = () =>
     trees: trees as unknown as Worktrees,
     chats,
     atOnce: () => atOnce,
+    isArchived: (id) => chats.archived.has(id),
     projectOf: (cwd) => cwd,
     changed: (told) => void changed.push(told),
     onError: (e) => errors.push((e as Error).message),
@@ -514,6 +515,20 @@ describe('message', () => {
     // Stopped before it began: there is no chat to write to.
     expect(await refusal(ids[0]!)).toBe('CONFLICT');
     expect(chats.sent).toEqual([]);
+  });
+
+  it('writes to no thread the owner archived, until it is back', async () => {
+    await begin(1);
+    await end(ids[0]!);
+    chats.archived.add(ids[0]!);
+    await expect(c.message('lead', ids[0]!, 'More')).rejects.toMatchObject({
+      code: 'THREADS_STOPPED',
+      message: expect.stringContaining('archived this thread'),
+    });
+    expect(row(0)).toMatchObject({ state: 'ready', messagesLeft: 5 });
+    chats.archived.clear();
+    await c.message('lead', ids[0]!, 'More');
+    expect(chats.sentTo(ids[0]!)).toHaveLength(1);
   });
 
   it('makes a running turn of the owner one of the coordinator', async () => {

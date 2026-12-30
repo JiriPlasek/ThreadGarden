@@ -140,6 +140,7 @@ export class ThreadWiring {
       chats: this.chats(),
       atOnce: () => deps.settings().chatThreadsAtOnce,
       projectOf,
+      isArchived: (id) => deps.bucketOf(id) === 'archived',
       changed: (ids) => {
         if (!this.closed) changed(ids);
       },

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { ChatSummary, ChatThreadDiff, EventMsg, Project } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
+import { callThreadTool } from '../../src/chat/thread-tools.js';
 import { ThreadStore } from '../../src/coordinator/store.js';
 import { eventually, TestClient } from '../e2e/ws-client.js';
 import { result, settle } from '../chat/live-helpers.js';
@@ -30,8 +31,10 @@ import {
   stateOf,
   stop,
   svc,
+  textsTo,
   threadsOf,
   timers,
+  tools,
   useThreadService,
   withDb,
 } from './chat-threads-setup.js';
@@ -755,6 +758,26 @@ describe.skipIf(!hasGit)('chats with threads: the machine and the lists', () => 
     expect((await summaryOf(c))!.unread).toBe(true);
     expect(client.events.some((e) => tells(e, id))).toBe(true);
     client.close();
+  });
+
+  it('a coordinator wakes no thread in the archive', async () => {
+    const { c, ids } = await running('Parser');
+    const id = ids[0]!;
+    keep(id, cwdOf(id));
+    put(cwdOf(id), 'new.txt', 'new\n');
+    answer(id);
+    await eventually(() => reportsTo(c).length === 1);
+    await end(id);
+    await decided(id);
+    expect(rowOf(id).worktree).toBe('present');
+    const processes = adapter.started.length;
+    const r = await callThreadTool(tools(c), 'message_thread', { id, text: 'More' });
+    expect(r).toMatchObject({ isError: true });
+    expect(r.content[0]!.text).toContain('The owner archived this thread.');
+    expect(adapter.started).toHaveLength(processes);
+    expect(textsTo(id)).toHaveLength(1);
+    expect(rowOf(id).state).toBe('ready');
+    expect(bucketOf(id)).toBe('archived');
   });
 
   it('a thread that asks something still says so', async () => {

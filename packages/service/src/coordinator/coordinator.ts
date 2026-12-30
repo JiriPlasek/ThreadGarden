@@ -58,6 +58,8 @@ type Deps = {
   /** How many threads of one coordinator work at once. */
   atOnce(): number;
   projectOf(cwd: string): string;
+  /** The owner put the chat away. */
+  isArchived(sessionId: string): boolean;
   /** The coordinator and those of its threads whose stored state changed. */
   changed(ids: string[]): void;
   onError(e: unknown, ctx: string): void;
@@ -683,6 +685,13 @@ export class Coordinator {
       throw new ServiceError(
         stopped,
         'The owner stopped this thread. You can message it once they have written in it.',
+      );
+    }
+    // It would work where the owner doesn't look.
+    if (this.deps.isArchived(threadId)) {
+      throw new ServiceError(
+        stopped,
+        'The owner archived this thread. You can message it once they have brought it back.',
       );
     }
     this.requireWorktree(row);

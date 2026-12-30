@@ -22,6 +22,7 @@ const coordinator = (tell = (ids: string[]): unknown => changed.push(ids)) =>
     trees: trees as unknown as Worktrees,
     chats,
     atOnce: () => atOnce,
+    isArchived: (id) => chats.archived.has(id),
     projectOf: (cwd) => `project of ${cwd}`,
     changed: (ids) => void tell(ids),
     onError: (e, ctx) => errors.push({ message: (e as Error).message, ctx }),

@@ -47,6 +47,7 @@ export class FakeChats implements Chats {
   readonly sent: { sessionId: string; text: string }[] = [];
   readonly statuses = new Map<string, ChatStatus>([['lead', 'idle']]);
   readonly folders = new Map([['lead', '/repo/app']]);
+  readonly archived = new Set<string>();
   readonly creating = new Gates();
   readonly interrupting = new Gates();
   readonly sending = new Gates();

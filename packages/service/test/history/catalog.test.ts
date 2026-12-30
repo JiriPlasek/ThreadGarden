@@ -145,6 +145,7 @@ const nestable = () => {
     store,
     trees: trees as unknown as Worktrees,
     chats: new FakeChats(),
+    isArchived: () => false,
     atOnce: () => 3,
     projectOf: () => '/app',
     changed: () => {},
