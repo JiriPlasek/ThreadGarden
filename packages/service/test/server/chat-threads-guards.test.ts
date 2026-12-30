@@ -1,11 +1,12 @@
 /** What a chat with threads may not do, and what happens to threads put away. */
-import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { ChatSummary, ChatThreadDiff, EventMsg, Project } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { callThreadTool } from '../../src/chat/thread-tools.js';
 import { ThreadStore } from '../../src/coordinator/store.js';
+import { defaultGitCommonDir, projectIdFor, projectPathFor } from '../../src/history/projects.js';
 import { eventually, TestClient } from '../e2e/ws-client.js';
 import { result, settle } from '../chat/live-helpers.js';
 import { commitFiles, hasGit, head, put, sh } from '../vcs/helpers.js';
@@ -277,13 +278,18 @@ describe.skipIf(!hasGit)('chats with threads: their project', () => {
   useThreadService();
 
   const projects = async () => (await ok<Project[]>('projects.list', {})).map((p) => p.path);
+  /** The repository's own project. On Windows its id is in lower case, its path is not. */
+  const projectOfRepo = () => ({
+    id: projectIdFor(repo, process.platform, defaultGitCommonDir),
+    path: projectPathFor(repo, process.platform, defaultGitCommonDir),
+  });
 
   it('is the one of the coordinator, before and after the folder is gone', async () => {
     const { id, cwd } = await putAway();
-    const home = realpathSync(repo);
+    const home = projectOfRepo();
     expect(existsSync(cwd)).toBe(false);
-    expect((await summaryOf(id))?.projectId).toBe(home);
-    expect(await projects()).toEqual([home]);
+    expect((await summaryOf(id))?.projectId).toBe(home.id);
+    expect(await projects()).toEqual([home.path]);
 
     // All of it read again, with the folder gone.
     await stop();
@@ -293,13 +299,13 @@ describe.skipIf(!hasGit)('chats with threads: their project', () => {
     });
     await start();
     const found = await eventually(async () => (await summaryOf(id)) ?? false);
-    expect(found).toMatchObject({ projectId: home });
-    expect(await projects()).toEqual([home]);
+    expect(found).toMatchObject({ projectId: home.id });
+    expect(await projects()).toEqual([home.path]);
   });
 
   it('is known before the thread is indexed, also when its folder is gone', async () => {
     const { ids } = await running('Parser');
-    expect((await summaryOf(ids[0]!))?.projectId).toBe(realpathSync(repo));
+    expect((await summaryOf(ids[0]!))?.projectId).toBe(projectOfRepo().id);
     withDb((db) => new ThreadStore(db.raw).update(ids[0]!, { projectId: '/stored' }));
     expect((await summaryOf(ids[0]!))?.projectId).toBe('/stored');
   });
