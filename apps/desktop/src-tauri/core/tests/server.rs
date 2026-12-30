@@ -263,6 +263,8 @@ fn settings_and_ui_state_round_trip_across_a_restart() {
             "autoResume": true,
             "claudeTodoTools": false,
             "nudgeIdleAgents": false,
+            "chatThreads": false,
+            "chatThreadsAtOnce": 3,
             "accent": "graphite",
             "darkStyle": "default",
             "lightStyle": "default",

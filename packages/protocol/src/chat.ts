@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChatThreadSchema } from './chat-threads.js';
 import { PermissionModeSchema } from './permissions.js';
 
 export const ChatStatusSchema = z.enum([
@@ -139,6 +140,10 @@ export const ChatSummarySchema = z.object({
    * chat waits on the user or works.
    */
   backFromHold: z.boolean().default(false),
+  /** A coordinator's threads, in plan order; absent for other chats. */
+  threads: z.array(ChatThreadSchema).optional(),
+  /** A thread's coordinator, with its title; absent for other chats. */
+  threadOf: z.object({ coordinatorId: z.string(), title: z.string() }).optional(),
 });
 export type ChatSummary = z.infer<typeof ChatSummarySchema>;
 
@@ -343,6 +348,10 @@ const settingsFields = {
    * look of this desktop only; off unless the user turns it on.
    */
   nudgeIdleAgents: z.boolean(),
+  /** Coordinator threads: a chat may propose threads, started once the owner approves. */
+  chatThreads: z.boolean(),
+  /** How many of a coordinator's threads work at once; the rest wait in line. */
+  chatThreadsAtOnce: z.number().int().min(1).max(6),
   // ── v1.3 E: appearance ──
   /** Drives the primary, ring and selection colours in both themes. */
   accent: z.enum(ACCENTS),
@@ -378,6 +387,8 @@ export const SettingsSchema = z.object({
   autoResume: settingsFields.autoResume.default(true),
   claudeTodoTools: settingsFields.claudeTodoTools.default(false),
   nudgeIdleAgents: settingsFields.nudgeIdleAgents.default(false),
+  chatThreads: settingsFields.chatThreads.default(false),
+  chatThreadsAtOnce: settingsFields.chatThreadsAtOnce.default(3),
   // ── v1.3 E: appearance ──
   // Read leniently (`.catch`): a stored value this build does not know (a newer
   // accent, a corrupt row) reads as the default instead of failing the object.
