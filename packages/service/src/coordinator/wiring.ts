@@ -12,6 +12,7 @@ import type {
   ChatItem,
   ChatStatus,
   ChatThreadDiff,
+  EventMsg,
   Settings,
   ThreadAgent,
 } from '@threadgarden/protocol';
@@ -24,6 +25,7 @@ import type { TitleMessage } from '../chat/titles.js';
 import { ServiceError } from '../errors.js';
 import { isInside } from '../files/project-path.js';
 import type { BucketThreads } from '../history/buckets.js';
+import type { Db } from '../history/db.js';
 import type { SDKMessage } from '../sdk/adapter.js';
 import { isCodexSession } from '../sdk/providers.js';
 import type { ChatHandlers } from '../server/handlers/chat.js';
@@ -56,6 +58,8 @@ export type ThreadWiringDeps = {
   isShared(sessionId: string): boolean;
   /** The chat is being moved, or was moved, to another machine. */
   isElsewhere(sessionId: string): boolean;
+  /** What the lists show of a turn's end. */
+  db: Pick<Db, 'raiseSortAt' | 'setTurnEnded'>;
   autoResume: {
     /** A usage limit cut the chat off, and it will be continued by itself. */
     continues(sessionId: string): boolean;
@@ -63,8 +67,10 @@ export type ThreadWiringDeps = {
   };
   projectOf(cwd: string): string;
   bucketOf(sessionId: string): Bucket;
-  /** Folders something other than a chat of the host runs in now: project processes, terminals. */
-  foldersInUse(): string[];
+  /** The folders of running project processes. */
+  processFolders(): string[];
+  /** See `ThreadArchiveDeps`. */
+  externalFolders(): Promise<string[] | null>;
   timers: Pick<Timers, 'setTimeout' | 'clearTimeout'>;
   changed(sessionIds: string[]): void;
   onError(e: unknown, ctx: string): void;
@@ -123,7 +129,7 @@ export class ThreadWiring {
       deps.onError(e, ctx);
     };
     this.store = new ThreadStore(raw);
-    this.trees = new Worktrees({ vcs, root });
+    this.trees = new Worktrees({ vcs, root, onError });
     this.coordinator = new Coordinator({
       store: this.store,
       trees: this.trees,
@@ -142,10 +148,13 @@ export class ThreadWiring {
       isArchived: ({ sessionId, coordinatorId }) =>
         deps.bucketOf(this.folderOf(sessionId) === undefined ? coordinatorId : sessionId) ===
         'archived',
-      inUse: (dir) =>
-        [...deps.host.list().flatMap((c) => (c.live ? [c.cwd] : [])), ...deps.foldersInUse()].some(
-          (cwd) => isInside(dir, cwd),
-        ),
+      externalFolders: () => deps.externalFolders(),
+      inUse: (dir, external) =>
+        [
+          ...deps.host.list().flatMap((c) => (c.live ? [c.cwd] : [])),
+          ...deps.processFolders(),
+          ...external,
+        ].some((cwd) => isInside(dir, cwd)),
       changed: (ids) => {
         if (!this.closed) changed(ids);
       },
@@ -167,6 +176,21 @@ export class ThreadWiring {
     if (status === 'failed' || status === 'paused' || status === 'history')
       this.askedForAuto.delete(sessionId);
     this.events.statusChanged(sessionId, status);
+  }
+
+  /**
+   * A turn ended and the chat is its owner's: the lists show it unread, except a
+   * thread, whose turns are its coordinator's to look at.
+   */
+  noteYourTurn(sessionId: string, at: number): void {
+    const { db } = this.deps;
+    if (this.isThread(sessionId)) db.raiseSortAt(sessionId, at);
+    else db.setTurnEnded(sessionId, at);
+  }
+
+  /** `chatFinished` is told as a notification: a thread reports to its coordinator, not the owner. */
+  isQuiet(e: EventMsg): boolean {
+    return e.event === 'chatFinished' && this.isThread((e.data as { sessionId: string }).sessionId);
   }
 
   /** The turn is over and the chat is its owner's, or the turn was stopped. */
@@ -323,7 +347,7 @@ export class ThreadWiring {
    * removed; waits for a removal under way. `cwd` also finds the thread of
    * another chat in that folder (a fork).
    */
-  async requireFolderOf(sessionId: string, cwd?: string): Promise<void> {
+  async requireFolderOf(sessionId: string | undefined, cwd?: string): Promise<void> {
     const row = this.threadOf(sessionId, cwd);
     if (!row || row.dir === '') return;
     await this.archive.settled(row.sessionId);
@@ -383,9 +407,11 @@ export class ThreadWiring {
 
   /** Chats were archived: the folders of threads that hold nothing unsaved go. */
   archived(sessionIds: readonly string[]): void {
-    this.safely('removing the folders of archived threads', () =>
-      this.archive.archived(sessionIds),
-    );
+    this.safely('removing the folders of archived threads', () => {
+      // One paused just now may still have its process.
+      for (const id of sessionIds) this.noteEnding(id);
+      this.archive.archived(sessionIds);
+    });
   }
 
   /** Resolves once no thread's folder is being removed. */
@@ -417,7 +443,7 @@ export class ThreadWiring {
   /** The thread's process may end now: its folder waits for that before it is removed. */
   private noteEnding(sessionId: string): void {
     const s = this.deps.host.get(sessionId);
-    if (s && this.isThread(sessionId)) this.archive.ends(sessionId, s.whenEnded());
+    if (s && this.isThread(sessionId)) this.archive.ends(sessionId, s.whenExited());
   }
 
   // ── the service ──────────────────────────────────────────────────────────

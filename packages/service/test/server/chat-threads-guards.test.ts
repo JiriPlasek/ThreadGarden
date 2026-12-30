@@ -1,5 +1,5 @@
 /** What a chat with threads may not do, and what happens to threads put away. */
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { ChatSummary, ChatThreadDiff, EventMsg, Project } from '@threadgarden/protocol';
@@ -98,6 +98,17 @@ const finished = async (...titles: string[]) => {
   await end(c);
   return { c, ids };
 };
+/** No removal of the thread's folder is under way: a process waits for that, and this one is unknown. */
+const settled = async (id: string) => {
+  const r = await call('processes.start', {
+    sessionId: id,
+    folder: '',
+    entry: { kind: 'saved', id: 'none' },
+    cols: 80,
+    rows: 24,
+  });
+  expect(r.error).toBeDefined();
+};
 /** Archives a thread and waits until it is told what became of its folder. */
 const decided = async (id: string) => {
   const client = await TestClient.connect(svc!.port, svc!.token);
@@ -105,6 +116,14 @@ const decided = async (id: string) => {
   // Once for the move, and once for the folder.
   await eventually(() => client.events.filter((e) => tells(e, id)).length >= 2);
   await client.close();
+  await settled(id);
+};
+/** The folders of these threads went: noted before the first file goes, so this waits for the end. */
+const removed = async (...ids: string[]) => {
+  for (const id of ids) {
+    await eventually(() => rowOf(id).worktree === 'removed');
+    await settled(id);
+  }
 };
 /** A thread put away by itself, whose folder went. */
 const putAway = async () => {
@@ -113,7 +132,7 @@ const putAway = async () => {
   const cwd = cwdOf(id);
   await ok('chat.end', { sessionId: id });
   expect(await archive(id)).toEqual({ updated: 1, skipped: [] });
-  await eventually(() => rowOf(id).worktree === 'removed');
+  await removed(id);
   return { c, id, cwd };
 };
 
@@ -306,7 +325,7 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
       expect(processOf(id).closed).toBe(true);
       expect(bucketOf(id)).toBe('archived');
     }
-    await eventually(() => ids.every((id) => rowOf(id).worktree === 'removed'));
+    await removed(...ids);
     expect(folders.some(existsSync)).toBe(false);
     // Neither had a commit of its own.
     expect(branches()).toEqual(['main']);
@@ -317,12 +336,12 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
     const { c, ids } = await finished('Parser', 'Docs');
     let ended = () => {};
     const session = svc!.host!.get(ids[0]!)!;
-    session.whenEnded = () => new Promise((resolve) => (ended = resolve));
+    session.whenExited = () => new Promise((resolve) => (ended = resolve));
     await archive(c);
-    await eventually(() => rowOf(ids[1]!).worktree === 'removed');
+    await removed(ids[1]!);
     expect(rowOf(ids[0]!).worktree).toBe('present');
     ended();
-    await eventually(() => rowOf(ids[0]!).worktree === 'removed');
+    await removed(ids[0]!);
   });
 
   it.each(['working', 'needsYou', 'queued'] as const)(
@@ -376,7 +395,7 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
   it('brings back only the chat asked for', async () => {
     const { c, ids } = await finished('Parser');
     await archive(c);
-    await eventually(() => rowOf(ids[0]!).worktree === 'removed');
+    await removed(ids[0]!);
     await moveTo([c], 'active');
     expect([c, ids[0]!].map(bucketOf)).toEqual(['active', 'archived']);
     await archive(c);
@@ -413,6 +432,50 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
     expect(branches()).toContain('threads/parser');
   });
 
+  it('keeps the folder when nobody can tell what else runs in it', async () => {
+    const { ids } = await finished('Parser');
+    const id = ids[0]!;
+    await end(id);
+    const failed = Promise.reject(new Error('Claude Code did not answer'));
+    failed.catch(() => {});
+    holdExternal(failed);
+    await decided(id);
+    expect(rowOf(id).worktree).toBe('present');
+    expect(existsSync(cwdOf(id))).toBe(true);
+  });
+
+  it('keeps a worktree an agent made inside the folder', async () => {
+    commitFiles(repo, { '.gitignore': '.claude/\n' });
+    const { ids } = await finished('Parser');
+    const id = ids[0]!;
+    const nested = join(cwdOf(id), '.claude', 'worktrees', 'x');
+    sh(cwdOf(id), 'worktree', 'add', '-q', '-b', 'nested', nested);
+    put(nested, 'draft.txt', 'not saved\n');
+    await end(id);
+    await decided(id);
+    expect(rowOf(id).worktree).toBe('present');
+    expect(existsSync(join(nested, 'draft.txt'))).toBe(true);
+    await ok('chat.send', { sessionId: id, text: 'Go on' });
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'starts nothing in a folder that could only be half removed',
+    async () => {
+      commitFiles(repo, { '.gitignore': 'stuck/\n' });
+      const { ids } = await finished('Parser');
+      const id = ids[0]!;
+      const stuck = join(cwdOf(id), 'stuck');
+      put(stuck, 'file.log', 'x\n');
+      chmodSync(stuck, 0o500);
+      await end(id);
+      await decided(id);
+      chmodSync(stuck, 0o700);
+      expect(rowOf(id).worktree).toBe('removed');
+      const r = await call('chat.send', { sessionId: id, text: 'Go on' });
+      expect(r.error).toEqual({ code: 'NOT_SUPPORTED', message: REMOVED });
+    },
+  );
+
   it('keeps an unmerged branch, and drops one merged into where the repository is', async () => {
     const { ids } = await finished('Parser', 'Docs');
     commitFiles(cwdOf(ids[0]!), { 'parser.txt': 'p\n' });
@@ -421,7 +484,7 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
     sh(repo, 'merge', '-q', '--no-edit', 'threads/docs');
     for (const id of ids) await end(id);
     await archive(...ids);
-    await eventually(() => ids.every((id) => rowOf(id).worktree === 'removed'));
+    await removed(...ids);
     expect(branches()).toEqual(['main', 'next', 'threads/parser']);
   });
 
@@ -431,7 +494,7 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
     sh(repo, 'switch', '-q', '--detach', 'threads/parser');
     await end(ids[0]!);
     await archive(ids[0]!);
-    await eventually(() => rowOf(ids[0]!).worktree === 'removed');
+    await removed(ids[0]!);
     expect(branches()).toContain('threads/parser');
     expect(head(repo)).toBe(sh(repo, 'rev-parse', 'threads/parser').trim());
   });
@@ -459,8 +522,9 @@ describe.skipIf(!hasGit)('chats with threads: archiving', () => {
     const { dir: folder } = rowOf(ids[1]!);
     expect(existsSync(folder)).toBe(true);
     await archive(c);
-    await eventually(() => rowOf(ids[1]!).worktree === 'removed');
-    expect(existsSync(folder)).toBe(false);
+    await removed(ids[1]!);
+    // It has no chat to wait with.
+    await eventually(() => !existsSync(folder));
   });
 
   it('never takes the folder of a new thread for the one an old row names', async () => {
@@ -504,7 +568,7 @@ describe.skipIf(!hasGit)('chats with threads: tidying old chats away', () => {
     expect([c, ids[0]!].map(bucketOf)).toEqual(['active', 'active']);
     expect(await tidy(false)).toEqual({ archived: 2 });
     expect([c, ids[0]!].map(bucketOf)).toEqual(['archived', 'archived']);
-    await eventually(() => rowOf(ids[0]!).worktree === 'removed');
+    await removed(ids[0]!);
   });
 
   it('leaves a coordinator with a thread at work or queued', async () => {
@@ -559,6 +623,39 @@ describe.skipIf(!hasGit)('chats with threads: a removed folder', () => {
     expect(adapter.started).toHaveLength(before);
   });
 
+  it('starts no new chat and no process while the folder is being removed', async () => {
+    const { ids } = await finished('Parser');
+    const id = ids[0]!;
+    const cwd = cwdOf(id);
+    await end(id);
+    const saved = await ok<{ id: string }>('processes.saveCommand', {
+      sessionId: id,
+      name: 'Dev',
+      command: 'dev',
+    });
+    const before = adapter.started.length;
+    // Held at its look for other processes, the removal is surely under way.
+    let go = () => {};
+    holdExternal(new Promise((resolve) => (go = resolve)));
+    await archive(id);
+    const chat = call('chat.create', { cwd, text: 'Go on', permissionMode: 'default' });
+    const run = call('processes.start', {
+      sessionId: id,
+      folder: '',
+      entry: { kind: 'saved', id: saved.id },
+      cols: 80,
+      rows: 24,
+    });
+    await settle();
+    expect(adapter.started).toHaveLength(before);
+    expect(rowOf(id).worktree).toBe('present');
+    go();
+    const refused = { code: 'NOT_SUPPORTED', message: REMOVED };
+    expect((await chat).error).toEqual(refused);
+    expect((await run).error).toEqual(refused);
+    expect(adapter.started).toHaveLength(before);
+  });
+
   it('refuses a message that was on its way when the folder went', async () => {
     const { ids } = await finished('Parser');
     const id = ids[0]!;
@@ -568,8 +665,10 @@ describe.skipIf(!hasGit)('chats with threads: a removed folder', () => {
     holdExternal(new Promise((resolve) => (go = resolve)));
     const sent = call('chat.send', { sessionId: id, text: 'Go on' });
     await settle();
+    // Only that message is held, not the removal's own look for other processes.
+    holdExternal(Promise.resolve());
     await archive(id);
-    await eventually(() => rowOf(id).worktree === 'removed');
+    await removed(id);
     go();
     expect((await sent).error).toEqual({ code: 'NOT_SUPPORTED', message: REMOVED });
     expect(adapter.started).toHaveLength(before);

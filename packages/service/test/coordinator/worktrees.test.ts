@@ -7,10 +7,16 @@ import { createGitRunner, GitError, type GitRunner } from '../../src/files/git.j
 import { Vcs } from '../../src/vcs/repo.js';
 import { commitFiles, hasGit, head, hook, makeRepo, put, sh, tmpProject } from '../vcs/helpers.js';
 
+const errors: string[] = [];
 const setup = (files: Record<string, string> = { 'a.txt': 'one\ntwo\n' }, vcs = new Vcs()) => {
+  errors.length = 0;
   const repo = makeRepo(files);
   const root = path.join(tmpProject('tg-trees-'), 'worktrees');
-  return { repo, root, trees: new Worktrees({ vcs, root }) };
+  return {
+    repo,
+    root,
+    trees: new Worktrees({ vcs, root, onError: (e) => errors.push(String(e)) }),
+  };
 };
 
 /** A new worktree for `title`, and the row a coordinator would store for it. */
@@ -442,6 +448,103 @@ describe.skipIf(!hasGit)('remove', () => {
     put(row.dir, 'new.txt', 'x\n');
     expect(await trees.remove(row, 'main')).toEqual(kept);
     expect(existsSync(path.join(row.dir, 'new.txt'))).toBe(true);
+  });
+
+  it.each(['in use', 'locked', 'with a broken link'])(
+    'keeps the folder while another worktree is inside it (%s)',
+    async (how) => {
+      const { repo, trees } = setup({ '.gitignore': '.claude/\n' });
+      const { row } = await made(trees, repo);
+      const nested = path.join(row.dir, '.claude', 'worktrees', 'x');
+      sh(row.dir, 'worktree', 'add', '-q', '-b', 'nested', nested);
+      put(nested, 'draft.txt', 'not saved\n');
+      if (how === 'locked') sh(repo, 'worktree', 'lock', nested);
+      if (how === 'with a broken link') rmSync(path.join(nested, '.git'));
+      expect(sh(row.dir, 'status', '--porcelain')).toBe('');
+      expect(await trees.remove(row, 'main')).toEqual(kept);
+      expect(readFileSync(path.join(nested, 'draft.txt'), 'utf8')).toBe('not saved\n');
+      expect(worktreeCount(repo)).toBe(3);
+    },
+  );
+
+  it.each([
+    ['a repository', []],
+    ['a bare repository', ['--bare']],
+  ])('keeps the folder while %s is in an ignored one', async (_, args) => {
+    const { repo, trees } = setup({ '.gitignore': 'tmp/\n' });
+    const { row } = await made(trees, repo);
+    const own = path.join(row.dir, 'tmp', 'try', 'it');
+    put(own, 'draft.txt', 'not saved\n');
+    sh(own, 'init', '-q', ...args);
+    expect(await trees.remove(row, 'main')).toEqual(kept);
+    expect(existsSync(path.join(own, 'draft.txt'))).toBe(true);
+  });
+
+  it('removes one whose other worktree inside is gone, and looks at no node_modules', async () => {
+    const { repo, trees } = setup({ '.gitignore': 'tmp/\nnode_modules/\n' });
+    const { row } = await made(trees, repo);
+    const nested = path.join(row.dir, 'tmp', 'x');
+    sh(row.dir, 'worktree', 'add', '-q', '-b', 'nested', nested);
+    rmSync(nested, { recursive: true });
+    put(row.dir, 'node_modules/dep/.git/HEAD', 'ref: refs/heads/main\n');
+    expect(await trees.remove(row, 'main')).toEqual(removed);
+  });
+
+  // Windows and root delete it all the same.
+  const canStick = process.platform !== 'win32' && process.getuid?.() !== 0;
+  it.skipIf(!canStick)('gives up a folder git could only half remove, and says why', async () => {
+    const { repo, trees } = setup({ '.gitignore': 'stuck/\n' });
+    const { row } = await made(trees, repo);
+    const file = put(row.dir, 'stuck/file.log', 'x\n');
+    chmodSync(path.dirname(file), 0o500);
+    try {
+      expect(await trees.remove(row, 'main')).toEqual(removed);
+      expect(worktreeCount(repo)).toBe(1);
+      expect(existsSync(file)).toBe(true);
+      expect(errors).toEqual([expect.stringContaining('git exited')]);
+    } finally {
+      chmodSync(path.dirname(file), 0o700);
+    }
+  });
+
+  it('gives up a folder when git was stopped while removing it', async () => {
+    const vcs = vcsWith(async (args, run) => {
+      if (args.includes('remove')) {
+        rmSync(path.join(at, 'a.txt'));
+        throw new GitError('git timed out', null, '', 'timeout');
+      }
+      return run();
+    });
+    const { repo, trees } = setup(undefined, vcs);
+    const { row } = await made(trees, repo);
+    const at = row.dir;
+    expect(await trees.remove(row, 'main')).toEqual(branchOnly);
+    expect(errors).toEqual([expect.stringContaining('timed out')]);
+  });
+
+  it('keeps a file that appears just before git removes the folder', async () => {
+    const vcs = vcsWith((args, run) => {
+      if (args.includes('remove')) put(at, 'late.txt', 'x\n');
+      return run();
+    });
+    const { repo, trees } = setup(undefined, vcs);
+    const { row } = await made(trees, repo);
+    const at = row.dir;
+    let begun = 0;
+    expect(await trees.remove(row, 'main', () => begun++)).toEqual(kept);
+    expect(begun).toBe(1);
+    expect(existsSync(path.join(at, 'late.txt'))).toBe(true);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('removes nothing when it can not be noted first', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    const full = () => {
+      throw new Error('disk full');
+    };
+    expect(await trees.remove(row, 'main', full)).toEqual(kept);
+    expect(worktreeCount(repo)).toBe(2);
   });
 
   it('keeps untracked work that the user has git hide', async () => {

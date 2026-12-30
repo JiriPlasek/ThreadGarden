@@ -1372,6 +1372,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           store: new ProcessStore(opened.raw, process.platform),
           platform: process.platform,
           emit: (e) => broadcastRef.fn(e),
+          folderReady: async (folder) => threadsRef.current?.requireFolderOf(undefined, folder),
           now: clock,
           timers: opts.sessionTimers ?? realTimers,
           killTree: opts.shell ? (opts.shell.killTree ?? INERT_KILL_TREE) : killTreeEnv(),
@@ -1397,11 +1398,6 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const releaseFiles = (id: string): void => {
         fileWatches.dropChat(id);
         chatFiles.forget(id);
-      };
-      /** A turn ended and the chat is its owner's, except that a thread's is its coordinator's. */
-      const noteYourTurn = (id: string, at: number): void => {
-        if (threadsRef.current?.isThread(id)) opened.raiseSortAt(id, at);
-        else opened.setTurnEnded(id, at);
       };
       const sessionHost: SessionHost = new SessionHost({
         adapter,
@@ -1474,7 +1470,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // v1.1 "Your turn": Threadgarden's own record of the turn end; lists show the chat unread.
         // A turn end that waits for the chat's agents only moves it up until they are done.
         onTurnEnded: (id, at, ok, yourTurn) => {
-          if (yourTurn) noteYourTurn(id, at);
+          if (yourTurn) threadsRef.current?.noteYourTurn(id, at);
           else opened.raiseSortAt(id, at);
           // A target that failed (a limit, a sign-in) keeps its history for the retry.
           if (ok) handoffs.turnEnded(id);
@@ -1488,7 +1484,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         onAutomaticReturned: (id) => threadsRef.current?.returned(id),
         onYourTurn: (id, at) => {
           threadsRef.current?.turnEnded(id, true);
-          noteYourTurn(id, at);
+          threadsRef.current?.noteYourTurn(id, at);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
         },
         // The sidebar moves a chat on the user's messages and on handoffs (the
@@ -1732,12 +1728,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       indexer = index;
       /** Chat events go to clients; a turn that ended lets deferred indexing run. */
       const emitChat = (e: EventMsg): void => {
-        // Told as a notification: a thread reports to its coordinator, not to the owner.
-        if (
-          e.event === 'chatFinished' &&
-          threadsRef.current?.isThread((e.data as { sessionId: string }).sessionId)
-        )
-          return;
+        if (threadsRef.current?.isQuiet(e)) return;
         // Projects sort by their chats' `sortAt`, which a user message or a
         // handoff raises (both come with one of these); throttled.
         if (e.event === 'sessions.changed' || e.event === 'chat.status') {
@@ -2085,6 +2076,28 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       resumes = autoResumes;
       resumesRef.current = autoResumes;
+      let looking: Promise<string[] | null> | undefined;
+      /** Several threads archived together share one look. */
+      const externalFolders = (): Promise<string[] | null> => {
+        looking ??= lookOutside().finally(() => (looking = undefined));
+        return looking;
+      };
+      const lookOutside = async (): Promise<string[] | null> => {
+        let list = opts.externals?.();
+        if (!list) {
+          if (!poller) return [];
+          const hadCodex = poller.providerAvailable('codex');
+          const now = await poller.look();
+          // A source that works on this machine but not now tells nothing.
+          if (externalUsable() && !now.available.claude) return null;
+          if (hadCodex && !now.available.codex) return null;
+          list = now.list;
+        }
+        return list.flatMap((e) => {
+          const runs = e.pid === undefined ? IN_TURN.has(externalStatus(e)) : isAlive(e.pid);
+          return runs ? [e.cwd] : [];
+        });
+      };
       const threadWiring = new ThreadWiring({
         raw: opened.raw,
         vcs: sharedVcs,
@@ -2098,11 +2111,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         autoResume: autoResumes,
         projectOf: (cwd) => cat.projectIdOfCwd(cwd),
         bucketOf: (id) => opened.metaOf(id).bucket,
-        foldersInUse: () => [
-          // The last poll may still list a process of ours that has ended.
-          ...externalsNow().flatMap((e) => (e.pid !== undefined && isAlive(e.pid) ? [e.cwd] : [])),
-          ...(processes?.all() ?? []).flatMap((r) => (r.state === 'ended' ? [] : [r.runFolder])),
-        ],
+        db: opened,
+        processFolders: () =>
+          (processes?.all() ?? []).flatMap((r) => (r.state === 'ended' ? [] : [r.runFolder])),
+        externalFolders,
         timers: opts.sessionTimers ?? realTimers,
         changed: (ids) => emitChat({ event: 'sessions.changed', data: { sessionIds: ids } }),
         onError,

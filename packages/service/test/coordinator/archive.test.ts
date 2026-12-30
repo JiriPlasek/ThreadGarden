@@ -38,24 +38,36 @@ const setup = () => {
   const removed: string[] = [];
   const errors: string[] = [];
   const told: string[][] = [];
-  const world = { archived: true, inUse: false, fails: false };
+  /** What the store said when the first file went. */
+  const atStart: unknown[] = [];
+  const world = {
+    archived: true,
+    inUse: false,
+    fails: false,
+    external: [] as string[] | null,
+    stays: false,
+  };
   const archive = new ThreadArchive({
     store,
     trees: {
       branchOf: async () => 'main',
-      remove: async (row, into) => {
+      remove: async (row, into, begins) => {
         if (world.fails) throw new Error('git is gone');
+        begins?.();
+        atStart.push(store.get(row.sessionId)?.worktree);
+        if (world.stays) return { worktree: 'present', branchKept: true };
         removed.push(`${row.dir} into ${into}`);
         return { worktree: 'removed', branchKept: false };
       },
     },
     isArchived: () => world.archived,
-    inUse: () => world.inUse,
+    externalFolders: async () => world.external,
+    inUse: (dir, external) => world.inUse || external.includes(dir),
     changed: (ids) => told.push(ids),
     onError: (e) => errors.push((e as Error).message),
     timers,
   });
-  return { store, timers, removed, errors, told, world, archive };
+  return { store, timers, atStart, removed, errors, told, world, archive };
 };
 
 describe('the folder of an archived thread', () => {
@@ -95,6 +107,27 @@ describe('the folder of an archived thread', () => {
     archive.archived(['t']);
     await archive.settled('t');
     expect(removed).toEqual([]);
+    expect(store.get('t')?.worktree).toBe('present');
+  });
+
+  it.each([
+    ['an agent runs in it outside Threadgarden', ['/trees/t']],
+    ['nobody can tell what runs outside Threadgarden', null],
+  ])('stays when %s', async (_, external) => {
+    const { store, removed, world, archive } = setup();
+    world.external = external;
+    archive.archived(['t']);
+    await archive.settled('t');
+    expect(removed).toEqual([]);
+    expect(store.get('t')?.worktree).toBe('present');
+  });
+
+  it('counts as removed from before the first file goes, until git kept it', async () => {
+    const { store, atStart, world, archive } = setup();
+    world.stays = true;
+    archive.archived(['t']);
+    await archive.settled('t');
+    expect(atStart).toEqual(['removed']);
     expect(store.get('t')?.worktree).toBe('present');
   });
 

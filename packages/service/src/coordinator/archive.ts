@@ -16,8 +16,10 @@ export type ThreadArchiveDeps = {
   trees: Pick<Worktrees, 'branchOf' | 'remove'>;
   /** The thread was put away; one that never got a chat is with its coordinator. */
   isArchived(row: ThreadRow): boolean;
-  /** Something runs in the folder: a chat, a project process, an agent in a terminal. */
-  inUse(dir: string): boolean;
+  /** The folders in which agents run outside Threadgarden, asked now; null when that can't be told. */
+  externalFolders(): Promise<string[] | null>;
+  /** One of Threadgarden's chats or project processes, or one of `external`, runs in the folder. */
+  inUse(dir: string, external: string[]): boolean;
   /** The thread's worktree is gone or stays. */
   changed(sessionIds: string[]): void;
   onError(e: unknown, ctx: string): void;
@@ -69,19 +71,24 @@ export class ThreadArchive {
   }
 
   private async remove({ sessionId }: ThreadRow): Promise<void> {
-    const { store, trees, isArchived, inUse, changed } = this.deps;
+    const { store, trees, isArchived, externalFolders, inUse, changed } = this.deps;
     await this.processEnded(sessionId);
     const repo = store.get(sessionId)?.repo;
     if (repo === undefined) return;
     const on = await trees.branchOf(repo);
+    const external = await externalFolders();
     // Read again: during the waits it may have come back, or been deleted.
     const row = store.get(sessionId);
     if (!row || row.worktree === 'removed' || !isArchived(row)) return;
-    if (!inUse(row.dir)) {
+    if (external && !inUse(row.dir, external)) {
       // On no branch, only the thread's own start says what is merged: a commit
       // that is just checked out may be on no other branch.
-      const { worktree } = await trees.remove(row, on ?? row.base);
-      if (worktree === 'removed') store.update(sessionId, { worktree });
+      // Noted before the first file goes: nothing may start in what a service
+      // that is killed meanwhile leaves of the folder.
+      const { worktree } = await trees.remove(row, on ?? row.base, () =>
+        store.update(sessionId, { worktree: 'removed' }),
+      );
+      store.update(sessionId, { worktree });
     }
     changed([row.coordinatorId, sessionId]);
   }

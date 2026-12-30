@@ -42,6 +42,8 @@ export type ProcessManagerDeps = {
   /** A process's environment; a function is read again at each start. */
   env: Record<string, string | undefined> | (() => Record<string, string | undefined>);
   store: ProcessStore;
+  /** Awaited before anything starts in a folder; rejects when it can't be used. */
+  folderReady?: (folder: string) => Promise<void>;
   platform: NodeJS.Platform;
   emit(e: EventMsg): void;
   now(): number;
@@ -351,6 +353,7 @@ export class ProcessManager {
     check?: CheckCommand,
   ): Promise<ProcessRun> {
     this.assertOpen();
+    await this.deps.folderReady?.(runFolder);
     const info = await stat(runFolder).catch(() => undefined);
     if (!info?.isDirectory()) throw invalid("That folder doesn't exist.");
     const { name, command } = await this.commandOf(runFolder, entry);
@@ -359,6 +362,8 @@ export class ProcessManager {
       check && entry.kind === 'script'
         ? await scriptBody(runFolder, entry.file, entry.name)
         : undefined;
+    // Again, as those reads took a while: nothing awaits between here and the start.
+    await this.deps.folderReady?.(runFolder);
     this.assertOpen();
     check?.({ name, command, body });
     const run: ProcessRun = {

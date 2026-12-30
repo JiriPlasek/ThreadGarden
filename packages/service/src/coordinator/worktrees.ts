@@ -8,7 +8,17 @@
  * any git error while checking keeps both.
  */
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, realpath, rm, stat, utimes } from 'node:fs/promises';
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  utimes,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -36,6 +46,8 @@ export type Origin = {
 /** Git-ignored files every thread gets, beside those `.worktreeinclude` names. */
 const ALWAYS_COPIED = ['CLAUDE.local.md', '.claude/settings.local.json'];
 const SLUG_MAX = 40;
+/** Most ignored folders looked through for a repository; with more, the worktree stays. */
+const FOLDERS_MAX = 20_000;
 /** Names Windows won't give a folder. */
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/;
 
@@ -220,12 +232,61 @@ const hasHidden = async (tree: Repo): Promise<boolean> => {
   return false;
 };
 
-/** Removes a worktree that has nothing uncommitted and no commit only it holds. */
-const removeClean = async (repo: Repo, tree: Repo): Promise<boolean> => {
+/**
+ * Whether another worktree of the repository is inside `dir`. Status tells
+ * nothing of one at an ignored path, and git would delete it with the rest.
+ */
+const holdsWorktree = async (repo: Repo, dir: string): Promise<boolean> => {
+  for (const t of await worktreesOf(repo)) {
+    const at = await realOf(t.dir);
+    // An entry whose folder is gone holds nothing; any other counts, also a broken one.
+    if (!samePath(at, dir) && isInside(dir, at) && !(await isGone(at))) return true;
+  }
+  return false;
+};
+
+/**
+ * Whether a repository of its own is in what git ignores under `tree`. Links are
+ * not followed, as git's removal doesn't either. `node_modules` is not looked
+ * through: its size is why, and packages come without their repository.
+ */
+const holdsRepository = async (tree: Repo): Promise<boolean> => {
+  const ignored = zFields(
+    await tree.git([
+      'ls-files',
+      '-z',
+      '--others',
+      '--ignored',
+      '--exclude-standard',
+      '--directory',
+    ]),
+  );
+  const left = ignored.filter((p) => p.endsWith('/')).map((p) => path.join(tree.top, p));
+  for (let n = 0; n < left.length; n++) {
+    if (n >= FOLDERS_MAX)
+      throw new Error(`Too many ignored folders to look through in ${tree.top}`);
+    const dir = left[n]!;
+    if (path.basename(dir) === 'node_modules') continue;
+    const entries = await readdir(dir, { withFileTypes: true });
+    const names = new Set(entries.map((e) => e.name));
+    // The second is a bare one.
+    if (names.has('.git') || ['HEAD', 'objects', 'refs'].every((f) => names.has(f))) return true;
+    for (const e of entries) if (e.isDirectory()) left.push(path.join(dir, e.name));
+  }
+  return false;
+};
+
+/**
+ * Removes a worktree that has nothing uncommitted and no commit only it holds.
+ * `begins` is called once all is checked, before anything is deleted.
+ */
+const removeClean = async (repo: Repo, tree: Repo, begins: () => void): Promise<boolean> => {
   if (tree.commonDir !== repo.commonDir) return false;
   // Detached (a rebase under way, say): its commits may be on no branch.
   if (!(await tree.ok(['symbolic-ref', '-q', 'HEAD']))) return false;
   if ((await tree.text(STATUS)) !== '' || (await hasHidden(tree))) return false;
+  if ((await holdsWorktree(repo, tree.top)) || (await holdsRepository(tree))) return false;
+  begins();
   // git looks again itself: it must see untracked files too.
   await repo.git(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', tree.top], {
     kind: 'commit',
@@ -267,9 +328,10 @@ const dropBranch = async (
 export class Worktrees {
   private readonly vcs: Vcs;
   private readonly root: string;
+  private readonly onError: (e: unknown, ctx: string) => void;
 
-  /** `root`: `<dataDir>/worktrees`. */
-  constructor(deps: { vcs: Vcs; root: string }) {
+  /** `root`: `<dataDir>/worktrees`. `onError`: failures `remove` answers with what is kept. */
+  constructor(deps: { vcs: Vcs; root: string; onError?: (e: unknown, ctx: string) => void }) {
     const { run, lanes, writeMs, longMs } = deps.vcs;
     // The same lanes: writes still queue with the Git panel's.
     this.vcs = new Vcs({
@@ -278,6 +340,7 @@ export class Worktrees {
       limits: { writeMs, longMs },
     });
     this.root = deps.root;
+    this.onError = deps.onError ?? (() => {});
   }
 
   /** What threads of the chat in `cwd` start from. */
@@ -442,11 +505,17 @@ export class Worktrees {
 
   /**
    * Removes the thread's worktree when it is clean, then its branch when that
-   * has no commit of its own or all are in `into`.
+   * has no commit of its own or all are in `into`. `begins` is called just
+   * before the first file goes, and may throw to call it off.
+   *
+   * `removed` also when git gave up halfway: that folder is no work tree any
+   * more, or not a whole one. What is left of it stays, since whatever stopped
+   * git may have written there after it was found clean.
    */
   async remove(
     row: ThreadRow,
     into: string,
+    begins: () => void = () => {},
   ): Promise<{ worktree: 'removed' | 'present'; branchKept: boolean }> {
     await this.inRoot(row.dir);
     const keep = async () => ({
@@ -459,14 +528,45 @@ export class Worktrees {
       if (await isGone(row.dir)) {
         await forget(repo, row.dir).catch(() => {});
       } else {
-        const removed = await this.at(row.dir)
-          .then((tree) => removeClean(repo, tree))
-          .catch(() => false);
-        if (!removed) return keep();
+        let begun = false;
+        try {
+          const removed = await removeClean(repo, await this.at(row.dir), () => {
+            begins();
+            begun = true;
+          });
+          if (!removed) return keep();
+        } catch (err) {
+          this.onError(err, `removing ${row.dir}`);
+          if (await this.isUsable(repo, row.dir, begun ? err : undefined)) return keep();
+        }
       }
-      const dropped = await dropBranch(repo, row.branch, row.base, into).catch(() => false);
+      const dropped = await dropBranch(repo, row.branch, row.base, into).catch((err: unknown) => {
+        this.onError(err, `deleting ${row.branch}`);
+        return false;
+      });
       return { worktree: 'removed' as const, branchKept: !dropped };
     });
+  }
+
+  /**
+   * After a failure: whether the worktree is still a whole one. `failed` is what
+   * stopped git's removal, undefined when that had not begun.
+   */
+  private async isUsable(repo: Repo, dir: string, failed: unknown): Promise<boolean> {
+    try {
+      const real = await realOf(dir);
+      const entries = await Promise.all((await worktreesOf(repo)).map((t) => realOf(t.dir)));
+      if (!entries.some((e) => samePath(e, real))) return false;
+      if (failed === undefined) return true;
+      // Stopped at its limit, git may still be deleting.
+      if (failed instanceof GitError && failed.reason === 'timeout') return false;
+      // It was clean, so a file missing now is one git deleted.
+      const status = await (await this.at(dir)).text(STATUS);
+      return !status.split('\n').some((line) => line.startsWith(' D'));
+    } catch (err) {
+      this.onError(err, `looking at ${dir} after a failed removal`);
+      return failed === undefined;
+    }
   }
 
   /** `dir`'s real path; refuses one that is not inside the root. */

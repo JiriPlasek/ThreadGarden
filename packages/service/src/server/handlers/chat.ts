@@ -180,7 +180,7 @@ export type ChatHandlerDeps = {
    * Rejects when the thread's folder was removed (also for another chat in that
    * folder, by `cwd`), after a removal that is under way.
    */
-  requireThreadFolder?: (sessionId: string, cwd?: string) => Promise<void>;
+  requireThreadFolder?: (sessionId: string | undefined, cwd?: string) => Promise<void>;
   // ── v1.2 C1: chat titles ──
   /** Names the chats Threadgarden starts (provisional title, then a generated one). */
   titles?: ChatTitles;
@@ -1443,6 +1443,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       ...(p.effort === undefined ? {} : { effort: effort(p.effort, isCodexModel(p.model)) }),
     };
     await requireRunnable(p.model ?? p.sessionId);
+    await deps.requireThreadFolder?.(undefined, p.cwd);
     // A client that picked the id and retries (its answer was lost) must not start a second
     // chat: a chat this machine knows by any route (live, indexed, moved here) is just returned.
     const known = p.sessionId === undefined ? undefined : knownCwd(p.sessionId);
