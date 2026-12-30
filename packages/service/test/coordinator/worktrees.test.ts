@@ -203,6 +203,50 @@ describe.skipIf(!hasGit)('create', () => {
     expect(existsSync(path.join(root, 'fail'))).toBe(false);
   });
 
+  it('leaves an older entry and its commits alone, and takes another name', async () => {
+    const { repo, trees, root } = setup();
+    const { row } = await made(trees, repo);
+    sh(row.dir, 'switch', '-q', '--detach');
+    const only = commitFiles(row.dir, { 'c.txt': 'c\n' });
+    rmSync(row.dir, { recursive: true });
+    expect(await trees.remove(row, 'main')).toEqual({ worktree: 'removed', branchKept: false });
+    const again = await made(trees, repo);
+    expect(again.dir).toBe(path.join(root, 'work-2'));
+    expect(worktreeCount(repo)).toBe(3);
+    expect(sh(repo, 'fsck', '--unreachable', '--no-progress')).not.toContain(only);
+  });
+
+  it('cleans up the locked entry a killed checkout leaves', async () => {
+    const vcs = vcsWith(async (args, run) => {
+      const out = await run();
+      if (args.includes('worktree') && args.includes('add')) {
+        const dir = args.at(-2)!;
+        sh(dir, 'worktree', 'lock', '--reason', 'initializing', dir);
+        throw new GitError('git timed out', null, '', 'timeout');
+      }
+      return out;
+    });
+    const { repo, trees, root } = setup(undefined, vcs);
+    await expect(trees.create(await trees.origin(repo), 'Slow')).rejects.toMatchObject({
+      code: 'GIT_FAILED',
+    });
+    expect(worktreeCount(repo)).toBe(1);
+    expect(branches(repo)).toEqual(['main']);
+    expect(existsSync(path.join(root, 'slow'))).toBe(false);
+  });
+
+  it('is not blocked by an older locked entry, and leaves it', async () => {
+    const { repo, trees, root } = setup();
+    const { row } = await made(trees, repo);
+    sh(row.dir, 'switch', '-q', '--detach');
+    sh(repo, 'branch', '-q', '-D', row.branch);
+    sh(repo, 'worktree', 'lock', row.dir);
+    rmSync(row.dir, { recursive: true });
+    expect((await made(trees, repo)).dir).toBe(path.join(root, 'work-2'));
+    expect(sh(repo, 'worktree', 'list', '--porcelain')).toContain('locked');
+    expect(worktreeCount(repo)).toBe(3);
+  });
+
   it('runs no hook', async () => {
     const { repo, trees } = setup();
     for (const name of ['post-checkout', 'post-index-change', 'reference-transaction']) {
@@ -271,6 +315,27 @@ describe.skipIf(!hasGit)('changes, files and diff', () => {
     const { o } = await made(trees, repo);
     await expect(trees.changes(repo, o.base)).rejects.toMatchObject({ code: 'OUTSIDE_PROJECT' });
     await expect(trees.changes(root, o.base)).rejects.toMatchObject({ code: 'OUTSIDE_PROJECT' });
+  });
+});
+
+describe.skipIf(!hasGit)('core.fsmonitor', () => {
+  it('runs no configured program', async () => {
+    const { repo, trees } = setup();
+    const ran = path.join(repo, '.git', 'ran');
+    hook(repo, 'watcher', `echo ran >> "${ran.replaceAll('\\', '/')}"`);
+    const watcher = path.join(repo, '.git', 'hooks', 'watcher').replaceAll('\\', '/');
+    sh(repo, 'config', 'core.fsmonitor', `"${watcher}"`);
+    sh(repo, 'status');
+    expect(existsSync(ran)).toBe(true);
+    rmSync(ran);
+    const { row, o } = await made(trees, repo);
+    put(row.dir, 'new.txt', 'x\n');
+    await trees.changes(row.dir, o.base);
+    await trees.diff(row.dir, o.base, 'new.txt');
+    await trees.commit(row.dir, row.branch, 'Work');
+    await trees.merged(repo, row.branch, 'main');
+    await trees.remove(row, 'main');
+    expect(existsSync(ran)).toBe(false);
   });
 });
 
@@ -352,6 +417,27 @@ describe.skipIf(!hasGit)('remove', () => {
     put(row.dir, 'new.txt', 'x\n');
     expect(await trees.remove(row, 'main')).toEqual(kept);
     expect(existsSync(path.join(row.dir, 'new.txt'))).toBe(true);
+  });
+
+  it.each(['--skip-worktree', '--assume-unchanged'])(
+    'keeps edits that %s hides from status',
+    async (mark) => {
+      const { repo, trees } = setup();
+      const { row } = await made(trees, repo);
+      sh(row.dir, 'update-index', mark, 'a.txt');
+      put(row.dir, 'a.txt', 'hidden\n');
+      expect(sh(row.dir, 'status', '--porcelain')).toBe('');
+      expect(await trees.remove(row, 'main')).toEqual(kept);
+      expect(readFileSync(path.join(row.dir, 'a.txt'), 'utf8')).toBe('hidden\n');
+    },
+  );
+
+  it('removes a worktree whose marked files are absent, as in a sparse checkout', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    sh(row.dir, 'update-index', '--skip-worktree', 'a.txt');
+    rmSync(path.join(row.dir, 'a.txt'));
+    expect(await trees.remove(row, 'main')).toEqual(removed);
   });
 
   it('removes a worktree with nothing of its own, ignored files and all', async () => {

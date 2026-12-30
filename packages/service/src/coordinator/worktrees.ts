@@ -22,7 +22,7 @@ import { ServiceError } from '../errors.js';
 import { GitError, zFields } from '../files/git.js';
 import { isInside } from '../files/project-path.js';
 import { DIFF } from '../vcs/diff.js';
-import { failure, validPath, type Repo, type Vcs } from '../vcs/repo.js';
+import { failure, validPath, Vcs, type Repo } from '../vcs/repo.js';
 import type { ThreadRow } from './store.js';
 
 export type Origin = {
@@ -39,8 +39,16 @@ const SLUG_MAX = 40;
 /** Names Windows won't give a folder. */
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/;
 
-/** A thread may have edited the hooks: none runs on what is done for it. */
-const NO_HOOKS = ['-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`];
+/**
+ * Set on every git call here: a thread may have edited the hooks or the shared
+ * config, so no hook and no fsmonitor program runs.
+ */
+const QUIET = [
+  '-c',
+  `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
+  '-c',
+  'core.fsmonitor=false',
+];
 
 /** Status that sees all there is to lose, whatever the user's settings hide. */
 const STATUS = ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'];
@@ -72,6 +80,9 @@ const isGone = (p: string): Promise<boolean> =>
     () => false,
     (err: unknown) => code(err) === 'ENOENT',
   );
+
+/** Whether two real paths name one place (Windows folds case). */
+const samePath = (a: string, b: string): boolean => path.relative(a, b) === '';
 
 /** `p`'s real path, also when its last part is gone. */
 const realOf = async (p: string): Promise<string> => {
@@ -197,17 +208,28 @@ const worktreesOf = async (repo: Repo): Promise<{ dir: string; branch: string | 
   return trees;
 };
 
+/**
+ * Whether a file marked `skip-worktree` or `assume-unchanged` is there: status
+ * would not tell of an edit to it. Sparse checkouts leave theirs absent.
+ */
+const hasHidden = async (tree: Repo): Promise<boolean> => {
+  for (const f of zFields(await tree.git(['ls-files', '-z', '-v']))) {
+    // `S` is skip-worktree, a lower-case letter assume-unchanged.
+    if (/^[Sa-z] /.test(f) && !(await isGone(path.join(tree.top, f.slice(2))))) return true;
+  }
+  return false;
+};
+
 /** Removes a worktree that has nothing uncommitted and no commit only it holds. */
 const removeClean = async (repo: Repo, tree: Repo): Promise<boolean> => {
   if (tree.commonDir !== repo.commonDir) return false;
   // Detached (a rebase under way, say): its commits may be on no branch.
   if (!(await tree.ok(['symbolic-ref', '-q', 'HEAD']))) return false;
-  if ((await tree.text(STATUS)) !== '') return false;
+  if ((await tree.text(STATUS)) !== '' || (await hasHidden(tree))) return false;
   // git looks again itself: it must see untracked files too.
-  await repo.git(
-    [...NO_HOOKS, '-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', tree.top],
-    { kind: 'commit' },
-  );
+  await repo.git(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', tree.top], {
+    kind: 'commit',
+  });
   return true;
 };
 
@@ -215,7 +237,7 @@ const removeClean = async (repo: Repo, tree: Repo): Promise<boolean> => {
 const forget = async (repo: Repo, dir: string): Promise<void> => {
   const real = await realOf(dir);
   for (const t of await worktreesOf(repo)) {
-    if (t.branch !== null && (await realOf(t.dir)) === real) {
+    if (t.branch !== null && samePath(await realOf(t.dir), real)) {
       await repo.git(['worktree', 'remove', t.dir], { kind: 'hooks' });
     }
   }
@@ -238,7 +260,7 @@ const dropBranch = async (
     (into.replace(/^refs\/heads\//, '') !== branch && (await isIn(repo, tip, into)));
   if (!elsewhere) return false;
   // Fails when the branch has moved since `tip` was read, and the branch stays.
-  await repo.git([...NO_HOOKS, 'update-ref', '--no-deref', '-d', ref, tip], { kind: 'hooks' });
+  await repo.git(['update-ref', '--no-deref', '-d', ref, tip], { kind: 'hooks' });
   return true;
 };
 
@@ -248,7 +270,13 @@ export class Worktrees {
 
   /** `root`: `<dataDir>/worktrees`. */
   constructor(deps: { vcs: Vcs; root: string }) {
-    this.vcs = deps.vcs;
+    const { run, lanes, writeMs, longMs } = deps.vcs;
+    // The same lanes: writes still queue with the Git panel's.
+    this.vcs = new Vcs({
+      run: (args, cwd, opts) => run([...QUIET, ...args], cwd, opts),
+      lanes,
+      limits: { writeMs, longMs },
+    });
     this.root = deps.root;
   }
 
@@ -283,12 +311,9 @@ export class Worktrees {
       return await repo.write(async () => {
         const { branch, dir } = await this.claim(repo, root, slugOf(title));
         try {
-          await repo.git(
-            [...NO_HOOKS, 'worktree', 'add', '--no-track', '-b', branch, dir, o.base],
-            {
-              kind: 'commit',
-            },
-          );
+          await repo.git(['worktree', 'add', '--no-track', '-b', branch, dir, o.base], {
+            kind: 'commit',
+          });
           await copyInto(repo.top, await this.vcs.open(dir), o.copies);
           const sub = o.prefix.split('/').filter((s) => s !== '');
           if (!(await makeDirs(dir, sub))) {
@@ -296,13 +321,15 @@ export class Worktrees {
           }
           return { dir, cwd: path.join(dir, ...sub), branch };
         } catch (err) {
-          // Only what was made just now: nothing has worked in it.
+          // Only what was made just now (`claim` took a path no entry had), so
+          // nothing has worked in it. git locks an entry during checkout, and a
+          // killed one stays locked: that takes `--force` twice.
           await rm(dir, { recursive: true, force: true }).catch(() => {});
           await repo
-            .git([...NO_HOOKS, 'worktree', 'remove', '--force', dir], { kind: 'hooks' })
+            .git(['worktree', 'remove', '--force', '--force', dir], { kind: 'hooks' })
             .catch(() => {});
           await repo
-            .git([...NO_HOOKS, 'update-ref', '-d', `refs/heads/${branch}`, o.base], {
+            .git(['update-ref', '-d', `refs/heads/${branch}`, o.base], {
               kind: 'hooks',
             })
             .catch(() => {});
@@ -375,9 +402,9 @@ export class Worktrees {
             'This thread has an unfinished merge. Ask it to finish the merge first.',
           );
         }
-        await tree.git([...NO_HOOKS, 'add', '-A'], { kind: 'hooks' });
+        await tree.git(['add', '-A'], { kind: 'hooks' });
         if (await tree.ok(['diff', '--cached', '--quiet'])) return false;
-        await tree.git([...NO_HOOKS, 'commit', '-F', '-'], { kind: 'commit', input: message });
+        await tree.git(['commit', '-F', '-'], { kind: 'commit', input: message });
         return true;
       });
     } catch (err) {
@@ -430,17 +457,22 @@ export class Worktrees {
     return tree;
   }
 
-  /** A free branch and folder for `slug`; the folder is made, so no one else takes it. */
+  /**
+   * A free branch and folder for `slug`, the folder one no work tree entry
+   * names (a gone folder's may still). It is made, so no one else takes it.
+   */
   private async claim(
     repo: Repo,
     root: string,
     slug: string,
   ): Promise<{ branch: string; dir: string }> {
+    const entries = await Promise.all((await worktreesOf(repo)).map((t) => realOf(t.dir)));
     for (let n = 1; ; n++) {
       const name = n === 1 ? slug : `${slug}-${n}`;
       const branch = `threads/${name}`;
       if ((await refSha(repo, `refs/heads/${branch}`)) !== null) continue;
       const dir = path.join(root, name);
+      if (entries.some((e) => samePath(e, dir))) continue;
       try {
         await mkdir(dir);
       } catch (err) {
@@ -476,7 +508,7 @@ export class Worktrees {
             timeoutMs: this.vcs.writeMs,
             waitMs: this.vcs.writeMs,
           });
-        await git([...NO_HOOKS, 'add', '-A']);
+        await git(['add', '-A']);
         return fn(git);
       });
     } catch (err) {
