@@ -760,6 +760,24 @@ describe.skipIf(!hasGit)('chats with threads: the machine and the lists', () => 
     client.close();
   });
 
+  it('a thread whose coordinator was deleted ends as any chat does', async () => {
+    const { c, ids } = await running('Parser');
+    const id = ids[0]!;
+    keep(id, cwdOf(id));
+    keep(c);
+    await ok('chat.end', { sessionId: c });
+    adapter.sessions.delete(c);
+    // Asks for a sync of the history, as a new Codex home does.
+    await ok('settings.set', { codexHome: join(dir, 'codex') });
+    await eventually(async () => (await summaryOf(c)) === undefined);
+    const client = await TestClient.connect(svc!.port, svc!.token);
+    answer(id, 'Parsed.');
+    await eventually(() => client.events.some((e) => e.event === 'chatFinished'));
+    expect(client.events.filter((e) => e.event === 'chatFinished').map(chatOf)).toEqual([id]);
+    expect((await summaryOf(id))!.unread).toBe(true);
+    client.close();
+  });
+
   it('a coordinator wakes no thread in the archive', async () => {
     const { c, ids } = await running('Parser');
     const id = ids[0]!;

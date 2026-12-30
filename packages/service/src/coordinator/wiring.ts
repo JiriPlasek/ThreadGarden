@@ -185,17 +185,26 @@ export class ThreadWiring {
 
   /**
    * A turn ended and the chat is its owner's: the lists show it unread, except a
-   * thread, whose turns are its coordinator's to look at.
+   * thread, whose turns are its coordinator's to look at while there is one.
    */
   noteYourTurn(sessionId: string, at: number): void {
     const { db } = this.deps;
-    if (this.isThread(sessionId)) db.raiseSortAt(sessionId, at);
+    if (this.hasCoordinator(sessionId)) db.raiseSortAt(sessionId, at);
     else db.setTurnEnded(sessionId, at);
   }
 
   /** `chatFinished` is told as a notification: a thread reports to its coordinator, not the owner. */
   isQuiet(e: EventMsg): boolean {
-    return e.event === 'chatFinished' && this.isThread((e.data as { sessionId: string }).sessionId);
+    if (e.event !== 'chatFinished') return false;
+    return this.hasCoordinator((e.data as { sessionId: string }).sessionId);
+  }
+
+  /** The chat is a thread whose coordinator was not deleted. */
+  private hasCoordinator(sessionId: string): boolean {
+    const id = this.reading(`the coordinator of ${sessionId}`, () =>
+      this.coordinator.coordinatorOf(sessionId),
+    );
+    return id !== undefined && this.folderOf(id) !== undefined;
   }
 
   /** The turn is over and the chat is its owner's, or the turn was stopped. */
