@@ -205,6 +205,23 @@ describe('taskMessage', () => {
   });
 });
 
+describe('a text that begins like a command', () => {
+  it.each<[ThreadAgent, string]>([
+    ['claude', '/compact'],
+    ['claude', ' \n/clear and go on'],
+    ['codex', '/review --base main'],
+    ['codex', '$deploy now'],
+  ])('reaches %s as text: %j', (agent, text) => {
+    for (const message of [
+      taskMessage({ title: 'T', task: text, agent }, 'threads/t'),
+      followUpMessage(text, agent),
+    ]) {
+      expect(message.trimStart()).toMatch(/^[A-Z]/);
+      expect(message).toContain(`:\n${text}`);
+    }
+  });
+});
+
 describe('followUpMessage', () => {
   it('quotes a file mention for Claude only, and says so only then', () => {
     expect(followUpMessage('Read @src/a.ts.', 'claude')).toBe(

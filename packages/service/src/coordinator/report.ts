@@ -88,11 +88,19 @@ export const reportsMessage = (
   ].join('\n');
 };
 
+/**
+ * Another agent's words, never first in a message when they begin like a command
+ * (`/compact`, Codex's `$skill`): both agents would run it instead of reading it.
+ */
+const asText = (text: string, label: string): string =>
+  /^\s*[/$]/.test(text) ? `${label}:\n${text}` : text;
+
 /** A coordinator's further message to a thread. */
 export const followUpMessage = (text: string, agent: ThreadAgent): string => {
   // As in `taskMessage`: Claude Code expands file mentions.
   const quoted = agent === 'claude' ? quoteForClaude(text) : text;
-  return quoted === text ? text : `${quoted}\n\n${CLAUDE_QUOTING_NOTE}`;
+  const message = asText(quoted, 'Message');
+  return quoted === text ? message : `${message}\n\n${CLAUDE_QUOTING_NOTE}`;
 };
 
 export const hasReportHeader = (text: string): boolean => text.startsWith(HEADER);
@@ -102,7 +110,7 @@ export const taskMessage = (item: ThreadPlanItem, branch: string): string => {
   // The coordinator wrote the task, and Claude Code expands file mentions.
   const task = item.agent === 'claude' ? quoteForClaude(item.task) : item.task;
   return [
-    task,
+    asText(task, 'Task'),
     '',
     `You work in your own copy of the repository, on the branch ${branch}.`,
     'Dependencies may be missing, so install them if you need them.',
