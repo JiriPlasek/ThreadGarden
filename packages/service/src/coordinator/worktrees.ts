@@ -55,12 +55,16 @@ const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/;
  * Set on every git call here: a thread may have edited the hooks or the shared
  * config, so no hook and no fsmonitor program runs.
  */
-const QUIET = [
+export const quietArgs = (platform: NodeJS.Platform): string[] => [
   '-c',
-  `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
+  `core.hooksPath=${platform === 'win32' ? 'NUL' : '/dev/null'}`,
   '-c',
   'core.fsmonitor=false',
+  // The folder's own path comes before the project's: together they can pass 260 characters,
+  // where git would stop a checkout, or a removal halfway.
+  ...(platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
 ];
+const QUIET = quietArgs(process.platform);
 
 /** Status that sees all there is to lose, whatever the user's settings hide. */
 const STATUS = ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'];
@@ -201,6 +205,16 @@ const refSha = async (repo: Repo, ref: string): Promise<string | null> => {
     if (name === ref) return sha!;
   }
   return null;
+};
+
+/**
+ * What a thread's branch name begins with. Git can't have a branch `threads`
+ * beside `threads/x`, nor `Threads` where the file system folds case.
+ */
+const branchPrefix = async (repo: Repo): Promise<string> => {
+  const refs = await repo.text(['for-each-ref', '--format=%(refname)', 'refs/heads']);
+  const isTaken = refs.split('\n').some((r) => r.trim().toLowerCase() === 'refs/heads/threads');
+  return isTaken ? 'threads-' : 'threads/';
 };
 
 /** Whether commit `sha` is in `into` (a branch's name before anything else of that name). */
@@ -595,9 +609,10 @@ export class Worktrees {
     slug: string,
   ): Promise<{ branch: string; dir: string }> {
     const entries = await Promise.all((await worktreesOf(repo)).map((t) => realOf(t.dir)));
+    const prefix = await branchPrefix(repo);
     for (let n = 1; ; n++) {
       const name = n === 1 ? slug : `${slug}-${n}`;
-      const branch = `threads/${name}`;
+      const branch = `${prefix}${name}`;
       if ((await refSha(repo, `refs/heads/${branch}`)) !== null) continue;
       const dir = path.join(root, name);
       if (entries.some((e) => samePath(e, dir))) continue;

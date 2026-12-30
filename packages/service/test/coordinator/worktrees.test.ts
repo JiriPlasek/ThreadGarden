@@ -2,7 +2,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync } from 'node:f
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ThreadRow } from '../../src/coordinator/store.js';
-import { Worktrees, type Origin } from '../../src/coordinator/worktrees.js';
+import { quietArgs, Worktrees, type Origin } from '../../src/coordinator/worktrees.js';
 import { createGitRunner, GitError, type GitRunner } from '../../src/files/git.js';
 import { Vcs } from '../../src/vcs/repo.js';
 import { commitFiles, hasGit, head, hook, makeRepo, put, sh, tmpProject } from '../vcs/helpers.js';
@@ -78,6 +78,24 @@ describe.skipIf(!hasGit)('create', () => {
     const o = await trees.origin(repo);
     expect((await trees.create(o, 'Fix: the Add!')).branch).toBe('threads/fix-the-add');
     expect((await trees.create(o, 'Fix: the Add!')).branch).toBe('threads/fix-the-add-2');
+  });
+
+  it.each(['threads', 'Threads'])('works beside a branch named %s', async (name) => {
+    const { repo, trees } = setup();
+    sh(repo, 'branch', name);
+    const { row, dir } = await made(trees, repo, 'Fix it');
+    expect(row.branch).toBe('threads-fix-it');
+    expect(sh(dir, 'branch', '--show-current').trim()).toBe('threads-fix-it');
+    expect((await trees.create(await trees.origin(repo), 'Fix it')).branch).toBe(
+      'threads-fix-it-2',
+    );
+    expect(await trees.remove(row, 'main')).toEqual({ worktree: 'removed', branchKept: false });
+    expect(branches(repo)).toContain(name);
+  });
+
+  it('lets git pass the length Windows allows a path, there only', () => {
+    expect(quietArgs('win32')).toContain('core.longpaths=true');
+    expect(quietArgs('linux')).not.toContain('core.longpaths=true');
   });
 
   it('numbers past a folder another repository took', async () => {
