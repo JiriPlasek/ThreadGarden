@@ -104,9 +104,12 @@ const story = async (id: string): Promise<string> => {
  * have been at rest for a while. Any other request is refused, and stays in the
  * chat for the test to find.
  */
-const follow = async (id: string): Promise<{ proposal: ThreadProposal; threads: ChatThread[] }> => {
+const follow = async (
+  id: string,
+  approved?: ThreadProposal,
+): Promise<{ proposal: ThreadProposal; threads: ChatThread[] }> => {
   const until = Date.now() + RUN_MS;
-  let proposal: ThreadProposal | undefined;
+  let proposal = approved;
   let quietSince: number | undefined;
   while (Date.now() < until) {
     const threads = await threadsOf(id);
@@ -210,7 +213,17 @@ it.each(['claude', 'codex'] as const)(
       permissionMode: 'auto',
       ...(agent === 'codex' ? { model: 'codex:default' } : {}),
     });
-    const { proposal, threads } = await follow(id);
+    let { proposal, threads } = await follow(id);
+    // Codex's sandbox often keeps a thread from committing, and it is up to the coordinator
+    // whether it does so unasked.
+    const left = threads.filter((t) => t.changes?.uncommitted).map((t) => t.agent);
+    if (left.length > 0 && threads.every((t) => t.state === 'ready')) {
+      await call('chat.send', {
+        sessionId: id,
+        text: 'Commit what your threads left uncommitted, with commit_thread.',
+      });
+      ({ proposal, threads } = await follow(id, proposal));
+    }
     const told = await story(id);
     note(`${agent} coordinator`, {
       seconds: Math.round((Date.now() - started) / 1000),
@@ -218,6 +231,7 @@ it.each(['claude', 'codex'] as const)(
       modes: threads.map((t) => svc!.host!.get(t.sessionId)?.header.permissionMode),
       states: threads.map((t) => `${t.agent} ${t.state}`),
       reports: reportsOf(id).length,
+      askedToCommit: left,
       tools: itemsOf(id).flatMap((i) => (i.kind === 'toolCall' ? [`${i.name} ${i.status}`] : [])),
     });
     if (process.env.THREADGARDEN_TEST_STORY === '1') console.log(told);
