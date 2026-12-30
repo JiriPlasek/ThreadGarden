@@ -155,15 +155,39 @@ describe('Stop in a Codex chat', () => {
     expect(terminated()).toEqual(['2']);
   });
 
-  it('fails when the command could not be ended', async () => {
+  const refusesOne = () => {
+    let first = true;
+    answers['thread/backgroundTerminals/terminate'] = () => {
+      if (!first) return {};
+      first = false;
+      throw new Error('no such process');
+    };
+  };
+
+  it('ends the other commands when Codex refuses one, and fails while that one runs', async () => {
+    const session = await working(true);
+    command('build');
+    command('test');
+    terminals = [
+      { itemId: 'build', processId: '2', command: 'build' },
+      { itemId: 'test', processId: '3', command: 'test' },
+    ];
+    refusesOne();
+    await expect(session.interrupt()).rejects.toThrow('no such process');
+    expect(terminated()).toEqual(['2', '3']);
+    expect(methods(0)).toContain('turn/interrupt');
+  });
+
+  it('succeeds when the command ended by itself just before', async () => {
     const session = await working(true);
     command('build');
     terminals = [{ itemId: 'build', processId: '2', command: 'build' }];
     answers['thread/backgroundTerminals/terminate'] = () => {
+      terminals = [];
       throw new Error('no such process');
     };
-    await expect(session.interrupt()).rejects.toThrow('no such process');
-    expect(methods(0)).toContain('turn/interrupt');
+    await session.interrupt();
+    expect(terminated()).toEqual(['2']);
   });
 
   it('leaves the command of a chat that is no thread to its owner', async () => {

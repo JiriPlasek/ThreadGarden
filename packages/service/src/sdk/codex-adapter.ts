@@ -899,14 +899,20 @@ export class CodexSession implements AgentSession {
       : [];
     await this.interruptTurn();
     if (!threadId || running.length === 0 || this.closed || !this.taskSource) return;
-    try {
-      await this.taskSource.refresh(true);
-      for (const id of running) {
-        if (this.taskSource.backgrounded(id)) await this.taskSource.stop(`codex-shell-${id}`);
-      }
-    } finally {
-      await endCodexLeftovers({ threadId, itemIds: running });
+    await this.taskSource.refresh(true);
+    const refused = new Map<string, unknown>();
+    for (const id of running) {
+      if (!this.taskSource.backgrounded(id)) continue;
+      await this.taskSource
+        .stop(`codex-shell-${id}`)
+        .catch((error: unknown) => refused.set(id, error));
     }
+    await endCodexLeftovers({ threadId, itemIds: running });
+    if (refused.size === 0) return;
+    // It may have ended by itself just before.
+    await this.taskSource.refresh(true);
+    if (this.closed) return;
+    for (const [id, error] of refused) if (this.taskSource.backgrounded(id)) throw error;
   }
 
   private async interruptTurn(): Promise<void> {
