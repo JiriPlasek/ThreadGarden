@@ -41,6 +41,7 @@ import type {
 import { TurnUsage, codexUsage } from './codex-usage.js';
 import { itemMessages, rec, str, type Rec } from './codex-events.js';
 import { CodexTasks } from './codex-tasks.js';
+import { endCodexLeftovers } from './codex-leftovers.js';
 import { CODEX_INSTRUCTIONS } from '../chat/tg-tools.js';
 import {
   callProcessTool,
@@ -146,11 +147,14 @@ export type CodexTiming = {
    * accepted but ended without reading, before Threadgarden sends it again.
    */
   unreadSteerMs: number;
+  /** For Codex to end what a thread left running, before its process is closed. */
+  cleanMs: number;
 };
 export const CODEX_TIMING: CodexTiming = {
   compactStartMs: 15_000,
   stopCompactMs: 2_000,
   unreadSteerMs: 1_500,
+  cleanMs: 1_000,
 };
 
 /** The text of a message's content: a string, or its text blocks. */
@@ -163,6 +167,19 @@ const textOf = (content: unknown): string =>
 
 /** Where a child agent's message nests: its spawn call, its thread, its turn. */
 type ChildContext = { parent_tool_use_id: string; parent_agent_id: string; codex_turn_id?: string };
+
+/** Settles as `p` does, or resolves after `ms`. */
+const atMost = async (p: Promise<unknown>, ms: number): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  try {
+    await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 export class CodexSession implements AgentSession {
   readonly messages = new MessageQueue();
@@ -862,8 +879,30 @@ export class CodexSession implements AgentSession {
     this.turnSettings = settings;
   }
 
-  /** As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn. */
+  /**
+   * As Claude Code's Esc: messages still waiting for a turn are cancelled with the turn.
+   * Codex lets the turn's commands run on. In a thread that would go on changing files
+   * after its coordinator and the owner were told that it stopped, so there they end too.
+   */
   async interrupt(): Promise<void> {
+    // Before the turn's end settles them.
+    const { threadId } = this.record;
+    const running = this.options.threadgarden?.isThread
+      ? [...this.commands].flatMap(([id, owner]) => (owner === threadId ? [id] : []))
+      : [];
+    await this.interruptTurn();
+    if (!threadId || running.length === 0 || this.closed || !this.taskSource) return;
+    try {
+      await this.taskSource.refresh(true);
+      for (const id of running) {
+        if (this.taskSource.backgrounded(id)) await this.taskSource.stop(`codex-shell-${id}`);
+      }
+    } finally {
+      await endCodexLeftovers({ threadId, itemIds: running });
+    }
+  }
+
+  private async interruptTurn(): Promise<void> {
     this.stopping = true;
     try {
       const pending = this.inputs.splice(0);
@@ -1048,8 +1087,20 @@ export class CodexSession implements AgentSession {
     this.approvals.clear();
     this.approvalThreads.clear();
     for (const id of [...this.partials.keys()]) this.dropPartial(id);
-    this.client.close();
+    void this.leave();
     this.messages.end();
+  }
+
+  /** Closes the process; a thread's leaves no command behind in a folder that may be removed. */
+  private async leave(): Promise<void> {
+    const { threadId } = this.record;
+    if (this.options.threadgarden?.isThread && threadId) {
+      const cleaned = this.client.request('thread/backgroundTerminals/clean', { threadId });
+      // The process may be gone, or an older Codex not know this.
+      await atMost(cleaned, this.timing.cleanMs).catch(() => {});
+      await endCodexLeftovers({ threadId });
+    }
+    this.client.close();
   }
 
   async exited(): Promise<void> {

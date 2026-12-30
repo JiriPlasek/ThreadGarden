@@ -152,6 +152,8 @@ export type ThreadgardenContext = {
   followUps?: TgFollowUps | undefined;
   threads?: TgThreads | undefined;
   threadGuard?: ThreadGuardFactory | undefined;
+  /** The chat is a coordinator's thread. */
+  isThread?: true;
 };
 
 export type TgToolDeps = ThreadgardenContext & {

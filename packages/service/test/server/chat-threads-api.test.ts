@@ -71,6 +71,8 @@ describe.skipIf(!hasGit)('coordinator threads (service)', () => {
     expect(realpathSync.native(thread.options.cwd).startsWith(worktrees + sep)).toBe(true);
     expect(thread.options.permissionMode).toBe('auto');
     expect(thread.options.threadgarden!.threads).toBeUndefined();
+    expect(thread.options.threadgarden!.isThread).toBe(true);
+    expect(tools(c).isThread).toBeUndefined();
     expect(textsTo(id)[0]).toMatch(/^Do Docs\n/);
     expect(adapter.started).toHaveLength(2);
 

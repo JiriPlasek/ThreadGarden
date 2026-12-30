@@ -1415,6 +1415,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           const threadTools = threadsRef.current?.toolsFor(id);
           return {
             ...(threadTools ? { threads: threadTools } : {}),
+            ...(threadsRef.current?.isThread(id) ? { isThread: true as const } : {}),
             ...(pm
               ? {
                   processes: {
