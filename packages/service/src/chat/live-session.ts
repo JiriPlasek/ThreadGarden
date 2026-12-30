@@ -98,6 +98,7 @@ import type { TimelineObservation } from './timeline-activity.js';
 import { TaskTracker, agentRunning, runningCount, taskEnded, taskRunning } from './tasks.js';
 import type { ThreadgardenContext } from './tg-tools.js';
 import { processToolName } from './process-tools.js';
+import { approvedPlan, declinedPlan, PROPOSE_THREADS, type ThreadGuard } from './thread-tools.js';
 import type { ProcessGuard } from '../processes/agent.js';
 
 /** Threadgarden's record of which sessions have a live process (Task 6 backs it with the db). */
@@ -285,12 +286,12 @@ export type LiveSessionDeps = {
   openTabs?: (sessionId: string) => readonly string[];
   /**
    * What else the chat's `threadgarden` tools may use: its folder's Processes
-   * panel and its scheduled sends (`ThreadgardenContext`), asked at each start.
+   * panel, its scheduled sends and its threads (`ThreadgardenContext`), asked at each start.
    */
   tgTools?: (
     sessionId: string,
     cwd: string,
-  ) => Pick<ThreadgardenContext, 'processes' | 'followUps'>;
+  ) => Pick<ThreadgardenContext, 'processes' | 'followUps' | 'threads'>;
   // ── MCP servers ──
   /** A process started (`system/init`): its MCP servers may have changed. A throw is reported. */
   onMcpChange?: (sessionId: string) => void;
@@ -363,6 +364,8 @@ export const ITEMS_COALESCE_MS = 33;
  */
 export const AGENT_WAKE_GRACE_MS = 30_000;
 export const DEFAULT_DENY_MESSAGE = 'Denied by user in Threadgarden';
+/** What the id of a request about a plan of threads begins with. */
+const PLAN_REQUEST = 'threads-';
 
 type PermissionItem = Extract<ChatItem, { kind: 'permissionRequest' }>;
 type UserItem = Extract<ChatItem, { kind: 'user' }>;
@@ -454,7 +457,8 @@ export class LiveSession {
   private id = '';
   private dir = '';
   private session: AgentSession | null = null;
-  private processCalls = new AbortController();
+  /** Cancels the process and thread tool calls of the turn. */
+  private guardedCalls = new AbortController();
   private normalizer: Normalizer;
   /**
    * Reply timing, recorded as messages stream in (a few numbers per reply, at
@@ -977,7 +981,7 @@ export class LiveSession {
   async interrupt(): Promise<void> {
     const session = this.session;
     if (!session) return;
-    this.cancelProcessCalls();
+    this.cancelGuardedCalls();
     // Nor is a turn end waiting for the chat's agents (`resultArrived`).
     this.stopAwaitingAgents();
     const turn = BUSY.has(this.statusValue);
@@ -1120,6 +1124,9 @@ export class LiveSession {
     }
     const r: PermissionResult = { behavior: 'allow' };
     if (isRec(d.updatedInput)) r.updatedInput = d.updatedInput;
+    // For a plan of threads no input means "as proposed", so a malformed one has to stay invalid.
+    else if (d.updatedInput !== undefined && requestId.startsWith(PLAN_REQUEST))
+      r.updatedInput = {};
     if (d.decision === 'allowAlways') {
       const chosen = p.suggestions[d.suggestionIndex ?? 0];
       if (chosen) r.updatedPermissions = [chosen];
@@ -1284,6 +1291,7 @@ export class LiveSession {
         openTabs: () => this.deps.openTabs?.(this.id) ?? [],
         ...this.deps.tgTools?.(this.id, this.dir),
         processGuard: (signal) => this.processGuard(session, signal),
+        threadGuard: (signal) => this.threadGuard(session, signal),
       },
       ...(promptSuggestions === true ? { promptSuggestions } : {}),
       ...(dirs?.length ? { additionalDirectories: dirs } : {}),
@@ -1413,7 +1421,7 @@ export class LiveSession {
 
   private handle(m: SDKMessage): void {
     if (this.isAppendEcho(m) || this.isBlockedRun(m)) return;
-    if (m.type === 'result') this.cancelProcessCalls();
+    if (m.type === 'result') this.cancelGuardedCalls();
     if (this.deps.onMessage)
       this.guard('onMessage', () => this.deps.onMessage!(this.id, this.cwd, m));
     // Task tracking does not depend on rendering: a message the normalizer
@@ -1844,18 +1852,44 @@ export class LiveSession {
 
   // ── permissions ─────────────────────────────────────────────────────────
 
-  private cancelProcessCalls(): void {
-    this.processCalls.abort();
-    this.processCalls = new AbortController();
+  private cancelGuardedCalls(): void {
+    this.guardedCalls.abort();
+    this.guardedCalls = new AbortController();
+  }
+
+  /** Ends a tool call of `session` with its turn, its process or (`upstream`) the call itself. */
+  private callSignal(session: AgentSession, upstream?: AbortSignal): AbortSignal {
+    const local =
+      this.session === session && !this.interruptRequested
+        ? this.guardedCalls.signal
+        : AbortSignal.abort();
+    return upstream ? AbortSignal.any([local, upstream]) : local;
+  }
+
+  /** Plans of threads always ask here, even when the SDK bypasses permission prompts. */
+  private threadGuard(session: AgentSession, upstream?: AbortSignal): ThreadGuard {
+    const signal = this.callSignal(session, upstream);
+    return {
+      signal,
+      approve: async (proposal) => {
+        const requestId = `${PLAN_REQUEST}${randomUUID()}`;
+        const count = proposal.threads.length;
+        const answer = await this.canUseTool(PROPOSE_THREADS, proposal, {
+          requestId,
+          toolUseID: requestId,
+          signal,
+          title: `Start ${count} ${count === 1 ? 'thread' : 'threads'}?`,
+        });
+        if (answer?.behavior === 'allow') return approvedPlan(proposal, answer.updatedInput);
+        const said = answer?.message;
+        return declinedPlan(said === DEFAULT_DENY_MESSAGE ? undefined : said);
+      },
+    };
   }
 
   /** Process tools always ask here, even when the SDK bypasses permission prompts. */
   private processGuard(session: AgentSession, upstream?: AbortSignal): ProcessGuard {
-    const local =
-      this.session === session && !this.interruptRequested
-        ? this.processCalls.signal
-        : AbortSignal.abort();
-    const signal = upstream ? AbortSignal.any([local, upstream]) : local;
+    const signal = this.callSignal(session, upstream);
     return {
       signal,
       writable: () => {
@@ -2253,7 +2287,7 @@ export class LiveSession {
   }
 
   private cancelAllPending(): void {
-    this.cancelProcessCalls();
+    this.cancelGuardedCalls();
     for (const id of [...this.pending.keys()]) {
       this.finish(id, 'cancelled', {
         behavior: 'deny',

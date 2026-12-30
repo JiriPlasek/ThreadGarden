@@ -20,6 +20,7 @@ import {
   query,
 } from '@anthropic-ai/claude-agent-sdk';
 import { PROCESS_INSTRUCTIONS, TG_PROCESS_TOOLS } from '../chat/process-tools.js';
+import { TG_THREAD_TOOLS, THREAD_INSTRUCTIONS } from '../chat/thread-tools.js';
 import {
   CLAUDE_APPEND,
   createTgServer,
@@ -226,10 +227,19 @@ const inThreadgarden = (
   canUseTool: CanUseTool,
 ): void => {
   const processTools = !!tg.processes?.agent && !!tg.processGuard;
+  const threadTools = !!tg.threads && !!tg.threadGuard;
+  const askThemselves = [
+    ...(processTools ? TG_PROCESS_TOOLS : []),
+    ...(threadTools ? TG_THREAD_TOOLS : []),
+  ];
   opts.systemPrompt = {
     type: 'preset',
     preset: 'claude_code',
-    append: processTools ? `${CLAUDE_APPEND} ${PROCESS_INSTRUCTIONS}` : CLAUDE_APPEND,
+    append: [
+      CLAUDE_APPEND,
+      ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
+      ...(threadTools && tg.threads?.enabled() ? [THREAD_INSTRUCTIONS] : []),
+    ].join(' '),
   };
   opts.mcpServers = {
     [TG_SERVER]: createTgServer({
@@ -238,17 +248,18 @@ const inThreadgarden = (
       processes: tg.processes,
       processGuard: tg.processGuard,
       followUps: tg.followUps,
+      threads: tg.threads,
+      threadGuard: tg.threadGuard,
     }),
   };
   opts.allowedTools = [...TG_READ_TOOLS];
   opts.canUseTool = (toolName, input, options) =>
-    // These SDK handlers themselves ask once with the resolved command. A
+    // These SDK handlers themselves ask once, where the owner has to be asked. A
     // configured MCP server using the same name must still ask through Claude.
     isTgReadTool(toolName) ||
-    (processTools &&
-      options.mcpServer?.source === 'sdk' &&
+    (options.mcpServer?.source === 'sdk' &&
       options.mcpServer.name === TG_SERVER &&
-      TG_PROCESS_TOOLS.includes(toolName))
+      askThemselves.includes(toolName))
       ? Promise.resolve({ behavior: 'allow', updatedInput: input })
       : canUseTool(toolName, input, options);
 };

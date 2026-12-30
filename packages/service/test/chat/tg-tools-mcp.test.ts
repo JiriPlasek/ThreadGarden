@@ -14,7 +14,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import type { EventMsg, ProcessList, ScheduledSend, SavedCommand } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createTgServer, type ThreadgardenContext } from '../../src/chat/tg-tools.js';
+import { THREAD_INSTRUCTIONS, THREAD_TOOLS, type TgThreads } from '../../src/chat/thread-tools.js';
+import {
+  CLAUDE_APPEND,
+  createTgServer,
+  type ThreadgardenContext,
+} from '../../src/chat/tg-tools.js';
 import { migrate } from '../../src/history/migrations.js';
 import { startService, type ServiceHandle } from '../../src/main.js';
 import { ProcessManager } from '../../src/processes/manager.js';
@@ -545,6 +550,143 @@ describe('Claude process controls over MCP', () => {
       await session.whenEnded();
       await client.close();
       pm.close();
+    }
+  });
+});
+
+describe('Claude thread tools over MCP', () => {
+  const PLAN = { threads: [{ title: 'API', task: 'Build it.', agent: 'claude' }] };
+  const started: unknown[] = [];
+  const threads = (on = true): TgThreads => ({
+    enabled: () => on,
+    propose: async (items) => ({
+      threads: items,
+      permissionMode: 'auto',
+      uncommitted: false,
+      copies: [],
+      unavailable: {},
+    }),
+    start: async (plan) => {
+      started.push(plan);
+      return [];
+    },
+    list: () => [],
+    read: async () => '',
+    message: async () => {},
+    commit: async () => false,
+    stop: async () => {},
+  });
+  const optionsWith = (tg: Partial<ThreadgardenContext>) =>
+    buildQueryOptions({
+      cwd: chat,
+      env: {},
+      claudePath: '',
+      canUseTool: async () => ({ behavior: 'deny', message: 'external' }),
+      threadgarden: {
+        openTabs: () => [],
+        threadGuard: () => {
+          throw new Error('registration should not call a tool');
+        },
+        ...tg,
+      },
+    });
+  const serverOf = (options: ReturnType<typeof buildQueryOptions>) =>
+    options.mcpServers?.threadgarden_app as ReturnType<typeof createTgServer>;
+  const listed = async (options: ReturnType<typeof buildQueryOptions>) => {
+    const client = await connect(serverOf(options));
+    const { tools } = await client.listTools();
+    await client.close();
+    return tools.filter((t) => (THREAD_TOOLS as readonly string[]).includes(t.name));
+  };
+
+  beforeEach(() => void started.splice(0));
+
+  it('are there only for a chat with threads, and the prompt only where they are on', async () => {
+    expect(await listed(optionsWith({}))).toEqual([]);
+    expect(optionsWith({}).systemPrompt).toMatchObject({ append: CLAUDE_APPEND });
+    // A thread's own chat, or the setting off.
+    expect(optionsWith({ threads: threads(false) }).systemPrompt).toMatchObject({
+      append: CLAUDE_APPEND,
+    });
+    const on = optionsWith({ threads: threads() });
+    expect((await listed(on)).map((t) => t.name)).toEqual([...THREAD_TOOLS]);
+    expect(on.systemPrompt).toMatchObject({ append: `${CLAUDE_APPEND} ${THREAD_INSTRUCTIONS}` });
+    expect(THREAD_INSTRUCTIONS).toMatch(/only when the owner asks/);
+  });
+
+  it('have strict inputs, and only the two that read are read-only', async () => {
+    const tools = await listed(optionsWith({ threads: threads() }));
+    for (const t of tools) {
+      expect(t.inputSchema).toMatchObject({ additionalProperties: false });
+      const reads = t.name === 'list_threads' || t.name === 'read_thread';
+      expect(t.annotations).toMatchObject({ readOnlyHint: reads, destructiveHint: !reads });
+    }
+    expect(tools[0]!.inputSchema.properties?.threads).toMatchObject({ minItems: 1, maxItems: 8 });
+  });
+
+  it('may wait a week for the owner', () => {
+    expect(serverOf(optionsWith({ threads: threads() })).timeout).toBe(604_800_000);
+  });
+
+  it("are not asked for twice, but another server's of the same name are", async () => {
+    const options = optionsWith({ threads: threads() });
+    const check = (o: typeof options, tool: string, mcpServer?: { source: string; name: string }) =>
+      o.canUseTool!(`mcp__threadgarden_app__${tool}`, {}, {
+        mcpServer,
+        signal: new AbortController().signal,
+        toolUseID: 't',
+        requestId: 'r',
+      } as never);
+    const own = { source: 'sdk', name: 'threadgarden_app' };
+    for (const tool of THREAD_TOOLS) {
+      expect(await check(options, tool, own)).toEqual({ behavior: 'allow', updatedInput: {} });
+      for (const other of [
+        undefined,
+        { source: 'project', name: 'threadgarden_app' },
+        { source: 'sdk', name: 'threadgarden_app_x' },
+      ]) {
+        expect(await check(options, tool, other)).toMatchObject({ behavior: 'deny' });
+      }
+      expect(await check(optionsWith({}), tool, own)).toMatchObject({ behavior: 'deny' });
+    }
+    expect(await check(options, 'start_process', own)).toMatchObject({ behavior: 'deny' });
+  });
+
+  it('start a plan through a chat in bypass mode only once the owner allowed it', async () => {
+    const adapter = new FakeAdapter();
+    const session = LiveSession.create(
+      chat,
+      { text: 'test' },
+      {
+        adapter,
+        registry: new MemoryRegistry(),
+        env: {},
+        now: Date.now,
+        emit: () => {},
+        claudePath: '',
+        permissionMode: 'bypassPermissions',
+        tgTools: () => ({ threads: threads() }),
+      },
+    );
+    const client = await connect(serverOf(buildQueryOptions(adapter.lastSession().options)));
+    try {
+      const mode = { ...PLAN, permissionMode: 'bypassPermissions' };
+      const refused = await client.callTool({ name: 'propose_threads', arguments: mode });
+      expect(refused.isError).toBe(true);
+      expect(text(refused)).toContain('permissionMode');
+      expect(session.pendingRequests()).toEqual([]);
+
+      const call = client.callTool({ name: 'propose_threads', arguments: PLAN });
+      await eventually(() => session.status === 'needsYou');
+      expect(started).toEqual([]);
+      const request = session.pendingRequests().find((i) => i.kind === 'permissionRequest')!;
+      session.respond(request.requestId, { decision: 'allow' });
+      expect((await call).isError).toBeFalsy();
+      expect(started).toEqual([{ ...PLAN, permissionMode: 'auto' }]);
+    } finally {
+      session.end();
+      await session.whenEnded();
+      await client.close();
     }
   });
 });

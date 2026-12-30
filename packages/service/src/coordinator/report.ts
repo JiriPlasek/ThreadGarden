@@ -22,11 +22,11 @@ const HEADER = '[Threadgarden threads · reports]';
 const END = '[/Threadgarden threads]';
 const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/;
 
-const oneLine = (text: string) => text.split(LINE_BREAK).join(' ');
+export const oneLine = (text: string) => text.split(LINE_BREAK).join(' ');
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
-const changed = (changes: ReportInput['changes']) => {
+export const changesText = (changes: ReportInput['changes']): string => {
   if (!changes) return 'not known';
   const { files, added, removed, uncommitted } = changes;
   return files
@@ -48,7 +48,7 @@ export const reportText = (r: ReportInput): string =>
     `Outcome: ${r.outcome}`,
     ...(r.byOwner ? ['The owner wrote the message this thread answered.'] : []),
     `Branch: ${oneLine(r.branch)}`,
-    `Changes: ${changed(r.changes)}`,
+    `Changes: ${changesText(r.changes)}`,
     'Last message:',
     lastMessage(r.reply),
   ].join('\n');
@@ -57,9 +57,9 @@ export const reportText = (r: ReportInput): string =>
 const escapeMarkers = (text: string) =>
   text.replace(/\[(\/?)Threadgarden threads/g, '[ $1Threadgarden threads');
 
-// Every line is marked, so a report can't pass for Threadgarden's words or for a second report.
-const asData = (report: string) =>
-  escapeMarkers(report)
+/** Marks every line of an agent's `text`, so it can't pass for Threadgarden's words or for a second report. */
+export const asData = (text: string): string =>
+  escapeMarkers(text)
     .split(LINE_BREAK)
     .map((line) => `> ${line}`)
     .join('\n');

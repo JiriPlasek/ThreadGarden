@@ -22,6 +22,7 @@ import {
   type TgFollowUps,
   type TgProcesses,
 } from '../../src/chat/tg-tools.js';
+import type { TgThreads } from '../../src/chat/thread-tools.js';
 import { migrate } from '../../src/history/migrations.js';
 import { ProcessManager } from '../../src/processes/manager.js';
 import { ProcessStore } from '../../src/processes/store.js';
@@ -430,6 +431,10 @@ const registered = (): Registered => {
     processGuard: () => {
       throw new Error('registration should not call a tool');
     },
+    threads: {} as TgThreads,
+    threadGuard: () => {
+      throw new Error('registration should not call a tool');
+    },
   });
   m.close();
   raw.close();
@@ -442,12 +447,14 @@ describe('threadgarden tools: the MCP server', () => {
     expect(names.sort()).toEqual([...TG_TOOL_NAMES].sort());
   });
 
-  it('only auto-allows read tools that do not access terminal output', () => {
+  it('only auto-allows by name the read tools that give no output of a terminal or a thread', () => {
+    // These are allowed for Threadgarden's own server only (`inThreadgarden`).
+    const byServer = ['process_output', 'list_threads', 'read_thread'];
     const tools = registered();
     for (const [n, t] of Object.entries(tools)) {
       const full = `mcp__${TG_SERVER}__${n}`;
       expect(isTgReadTool(full)).toBe(
-        t.annotations?.readOnlyHint === true && n !== 'process_output',
+        t.annotations?.readOnlyHint === true && !byServer.includes(n),
       );
     }
     expect(TG_READ_TOOLS.every((n) => isThreadgardenTool(n))).toBe(true);
