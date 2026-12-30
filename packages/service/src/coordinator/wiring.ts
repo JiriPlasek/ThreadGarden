@@ -1,0 +1,325 @@
+/**
+ * Connects the coordinator's parts to the service's chats: what `Coordinator`
+ * needs of them (`Chats`), what it is told of them (`TurnEvents`), and the
+ * thread tools of each chat (`TgThreads`). Design:
+ * docs/superpowers/specs/2026-12-30-coordinator-threads-design.md.
+ */
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { ChatItem, ChatStatus, Settings, ThreadAgent } from '@threadgarden/protocol';
+import { replyIn } from '../chat/agent-team.js';
+import { headOf } from '../chat/continuation.js';
+import type { SessionHost } from '../chat/session-host.js';
+import { THREADS_OFF, type TgThreads } from '../chat/thread-tools.js';
+import type { TitleMessage } from '../chat/titles.js';
+import { ServiceError } from '../errors.js';
+import type { SDKMessage } from '../sdk/adapter.js';
+import { isCodexSession } from '../sdk/providers.js';
+import type { ChatHandlers } from '../server/handlers/chat.js';
+import type { Vcs } from '../vcs/repo.js';
+import { Coordinator, type Chats } from './coordinator.js';
+import { ThreadStore } from './store.js';
+import { TurnEvents } from './turn-events.js';
+import { Worktrees } from './worktrees.js';
+
+/** Most characters `read_thread` gives. */
+const RECENT_MAX = 12_000;
+const SHARED_CHAT = 'Threads are not available in a chat that Claude and Codex share.';
+
+export type ThreadWiringDeps = {
+  raw: DatabaseSync;
+  /** The service's own, so that writes queue with the Git panel's. */
+  vcs: Vcs;
+  /** `<dataDir>/worktrees`. */
+  root: string;
+  host: SessionHost;
+  chats: Pick<
+    ChatHandlers,
+    'send' | 'createThread' | 'conversation' | 'folderOf' | 'requireRunnable'
+  >;
+  settings(): Pick<Settings, 'chatThreads' | 'chatThreadsAtOnce'>;
+  /** Why the agent can't work although it is installed (`ChatHandlerDeps.signInProblem`). */
+  signInProblem(agent: ThreadAgent): string | undefined;
+  /** Claude and Codex share the chat. */
+  isShared(sessionId: string): boolean;
+  /** The chat is being moved, or was moved, to another machine. */
+  isElsewhere(sessionId: string): boolean;
+  autoResume: {
+    /** A usage limit cut the chat off, and it will be continued by itself. */
+    continues(sessionId: string): boolean;
+    off(sessionId: string): void;
+  };
+  projectOf(cwd: string): string;
+  changed(sessionIds: string[]): void;
+  onError(e: unknown, ctx: string): void;
+  now(): number;
+};
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** The last messages that fit, oldest first; one too long by itself is cut. */
+export const recentText = (messages: readonly TitleMessage[]): string => {
+  const parts: string[] = [];
+  let left = RECENT_MAX;
+  for (const m of [...messages].reverse()) {
+    const text = `${m.role === 'user' ? 'Message to the thread' : 'Thread'}:\n${m.text}`;
+    if (text.length > left) {
+      if (parts.length === 0) parts.push(`${headOf(text, RECENT_MAX - 10)}… (cut)`);
+      break;
+    }
+    parts.unshift(text);
+    left -= text.length + 2;
+  }
+  return parts.join('\n\n') || 'No messages yet.';
+};
+
+/** The turn's reply, or the error that ended it without one. */
+const lastWords = (items: readonly ChatItem[]): string => {
+  const reply = replyIn(items);
+  if (reply) return reply;
+  const last = items.at(-1);
+  return last?.kind === 'system' && last.level === 'error' ? last.text : '';
+};
+
+export class ThreadWiring {
+  readonly store: ThreadStore;
+  readonly coordinator: Coordinator;
+  private readonly trees: Worktrees;
+  private readonly events: TurnEvents;
+  /** Threads begun in Auto whose process has not said yet which mode it runs in. */
+  private readonly askedForAuto = new Set<string>();
+  private closed = false;
+
+  constructor(private readonly deps: ThreadWiringDeps) {
+    const { raw, vcs, root, autoResume, projectOf, changed, now } = deps;
+    const onError = (e: unknown, ctx: string): void => {
+      // A git run that outlives the service finds the database and the log closed.
+      if (this.closed) return;
+      // Stop, or the owner's own message, came first: the reports go out later.
+      if (e instanceof ServiceError && e.code === 'WITHDRAWN') return;
+      deps.onError(e, ctx);
+    };
+    this.store = new ThreadStore(raw);
+    this.trees = new Worktrees({ vcs, root });
+    this.coordinator = new Coordinator({
+      store: this.store,
+      trees: this.trees,
+      chats: this.chats(),
+      atOnce: () => deps.settings().chatThreadsAtOnce,
+      projectOf,
+      changed: (ids) => {
+        if (!this.closed) changed(ids);
+      },
+      onError,
+      now,
+    });
+    this.events = new TurnEvents({
+      statusChanged: (id, status) => this.coordinator.statusChanged(id, status),
+      turnEnded: (id, ok) => this.coordinator.turnEnded(id, ok),
+      continues: (id) => autoResume.continues(id),
+      onError,
+    });
+  }
+
+  // ── what the chats tell ──────────────────────────────────────────────────
+
+  statusChanged(sessionId: string, status: ChatStatus): void {
+    this.events.statusChanged(sessionId, status);
+  }
+
+  /** The turn is over and the chat is its owner's, or the turn was stopped. */
+  turnEnded(sessionId: string, ok: boolean): void {
+    this.events.turnEnded(sessionId, ok);
+  }
+
+  sendsChanged(): void {
+    this.events.limitsChanged();
+  }
+
+  /** Called for every message of every chat, so cheap. */
+  noteMessage(sessionId: string, m: SDKMessage): void {
+    if (!this.askedForAuto.has(sessionId) || m.type !== 'system' || m.subtype !== 'init') return;
+    this.askedForAuto.delete(sessionId);
+    if (m.permissionMode !== 'default') return;
+    // No Auto with this account or model. Asking before every edit, it could do nothing alone.
+    this.deps.host
+      .get(sessionId)
+      ?.setPermissionMode('acceptEdits')
+      .catch((err: unknown) => this.deps.onError(err, `permission mode of thread ${sessionId}`));
+  }
+
+  /** A message the service sent came back: the agent never read it. */
+  returned(sessionId: string): void {
+    const thread = this.store.get(sessionId);
+    if (!thread) this.coordinator.returned(sessionId);
+    else if (thread.state !== 'stopped') {
+      const why = new Error('The thread ended before it read a message of its coordinator.');
+      this.deps.onError(why, `thread ${sessionId}`);
+    }
+  }
+
+  // ── what the owner does ──────────────────────────────────────────────────
+
+  /** Just before the owner's message is handed over; gives what to call when that fails. */
+  ownerWrote(sessionId: string): () => void {
+    this.events.ownerWrites(sessionId);
+    return this.coordinator.ownerWrote(sessionId);
+  }
+
+  ownerStopped(sessionId: string): void {
+    this.events.flush(sessionId);
+    this.coordinator.ownerStopped(sessionId);
+  }
+
+  /** Stop all work, before the chats end. The coordinators first, so no queued thread starts. */
+  stopAllWork(): void {
+    const rows = this.store.all();
+    const running = rows.filter((r) => r.state === 'working' || r.state === 'needsYou');
+    const ids = new Set([
+      ...rows.map((r) => r.coordinatorId),
+      ...this.deps.host.list().map((c) => c.sessionId),
+      ...running.map((r) => r.sessionId),
+    ]);
+    for (const id of ids) this.ownerStopped(id);
+  }
+
+  // ── the service ──────────────────────────────────────────────────────────
+
+  /** What ran is cut off: at start by the last stop, else because the chats end now. */
+  cutOff(): void {
+    this.coordinator.recover();
+  }
+
+  /** Nothing the chats still tell counts any more: the database closes. */
+  close(): void {
+    this.cutOff();
+    this.events.close();
+    this.closed = true;
+  }
+
+  /** The chat's thread tools; none for a thread, which can't start threads of its own. */
+  toolsFor(sessionId: string): TgThreads | undefined {
+    if (this.coordinator.coordinatorOf(sessionId) !== undefined) return undefined;
+    const { coordinator } = this;
+    return {
+      refusal: () => this.refusal(sessionId),
+      propose: async (items) => {
+        const [origin, claude, codex] = await Promise.all([
+          this.trees.origin(this.requireFolder(sessionId)),
+          this.unavailable('claude'),
+          this.unavailable('codex'),
+        ]);
+        return {
+          threads: items,
+          permissionMode: 'auto',
+          uncommitted: origin.dirty,
+          copies: origin.copies,
+          unavailable: { ...(claude && { claude }), ...(codex && { codex }) },
+        };
+      },
+      start: (plan) => coordinator.start(sessionId, plan),
+      list: () => coordinator.list(sessionId),
+      read: (id) => coordinator.read(sessionId, id),
+      message: (id, text) => coordinator.message(sessionId, id, text),
+      commit: (id, message) => coordinator.commit(sessionId, id, message),
+      stop: (id) => coordinator.stop(id, 'coordinator'),
+    };
+  }
+
+  private refusal(sessionId: string): string | undefined {
+    try {
+      if (!this.deps.settings().chatThreads) return THREADS_OFF;
+      return this.deps.isShared(sessionId) ? SHARED_CHAT : undefined;
+    } catch (err) {
+      this.deps.onError(err, 'asking whether threads are on');
+      return THREADS_OFF;
+    }
+  }
+
+  /** Why a thread can't run on `agent` here, as a sentence. */
+  private async unavailable(agent: ThreadAgent): Promise<string | undefined> {
+    try {
+      await this.deps.chats.requireRunnable(agent === 'codex' ? 'codex:default' : undefined);
+    } catch (err) {
+      const why = messageOf(err).trim();
+      return /[.!?]$/.test(why) ? why : `${why}.`;
+    }
+    return this.deps.signInProblem(agent);
+  }
+
+  private folderOf(sessionId: string): string | undefined {
+    return this.deps.chats.folderOf(sessionId) ?? undefined;
+  }
+
+  private requireFolder(sessionId: string): string {
+    const cwd = this.folderOf(sessionId);
+    if (cwd === undefined) throw new ServiceError('NOT_FOUND', "The chat's folder is not known.");
+    return cwd;
+  }
+
+  /**
+   * A chat no process runs (reclaimed after idling, or not started since a
+   * restart) counts as idle: a message resumes it.
+   */
+  private status(sessionId: string): ChatStatus | undefined {
+    const { host, chats, isElsewhere, autoResume } = this.deps;
+    if (isElsewhere(sessionId)) return 'history';
+    if (autoResume.continues(sessionId)) return 'working';
+    const s = host.get(sessionId);
+    if (s?.live) return s.status;
+    return chats.folderOf(sessionId) === undefined ? undefined : 'idle';
+  }
+
+  private chats(): Chats {
+    const { host, chats, autoResume } = this.deps;
+    return {
+      create: async ({ sessionId, cwd, text, permissionMode }) => {
+        const agent = isCodexSession(sessionId) ? 'codex' : 'claude';
+        const why = await this.unavailable(agent);
+        if (why) throw new Error(why);
+        const title = this.store.get(sessionId)?.title ?? '';
+        if (permissionMode === 'auto') this.askedForAuto.add(sessionId);
+        try {
+          await chats.createThread({ sessionId, cwd, text, permissionMode, title });
+        } catch (err) {
+          this.askedForAuto.delete(sessionId);
+          throw err;
+        }
+      },
+      send: async (sessionId, text, wanted) => {
+        // Reports go between turns only: one sent into a running turn would come back with a Stop.
+        const isReport = this.store.get(sessionId) === undefined;
+        try {
+          await chats.send({
+            sessionId,
+            text,
+            automatic: true,
+            quiet: true,
+            wanted: () => {
+              this.events.flush(sessionId);
+              return !(isReport && this.status(sessionId) !== 'idle') && wanted();
+            },
+          });
+        } catch (err) {
+          // Its chat may have been resumed for it: that idle is no reason to try again.
+          this.events.flush(sessionId);
+          throw err;
+        }
+      },
+      interrupt: async (sessionId) => {
+        autoResume.off(sessionId);
+        const s = host.get(sessionId);
+        if (s?.live) await s.interrupt();
+      },
+      status: (sessionId) => this.status(sessionId),
+      lastReply: (sessionId) => {
+        const s = host.get(sessionId);
+        return s ? lastWords(s.snapshot(100).items) : '';
+      },
+      recent: async (sessionId) =>
+        recentText(this.status(sessionId) === undefined ? [] : await chats.conversation(sessionId)),
+      cwd: (sessionId) => this.folderOf(sessionId),
+      newId: (agent) => (agent === 'codex' ? `codex-${randomUUID()}` : randomUUID()),
+    };
+  }
+}

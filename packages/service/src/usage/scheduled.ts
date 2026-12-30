@@ -82,12 +82,14 @@ export type ScheduledDeps = {
   /**
    * `chat.send`: resumes the chat when needed; rejects with the reason it could not
    * send. `wanted` is asked just before the message is handed over: false withdraws it.
+   * `byHand`: the user asked to send it now.
    */
   send: (
     sessionId: string,
     text: string,
     images: ImageRef[],
     wanted: () => boolean,
+    byHand: boolean,
   ) => Promise<unknown>;
   /** The chat is in a turn (working, or waiting on the user): a new message would only queue. */
   busy: (sessionId: string) => boolean;
@@ -551,7 +553,7 @@ export class ScheduledSends {
       .run(r.id);
     this.changed();
     try {
-      await this.deps.send(r.session_id, r.text, imagesOf(r.images), wanted);
+      await this.deps.send(r.session_id, r.text, imagesOf(r.images), wanted, now);
       out.handed = true;
     } catch (err) {
       if (this.inFlight.get(r.session_id) === out) this.inFlight.delete(r.session_id);

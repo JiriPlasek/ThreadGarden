@@ -152,6 +152,8 @@ import { startWsServer } from './server/ws-server.js';
 import { Loops } from './chat/loops.js';
 import { ScheduledSends } from './usage/scheduled.js';
 import { AutoResumes } from './usage/auto-resume.js';
+import { ThreadWiring } from './coordinator/wiring.js';
+import { Vcs } from './vcs/repo.js';
 import { UsageTracker, accountOf } from './usage/usage.js';
 
 export const IDLE_EXIT_MS = 30 * 60_000;
@@ -724,6 +726,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
   let usage: UsageTracker | undefined;
   let resumes: AutoResumes | undefined;
   let scheduled: ScheduledSends | undefined;
+  let threads: ThreadWiring | undefined;
+  /** The Git panel's and the threads' worktrees': their writes to one repository take turns. */
+  const sharedVcs = new Vcs();
   let loops: Loops | undefined;
   /** The sends look at the chats' statuses; before that, they are the last run's, restored. */
   let sendsStarted = false;
@@ -1079,6 +1084,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           },
           scheduled: () => scheduled?.list() ?? [],
           stopAll: async () => {
+            threads?.cutOff();
             host?.stopAll();
           },
           ...(opts.poweroff
@@ -1186,6 +1192,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const loginRef: { current?: ClaudeLogin } = {};
       /** Continuing chats after a usage limit; set once the scheduled sends exist. */
       const resumesRef: { current?: AutoResumes } = {};
+      /** Coordinator threads; set once the chat handlers exist. */
+      const threadsRef: { current?: ThreadWiring } = {};
       const inactiveAgent = (id: string): boolean => {
         const pair = opened.agentPair(id);
         return pair !== undefined && pair.activeId !== id;
@@ -1392,7 +1400,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         // scheduled sends (made later below; looked up when a tool runs).
         tgTools: (id, cwd) => {
           const pm = processes;
+          const threadTools = threadsRef.current?.toolsFor(id);
           return {
+            ...(threadTools ? { threads: threadTools } : {}),
             ...(pm
               ? {
                   processes: {
@@ -1458,8 +1468,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
           const cwd = sessionHost.get(id)?.cwd;
           if (cwd) titlesRef.current?.turnEnded(id, cwd);
+          // A turn that waits for the chat's agents was a success (`onYourTurn`).
+          if (yourTurn) threadsRef.current?.turnEnded(id, ok);
         },
+        onTurnStopped: (id) => threadsRef.current?.turnEnded(id, false),
+        onAutomaticReturned: (id) => threadsRef.current?.returned(id),
         onYourTurn: (id, at) => {
+          threadsRef.current?.turnEnded(id, true);
           opened.setTurnEnded(id, at);
           emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } });
         },
@@ -1478,7 +1493,10 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           }
         },
         // Files in a chat: a file an edit call is about to change is snapshotted first.
-        onMessage: (id, cwd, m) => chatFiles.noteLive(id, cwd, m),
+        onMessage: (id, cwd, m) => {
+          chatFiles.noteLive(id, cwd, m);
+          threadsRef.current?.noteMessage(id, m);
+        },
         onNeedsYou: (id, at) => opened.raiseSortAt(id, at),
         // Ruling R29: running background tasks put a chat under Running, idle or not.
         onRunningTasks: (id) => emitChat({ event: 'sessions.changed', data: { sessionIds: [id] } }),
@@ -1666,6 +1684,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
               if (sessionHost.get(id)?.live || opened.getSession(id)) continue;
               resumesRef.current?.forget(id);
               chatLoops.end(id);
+              threadsRef.current?.coordinator.forget(id);
             }
           }
           if (e.event === 'sessions.changed') topics?.changed();
@@ -1707,6 +1726,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         broadcastRef.fn(e);
         if (e.event === 'chat.status') {
           const { sessionId, status } = e.data as { sessionId: string; status: ChatStatus };
+          threadsRef.current?.statusChanged(sessionId, status);
           if (isCodexSession(sessionId) && ['idle', 'failed', 'paused'].includes(status)) {
             setImmediate(() => {
               void index
@@ -1851,9 +1871,15 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             startSync?.();
           }
           if (patch.autoResume !== undefined) resumesRef.current?.settingChanged();
+          if (patch.chatThreadsAtOnce !== undefined) threadsRef.current?.coordinator.limitChanged();
         },
       });
       handoffs.start();
+      // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
+      const signInProblem = (runtime: 'claude' | 'codex'): string | undefined =>
+        runtime === 'claude' && loginRef.current?.state().expired
+          ? `Claude Code isn't signed in on ${machineOf(opened).name}. Sign in, then continue.`
+          : undefined;
       const chatHandlers: ChatHandlers = registerChatHandlers(router, {
         onHistoryRead: (id, messages) => trackerFor(id).observeHistory(id, messages),
         // Ended or moved: no files of it stay watched.
@@ -1875,11 +1901,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           scheduledRef.current?.list(id).some((send) => !send.auto && send.state !== 'failed') ??
           false,
         handoffs,
-        // Claude's sign-in is known once a turn failed on it; Codex's only by starting Codex.
-        signInProblem: (runtime) =>
-          runtime === 'claude' && loginRef.current?.state().expired
-            ? `Claude Code isn't signed in on ${machineOf(opened).name}. Sign in, then continue.`
-            : undefined,
+        signInProblem,
+        ownerWrote: (id) => threadsRef.current?.ownerWrote(id) ?? (() => {}),
+        ownerStopped: (id) => threadsRef.current?.ownerStopped(id),
         transferLocks: moveLocks,
         host: sessionHost,
         adapter,
@@ -1975,10 +1999,14 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         raw: opened.raw,
         now: clock,
         timers: opts.sessionTimers ?? realTimers,
-        emit: (e) => broadcastRef.fn(e),
-        send: async (sessionId, text, images, wanted) => {
+        emit: (e) => {
+          broadcastRef.fn(e);
+          if (e.event === 'scheduled.changed') threadsRef.current?.sendsChanged();
+        },
+        send: async (sessionId, text, images, wanted, byHand) => {
           requireScheduledAgent(sessionId);
-          await chatHandlers.send({ sessionId, text, images, wanted });
+          const own = byHand ? { byOwner: true as const } : {};
+          await chatHandlers.send({ sessionId, text, images, wanted, ...own });
           chatLoops.handedOver(sessionId, text);
         },
         auto: () => resumesRef.current,
@@ -2018,6 +2046,26 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       });
       resumes = autoResumes;
       resumesRef.current = autoResumes;
+      const threadWiring = new ThreadWiring({
+        raw: opened.raw,
+        vcs: sharedVcs,
+        root: path.join(dataDir, 'worktrees'),
+        host: sessionHost,
+        chats: chatHandlers,
+        settings: () => opened.getSettings(),
+        signInProblem,
+        isShared: (id) => opened.agentPair(id) !== undefined,
+        isElsewhere: (id) => moveLocks.isLocked(id) || chatStore.isAway(id),
+        autoResume: autoResumes,
+        projectOf: (cwd) => cat.projectIdOfCwd(cwd),
+        changed: (ids) => emitChat({ event: 'sessions.changed', data: { sessionIds: ids } }),
+        onError,
+        now: clock,
+      });
+      // Before a client or a scheduled send can start a chat.
+      threadWiring.cutOff();
+      threads = threadWiring;
+      threadsRef.current = threadWiring;
       registerClaudeLoginHandlers(router, { login: claudeLogin });
       registerUsageHandlers(router, {
         requireScheduledAgent,
@@ -2090,6 +2138,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     if (filesDeps) {
       const chatFolders = filesDeps;
       closeVcs = registerVcsHandlers(router, {
+        vcs: sharedVcs,
         tools: opts.projectTools ?? systemTools,
         cwdOf: (id) => chatFolders.cwdOf(id),
         emit: (e) => broadcastRef.fn(e),
@@ -2131,6 +2180,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     router.register('work.stopAll', async () => {
       resumes?.offAll();
       loops?.endAll();
+      threads?.stopAllWork();
       return { stopped: host?.stopAll() ?? 0 };
     });
 
@@ -2281,6 +2331,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         await step('machine history', () => record?.close());
         await step('scheduled sends', () => scheduled?.dispose());
         await step('loops', () => loops?.dispose());
+        // While what the threads said last can still be read, and before the database closes.
+        await step('threads', () => threads?.close());
         // Its links close, and the rows going out wait for the next run.
         await step('away', () => away?.close());
         await step('moves', () => moveHandlers?.close());
@@ -2392,6 +2444,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         resumes?.offAll();
         loops?.endAll();
       }
+      threads?.cutOff();
       host?.stopAll();
       setImmediate(() => void close('a local client asked it to shut down (service.shutdown)'));
       return {};

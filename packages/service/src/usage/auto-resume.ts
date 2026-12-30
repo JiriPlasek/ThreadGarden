@@ -201,6 +201,12 @@ export class AutoResumes implements AutoSends {
     return r.reset_at === null || r.reset_at + LIMIT_RESET_MARGIN_MS > this.deps.now();
   }
 
+  /** A usage limit cut the chat off, and its automatic message is still to come or being answered. */
+  continues(sessionId: string): boolean {
+    const auto = this.sendOf(this.row(sessionId));
+    return auto !== undefined && auto.state !== 'failed';
+  }
+
   /** `RefusedChat.canResume`: nothing continues the chat at the reset, but asking would. */
   canResume(sessionId: string): boolean {
     const r = this.row(sessionId);

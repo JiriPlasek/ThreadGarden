@@ -104,6 +104,8 @@ export type SessionHostDeps = {
   onTurnEnded?: LiveSessionDeps['onTurnEnded'];
   /** Handed to every session (see `LiveSessionDeps.onYourTurn`). */
   onYourTurn?: LiveSessionDeps['onYourTurn'];
+  /** Handed to every session (see `LiveSessionDeps.onTurnStopped`). */
+  onTurnStopped?: LiveSessionDeps['onTurnStopped'];
   /** Handed to every session (see `LiveSessionDeps.onUserMessage`). */
   onUserMessage?: LiveSessionDeps['onUserMessage'];
   /** Handed to every session (see `LiveSessionDeps.onAppended`). */
@@ -134,6 +136,8 @@ export type SessionHostDeps = {
   sentImages?: LiveSessionDeps['sentImages'];
   /** Handed to every session (see `LiveSessionDeps.onReturned`). */
   onReturned?: LiveSessionDeps['onReturned'];
+  /** Handed to every session (see `LiveSessionDeps.onAutomaticReturned`). */
+  onAutomaticReturned?: LiveSessionDeps['onAutomaticReturned'];
   /** Handed to every session (see `LiveSessionDeps.readableDirs`). */
   readableDirs?: LiveSessionDeps['readableDirs'];
   /** Handed to every session (see `LiveSessionDeps.openTabs`). */
@@ -643,6 +647,7 @@ export class SessionHost {
       onError,
       onTurnEnded,
       onYourTurn,
+      onTurnStopped,
       onUserMessage,
       onAppended,
       onNeedsYou,
@@ -659,6 +664,7 @@ export class SessionHost {
       onPermissionMode,
       sentImages,
       onReturned,
+      onAutomaticReturned,
       readableDirs,
       openTabs,
       tgTools,
@@ -688,6 +694,7 @@ export class SessionHost {
         }
       },
       ...(onYourTurn ? { onYourTurn } : {}),
+      ...(onTurnStopped ? { onTurnStopped } : {}),
       ...(onUserMessage ? { onUserMessage } : {}),
       ...(onAppended ? { onAppended } : {}),
       ...(onNeedsYou ? { onNeedsYou } : {}),
@@ -704,6 +711,7 @@ export class SessionHost {
       ...(onPermissionMode ? { onPermissionMode } : {}),
       ...(sentImages ? { sentImages } : {}),
       ...(onReturned ? { onReturned } : {}),
+      ...(onAutomaticReturned ? { onAutomaticReturned } : {}),
       ...(readableDirs ? { readableDirs } : {}),
       ...(openTabs ? { openTabs } : {}),
       ...(tgTools ? { tgTools } : {}),

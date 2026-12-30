@@ -141,6 +141,8 @@ export const realTimers: Timers = {
 export type UserInput = {
   agentContext?: string;
   text: string;
+  /** Written by the service, not the user: never given back to their draft (`onAutomaticReturned`). */
+  automatic?: true;
   /** `number`: the image's `[Image #N]` tag in `text`, when it has one. */
   images?: { mediaType: string; dataBase64: string; number?: number }[];
 };
@@ -195,6 +197,11 @@ export type LiveSessionDeps = {
    * Called before `chatFinished` is emitted. A throw is reported.
    */
   onYourTurn?: (sessionId: string, at: number) => void;
+  /**
+   * The turn the user (or the service) interrupted is over, and nothing queued
+   * follows it: `onTurnEnded` does not tell of it. A throw is reported.
+   */
+  onTurnStopped?: (sessionId: string) => void;
   /**
    * The user sent a message (queued or not), at `at`: the chat moves up the
    * sidebar. Streamed output never calls it. A throw is reported.
@@ -273,6 +280,8 @@ export type LiveSessionDeps = {
    * emitted, so they are in the saved draft first. A throw is reported.
    */
   onReturned?: (sessionId: string, messages: ReturnedMessage[]) => void;
+  /** The same for messages the service wrote (`UserInput.automatic`): none of the user's draft. */
+  onAutomaticReturned?: (sessionId: string) => void;
   /**
    * Folders beyond its own a Claude chat's process may read without asking
    * (`additionalDirectories`), asked each time a process starts: a continuation
@@ -541,6 +550,8 @@ export class LiveSession {
    * queued one does. Its bubble stays: the transcript has no way to drop an item.
    */
   private sentDirect?: UserItem;
+  /** Messages the service wrote (`UserInput.automatic`). */
+  private readonly automatic = new WeakSet<UserItem>();
   /**
    * This Claude Code reports when it takes up each message (`command_lifecycle`).
    * Without that (an older CLI) queued messages join the transcript at the
@@ -932,6 +943,7 @@ export class LiveSession {
       ...(images.length > 0 ? { images } : {}),
       ts: this.deps.now(),
     };
+    if (input.automatic) this.automatic.add(item);
     this.raiseSortAt(item.ts);
     this.guard('onUserMessage', () => this.deps.onUserMessage?.(this.id, item.ts));
     this.noteActivity();
@@ -2091,7 +2103,10 @@ export class LiveSession {
       if (!this.lifecycleFrames) this.takeUp(this.waiting.keys());
       return;
     }
-    if (interrupted) return;
+    if (interrupted) {
+      this.guard('onTurnStopped', () => this.deps.onTurnStopped?.(this.id));
+      return;
+    }
     this.turnEnded(this.awaitsAgents(userAgents));
   }
 
@@ -2248,7 +2263,11 @@ export class LiveSession {
 
   /** Messages Claude will never read: into the saved draft, then to the UI's message box. */
   private giveBack(messages: UserItem[]): void {
-    const back = messages.map(returned);
+    const own = messages.filter((m) => !this.automatic.has(m));
+    if (own.length < messages.length)
+      this.guard('onAutomaticReturned', () => this.deps.onAutomaticReturned?.(this.id));
+    if (own.length === 0) return;
+    const back = own.map(returned);
     this.guard('onReturned', () => this.deps.onReturned?.(this.id, back));
     this.out({ event: 'messagesReturned', data: { sessionId: this.id, messages: back } });
   }
