@@ -1,17 +1,28 @@
 import { MAX_REQUEST_BYTES, RELAY_CLOSE } from '@threadgarden/protocol';
 import type { RawData, WebSocket } from 'ws';
-import { LinkError, openFirstLink } from '../machine/link.js';
+import { LinkError, openFirstLink, type OpenedLink } from '../machine/link.js';
 import type { StoredMachine } from '../machine/paired-machines.js';
 import { DEVICE_PROTOCOL_PREFIX } from '../machine/pairing-client.js';
 
 /** How long a relay waits for its link to the machine before closing the UI socket 4502. */
 export const RELAY_LINK_TIMEOUT_MS = 10_000;
 /**
- * How often an open link is pinged. A link whose pong has not come back by
- * the next ping is dead (a Wi-Fi drop sends no close): it is terminated and
- * the UI socket closed 4502, so the UI reconnects.
+ * How long an open link may be quiet before it is pinged, and how long the
+ * machine then has to send something. A link that stays silent is dead (a
+ * Wi-Fi drop sends no close): it is terminated and the UI socket closed 4502,
+ * so the UI reconnects.
  */
 export const RELAY_PING_MS = 15_000;
+/** How often an open link is looked at. */
+const RELAY_LOOK_MS = 1_000;
+/**
+ * A look this much later than the last one means this device slept (or stood
+ * still): most likely the machine has let go of the link meanwhile. It is
+ * pinged at once, and has only `RELAY_WAKE_ANSWER_MS` to answer, so the UI
+ * doesn't show what it knew before the sleep as if it were current.
+ */
+const RELAY_SLEPT_MS = 5_000;
+const RELAY_WAKE_ANSWER_MS = 3_000;
 
 /** The remote listener's close codes for a token it refuses: unknown (4401) and revoked (4403). */
 const REMOTE_REFUSED: ReadonlySet<number> = new Set([4401, 4403]);
@@ -46,6 +57,48 @@ const REASONS: Record<number, string> = {
 const byteLength = (data: RawData): number =>
   Array.isArray(data) ? data.reduce((n, b) => n + b.length, 0) : data.byteLength;
 
+/**
+ * Watches an open link and calls `dead`, at each look, once the machine sent
+ * nothing in the time a ping gave it; the caller clears the returned timer.
+ * Any byte counts as an answer, not only the pong: on a slow link the pong
+ * waits behind a large reply still coming in, and closing the link then would
+ * only have the UI ask for all of it again.
+ */
+const watchLink = (
+  link: Pick<OpenedLink, 'ws' | 'received'>,
+  o: { pingMs: number; clock: () => number },
+  dead: () => void,
+): ReturnType<typeof setInterval> => {
+  let looked = o.clock();
+  let pingAt = looked + o.pingMs;
+  /** A ping is out: what had come before it, and by when more must have. */
+  let waiting: { heard: number; until: number } | null = null;
+  const timer = setInterval(
+    () => {
+      const now = o.clock();
+      const gap = now - looked;
+      looked = now;
+      // (A clock set back starts over too, or the next ping would be far off.)
+      const slept = gap > RELAY_SLEPT_MS || gap < 0;
+      if (!slept && waiting) {
+        if (link.received() !== waiting.heard) {
+          waiting = null;
+          pingAt = now + o.pingMs;
+        } else if (now >= waiting.until) dead();
+      } else if (slept || now >= pingAt) {
+        waiting = {
+          heard: link.received(),
+          until: now + (slept ? RELAY_WAKE_ANSWER_MS : o.pingMs),
+        };
+        link.ws.ping();
+      }
+    },
+    Math.min(RELAY_LOOK_MS, o.pingMs),
+  );
+  timer.unref?.();
+  return timer;
+};
+
 export type Relay = {
   /** Relays an authenticated UI socket (`/relay?machine=<id>`) to the machine. */
   attach(ui: WebSocket, machineId: string | null): void;
@@ -71,6 +124,8 @@ export const createRelay = (deps: {
   linkTimeoutMs?: number;
   /** Default `RELAY_PING_MS`. */
   pingMs?: number;
+  /** Default `Date.now`: a clock that goes on while this device sleeps. */
+  clock?: () => number;
   /**
    * A link that never opened or stopped answering pings (for a debug log: the
    * machine and why, never a frame or token).
@@ -85,6 +140,7 @@ export const createRelay = (deps: {
   /** Set by `close()`: the service is stopping, no new links. */
   let closed = false;
   const pingMs = deps.pingMs ?? RELAY_PING_MS;
+  const clock = deps.clock ?? Date.now;
 
   const attach = (ui: WebSocket, machineId: string | null): void => {
     if (closed) {
@@ -109,12 +165,12 @@ export const createRelay = (deps: {
     let ended = false;
     const waiting: { data: RawData; binary: boolean }[] = [];
     let waitingBytes = 0;
-    let pinger: ReturnType<typeof setInterval> | undefined;
+    let watcher: ReturnType<typeof setInterval> | undefined;
 
     const end = (code: number): void => {
       if (ended) return;
       ended = true;
-      clearInterval(pinger);
+      clearInterval(watcher);
       relays.delete(ui);
       waiting.length = 0;
       ui.close(code, REASONS[code] ?? '');
@@ -138,7 +194,7 @@ export const createRelay = (deps: {
     ui.on('close', () => end(1000));
 
     link.opened.then(
-      ({ ws }) => {
+      ({ ws, received }) => {
         if (ended) {
           // Ended in the same turn it opened: the link is not used.
           ws.terminate();
@@ -154,26 +210,16 @@ export const createRelay = (deps: {
         try {
           deps.onLinkOpened?.(machine.id);
         } catch (err) {
-          // Its business (the database may be closing at shutdown): the link and its pinger go on.
+          // Its business (the database may be closing at shutdown): the link and its watcher go on.
           deps.log?.debug(
             `relay to machine ${machine.id}: onLinkOpened failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
-        let answered = true;
-        ws.on('pong', () => {
-          answered = true;
+        watcher = watchLink({ ws, received }, { pingMs, clock }, () => {
+          deps.onLinkFailed?.(machine.id, new Error('no answer: the link is dead'));
+          ws.terminate();
+          end(RELAY_CLOSE.unreachable);
         });
-        pinger = setInterval(() => {
-          if (!answered) {
-            deps.onLinkFailed?.(machine.id, new Error('no pong: the link is dead'));
-            ws.terminate();
-            end(RELAY_CLOSE.unreachable);
-            return;
-          }
-          answered = false;
-          ws.ping();
-        }, pingMs);
-        pinger.unref?.();
       },
       // It never opened: `opened` says why.
       (err: unknown) => {
