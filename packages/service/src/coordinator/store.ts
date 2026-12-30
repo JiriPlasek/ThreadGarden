@@ -1,0 +1,185 @@
+/**
+ * What coordinator threads remember in `threadgarden.db`: each thread's row,
+ * the coordinators no automatic message may go to, and the reports not sent
+ * yet. The tables are made by a migration step (`THREAD_TABLES`).
+ */
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type { ChatPermissionMode, ChatThreadState, ThreadAgent } from '@threadgarden/protocol';
+
+export type ThreadRow = {
+  sessionId: string;
+  coordinatorId: string;
+  /** Its place in the plan. */
+  position: number;
+  title: string;
+  task: string;
+  agent: ThreadAgent;
+  permissionMode: ChatPermissionMode;
+  state: ChatThreadState;
+  branch: string;
+  base: string;
+  repo: string;
+  dir: string;
+  cwd: string;
+  projectId: string;
+  worktree: 'present' | 'removed';
+  messagesLeft: number;
+  ownerStopped: boolean;
+  error: string | null;
+  /** A follow-up waiting for a free place. */
+  nextMessage: string | null;
+  /** Who started the turn now running. */
+  turnBy: 'coordinator' | 'owner' | null;
+};
+
+export type PendingReport = { id: number; sessionId: string; wake: boolean; text: string };
+
+/** Each field's column in `chat_threads`. */
+const COLUMNS: Record<keyof ThreadRow, string> = {
+  sessionId: 'session_id',
+  coordinatorId: 'coordinator_id',
+  position: 'position',
+  title: 'title',
+  task: 'task',
+  agent: 'agent',
+  permissionMode: 'permission_mode',
+  state: 'state',
+  branch: 'branch',
+  base: 'base',
+  repo: 'repo',
+  dir: 'dir',
+  cwd: 'cwd',
+  projectId: 'project_id',
+  worktree: 'worktree',
+  messagesLeft: 'messages_left',
+  ownerStopped: 'owner_stopped',
+  error: 'error',
+  nextMessage: 'next_message',
+  turnBy: 'turn_by',
+};
+
+const FIELDS = Object.keys(COLUMNS) as (keyof ThreadRow)[];
+
+const SELECT = `SELECT ${FIELDS.map((f) => `${COLUMNS[f]} AS ${f}`).join(', ')} FROM chat_threads`;
+
+/** SQLite has no booleans. */
+const toSql = (v: ThreadRow[keyof ThreadRow]): SQLInputValue =>
+  typeof v === 'boolean' ? Number(v) : v;
+
+const toRow = (r: unknown): ThreadRow => {
+  const row = r as Omit<ThreadRow, 'ownerStopped'> & { ownerStopped: number };
+  return { ...row, ownerStopped: row.ownerStopped !== 0 };
+};
+
+export class ThreadStore {
+  constructor(private readonly raw: DatabaseSync) {}
+
+  /** A plan's threads, all of them or none. */
+  add(rows: ThreadRow[]): void {
+    const insert = this.raw.prepare(
+      `INSERT INTO chat_threads (${FIELDS.map((f) => COLUMNS[f]).join(', ')})
+       VALUES (${FIELDS.map(() => '?').join(', ')})`,
+    );
+    this.transaction(() => {
+      for (const row of rows) insert.run(...FIELDS.map((f) => toSql(row[f])));
+    });
+  }
+
+  get(sessionId: string): ThreadRow | undefined {
+    const r = this.raw.prepare(`${SELECT} WHERE session_id = ?`).get(sessionId);
+    return r && toRow(r);
+  }
+
+  /** A coordinator's threads in plan order. */
+  of(coordinatorId: string): ThreadRow[] {
+    return this.raw
+      .prepare(`${SELECT} WHERE coordinator_id = ? ORDER BY position`)
+      .all(coordinatorId)
+      .map(toRow);
+  }
+
+  all(): ThreadRow[] {
+    return this.raw.prepare(`${SELECT} ORDER BY coordinator_id, position`).all().map(toRow);
+  }
+
+  update(sessionId: string, patch: Partial<ThreadRow>): void {
+    const fields = FIELDS.filter((f) => patch[f] !== undefined);
+    if (fields.length === 0) return;
+    this.raw
+      .prepare(
+        `UPDATE chat_threads SET ${fields.map((f) => `${COLUMNS[f]} = ?`).join(', ')}
+         WHERE session_id = ?`,
+      )
+      .run(...fields.map((f) => toSql(patch[f]!)), sessionId);
+  }
+
+  /** No automatic message goes to a held coordinator until the owner writes to it. */
+  held(coordinatorId: string): boolean {
+    return !!this.raw
+      .prepare('SELECT 1 FROM chat_thread_holds WHERE coordinator_id = ?')
+      .get(coordinatorId);
+  }
+
+  setHeld(coordinatorId: string, held: boolean): void {
+    this.raw
+      .prepare(
+        held
+          ? 'INSERT OR IGNORE INTO chat_thread_holds (coordinator_id) VALUES (?)'
+          : 'DELETE FROM chat_thread_holds WHERE coordinator_id = ?',
+      )
+      .run(coordinatorId);
+  }
+
+  addReport(coordinatorId: string, r: Omit<PendingReport, 'id'>): void {
+    this.raw
+      .prepare(
+        'INSERT INTO chat_thread_reports (coordinator_id, session_id, wake, text) VALUES (?, ?, ?, ?)',
+      )
+      .run(coordinatorId, r.sessionId, Number(r.wake), r.text);
+  }
+
+  /** The reports waiting for a coordinator, oldest first. */
+  reports(coordinatorId: string): PendingReport[] {
+    const rows = this.raw
+      .prepare(
+        `SELECT id, session_id AS sessionId, wake, text FROM chat_thread_reports
+         WHERE coordinator_id = ? ORDER BY id`,
+      )
+      .all(coordinatorId) as { id: number; sessionId: string; wake: number; text: string }[];
+    return rows.map((r) => ({ ...r, wake: r.wake !== 0 }));
+  }
+
+  /** Forgets reports that were sent, or replaced. */
+  takeReports(ids: number[]): void {
+    const take = this.raw.prepare('DELETE FROM chat_thread_reports WHERE id = ?');
+    this.transaction(() => {
+      for (const id of ids) take.run(id);
+    });
+  }
+
+  /**
+   * The chat was deleted: a thread's row and unsent reports go, as do a
+   * coordinator's hold and the reports waiting for it. A deleted coordinator's
+   * threads keep their rows, which know their folders and branches.
+   */
+  remove(sessionId: string): void {
+    this.transaction(() => {
+      this.raw.prepare('DELETE FROM chat_threads WHERE session_id = ?').run(sessionId);
+      this.raw
+        .prepare('DELETE FROM chat_thread_reports WHERE session_id = ? OR coordinator_id = ?')
+        .run(sessionId, sessionId);
+      this.setHeld(sessionId, false);
+    });
+  }
+
+  private transaction(run: () => void): void {
+    this.raw.exec('BEGIN');
+    try {
+      run();
+      this.raw.exec('COMMIT');
+    } catch (err) {
+      this.raw.exec('ROLLBACK');
+      throw err;
+    }
+  }
+}

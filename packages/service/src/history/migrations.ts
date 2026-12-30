@@ -80,6 +80,49 @@ const CHATS_WAITING = `
   );
 `;
 
+/**
+ * Coordinator threads (`ThreadStore`): each thread's row, the coordinators held
+ * from automatic messages, and the reports not sent yet. A report's id is never
+ * reused, so taking a sent one again takes nothing.
+ */
+const THREAD_TABLES = `
+  CREATE TABLE IF NOT EXISTS chat_threads (
+    session_id TEXT PRIMARY KEY,
+    coordinator_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    task TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    permission_mode TEXT NOT NULL,
+    state TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    base TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    dir TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    worktree TEXT NOT NULL,
+    messages_left INTEGER NOT NULL,
+    owner_stopped INTEGER NOT NULL,
+    error TEXT,
+    next_message TEXT,
+    turn_by TEXT
+  );
+  CREATE INDEX IF NOT EXISTS chat_threads_coordinator ON chat_threads (coordinator_id, position);
+  CREATE TABLE IF NOT EXISTS chat_thread_holds (
+    coordinator_id TEXT PRIMARY KEY
+  );
+  CREATE TABLE IF NOT EXISTS chat_thread_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    coordinator_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    wake INTEGER NOT NULL,
+    text TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS chat_thread_reports_coordinator
+    ON chat_thread_reports (coordinator_id, id);
+`;
+
 const EXTERNAL_ARCHIVES = `
   CREATE TABLE IF NOT EXISTS external_archives (
     session_id TEXT PRIMARY KEY,
@@ -728,6 +771,8 @@ const steps: (string | ((db: DatabaseSync) => void))[] = [
   CHATS_WAITING,
   // The machine's own record of its last 24 hours (see `ensured`).
   MACHINE_HISTORY,
+  // Coordinator threads (see `ensured`).
+  THREAD_TABLES,
 ];
 
 /**
@@ -752,6 +797,7 @@ const ensured: string[] = [
   AGENT_PAIRS,
   CHATS_WAITING,
   MACHINE_HISTORY,
+  THREAD_TABLES,
 ];
 
 /** Runs the steps not run yet; `upTo` stops early (tests build older schemas with it). */
