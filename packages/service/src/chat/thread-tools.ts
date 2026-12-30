@@ -95,10 +95,30 @@ export const THREAD_INPUT = {
   stop_thread: z.strictObject({ id }),
 } satisfies Record<ThreadTool, z.ZodType>;
 
+/** For Codex, which keeps the tools a chat was started with (`thread/start`). */
+export const CODEX_THREAD_TOOLS = THREAD_TOOLS.map((name) => {
+  // From the same schemas as Claude's, so the two can't drift.
+  const inputSchema = z.toJSONSchema(THREAD_INPUT[name], { io: 'input' });
+  // Plain, as the process tools' schemas are.
+  delete inputSchema.$schema;
+  return {
+    type: 'function',
+    name: `threadgarden_${name}`,
+    description: THREAD_DESCRIPTIONS[name],
+    inputSchema,
+  };
+});
+
+export const codexThreadTool = (tool: string): ThreadTool | undefined =>
+  THREAD_TOOLS.find((name) => `threadgarden_${name}` === tool);
+
+/** What an agent reads when it calls a thread tool while the setting is off. */
+export const THREADS_OFF = 'Threads are off. Ask the user to turn them on in Settings, Agents.';
+
 /** What the tools need of the coordinator, for one chat. */
 export type TgThreads = {
-  /** The setting is on, and this chat is not a thread, team or pair. */
-  enabled(): boolean;
+  /** Undefined while this chat may use threads, else why not, for the agent. */
+  refusal(): string | undefined;
   /** What the owner is asked. */
   propose(items: ThreadPlanItem[]): Promise<ThreadProposal>;
   start(plan: ThreadPlan): Promise<ChatThread[]>;
@@ -174,9 +194,6 @@ const ok = (text: string): Result => ({ content: [{ type: 'text', text }] });
 const refused = (text: string): Result => ({ ...ok(text), isError: true });
 
 const CANCELLED = 'Request cancelled.';
-const OFF =
-  "This chat can't use threads: the owner has them off, or this chat is itself a thread or " +
-  'part of a team.';
 
 const STATE: Record<ChatThreadState, string> = {
   queued: 'queued',
@@ -222,7 +239,8 @@ const propose = async (
   // Before the answer: a cancelled request has none of the owner's.
   if (guard.signal.aborted) return refused(CANCELLED);
   if ('refused' in answer) return refused(answer.refused);
-  if (!threads.enabled()) return refused(`Nothing was started. ${OFF}`);
+  const why = threads.refusal();
+  if (why !== undefined) return refused(`Nothing was started. ${why}`);
   const started = await threads.start(answer.plan);
   return ok(startedText(started, items.length - answer.plan.threads.length));
 };
@@ -301,7 +319,8 @@ export const callThreadTool = async (
   const guard = threadGuard(signal);
   if (guard.signal.aborted) return refused(CANCELLED);
   try {
-    if (!threads.enabled()) return refused(OFF);
+    const why = threads.refusal();
+    if (why !== undefined) return refused(why);
     const tool = THREAD_TOOLS.find((t) => t === name);
     return tool ? await run(threads, guard, tool, args) : refused('There is no such thread tool.');
   } catch (error) {

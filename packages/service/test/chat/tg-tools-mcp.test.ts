@@ -558,7 +558,7 @@ describe('Claude thread tools over MCP', () => {
   const PLAN = { threads: [{ title: 'API', task: 'Build it.', agent: 'claude' }] };
   const started: unknown[] = [];
   const threads = (on = true): TgThreads => ({
-    enabled: () => on,
+    refusal: () => (on ? undefined : 'Threads are off.'),
     propose: async (items) => ({
       threads: items,
       permissionMode: 'auto',
@@ -626,6 +626,8 @@ describe('Claude thread tools over MCP', () => {
 
   it('may wait a week for the owner', () => {
     expect(serverOf(optionsWith({ threads: threads() })).timeout).toBe(604_800_000);
+    // A chat without the thread tools keeps the SDK's default and the user's own limit.
+    expect(serverOf(optionsWith({})).timeout).toBeUndefined();
   });
 
   it("are not asked for twice, but another server's of the same name are", async () => {

@@ -25,7 +25,14 @@ import {
   type ConnectCodex,
 } from '../../src/sdk/codex-client.js';
 import { fastCodexChoice } from '../../src/sdk/codex-one-shot.js';
-import { CODEX_INSTRUCTIONS } from '../../src/chat/tg-tools.js';
+import { CODEX_INSTRUCTIONS, type ThreadgardenContext } from '../../src/chat/tg-tools.js';
+import { PROCESS_INSTRUCTIONS } from '../../src/chat/process-tools.js';
+import {
+  THREAD_INSTRUCTIONS,
+  THREAD_TOOLS,
+  THREADS_OFF,
+  type TgThreads,
+} from '../../src/chat/thread-tools.js';
 import { MultiAdapter } from '../../src/sdk/multi-adapter.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry } from '../chat/live-helpers.js';
@@ -3556,4 +3563,314 @@ it("takes the provider from Codex's configuration when the chat has none recorde
   });
   c.event('turn/completed', { threadId: 'thread-123', turn: { id: 't', status: 'completed' } });
   expect(await answer).toBe('{"title":"T"}');
+});
+
+describe('Codex native thread tools', () => {
+  const PLAN = { threads: [{ title: 'API', task: 'Build it.', agent: 'codex' }] };
+  const ARGS: Record<(typeof THREAD_TOOLS)[number], Rec> = {
+    propose_threads: PLAN,
+    list_threads: {},
+    read_thread: { id: 't1' },
+    message_thread: { id: 't1', text: 'Hi' },
+    commit_thread: { id: 't1', message: 'Hi' },
+    stop_thread: { id: 't1' },
+  };
+  const PROCESS_NAMES = [
+    'threadgarden_list_processes',
+    'threadgarden_start_process',
+    'threadgarden_stop_process',
+    'threadgarden_restart_process',
+    'threadgarden_process_output',
+  ];
+  const THREAD_NAMES = THREAD_TOOLS.map((name) => `threadgarden_${name}`);
+
+  const fakeThreads = () => {
+    const state = { off: false, started: [] as unknown[] };
+    const threads: TgThreads = {
+      refusal: () => (state.off ? THREADS_OFF : undefined),
+      propose: async (items) => ({
+        threads: items,
+        permissionMode: 'auto',
+        uncommitted: false,
+        copies: [],
+        unavailable: {},
+      }),
+      start: async (plan) => {
+        state.started.push(plan);
+        return [];
+      },
+      list: () => [
+        {
+          sessionId: 't1',
+          coordinatorId: 'c',
+          title: 'API',
+          task: 'Build it.',
+          agent: 'codex',
+          state: 'ready',
+          branch: 'threads/api',
+          changes: null,
+        } as unknown as ReturnType<TgThreads['list']>[number],
+      ],
+      read: async () => 'Done.',
+      message: async () => {},
+      commit: async () => true,
+      stop: async () => {},
+    };
+    return { state, threads };
+  };
+  /** What the service gives a chat: the panel always, the threads unless it is one. */
+  const tools = (threads?: TgThreads): Partial<LiveSessionDeps> => ({
+    tgTools: () =>
+      ({
+        processes: { agent: {} },
+        ...(threads ? { threads } : {}),
+      }) as unknown as Omit<ThreadgardenContext, 'openTabs'>,
+  });
+  type Connection = Awaited<ReturnType<ReturnType<typeof harness>['running']>>;
+  const request = (c: Connection, method: 'thread/start' | 'thread/resume') =>
+    c.calls.find((call) => call.method === method)!.params;
+  const names = (params: Rec) => (params.dynamicTools as Rec[]).map((tool) => tool.name);
+  const call = (c: Connection, n: number, name: keyof typeof ARGS, params: Rec = {}) =>
+    c.event(
+      'item/tool/call',
+      {
+        threadId: 'thread-123',
+        turnId: 'turn-1',
+        callId: `call${n}`,
+        namespace: null,
+        tool: `threadgarden_${name}`,
+        arguments: ARGS[name],
+        ...params,
+      },
+      n,
+    );
+  const reply = async (c: Connection, n: number) => {
+    await vi.waitFor(() => expect(c.replies.some((r) => r.id === n)).toBe(true));
+    const result = rec(c.replies.find((r) => r.id === n)!.result);
+    const text = (result.contentItems as Rec[]).map((item) => item.text).join('\n');
+    return { success: result.success, text };
+  };
+  const asked = async (session: LiveSession) => {
+    await vi.waitFor(() => expect(session.pendingRequests()).toHaveLength(1));
+    const pending = session.pendingRequests()[0]!;
+    if (pending.kind !== 'permissionRequest') throw new Error('Not a permission request');
+    return pending;
+  };
+  const chat = async (off = false) => {
+    const h = harness();
+    const fake = fakeThreads();
+    fake.state.off = off;
+    const session = h.create('bypassPermissions', tools(fake.threads));
+    const c = await h.running();
+    return { h, session, c, ...fake };
+  };
+  /** Ends the chat and opens it again, as after a service restart. */
+  const reopen = async (
+    h: ReturnType<typeof harness>,
+    id: string,
+    deps: Partial<LiveSessionDeps>,
+  ) => {
+    const session = LiveSession.resume(id, dir, {
+      adapter: new MultiAdapter(h.claude, new CodexAdapter(dir, h.connect)),
+      registry: new MemoryRegistry(),
+      env: {},
+      claudePath: '',
+      now: Date.now,
+      emit: () => {},
+      onError: () => {},
+      ...deps,
+    });
+    sessions.push(session);
+    session.send({ text: 'continue' });
+    await vi.waitFor(() =>
+      expect(h.connections.at(-1)!.calls.some((x) => x.method === 'turn/start')).toBe(true),
+    );
+    return { session, c: h.connections.at(-1)! };
+  };
+
+  it('gives a new chat the process tools and the six thread tools, with their instructions', async () => {
+    const { c } = await chat();
+    const start = request(c, 'thread/start');
+    expect(names(start)).toEqual([...PROCESS_NAMES, ...THREAD_NAMES]);
+    expect(start.developerInstructions).toBe(
+      `${CODEX_INSTRUCTIONS}\n\n${PROCESS_INSTRUCTIONS}\n\n${THREAD_INSTRUCTIONS}`,
+    );
+  });
+
+  it('sends plain JSON Schema that refuses extra keys', async () => {
+    const { c } = await chat();
+    const sent = (request(c, 'thread/start').dynamicTools as Rec[]).slice(PROCESS_NAMES.length);
+    for (const tool of sent) {
+      expect(tool).toMatchObject({
+        type: 'function',
+        inputSchema: { type: 'object', additionalProperties: false },
+      });
+      expect(tool.description).toBeTruthy();
+    }
+    expect(JSON.stringify(sent)).not.toMatch(/\$schema|\$ref|anyOf/);
+    expect(sent[0]!.inputSchema).toMatchObject({
+      required: ['threads'],
+      properties: {
+        threads: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 8,
+          items: {
+            required: ['title', 'task', 'agent'],
+            additionalProperties: false,
+            properties: { agent: { type: 'string', enum: ['claude', 'codex'] } },
+          },
+        },
+      },
+    });
+  });
+
+  it('registers them while the setting is off, without instructions, and refuses each call', async () => {
+    const { c, session, state } = await chat(true);
+    const start = request(c, 'thread/start');
+    expect(names(start)).toEqual([...PROCESS_NAMES, ...THREAD_NAMES]);
+    expect(start.developerInstructions).toBe(`${CODEX_INSTRUCTIONS}\n\n${PROCESS_INSTRUCTIONS}`);
+    for (const [i, name] of THREAD_TOOLS.entries()) {
+      call(c, i + 1, name);
+      expect(await reply(c, i + 1)).toEqual({ success: false, text: THREADS_OFF });
+    }
+    expect(session.pendingRequests()).toEqual([]);
+    expect(state.started).toEqual([]);
+  });
+
+  it("gives a thread's chat only the process tools", async () => {
+    const h = harness();
+    const session = h.create('bypassPermissions', tools());
+    const c = await h.running();
+    expect(names(request(c, 'thread/start'))).toEqual(PROCESS_NAMES);
+    expect(request(c, 'thread/start').developerInstructions).not.toContain(THREAD_INSTRUCTIONS);
+    call(c, 1, 'propose_threads');
+    expect(await reply(c, 1)).toMatchObject({ success: false });
+    expect(session.pendingRequests()).toEqual([]);
+  });
+
+  it('sends no tools on resume, and the instructions only while the chat may use threads', async () => {
+    const { h, c, session, threads, state } = await chat();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    session.end();
+    await session.whenEnded();
+
+    const on = await reopen(h, session.sessionId, tools(threads));
+    const resume = request(on.c, 'thread/resume');
+    expect(resume).not.toHaveProperty('dynamicTools');
+    expect(resume.developerInstructions).toContain(`\n\n${THREAD_INSTRUCTIONS}`);
+    on.session.end();
+    await on.session.whenEnded();
+
+    state.off = true;
+    const off = await reopen(h, session.sessionId, tools(threads));
+    expect(request(off.c, 'thread/resume').developerInstructions).not.toContain(
+      THREAD_INSTRUCTIONS,
+    );
+  });
+
+  /** A saved chat from before this version, or one made in a terminal. */
+  const saved = (h: ReturnType<typeof harness>, extra: Rec) => {
+    const id = 'codex-00000000-0000-4000-8000-000000000002';
+    h.codex.store.save({
+      id,
+      threadId: 'thread-123',
+      cwd: dir,
+      home: dir,
+      createdAt: 1,
+      updatedAt: 1,
+      ...extra,
+    });
+    return id;
+  };
+
+  it('never tells an older chat, which has no such tools, about threads', async () => {
+    const h = harness();
+    const { c } = await reopen(h, saved(h, {}), tools(fakeThreads().threads));
+    expect(request(c, 'thread/resume')).not.toHaveProperty('dynamicTools');
+    expect(request(c, 'thread/resume').developerInstructions).not.toContain(THREAD_INSTRUCTIONS);
+  });
+
+  it('works in a read-only chat with preserved permissions, for all six tools', async () => {
+    const h = harness();
+    const { threads, state } = fakeThreads();
+    const id = saved(h, { preservePermissions: true, threadTools: true });
+    const { c, session } = await reopen(h, id, tools(threads));
+    for (const [i, name] of THREAD_TOOLS.entries()) {
+      call(c, i + 1, name);
+      if (name === 'propose_threads') {
+        session.respond((await asked(session)).requestId, { decision: 'allow' });
+      }
+      expect(await reply(c, i + 1)).toMatchObject({ success: true });
+    }
+    expect(state.started).toHaveLength(1);
+  });
+
+  it("refuses calls outside the chat's active turn, and namespaced ones", async () => {
+    const { c, session, state } = await chat();
+    call(c, 1, 'propose_threads', { threadId: 'other' });
+    call(c, 2, 'propose_threads', { turnId: 'stale' });
+    call(c, 3, 'propose_threads', { namespace: 'other' });
+    call(c, 4, 'propose_threads', { callId: '' });
+    for (const n of [1, 2, 3, 4]) expect(await reply(c, n)).toMatchObject({ success: false });
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
+    await vi.waitFor(() => expect(session.status).toBe('idle'));
+    call(c, 5, 'propose_threads');
+    expect(await reply(c, 5)).toMatchObject({ success: false });
+    expect(session.pendingRequests()).toEqual([]);
+    expect(state.started).toEqual([]);
+  });
+
+  it('cancels an open approval when the turn is interrupted, and starts nothing', async () => {
+    const { c, session, state } = await chat();
+    call(c, 1, 'propose_threads');
+    const { requestId } = await asked(session);
+    await session.interrupt();
+    c.event('turn/completed', { turn: { id: 'turn-1', status: 'interrupted' } });
+    await vi.waitFor(() => expect(session.pendingRequests()).toEqual([]));
+    expect(() => session.respond(requestId, { decision: 'allow' })).toThrow('No pending request');
+    // The turn still ran when the call was cancelled: Codex may hear that, never a success.
+    expect(c.replies.filter((r) => rec(r.result).success !== false)).toEqual([]);
+    expect(state.started).toEqual([]);
+  });
+
+  it.each([
+    ['the turn ends', 'turn/completed', { turn: { id: 'turn-1', status: 'completed' } }],
+    ['Codex resolves the request itself', 'serverRequest/resolved', { requestId: 1 }],
+  ])('withdraws the plan and sends no reply when %s', async (_, method, params) => {
+    const { c, session, state } = await chat();
+    call(c, 1, 'propose_threads');
+    await asked(session);
+    c.event(method, params);
+    await vi.waitFor(() => expect(session.pendingRequests()).toEqual([]));
+    expect(c.replies).toEqual([]);
+    expect(state.started).toEqual([]);
+  });
+
+  it('names a call in the transcript as Claude does, leaving other items whole', async () => {
+    const { c, session } = await chat();
+    const show = (item: Rec) =>
+      c.event('item/started', { threadId: 'thread-123', turnId: 'turn-1', item });
+    show({
+      type: 'dynamicToolCall',
+      id: 'call0',
+      tool: 'threadgarden_list_threads',
+      arguments: {},
+      namespace: null,
+    });
+    show({ type: 'commandExecution', id: 'command0', command: 'npm test' });
+    await vi.waitFor(() => {
+      const items = session.snapshot(100).items;
+      expect(items).toContainEqual(
+        expect.objectContaining({ name: 'mcp__threadgarden_app__list_threads', input: {} }),
+      );
+      expect(items).toContainEqual(
+        expect.objectContaining({
+          name: 'Bash',
+          input: expect.objectContaining({ command: 'npm test' }),
+        }),
+      );
+    });
+  });
 });

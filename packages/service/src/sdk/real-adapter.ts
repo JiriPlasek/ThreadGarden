@@ -238,7 +238,9 @@ const inThreadgarden = (
     append: [
       CLAUDE_APPEND,
       ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
-      ...(threadTools && tg.threads?.enabled() ? [THREAD_INSTRUCTIONS] : []),
+      ...(threadTools && tg.threads && tg.threads.refusal() === undefined
+        ? [THREAD_INSTRUCTIONS]
+        : []),
     ].join(' '),
   };
   opts.mcpServers = {

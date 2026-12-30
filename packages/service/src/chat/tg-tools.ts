@@ -531,7 +531,10 @@ const ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, openWorldHint:
 /** They change Threadgarden's own lists, never a file: they ask first. */
 const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
-/** The owner may answer a request much later; without it a call ends after about a day. */
+/**
+ * A plan may wait for the owner for days. The SDK calls its default limit
+ * effectively unbounded, but the user's `MCP_TOOL_TIMEOUT` can cut it short.
+ */
 const TOOL_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
 
 /** The signal Claude Code cancels a tool call with. */
@@ -552,7 +555,8 @@ export const createTgServer = (deps: TgToolDeps) => {
     name: TG_SERVER,
     version: '1.0.0',
     alwaysLoad: true,
-    timeout: TOOL_TIMEOUT_MS,
+    // One limit for the whole server, so only where a call waits for the owner.
+    ...(deps.threads && deps.threadGuard ? { timeout: TOOL_TIMEOUT_MS } : {}),
     tools: [
       tool(
         'suggest_open',

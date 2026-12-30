@@ -8,7 +8,7 @@ import {
 } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LiveSession } from '../../src/chat/live-session.js';
-import { callThreadTool, type TgThreads } from '../../src/chat/thread-tools.js';
+import { callThreadTool, type TgThreads, THREADS_OFF } from '../../src/chat/thread-tools.js';
 import { ServiceError } from '../../src/errors.js';
 import { FakeAdapter } from '../../src/testing/fake-adapter.js';
 import { MemoryRegistry, result, settle } from './live-helpers.js';
@@ -42,7 +42,8 @@ class FakeThreads implements TgThreads {
   /** Thrown by every method that does something. */
   failure: Error | undefined;
 
-  enabled = () => this.on;
+  why: string = THREADS_OFF;
+  refusal = () => (this.on ? undefined : this.why);
   propose = async (items: ThreadPlanItem[]): Promise<ThreadProposal> => {
     this.proposed.push(items);
     return {
@@ -343,7 +344,7 @@ describe('propose_threads: cancelled while it waits', () => {
     const { answer, request } = await asked();
     threads.on = false;
     session.respond(request.requestId, { decision: 'allow' });
-    expect(await answer).toMatchObject({ isError: true });
+    expect(await answer).toEqual({ isError: true, text: `Nothing was started. ${THREADS_OFF}` });
     expect(threads.started).toEqual([]);
   });
 });
@@ -471,11 +472,17 @@ describe('the other thread tools', () => {
     };
     for (const [name, args] of Object.entries(calls)) {
       const r = await call(name, args);
-      expect(r).toMatchObject({ isError: true, text: expect.stringMatching(/can't use threads/) });
+      expect(r).toEqual({ isError: true, text: THREADS_OFF });
     }
     expect(threads.calls).toEqual([]);
     expect(threads.proposed).toEqual([]);
     expect(requests()).toEqual([]);
+  });
+
+  it('answers with whatever text says why this chat may not', async () => {
+    threads.on = false;
+    threads.why = 'A team chat cannot use threads.';
+    expect(await call('list_threads', {})).toEqual({ isError: true, text: threads.why });
   });
 
   it('refuses a call without the threads or the approval', async () => {

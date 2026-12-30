@@ -48,6 +48,12 @@ import {
   CODEX_PROCESS_TOOLS,
   PROCESS_INSTRUCTIONS,
 } from '../chat/process-tools.js';
+import {
+  callThreadTool,
+  CODEX_THREAD_TOOLS,
+  codexThreadTool,
+  THREAD_INSTRUCTIONS,
+} from '../chat/thread-tools.js';
 
 /** Explicit equivalents of the supported UI modes. Do not silently reinterpret Claude-only modes. */
 export const codexPermissions = (
@@ -292,22 +298,30 @@ export class CodexSession implements AgentSession {
     const developer = this.options.threadgarden
       ? await codexDeveloperInstructions(this.client, this.record.cwd)
       : undefined;
+    // Codex persists dynamic tools at thread/start and restores them on resume, so they are
+    // registered even before opt-in: each call checks whether it may run.
+    const starting = !this.record.threadId;
+    const threads = this.options.threadgarden?.threads;
+    const dynamicTools = [
+      ...(processTools ? CODEX_PROCESS_TOOLS : []),
+      ...(threads ? CODEX_THREAD_TOOLS : []),
+    ];
+    const hasThreadTools = starting ? !!threads : this.record.threadTools;
+    const instructions = [
+      developer,
+      ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
+      ...(hasThreadTools && threads && threads.refusal() === undefined
+        ? [THREAD_INSTRUCTIONS]
+        : []),
+    ].join('\n\n');
     const result = await this.client.request(
       this.record.threadId ? 'thread/resume' : 'thread/start',
       {
         ...(this.record.threadId ? { threadId: this.record.threadId } : {}),
         // Make the same question form available outside Plan mode, including on resume.
         config: { 'features.default_mode_request_user_input': true },
-        // Codex persists dynamic tools at thread/start and restores them on resume.
-        // Register even before opt-in. The manager checks the current folder setting per call.
-        ...(!this.record.threadId && processTools ? { dynamicTools: CODEX_PROCESS_TOOLS } : {}),
-        ...(developer === undefined
-          ? {}
-          : {
-              developerInstructions: processTools
-                ? `${developer}\n\n${PROCESS_INSTRUCTIONS}`
-                : developer,
-            }),
+        ...(starting && dynamicTools.length ? { dynamicTools } : {}),
+        ...(developer === undefined ? {} : { developerInstructions: instructions }),
         ...(this.record.modelProvider ? { modelProvider: this.record.modelProvider } : {}),
         cwd: this.record.cwd,
         ...(codexModel(this.record.model) ? { model: codexModel(this.record.model) } : {}),
@@ -323,6 +337,7 @@ export class CodexSession implements AgentSession {
     );
     this.record.threadId = str(rec(result.thread).id);
     if (!this.record.threadId) throw new Error('Codex returned no thread id');
+    if (starting && threads) this.record.threadTools = true;
     if (/^[0-9a-f-]{36}$/.test(this.record.threadId)) this.record.native = true;
     this.record.nativePath = str(rec(result.thread).path) || this.record.nativePath;
     this.record.historyMode = str(rec(result.thread).historyMode) || this.record.historyMode;
@@ -1838,32 +1853,32 @@ export class CodexSession implements AgentSession {
       : p;
     try {
       if (dynamic) {
-        const tool = codexProcessTool(str(p.tool));
+        const name = str(p.tool);
         const ctx = this.options.threadgarden;
-        const eligible =
-          tool &&
-          ctx &&
+        // Only a call of this chat's own running turn gets the chat's tools.
+        const own =
           p.namespace == null &&
           !this.stopping &&
           this.activeTurn &&
           p.turnId === this.activeTurn &&
           p.threadId === this.record.threadId &&
-          str(p.callId);
-        const read = tool === 'list_processes' || tool === 'process_output';
+          str(p.callId)
+            ? ctx
+            : undefined;
+        const threadTool = codexThreadTool(name);
+        const processTool = codexProcessTool(name);
+        const read = processTool === 'list_processes' || processTool === 'process_output';
         const writable = !this.record.preservePermissions || this.importedWritable;
+        const no = (text: string) => ({ isError: true, content: [{ text }] });
+        // Thread tools run in read-only chats too: they change no file in this chat's folder.
         const result =
-          eligible && (read || writable)
-            ? await callProcessTool(ctx, tool, p.arguments, controller.signal)
-            : {
-                isError: true,
-                content: [
-                  {
-                    text: eligible
-                      ? 'Process changes are unavailable in read-only mode.'
-                      : 'Unsupported tool or inactive Codex turn.',
-                  },
-                ],
-              };
+          own && threadTool
+            ? await callThreadTool(own, threadTool, p.arguments, controller.signal)
+            : own && processTool
+              ? read || writable
+                ? await callProcessTool(own, processTool, p.arguments, controller.signal)
+                : no('Process changes are unavailable in read-only mode.')
+              : no('Unsupported tool or inactive Codex turn.');
         if (!controller.signal.aborted && !this.closed)
           this.client.reply(id, {
             success: !result.isError,

@@ -1,6 +1,7 @@
 /** Codex wire items translated once for live output and imported history. */
 import type { SDKMessage, SessionMessage } from './adapter.js';
 import { codexProcessTool, processToolName } from '../chat/process-tools.js';
+import { codexThreadTool } from '../chat/thread-tools.js';
 import { OUTPUT_TAIL, TailText } from './codex-partials.js';
 
 export type Rec = Record<string, unknown>;
@@ -156,12 +157,12 @@ export const itemMessages = (
     case 'collabAgentToolCall':
     case 'dynamicToolCall':
     case 'imageView': {
-      const process =
+      const own =
         item.type === 'dynamicToolCall' && item.namespace == null
-          ? codexProcessTool(str(item.tool))
+          ? (codexProcessTool(str(item.tool)) ?? codexThreadTool(str(item.tool)))
           : undefined;
-      const name = process
-        ? processToolName(process)
+      const name = own
+        ? processToolName(own)
         : item.type === 'commandExecution'
           ? 'Bash'
           : item.type === 'fileChange'
@@ -178,7 +179,7 @@ export const itemMessages = (
             id,
             role: 'assistant',
             model,
-            content: [{ type: 'tool_use', id, name, input: process ? rec(item.arguments) : item }],
+            content: [{ type: 'tool_use', id, name, input: own ? rec(item.arguments) : item }],
           },
         },
         start,
@@ -187,7 +188,7 @@ export const itemMessages = (
       // A command's output keeps its end, as it did while running (`TailText`): the
       // normalizer would keep a long text's start, and the end is where it failed or finished.
       const output =
-        process && Array.isArray(item.contentItems)
+        own && Array.isArray(item.contentItems)
           ? item.contentItems.map((part) => str(rec(part).text)).join('\n')
           : str(item.aggregatedOutput)
             ? tailOf(str(item.aggregatedOutput))
