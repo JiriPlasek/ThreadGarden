@@ -13,6 +13,7 @@ import {
   lifecycle,
   notification,
   result,
+  sdk,
   settle,
   started,
 } from '../chat/live-helpers.js';
@@ -399,6 +400,29 @@ describe.skipIf(!hasGit)('coordinator threads (service)', () => {
     const p = processOf(ids[0]!);
     p.emit(init(ids[0]!, { permissionMode: 'default' }));
     await eventually(() => p.permissionMode === 'acceptEdits');
+  });
+
+  // Claude Code 2.1.354 with a model without Auto: `init` still names it, a status corrects it.
+  const modeStatus = (id: string, permissionMode: string) =>
+    sdk({ type: 'system', subtype: 'status', status: null, permissionMode, session_id: id });
+
+  it('gives a thread whose Auto is taken back after its start the mode that accepts edits', async () => {
+    const { ids } = await running('Parser');
+    const p = processOf(ids[0]!);
+    p.emit(init(ids[0]!, { permissionMode: 'auto' }));
+    p.emit(modeStatus(ids[0]!, 'default'));
+    await eventually(() => p.permissionMode === 'acceptEdits');
+  });
+
+  it('leaves the mode of a thread that worked in Auto', async () => {
+    const { ids } = await running('Parser');
+    const p = processOf(ids[0]!);
+    p.emit(init(ids[0]!, { permissionMode: 'auto' }));
+    answer(ids[0]!);
+    await settle();
+    p.emit(modeStatus(ids[0]!, 'default'));
+    await settle();
+    expect(p.permissionMode).not.toBe('acceptEdits');
   });
 
   it('refuses the tools while the setting is off, and lets running threads report', async () => {

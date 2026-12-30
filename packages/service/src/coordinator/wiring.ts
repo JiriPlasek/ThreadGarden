@@ -113,7 +113,7 @@ export class ThreadWiring {
   private readonly trees: Worktrees;
   private readonly events: TurnEvents;
   private readonly archive: ThreadArchive;
-  /** Threads begun in Auto whose process has not said yet which mode it runs in. */
+  /** Threads begun in Auto whose first turn runs: they may still turn out to have none. */
   private readonly askedForAuto = new Set<string>();
   /** The owner's message on its way to each chat; a Stop that comes first ends it. */
   private readonly writing = new Map<string, symbol>();
@@ -221,11 +221,16 @@ export class ThreadWiring {
     this.safely(`forgetting ${sessionId}`, () => this.coordinator.forget(sessionId));
   }
 
-  /** Called for every message of every chat, so cheap. */
+  /**
+   * Called for every message of every chat, so cheap. Claude Code's `init` may
+   * still name Auto where there is none: a `status` corrects it a moment later.
+   */
   noteMessage(sessionId: string, m: SDKMessage): void {
-    if (!this.askedForAuto.has(sessionId) || m.type !== 'system' || m.subtype !== 'init') return;
-    this.askedForAuto.delete(sessionId);
+    if (!this.askedForAuto.has(sessionId)) return;
+    if (m.type === 'result') this.askedForAuto.delete(sessionId);
+    if (m.type !== 'system' || (m.subtype !== 'init' && m.subtype !== 'status')) return;
     if (m.permissionMode !== 'default') return;
+    this.askedForAuto.delete(sessionId);
     // No Auto with this account or model. Asking before every edit, it could do nothing alone.
     this.deps.host
       .get(sessionId)
