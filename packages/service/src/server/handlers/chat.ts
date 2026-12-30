@@ -170,6 +170,13 @@ export type ChatHandlerDeps = {
   // ── coordinator threads ──
   /** The user's own message is about to be handed over; gives what to call once the chat took it. */
   ownerWrites?: (sessionId: string) => () => void;
+  /**
+   * What goes along with the user's own message after its text, for the agent
+   * only: `taken` once the chat has it, `unread` when the agent never read it.
+   */
+  alongWith?: (
+    sessionId: string,
+  ) => { text: string; taken: () => void; unread: () => void } | undefined;
   /** The user picks the chat's permission mode, told before that happens. */
   modeChosen?: (sessionId: string) => void;
   /** The user stops or ends the chat, told before that happens. */
@@ -1578,11 +1585,16 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       return { queued: false };
     }
     let taken: (() => void) | undefined;
+    let along: ReturnType<NonNullable<ChatHandlerDeps['alongWith']>>;
     let submitted = false;
     let sent: { queued: boolean };
     try {
       // A retry's duplicate has returned above: it is no new message of the user's.
       if (p.byOwner) taken = deps.ownerWrites?.(p.sessionId);
+      // A command would take it for its argument.
+      if (p.byOwner && !input.agentContext && !p.text.trimStart().startsWith('/'))
+        along = deps.alongWith?.(p.sessionId);
+      if (along) Object.assign(input, { agentContext: along.text, onUnread: along.unread });
       const sentQueued = BUSY.has(s.status);
       sent = s.send(input, () => {
         submitted = true;
@@ -1595,7 +1607,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       if (id !== undefined && !submitted) db.releaseMessage(id);
       throw err;
     } finally {
-      if (submitted) taken?.();
+      if (submitted) {
+        along?.taken();
+        taken?.();
+      }
     }
     if (p.quiet) return sent;
     markSeen(p.sessionId); // replying means the last turn was seen

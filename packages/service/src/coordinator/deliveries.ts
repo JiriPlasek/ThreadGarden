@@ -1,10 +1,12 @@
 /**
  * Brings the stored reports of threads to their coordinators, all that gathered
- * as one message. A report is forgotten only once its message was taken.
+ * as one message. A report is forgotten only once its message was taken. What
+ * came of the owner's own turns in threads wakes nobody: it goes along with such
+ * a message, or with the owner's next one (`along`), whichever is first.
  */
 import { isCodexSession } from '../sdk/providers.js';
 import type { Chats } from './coordinator.js';
-import { reportsMessage } from './report.js';
+import { reportsContext, reportsMessage } from './report.js';
 import type { PendingReport, ThreadStore } from './store.js';
 
 type Delivery = {
@@ -14,6 +16,16 @@ type Delivery = {
   again: boolean;
   /** Its message came back before `send` was done. */
   cameBack: boolean;
+};
+
+/** What goes along with a message of the owner's to a coordinator. */
+export type Along = {
+  /** Follows the owner's text; only the agent sees it. */
+  text: string;
+  /** The coordinator's chat took the message. */
+  taken(): void;
+  /** It came back after that: the agent never read it. */
+  unread(): void;
 };
 
 type Deps = {
@@ -87,6 +99,33 @@ export class Deliveries {
     }
   }
 
+  /**
+   * The reports that wake nobody, for the message the owner sends now; the others
+   * go out after its turn. None that would overtake an older one of its thread.
+   */
+  along(coordinatorId: string): Along | undefined {
+    // Those are in a message that is out: it brings them, or is withdrawn for the owner's.
+    if (this.out.get(coordinatorId)?.sending) return undefined;
+    const { store } = this.deps;
+    const waking = new Set<string>();
+    const reports = store.reports(coordinatorId).filter((r) => {
+      if (r.wake) waking.add(r.sessionId);
+      return !waking.has(r.sessionId) && !this.taken.has(r.id);
+    });
+    if (reports.length === 0) return undefined;
+    return {
+      text: reportsContext(
+        reports.map((r) => r.text),
+        isCodexSession(coordinatorId) ? 'codex' : 'claude',
+      ),
+      taken: () => this.take(reports),
+      unread: () => {
+        store.returnReports(coordinatorId, reports);
+        for (const r of reports) this.taken.delete(r.id);
+      },
+    };
+  }
+
   /** The owner wrote to the coordinator, or a turn of it ended well: it can read again. */
   resume(coordinatorId: string): void {
     this.paused.delete(coordinatorId);
@@ -120,8 +159,12 @@ export class Deliveries {
     }
     if (mine.cameBack) return;
     this.brought.set(coordinatorId, reports);
+    this.take(reports);
+  }
+
+  private take(reports: readonly PendingReport[]): void {
     for (const r of reports) this.taken.add(r.id);
-    store.takeReports([...this.taken]);
+    this.deps.store.takeReports([...this.taken]);
     this.taken.clear();
   }
 }

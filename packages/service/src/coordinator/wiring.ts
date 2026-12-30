@@ -33,6 +33,7 @@ import type { ChatHandlers } from '../server/handlers/chat.js';
 import type { Vcs } from '../vcs/repo.js';
 import { ThreadArchive } from './archive.js';
 import { Coordinator, type Chats } from './coordinator.js';
+import type { Along } from './deliveries.js';
 import { ThreadStore, type ThreadRow } from './store.js';
 import { TurnEvents } from './turn-events.js';
 import { Worktrees } from './worktrees.js';
@@ -266,6 +267,19 @@ export class ThreadWiring {
         this.coordinator.ownerWrote(sessionId),
       );
     };
+  }
+
+  /** What goes along with the owner's message; without an answer the message goes alone. */
+  along(sessionId: string): Along | undefined {
+    const ctx = `the reports along with a message to ${sessionId}`;
+    const along = this.reading(ctx, () => this.coordinator.along(sessionId));
+    return (
+      along && {
+        text: along.text,
+        taken: () => this.safely(ctx, () => along.taken()),
+        unread: () => this.safely(ctx, () => along.unread()),
+      }
+    );
   }
 
   ownerStopped(sessionId: string): void {

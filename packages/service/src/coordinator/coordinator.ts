@@ -19,7 +19,7 @@ import {
   type ThreadPlan,
 } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
-import { Deliveries } from './deliveries.js';
+import { Deliveries, type Along } from './deliveries.js';
 import { ThreadMessages } from './messages.js';
 import { reportText, taskMessage, type ReportInput } from './report.js';
 import type { PendingReport, ThreadRow, ThreadStore } from './store.js';
@@ -396,6 +396,11 @@ export class Coordinator {
       );
     }
     if (rows.length > 0) this.fill(sessionId);
+  }
+
+  /** What came of the owner's own turns in threads, for the message they send the coordinator now. */
+  along(sessionId: string): Along | undefined {
+    return this.deliveries.along(sessionId);
   }
 
   /**

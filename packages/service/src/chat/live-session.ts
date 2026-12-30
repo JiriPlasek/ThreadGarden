@@ -140,6 +140,8 @@ export const realTimers: Timers = {
 
 export type UserInput = {
   agentContext?: string;
+  /** Called once when the agent will never read the message: `agentContext` was lost with it. */
+  onUnread?: () => void;
   text: string;
   /** Written by the service, not the user: never given back to their draft (`onAutomaticReturned`). */
   automatic?: true;
@@ -550,6 +552,8 @@ export class LiveSession {
    * queued one does. Its bubble stays: the transcript has no way to drop an item.
    */
   private sentDirect?: UserItem;
+  /** `UserInput.onUnread` of the messages that weren't read yet, by message id. */
+  private readonly unreadCalls = new Map<string, () => void>();
   /** Messages the service wrote (`UserInput.automatic`). */
   private readonly automatic = new WeakSet<UserItem>();
   /** The one of them that went straight to the agent, until there is a sign that it was read. */
@@ -952,6 +956,7 @@ export class LiveSession {
       ts: this.deps.now(),
     };
     if (input.automatic) this.automatic.add(item);
+    if (input.onUnread) this.unreadCalls.set(uuid, input.onUnread);
     this.raiseSortAt(item.ts);
     this.guard('onUserMessage', () => this.deps.onUserMessage?.(this.id, item.ts));
     this.noteActivity();
@@ -961,7 +966,7 @@ export class LiveSession {
     } else {
       this.userTurnAgents = this.runningAgentIds();
       this.sentDirect = item;
-      this.unread = input.automatic ? item : undefined;
+      this.unread = input.automatic || input.onUnread ? item : undefined;
       this.pushItems([item], false);
       this.setStatus('working');
     }
@@ -987,6 +992,7 @@ export class LiveSession {
     if (!cancelled) throw notQueued();
     // Claude Code's `cancelled` frame usually came first and dropped it already.
     this.dropQueued(id);
+    this.neverRead(id);
     return returned(message);
   }
 
@@ -2221,7 +2227,16 @@ export class LiveSession {
             !this.lifecycleFrames &&
             !x.parent_tool_use_id &&
             x.codex_activity_only !== true;
-    if (isTaken) this.unread = undefined;
+    if (!isTaken) return;
+    this.unread = undefined;
+    this.unreadCalls.delete(unread.id);
+  }
+
+  /** The message `id` is lost to the agent, and with it what the service had put in it. */
+  private neverRead(id: string): void {
+    const call = this.unreadCalls.get(id);
+    this.unreadCalls.delete(id);
+    if (call) this.guard('onUnread', call);
   }
 
   /**
@@ -2254,6 +2269,7 @@ export class LiveSession {
     for (const [id, item] of this.waiting) {
       if (!taken.has(id)) continue;
       this.waiting.delete(id);
+      this.unreadCalls.delete(id);
       items.push(item);
     }
     if (items.length === 0) return;
@@ -2269,6 +2285,7 @@ export class LiveSession {
     const direct = this.sentDirect?.id === id ? this.sentDirect : undefined;
     if (direct) this.sentDirect = undefined;
     if (this.unread?.id === id) this.unread = undefined; // given back below
+    this.neverRead(id);
     const message = this.waiting.get(id) ?? direct;
     if (!message) return;
     this.dropQueued(id);
@@ -2291,6 +2308,7 @@ export class LiveSession {
   returnAutomatic(): void {
     const messages = [...(this.unread ? [this.unread] : []), ...this.waiting.values()];
     this.unread = undefined;
+    for (const id of [...this.unreadCalls.keys()]) this.neverRead(id);
     const automatic = messages.filter((m) => this.automatic.has(m));
     if (automatic.length > 0) this.giveBack(automatic);
   }
@@ -2300,8 +2318,10 @@ export class LiveSession {
     this.holding = false;
     this.heldOpen.clear();
     // The user's own stays in the chat, where they see that nothing answered it.
-    const messages = [...(this.unread ? [this.unread] : []), ...this.waiting.values()];
+    const direct = this.unread && this.automatic.has(this.unread) ? [this.unread] : [];
+    const messages = [...direct, ...this.waiting.values()];
     this.unread = undefined;
+    for (const id of [...this.unreadCalls.keys()]) this.neverRead(id);
     if (messages.length === 0) return;
     this.waiting.clear();
     this.publishStatus();

@@ -1928,6 +1928,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         handoffs,
         signInProblem,
         ownerWrites: (id) => threadsRef.current?.ownerWrites(id) ?? (() => {}),
+        alongWith: (id) => threadsRef.current?.along(id),
         modeChosen: (id) => threadsRef.current?.modeChosen(id),
         ownerStopped: (id) => threadsRef.current?.ownerStopped(id),
         refuseThreads: (id) => threadsRef.current?.refuse(id),

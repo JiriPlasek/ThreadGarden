@@ -194,6 +194,31 @@ export class ThreadStore {
       .run(coordinatorId, r.sessionId, Number(r.wake), r.text);
   }
 
+  /**
+   * Reports that were taken wait again, in their old places. Not one the thread
+   * has a newer such report for (see `endTurn`), nor one of a deleted thread.
+   */
+  returnReports(coordinatorId: string, reports: readonly PendingReport[]): void {
+    const add = this.raw.prepare(
+      `INSERT OR IGNORE INTO chat_thread_reports (id, coordinator_id, session_id, wake, text)
+       SELECT @id, @coordinator, @thread, @wake, @text
+       WHERE EXISTS (SELECT 1 FROM chat_threads WHERE session_id = @thread)
+         AND (@wake = 1 OR NOT EXISTS (SELECT 1 FROM chat_thread_reports
+              WHERE session_id = @thread AND wake = 0 AND id > @id))`,
+    );
+    this.transaction(() => {
+      for (const r of reports) {
+        add.run({
+          '@id': r.id,
+          '@coordinator': coordinatorId,
+          '@thread': r.sessionId,
+          '@wake': Number(r.wake),
+          '@text': r.text,
+        });
+      }
+    });
+  }
+
   /** The reports waiting for a coordinator, oldest first. */
   reports(coordinatorId: string): PendingReport[] {
     const rows = this.raw
