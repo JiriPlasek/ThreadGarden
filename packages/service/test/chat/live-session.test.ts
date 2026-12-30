@@ -1156,6 +1156,18 @@ describe('a message the service wrote', () => {
     s.end();
     expect(back).toEqual([s.sessionId]);
   });
+
+  it('comes back once when the service stops, and the process and the user keep theirs', () => {
+    const back: string[] = [];
+    const { adapter, events, opts } = setup({ onAutomaticReturned: (id) => back.push(id) });
+    const s = LiveSession.create('/p', { text: 'Report', automatic: true }, opts);
+    s.send({ text: 'Mine' });
+    s.returnAutomatic();
+    s.returnAutomatic();
+    expect(back).toEqual([s.sessionId]);
+    expect(adapter.lastSession().closed).toBe(false);
+    expect(events.some((e) => e.event === 'messagesReturned')).toBe(false);
+  });
 });
 
 const taskEvents = (events: EventMsg[]) =>

@@ -115,7 +115,10 @@ export class FakeTrees {
     this.made.push(title);
     await this.making.pass(title);
     if (this.failing.has(title)) throw new Error(`No room for ${title}.`);
-    return { dir: `/trees/${title}`, cwd: `/trees/${title}/app`, branch: `threads/${title}` };
+    // As with git: a taken name gets a number.
+    const n = this.made.filter((t) => t === title).length;
+    const name = n === 1 ? title : `${title}-${n}`;
+    return { dir: `/trees/${name}`, cwd: `/trees/${name}/app`, branch: `threads/${name}` };
   }
   async changes(dir: string): Promise<Changes> {
     const title = dir.replace('/trees/', '');

@@ -699,7 +699,9 @@ export const methods = {
    * user); a hold keeps them unread. Refused per chat, listed in
    * `skipped`: `NOT_FOUND` (unknown chat), `LIVE` (archiving a chat Threadgarden is
    * running — the UI asks to end it first, then retries), `RUNNING`
-   * (archiving a chat that runs outside Threadgarden; it would come right back).
+   * (archiving a chat that runs outside Threadgarden; it would come right back),
+   * `THREADS_RUNNING` (archiving a coordinator with threads at work or queued).
+   * An archived coordinator takes its other threads along; `updated` counts them.
    */
   'chat.setBucket': def(
     z.object({

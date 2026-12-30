@@ -2275,6 +2275,17 @@ export class LiveSession {
     this.endHoldIfDone();
   }
 
+  /**
+   * The service is stopping without ending this process: messages the service
+   * wrote that weren't read yet are given back now, the user's stay as they are.
+   */
+  returnAutomatic(): void {
+    const messages = [...(this.unread ? [this.unread] : []), ...this.waiting.values()];
+    this.unread = undefined;
+    const automatic = messages.filter((m) => this.automatic.has(m));
+    if (automatic.length > 0) this.giveBack(automatic);
+  }
+
   /** The process is gone: what Claude never read goes back to the user. */
   private abandonQueued(): void {
     this.holding = false;

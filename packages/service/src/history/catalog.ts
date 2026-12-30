@@ -110,6 +110,11 @@ export type CatalogOptions = {
   externals?: () => ExternalSession[];
   platform?: NodeJS.Platform;
   gitCommonDir?: GitCommonDir;
+  /**
+   * The project of a thread, or of another chat in a thread's folder, which the
+   * folder doesn't tell once it is removed; undefined for any other chat.
+   */
+  threadProject?: (sessionId: string | undefined, cwd: string) => string | undefined;
   now?: () => number;
   /** Whether a project folder exists (a cached check, see `FolderCheck`); default: always. */
   folderExists?: (path: string) => boolean;
@@ -317,6 +322,7 @@ export class Catalog {
   private readonly externals: () => ExternalSession[];
   private readonly platform: NodeJS.Platform;
   private readonly gitCommonDir: GitCommonDir;
+  private readonly threadProject: NonNullable<CatalogOptions['threadProject']>;
   private readonly now: () => number;
   private readonly folderExists: (path: string) => boolean;
   private readonly isAway: (sessionId: string) => boolean;
@@ -331,6 +337,7 @@ export class Catalog {
     this.externals = o.externals ?? (() => []);
     this.platform = o.platform ?? process.platform;
     this.gitCommonDir = o.gitCommonDir ?? defaultGitCommonDir;
+    this.threadProject = o.threadProject ?? (() => undefined);
     this.now = o.now ?? Date.now;
     this.folderExists = o.folderExists ?? (() => true);
     this.isAway = o.isAway ?? (() => false);
@@ -681,6 +688,13 @@ export class Catalog {
 
   /** The project a folder belongs to (its git repository, else the folder). */
   projectIdOfCwd(cwd: string): string {
+    return this.projectIdOf(undefined, cwd);
+  }
+
+  private projectIdOf(sessionId: string | undefined, cwd: string): string {
+    // Not cached: a thread's folder may be another thread's later.
+    const thread = this.threadProject(sessionId, cwd);
+    if (thread !== undefined) return thread;
     let id = this.projectIds.get(cwd);
     if (id === undefined) {
       id = projectIdFor(cwd, this.platform, this.gitCommonDir);
@@ -798,7 +812,7 @@ export class Catalog {
       sessionId,
       // Threadgarden's own titles (v1.2 C1); an external session's name is Claude Code's.
       title: titleFor({ ...meta, sdkTitle: title }),
-      projectId: this.projectIdOfCwd(cwd),
+      projectId: this.projectIdOf(sessionId, cwd),
       cwd,
       status: 'unknown',
       preview: '',

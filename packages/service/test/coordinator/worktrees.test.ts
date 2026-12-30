@@ -426,6 +426,16 @@ describe.skipIf(!hasGit)('remove', () => {
   const kept = { worktree: 'present', branchKept: true };
   const branchOnly = { worktree: 'removed', branchKept: true };
 
+  it('names the branch a repository is on, and none for a detached one', async () => {
+    const { repo, trees } = setup();
+    expect(await trees.branchOf(repo)).toBe('main');
+    sh(repo, 'switch', '-q', '-c', 'topic/one');
+    expect(await trees.branchOf(repo)).toBe('topic/one');
+    sh(repo, 'switch', '-q', '--detach');
+    expect(await trees.branchOf(repo)).toBeNull();
+    await expect(trees.branchOf('/nowhere')).rejects.toThrow();
+  });
+
   it('keeps a worktree with uncommitted work', async () => {
     const { repo, trees } = setup();
     const { row } = await made(trees, repo);

@@ -241,6 +241,23 @@ export class Coordinator {
     return this.deps.store.of(sessionId).length > 0;
   }
 
+  /** A plan of its is being started, which has no rows yet. */
+  isStartingPlan(coordinatorId: string): boolean {
+    return [...this.unstored].some((p) => p.coordinatorId === coordinatorId);
+  }
+
+  /** The thread works, waits for its owner or for a place, or was stopped and still ends its turn. */
+  isActive(row: ThreadRow): boolean {
+    return row.state === 'queued' || isRunning(row.state) || this.stopping.has(row.sessionId);
+  }
+
+  /** How many threads start by themselves once a place is free: not those of a held coordinator. */
+  queuedCount(): number {
+    const queued = this.deps.store.all().filter((r) => r.state === 'queued');
+    return queued.filter((r) => !this.unstoredStops.has(r.sessionId) && !this.held(r.coordinatorId))
+      .length;
+  }
+
   /**
    * A chat's status changed. It never ends a turn (`turnEnded` does), but it
    * tells that the owner began one in a thread that had none, and that a
@@ -392,8 +409,7 @@ export class Coordinator {
       for (const id of this.markStopped([row], 'owner').toInterrupt) this.stoppedIfIdle(id);
       return;
     }
-    const isStarting = [...this.unstored].some((p) => p.coordinatorId === sessionId);
-    if (!isStarting && !this.isCoordinator(sessionId)) return;
+    if (!this.isStartingPlan(sessionId) && !this.isCoordinator(sessionId)) return;
     this.hold(sessionId);
   }
 

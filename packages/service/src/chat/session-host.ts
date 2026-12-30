@@ -222,6 +222,17 @@ export class SessionHost {
     this.reclaimTimer = undefined;
   }
 
+  /** See `LiveSession.returnAutomatic`; call it last, as a message may still be read until then. */
+  returnAutomatic(): void {
+    for (const s of this.sessions.values()) {
+      try {
+        s.returnAutomatic();
+      } catch (err) {
+        this.report(err, `return unread messages (session ${s.sessionId})`);
+      }
+    }
+  }
+
   /** `sessionId` is the client's own id for the chat; none, and the session picks one. */
   create(
     cwd: string,

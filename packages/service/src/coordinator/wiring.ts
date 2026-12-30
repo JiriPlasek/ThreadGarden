@@ -5,20 +5,32 @@
  * docs/superpowers/specs/2026-12-30-coordinator-threads-design.md.
  */
 import { randomUUID } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ChatItem, ChatStatus, Settings, ThreadAgent } from '@threadgarden/protocol';
+import type {
+  Bucket,
+  ChatItem,
+  ChatStatus,
+  ChatThreadDiff,
+  Settings,
+  ThreadAgent,
+} from '@threadgarden/protocol';
 import { replyIn } from '../chat/agent-team.js';
 import { headOf } from '../chat/continuation.js';
+import type { Timers } from '../chat/live-session.js';
 import type { SessionHost } from '../chat/session-host.js';
 import { THREADS_OFF, type TgThreads } from '../chat/thread-tools.js';
 import type { TitleMessage } from '../chat/titles.js';
 import { ServiceError } from '../errors.js';
+import { isInside } from '../files/project-path.js';
+import type { BucketThreads } from '../history/buckets.js';
 import type { SDKMessage } from '../sdk/adapter.js';
 import { isCodexSession } from '../sdk/providers.js';
 import type { ChatHandlers } from '../server/handlers/chat.js';
 import type { Vcs } from '../vcs/repo.js';
+import { ThreadArchive } from './archive.js';
 import { Coordinator, type Chats } from './coordinator.js';
-import { ThreadStore } from './store.js';
+import { ThreadStore, type ThreadRow } from './store.js';
 import { TurnEvents } from './turn-events.js';
 import { Worktrees } from './worktrees.js';
 
@@ -35,7 +47,7 @@ export type ThreadWiringDeps = {
   host: SessionHost;
   chats: Pick<
     ChatHandlers,
-    'send' | 'createThread' | 'conversation' | 'folderOf' | 'requireRunnable'
+    'send' | 'createThread' | 'conversation' | 'folderOf' | 'requireRunnable' | 'end'
   >;
   settings(): Pick<Settings, 'chatThreads' | 'chatThreadsAtOnce'>;
   /** Why the agent can't work although it is installed (`ChatHandlerDeps.signInProblem`). */
@@ -50,10 +62,17 @@ export type ThreadWiringDeps = {
     off(sessionId: string): void;
   };
   projectOf(cwd: string): string;
+  bucketOf(sessionId: string): Bucket;
+  /** Folders something other than a chat of the host runs in now: project processes, terminals. */
+  foldersInUse(): string[];
+  timers: Pick<Timers, 'setTimeout' | 'clearTimeout'>;
   changed(sessionIds: string[]): void;
   onError(e: unknown, ctx: string): void;
   now(): number;
 };
+
+const NOT_YET = "This isn't available for a chat with threads yet.";
+const FOLDER_REMOVED = "This thread's folder was removed.";
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -86,11 +105,13 @@ export class ThreadWiring {
   readonly coordinator: Coordinator;
   private readonly trees: Worktrees;
   private readonly events: TurnEvents;
+  private readonly archive: ThreadArchive;
   /** Threads begun in Auto whose process has not said yet which mode it runs in. */
   private readonly askedForAuto = new Set<string>();
   /** The owner's message on its way to each chat; a Stop that comes first ends it. */
   private readonly writing = new Map<string, symbol>();
   private closed = false;
+  private realRoot: string | undefined;
 
   constructor(private readonly deps: ThreadWiringDeps) {
     const { raw, vcs, root, autoResume, projectOf, changed, now } = deps;
@@ -114,6 +135,22 @@ export class ThreadWiring {
       },
       onError,
       now,
+    });
+    this.archive = new ThreadArchive({
+      store: this.store,
+      trees: this.trees,
+      isArchived: ({ sessionId, coordinatorId }) =>
+        deps.bucketOf(this.folderOf(sessionId) === undefined ? coordinatorId : sessionId) ===
+        'archived',
+      inUse: (dir) =>
+        [...deps.host.list().flatMap((c) => (c.live ? [c.cwd] : [])), ...deps.foldersInUse()].some(
+          (cwd) => isInside(dir, cwd),
+        ),
+      changed: (ids) => {
+        if (!this.closed) changed(ids);
+      },
+      onError,
+      timers: deps.timers,
     });
     this.events = new TurnEvents({
       statusChanged: (id, status) => this.coordinator.statusChanged(id, status),
@@ -202,9 +239,45 @@ export class ThreadWiring {
   }
 
   ownerStopped(sessionId: string): void {
+    this.noteEnding(sessionId);
     this.writing.delete(sessionId);
     this.events.flush(sessionId);
     this.safely(`the owner's stop in ${sessionId}`, () => this.coordinator.ownerStopped(sessionId));
+  }
+
+  /** Stops one thread; rejects when that could not be stored, but interrupts it all the same. */
+  async stop(threadId: string): Promise<void> {
+    this.requireThread(threadId);
+    this.writing.delete(threadId);
+    this.events.flush(threadId);
+    await this.coordinator.stop(threadId, 'owner');
+  }
+
+  /** Stops a coordinator's threads, queued ones and a plan being started too. Rejects as `stop`. */
+  async stopAll(coordinatorId: string): Promise<void> {
+    for (const { sessionId } of this.store.of(coordinatorId)) {
+      this.writing.delete(sessionId);
+      this.events.flush(sessionId);
+    }
+    await this.coordinator.stopAll(coordinatorId);
+  }
+
+  reviewed(threadId: string): void {
+    this.requireThread(threadId);
+    this.coordinator.reviewed(threadId);
+  }
+
+  /** What a thread changed since its start; with `file`, that one's diff too. */
+  async diff(threadId: string, file?: string): Promise<ChatThreadDiff> {
+    const { dir, base } = this.requireThread(threadId);
+    if (dir === '') throw new ServiceError('NOT_FOUND', 'This thread has no folder.');
+    if (this.isFolderGone(threadId, dir)) throw new ServiceError('NOT_FOUND', FOLDER_REMOVED);
+    const files = await this.trees.files(dir, base);
+    if (file === undefined) return { files };
+    if (!files.some((f) => f.path === file)) {
+      throw new ServiceError('NOT_FOUND', 'This file has no changes in this thread.');
+    }
+    return { files, diff: await this.trees.diff(dir, base, file) };
   }
 
   /** Stop all work, before the chats end. The coordinators first, so no queued thread starts. */
@@ -221,6 +294,130 @@ export class ThreadWiring {
       ...running.map((r) => r.sessionId),
     ]);
     for (const id of ids) this.ownerStopped(id);
+  }
+
+  // ── what a chat with threads may not do, and where its threads belong ─────
+
+  /** Throws for a coordinator, also one starting its first threads, and for a thread. */
+  refuse(sessionId: string): void {
+    const { coordinator } = this;
+    const isOne = this.reading(
+      `whether ${sessionId} has threads`,
+      () =>
+        coordinator.isStartingPlan(sessionId) ||
+        coordinator.isCoordinator(sessionId) ||
+        coordinator.coordinatorOf(sessionId) !== undefined,
+    );
+    if (isOne) throw new ServiceError('NOT_SUPPORTED', NOT_YET);
+  }
+
+  isThread(sessionId: string): boolean {
+    const id = this.reading(`whether ${sessionId} is a thread`, () =>
+      this.coordinator.coordinatorOf(sessionId),
+    );
+    return id !== undefined;
+  }
+
+  /**
+   * Rejects when nothing can run in the chat because its thread's folder was
+   * removed; waits for a removal under way. `cwd` also finds the thread of
+   * another chat in that folder (a fork).
+   */
+  async requireFolderOf(sessionId: string, cwd?: string): Promise<void> {
+    const row = this.threadOf(sessionId, cwd);
+    if (!row || row.dir === '') return;
+    await this.archive.settled(row.sessionId);
+    if (this.isFolderGone(row.sessionId, row.dir)) {
+      throw new ServiceError('NOT_SUPPORTED', `${FOLDER_REMOVED} You can still read it.`);
+    }
+  }
+
+  /** The stored project of a thread, or of another chat in a thread's folder. */
+  projectOf(
+    sessionId: string | undefined,
+    cwd: string | undefined,
+  ): { projectId: string; repo: string } | undefined {
+    const row = this.threadOf(sessionId, cwd);
+    return row && { projectId: row.projectId, repo: row.repo };
+  }
+
+  /** `cwd` is where threads work: no place to offer for anything else. */
+  isThreadFolder(cwd: string): boolean {
+    const { root } = this.deps;
+    // The threads' folders are stored by their real path.
+    if (this.realRoot === undefined && existsSync(root)) this.realRoot = realpathSync(root);
+    return isInside(root, cwd) || (this.realRoot !== undefined && isInside(this.realRoot, cwd));
+  }
+
+  /** How many threads start by themselves once a place is free. */
+  queuedCount(): number {
+    return this.reading('counting queued threads', () => this.coordinator.queuedCount()) ?? 0;
+  }
+
+  /** What `Buckets` asks: a coordinator goes to the archive with its threads. */
+  readonly buckets: BucketThreads = {
+    rows: () => this.reading('listing threads', () => this.store.all()) ?? [],
+    isActive: (sessionId) => {
+      const { coordinator, store } = this;
+      const row = this.reading(`reading thread ${sessionId}`, () => store.get(sessionId));
+      if (!row) return coordinator.isStartingPlan(sessionId);
+      const status = this.status(sessionId);
+      return (
+        coordinator.isActive(row) ||
+        status === 'working' ||
+        status === 'needsYou' ||
+        status === 'unknown' ||
+        // The owner's own `!` command.
+        this.deps.host.get(sessionId)?.runningCommand === true
+      );
+    },
+    end: (sessionIds) => {
+      for (const id of sessionIds) {
+        this.noteEnding(id);
+        this.deps.chats
+          .end(id)
+          .catch((err: unknown) => this.deps.onError(err, `ending archived thread ${id}`));
+      }
+    },
+  };
+
+  /** Chats were archived: the folders of threads that hold nothing unsaved go. */
+  archived(sessionIds: readonly string[]): void {
+    this.safely('removing the folders of archived threads', () =>
+      this.archive.archived(sessionIds),
+    );
+  }
+
+  /** Resolves once no thread's folder is being removed. */
+  foldersSettled(): Promise<void> {
+    return this.archive.allSettled();
+  }
+
+  /** The thread with this id, else the one whose folder `cwd` is in: the newest, as names are reused. */
+  private threadOf(sessionId: string | undefined, cwd: string | undefined): ThreadRow | undefined {
+    return this.reading(`the thread of ${sessionId ?? cwd}`, () => {
+      const own = sessionId === undefined ? undefined : this.store.get(sessionId);
+      if (own || cwd === undefined || !this.isThreadFolder(cwd)) return own;
+      const there = this.store.all().filter((r) => r.dir !== '' && isInside(r.dir, cwd));
+      return there.find((r) => r.worktree === 'present') ?? there.at(-1);
+    });
+  }
+
+  private isFolderGone(threadId: string, dir: string): boolean {
+    const row = this.reading(`reading thread ${threadId}`, () => this.store.get(threadId));
+    return row?.worktree === 'removed' || !existsSync(dir);
+  }
+
+  private requireThread(sessionId: string): ThreadRow {
+    const row = this.store.get(sessionId);
+    if (!row) throw new ServiceError('NOT_FOUND', 'This chat is not a thread.');
+    return row;
+  }
+
+  /** The thread's process may end now: its folder waits for that before it is removed. */
+  private noteEnding(sessionId: string): void {
+    const s = this.deps.host.get(sessionId);
+    if (s && this.isThread(sessionId)) this.archive.ends(sessionId, s.whenEnded());
   }
 
   // ── the service ──────────────────────────────────────────────────────────
@@ -269,6 +466,16 @@ export class ThreadWiring {
       commit: (id, message) => coordinator.commit(sessionId, id, message),
       stop: (id) => coordinator.stop(id, 'coordinator'),
     };
+  }
+
+  /** What the threads' tables say; a failure to read them never fails an ordinary chat. */
+  private reading<T>(ctx: string, read: () => T): T | undefined {
+    try {
+      return read();
+    } catch (err) {
+      this.deps.onError(err, ctx);
+      return undefined;
+    }
   }
 
   private safely(ctx: string, run: () => void): void {

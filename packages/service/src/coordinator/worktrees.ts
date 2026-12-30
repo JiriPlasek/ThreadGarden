@@ -404,6 +404,16 @@ export class Worktrees {
     }
   }
 
+  /** The branch `repoDir` is on; null when it is on none. Rejects when git can't tell. */
+  async branchOf(repoDir: string): Promise<string | null> {
+    const repo = await this.vcs.open(repoDir);
+    return repo.read(async () => {
+      if (!(await repo.ok(['symbolic-ref', '-q', 'HEAD']))) return null;
+      const ref = (await repo.text(['symbolic-ref', '-q', 'HEAD'])).trim();
+      return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
+    });
+  }
+
   /** Commits all that is uncommitted on `branch`; false when there is nothing. */
   async commit(dir: string, branch: string, message: string): Promise<boolean> {
     const tree = await this.at(dir);

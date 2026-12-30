@@ -465,6 +465,10 @@ export type MoveHandlerDeps = {
   target: { tools: Tools } & Pick<TargetDeps, 'createIn' | 'headless'>;
   /** Git as a move reads it (default: the real git, read-only); the mock service fakes it. */
   git?: MoveGit;
+  /** Where chats ran, newest first, for the folder a moved chat gets; default: all of them. */
+  recentCwds?: () => string[];
+  /** Throws for a coordinator or thread: neither can move yet. */
+  refuseThreads?: (sessionId: string) => void;
   /** Whether a folder exists, before a moved chat's folder is made (default `fs.stat`). */
   folderExists?: (p: string) => Promise<boolean>;
 };
@@ -526,7 +530,7 @@ export const registerMoveHandlers = (
     createIn: deps.target.createIn,
     headless: deps.target.headless,
     originUrl: git.originUrl,
-    recentCwds: () => db.recentCwds().map((r) => r.cwd),
+    recentCwds: deps.recentCwds ?? (() => db.recentCwds().map((r) => r.cwd)),
     liveChats: () => host.list().filter((l) => l.live),
     gitState: git.state,
   };
@@ -585,6 +589,7 @@ export const registerMoveHandlers = (
   };
 
   router.register('move.check', async (p) => {
+    deps.refuseThreads?.(p.sessionId);
     requireMovable(p.sessionId);
     const s = host.get(p.sessionId);
     const cwd = store.historyOf(p.sessionId).dir ?? s?.cwd ?? db.getSession(p.sessionId)?.cwd;
@@ -620,6 +625,7 @@ export const registerMoveHandlers = (
   };
 
   router.register('move.exportBegin', async (p) => {
+    deps.refuseThreads?.(p.sessionId);
     requireMovable(p.sessionId);
     const { sessionId: id, exportId } = p;
     const held = locks.exportIdOf(id);

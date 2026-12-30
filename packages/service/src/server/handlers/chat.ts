@@ -174,6 +174,13 @@ export type ChatHandlerDeps = {
   modeChosen?: (sessionId: string) => void;
   /** The user stops or ends the chat, told before that happens. */
   ownerStopped?: (sessionId: string) => void;
+  /** Throws for a coordinator or thread, for what isn't available to them yet. */
+  refuseThreads?: (sessionId: string) => void;
+  /**
+   * Rejects when the thread's folder was removed (also for another chat in that
+   * folder, by `cwd`), after a removal that is under way.
+   */
+  requireThreadFolder?: (sessionId: string, cwd?: string) => Promise<void>;
   // ── v1.2 C1: chat titles ──
   /** Names the chats Threadgarden starts (provisional title, then a generated one). */
   titles?: ChatTitles;
@@ -437,6 +444,8 @@ export type ChatHandlers = {
   }) => Promise<{ queued: boolean }>;
   /** Checks the selected model/session's runtime before starting it. */
   requireRunnable: (selection?: string) => Promise<void>;
+  /** As `chat.end`, without telling that the owner did it. */
+  end: (sessionId: string) => Promise<void>;
   /**
    * Ends the host's session of the chat, if any (its process closes), and
    * drops its cached view, so the next read starts afresh (a move).
@@ -1138,6 +1147,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
    */
   const continuing = new Map<string, { source: string; job: Promise<{ sessionId: string }> }>();
   router.register('chat.continue', async (p) => {
+    deps.refuseThreads?.(p.sessionId);
     teams.checkSend(p.sessionId);
     const pending = continuing.get(p.targetSessionId);
     if (pending) {
@@ -1212,7 +1222,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
         await deps.handoffs.write(target, exported(before.items));
         wrote = true;
 
-        // The awaits above leave room for a chat.create with this id: the last refusal.
+        // The awaits above leave room for a chat.create with this id, and for
+        // threads the source started: the last refusals.
+        deps.refuseThreads?.(id);
         if (knownCwd(target) !== undefined)
           throw new ServiceError('INVALID_PARAMS', 'The target chat already exists');
         let items = before.items;
@@ -1285,6 +1297,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     targetSessionId: target,
     interrupt,
   }) => {
+    deps.refuseThreads?.(id);
     teams.checkSend(id);
     const pair = db.agentPair(id);
     const toCodex = isCodexSession(target);
@@ -1310,6 +1323,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
           'Stop the other process using this conversation before switching.',
         );
       const checkSwitch = () => {
+        deps.refuseThreads?.(id);
         if (deps.hasLoop(id))
           throw new ServiceError(
             CONTINUATION_ERRORS.busy,
@@ -1618,6 +1632,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       // is allowed; the UI asked the user to confirm before sending.
       const check = await deps.resumeCheck(p.sessionId);
       if (check.status === 'blocked') throw new ServiceError('RESUME_BLOCKED', check.reason);
+      // Asked last: a removal begins only for an archived chat nothing runs in,
+      // and nothing awaits between here and the start.
+      await deps.requireThreadFolder?.(p.sessionId, cwd);
       forget(p.sessionId); // the resumed process's view starts from a fresh read
       if (deps.isMoving?.(p.sessionId))
         throw new ServiceError(MOVE_ERRORS.moving, 'This chat is being transferred');
@@ -1683,6 +1700,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     },
   });
   router.register('chat.teamSend', async (p) => {
+    deps.refuseThreads?.(p.sessionId);
     await teams.send(p);
     return {};
   });
@@ -2115,6 +2133,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     createThread,
     send,
     requireRunnable,
+    end: endChat,
     release,
     resumedOrLive: async (id, wanted) => {
       teams.checkSend(id);

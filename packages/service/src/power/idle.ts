@@ -24,6 +24,8 @@ export type IdleMonitorOptions = {
   formatting?: () => boolean;
   /** How many project processes (dev servers and the like) are running; any keeps it awake. */
   processes?: () => number;
+  /** Coordinators' threads waiting for a place that will start by themselves. */
+  queuedThreads?: () => number;
   /** The "Shut down after idle" setting; null is never. */
   minutes: () => number | null;
   now?: () => number;
@@ -32,8 +34,8 @@ export type IdleMonitorOptions = {
 /**
  * Tracks how long a headless machine has had nothing to do (spec §10). Busy is a live
  * chat in a turn, any chat with running agents, a live chat holding a `/loop` timer, an
- * external session at work, a running project process, Yap formatting or an update of this
- * machine in progress. A chat waiting on the owner is idle unless it has running agents.
+ * external session at work, a running project process, a queued thread, Yap formatting or an
+ * update of this machine in progress. A chat waiting on the owner is idle unless it has running agents.
  * Idle never starts before
  * the newest chat activity or the end of a keep awake.
  */
@@ -62,7 +64,8 @@ export class IdleMonitor {
       this.o.external().some((e) => e.status === 'busy' || e.state === 'working') ||
       this.o.updating?.() === true ||
       this.o.formatting?.() === true ||
-      (this.o.processes?.() ?? 0) > 0;
+      (this.o.processes?.() ?? 0) > 0 ||
+      (this.o.queuedThreads?.() ?? 0) > 0;
     if (this.busy) {
       this.idleSince = null;
       return;

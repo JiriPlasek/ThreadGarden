@@ -842,3 +842,25 @@ describe('Indexer statistics', () => {
     expect(db.countSessionsNeedingStats(1)).toBeGreaterThan(0);
   });
 });
+
+describe('the project of a thread', () => {
+  it('is the stored one over a full reindex, with a path of the repository', async () => {
+    const adapter = generateCorpus({ sessions: 2, projects: 2, bigSessionMessages: 0 });
+    adapter.sessions.get('session-1')!.info.cwd = '/data/worktrees/parser';
+    const db = openDb(':memory:');
+    const indexer = new Indexer(adapter, db, () => {}, {
+      platform: 'linux',
+      gitCommonDir: () => null,
+      threadProject: (id) =>
+        id === 'session-1' ? { projectId: '/work/app', repo: '/work/app' } : undefined,
+    });
+    for (let pass = 0; pass < 2; pass++) {
+      await indexer.fullSync();
+      expect(db.getSession('session-1')?.projectId).toBe('/work/app');
+      expect(db.listProjects().map((p) => [p.projectId, p.path])).toEqual(
+        expect.arrayContaining([['/work/app', '/work/app']]),
+      );
+      expect(db.listProjects().some((p) => p.path.includes('worktrees'))).toBe(false);
+    }
+  });
+});

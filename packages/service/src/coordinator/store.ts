@@ -74,14 +74,24 @@ const toRow = (r: unknown): ThreadRow => {
 export class ThreadStore {
   constructor(private readonly raw: DatabaseSync) {}
 
-  /** A plan's threads, all of them or none. */
+  /**
+   * A plan's threads, all of them or none. Folder names are used again once
+   * free, so an older row of the same folder lost it: were it still `present`,
+   * archiving that thread would take the new one's folder.
+   */
   add(rows: ThreadRow[]): void {
     const insert = this.raw.prepare(
       `INSERT INTO chat_threads (${FIELDS.map((f) => COLUMNS[f]).join(', ')})
        VALUES (${FIELDS.map(() => '?').join(', ')})`,
     );
+    const lost = this.raw.prepare(
+      "UPDATE chat_threads SET worktree = 'removed' WHERE dir = ? AND dir <> ''",
+    );
     this.transaction(() => {
-      for (const row of rows) insert.run(...FIELDS.map((f) => toSql(row[f])));
+      for (const row of rows) {
+        lost.run(row.dir);
+        insert.run(...FIELDS.map((f) => toSql(row[f])));
+      }
     });
   }
 

@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import type { ChatStatus, EventMsg } from '@threadgarden/protocol';
 import { checkResume } from '../../src/external/resume-safety.js';
 import type { ExternalSession } from '../../src/external/poller.js';
-import { Buckets } from '../../src/history/buckets.js';
+import { Buckets, type BucketThreads } from '../../src/history/buckets.js';
 import { Catalog, type LiveChat } from '../../src/history/catalog.js';
 import { openDb, type Db } from '../../src/history/db.js';
 import { Indexer } from '../../src/history/indexer.js';
@@ -31,7 +31,12 @@ type Any = Record<string, any>;
  * 12 sessions over 3 projects: `session-i` is in `/work/proj-(i % 3)` and was
  * last modified at `BASE + i minutes`.
  */
-const setup = async (sessions = 12, projects = 3, db: Db = openDb(':memory:')) => {
+const setup = async (
+  sessions = 12,
+  projects = 3,
+  db: Db = openDb(':memory:'),
+  threads?: BucketThreads,
+) => {
   const adapter = generateCorpus({ sessions, projects, bigSessionMessages: 0 });
   await new Indexer(adapter, db, () => {}, opts).fullSync();
   let live: LiveChat[] = [];
@@ -52,6 +57,7 @@ const setup = async (sessions = 12, projects = 3, db: Db = openDb(':memory:')) =
     emit: (e) => events.push(e),
     now: () => now,
     onChanged: (ids, bucket) => bucketMoves.push([[...ids], bucket]),
+    ...(threads ? { threads } : {}),
   });
   const router = new Router();
   registerHistoryHandlers(router, {
@@ -806,6 +812,36 @@ describe('buckets: chat.archiveOlder', () => {
     // Unpinned later, it can go with the next tidy-up.
     await t.call('meta.update', { sessionId: 'session-7', pinned: false });
     expect(await t.call('chat.archiveOlder', { olderThanDays: 30 })).toEqual({ archived: 1 });
+  });
+
+  it('counts and takes a thread with its coordinator only, whatever its own pin', async () => {
+    const ended: string[][] = [];
+    const active = new Set<string>();
+    const t = await setup(12, 3, undefined, {
+      rows: () => [
+        { sessionId: 'session-9', coordinatorId: 'session-1' },
+        { sessionId: 'session-0', coordinatorId: 'session-10' },
+        { sessionId: 'session-2', coordinatorId: 'session-3' },
+      ],
+      isActive: (id) => active.has(id),
+      end: (ids) => ended.push([...ids]),
+    });
+    // The cut is between 5 and 6: session-10 stays and so does its old thread.
+    t.setNow(BASE + 30 * DAY + 5.5 * 60_000);
+    await t.call('meta.update', { sessionId: 'session-9', pinned: true });
+    active.add('session-2');
+    // Old: 1 (with 9), 4 and 5. 3 has a thread at work.
+    const tidy = { olderThanDays: 30 };
+    expect(await t.call('chat.archiveOlder', { ...tidy, dryRun: true })).toEqual({ archived: 4 });
+    expect(ended).toEqual([]);
+    expect(await t.call('chat.archiveOlder', tidy)).toEqual({ archived: 4 });
+    expect(ended).toEqual([['session-9']]);
+    expect((await t.ids({ kind: 'archived' })).sort()).toEqual([
+      'session-1',
+      'session-4',
+      'session-5',
+      'session-9',
+    ]);
   });
 
   it('one project, or the Active place without hidden projects', async () => {
