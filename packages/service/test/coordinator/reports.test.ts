@@ -1205,3 +1205,94 @@ describe('the check behind list', () => {
     expect(errors).toHaveLength(1);
   });
 });
+
+describe('a message of the owner that was refused after all', () => {
+  it('leaves the coordinator held, as it was', async () => {
+    c.ownerStopped('lead');
+    const undo = c.ownerWrote('lead');
+    expect(store.held('lead')).toBe(false);
+    undo();
+    await end(ids[0]!);
+    expect(toLead()).toEqual([]);
+  });
+
+  it('holds no coordinator that was not held', () => {
+    c.ownerWrote('lead')();
+    expect(store.held('lead')).toBe(false);
+  });
+
+  it('leaves a thread stopped by the owner, with the messages it had left', async () => {
+    await c.message('lead', ids[0]!, 'One.');
+    c.ownerStopped(ids[0]!);
+    c.ownerWrote(ids[0]!)();
+    expect(row(0)).toMatchObject({ ownerStopped: true, messagesLeft: 4 });
+    // Its stopped turn runs on: what it tells is still not a new one.
+    c.statusChanged(ids[0]!, 'needsYou');
+    expect(states()[0]).toBe('stopped');
+  });
+});
+
+describe('limitChanged', () => {
+  it('starts queued threads at once, but none of a held coordinator', async () => {
+    atOnce = 1;
+    await c.stopAll('lead');
+    await begin(3);
+    expect(states()).toEqual(['working', 'queued', 'queued']);
+    c.ownerStopped('lead');
+    atOnce = 3;
+    c.limitChanged();
+    expect(states()).toEqual(['working', 'queued', 'queued']);
+    c.ownerWrote('lead');
+    expect(states()).toEqual(['working', 'working', 'working']);
+    await c.stopAll('lead');
+    atOnce = 1;
+    await begin(2);
+    atOnce = 2;
+    c.limitChanged();
+    expect(states()).toEqual(['working', 'working']);
+  });
+});
+
+describe('returned', () => {
+  it('keeps the reports of a message the coordinator never read', async () => {
+    await end(ids[0]!);
+    expect(waiting()).toEqual([]);
+    c.ownerStopped('lead');
+    c.returned('lead');
+    expect(waiting()).toMatchObject([{ sessionId: ids[0], wake: true }]);
+    // Once only.
+    c.returned('lead');
+    expect(waiting()).toHaveLength(1);
+    write('lead');
+    await end('lead');
+    expect(toLead()).toHaveLength(2);
+    expect(toLead()[1]).toBe(toLead()[0]);
+  });
+});
+
+describe('forget', () => {
+  it('gives the place of a deleted thread to the next, and drops its report', async () => {
+    atOnce = 2;
+    await begin(1);
+    c.ownerStopped('lead');
+    await end('claude-1');
+    expect(waiting()).toHaveLength(1);
+    c.forget('claude-1');
+    expect(waiting()).toEqual([]);
+    expect(store.get('claude-1')).toBeUndefined();
+    c.ownerWrote('lead');
+    expect(states()).toEqual(['working']);
+  });
+
+  it('starts nothing more for a deleted coordinator', async () => {
+    atOnce = 2;
+    await begin(1);
+    chats.statuses.delete('lead');
+    chats.folders.delete('lead');
+    c.forget('lead');
+    expect(states()).toEqual(['stopped']);
+    await end('claude-0');
+    expect(store.get('claude-0')!.state).toBe('ready');
+    expect(chats.created).toHaveLength(2);
+  });
+});

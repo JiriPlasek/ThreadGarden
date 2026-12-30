@@ -44,6 +44,13 @@ export class ThreadChanges {
     else this.known.delete(sessionId);
   }
 
+  /** The thread is gone. */
+  forget(sessionId: string): void {
+    this.known.delete(sessionId);
+    this.checkedAt.delete(sessionId);
+    this.checking.delete(sessionId);
+  }
+
   /** What the thread changed so far; undefined when git can't tell. */
   async measure(row: ThreadRow): Promise<Changes | undefined> {
     try {

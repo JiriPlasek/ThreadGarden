@@ -334,9 +334,10 @@ export class Coordinator {
   /**
    * The owner wrote in a chat, told before its turn begins. In a coordinator
    * that ends a hold; the reports that wait go out after that turn. A turn of
-   * the coordinator that runs in a thread stays its own.
+   * the coordinator that runs in a thread stays its own. Gives what to call when
+   * the message was refused after all: a stop or hold it lifted is back then.
    */
-  ownerWrote(sessionId: string): void {
+  ownerWrote(sessionId: string): () => void {
     const { store } = this.deps;
     const row = store.get(sessionId);
     if (row) {
@@ -347,11 +348,22 @@ export class Coordinator {
         }),
       );
       // What the chat tells from here on is of the owner's turn.
-      this.stopping.delete(sessionId);
+      const wasStopping = this.stopping.delete(sessionId);
+      const unstoredStop = this.unstoredStops.get(sessionId);
       this.unstoredStops.delete(sessionId);
-      return;
+      return () => {
+        const { messagesLeft, ownerStopped } = row;
+        this.attempt(`storing that thread ${sessionId} got no message`, () =>
+          store.update(sessionId, { messagesLeft, ownerStopped }),
+        );
+        if (unstoredStop) this.unstoredStops.set(sessionId, unstoredStop);
+        if (!wasStopping) return;
+        this.stopping.add(sessionId);
+        this.stoppedIfIdle(sessionId);
+      };
     }
-    if (this.held(sessionId)) {
+    const wasHeld = this.held(sessionId);
+    if (wasHeld) {
       this.unstoredHolds.delete(sessionId);
       this.attempt(`lifting the hold of ${sessionId}`, () => store.setHeld(sessionId, false));
     }
@@ -362,6 +374,9 @@ export class Coordinator {
       );
     }
     if (rows.length > 0) this.fill(sessionId);
+    return () => {
+      if (wasHeld) this.hold(sessionId);
+    };
   }
 
   /**
@@ -378,6 +393,44 @@ export class Coordinator {
     const isStarting = [...this.unstored].some((p) => p.coordinatorId === sessionId);
     if (!isStarting && !this.isCoordinator(sessionId)) return;
     this.hold(sessionId);
+  }
+
+  /** More threads may work at once now: queued ones start. */
+  limitChanged(): void {
+    for (const id of new Set(this.deps.store.all().map((r) => r.coordinatorId))) this.fill(id);
+  }
+
+  /** The last message to a coordinator came back unread: its reports are not lost. */
+  returned(coordinatorId: string): void {
+    this.attempt(`keeping the reports for ${coordinatorId}`, () =>
+      this.deliveries.returned(coordinatorId),
+    );
+  }
+
+  /**
+   * The chat was deleted. A thread's place goes to the next; a coordinator's
+   * queued threads never start, and those that run go on for the owner.
+   */
+  forget(sessionId: string): void {
+    const { store } = this.deps;
+    const row = store.get(sessionId);
+    for (const plan of this.unstored) {
+      if (plan.coordinatorId === sessionId) plan.stopped = true;
+    }
+    for (const thread of store.of(sessionId)) {
+      if (thread.state === 'queued') this.storeStop(thread, 'owner');
+    }
+    this.attempt(`forgetting ${sessionId}`, () => store.remove(sessionId));
+    this.unstoredHolds.delete(sessionId);
+    this.deliveries.forget(sessionId);
+    if (!row) return;
+    this.messages.stop(sessionId);
+    this.dropEnd(sessionId);
+    this.stopping.delete(sessionId);
+    this.unstoredStops.delete(sessionId);
+    this.changes.forget(sessionId);
+    this.tell([row.coordinatorId, sessionId]);
+    this.fill(row.coordinatorId);
   }
 
   /**
@@ -453,8 +506,8 @@ export class Coordinator {
   }
 
   /**
-   * Once, at service start: what ran was cut off with the service. Nothing goes
-   * on by itself until the owner writes to the coordinator.
+   * At service start, and when the service is about to end its chats: what ran
+   * is cut off. Nothing goes on by itself until the owner writes to the coordinator.
    */
   recover(): void {
     const rows = this.deps.store.all();

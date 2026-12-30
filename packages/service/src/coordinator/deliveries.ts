@@ -5,7 +5,7 @@
 import { isCodexSession } from '../sdk/providers.js';
 import type { Chats } from './coordinator.js';
 import { reportsMessage } from './report.js';
-import type { ThreadStore } from './store.js';
+import type { PendingReport, ThreadStore } from './store.js';
 
 type Deps = {
   store: ThreadStore;
@@ -20,6 +20,8 @@ export class Deliveries {
   private readonly out = new Map<string, { sending: boolean; again: boolean }>();
   /** Reports that were taken but could not be forgotten: they must not go out twice. */
   private readonly taken = new Set<number>();
+  /** What the last message to each coordinator brought, should it come back unread. */
+  private readonly brought = new Map<string, PendingReport[]>();
 
   constructor(private readonly deps: Deps) {}
 
@@ -56,6 +58,19 @@ export class Deliveries {
     if (!this.out.get(coordinatorId)?.sending) await this.deliver(coordinatorId);
   }
 
+  /** The last message came back: the coordinator never read it, so its reports wait again. */
+  returned(coordinatorId: string): void {
+    const reports = this.brought.get(coordinatorId) ?? [];
+    this.brought.delete(coordinatorId);
+    for (const { sessionId, wake, text } of reports) {
+      this.deps.store.addReport(coordinatorId, { sessionId, wake, text });
+    }
+  }
+
+  forget(coordinatorId: string): void {
+    this.brought.delete(coordinatorId);
+  }
+
   private async send(coordinatorId: string, mine: { sending: boolean }): Promise<void> {
     const { store, chats, held } = this.deps;
     const reports = store.reports(coordinatorId).filter((r) => !this.taken.has(r.id));
@@ -75,6 +90,7 @@ export class Deliveries {
     } finally {
       mine.sending = false;
     }
+    this.brought.set(coordinatorId, reports);
     for (const r of reports) this.taken.add(r.id);
     store.takeReports([...this.taken]);
     this.taken.clear();
