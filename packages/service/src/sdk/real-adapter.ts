@@ -228,10 +228,10 @@ const inThreadgarden = (
   canUseTool: CanUseTool,
 ): void => {
   const processTools = !!tg.processes?.agent && !!tg.processGuard;
-  const threadTools = !!tg.threads && !!tg.threadGuard;
+  const threads = tg.threadGuard && tg.threads?.offered() ? tg.threads : undefined;
   const askThemselves = [
     ...(processTools ? TG_PROCESS_TOOLS : []),
-    ...(threadTools ? TG_THREAD_TOOLS : []),
+    ...(threads ? TG_THREAD_TOOLS : []),
   ];
   opts.systemPrompt = {
     type: 'preset',
@@ -239,9 +239,7 @@ const inThreadgarden = (
     append: [
       CLAUDE_APPEND,
       ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
-      ...(threadTools && tg.threads && tg.threads.refusal() === undefined
-        ? [THREAD_INSTRUCTIONS]
-        : []),
+      ...(threads && threads.refusal() === undefined ? [THREAD_INSTRUCTIONS] : []),
     ].join(' '),
   };
   opts.mcpServers = {
@@ -251,8 +249,7 @@ const inThreadgarden = (
       processes: tg.processes,
       processGuard: tg.processGuard,
       followUps: tg.followUps,
-      threads: tg.threads,
-      threadGuard: tg.threadGuard,
+      ...(threads ? { threads, threadGuard: tg.threadGuard } : {}),
     }),
   };
   opts.allowedTools = [...TG_READ_TOOLS];

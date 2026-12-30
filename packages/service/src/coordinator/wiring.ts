@@ -20,7 +20,7 @@ import { replyIn } from '../chat/agent-team.js';
 import { headOf } from '../chat/continuation.js';
 import type { Timers } from '../chat/live-session.js';
 import type { SessionHost } from '../chat/session-host.js';
-import { THREADS_OFF, type TgThreads } from '../chat/thread-tools.js';
+import { THREADS_OFF, type TgThreads, type ThreadTool } from '../chat/thread-tools.js';
 import type { TitleMessage } from '../chat/titles.js';
 import { ServiceError } from '../errors.js';
 import { isInside } from '../files/project-path.js';
@@ -116,6 +116,8 @@ export class ThreadWiring {
   private readonly archive: ThreadArchive;
   /** Threads begun in Auto whose first turn runs: they may still turn out to have none. */
   private readonly askedForAuto = new Set<string>();
+  /** Chats whose process was started with the thread tools, as far as it is Claude's. */
+  private readonly equipped = new Set<string>();
   /** The owner's message on its way to each chat; a Stop that comes first ends it. */
   private readonly writing = new Map<string, symbol>();
   private closed = false;
@@ -219,6 +221,7 @@ export class ThreadWiring {
     this.events.forget(sessionId);
     this.askedForAuto.delete(sessionId);
     this.writing.delete(sessionId);
+    this.equipped.delete(sessionId);
     this.safely(`forgetting ${sessionId}`, () => this.coordinator.forget(sessionId));
   }
 
@@ -511,8 +514,13 @@ export class ThreadWiring {
       return undefined;
     }
     const { coordinator } = this;
+    const offered = () =>
+      this.refusal(sessionId, 'propose_threads') === undefined || this.hasThreads(sessionId);
+    if (offered()) this.equipped.add(sessionId);
+    else this.equipped.delete(sessionId);
     return {
-      refusal: () => this.refusal(sessionId),
+      offered,
+      refusal: (tool = 'propose_threads') => this.refusal(sessionId, tool),
       propose: async (items) => {
         const [origin, claude, codex] = await Promise.all([
           this.trees.origin(this.requireFolder(sessionId)),
@@ -554,8 +562,32 @@ export class ThreadWiring {
     }
   }
 
-  private refusal(sessionId: string): string | undefined {
+  /** The setting was turned on: Claude chats that run without the tools get them, between turns. */
+  turnedOn(): void {
+    const { host } = this.deps;
+    for (const { sessionId, live } of host.list()) {
+      if (!live || isCodexSession(sessionId) || this.equipped.has(sessionId)) continue;
+      if (this.isThread(sessionId) || this.refusal(sessionId, 'propose_threads')) continue;
+      this.safely(`giving ${sessionId} the thread tools`, () => {
+        host.restartWhenIdle(sessionId);
+      });
+    }
+  }
+
+  private hasThreads(sessionId: string): boolean {
+    const { coordinator } = this;
+    return (
+      this.reading(
+        `whether ${sessionId} has threads`,
+        () => coordinator.isStartingPlan(sessionId) || coordinator.isCoordinator(sessionId),
+      ) ?? false
+    );
+  }
+
+  private refusal(sessionId: string, tool: ThreadTool): string | undefined {
     try {
+      // What the owner approved goes on after the setting is turned off.
+      if (tool !== 'propose_threads' && this.hasThreads(sessionId)) return undefined;
       if (!this.deps.settings().chatThreads) return THREADS_OFF;
       return this.deps.isShared(sessionId) ? SHARED_CHAT : undefined;
     } catch (err) {

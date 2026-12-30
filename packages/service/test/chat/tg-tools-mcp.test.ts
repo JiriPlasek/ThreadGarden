@@ -557,7 +557,8 @@ describe('Claude process controls over MCP', () => {
 describe('Claude thread tools over MCP', () => {
   const PLAN = { threads: [{ title: 'API', task: 'Build it.', agent: 'claude' }] };
   const started: unknown[] = [];
-  const threads = (on = true): TgThreads => ({
+  const threads = (on = true, hasThreads = false): TgThreads => ({
+    offered: () => on || hasThreads,
     refusal: () => (on ? undefined : 'Threads are off.'),
     propose: async (items) => ({
       threads: items,
@@ -592,10 +593,14 @@ describe('Claude thread tools over MCP', () => {
     });
   const serverOf = (options: ReturnType<typeof buildQueryOptions>) =>
     options.mcpServers?.threadgarden_app as ReturnType<typeof createTgServer>;
-  const listed = async (options: ReturnType<typeof buildQueryOptions>) => {
+  const allTools = async (options: ReturnType<typeof buildQueryOptions>) => {
     const client = await connect(serverOf(options));
     const { tools } = await client.listTools();
     await client.close();
+    return tools;
+  };
+  const listed = async (options: ReturnType<typeof buildQueryOptions>) => {
+    const tools = await allTools(options);
     return tools.filter((t) => (THREAD_TOOLS as readonly string[]).includes(t.name));
   };
 
@@ -604,14 +609,32 @@ describe('Claude thread tools over MCP', () => {
   it('are there only for a chat with threads, and the prompt only where they are on', async () => {
     expect(await listed(optionsWith({}))).toEqual([]);
     expect(optionsWith({}).systemPrompt).toMatchObject({ append: CLAUDE_APPEND });
-    // A thread's own chat, or the setting off.
-    expect(optionsWith({ threads: threads(false) }).systemPrompt).toMatchObject({
-      append: CLAUDE_APPEND,
-    });
     const on = optionsWith({ threads: threads() });
     expect((await listed(on)).map((t) => t.name)).toEqual([...THREAD_TOOLS]);
     expect(on.systemPrompt).toMatchObject({ append: `${CLAUDE_APPEND} ${THREAD_INSTRUCTIONS}` });
     expect(THREAD_INSTRUCTIONS).toMatch(/only when the owner asks/);
+  });
+
+  it('leave a chat as it was before them while the setting is off', async () => {
+    const off = optionsWith({ threads: threads(false) });
+    const without = optionsWith({});
+    expect(await allTools(off)).toEqual(await allTools(without));
+    expect(serverOf(off).timeout).toBeUndefined();
+    const { env, systemPrompt, allowedTools } = without;
+    expect(off).toMatchObject({ env, systemPrompt, allowedTools });
+    const answer = await off.canUseTool!('mcp__threadgarden_app__list_threads', {}, {
+      mcpServer: { source: 'sdk', name: 'threadgarden_app' },
+      signal: new AbortController().signal,
+      toolUseID: 't',
+      requestId: 'r',
+    } as unknown as Parameters<NonNullable<typeof off.canUseTool>>[2]);
+    expect(answer).toMatchObject({ behavior: 'deny' });
+  });
+
+  it('stay with a chat that has threads when the setting is turned off, without the prompt', async () => {
+    const o = optionsWith({ threads: threads(false, true) });
+    expect((await listed(o)).map((t) => t.name)).toEqual([...THREAD_TOOLS]);
+    expect(o.systemPrompt).toMatchObject({ append: CLAUDE_APPEND });
   });
 
   it('have strict inputs, and only the two that read are read-only', async () => {

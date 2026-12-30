@@ -117,8 +117,16 @@ export const THREADS_OFF = 'Threads are off. Ask the user to turn them on in Set
 
 /** What the tools need of the coordinator, for one chat. */
 export type TgThreads = {
-  /** Undefined while this chat may use threads, else why not, for the agent. */
-  refusal(): string | undefined;
+  /**
+   * Whether a Claude chat gets the tools at all, asked when its process starts.
+   * Codex fixes a chat's tools for good, so there every chat gets them.
+   */
+  offered(): boolean;
+  /**
+   * Why this chat may not use `tool` now, for the agent; `propose_threads` when
+   * none is named. The others stay with a chat that has threads.
+   */
+  refusal(tool?: ThreadTool): string | undefined;
   /** What the owner is asked. */
   propose(items: ThreadPlanItem[]): Promise<ThreadProposal>;
   start(plan: ThreadPlan): Promise<ChatThread[]>;
@@ -319,9 +327,9 @@ export const callThreadTool = async (
   const guard = threadGuard(signal);
   if (guard.signal.aborted) return refused(CANCELLED);
   try {
-    const why = threads.refusal();
-    if (why !== undefined) return refused(why);
     const tool = THREAD_TOOLS.find((t) => t === name);
+    const why = threads.refusal(tool);
+    if (why !== undefined) return refused(why);
     return tool ? await run(threads, guard, tool, args) : refused('There is no such thread tool.');
   } catch (error) {
     return refused(error instanceof ServiceError ? error.message : 'The thread request failed.');

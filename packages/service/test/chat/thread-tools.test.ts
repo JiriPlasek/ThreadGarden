@@ -43,6 +43,7 @@ class FakeThreads implements TgThreads {
   failure: Error | undefined;
 
   why: string = THREADS_OFF;
+  offered = () => this.on;
   refusal = () => (this.on ? undefined : this.why);
   propose = async (items: ThreadPlanItem[]): Promise<ThreadProposal> => {
     this.proposed.push(items);

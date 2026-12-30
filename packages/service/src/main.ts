@@ -1896,6 +1896,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
             startSync?.();
           }
           if (patch.autoResume !== undefined) resumesRef.current?.settingChanged();
+          if (patch.chatThreads === true) threadsRef.current?.turnedOn();
           if (patch.chatThreadsAtOnce !== undefined) threadsRef.current?.coordinator.limitChanged();
         },
       });

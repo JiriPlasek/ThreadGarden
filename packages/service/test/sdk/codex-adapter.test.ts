@@ -3587,6 +3587,7 @@ describe('Codex native thread tools', () => {
   const fakeThreads = () => {
     const state = { off: false, started: [] as unknown[] };
     const threads: TgThreads = {
+      offered: () => !state.off,
       refusal: () => (state.off ? THREADS_OFF : undefined),
       propose: async (items) => ({
         threads: items,
