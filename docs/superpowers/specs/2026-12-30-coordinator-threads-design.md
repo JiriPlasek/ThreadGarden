@@ -1,6 +1,6 @@
 # Coordinator and threads
 
-Status: draft, waiting for the owner's approval. Date: 2026-12-30.
+Status: approved by the owner on 2026-12-30.
 
 Lines marked **(call)** were decided by the author of this document, not by the owner.
 
@@ -76,7 +76,7 @@ An agent that isn't installed or signed in can't be picked in the card. The
 card warns when the coordinator's folder has uncommitted changes, because
 threads won't have them.
 
-**Permission mode (proposed to the owner, not yet confirmed):** the card has one
+**Permission mode (the owner wants a picker):** the card has one
 picker for all its threads. It starts on Accept edits, or on the coordinator's
 mode when that is Auto. Bypass is never preselected. The coordinator's own mode
 isn't simply copied: threads in Plan couldn't do the work, and in Ask before
@@ -204,7 +204,7 @@ The owner picked the nested list from clickable mockups.
   desktop and phone agree. A thread that finished without changes is Done at once.
 - **Notifications:** a thread notifies when it needs the owner, not when it
   finishes. The coordinator's own reply covers that **(call)**.
-- **Phone (proposed to the owner, not yet confirmed):** opening a coordinator's
+- **Phone (confirmed by the owner):** opening a coordinator's
   arrow steps into a list of its threads, because nesting is cramped there. The
   plan card works on the phone too.
 
