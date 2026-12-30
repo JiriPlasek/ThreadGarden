@@ -173,4 +173,23 @@ describe('taskMessage', () => {
       expect(message).toContain('Never push.');
     },
   );
+
+  const task = (text: string, agent: ThreadAgent) =>
+    taskMessage({ title: 'T', task: text, agent }, 'threads/t');
+
+  it('quotes a file mention in the task for Claude and says so', () => {
+    const message = task('Read @src/a.ts.', 'claude');
+    expect(message.startsWith('Read \uFF20src/a.ts.\n\n')).toBe(true);
+    expect(message).toContain(CLAUDE_QUOTING_NOTE);
+  });
+
+  it('adds no quoting note to a Claude task with nothing to quote', () => {
+    expect(task('Read a file.', 'claude')).not.toContain(CLAUDE_QUOTING_NOTE);
+  });
+
+  it('gives Codex the task unchanged', () => {
+    const message = task('Read @src/a.ts.', 'codex');
+    expect(message.startsWith('Read @src/a.ts.\n\n')).toBe(true);
+    expect(message).not.toContain(CLAUDE_QUOTING_NOTE);
+  });
 });

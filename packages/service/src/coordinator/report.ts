@@ -86,12 +86,16 @@ export const reportsMessage = (
 export const hasReportHeader = (text: string): boolean => text.startsWith(HEADER);
 
 /** A thread's first message: the task the owner approved, then where and how to work. */
-export const taskMessage = (item: ThreadPlanItem, branch: string): string =>
-  [
-    item.task,
+export const taskMessage = (item: ThreadPlanItem, branch: string): string => {
+  // The coordinator wrote the task, and Claude Code expands file mentions.
+  const task = item.agent === 'claude' ? quoteForClaude(item.task) : item.task;
+  return [
+    task,
     '',
     `You work in your own copy of the repository, on the branch ${branch}.`,
     'Dependencies may be missing, so install them if you need them.',
     'When you are done, commit your work to this branch. Never push.',
     "The owner approved only these: installing the project's dependencies and committing on this branch.",
+    ...(task === item.task ? [] : [CLAUDE_QUOTING_NOTE]),
   ].join('\n');
+};
