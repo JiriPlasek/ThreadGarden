@@ -196,11 +196,17 @@ export class Coordinator {
     }
     if (!isRunning(status) || row.state === 'queued') return;
     // A turn that was stopped, or whose changes are being measured, is over: this is the next one.
-    const stopped = this.unstoredStops.delete(sessionId);
-    const ended = this.ending.delete(sessionId);
-    if (!isRunning(row.state) || stopped || ended)
-      this.set(row, { state: status, turnBy: 'owner', error: null });
-    else if (row.state !== status) this.set(row, { state: status });
+    const isNext =
+      !isRunning(row.state) || this.unstoredStops.has(sessionId) || this.ending.has(sessionId);
+    if (!isNext && row.state === status) return;
+    try {
+      this.set(row, isNext ? { state: status, turnBy: 'owner', error: null } : { state: status });
+      // Not before it is stored: the next status then still tells of the new turn.
+      this.unstoredStops.delete(sessionId);
+      this.ending.delete(sessionId);
+    } catch (err) {
+      this.deps.onError(err, `storing the status of thread ${sessionId}`);
+    }
   }
 
   /** A chat's turn is over and none of its agents work on: its place goes to the next. */
@@ -282,14 +288,15 @@ export class Coordinator {
     const gone =
       chats.status(coordinatorId) === undefined && chats.cwd(coordinatorId) === undefined;
     const stored: string[] = [];
-    try {
-      for (const row of cut) {
+    for (const row of cut) {
+      try {
         store.interrupt(row.sessionId, gone ? undefined : this.interruptedReport(row));
         stored.push(row.sessionId);
+      } catch (err) {
+        this.deps.onError(err, `recovering thread ${row.sessionId}`);
       }
-    } finally {
-      if (stored.length > 0) this.tell([coordinatorId, ...stored]);
     }
+    if (stored.length > 0) this.tell([coordinatorId, ...stored]);
   }
 
   /**
@@ -376,8 +383,13 @@ export class Coordinator {
   }
 
   /** Gives the failure when the stop can't be stored, and remembers the stop. */
-  private storeStop(row: ThreadRow, by: 'owner' | 'coordinator'): { err: unknown } | undefined {
+  private storeStop(
+    row: ThreadRow,
+    stoppedBy: 'owner' | 'coordinator',
+  ): { err: unknown } | undefined {
     const { sessionId } = row;
+    // An owner's stop that could not be stored stays the owner's.
+    const by = this.unstoredStops.get(sessionId) === 'owner' ? 'owner' : stoppedBy;
     try {
       this.set(row, {
         state: 'stopped',

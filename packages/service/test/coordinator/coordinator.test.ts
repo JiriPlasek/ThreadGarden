@@ -1,116 +1,12 @@
-import {
-  CHAT_THREADS_ERRORS,
-  type ChatStatus,
-  type ChatThread,
-  type ThreadPlan,
-} from '@threadgarden/protocol';
+import { CHAT_THREADS_ERRORS } from '@threadgarden/protocol';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { Coordinator, type Chats } from '../../src/coordinator/coordinator.js';
+import { Coordinator } from '../../src/coordinator/coordinator.js';
 import { taskMessage } from '../../src/coordinator/report.js';
-import { ThreadStore, type ThreadRow } from '../../src/coordinator/store.js';
-import type { Origin, Worktrees } from '../../src/coordinator/worktrees.js';
+import { ThreadStore } from '../../src/coordinator/store.js';
+import type { Worktrees } from '../../src/coordinator/worktrees.js';
 import { ServiceError } from '../../src/errors.js';
 import { tempDb } from '../temp.js';
-
-type Changes = NonNullable<ChatThread['changes']>;
-
-const NONE: Changes = { files: 0, added: 0, removed: 0, uncommitted: false };
-const SOME: Changes = { files: 2, added: 10, removed: 3, uncommitted: false };
-const TITLES = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
-
-const deferred = () => {
-  let resolve!: () => void;
-  let reject!: (err: Error) => void;
-  const promise = new Promise<void>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
-
-/** Lets everything that waits for no gate run to its end. */
-const settle = () => new Promise<void>((r) => setImmediate(r));
-
-/** Calls wait at a closed gate, and go on (or fail) as the test says. */
-class Gates {
-  private readonly closed = new Map<string, ReturnType<typeof deferred>>();
-  close(key: string) {
-    const gate = deferred();
-    this.closed.set(key, gate);
-    return gate;
-  }
-  async pass(key: string): Promise<void> {
-    await this.closed.get(key)?.promise;
-  }
-}
-
-class FakeChats implements Chats {
-  readonly created: Parameters<Chats['create']>[0][] = [];
-  readonly interrupted: string[] = [];
-  readonly statuses = new Map<string, ChatStatus>();
-  readonly folders = new Map([['lead', '/repo/app']]);
-  readonly creating = new Gates();
-  readonly interrupting = new Gates();
-  private ids = 0;
-
-  async create(p: Parameters<Chats['create']>[0]): Promise<void> {
-    this.created.push(p);
-    await this.creating.pass(p.sessionId);
-    this.statuses.set(p.sessionId, 'working');
-  }
-  send(): Promise<void> {
-    return Promise.reject(new Error('Nothing is sent yet.'));
-  }
-  async interrupt(sessionId: string): Promise<void> {
-    this.interrupted.push(sessionId);
-    await this.interrupting.pass(sessionId);
-    this.statuses.set(sessionId, 'idle');
-  }
-  status(sessionId: string): ChatStatus | undefined {
-    return this.statuses.get(sessionId);
-  }
-  lastReply(sessionId: string): string {
-    return `Reply of ${sessionId}`;
-  }
-  recent(): Promise<string> {
-    return Promise.resolve('');
-  }
-  cwd(sessionId: string): string | undefined {
-    return this.folders.get(sessionId);
-  }
-  newId(agent: string): string {
-    return `${agent}-${this.ids++}`;
-  }
-}
-
-class FakeTrees {
-  readonly made: string[] = [];
-  readonly making = new Gates();
-  readonly measuring = new Gates();
-  /** What a branch's worktree changed; `SOME` when not named. */
-  readonly changed = new Map<string, Changes>();
-  originError: Error | null = null;
-  private readonly failing = new Set<string>();
-
-  failFor(title: string): void {
-    this.failing.add(title);
-  }
-  async origin(): Promise<Origin> {
-    if (this.originError) throw this.originError;
-    return { repo: '/repo', prefix: 'app', base: 'abc123', dirty: false, copies: [] };
-  }
-  async create(_o: Origin, title: string) {
-    this.made.push(title);
-    await this.making.pass(title);
-    if (this.failing.has(title)) throw new Error(`No room for ${title}.`);
-    return { dir: `/trees/${title}`, cwd: `/trees/${title}/app`, branch: `threads/${title}` };
-  }
-  async changes(dir: string): Promise<Changes> {
-    const title = dir.replace('/trees/', '');
-    await this.measuring.pass(title);
-    return this.changed.get(title) ?? SOME;
-  }
-}
+import { FakeChats, failUpdatesOf, FakeTrees, NONE, planOf, settle, SOME } from './fakes.js';
 
 let store: ThreadStore;
 let chats: FakeChats;
@@ -141,10 +37,6 @@ beforeEach(() => {
   c = coordinator();
 });
 
-const planOf = (n: number): ThreadPlan => ({
-  threads: TITLES.slice(0, n).map((title) => ({ title, task: `Do ${title}.`, agent: 'claude' })),
-  permissionMode: 'acceptEdits',
-});
 const states = (lead = 'lead') => c.list(lead).map((t) => t.state);
 const id = (n: number) => c.list('lead')[n]!.sessionId;
 /** The chat goes idle, then its turn is over, as the service tells it. */
@@ -154,17 +46,8 @@ const endTurn = (sessionId: string, ok = true) => {
   return c.turnEnded(sessionId, ok);
 };
 
-/** The next `times` updates that `match` fail as on a full disk; never more, so no loop can hang. */
-const failUpdates = (times: number, match: (id: string, p: Partial<ThreadRow>) => boolean) => {
-  const update = store.update.bind(store);
-  store.update = (sessionId, patch) => {
-    if (times > 0 && match(sessionId, patch)) {
-      times--;
-      throw new Error('Disk full.');
-    }
-    update(sessionId, patch);
-  };
-};
+const failUpdates = (times: number, match: Parameters<typeof failUpdatesOf>[2]) =>
+  failUpdatesOf(store, times, match);
 
 describe('starting a plan', () => {
   it('runs three and queues the rest in plan order', async () => {
@@ -715,7 +598,50 @@ describe('stopping when the stop cannot be stored', () => {
   });
 });
 
+describe('a stop of the coordinator after one of the owner that was not stored', () => {
+  it.each([1, 2])('stays a stop of the owner (%i failed writes)', async (failing) => {
+    await c.start('lead', planOf(1));
+    failUpdates(failing, (_, p) => p.state === 'stopped');
+    await expect(c.stop(id(0), 'owner')).rejects.toThrow('Disk full.');
+    await c.stop(id(0), 'coordinator').catch(() => {});
+    await endTurn(id(0), false);
+    expect(states()).toEqual(['stopped']);
+    expect(store.get(id(0))!.ownerStopped).toBe(true);
+  });
+});
+
+describe('a status that cannot be stored', () => {
+  it('is reported, and the next status still tells whose turn it is', async () => {
+    await c.start('lead', planOf(3));
+    // One at rest, one whose stop was not stored, one whose changes are being measured.
+    await endTurn(id(0));
+    failUpdates(1, (_, p) => p.state === 'stopped');
+    await expect(c.stop(id(1), 'owner')).rejects.toThrow('Disk full.');
+    const gate = trees.measuring.close('Third');
+    const ended = endTurn(id(2));
+    failUpdates(3, (_, p) => p.state === 'working');
+    errors = [];
+    for (const n of [0, 1, 2]) c.statusChanged(id(n), 'working');
+    expect(errors.map((e) => e.message)).toEqual(Array(3).fill('Disk full.'));
+    for (const n of [0, 1, 2]) c.statusChanged(id(n), 'needsYou');
+    gate.resolve();
+    await ended;
+    expect(states()).toEqual(['needsYou', 'needsYou', 'needsYou']);
+    expect(store.all().map((r) => r.turnBy)).toEqual(['owner', 'owner', 'owner']);
+  });
+});
+
 describe('recovering after a restart', () => {
+  it("recovers a coordinator's other threads when one cannot be stored", async () => {
+    await c.start('lead', planOf(3));
+    failUpdates(1, (s) => s === 'claude-0');
+    changed = [];
+    c.recover();
+    expect(states()).toEqual(['working', 'interrupted', 'interrupted']);
+    expect(errors.map((e) => e.message)).toEqual(['Disk full.']);
+    expect(changed).toEqual([['lead', id(1), id(2)]]);
+  });
+
   it('marks what ran as interrupted, reports it and holds the queue', async () => {
     await c.start('lead', planOf(5));
     c.statusChanged(id(1), 'needsYou');
@@ -774,6 +700,7 @@ describe('recovering after a restart', () => {
   it('stores no report for a coordinator chat that is gone', async () => {
     await c.start('lead', planOf(1));
     chats.folders.delete('lead');
+    chats.statuses.delete('lead');
     c.recover();
     expect(states()).toEqual(['interrupted']);
     expect(store.reports('lead')).toEqual([]);
