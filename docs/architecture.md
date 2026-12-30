@@ -780,8 +780,15 @@ service and the UI; the service validates every request.
   a per-chat sequence number, and each chat keeps its last 5,000 events. A
   reconnecting UI asks `chat.since {seq}` for everything after the last seq it
   saw and buffers live events until the answer is applied, so nothing is
-  missed or duplicated. When the events are no longer available the service
-  answers `GAP` and the UI reloads the chat with `chat.open`. Each service
+  missed or duplicated. Events that reach a new socket before its `hello`
+  answer are dropped (`ServiceClient.onMessage`): applied, they would move a
+  chat's seq past what was missed. The chats on screen catch up first, the
+  others one at a time after them or once shown (`ChatsState.resync`). When
+  the events are no longer available, or come to more than 1 MB
+  (`SINCE_CHARS`; each carries its items whole), the service answers `GAP` and
+  the UI reloads the chat with `chat.open`. A `chat.open` that timed out is
+  asked again while its chat is on screen, after 5 s and then twice as long
+  each time, up to a minute. Each service
   start numbers events in a new epoch (`epoch × 2³²`, the epoch persisted and
   advanced at every start), so a seq from a previous service process can never
   match and always gives `GAP`.
@@ -2997,9 +3004,12 @@ machine (`wss://`, the certificate checked against the pin before anything is
 sent, the device token in the subprotocol) and pipes the two sockets. Frames
 go through verbatim both ways; the relay never parses, logs or rewrites
 them. Frames the UI sends before the link is up wait for it (10 s, then
-4502). The link is pinged every 15 s, and one whose pong has not come back by
-the next ping is dead (a Wi-Fi drop sends no close): it is ended and the UI
-told 4502. A certificate date error is a clock problem, reported as
+4502). The link is pinged 15 s after the last ping was answered, and one that
+brings nothing at all within 15 s of a ping is dead (a Wi-Fi drop sends no
+close): it is ended and the UI told 4502. Any byte counts, not only the pong,
+which on a slow link waits behind a large reply still coming in. The link is
+looked at every second; a look more than 5 s late means this device slept, so
+the link is pinged at once and has 3 s to answer. A certificate date error is a clock problem, reported as
 unreachable (and logged), not as another machine. Moving a machine
 (`machines.update` with a new address or port; the pin stays) closes its
 relays 4502 so the UI reconnects to the new address; removing it forgets the

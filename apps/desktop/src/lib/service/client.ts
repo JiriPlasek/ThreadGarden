@@ -428,7 +428,11 @@ export class ServiceClient {
       clearTimeout(p.timer);
       if (msg.error) p.reject(this.requestError(msg.error));
       else p.resolve(msg.result);
-    } else if (typeof msg.event === 'string') {
+    } else if (typeof msg.event === 'string' && this.ready) {
+      // The service sends its events to a new socket at once, also before its
+      // `hello` answer. Those are left out: applied, they would move a chat's
+      // seq past what was missed, which the resync then never asks for. All
+      // state is read anew once `hello` succeeded (`onOpen`, `onReconnect`).
       for (const cb of this.listeners.get(msg.event) ?? []) cb(msg.data as never);
     }
   };
