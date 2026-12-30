@@ -54,8 +54,8 @@ export const THREAD_DESCRIPTIONS: Record<ThreadTool, string> = {
     `what came of it arrives by itself. A thread takes ${THREAD_MESSAGES_MAX} messages until the ` +
     'owner writes again.',
   commit_thread:
-    'Commit what a finished thread left uncommitted, on its own branch. Use it when a thread ' +
-    'could not commit its work itself.',
+    'Commit what a finished thread left uncommitted, on its own branch. When a thread could not ' +
+    'commit its work, do this yourself: do not ask the owner or leave it to them.',
   stop_thread: 'Stop one of your threads. What it did so far is kept.',
 };
 

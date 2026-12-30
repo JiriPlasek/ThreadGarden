@@ -2086,8 +2086,11 @@ repository, which Codex's sandbox keeps read-only. In Accept edits a Codex threa
 can edit and test, but a commit has to ask the owner. In Auto it can ask to leave
 the sandbox and its reviewer may allow that, so it sometimes commits itself and
 sometimes reports that it couldn't. `commit_thread` covers the rest: the service
-commits what a thread at rest left, on that thread's branch only. The repository's git folder is
-never made writable for Codex, as that would open its hooks and config too.
+commits what a thread at rest left, on that thread's branch only. The coordinator
+is to see to that, not the owner: the report of a finished thread with uncommitted
+work tells it to, unless the owner started that turn, as the work may be theirs and
+half done. The repository's git folder is never made writable for Codex, as that
+would open its hooks and config too.
 
 **Archiving and what is kept.** A coordinator with running or queued threads is
 refused (`THREADS_RUNNING`), and one with a live process as any chat is (`LIVE`).
@@ -2130,7 +2133,8 @@ come from single probes on the same day:
   request but the plan (37 s and 58 s). In one the Codex thread couldn't commit
   and the Claude coordinator used `commit_thread` unasked; in the other the
   Codex thread committed itself. Later a Codex coordinator only told the owner
-  that a thread couldn't commit, so the test now asks for it then.
+  that a thread couldn't commit. Since the report tells it to, it did so unasked
+  in the one run made; the test still asks if it doesn't.
 - Both agents held the plan's call for three minutes and went on normally. For
   Claude the service sets the limit of a call to 7 days. Claude's Auto mode let the
   call through to the card.

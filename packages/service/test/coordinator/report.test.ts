@@ -62,6 +62,29 @@ describe('reportText', () => {
     expect(text).toContain('The owner wrote the message this thread answered.');
   });
 
+  describe('the hint to commit what a thread left', () => {
+    const uncommitted = { files: 1, added: 1, removed: 0, uncommitted: true };
+    const HINT = /commit_thread/;
+
+    it("is part of Threadgarden's own record", () => {
+      const [record, message] = reportText(
+        input({ changes: uncommitted, reply: 'I could not commit.' }),
+      ).split('\nLast message:\n');
+      expect(record).toMatch(HINT);
+      expect(message).toBe('I could not commit.');
+    });
+
+    it.each<[string, Partial<ReportInput>]>([
+      ['a thread that committed all', {}],
+      ['changes that are not known', { changes: undefined }],
+      ['a thread that failed', { changes: uncommitted, outcome: 'failed' }],
+      ['a thread that was cut off', { changes: uncommitted, outcome: 'interrupted' }],
+      ["the owner's own turn", { changes: uncommitted, byOwner: true }],
+    ])('is not there for %s', (_what, over) => {
+      expect(reportText(input(over))).not.toMatch(HINT);
+    });
+  });
+
   it('says when a thread changed nothing and wrote nothing', () => {
     const text = reportText(
       input({

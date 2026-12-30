@@ -40,6 +40,9 @@ const lastMessage = (reply: string) => {
   return `${headOf(text, THREAD_REPORT_MAX)}… (cut; read_thread shows the rest)`;
 };
 
+const COMMIT_IT =
+  'Commit the rest yourself now with commit_thread. The owner has approved that, so do not ask.';
+
 /** One thread's report as it is stored, before `reportsMessage` quotes it. */
 export const reportText = (r: ReportInput): string =>
   [
@@ -49,6 +52,8 @@ export const reportText = (r: ReportInput): string =>
     ...(r.byOwner ? ['The owner wrote the message this thread answered.'] : []),
     `Branch: ${oneLine(r.branch)}`,
     `Changes: ${changesText(r.changes)}`,
+    // What the owner began in the thread themselves is theirs to commit.
+    ...(r.outcome === 'finished' && r.changes?.uncommitted && !r.byOwner ? [COMMIT_IT] : []),
     'Last message:',
     lastMessage(r.reply),
   ].join('\n');
