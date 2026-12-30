@@ -6,6 +6,7 @@ import { CodexHistory } from '../../src/sdk/codex-history.js';
 import { CodexStore } from '../../src/sdk/codex-store.js';
 import {
   CodexNotFoundError,
+  CodexRpcError,
   type CodexConnection,
   type ConnectCodex,
 } from '../../src/sdk/codex-client.js';
@@ -693,6 +694,59 @@ describe('native Codex history', () => {
     await h.history.messages(OWN);
     expect(h.envs[0]!.CODEX_HOME).toBe('/original');
     expect(h.store.read(OWN)?.home).toBe('/original');
+  });
+
+  describe('one chat, asked for as it ends', () => {
+    const save = (h: ReturnType<typeof setup>, extra: Rec = {}) =>
+      h.store.save({
+        id: OWN,
+        threadId: A,
+        cwd: dir,
+        native: true,
+        createdHere: true,
+        firstPrompt: 'Hello',
+        createdAt: 100000,
+        updatedAt: 200000,
+        ...extra,
+      });
+    const own = () => ({ sessionId: OWN, cwd: dir, firstPrompt: 'Hello' });
+
+    it('is known by its record when Codex cannot read it yet', async () => {
+      const h = setup((method) => {
+        if (method === 'thread/read') throw new CodexRpcError('thread not loaded');
+        return {};
+      });
+      save(h);
+      expect(await h.history.info(OWN)).toMatchObject(own());
+    });
+
+    it('is known by its record when Codex takes too long, and corrected later', async () => {
+      let read!: (r: Rec) => void;
+      const h = setup((method) =>
+        method === 'thread/read' ? new Promise<Rec>((resolve) => (read = resolve)) : {},
+      );
+      save(h);
+      h.history.infoWaitMs = 0;
+      expect(await h.history.info(OWN)).toMatchObject(own());
+      await vi.waitFor(() => expect(read).toBeDefined());
+      read({ thread: thread(A) });
+      await vi.waitFor(() => expect(h.store.info(OWN)).toMatchObject({ customTitle: 'Thread 1' }));
+    });
+
+    it('is what Codex says when it answers', async () => {
+      const h = setup((method) => (method === 'thread/read' ? { thread: thread(A) } : {}));
+      save(h);
+      expect(await h.history.info(OWN)).toMatchObject({ customTitle: 'Thread 1' });
+    });
+
+    it('is not kept when it came from Codex, which has no such thread any more', async () => {
+      const h = setup((method) => {
+        if (method === 'thread/read') throw new CodexRpcError('no such thread');
+        return {};
+      });
+      save(h, { createdHere: undefined });
+      await expect(h.history.info(OWN)).rejects.toThrow('no such thread');
+    });
   });
 
   it('detects loaded external threads, maps waiting states, and never resumes them', async () => {
