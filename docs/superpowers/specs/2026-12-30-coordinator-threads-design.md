@@ -226,7 +226,7 @@ The owner picked the nested list from clickable mockups.
    for approval. Making the repository's git folder writable doesn't help the
    commit, and does let Codex change git hooks and settings, so never do that.
    Installing a package failed too, as the sandbox has no network.
-2. **Waiting for an answer:** a 12-minute wait with both agents is still being tested.
+2. **Waiting for an answer:** both agents held an unanswered call for 12 minutes and then went on normally. Hours are untested, so set the longest timeout Claude allows.
 3. **A Claude chat begun without the tools** gets them when its process restarts.
 
 ## Order of work
