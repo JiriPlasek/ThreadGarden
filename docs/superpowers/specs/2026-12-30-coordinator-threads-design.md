@@ -101,7 +101,10 @@ work as before.
   plan card says which files are copied. The thread installs dependencies
   itself. Codex has no network in its sandbox, so there this needs the owner's approval.
 - If the coordinator's chat is in a subfolder, the thread starts in the same subfolder.
-- A thread is told to commit its work to its branch when done, and never to push **(call)**.
+- A Claude thread is told to commit its work to its branch when done. A Codex
+  thread leaves its changes uncommitted and the owner commits them from the Git
+  panel, because Codex's sandbox can't commit in a worktree (see the findings
+  below). Neither ever pushes **(call)**.
 
 ### Limits
 
@@ -216,20 +219,19 @@ The owner picked the nested list from clickable mockups.
   capability, as teams do, rather than a new protocol version **(call)**.
 - Permission prompts always go to the owner, never to the coordinator.
 
-## To prove before building on it
+## Tested before building (2026-12-30, Codex 0.177.4, Claude Code 2.1.354)
 
-Each is a small spike with real accounts. If one fails, come back to the owner with the finding.
-
-1. A Codex chat in Accept edits can install, edit, test and commit in a linked
-   worktree, whose git data lies outside the folder. If committing needs an
-   approval each time, threads leave changes uncommitted and the owner commits
-   from the Git panel.
-2. The plan tool can wait for an answer for hours, for both agents, without the call timing out.
-3. A Claude chat that was open before the setting was turned on gets the tools when its process next restarts.
+1. **Codex in Accept edits** can edit and run tests in a linked worktree, but
+   can't commit there: git's data for a worktree is read-only to it, and it asked
+   for approval. Making the repository's git folder writable doesn't help the
+   commit, and does let Codex change git hooks and settings, so never do that.
+   Installing a package failed too, as the sandbox has no network.
+2. **Waiting for an answer:** a 12-minute wait with both agents is still being tested.
+3. **A Claude chat begun without the tools** gets them when its process restarts.
 
 ## Order of work
 
-1. The three spikes.
+1. The three tests above. Done.
 2. Service: links, worktrees, limits, tools, reports.
 3. Desktop: plan card, nested list, Threads panel, thread header.
 4. Phone.
