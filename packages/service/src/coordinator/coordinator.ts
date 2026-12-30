@@ -116,10 +116,16 @@ export class Coordinator {
       held,
       set: (row, patch) => this.set(row, patch),
       isEnding: (id) => this.ending.has(id),
-      taken: (id) => this.messageTaken(id),
+      // An end still being measured is of the turn before.
+      began: (id) => void this.ending.delete(id),
+      // The interrupt of a stop just after it was taken may have come before the turn.
+      taken: async (id) => {
+        if (this.stopping.has(id)) await this.interrupt(id);
+      },
       refused: (id) => this.stoppedIfIdle(id),
       failed: (id, err) => this.notStarted(id, err),
       rested: (coordinatorId) => this.fill(coordinatorId),
+      onError,
     });
   }
 
@@ -389,6 +395,7 @@ export class Coordinator {
         this.fill(coordinatorId);
         return;
       }
+      // Throws before anything is sent when its place can't be stored: the stop then stays known.
       const sent = this.messages.send(row, all);
       this.unstoredStops.delete(threadId);
       await sent;
@@ -538,13 +545,6 @@ export class Coordinator {
       return;
     }
     this.creating.delete(sessionId);
-    if (this.stopping.has(sessionId)) await this.interrupt(sessionId);
-  }
-
-  private async messageTaken(sessionId: string): Promise<void> {
-    // A turn runs now, so an end still being measured is of the one before.
-    if (isRunning(this.deps.chats.status(sessionId))) this.ending.delete(sessionId);
-    // Stopped just after it was taken: the interrupt then may have come before the turn.
     if (this.stopping.has(sessionId)) await this.interrupt(sessionId);
   }
 
@@ -699,7 +699,7 @@ export class Coordinator {
 
   /** Its chat is being made or a message is on its way: idle does not mean over yet. */
   private isStarting(sessionId: string): boolean {
-    return this.creating.has(sessionId) || this.messages.isSending(sessionId);
+    return this.creating.has(sessionId) || this.messages.isOut(sessionId);
   }
 
   /** Counts also when it can't be stored. */

@@ -13,7 +13,7 @@ type Rest = Pick<ThreadRow, 'state' | 'error'>;
 
 /** A message on its way. The thread counts as working until it arrives, whatever ends meanwhile. */
 type Sending = {
-  /** The thread was stopped: that drops the message. */
+  /** The thread was stopped: that drops the message, which has no say in the thread any more. */
   stopped: boolean;
   /** Stop, on the thread or the coordinator, came before the chat took it. */
   withdrawn: boolean;
@@ -30,7 +30,9 @@ type Deps = {
   set(row: ThreadRow, patch: Partial<ThreadRow>): void;
   /** Whether a turn's end is being measured, which then sets the state. */
   isEnding(sessionId: string): boolean;
-  /** The chat took a message. */
+  /** The chat took a message, and its turn runs. */
+  began(sessionId: string): void;
+  /** The chat took a message, maybe of a thread that was stopped just then. */
   taken(sessionId: string): Promise<void>;
   /** The chat did not; its thread is not on the way any more. */
   refused(sessionId: string): void;
@@ -38,6 +40,7 @@ type Deps = {
   failed(sessionId: string, err: unknown): Promise<void>;
   /** A thread came to rest, so its place is free. */
   rested(coordinatorId: string): void;
+  onError(e: unknown, ctx: string): void;
 };
 
 const isRunning = (s: string | undefined): boolean => s === 'working' || s === 'needsYou';
@@ -76,24 +79,30 @@ export class ThreadMessages {
     this.starts.set(sessionId, mine);
   }
 
-  isSending(sessionId: string): boolean {
+  /** A message is out, also one a stop dropped: the chat may take it yet. */
+  isOut(sessionId: string): boolean {
     return this.sending.has(sessionId);
+  }
+
+  /** A message is on its way whose turn is still to come. */
+  isSending(sessionId: string): boolean {
+    return this.wanted(sessionId) !== undefined;
   }
 
   /** The turn before the message on its way is over, and the next has not begun. */
   isBetweenTurns(sessionId: string): boolean {
-    return this.sending.get(sessionId)?.ended ?? false;
+    return this.wanted(sessionId)?.ended ?? false;
   }
 
   turnBegan(sessionId: string): void {
-    const sending = this.sending.get(sessionId);
+    const sending = this.wanted(sessionId);
     if (!sending) return;
     sending.rest ??= { state: 'ready', error: null };
     sending.ended = false;
   }
 
   turnEnded(sessionId: string, state: ThreadRow['state']): void {
-    const sending = this.sending.get(sessionId);
+    const sending = this.wanted(sessionId);
     if (sending) Object.assign(sending, { rest: { state, error: null }, ended: true });
   }
 
@@ -102,18 +111,22 @@ export class ThreadMessages {
     if (sending) sending.stopped = true;
   }
 
+  private wanted(sessionId: string): Sending | undefined {
+    const sending = this.sending.get(sessionId);
+    return sending?.stopped ? undefined : sending;
+  }
+
   /**
-   * Sends `text` at once. Rejects when it was not taken; it is not spent then,
-   * and what waited in `row` before waits again.
+   * Sends `text` at once. Throws when the place can't be stored. Rejects when
+   * it was not taken; it is not spent then, and what waited in `row` before
+   * waits again.
    */
-  async send(row: ThreadRow, text: string): Promise<void> {
+  send(row: ThreadRow, text: string): Promise<void> {
     const sending = this.claim(row, { messagesLeft: row.messagesLeft - 1 });
-    try {
-      await this.handOver(row, text, sending);
-    } catch (err) {
+    return this.handOver(row, text, sending).catch((err: unknown) => {
       this.putBack(row, sending, 1);
       throw err;
-    }
+    });
   }
 
   /**
@@ -162,8 +175,9 @@ export class ThreadMessages {
     return sending;
   }
 
+  /** Rejects only when the chat did not take it. */
   private async handOver(row: ThreadRow, text: string, sending: Sending): Promise<void> {
-    const { store, chats, held, set, isEnding, taken, refused, rested } = this.deps;
+    const { chats, held, taken, refused, onError } = this.deps;
     const { sessionId, coordinatorId, agent } = row;
     try {
       await chats.send(sessionId, followUpMessage(text, agent), () => {
@@ -176,14 +190,26 @@ export class ThreadMessages {
       throw err;
     }
     this.sending.delete(sessionId);
-    const now = store.get(sessionId);
-    const isOver = sending.ended && !isEnding(sessionId) && !isRunning(chats.status(sessionId));
-    if (now && sending.rest && isOver && !sending.stopped) {
-      // The turn that took it has ended already.
-      set(now, { ...sending.rest, turnBy: null });
-      rested(coordinatorId);
+    try {
+      if (!sending.stopped) this.arrived(row, sending);
+      await taken(sessionId);
+    } catch (err) {
+      // The thread keeps its place: it can still end or be stopped.
+      onError(err, `after a message to thread ${sessionId}`);
     }
-    await taken(sessionId);
+  }
+
+  private arrived({ sessionId }: ThreadRow, sending: Sending): void {
+    const { store, chats, set, isEnding, began, rested } = this.deps;
+    if (isRunning(chats.status(sessionId))) {
+      began(sessionId);
+      return;
+    }
+    const now = store.get(sessionId);
+    if (!now || !sending.rest || !sending.ended || isEnding(sessionId)) return;
+    // The turn that took it has ended already.
+    set(now, { ...sending.rest, turnBy: null });
+    rested(now.coordinatorId);
   }
 
   /** The message was not taken: what waited in `before` waits again, unless a stop dropped it. */

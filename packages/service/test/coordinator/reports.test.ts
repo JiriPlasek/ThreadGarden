@@ -740,6 +740,66 @@ describe('message', () => {
     expect(states()[0]).toBe('stopped');
   });
 
+  it.each([
+    ['owner', 'refused'],
+    ['owner', 'taken'],
+    ['coordinator', 'refused'],
+    ['coordinator', 'taken'],
+  ] as const)(
+    'stopped by the %s and then %s, has no say in the turn the owner begins',
+    async (by, answer) => {
+      atOnce = 1;
+      await end(ids[1]!);
+      await end('lead');
+      await begin(1);
+      const first = 'claude-0';
+      const gate = chats.sending.close(first);
+      if (answer === 'taken') chats.send = () => chats.sending.pass(first);
+      const sent = c.message('lead', first, 'Go on.').catch(() => {});
+      await settle();
+      await c.stop(first, by);
+      write(first);
+      expect(store.get(first)).toMatchObject({ state: 'working', turnBy: 'owner' });
+      const reports = toLead().length;
+      await end(first);
+      expect(store.get(first)!.state).toBe('ready');
+      expect(states()).toEqual(['working']);
+      gate.resolve();
+      await sent;
+      expect(store.get(first)!.state).toBe('ready');
+      expect(chats.interrupted).toEqual([first]);
+      expect(toLead()).toHaveLength(reports);
+      expect(waiting()).toMatchObject([{ wake: false }]);
+    },
+  );
+
+  it('asked for after a stop waits until the one before it is settled', async () => {
+    const gate = chats.sending.close(ids[0]!);
+    const first = c.message('lead', ids[0]!, 'One.');
+    first.catch(() => {});
+    await settle();
+    await c.stop(ids[0]!, 'coordinator');
+    const second = c.message('lead', ids[0]!, 'Two.');
+    await settle();
+    expect(states()[0]).toBe('stopped');
+    chats.sending.open(ids[0]!);
+    gate.resolve();
+    await expect(first).rejects.toMatchObject({ code: 'WITHDRAWN' });
+    await second;
+    expect(chats.sentTo(ids[0]!)).toEqual(['Two.']);
+    expect(row(0)).toMatchObject({ state: 'working', turnBy: 'coordinator', messagesLeft: 4 });
+  });
+
+  it('that cannot be stored forgets no stop that could not be either', async () => {
+    failUpdatesOf(store, 2, (s, p) => s === ids[0] && p.state !== undefined);
+    await expect(c.stop(ids[0]!, 'coordinator')).rejects.toThrow('Disk full.');
+    await expect(c.message('lead', ids[0]!, 'Go on.')).rejects.toThrow('Disk full.');
+    expect(chats.sent).toEqual([]);
+    await end(ids[0]!, false);
+    expect(states()[0]).toBe('stopped');
+    expect(waiting()).toEqual([]);
+  });
+
   it('is refused while a stopped turn still runs', async () => {
     const gate = chats.interrupting.close(ids[0]!);
     const stopped = c.stop(ids[0]!, 'coordinator');
@@ -927,6 +987,24 @@ describe('a text the coordinator sent', () => {
     expect(row(0)).toMatchObject({ state: 'working', nextMessage: null });
   });
 
+  it('is not sent again when it was taken and only the write after that failed', async () => {
+    await queueA();
+    write(ids[0]!);
+    const taken = chats.send.bind(chats);
+    chats.send = async (...args) => {
+      await taken(...args);
+      if (args[0] !== ids[0]) return;
+      await end(ids[0]!);
+      failUpdatesOf(store, 1, (s, p) => s === ids[0] && p.state === 'ready');
+    };
+    await c.message('lead', ids[0]!, 'Text B');
+    expect(errors).toEqual(['Disk full.']);
+    expect(row(0)).toMatchObject({ state: 'working', nextMessage: null });
+    expect(sent()).toEqual(['Text A\n\nText B']);
+    await c.stop(ids[0]!, 'owner');
+    expect(states()[0]).toBe('stopped');
+  });
+
   const count = (texts: (string | null)[], part: string) =>
     texts.filter((t) => t?.includes(part)).length;
 
@@ -938,12 +1016,16 @@ describe('a text the coordinator sent', () => {
         'the owner writes',
         'coordinator stopped',
         'thread stopped',
+        'thread stopped, then a turn of the owner',
       ].flatMap((event) => [
         [event, 'taken'],
         [event, 'refused'],
       ]),
     )('%s while it is sent, then %s: has exactly one fate', async (event, answer) => {
       if (how !== 'direct') await queueA();
+      atOnce = 1;
+      const [next] = await c.start('lead', planOf(1));
+      expect(next!.state).toBe('queued');
       const gate = chats.sending.close(ids[0]!);
       let rejected = false;
       if (how === 'waiting') await end(ids[1]!);
@@ -955,7 +1037,12 @@ describe('a text the coordinator sent', () => {
       if (event === 'the turn ends') await end(ids[0]!);
       if (event === 'the owner writes') write(ids[0]!);
       if (event === 'coordinator stopped') c.ownerStopped('lead');
-      if (event === 'thread stopped') await c.stop(ids[0]!, 'owner');
+      const dropped = event.startsWith('thread stopped');
+      if (dropped) await c.stop(ids[0]!, 'owner');
+      if (event.endsWith('a turn of the owner')) {
+        write(ids[0]!);
+        await end(ids[0]!);
+      }
       chats.sending.open(ids[0]!);
       if (answer === 'taken') gate.resolve();
       else gate.reject(new Error('Offline.'));
@@ -965,17 +1052,28 @@ describe('a text the coordinator sent', () => {
         count([row(0).nextMessage], text) +
         Number(isRejected) +
         Number(states()[0] === 'failed');
-      const dropped = event === 'thread stopped';
       if (how !== 'direct') expect(fates('Text A', false)).toBe(dropped ? 0 : 1);
       if (how !== 'waiting') expect(fates('Text B', rejected)).toBe(1);
       // Left alone, what waits goes out once.
       const waits = count([row(0).nextMessage], 'Text');
       c.ownerWrote('lead');
-      for (const s of ids) if (chats.status(s) === 'working') await end(s);
-      await settle();
+      const all = store.of('lead').map((t) => t.sessionId);
+      for (let ended = true; ended;) {
+        await settle();
+        ended = false;
+        for (const s of all) {
+          if (chats.status(s) !== 'working') continue;
+          await end(s);
+          ended = true;
+        }
+      }
+      // No place is held by an idle chat, so the next one got its turn.
+      for (const t of store.of('lead')) {
+        expect(['working', 'needsYou', 'queued']).not.toContain(t.state);
+      }
+      expect(chats.created.map((p) => p.sessionId)).toContain(next!.sessionId);
       expect(row(0).nextMessage).toBeNull();
       if (how !== 'direct' && waits) expect(count(sent(), 'Text A')).toBe(1);
-      expect(['queued', 'needsYou']).not.toContain(states()[0]);
     });
   });
 });
