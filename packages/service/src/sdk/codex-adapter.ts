@@ -412,6 +412,8 @@ export class CodexSession implements AgentSession {
       runtimeVersion: this.record.runtimeVersion,
       contextUsage: this.record.contextUsage,
     });
+    // Ended meanwhile: nobody would close it.
+    if (this.closed) return;
     this.taskSource = new CodexTasks(
       this.client,
       () => this.record.threadId!,

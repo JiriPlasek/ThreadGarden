@@ -250,6 +250,23 @@ describe('the end of a Codex chat', () => {
     await vi.waitFor(() => expect(processes[0]!.closed).toBe(true));
   });
 
+  it('looks for no background work once it ended while it was being resumed', async () => {
+    const first = start();
+    await first.supportedModels();
+    first.close();
+    processes[0]!.exit();
+    let resumed!: () => void;
+    answers['thread/resume'] = () =>
+      new Promise((resolve) => (resumed = () => resolve({ thread: { id: NATIVE } })));
+    const session = start({ resume: ID, isThread: true });
+    await vi.waitFor(() => expect(methods(1)).toContain('thread/resume'));
+    session.close();
+    resumed();
+    await session.supportedModels().catch(() => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(methods(1)).not.toContain('thread/backgroundTerminals/list');
+  });
+
   it('closes the process of any other chat at once', async () => {
     const session = start();
     await session.supportedModels();
