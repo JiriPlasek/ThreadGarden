@@ -1,0 +1,453 @@
+import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { ThreadRow } from '../../src/coordinator/store.js';
+import { Worktrees, type Origin } from '../../src/coordinator/worktrees.js';
+import { createGitRunner, GitError, type GitRunner } from '../../src/files/git.js';
+import { Vcs } from '../../src/vcs/repo.js';
+import { commitFiles, hasGit, head, hook, makeRepo, put, sh, tmpProject } from '../vcs/helpers.js';
+
+const setup = (files: Record<string, string> = { 'a.txt': 'one\ntwo\n' }, vcs = new Vcs()) => {
+  const repo = makeRepo(files);
+  const root = path.join(tmpProject('tg-trees-'), 'worktrees');
+  return { repo, root, trees: new Worktrees({ vcs, root }) };
+};
+
+/** A new worktree for `title`, and the row a coordinator would store for it. */
+const made = async (
+  trees: Worktrees,
+  repo: string,
+  title = 'Work',
+): Promise<{ o: Origin; row: ThreadRow; dir: string }> => {
+  const o = await trees.origin(repo);
+  const t = await trees.create(o, title);
+  const row = { repo: o.repo, base: o.base, ...t } as ThreadRow;
+  return { o, row, dir: t.dir };
+};
+
+const branches = (repo: string): string[] =>
+  sh(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n').filter(Boolean);
+
+const worktreeCount = (repo: string): number =>
+  sh(repo, 'worktree', 'list', '--porcelain')
+    .split('\n')
+    .filter((l) => l.startsWith('worktree ')).length;
+
+/** git as the service runs it, with `around` in the way. */
+const vcsWith = (around: (args: string[], run: () => Promise<Buffer>) => Promise<Buffer>): Vcs => {
+  const real = createGitRunner({ baseArgs: ['-c', 'safe.directory='] });
+  const run: GitRunner = (args, cwd, opts) => around(args, () => real(args, cwd, opts));
+  return new Vcs({ run });
+};
+
+describe.skipIf(!hasGit)('origin', () => {
+  it('names the repository, the subfolder, the commit and uncommitted work', async () => {
+    const { repo, trees } = setup({ 'sub/a.txt': 'a\n' });
+    const sub = path.join(repo, 'sub');
+    expect(await trees.origin(sub)).toEqual({
+      repo,
+      prefix: 'sub',
+      base: head(repo),
+      dirty: false,
+      copies: [],
+    });
+    put(repo, 'new.txt', 'x\n');
+    expect((await trees.origin(sub)).dirty).toBe(true);
+  });
+
+  it('needs a repository with a commit', async () => {
+    const { trees } = setup();
+    const refusal = {
+      code: 'THREADS_NO_GIT',
+      message: 'Threads need a git repository with at least one commit.',
+    };
+    await expect(trees.origin(tmpProject())).rejects.toMatchObject(refusal);
+    await expect(trees.origin(makeRepo())).rejects.toMatchObject(refusal);
+  });
+});
+
+describe.skipIf(!hasGit)('create', () => {
+  it('names a taken branch with a number', async () => {
+    const { repo, trees } = setup();
+    const o = await trees.origin(repo);
+    expect((await trees.create(o, 'Fix: the Add!')).branch).toBe('threads/fix-the-add');
+    expect((await trees.create(o, 'Fix: the Add!')).branch).toBe('threads/fix-the-add-2');
+  });
+
+  it('numbers past a folder another repository took', async () => {
+    const { repo, trees, root } = setup();
+    await made(trees, repo);
+    const other = await made(trees, makeRepo({ 'b.txt': 'b\n' }));
+    expect(other.dir).toBe(path.join(root, 'work-2'));
+    expect(other.row.branch).toBe('threads/work-2');
+  });
+
+  it.each([
+    ['--upload-pack=touch x', 'upload-pack-touch-x'],
+    ['../../outside', 'outside'],
+    ['ěšč !!', 'thread'],
+    ['CON', 'thread'],
+    [`${'a'.repeat(39)} bcd`, 'a'.repeat(39)],
+  ])('makes a safe name of %j', async (title, name) => {
+    const { repo, trees, root } = setup();
+    const t = await trees.create(await trees.origin(repo), title);
+    expect(t).toEqual({
+      branch: `threads/${name}`,
+      dir: path.join(root, name),
+      cwd: path.join(root, name),
+    });
+  });
+
+  it('starts at the base in the same subfolder, tracked or not', async () => {
+    const { repo, trees } = setup({ 'sub/a.txt': 'a\n' });
+    const o = await trees.origin(path.join(repo, 'sub'));
+    commitFiles(repo, { 'later.txt': 'x\n' });
+    const t = await trees.create(o, 'Sub');
+    expect(t.cwd).toBe(path.join(t.dir, 'sub'));
+    expect(head(t.dir)).toBe(o.base);
+    put(repo, 'fresh/x.txt', 'x\n');
+    const fresh = await trees.create(await trees.origin(path.join(repo, 'fresh')), 'Fresh');
+    expect(existsSync(fresh.cwd)).toBe(true);
+  });
+
+  it('copies the ignored local files and .worktreeinclude matches', async () => {
+    const { repo, trees } = setup({
+      '.gitignore': 'CLAUDE.local.md\n.claude/settings.local.json\n*.env\nsecrets/\n',
+    });
+    put(repo, 'tracked.env', 'committed\n');
+    sh(repo, 'add', '-f', 'tracked.env');
+    sh(repo, 'commit', '-q', '-m', 'Tracked');
+    put(repo, 'CLAUDE.local.md', 'local\n');
+    put(repo, '.claude/settings.local.json', '{}\n');
+    put(repo, '.worktreeinclude', '*.env\nsecrets/\nplain.txt\n');
+    put(repo, 'app.env', 'A=1\n');
+    put(repo, 'secrets/key', 'k\n');
+    put(repo, 'plain.txt', 'not ignored\n');
+    put(repo, 'tracked.env', 'edited\n');
+    const o = await trees.origin(repo);
+    expect([...o.copies].sort()).toEqual([
+      '.claude/settings.local.json',
+      'CLAUDE.local.md',
+      'app.env',
+      'secrets/key',
+    ]);
+    const t = await trees.create(o, 'Copy');
+    expect(readFileSync(path.join(t.dir, 'CLAUDE.local.md'), 'utf8')).toBe('local\n');
+    expect(readFileSync(path.join(t.dir, 'secrets', 'key'), 'utf8')).toBe('k\n');
+    expect(readFileSync(path.join(t.dir, 'tracked.env'), 'utf8')).toBe('committed\n');
+    expect(existsSync(path.join(t.dir, 'plain.txt'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('copies no symlink and nothing under one', async () => {
+    const { repo, trees } = setup({ '.gitignore': '*.env\nlinked\n' });
+    const away = tmpProject();
+    put(away, 'x.env', 'secret\n');
+    symlinkSync(path.join(away, 'x.env'), path.join(repo, 'link.env'));
+    symlinkSync(away, path.join(repo, 'linked'));
+    put(repo, '.worktreeinclude', '*.env\nlinked\n');
+    const o = await trees.origin(repo);
+    expect(o.copies).toEqual([]);
+    // The folder was swapped for a link after the plan listed the file.
+    const t = await trees.create({ ...o, copies: ['link.env', 'linked/x.env'] }, 'Links');
+    expect(existsSync(path.join(t.dir, 'link.env'))).toBe(false);
+    expect(existsSync(path.join(t.dir, 'linked'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('writes no copy through a link of the base', async () => {
+    const { repo, trees } = setup({ 'a.txt': 'a\n' });
+    const away = tmpProject();
+    symlinkSync(away, path.join(repo, 'cfg'));
+    commitFiles(repo, { '.gitignore': '*.env\n' });
+    const o = await trees.origin(repo);
+    rmSync(path.join(repo, 'cfg'));
+    put(repo, 'cfg/x.env', 'secret\n');
+    await trees.create({ ...o, copies: ['cfg/x.env'] }, 'Through');
+    expect(existsSync(path.join(away, 'x.env'))).toBe(false);
+  });
+
+  it('keeps no copy the worktree would not ignore', async () => {
+    const { repo, trees } = setup();
+    // Ignored only by a .gitignore that is not committed: the thread would commit it.
+    put(repo, '.gitignore', 'CLAUDE.local.md\n');
+    put(repo, 'CLAUDE.local.md', 'private\n');
+    const o = await trees.origin(repo);
+    expect(o.copies).toEqual(['CLAUDE.local.md']);
+    const t = await trees.create(o, 'Unignored');
+    expect(existsSync(path.join(t.dir, 'CLAUDE.local.md'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'leaves nothing behind when a copy fails',
+    async () => {
+      const { repo, trees, root } = setup({ '.gitignore': 'CLAUDE.local.md\n' });
+      chmodSync(put(repo, 'CLAUDE.local.md', 'x\n'), 0o000);
+      await expect(trees.create(await trees.origin(repo), 'Fail')).rejects.toThrow();
+      expect(branches(repo)).toEqual(['main']);
+      expect(worktreeCount(repo)).toBe(1);
+      expect(existsSync(path.join(root, 'fail'))).toBe(false);
+    },
+  );
+
+  it('leaves nothing behind when git fails after making the worktree', async () => {
+    const { repo, trees, root } = setup();
+    hook(repo, 'post-checkout', 'exit 1');
+    await expect(trees.create(await trees.origin(repo), 'Fail')).rejects.toMatchObject({
+      code: 'GIT_FAILED',
+    });
+    expect(branches(repo)).toEqual(['main']);
+    expect(worktreeCount(repo)).toBe(1);
+    expect(existsSync(path.join(root, 'fail'))).toBe(false);
+  });
+});
+
+describe.skipIf(!hasGit)('changes, files and diff', () => {
+  const worked = async () => {
+    const s = setup();
+    const { dir, o } = await made(s.trees, s.repo);
+    commitFiles(dir, { 'b.txt': '1\n2\n' });
+    put(dir, 'a.txt', 'one\nTWO\n');
+    put(dir, 'new.txt', 'x\ny\nz\n');
+    return { ...s, dir, base: o.base };
+  };
+
+  it('counts committed, uncommitted and untracked lines together', async () => {
+    const { trees, dir, base } = await worked();
+    const index = sh(dir, 'status', '--porcelain');
+    expect(await trees.changes(dir, base)).toEqual({
+      files: 3,
+      added: 6,
+      removed: 1,
+      uncommitted: true,
+    });
+    expect(await trees.files(dir, base)).toEqual([
+      { path: 'a.txt', added: 1, removed: 1 },
+      { path: 'b.txt', added: 2, removed: 0 },
+      { path: 'new.txt', added: 3, removed: 0 },
+    ]);
+    // The worktree's own index is left alone.
+    expect(sh(dir, 'status', '--porcelain')).toBe(index);
+  });
+
+  it('counts no lines for a binary file', async () => {
+    const { repo, trees } = setup();
+    const { dir, o } = await made(trees, repo);
+    put(dir, 'blob.bin', Buffer.from([0, 1, 10, 10]));
+    expect(await trees.files(dir, o.base)).toEqual([{ path: 'blob.bin', added: 0, removed: 0 }]);
+  });
+
+  it('shows one file, untracked ones too', async () => {
+    const { trees, dir, base } = await worked();
+    expect(await trees.diff(dir, base, 'a.txt')).toContain('-two\n+TWO\n');
+    const added = await trees.diff(dir, base, 'new.txt');
+    expect(added).toContain('+x\n+y\n+z\n');
+    expect(added).not.toContain('a.txt');
+  });
+
+  it('takes the path literally and stays in the worktree', async () => {
+    const { trees, dir, base } = await worked();
+    expect(await trees.diff(dir, base, '*.txt')).toBe('');
+    for (const bad of ['../a.txt', '/etc/passwd', ':(top)a.txt', '.', '']) {
+      await expect(trees.diff(dir, base, bad)).rejects.toMatchObject({
+        code: 'OUTSIDE_PROJECT',
+      });
+    }
+  });
+
+  it('refuses a folder that is not one of its worktrees', async () => {
+    const { repo, trees, root } = setup();
+    const { o } = await made(trees, repo);
+    await expect(trees.changes(repo, o.base)).rejects.toMatchObject({ code: 'OUTSIDE_PROJECT' });
+    await expect(trees.changes(root, o.base)).rejects.toMatchObject({ code: 'OUTSIDE_PROJECT' });
+  });
+});
+
+describe.skipIf(!hasGit)('commit', () => {
+  it('takes changed and untracked files and runs no hook', async () => {
+    const { repo, trees } = setup();
+    const { dir, o } = await made(trees, repo);
+    for (const name of ['pre-commit', 'commit-msg', 'post-commit', 'post-index-change']) {
+      hook(repo, name, `echo ran >> "${path.join(repo, 'ran')}"\nexit 1`);
+    }
+    put(dir, 'a.txt', 'changed\n');
+    put(dir, 'new.txt', 'x\n');
+    await trees.changes(dir, o.base);
+    expect(await trees.commit(dir, 'threads/work', '-m is only text')).toBe(true);
+    expect(existsSync(path.join(repo, 'ran'))).toBe(false);
+    expect(sh(dir, 'status', '--porcelain')).toBe('');
+    expect(sh(dir, 'log', '-1', '--format=%s').trim()).toBe('-m is only text');
+    expect(await trees.commit(dir, 'threads/work', 'Again')).toBe(false);
+  });
+
+  it('refuses on another branch', async () => {
+    const { repo, trees } = setup();
+    const { dir, o } = await made(trees, repo);
+    sh(dir, 'switch', '-q', '-c', 'elsewhere');
+    put(dir, 'new.txt', 'x\n');
+    await expect(trees.commit(dir, 'threads/work', 'No')).rejects.toMatchObject({
+      code: 'GIT_FAILED',
+    });
+    expect(head(dir)).toBe(o.base);
+  });
+
+  it('refuses a folder outside its root', async () => {
+    const { repo, trees } = setup();
+    put(repo, 'new.txt', 'x\n');
+    await expect(trees.commit(repo, 'main', 'No')).rejects.toMatchObject({
+      code: 'OUTSIDE_PROJECT',
+    });
+  });
+});
+
+describe.skipIf(!hasGit)('remove', () => {
+  const removed = { worktree: 'removed', branchKept: false };
+  const kept = { worktree: 'present', branchKept: true };
+  const branchOnly = { worktree: 'removed', branchKept: true };
+
+  it('keeps a worktree with uncommitted work', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    put(row.dir, 'new.txt', 'x\n');
+    expect(await trees.remove(row, 'main')).toEqual(kept);
+    expect(existsSync(path.join(row.dir, 'new.txt'))).toBe(true);
+  });
+
+  it('keeps untracked work that the user has git hide', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    sh(repo, 'config', 'status.showUntrackedFiles', 'no');
+    put(row.dir, 'new.txt', 'x\n');
+    expect(await trees.remove(row, 'main')).toEqual(kept);
+    expect(existsSync(path.join(row.dir, 'new.txt'))).toBe(true);
+  });
+
+  it('removes a worktree with nothing of its own, ignored files and all', async () => {
+    const { repo, trees } = setup({ '.gitignore': '*.log\n' });
+    const { row } = await made(trees, repo);
+    put(row.dir, 'x.log', 'x\n');
+    expect(await trees.remove(row, 'main')).toEqual(removed);
+    expect(existsSync(row.dir)).toBe(false);
+    expect(branches(repo)).toEqual(['main']);
+  });
+
+  it('removes a clean worktree but keeps an unmerged branch', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    commitFiles(row.dir, { 'c.txt': 'c\n' });
+    expect(await trees.remove(row, 'main')).toEqual(branchOnly);
+    expect(branches(repo)).toContain('threads/work');
+  });
+
+  it('deletes a merged branch', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    commitFiles(row.dir, { 'c.txt': 'c\n' });
+    expect(await trees.merged(row.repo, row.branch, 'main')).toBe(false);
+    sh(repo, 'merge', '-q', '--no-ff', '-m', 'Merge', row.branch);
+    expect(await trees.merged(row.repo, row.branch, 'main')).toBe(true);
+    expect(await trees.remove(row, 'main')).toEqual(removed);
+    expect(branches(repo)).toEqual(['main']);
+  });
+
+  it('keeps a branch that gets a commit while it is being deleted', async () => {
+    let late = '';
+    const vcs = vcsWith((args, run) => {
+      if (args.includes('update-ref')) {
+        const tree = sh(late, 'rev-parse', 'main^{tree}').trim();
+        const commit = sh(late, 'commit-tree', tree, '-p', 'main', '-m', 'Late').trim();
+        sh(late, 'update-ref', 'refs/heads/threads/work', commit);
+      }
+      return run();
+    });
+    const { repo, trees } = setup(undefined, vcs);
+    late = repo;
+    const { row } = await made(trees, repo);
+    expect(await trees.remove(row, 'main')).toEqual(branchOnly);
+    expect(sh(repo, 'log', '-1', '--format=%s', row.branch).trim()).toBe('Late');
+  });
+
+  it.each(['merge-base', 'for-each-ref'])('keeps the branch when %s fails', async (command) => {
+    let broken = false;
+    const vcs = vcsWith((args, run) =>
+      broken && args.includes(command)
+        ? Promise.reject(new GitError('no', 128, 'fatal: no', 'exit'))
+        : run(),
+    );
+    const { repo, trees } = setup(undefined, vcs);
+    const { row } = await made(trees, repo);
+    broken = true;
+    expect(await trees.remove(row, 'main')).toEqual(branchOnly);
+    expect(branches(repo)).toContain('threads/work');
+  });
+
+  it('keeps the worktree when status fails', async () => {
+    const vcs = vcsWith((args, run) =>
+      args.includes('status')
+        ? Promise.reject(new GitError('no', 128, 'fatal: no', 'exit'))
+        : run(),
+    );
+    const { repo, trees } = setup(undefined, vcs);
+    const o: Origin = { repo, prefix: '', base: head(repo), dirty: false, copies: [] };
+    const t = await trees.create(o, 'Work');
+    const row = { repo, base: o.base, ...t } as ThreadRow;
+    expect(await trees.remove(row, 'main')).toEqual(kept);
+  });
+
+  it('keeps a worktree on a detached commit', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    sh(row.dir, 'switch', '-q', '--detach');
+    commitFiles(row.dir, { 'c.txt': 'c\n' });
+    expect(await trees.remove(row, 'main')).toEqual(kept);
+  });
+
+  it('keeps a branch checked out elsewhere, or merged only into itself', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    commitFiles(row.dir, { 'c.txt': 'c\n' });
+    expect(await trees.remove(row, row.branch)).toEqual(branchOnly);
+    const second = await made(trees, repo, 'Second');
+    sh(second.dir, 'switch', '-q', '-c', 'other');
+    sh(repo, 'switch', '-q', second.row.branch);
+    expect(await trees.remove(second.row, 'main')).toEqual(branchOnly);
+  });
+
+  it('forgets only its own entry when the folder is gone', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    const other = await made(trees, repo, 'Other');
+    rmSync(row.dir, { recursive: true });
+    rmSync(other.dir, { recursive: true });
+    expect(await trees.remove(row, 'main')).toEqual(removed);
+    expect(worktreeCount(repo)).toBe(2);
+    expect(branches(repo)).toEqual(['main', 'threads/other']);
+  });
+
+  it('keeps the branch of a gone folder that has commits', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    commitFiles(row.dir, { 'c.txt': 'c\n' });
+    rmSync(row.dir, { recursive: true });
+    expect(await trees.remove(row, 'main')).toEqual(branchOnly);
+  });
+
+  it('keeps the entry of a gone folder that alone holds its commits', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    sh(row.dir, 'switch', '-q', '--detach');
+    commitFiles(row.dir, { 'c.txt': 'c\n' });
+    rmSync(row.dir, { recursive: true });
+    await trees.remove(row, 'main');
+    expect(worktreeCount(repo)).toBe(2);
+  });
+
+  it('refuses a folder outside its root', async () => {
+    const { repo, trees } = setup();
+    const { row } = await made(trees, repo);
+    const outside = path.join(tmpProject(), 'w');
+    sh(repo, 'worktree', 'add', '-q', '-b', 'mine', outside);
+    await expect(trees.remove({ ...row, dir: outside }, 'main')).rejects.toMatchObject({
+      code: 'OUTSIDE_PROJECT',
+    });
+    expect(existsSync(outside)).toBe(true);
+  });
+});

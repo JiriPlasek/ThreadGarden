@@ -32,7 +32,7 @@ const SNIFF_BYTES = 8000;
 const NO_NEWLINE = '\\ No newline at end of file';
 
 /** Every `git diff` here: unified, 3 lines, plain prefixes, no colours, tools or summaries. */
-const DIFF = [
+export const DIFF = [
   '-c',
   'diff.suppressBlankEmpty=false',
   'diff',
