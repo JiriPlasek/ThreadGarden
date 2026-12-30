@@ -189,14 +189,27 @@ describe.skipIf(!hasGit)('create', () => {
   );
 
   it('leaves nothing behind when git fails after making the worktree', async () => {
-    const { repo, trees, root } = setup();
-    hook(repo, 'post-checkout', 'exit 1');
+    const vcs = vcsWith(async (args, run) => {
+      const out = await run();
+      if (args.includes('add')) throw new GitError('no', 1, 'error: no', 'exit');
+      return out;
+    });
+    const { repo, trees, root } = setup(undefined, vcs);
     await expect(trees.create(await trees.origin(repo), 'Fail')).rejects.toMatchObject({
       code: 'GIT_FAILED',
     });
     expect(branches(repo)).toEqual(['main']);
     expect(worktreeCount(repo)).toBe(1);
     expect(existsSync(path.join(root, 'fail'))).toBe(false);
+  });
+
+  it('runs no hook', async () => {
+    const { repo, trees } = setup();
+    for (const name of ['post-checkout', 'post-index-change', 'reference-transaction']) {
+      hook(repo, name, `echo ran >> "${path.join(repo, 'ran')}"`);
+    }
+    await trees.create(await trees.origin(repo), 'Quiet');
+    expect(existsSync(path.join(repo, 'ran'))).toBe(false);
   });
 });
 
@@ -276,6 +289,27 @@ describe.skipIf(!hasGit)('commit', () => {
     expect(sh(dir, 'status', '--porcelain')).toBe('');
     expect(sh(dir, 'log', '-1', '--format=%s').trim()).toBe('-m is only text');
     expect(await trees.commit(dir, 'threads/work', 'Again')).toBe(false);
+  });
+
+  it('refuses while a merge is unfinished, and changes nothing', async () => {
+    const { repo, trees } = setup();
+    const { dir } = await made(trees, repo);
+    commitFiles(repo, { 'a.txt': 'theirs\n' });
+    commitFiles(dir, { 'a.txt': 'ours\n' });
+    expect(() => sh(dir, 'merge', '-q', 'main')).toThrow();
+    put(dir, 'new.txt', 'x\n');
+    const state = () => [
+      head(dir),
+      sh(dir, 'ls-files', '-s'),
+      sh(dir, 'status', '--porcelain'),
+      readFileSync(path.join(dir, 'a.txt'), 'utf8'),
+    ];
+    const before = state();
+    await expect(trees.commit(dir, 'threads/work', 'No')).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This thread has an unfinished merge. Ask it to finish the merge first.',
+    });
+    expect(state()).toEqual(before);
   });
 
   it('refuses on another branch', async () => {

@@ -283,9 +283,12 @@ export class Worktrees {
       return await repo.write(async () => {
         const { branch, dir } = await this.claim(repo, root, slugOf(title));
         try {
-          await repo.git(['worktree', 'add', '--no-track', '-b', branch, dir, o.base], {
-            kind: 'commit',
-          });
+          await repo.git(
+            [...NO_HOOKS, 'worktree', 'add', '--no-track', '-b', branch, dir, o.base],
+            {
+              kind: 'commit',
+            },
+          );
           await copyInto(repo.top, await this.vcs.open(dir), o.copies);
           const sub = o.prefix.split('/').filter((s) => s !== '');
           if (!(await makeDirs(dir, sub))) {
@@ -295,7 +298,9 @@ export class Worktrees {
         } catch (err) {
           // Only what was made just now: nothing has worked in it.
           await rm(dir, { recursive: true, force: true }).catch(() => {});
-          await repo.git(['worktree', 'remove', '--force', dir], { kind: 'hooks' }).catch(() => {});
+          await repo
+            .git([...NO_HOOKS, 'worktree', 'remove', '--force', dir], { kind: 'hooks' })
+            .catch(() => {});
           await repo
             .git([...NO_HOOKS, 'update-ref', '-d', `refs/heads/${branch}`, o.base], {
               kind: 'hooks',
@@ -362,6 +367,13 @@ export class Worktrees {
         const on = await tree.text(['symbolic-ref', '-q', 'HEAD']).catch(() => '');
         if (on.trim() !== `refs/heads/${branch}`) {
           throw new ServiceError(GIT_ERRORS.failed, `The thread's folder is not on ${branch}.`);
+        }
+        // `add -A` would take a conflict's markers for its resolution.
+        if ((await tree.text(['ls-files', '-u'])) !== '') {
+          throw new ServiceError(
+            GIT_ERRORS.conflict,
+            'This thread has an unfinished merge. Ask it to finish the merge first.',
+          );
         }
         await tree.git([...NO_HOOKS, 'add', '-A'], { kind: 'hooks' });
         if (await tree.ok(['diff', '--cached', '--quiet'])) return false;
