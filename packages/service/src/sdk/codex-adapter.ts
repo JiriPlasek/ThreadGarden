@@ -149,12 +149,15 @@ export type CodexTiming = {
   unreadSteerMs: number;
   /** For Codex to end what a thread left running, before its process is closed. */
   cleanMs: number;
+  /** For a chat's old process to go, before the chat is resumed. */
+  leaveMs: number;
 };
 export const CODEX_TIMING: CodexTiming = {
   compactStartMs: 15_000,
   stopCompactMs: 2_000,
   unreadSteerMs: 1_500,
   cleanMs: 1_000,
+  leaveMs: 5_000,
 };
 
 /** The text of a message's content: a string, or its text blocks. */
@@ -296,6 +299,8 @@ export class CodexSession implements AgentSession {
     private readonly store: CodexStore,
     connect: ConnectCodex,
     private readonly timing: CodexTiming = CODEX_TIMING,
+    /** The chat's processes before this one are gone. */
+    private readonly before: Promise<void> = Promise.resolve(),
   ) {
     if (!record.preservePermissions) codexPermissions(record.permissionMode);
     this.client = connect(
@@ -331,6 +336,8 @@ export class CodexSession implements AgentSession {
         ? [THREAD_INSTRUCTIONS]
         : []),
     ].join('\n\n');
+    // Codex refuses a thread its old process still writes ("already has an active writer").
+    if (!starting) await atMost(this.before, this.timing.leaveMs);
     const result = await this.client.request(
       this.record.threadId ? 'thread/resume' : 'thread/start',
       {
@@ -2069,6 +2076,8 @@ export class CodexAdapter {
     this.store = new CodexStore(dir);
     this.history = new CodexHistory(this.store, env, connect, shared);
   }
+  /** The newest process of each chat, until it is gone. */
+  private readonly processes = new Map<string, Promise<void>>();
   /** Waits on Codex for the sessions started from now on. */
   timing: CodexTiming = CODEX_TIMING;
   start(options: StartOptions): CodexSession {
@@ -2091,13 +2100,19 @@ export class CodexAdapter {
     }
     record.home ??= options.env.CODEX_HOME || path.join(os.homedir(), '.codex');
     this.store.save(record);
-    return new CodexSession(
+    const session = new CodexSession(
       { ...options, env: { ...options.env, CODEX_HOME: record.home } },
       record,
       this.store,
       this.connect,
       this.timing,
+      this.processes.get(id),
     );
+    const gone = Promise.all([this.processes.get(id), session.exited()]).then(() => {
+      if (this.processes.get(id) === gone) this.processes.delete(id);
+    });
+    this.processes.set(id, gone);
+    return session;
   }
   oneShot(options: OneShotOptions, modelProvider?: string): Promise<string> {
     return codexOneShot(options, this.connect, modelProvider, readCodexModels);

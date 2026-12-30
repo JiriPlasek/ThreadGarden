@@ -233,4 +233,40 @@ describe('the end of a Codex chat', () => {
     expect(processes[0]!.closed).toBe(true);
     expect(methods(0)).not.toContain('thread/backgroundTerminals/clean');
   });
+
+  it('resumes the chat only once its old process is gone', async () => {
+    const session = start();
+    await session.supportedModels();
+    session.close();
+    start({ resume: ID });
+    await vi.waitFor(() => expect(methods(1)).toContain('initialize'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(methods(1)).not.toContain('thread/resume');
+    processes[0]!.exit();
+    await vi.waitFor(() => expect(methods(1)).toContain('thread/resume'));
+  });
+
+  it('resumes it all the same after five seconds', async () => {
+    const session = start();
+    await session.supportedModels();
+    session.close();
+    vi.useFakeTimers();
+    start({ resume: ID });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(methods(1)).not.toContain('thread/resume');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(methods(1)).toContain('thread/resume');
+  });
+
+  it('holds up no other chat, and none whose process is gone', async () => {
+    const session = start();
+    await session.supportedModels();
+    session.close();
+    start({ sessionId: OTHER });
+    await vi.waitFor(() => expect(methods(1)).toContain('thread/start'));
+    processes[0]!.exit();
+    await new Promise((resolve) => setImmediate(resolve));
+    start({ resume: ID });
+    await vi.waitFor(() => expect(methods(2)).toContain('thread/resume'));
+  });
 });
