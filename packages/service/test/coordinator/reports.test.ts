@@ -1206,29 +1206,24 @@ describe('the check behind list', () => {
   });
 });
 
-describe('a message of the owner that was refused after all', () => {
-  it('leaves the coordinator held, as it was', async () => {
-    c.ownerStopped('lead');
-    const undo = c.ownerWrote('lead');
-    expect(store.held('lead')).toBe(false);
-    undo();
+describe('autoResumed', () => {
+  it('makes the next turn of a thread at rest the coordinator’s, and only that', async () => {
+    await end(ids[0]!, false);
+    await end('lead');
+    c.autoResumed(ids[0]!);
+    status(ids[0]!, 'working');
+    expect(row(0)).toMatchObject({ state: 'working', turnBy: 'coordinator' });
     await end(ids[0]!);
-    expect(toLead()).toEqual([]);
+    expect(toLead()).toHaveLength(2);
+    write(ids[0]!);
+    expect(row(0).turnBy).toBe('owner');
   });
 
-  it('holds no coordinator that was not held', () => {
-    c.ownerWrote('lead')();
-    expect(store.held('lead')).toBe(false);
-  });
-
-  it('leaves a thread stopped by the owner, with the messages it had left', async () => {
-    await c.message('lead', ids[0]!, 'One.');
-    c.ownerStopped(ids[0]!);
-    c.ownerWrote(ids[0]!)();
-    expect(row(0)).toMatchObject({ ownerStopped: true, messagesLeft: 4 });
-    // Its stopped turn runs on: what it tells is still not a new one.
-    c.statusChanged(ids[0]!, 'needsYou');
-    expect(states()[0]).toBe('stopped');
+  it('gives way to a message of the owner', async () => {
+    await end(ids[0]!, false);
+    c.autoResumed(ids[0]!);
+    write(ids[0]!);
+    expect(row(0).turnBy).toBe('owner');
   });
 });
 
@@ -1267,6 +1262,31 @@ describe('returned', () => {
     await end('lead');
     expect(toLead()).toHaveLength(2);
     expect(toLead()[1]).toBe(toLead()[0]);
+  });
+
+  it('waits for a turn that ends well before it brings them again', async () => {
+    await end(ids[0]!);
+    c.returned('lead');
+    await end('lead', false);
+    status('lead', 'idle');
+    await end(ids[1]!);
+    expect(toLead()).toHaveLength(1);
+    status('lead', 'working');
+    await end('lead');
+    expect(toLead()).toHaveLength(2);
+    expect(toLead()[1]).toContain('> Thread: First');
+    expect(toLead()[1]).toContain('> Thread: Second');
+  });
+
+  it('keeps them also when the message comes back before the send is told', async () => {
+    chats.beforeAccept = () => c.returned('lead');
+    await end(ids[0]!);
+    chats.beforeAccept = () => {};
+    expect(waiting()).toHaveLength(1);
+    write('lead');
+    await end('lead');
+    expect(toLead()).toHaveLength(2);
+    expect(waiting()).toEqual([]);
   });
 });
 

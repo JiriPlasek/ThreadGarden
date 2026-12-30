@@ -81,6 +81,8 @@ export class Coordinator {
   private readonly starts = new Map<string, Promise<unknown>>();
   /** Plans that have no rows yet, for `stopAll`. */
   private readonly unstored = new Set<{ coordinatorId: string; stopped: boolean }>();
+  /** Chats auto-resume continued, until they tell of that turn. */
+  private readonly continued = new Set<string>();
   /** Threads whose `chats.create` has not settled. */
   private readonly creating = new Set<string>();
   /** Stopped threads whose turn may still run: what it tells is not a new turn. */
@@ -246,6 +248,7 @@ export class Coordinator {
    */
   statusChanged(sessionId: string, status: ChatStatus): void {
     const row = this.deps.store.get(sessionId);
+    const isContinued = isRunning(status) && this.continued.delete(sessionId);
     if (!row) {
       if (status === 'idle') void this.deliveries.idle(sessionId);
       return;
@@ -265,7 +268,8 @@ export class Coordinator {
     if (!isNext && row.state === status) return;
     try {
       // With a message on its way the turn before ended first, and this one is that message's.
-      const turnBy = this.messages.isSending(sessionId) ? 'coordinator' : 'owner';
+      const isCoordinators = isContinued || this.messages.isSending(sessionId);
+      const turnBy = isCoordinators ? 'coordinator' : 'owner';
       this.set(row, isNext ? { state: status, turnBy, error: null } : { state: status });
       // Not before it is stored: the next status then still tells of the new turn.
       this.unstoredStops.delete(sessionId);
@@ -283,7 +287,10 @@ export class Coordinator {
    */
   async turnEnded(sessionId: string, ok: boolean): Promise<void> {
     const row = this.deps.store.get(sessionId);
-    if (!row) return this.deliveries.deliver(sessionId);
+    if (!row) {
+      if (ok) this.deliveries.resume(sessionId);
+      return this.deliveries.deliver(sessionId);
+    }
     // One with a message on its way, or still being made, is interrupted after that.
     if (!this.isStarting(sessionId)) this.stopping.delete(sessionId);
     if (!isRunning(row.state)) return;
@@ -332,15 +339,15 @@ export class Coordinator {
   }
 
   /**
-   * The owner wrote in a chat, told before its turn begins. In a coordinator
-   * that ends a hold; the reports that wait go out after that turn. A turn of
-   * the coordinator that runs in a thread stays its own. Gives what to call when
-   * the message was refused after all: a stop or hold it lifted is back then.
+   * The owner wrote in a chat: told once it took the message, and before what it
+   * tells of the turn. In a coordinator that ends a hold; the reports that wait
+   * go out after that turn. A turn of the coordinator that runs in a thread
+   * stays its own.
    */
-  ownerWrote(sessionId: string): () => void {
+  ownerWrote(sessionId: string): void {
     const { store } = this.deps;
-    const row = store.get(sessionId);
-    if (row) {
+    this.continued.delete(sessionId);
+    if (store.get(sessionId)) {
       this.attempt(`storing that the owner wrote in thread ${sessionId}`, () =>
         store.update(sessionId, {
           messagesLeft: THREAD_MESSAGES_MAX,
@@ -348,22 +355,12 @@ export class Coordinator {
         }),
       );
       // What the chat tells from here on is of the owner's turn.
-      const wasStopping = this.stopping.delete(sessionId);
-      const unstoredStop = this.unstoredStops.get(sessionId);
+      this.stopping.delete(sessionId);
       this.unstoredStops.delete(sessionId);
-      return () => {
-        const { messagesLeft, ownerStopped } = row;
-        this.attempt(`storing that thread ${sessionId} got no message`, () =>
-          store.update(sessionId, { messagesLeft, ownerStopped }),
-        );
-        if (unstoredStop) this.unstoredStops.set(sessionId, unstoredStop);
-        if (!wasStopping) return;
-        this.stopping.add(sessionId);
-        this.stoppedIfIdle(sessionId);
-      };
+      return;
     }
-    const wasHeld = this.held(sessionId);
-    if (wasHeld) {
+    this.deliveries.resume(sessionId);
+    if (this.held(sessionId)) {
       this.unstoredHolds.delete(sessionId);
       this.attempt(`lifting the hold of ${sessionId}`, () => store.setHeld(sessionId, false));
     }
@@ -374,9 +371,14 @@ export class Coordinator {
       );
     }
     if (rows.length > 0) this.fill(sessionId);
-    return () => {
-      if (wasHeld) this.hold(sessionId);
-    };
+  }
+
+  /**
+   * Auto-resume continued a chat, told before what the chat tells of that turn:
+   * a new turn of a thread is the coordinator's then, whose work it goes on with.
+   */
+  autoResumed(sessionId: string): void {
+    this.continued.add(sessionId);
   }
 
   /**
@@ -400,7 +402,10 @@ export class Coordinator {
     for (const id of new Set(this.deps.store.all().map((r) => r.coordinatorId))) this.fill(id);
   }
 
-  /** The last message to a coordinator came back unread: its reports are not lost. */
+  /**
+   * The last message to a coordinator came back unread. Its reports wait until
+   * the owner writes to it, or a turn of it ends well.
+   */
   returned(coordinatorId: string): void {
     this.attempt(`keeping the reports for ${coordinatorId}`, () =>
       this.deliveries.returned(coordinatorId),
@@ -423,6 +428,7 @@ export class Coordinator {
     this.attempt(`forgetting ${sessionId}`, () => store.remove(sessionId));
     this.unstoredHolds.delete(sessionId);
     this.deliveries.forget(sessionId);
+    this.continued.delete(sessionId);
     if (!row) return;
     this.messages.stop(sessionId);
     this.dropEnd(sessionId);

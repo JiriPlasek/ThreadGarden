@@ -51,7 +51,7 @@ export class TurnEvents {
     this.push({ sessionId, ok });
   }
 
-  /** The scheduled sends changed, so a chat may not be continued after all. */
+  /** The scheduled sends or the limits changed, or time passed: a chat may not be continued after all. */
   limitsChanged(): void {
     if (this.limited.size > 0) setImmediate(() => this.checkLimited());
   }
@@ -67,6 +67,14 @@ export class TurnEvents {
   ownerWrites(sessionId: string): void {
     this.flush(sessionId);
     this.last.delete(sessionId);
+  }
+
+  /** The chat was deleted. */
+  forget(sessionId: string): void {
+    this.queue = this.queue.filter((e) => e.sessionId !== sessionId);
+    this.last.delete(sessionId);
+    this.open.delete(sessionId);
+    this.limited.delete(sessionId);
   }
 
   close(): void {

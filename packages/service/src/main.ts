@@ -1211,6 +1211,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       const settleResumes = (): void => {
         try {
           resumesRef.current?.usageChanged();
+          threadsRef.current?.resumesChanged();
         } catch (err) {
           onError(err, 'auto-resume');
         }
@@ -1684,7 +1685,7 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
               if (sessionHost.get(id)?.live || opened.getSession(id)) continue;
               resumesRef.current?.forget(id);
               chatLoops.end(id);
-              threadsRef.current?.coordinator.forget(id);
+              threadsRef.current?.forget(id);
             }
           }
           if (e.event === 'sessions.changed') topics?.changed();
@@ -1902,7 +1903,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
           false,
         handoffs,
         signInProblem,
-        ownerWrote: (id) => threadsRef.current?.ownerWrote(id) ?? (() => {}),
+        ownerWrites: (id) => threadsRef.current?.ownerWrites(id) ?? (() => {}),
+        modeChosen: (id) => threadsRef.current?.modeChosen(id),
         ownerStopped: (id) => threadsRef.current?.ownerStopped(id),
         transferLocks: moveLocks,
         host: sessionHost,
@@ -2001,12 +2003,13 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
         timers: opts.sessionTimers ?? realTimers,
         emit: (e) => {
           broadcastRef.fn(e);
-          if (e.event === 'scheduled.changed') threadsRef.current?.sendsChanged();
+          if (e.event === 'scheduled.changed') threadsRef.current?.resumesChanged();
         },
-        send: async (sessionId, text, images, wanted, byHand) => {
+        send: async (sessionId, text, images, wanted, by) => {
           requireScheduledAgent(sessionId);
-          const own = byHand ? { byOwner: true as const } : {};
+          const own = by === 'hand' ? { byOwner: true as const } : {};
           await chatHandlers.send({ sessionId, text, images, wanted, ...own });
+          if (by === 'auto') threadsRef.current?.autoResumed(sessionId);
           chatLoops.handedOver(sessionId, text);
         },
         auto: () => resumesRef.current,
@@ -2405,6 +2408,8 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
     lastIdleTick = at;
     sweepHolds();
     checkScheduled();
+    // A usage limit's reset that stays unknown is not waited for without end.
+    threads?.resumesChanged();
     checkLoops();
     followAddresses();
     if (resumed && !closing) startFastFollow();

@@ -552,6 +552,8 @@ export class LiveSession {
   private sentDirect?: UserItem;
   /** Messages the service wrote (`UserInput.automatic`). */
   private readonly automatic = new WeakSet<UserItem>();
+  /** The one of them that went straight to the agent, until there is a sign that it was read. */
+  private unread?: UserItem;
   /**
    * This Claude Code reports when it takes up each message (`command_lifecycle`).
    * Without that (an older CLI) queued messages join the transcript at the
@@ -953,6 +955,7 @@ export class LiveSession {
     } else {
       this.userTurnAgents = this.runningAgentIds();
       this.sentDirect = item;
+      this.unread = input.automatic ? item : undefined;
       this.pushItems([item], false);
       this.setStatus('working');
     }
@@ -2162,6 +2165,7 @@ export class LiveSession {
   private noteQueue(m: SDKMessage): void {
     const x: unknown = m;
     if (!isRec(x)) return;
+    this.noteRead(x);
     if (x.type === 'command_lifecycle') {
       this.lifecycleFrames = true;
       const id = str(x.command_uuid);
@@ -2189,6 +2193,26 @@ export class LiveSession {
     if (listed && Array.isArray(x.user_message_uuids)) {
       this.takeUp(x.user_message_uuids.filter((u): u is string => typeof u === 'string'));
     }
+  }
+
+  /**
+   * Whether `unread` was read: Claude Code says so (`command_lifecycle`). A
+   * version without those frames shows it by its turn's output, and any turn's
+   * end counts: better one unread report lost than one acted on twice.
+   */
+  private noteRead(x: Rec): void {
+    const unread = this.unread;
+    if (!unread) return;
+    const isTaken =
+      x.type === 'command_lifecycle'
+        ? x.command_uuid === unread.id && (x.state === 'started' || x.state === 'completed')
+        : x.type === 'result'
+          ? x.startup_failure_reason === undefined
+          : (x.type === 'assistant' || x.type === 'stream_event') &&
+            !this.lifecycleFrames &&
+            !x.parent_tool_use_id &&
+            x.codex_activity_only !== true;
+    if (isTaken) this.unread = undefined;
   }
 
   /**
@@ -2235,6 +2259,7 @@ export class LiveSession {
   private cancelQueued(id: string): void {
     const direct = this.sentDirect?.id === id ? this.sentDirect : undefined;
     if (direct) this.sentDirect = undefined;
+    if (this.unread?.id === id) this.unread = undefined; // given back below
     const message = this.waiting.get(id) ?? direct;
     if (!message) return;
     this.dropQueued(id);
@@ -2254,8 +2279,10 @@ export class LiveSession {
   private abandonQueued(): void {
     this.holding = false;
     this.heldOpen.clear();
-    if (this.waiting.size === 0) return;
-    const messages = [...this.waiting.values()];
+    // The user's own stays in the chat, where they see that nothing answered it.
+    const messages = [...(this.unread ? [this.unread] : []), ...this.waiting.values()];
+    this.unread = undefined;
+    if (messages.length === 0) return;
     this.waiting.clear();
     this.publishStatus();
     this.giveBack(messages);

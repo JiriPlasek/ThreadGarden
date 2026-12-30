@@ -7,6 +7,15 @@ import type { Chats } from './coordinator.js';
 import { reportsMessage } from './report.js';
 import type { PendingReport, ThreadStore } from './store.js';
 
+type Delivery = {
+  /** Its message is out. */
+  sending: boolean;
+  /** Look again after it. */
+  again: boolean;
+  /** Its message came back before `send` was done. */
+  cameBack: boolean;
+};
+
 type Deps = {
   store: ThreadStore;
   chats: Pick<Chats, 'send' | 'status'>;
@@ -17,11 +26,16 @@ type Deps = {
 
 export class Deliveries {
   /** The delivery under way to each coordinator: whether its message is out, and to look again after it. */
-  private readonly out = new Map<string, { sending: boolean; again: boolean }>();
+  private readonly out = new Map<string, Delivery>();
   /** Reports that were taken but could not be forgotten: they must not go out twice. */
   private readonly taken = new Set<number>();
   /** What the last message to each coordinator brought, should it come back unread. */
   private readonly brought = new Map<string, PendingReport[]>();
+  /**
+   * Coordinators that gave a message back unread. Sending again at once could go
+   * round for ever with a process that always crashes, so `resume` comes first.
+   */
+  private readonly paused = new Set<string>();
 
   constructor(private readonly deps: Deps) {}
 
@@ -35,7 +49,7 @@ export class Deliveries {
       under.again = true;
       return;
     }
-    const mine = { sending: false, again: false };
+    const mine: Delivery = { sending: false, again: false, cameBack: false };
     this.out.set(coordinatorId, mine);
     do {
       mine.again = false;
@@ -60,6 +74,12 @@ export class Deliveries {
 
   /** The last message came back: the coordinator never read it, so its reports wait again. */
   returned(coordinatorId: string): void {
+    this.paused.add(coordinatorId);
+    const under = this.out.get(coordinatorId);
+    if (under?.sending) {
+      under.cameBack = true; // its reports are still stored
+      return;
+    }
     const reports = this.brought.get(coordinatorId) ?? [];
     this.brought.delete(coordinatorId);
     for (const { sessionId, wake, text } of reports) {
@@ -67,12 +87,19 @@ export class Deliveries {
     }
   }
 
+  /** The owner wrote to the coordinator, or a turn of it ended well: it can read again. */
+  resume(coordinatorId: string): void {
+    this.paused.delete(coordinatorId);
+  }
+
   forget(coordinatorId: string): void {
+    this.paused.delete(coordinatorId);
     this.brought.delete(coordinatorId);
   }
 
-  private async send(coordinatorId: string, mine: { sending: boolean }): Promise<void> {
+  private async send(coordinatorId: string, mine: Delivery): Promise<void> {
     const { store, chats, held } = this.deps;
+    if (this.paused.has(coordinatorId)) return;
     const reports = store.reports(coordinatorId).filter((r) => !this.taken.has(r.id));
     if (!reports.some((r) => r.wake) || held(coordinatorId)) return;
     if (chats.status(coordinatorId) !== 'idle') return;
@@ -85,11 +112,13 @@ export class Deliveries {
       allDone,
     );
     mine.sending = true;
+    mine.cameBack = false;
     try {
       await chats.send(coordinatorId, text, () => !held(coordinatorId));
     } finally {
       mine.sending = false;
     }
+    if (mine.cameBack) return;
     this.brought.set(coordinatorId, reports);
     for (const r of reports) this.taken.add(r.id);
     store.takeReports([...this.taken]);

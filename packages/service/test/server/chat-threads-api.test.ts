@@ -1,12 +1,12 @@
 /** Coordinator threads on the real service wiring, with a fake adapter and real git. */
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import type { ChatItem, ChatThread, ScheduledSend, ThreadPlan } from '@threadgarden/protocol';
 import { LIMIT_RESET_MARGIN_MS } from '@threadgarden/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { callThreadTool, THREADS_OFF } from '../../src/chat/thread-tools.js';
 import { ThreadStore } from '../../src/coordinator/store.js';
-import { openDb } from '../../src/history/db.js';
+import { openDb, type Db } from '../../src/history/db.js';
 import { startService, type ServiceHandle } from '../../src/main.js';
 import { FakeAdapter, type FakeSession } from '../../src/testing/fake-adapter.js';
 import {
@@ -32,6 +32,9 @@ let adapter: FakeAdapter;
 let timers: ManualTimers;
 let ticks: (() => void)[];
 let nextId = 1;
+/** What the look for other processes of a chat waits for, before a chat is resumed. */
+let external: Promise<void>;
+let externalAsked: number;
 
 const start = async () => {
   ticks = [];
@@ -40,7 +43,11 @@ const start = async () => {
     claudeConfigDir: join(dir, 'claude'),
     adapter,
     claude: { path: '/bin/claude', version: '2.1.314' },
-    externalRun: async () => '[]',
+    externalRun: async () => {
+      externalAsked++;
+      await external;
+      return '[]';
+    },
     sessionEnv: { PATH: '/usr/bin' },
     installSignalHandlers: false,
     clock: timers.now,
@@ -186,11 +193,74 @@ const refuse = async (id: string): Promise<number> => {
 };
 const sends = async () => (await ok<{ items: ScheduledSend[] }>('scheduled.list', {})).items;
 
+/** A second look at the service's own database. */
+const withDb = (run: (db: Db) => void) => {
+  const db = openDb(join(dir, 'data', 'threadgarden.db'));
+  try {
+    run(db);
+  } finally {
+    db.close();
+  }
+};
+
+/** A usage limit refuses a Codex turn as the adapter tells it: without a reset time. */
+const refuseCodex = async (id: string) => {
+  const p = processOf(id);
+  p.emit(
+    sdk({
+      type: 'rate_limit_event',
+      rate_limit_info: { status: 'rejected', rateLimitType: 'current' },
+    }),
+  );
+  p.emit(
+    sdk({
+      type: 'assistant',
+      uuid: `error-${nextId++}`,
+      message: {
+        id: `error-${nextId}`,
+        role: 'assistant',
+        model: '<synthetic>',
+        content: [{ type: 'text', text: 'Codex: usage limit reached' }],
+      },
+    }),
+  );
+  const uuid = `r-${nextId++}`;
+  p.emit(sdk({ type: 'result', uuid, subtype: 'error_during_execution', is_error: true }));
+  await settle();
+};
+/** What Codex answers when asked for its limits; `resetsAt` once it is reached. */
+const codexLimits = (resetsAt?: number) => async () => ({
+  rate_limits_available: true,
+  rate_limits: {
+    five_hour: resetsAt
+      ? { utilization: 100, resets_at: Math.floor(resetsAt / 1000), status: 'rejected' }
+      : { utilization: 99, status: 'allowed_warning' },
+  },
+});
+/** A coordinator at rest whose one thread runs on Codex. */
+const codexThread = async () => {
+  const c = await coordinatorChat();
+  const [t] = await propose(c, [{ title: 'Port', task: 'Port it', agent: 'codex' }]);
+  await eventually(() => runs(t!.sessionId));
+  answer(c);
+  await settle();
+  return { c, id: t!.sessionId, p: processOf(t!.sessionId) };
+};
+const minutes = async (n: number) => {
+  for (let i = 0; i < n; i++) {
+    timers.advance(60_000);
+    tick();
+    await settle();
+  }
+};
+
 describe.skipIf(!hasGit)('coordinator threads (service)', () => {
   beforeEach(async () => {
     dir = tmpProject('tg-threads-');
     repo = makeRepo({ 'a.txt': 'a\n' });
     adapter = Object.assign(new FakeAdapter(), { requireCodex: async () => {} });
+    external = Promise.resolve();
+    externalAsked = 0;
     timers = new ManualTimers();
     timers.t = Date.UTC(2026, 11, 30, 10);
     await start();
@@ -558,5 +628,315 @@ describe.skipIf(!hasGit)('coordinator threads (service)', () => {
     await settle();
     expect(list.list().map((t) => t.state)).toEqual(['stopped', 'queued']);
     expect(runs(ids[1]!)).toBe(false);
+  });
+
+  describe('a usage limit whose reset is not known', () => {
+    it('keeps a Codex thread working until a reading tells it, and continues it', async () => {
+      const { c, id, p } = await codexThread();
+      p.usage = codexLimits();
+      await refuseCodex(id);
+      await minutes(1);
+      expect(stateOf(c, id)).toBe('working');
+      const reset = timers.now() + 3600_000;
+      p.usage = codexLimits(reset);
+      await minutes(5);
+      expect(await sends()).toMatchObject([{ sessionId: id, auto: true }]);
+      expect(stateOf(c, id)).toBe('working');
+      expect(reportsTo(c)).toEqual([]);
+      timers.advance(reset + LIMIT_RESET_MARGIN_MS - timers.now());
+      tick();
+      await eventually(() => textsTo(id).length === 2);
+      await settle();
+      answer(id, 'Ported.');
+      await eventually(() => reportsTo(c).length === 1);
+      expect(reportsTo(c)[0]).toContain('> Outcome: finished');
+      expect(reportsTo(c)[0]).not.toContain('The owner wrote');
+    });
+
+    it('gives the place away when no reset ever comes, and still reports a late continuation', async () => {
+      const { c, id, p } = await codexThread();
+      await refuseCodex(id);
+      await minutes(1);
+      expect(stateOf(c, id)).toBe('working');
+      await minutes(10);
+      await eventually(() => stateOf(c, id) === 'failed');
+      await eventually(() => reportsTo(c).length === 1);
+      answer(c);
+      await settle();
+
+      const reset = timers.now() + 3600_000;
+      p.usage = codexLimits(reset);
+      await minutes(6);
+      timers.advance(reset + LIMIT_RESET_MARGIN_MS - timers.now());
+      tick();
+      await eventually(() => textsTo(id).length === 2);
+      await settle();
+      answer(id, 'Ported after all.');
+      await eventually(() => reportsTo(c).length === 2);
+      expect(reportsTo(c)[1]).toContain('> Ported after all.');
+      expect(reportsTo(c)[1]).not.toContain('The owner wrote');
+    });
+  });
+
+  it('reports a turn auto-resume began in an interrupted thread after a restart', async () => {
+    const { c, ids } = await running('Parser');
+    const id = ids[0]!;
+    keep(c);
+    keep(id, processOf(id).options.cwd);
+    const reset = await refuse(id);
+    await eventually(async () => (await sends()).length === 1);
+    await stop();
+    await start();
+    timers.advance(reset + LIMIT_RESET_MARGIN_MS - timers.now());
+    tick();
+    await eventually(() => textsTo(id).length === 2);
+    await settle();
+    answer(id, 'Finished after both.');
+    // The restart holds the coordinator, so both reports wait for the owner.
+    await ok('chat.send', { sessionId: c, text: 'Where were we?' });
+    await eventually(() => stateOf(c, id) === 'done');
+    expect(reportsTo(c)).toEqual([]);
+    answer(c);
+    await eventually(() => reportsTo(c).length === 1);
+    expect(reportsTo(c)[0]).toContain('> Finished after both.');
+    expect(reportsTo(c)[0]).not.toContain('The owner wrote');
+  });
+
+  it('keeps a report the coordinator crashed before reading, until the owner writes', async () => {
+    const { c, ids } = await running('Parser');
+    keep(c);
+    answer(ids[0]!, 'Parsed.');
+    await eventually(() => reportsTo(c).length === 1);
+    const processes = adapter.started.length;
+    processOf(c).end(new Error('boom'));
+    await settle();
+    await settle();
+    // Not at once: a process that always crashes would go round for ever.
+    expect(adapter.started).toHaveLength(processes);
+    await ok('chat.send', { sessionId: c, text: 'Go on' });
+    answer(c);
+    await eventually(() => reportsTo(c).length === 2);
+    expect(reportsTo(c)[1]).toBe(reportsTo(c)[0]);
+  });
+
+  it('sends a report once when the coordinator crashed after reading it', async () => {
+    const { c, ids } = await running('Parser');
+    keep(c);
+    answer(ids[0]!, 'Parsed.');
+    await eventually(() => reportsTo(c).length === 1);
+    await settle();
+    processOf(c).emit(assistantText('reading', 'I see'));
+    await settle();
+    processOf(c).end(new Error('boom'));
+    await settle();
+    await ok('chat.send', { sessionId: c, text: 'Go on' });
+    answer(c);
+    await settle();
+    expect(reportsTo(c)).toHaveLength(1);
+  });
+
+  it('leaves the mode the owner picked before the thread told its own', async () => {
+    const { ids } = await running('Parser');
+    const p = processOf(ids[0]!);
+    await ok('chat.setPermissionMode', { sessionId: ids[0], value: 'default' });
+    p.emit(init(ids[0]!, { permissionMode: 'default' }));
+    await settle();
+    expect(p.permissionMode).toBe('default');
+  });
+
+  it('sets no mode in a later process of a thread', async () => {
+    const { ids } = await running('Parser');
+    keep(ids[0]!, processOf(ids[0]!).options.cwd);
+    processOf(ids[0]!).end(new Error('boom'));
+    await settle();
+    await ok('chat.send', { sessionId: ids[0], text: 'Again' });
+    const p = processOf(ids[0]!);
+    const { permissionMode } = p;
+    p.emit(init(ids[0]!, { permissionMode: 'default' }));
+    await settle();
+    expect(p.permissionMode).toBe(permissionMode);
+  });
+
+  it('withdraws a report when Stop comes while the coordinator is resumed for it', async () => {
+    const { c, ids } = await running('Parser');
+    keep(c);
+    const before = processOf(c);
+    timers.advance(3 * 60 * 60_000);
+    await eventually(() => before.closed);
+    let go!: () => void;
+    external = new Promise((resolve) => (go = resolve));
+    const asked = externalAsked;
+    answer(ids[0]!, 'Late.');
+    await eventually(() => externalAsked > asked);
+    await ok('chat.interrupt', { sessionId: c });
+    go();
+    await settle();
+    await settle();
+    expect(reportsTo(c)).toEqual([]);
+    await ok('chat.send', { sessionId: c, text: 'Go on' });
+    answer(c);
+    await eventually(() => reportsTo(c).length === 1);
+  });
+
+  it('takes a message of an ordinary chat when the threads can not be read', async () => {
+    const id = await coordinatorChat();
+    const p = processOf(id);
+    answer(id);
+    await settle();
+    withDb((db) => db.raw.exec('ALTER TABLE chat_threads RENAME TO gone'));
+    const message = {
+      sessionId: id,
+      text: 'Hello?',
+      messageId: '00000000-0000-4000-8000-000000000009',
+    };
+    await ok('chat.send', message);
+    expect(textsTo(id).at(-1)).toBe('Hello?');
+    await ok('chat.interrupt', { sessionId: id });
+    expect(p.interrupted).toBe(1);
+    // Also one no process runs.
+    keep(id);
+    await ok('chat.end', { sessionId: id });
+    await ok('chat.send', { sessionId: id, text: 'Still there?' });
+    expect(textsTo(id).at(-1)).toBe('Still there?');
+  });
+
+  it('starts queued threads of a held coordinator only once it took the message', async () => {
+    await ok('settings.set', { chatThreadsAtOnce: 1 });
+    const { c, ids } = await running('Parser', 'Docs');
+    await ok('chat.interrupt', { sessionId: c });
+    answer(ids[0]!);
+    await eventually(() => stateOf(c, ids[0]!) === 'done');
+    const p = processOf(c);
+    const send = p.send.bind(p);
+    p.send = () => {
+      throw new Error('broken pipe');
+    };
+    expect((await call('chat.send', { sessionId: c, text: 'Go on' })).error).toBeDefined();
+    await settle();
+    expect(stateOf(c, ids[1]!)).toBe('queued');
+    expect(runs(ids[1]!)).toBe(false);
+    p.send = send;
+    await ok('chat.send', { sessionId: c, text: 'Go on' });
+    await eventually(() => runs(ids[1]!));
+  });
+
+  it('forgets a deleted thread', async () => {
+    const { c, ids } = await running('Parser', 'Docs');
+    keep(ids[0]!, processOf(ids[0]!).options.cwd);
+    await ok('chat.end', { sessionId: ids[0] });
+    adapter.sessions.delete(ids[0]!);
+    // Asks for a sync of the history, as a new Codex home does.
+    await ok('settings.set', { codexHome: join(dir, 'codex') });
+    await eventually(() => threadsOf(c).length === 1);
+    expect(threadsOf(c)[0]!.sessionId).toBe(ids[1]);
+  });
+
+  it('counts Send now as the owner, and a scheduled message not', async () => {
+    const { c, ids } = await running('Parser');
+    await ok('chat.interrupt', { sessionId: c });
+    answer(ids[0]!);
+    await eventually(() => stateOf(c, ids[0]!) === 'done');
+    const at = (text: string, ms: number) =>
+      ok<ScheduledSend>('scheduled.create', { sessionId: c, text, sendAt: timers.now() + ms });
+    await at('By itself', 60_000);
+    await minutes(2);
+    await eventually(() => textsTo(c).at(-1) === 'By itself');
+    answer(c);
+    await settle();
+    expect(reportsTo(c)).toEqual([]);
+    const { id } = await at('By hand', 3600_000);
+    await ok('scheduled.sendNow', { id });
+    answer(c);
+    await eventually(() => reportsTo(c).length === 1);
+  });
+
+  it('brings no report to a chat that moved away', async () => {
+    const { c, ids } = await running('Parser');
+    withDb((db) =>
+      db.setMovedChat({
+        sessionId: c,
+        state: 'away',
+        peerMachineId: 'other',
+        peerName: 'Other',
+        at: timers.now(),
+      }),
+    );
+    answer(ids[0]!);
+    await eventually(() => stateOf(c, ids[0]!) === 'done');
+    await settle();
+    expect(reportsTo(c)).toEqual([]);
+    // Nor was it tried: a refused one would leave an error in the log.
+    await stop();
+    const log = join(dir, 'data', 'logs', 'service.log');
+    expect(existsSync(log) ? readFileSync(log, 'utf8') : '').not.toContain('bringing reports');
+  });
+
+  it('refuses the tools in a chat that Claude and Codex share', async () => {
+    const claude = '00000000-0000-4000-8000-000000000002';
+    await ok('chat.createTeam', {
+      cwd: repo,
+      lead: 'claude',
+      claude: { sessionId: claude },
+      codex: { sessionId: CODEX },
+      text: 'Hello',
+      mode: 'both',
+      rounds: 1,
+    });
+    await eventually(() => runs(claude));
+    const r = await callThreadTool(tools(claude), 'propose_threads', { threads: items('Docs') });
+    expect(r).toMatchObject({
+      isError: true,
+      content: [{ text: 'Threads are not available in a chat that Claude and Codex share.' }],
+    });
+  });
+
+  describe('a Codex goal', () => {
+    /** A Codex coordinator at rest whose goal call waits for the test; its thread is done. */
+    const withGoal = async () => {
+      const c = await coordinatorChat(CODEX);
+      const [t] = await propose(c, items('Parser'));
+      await eventually(() => runs(t!.sessionId));
+      answer(c);
+      await settle();
+      let accept!: () => void;
+      let refuseGoal!: (err: Error) => void;
+      const goal = { objective: 'All', status: 'active', tokensUsed: 0, timeUsedSeconds: 0 };
+      const asked = new Promise<void>((resolve, reject) => {
+        accept = resolve;
+        refuseGoal = reject;
+      });
+      Object.assign(processOf(c), { codexGoal: () => asked.then(() => ({ goal })) });
+      const set = () => call('codex.goal', { sessionId: c, action: 'set', objective: 'All' });
+      const finish = async () => {
+        answer(t!.sessionId);
+        await eventually(() => stateOf(c, t!.sessionId) === 'done');
+        await settle();
+      };
+      return { c, set, accept, refuseGoal, finish };
+    };
+
+    it('counts as the owner once it is accepted, and brings no report meanwhile', async () => {
+      const { c, set, accept, finish } = await withGoal();
+      await ok('chat.interrupt', { sessionId: c });
+      const setting = set();
+      await finish();
+      expect(reportsTo(c)).toEqual([]);
+      accept();
+      expect((await setting).error).toBeUndefined();
+      answer(c);
+      await eventually(() => reportsTo(c).length === 1);
+    });
+
+    it.each(['accepted', 'refused'])('leaves a Stop that came before it was %s', async (how) => {
+      const { c, set, accept, refuseGoal, finish } = await withGoal();
+      const setting = set();
+      await settle();
+      await ok('chat.interrupt', { sessionId: c });
+      if (how === 'accepted') accept();
+      else refuseGoal(new Error('no'));
+      await setting;
+      await finish();
+      expect(reportsTo(c)).toEqual([]);
+    });
   });
 });

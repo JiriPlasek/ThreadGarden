@@ -168,11 +168,10 @@ export type ChatHandlerDeps = {
   /** Timer for `END_INDEX_WAIT_MS`; default Node's. */
   timers?: Pick<Timers, 'setTimeout' | 'clearTimeout'>;
   // ── coordinator threads ──
-  /**
-   * The user's own message is about to be handed over; gives what to call when
-   * the chat did not take it after all.
-   */
-  ownerWrote?: (sessionId: string) => () => void;
+  /** The user's own message is about to be handed over; gives what to call once the chat took it. */
+  ownerWrites?: (sessionId: string) => () => void;
+  /** The user picks the chat's permission mode, told before that happens. */
+  modeChosen?: (sessionId: string) => void;
   /** The user stops or ends the chat, told before that happens. */
   ownerStopped?: (sessionId: string) => void;
   // ── v1.2 C1: chat titles ──
@@ -433,7 +432,7 @@ export type ChatHandlers = {
     quiet?: true;
     /** The service wrote the text: it never lands in the user's draft (`UserInput.automatic`). */
     automatic?: true;
-    /** The user sent it themselves (`ChatHandlerDeps.ownerWrote`). */
+    /** The user sent it themselves (`ChatHandlerDeps.ownerWrites`). */
     byOwner?: true;
   }) => Promise<{ queued: boolean }>;
   /** Checks the selected model/session's runtime before starting it. */
@@ -1562,11 +1561,12 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     if (id !== undefined && !db.claimMessage(id, p.sessionId, (deps.now ?? Date.now)())) {
       return { queued: false };
     }
-    // A retry's duplicate has returned above: it is no new message of the user's.
-    const takeBack = p.byOwner ? deps.ownerWrote?.(p.sessionId) : undefined;
+    let taken: (() => void) | undefined;
     let submitted = false;
     let sent: { queued: boolean };
     try {
+      // A retry's duplicate has returned above: it is no new message of the user's.
+      if (p.byOwner) taken = deps.ownerWrites?.(p.sessionId);
       const sentQueued = BUSY.has(s.status);
       sent = s.send(input, () => {
         submitted = true;
@@ -1577,8 +1577,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       // Not with Claude: forget the id, so the retry is a first try. (A crash between the
       // record and the hand-over loses the message rather than sending it twice.)
       if (id !== undefined && !submitted) db.releaseMessage(id);
-      if (!submitted) takeBack?.();
       throw err;
+    } finally {
+      if (submitted) taken?.();
     }
     if (p.quiet) return sent;
     markSeen(p.sessionId); // replying means the last turn was seen
@@ -1894,7 +1895,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
 
   router.register('chat.setPermissionMode', async (p) => {
     const value = permissionMode(p.value)!;
-    await requireLive(p.sessionId).setPermissionMode(value);
+    const live = requireLive(p.sessionId);
+    deps.modeChosen?.(p.sessionId);
+    await live.setPermissionMode(value);
     return {};
   });
 
@@ -1925,13 +1928,10 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     try {
       const apply = async () => {
         // A goal starts turns as a message does.
-        const takeBack = activateGoal ? deps.ownerWrote?.(sessionId) : undefined;
-        try {
-          return await live.codexGoal(action);
-        } catch (err) {
-          takeBack?.();
-          throw err;
-        }
+        const taken = activateGoal ? deps.ownerWrites?.(sessionId) : undefined;
+        const result = await live.codexGoal(action);
+        taken?.();
+        return result;
       };
       const result = await (deps.autoResume?.whileWriting(sessionId, apply) ?? apply());
       if (activateGoal && result.goal?.status === 'active') activate(sessionId);

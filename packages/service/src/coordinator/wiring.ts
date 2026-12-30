@@ -88,6 +88,8 @@ export class ThreadWiring {
   private readonly events: TurnEvents;
   /** Threads begun in Auto whose process has not said yet which mode it runs in. */
   private readonly askedForAuto = new Set<string>();
+  /** The owner's message on its way to each chat; a Stop that comes first ends it. */
+  private readonly writing = new Map<string, symbol>();
   private closed = false;
 
   constructor(private readonly deps: ThreadWiringDeps) {
@@ -124,6 +126,9 @@ export class ThreadWiring {
   // ── what the chats tell ──────────────────────────────────────────────────
 
   statusChanged(sessionId: string, status: ChatStatus): void {
+    // The next process may start in another mode the owner chose.
+    if (status === 'failed' || status === 'paused' || status === 'history')
+      this.askedForAuto.delete(sessionId);
     this.events.statusChanged(sessionId, status);
   }
 
@@ -132,8 +137,26 @@ export class ThreadWiring {
     this.events.turnEnded(sessionId, ok);
   }
 
-  sendsChanged(): void {
+  /** Auto-resume may have changed its mind: a send, a usage reading, or only time. */
+  resumesChanged(): void {
     this.events.limitsChanged();
+  }
+
+  /** Auto-resume's message is with the chat. */
+  autoResumed(sessionId: string): void {
+    this.coordinator.autoResumed(sessionId);
+  }
+
+  /** Someone picks the chat's mode: from here on it is not this one's to correct. */
+  modeChosen(sessionId: string): void {
+    this.askedForAuto.delete(sessionId);
+  }
+
+  forget(sessionId: string): void {
+    this.events.forget(sessionId);
+    this.askedForAuto.delete(sessionId);
+    this.writing.delete(sessionId);
+    this.safely(`forgetting ${sessionId}`, () => this.coordinator.forget(sessionId));
   }
 
   /** Called for every message of every chat, so cheap. */
@@ -150,29 +173,46 @@ export class ThreadWiring {
 
   /** A message the service sent came back: the agent never read it. */
   returned(sessionId: string): void {
-    const thread = this.store.get(sessionId);
-    if (!thread) this.coordinator.returned(sessionId);
-    else if (thread.state !== 'stopped') {
-      const why = new Error('The thread ended before it read a message of its coordinator.');
-      this.deps.onError(why, `thread ${sessionId}`);
-    }
+    this.safely(`a message returned by ${sessionId}`, () => {
+      const thread = this.store.get(sessionId);
+      if (!thread) this.coordinator.returned(sessionId);
+      else if (thread.state !== 'stopped')
+        throw new Error('The thread ended before it read a message of its coordinator.');
+    });
   }
 
-  // ── what the owner does ──────────────────────────────────────────────────
+  // ── what the owner does (none of it may fail for a failure of the threads) ─
 
-  /** Just before the owner's message is handed over; gives what to call when that fails. */
-  ownerWrote(sessionId: string): () => void {
+  /**
+   * Just before the owner's message is handed over; gives what to call once the
+   * chat took it. Until then nothing changes, so a refused one needs no undoing.
+   */
+  ownerWrites(sessionId: string): () => void {
+    const message = Symbol();
+    this.writing.set(sessionId, message);
     this.events.ownerWrites(sessionId);
-    return this.coordinator.ownerWrote(sessionId);
+    return () => {
+      // A Stop, or another message, came meanwhile and has the last word.
+      if (this.writing.get(sessionId) !== message) return;
+      this.writing.delete(sessionId);
+      this.safely(`the owner's message in ${sessionId}`, () =>
+        this.coordinator.ownerWrote(sessionId),
+      );
+    };
   }
 
   ownerStopped(sessionId: string): void {
+    this.writing.delete(sessionId);
     this.events.flush(sessionId);
-    this.coordinator.ownerStopped(sessionId);
+    this.safely(`the owner's stop in ${sessionId}`, () => this.coordinator.ownerStopped(sessionId));
   }
 
   /** Stop all work, before the chats end. The coordinators first, so no queued thread starts. */
   stopAllWork(): void {
+    this.safely('stopping all threads', () => this.stopThreads());
+  }
+
+  private stopThreads(): void {
     const rows = this.store.all();
     const running = rows.filter((r) => r.state === 'working' || r.state === 'needsYou');
     const ids = new Set([
@@ -187,7 +227,7 @@ export class ThreadWiring {
 
   /** What ran is cut off: at start by the last stop, else because the chats end now. */
   cutOff(): void {
-    this.coordinator.recover();
+    this.safely('recovering threads', () => this.coordinator.recover());
   }
 
   /** Nothing the chats still tell counts any more: the database closes. */
@@ -199,7 +239,12 @@ export class ThreadWiring {
 
   /** The chat's thread tools; none for a thread, which can't start threads of its own. */
   toolsFor(sessionId: string): TgThreads | undefined {
-    if (this.coordinator.coordinatorOf(sessionId) !== undefined) return undefined;
+    try {
+      if (this.coordinator.coordinatorOf(sessionId) !== undefined) return undefined;
+    } catch (err) {
+      this.deps.onError(err, `the thread tools of ${sessionId}`);
+      return undefined;
+    }
     const { coordinator } = this;
     return {
       refusal: () => this.refusal(sessionId),
@@ -224,6 +269,14 @@ export class ThreadWiring {
       commit: (id, message) => coordinator.commit(sessionId, id, message),
       stop: (id) => coordinator.stop(id, 'coordinator'),
     };
+  }
+
+  private safely(ctx: string, run: () => void): void {
+    try {
+      run();
+    } catch (err) {
+      this.deps.onError(err, ctx);
+    }
   }
 
   private refusal(sessionId: string): string | undefined {

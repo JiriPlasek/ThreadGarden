@@ -1114,6 +1114,50 @@ describe('LiveSession', () => {
   });
 });
 
+describe('a message the service wrote', () => {
+  const crash = async (frames: (uuid: string) => SDKMessage[]) => {
+    const back: string[] = [];
+    const { adapter, events, opts } = setup({ onAutomaticReturned: (id) => back.push(id) });
+    const s = LiveSession.create('/p', { text: 'Report', automatic: true }, opts);
+    const fake = adapter.lastSession();
+    for (const m of frames(fake.sent[0]!.uuid!)) fake.emit(m);
+    await settle();
+    fake.end(new Error('boom'));
+    await settle();
+    expect(s.status).toBe('failed');
+    expect(events.some((e) => e.event === 'messagesReturned')).toBe(false);
+    return back.length;
+  };
+  const agentOutput = sdk({
+    type: 'assistant',
+    uuid: 'sub',
+    session_id: 's',
+    parent_tool_use_id: 'toolu_1',
+    message: { id: 'm', role: 'assistant', content: [{ type: 'text', text: 'x' }] },
+  });
+
+  it.each<[string, number, (uuid: string) => SDKMessage[]]>([
+    ['nothing was heard', 1, () => []],
+    ['it only arrived', 1, (id) => [lifecycle(id, 'queued')]],
+    ['an agent of the turn before spoke', 1, () => [agentOutput]],
+    ['another turn spoke', 1, (id) => [lifecycle(id, 'queued'), assistantText('a', 'Hm')]],
+    ['it was taken up', 0, (id) => [lifecycle(id, 'queued'), lifecycle(id, 'started')]],
+    ['its turn spoke, without lifecycle frames', 0, () => [assistantText('a', 'I see')]],
+    ['its turn ended', 0, () => [result('r')]],
+    ['it was cancelled before', 1, (id) => [lifecycle(id, 'cancelled')]],
+  ])('comes back from a process that dies when %s: %i times', async (_when, times, frames) => {
+    expect(await crash(frames)).toBe(times);
+  });
+
+  it('comes back when the chat is ended before it was read', () => {
+    const back: string[] = [];
+    const { opts } = setup({ onAutomaticReturned: (id) => back.push(id) });
+    const s = LiveSession.create('/p', { text: 'Report', automatic: true }, opts);
+    s.end();
+    expect(back).toEqual([s.sessionId]);
+  });
+});
+
 const taskEvents = (events: EventMsg[]) =>
   events
     .filter((e) => e.event === 'chat.tasks')
