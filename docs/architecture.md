@@ -1993,49 +1993,60 @@ no new protocol version: an older client sees threads as ordinary chats.
 - **Code** (`packages/service/src/coordinator/`): `coordinator.ts` holds the
   rules, `store.ts` the tables, `worktrees.ts` the git work, `deliveries.ts`
   and `report.ts` the reports, `messages.ts` the coordinator's messages to its
-  threads, `archive.ts` the folders of archived threads. `turn-events.ts` puts
+  threads, `thread-changes.ts` the line counts, `archive.ts` the folders of
+  archived threads. `turn-events.ts` puts
   what the chats tell in order, and `wiring.ts` connects it all to the service.
   The tools are in `chat/thread-tools.ts`, the methods (`chatThreads.*`) in
   `server/handlers/chat-threads.ts`.
 - **The tools:** `propose_threads`, `list_threads`, `read_thread`,
   `message_thread`, `commit_thread` and `stop_thread`, in Claude's in-app tool
   server and as Codex dynamic tools. Codex fixes a chat's tools when the chat
-  starts, so every new Codex chat gets them, and each call checks the setting; a
-  Codex chat from before this version can't coordinate. They reach only the
-  caller's own threads.
+  starts, so every new one but a thread gets them, and each call checks the
+  setting; a Codex chat from before this version can't coordinate. They reach only
+  the caller's own threads.
 - **The approval:** `propose_threads` raises the card inside its own handler, so
   it asks in every permission mode, bypass too, and nothing else starts a
   thread. The answer may leave threads out and change agents and the mode, but
-  not titles or tasks. A plan has at most 8 threads. The card presets Auto. A
-  Claude thread whose model or account has no Auto is set to Accept edits.
+  not titles or tasks, and the mode can't be Plan. A plan has at most 8 threads.
+  The card presets Auto. A Claude thread that shows in its first turn that it has
+  no Auto is set to Accept edits, unless the owner picked a mode meanwhile.
 - **Storage:** `chat_threads` has a row per thread (task, state, branch, starting
   commit, folder, project, messages left), `chat_thread_reports` the reports not
   delivered yet, and `chat_thread_holds` the coordinators nothing may be sent to
-  by itself. The line counts live in memory and are measured again when
-  `chatThreads.list` is asked.
-- **The folder:** `<data dir>/worktrees/<title>`, on the branch
-  `threads/<title>`, from the commit the coordinator's folder was on at the
-  approval. Its uncommitted changes aren't there. `CLAUDE.local.md`,
-  `.claude/settings.local.json` and the ignored files `.worktreeinclude` matches
-  are copied. The service's own git calls here run without hooks and
+  by itself. The line counts live in memory. They are measured at the end of each
+  of a thread's turns and after `commit_thread`. `chatThreads.list` and
+  `list_threads` have threads at rest that still have a folder measured again, each
+  at most once a minute.
+- **The folder:** `<data dir>/worktrees/<name>`, on the branch
+  `threads/<name>`, from the commit the coordinator's folder was on at the
+  approval. The name is made from the title, with a number when it is taken.
+  Uncommitted changes aren't there. `CLAUDE.local.md`,
+  `.claude/settings.local.json` and what `.worktreeinclude` matches are copied, as
+  far as git ignores them. The service's own git calls here run without hooks and
   `core.fsmonitor`, which a thread may have edited.
 
 **States.** `queued` waits for a place: `chatThreadsAtOnce` threads (3, from 1 to
 6) work at a time for each coordinator, in plan order. `working` and `needsYou`
-hold a place. A turn that ends well leaves `ready`, or `done` when nothing
-changed. `ready` becomes `done` once the owner reviewed it or its branch is
-merged. `failed`, `stopped` and `interrupted` (the service ended meanwhile) are
-the other ends. A turn that a usage limit refused isn't over while auto-resume
-will continue it.
+hold a place. A turn the owner starts in a thread doesn't wait for one, so more
+can work then. A turn that ends well leaves `ready`, or `done` when the thread
+has no changes since its start. `ready` becomes `done` once the owner reviewed
+it, or when a measurement finds nothing uncommitted and the branch's commits in
+what the coordinator's own work tree has checked out. `failed`, `stopped` and
+`interrupted` (the service ended meanwhile) are the other ends. A turn that a
+usage limit refused isn't over while auto-resume will continue it; with an
+unknown reset that counts for 6 minutes, then the thread is `failed`.
 
 **Reports.** The end of a turn the coordinator started stores a report: title,
 agent, outcome, branch, changes and the last message, cut at 4,000 characters.
 It goes out when the coordinator is idle, together with any others that
 gathered, and starts a turn there. A turn the owner started in a thread doesn't:
-its report goes along with the next one. The reports are quoted and marked as
-another agent's words. A report that the agent's process never read, because it
-or the service ended first, is stored again and waits for the owner or for a turn
-that ends well. Only a service that is killed outright in that moment loses it.
+the report of the last such turn goes along with the next one. The reports are
+quoted and marked as another agent's words. When the coordinator's process ends
+before it began on a report, the report is stored again and waits for the owner
+or for a turn that ends well. When the service is stopped then, it is stored
+too, and goes out once the coordinator next comes to rest or another report
+comes. A service that is killed outright in that moment loses it, and a report
+whose turn was cut off after it began isn't sent again.
 The coordinator may send a thread 5 messages until the owner writes in either
 chat.
 
@@ -2044,61 +2055,75 @@ chat.
 - Stop or End in a coordinator holds it: its threads go on, but no report,
   message or queued thread goes out until the owner writes to it. A restart that
   cut threads off, or found some queued, does the same.
-- A thread the owner stopped sends no report, and its coordinator can't message
-  it until the owner has written in it.
+- A stopped turn sends no report, whoever stopped it. After the owner's stop the
+  coordinator can't message the thread until the owner has written in it.
 - `chatThreads.stopAll` stops the running threads and drops the queued ones.
 - A command that a Codex thread was running when it was stopped goes on in the
   thread's folder, even after the chat ends.
 
 **Codex and commits.** Git's data for a linked worktree lies in the main
 repository, which Codex's sandbox keeps read-only. In Accept edits a Codex thread
-can edit and test but not commit. In Auto it can ask to leave the sandbox and
-its reviewer may allow that, so it sometimes commits itself and sometimes
-reports that it couldn't. `commit_thread` covers the rest: the service commits what a
-thread at rest left, on that thread's branch only. The repository's git folder is
+can edit and test, but a commit has to ask the owner. In Auto it can ask to leave
+the sandbox and its reviewer may allow that, so it sometimes commits itself and
+sometimes reports that it couldn't. `commit_thread` covers the rest: the service
+commits what a thread at rest left, on that thread's branch only. The repository's git folder is
 never made writable for Codex, as that would open its hooks and config too.
 
 **Archiving and what is kept.** A coordinator with running or queued threads is
-refused (`THREADS_RUNNING`). Otherwise its threads are archived with it and their
-processes ended. The folder of an archived thread is removed only when nothing
-of Threadgarden's runs in it and it has no uncommitted or untracked files and no
-other repository or worktree inside (`node_modules` isn't searched). Its
-git-ignored files go with it. The branch is deleted only when its commits are
-in the starting commit or in the branch the main repository is on. Whatever is
-unclear stays. A thread without its folder can be read, not continued. Deleting
-a thread's chat touches neither folder nor branch. Coordinators and threads can't
-be moved to another machine, switched to the other agent or used as a team.
+refused (`THREADS_RUNNING`), and one with a live process as any chat is (`LIVE`).
+Otherwise its threads are archived with it and their processes ended. The folder
+of an archived thread is removed only when all of this holds:
+
+- The thread's agent process has ended, and none of Threadgarden's live chats or
+  project processes, nor an agent found running outside Threadgarden, is in the
+  folder. Other processes aren't looked for: a command left over from a stopped
+  Codex thread is not seen, and the folder can go while it runs.
+- The folder is on a branch and has no uncommitted or untracked files, and no
+  other repository or worktree inside (`node_modules` isn't searched).
+
+Its git-ignored files go with it. After the folder, the branch is deleted, but
+only when its commits are in the starting commit or in the branch checked out in
+the coordinator's own work tree, which may itself be a linked one. When a check
+fails, what it guards stays. When git fails halfway through the
+removal, the folder counts as removed and what is left of it stays on disk. A
+thread without its folder can be read, not continued. Deleting a thread's chat
+touches neither folder nor branch. Coordinators and threads can't be moved to
+another machine, switched to the other agent or used as a team.
 
 **Lists.** With `nest: true`, `sessions.list` leaves out threads that lie under
-their coordinator and gives them in its row (`threads`), in every place and in
-search. A thread is nested while both are archived or neither is; otherwise it is
-a row of its own with `threadOf`. A thread's finished turn doesn't notify or
+their coordinator and gives them in its row (`threads`). Active, On hold,
+Archived and project lists do this, and so do searches in them. Needs you and
+Running don't: there each thread is a row of its own with `threadOf`. Elsewhere a
+thread is nested while both chats are archived or neither is, and otherwise a row
+of its own with `threadOf`. When the coordinator was deleted or moved away, its
+threads are listed as ordinary chats. A thread's finished turn doesn't notify or
 mark the chat unread, since its coordinator reports it.
 
 **What real agents showed.** `test/real/chat-threads.real.test.ts` gives a failing
 test to a Claude and then to a Codex coordinator, each with one Claude and one
 Codex thread. Run on 2026-12-30 with Claude Code 2.1.354, SDK 0.3.314 (Sonnet 5.6)
-and Codex 0.177.4 (gpt-6-luna) on Linux:
+and Codex 0.177.4 (gpt-6-luna) on Linux. The first point is that test; the others
+come from single probes on the same day:
 
 - Both runs ended with the fix committed on both branches, two reports, and no
   request but the plan (37 s and 58 s). In one the Codex thread couldn't commit
   and the Claude coordinator used `commit_thread` unasked; in the other the
   Codex thread committed itself.
-- Both agents held the plan's call for three minutes and went on normally. The
-  server's own limit for a call is set to 7 days. Claude's Auto mode let the call
-  through to the card.
+- Both agents held the plan's call for three minutes and went on normally. For
+  Claude the service sets the limit of a call to 7 days. Claude's Auto mode let the
+  call through to the card.
 - With `CLAUDE_AUTO_BACKGROUND_TASKS=1` in the environment, Claude Code moves
   the call to the background after 2 minutes. The turn then ends, which
-  cancels the card, and Claude proposes again. Nothing starts, but the owner has
-  only those 2 minutes to answer.
+  cancels the card; in the probe Claude then proposed once more. Nothing starts,
+  but the owner has only 2 minutes to answer a card.
 - Claude Code expands `@file` in a message, but not in a tool's result. Reports
-  replace the sign, so nothing is expanded there either.
+  to a Claude coordinator replace the sign, so nothing is expanded there either.
 - With a model without Auto (Haiku 4.5), `init` still says `auto`; a `status`
   message says `default` less than a second later. The service heeds either and
   sets Accept edits. There a Claude thread's commit asks the owner.
 - A Codex chat has the thread tools again after its process restarts. Resumed at
-  once after End, it can fail with "already has an active writer", as the old
-  process takes a moment to go.
+  once after End, it can fail with "already has an active writer", probably
+  because the old process takes a moment to go.
 - An interrupted Codex turn gave a result at once, both times it was tried.
 - A task that starts with `/compact` reached a Claude thread as text.
 
