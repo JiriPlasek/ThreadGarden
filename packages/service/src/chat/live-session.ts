@@ -589,6 +589,7 @@ export class LiveSession {
   /** The process whose account info was requested (once per process, after init). */
   private authAskedOf: AgentSession | null = null;
   private ended: Promise<void> = Promise.resolve();
+  private exited: Promise<void> = Promise.resolve();
   // chat.items coalescing
   private readonly buffered = new Map<string, ChatItem>();
   private bufferedReplace = false;
@@ -867,9 +868,14 @@ export class LiveSession {
     return '';
   }
 
-  /** Resolves when the message pump has stopped (process gone). */
+  /** Resolves when the message pump has stopped; the process may take seconds more (`whenExited`). */
   whenEnded(): Promise<void> {
     return this.ended;
+  }
+
+  /** Resolves when the agent's process is gone, as far as its adapter can tell. */
+  whenExited(): Promise<void> {
+    return this.exited;
   }
 
   snapshot(tail: number): LiveSnapshot {
@@ -1324,6 +1330,9 @@ export class LiveSession {
     this.guard('registry.markLive', () => this.deps.registry.markLive(this.id, this.dir));
     this.guard('loops', () => this.deps.loops?.started(this.id));
     this.ended = this.pump(session).catch((err: unknown) => this.report(err, 'message pump'));
+    this.exited = this.ended
+      .then(() => session.exited?.())
+      .catch((err: unknown) => this.report(err, 'process exit'));
   }
 
   private async pump(session: AgentSession): Promise<void> {

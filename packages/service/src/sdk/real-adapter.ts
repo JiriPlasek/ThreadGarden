@@ -18,6 +18,7 @@ import {
   listSessions,
   listSubagents,
   query,
+  type SpawnedProcess,
 } from '@anthropic-ai/claude-agent-sdk';
 import { PROCESS_INSTRUCTIONS, TG_PROCESS_TOOLS } from '../chat/process-tools.js';
 import { TG_THREAD_TOOLS, THREAD_INSTRUCTIONS } from '../chat/thread-tools.js';
@@ -417,6 +418,16 @@ type LoginUndeclared = {
   claudeOAuthWaitForCompletion(): Promise<unknown>;
 };
 
+/**
+ * The `Query` keeps its process in fields SDK 0.3.314 has but does not declare;
+ * recheck on every SDK update (`test/sdk/process-exit.test.ts` fails when they
+ * are gone). Spawning it ourselves (`spawnClaudeCodeProcess`) would be declared,
+ * but would change how every chat starts and what a failed start says.
+ */
+type ProcessUndeclared = { transport?: { process?: SpawnedProcess } };
+/** Longer than the SDK takes to kill a process it closes (2 s, then 5 s more). */
+const SDK_KILL_MS = 8_000;
+
 class RealSession implements AgentSession {
   private closed = false;
   readonly usage: (() => Promise<unknown>) | undefined;
@@ -424,6 +435,7 @@ class RealSession implements AgentSession {
   readonly mcp: McpControls;
   readonly login: LoginControls;
   private readonly queue: QueueControls;
+  private readonly process: SpawnedProcess | undefined;
 
   constructor(
     private readonly q: Query,
@@ -432,6 +444,7 @@ class RealSession implements AgentSession {
     this.usage = usageReader(q);
     this.getEffort = effortReader(q);
     this.queue = q as unknown as QueueControls;
+    this.process = (q as unknown as ProcessUndeclared).transport?.process;
     const undeclared = q as unknown as McpUndeclared;
     this.mcp = {
       status: () => q.mcpServerStatus(),
@@ -494,6 +507,21 @@ class RealSession implements AgentSession {
     this.closed = true;
     this.input.end();
     this.q.close();
+  }
+
+  exited(): Promise<void> {
+    const p = this.process;
+    return new Promise((resolve) => {
+      if (!p) setTimeout(resolve, SDK_KILL_MS).unref();
+      else if (p.exitCode !== null || p.signalCode != null) resolve();
+      else {
+        p.once('exit', () => resolve());
+        // One that never started has no exit.
+        p.once('error', () => {
+          if (p.exitCode !== null) resolve();
+        });
+      }
+    });
   }
 }
 

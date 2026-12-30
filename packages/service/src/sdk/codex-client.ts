@@ -28,6 +28,8 @@ export interface CodexConnection {
   reply(id: number | string, result: unknown): void;
   reject(id: number | string, message: string): void;
   close(): void;
+  /** Resolves when the process is gone: `close` leaves it time to stop its own children. */
+  readonly exited?: Promise<void>;
 }
 export type ConnectCodex = (
   env: NodeJS.ProcessEnv,
@@ -95,6 +97,13 @@ const connector =
       ],
       { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
     );
+    const exited = new Promise<void>((resolve) => {
+      proc.once('exit', () => resolve());
+      // One that never started has no exit.
+      proc.once('error', () => {
+        if (proc.pid === undefined) resolve();
+      });
+    });
     let seq = 0;
     let stopped = false;
     let stderr = '';
@@ -181,6 +190,7 @@ const connector =
       reply: (id, result) => write({ id, result }),
       reject: (id, message) => write({ id, error: { code: -32601, message } }),
       close: () => finish(new Error('Codex connection closed'), true),
+      exited,
     };
   };
 

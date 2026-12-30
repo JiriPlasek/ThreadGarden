@@ -1052,6 +1052,10 @@ export class CodexSession implements AgentSession {
     this.messages.end();
   }
 
+  async exited(): Promise<void> {
+    await this.client.exited;
+  }
+
   historyInfo(): HistoryRevision | undefined {
     return this.store.revision(this.record.id, this.lastTurn);
   }
