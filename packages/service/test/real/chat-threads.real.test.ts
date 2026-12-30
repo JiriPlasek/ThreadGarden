@@ -27,6 +27,8 @@ const CODEX_MODEL = process.env.THREADGARDEN_TEST_CODEX_MODEL || 'gpt-6-luna';
 const RUN_MS = 8 * 60_000;
 /** Quiet for this long, nothing more comes by itself. */
 const QUIET_MS = 5_000;
+/** For the agents' processes to go, before the temp folder does. */
+const EXIT_MS = 15_000;
 
 const BROKEN = 'export const sum = (a, b) => a - b;\n';
 const TEST = `import assert from 'node:assert/strict';
@@ -57,7 +59,7 @@ let svc: ServiceHandle | undefined;
 let adapter: MultiAdapter | undefined;
 
 const git = (...args: string[]) =>
-  execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  execFileSync('git', args, { cwd: repo, encoding: 'utf8', timeout: 30_000 }).trim();
 
 const call = async <T = unknown>(method: string, params: unknown): Promise<T> => {
   const r = await svc!.router.dispatch(
@@ -153,9 +155,11 @@ const passesOn = (branch: string): boolean => {
 beforeEach(async () => {
   root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'threadgarden-real-threads-')));
   repo = path.join(root, 'repo');
-  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  execFileSync('git', ['init', '-q', '-b', 'main', repo], { timeout: 30_000 });
   git('config', 'user.name', 'Wobble');
   git('config', 'user.email', 'wobble@example.com');
+  // The threads commit here too; the user's own signing may ask for a passphrase.
+  git('config', 'commit.gpgsign', 'false');
   writeFileSync(path.join(repo, 'sum.mjs'), BROKEN);
   writeFileSync(path.join(repo, 'sum.test.mjs'), TEST);
   git('add', '.');
@@ -179,14 +183,22 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const chats = (svc?.host?.list() ?? []).flatMap((c) => svc!.host!.get(c.sessionId) ?? []);
-  for (const chat of chats) if (chat.live) chat.end();
-  await Promise.all(chats.map((chat) => chat.whenExited()));
-  await svc?.close();
-  adapter?.dispose();
-  svc = undefined;
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
-});
+  try {
+    const chats = (svc?.host?.list() ?? []).flatMap((c) => svc!.host!.get(c.sessionId) ?? []);
+    for (const chat of chats) if (chat.live) chat.end();
+    // An agent that will not go must not keep the service, or the temp folder.
+    await Promise.race([Promise.all(chats.map((chat) => chat.whenExited())), sleep(EXIT_MS)]);
+  } finally {
+    try {
+      await svc?.close();
+    } finally {
+      adapter?.dispose();
+      svc = undefined;
+      adapter = undefined;
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    }
+  }
+}, 60_000);
 
 it.each(['claude', 'codex'] as const)(
   'a %s coordinator gets a fix from a Claude and a Codex thread',
@@ -231,10 +243,12 @@ it.each(['claude', 'codex'] as const)(
 
     const reports = reportsOf(id);
     expect([1, 2], told).toContain(reports.length);
-    for (const t of threads) {
-      const text = reports.map((r) => (r.kind === 'user' ? r.text : '')).join('\n');
-      expect(text, told).toContain(`Branch: ${t.branch}`);
-    }
+    const lines = reports.flatMap((r) => (r.kind === 'user' ? r.text.split('\n') : []));
+    for (const t of threads)
+      expect(
+        lines.filter((line) => line === `> Branch: ${t.branch}`),
+        told,
+      ).toHaveLength(1);
   },
   RUN_MS + 60_000,
 );
