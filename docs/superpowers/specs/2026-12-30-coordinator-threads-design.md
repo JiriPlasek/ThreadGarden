@@ -77,8 +77,7 @@ card warns when the coordinator's folder has uncommitted changes, because
 threads won't have them.
 
 **Permission mode (the owner wants a picker):** the card has one
-picker for all its threads. It starts on Accept edits, or on the coordinator's
-mode when that is Auto. Bypass is never preselected. The coordinator's own mode
+picker for all its threads. It starts on Auto, so that each agent's own reviewer answers routine questions such as installing packages or committing, not the owner (the owner's wish, 2026-12-30). Where an agent has no Auto, its threads use Accept edits and the card says so. Bypass is never preselected. The coordinator's own mode
 isn't simply copied: threads in Plan couldn't do the work, and in Ask before
 acting Codex is read-only, so every edit would wait for the owner and hold a place.
 
@@ -101,10 +100,8 @@ work as before.
   plan card says which files are copied. The thread installs dependencies
   itself. Codex has no network in its sandbox, so there this needs the owner's approval.
 - If the coordinator's chat is in a subfolder, the thread starts in the same subfolder.
-- A Claude thread is told to commit its work to its branch when done. A Codex
-  thread leaves its changes uncommitted and the owner commits them from the Git
-  panel, because Codex's sandbox can't commit in a worktree (see the findings
-  below). Neither ever pushes **(call)**.
+- A thread is told to commit its work to its branch when done, and never to push. Its task says that the owner approved installing the project's dependencies and committing on that branch, which is what the reviewer goes by.
+- What a thread couldn't commit, the coordinator commits with `commit_thread`: the service does it, on the thread's branch only, with git hooks off because the thread may have edited them.
 
 ### Limits
 
@@ -148,6 +145,7 @@ work as before.
 | `list_threads` | Its threads, their state, branch and changes | No |
 | `read_thread` | A thread's recent messages, trimmed | No |
 | `message_thread` | Sends a message to one of its threads | No, within the loop guard |
+| `commit_thread` | Commits what a finished thread left uncommitted, on its branch | No |
 | `stop_thread` | Stops one of its threads | No |
 
 They reach only the coordinator's own threads. Threads don't get them. Claude
@@ -217,7 +215,7 @@ The owner picked the nested list from clickable mockups.
 - An older desktop or phone still works with a newer service: it sees threads as
   ordinary chats. An older service simply doesn't offer threads. Use a
   capability, as teams do, rather than a new protocol version **(call)**.
-- Permission prompts always go to the owner, never to the coordinator.
+- What Auto's reviewer doesn't settle and still asks goes to the owner. The coordinator never answers permission prompts: it would be one agent vouching for another **(call)**.
 
 ## Tested before building (2026-12-30, Codex 0.177.4, Claude Code 2.1.354)
 
@@ -226,6 +224,7 @@ The owner picked the nested list from clickable mockups.
    for approval. Making the repository's git folder writable doesn't help the
    commit, and does let Codex change git hooks and settings, so never do that.
    Installing a package failed too, as the sandbox has no network.
+   **In Auto** its reviewer approved both the install and the commit, and the owner wasn't asked. Turning the sandbox's network on instead still asked twice (npm's cache and git's data are outside it), so it stays off.
 2. **Waiting for an answer:** both agents held an unanswered call for 12 minutes and then went on normally. Hours are untested, so set the longest timeout Claude allows.
 3. **A Claude chat begun without the tools** gets them when its process restarts.
 

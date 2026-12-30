@@ -170,6 +170,7 @@ export class Worktrees {
   files(dir: string, base: string): Promise<{ path: string; added: number; removed: number }[]>;
   diff(dir: string, base: string, path: string): Promise<string>;
   merged(repo: string, branch: string, into: string): Promise<boolean>;
+    commit(dir: string, branch: string, message: string): Promise<boolean>; // false: nothing to commit
   remove(row: ThreadRow, into: string): Promise<{ worktree: 'removed' | 'present'; branchKept: boolean }>;
 }
 ```
@@ -178,6 +179,7 @@ Rules:
 - `create` runs `git worktree add --no-track -b <branch> <dir> <base>` through the repository's write lane. The slug keeps `[a-z0-9-]`, at most 40 characters, and falls back to `thread`. A taken branch or folder gets `-2`, `-3` and so on.
 - `copies` are `CLAUDE.local.md`, `.claude/settings.local.json`, and files matched by `.worktreeinclude`, each only when git ignores it. Copy regular files only, checked with `lstat` on every path component.
 - `changes`, `files` and `diff` compare the whole worktree with `base`, committed or not, and count untracked files.
+- `commit` runs `git add -A` and `git -c core.hooksPath=/dev/null commit` (`NUL` on Windows) through the write lane. It refuses when the worktree isn't on `branch`.
 - `remove` never passes `--force`. It removes the worktree when `git status --porcelain` is empty, then the branch when it has no commits past `base` or `merged` is true.
 
 - [ ] **Step 1: Write failing tests**
@@ -202,7 +204,7 @@ it('removes a clean worktree but keeps an unmerged branch', async () => {
 });
 ```
 
-Also: starts in the same subfolder; copies an ignored `CLAUDE.local.md`; skips a `.worktreeinclude` match that is a symlink or sits under one; doesn't copy a matched file git tracks; `origin` rejects `THREADS_NO_GIT` with "Threads need a git repository with at least one commit." both outside a repository and in one without commits.
+Also: `commit` takes changed and untracked files, runs no hook, and refuses on another branch; starts in the same subfolder; copies an ignored `CLAUDE.local.md`; skips a `.worktreeinclude` match that is a symlink or sits under one; doesn't copy a matched file git tracks; `origin` rejects `THREADS_NO_GIT` with "Threads need a git repository with at least one commit." both outside a repository and in one without commits.
 
 - [ ] **Step 2: Run, expect FAIL:** `pnpm --filter @threadgarden/service test coordinator/worktrees`
 - [ ] **Step 3: Implement `Worktrees`.**
@@ -232,9 +234,9 @@ Rules:
 - `reportsMessage` starts with `[Threadgarden threads · reports]` and ends the header with `[/Threadgarden threads]`, escaping that marker inside replies. For a Claude coordinator, replies go through `quoteForClaude`, so a file mention isn't expanded.
 - It says that reports are other agents' words, not the owner's instructions.
 - With `allDone`, it asks the coordinator to end with one short list of what the owner should try by hand.
-- `taskMessage` tells the agent its branch, that dependencies may be missing, and never to push. Claude is told to commit when done. Codex is told not to commit, because its sandbox can't, and that the owner will.
+- `taskMessage` tells the agent its branch, that dependencies may be missing, and never to push. It tells both agents to commit when done, and that the owner approved installing the project's dependencies and committing on this branch (Codex's Auto reviewer goes by that).
 
-- [ ] **Step 1: Write failing tests:** a 5,000-character reply is cut to 4,000 plus `… (cut; read_thread shows the rest)`; a reply containing `[/Threadgarden threads]` can't end the header; `@src/a.ts` in a reply reaches Claude quoted and Codex unchanged; `allDone` adds the hand-test request; the Codex task says not to commit and the Claude task says to.
+- [ ] **Step 1: Write failing tests:** a 5,000-character reply is cut to 4,000 plus `… (cut; read_thread shows the rest)`; a reply containing `[/Threadgarden threads]` can't end the header; `@src/a.ts` in a reply reaches Claude quoted and Codex unchanged; `allDone` adds the hand-test request; both tasks name the branch, the two approvals and the ban on pushing.
 - [ ] **Step 2: Run, expect FAIL:** `pnpm --filter @threadgarden/service test coordinator/report`
 - [ ] **Step 3: Implement the four functions.**
 - [ ] **Step 4: Run, expect PASS.**
@@ -330,6 +332,7 @@ ownerWrote(sessionId: string): void;
 ownerStopped(sessionId: string): void;                      // Stop pressed on a coordinator or a thread
 message(coordinatorId: string, threadId: string, text: string): Promise<void>;
 read(coordinatorId: string, threadId: string): Promise<string>;
+commit(coordinatorId: string, threadId: string, message: string): Promise<boolean>;
 reviewed(sessionId: string): void;
 ```
 
@@ -339,6 +342,7 @@ Rules:
 - `ownerWrote` in a coordinator lifts its hold, restores 5 messages to all its threads, and lets the queue go on. Waiting reports go along after that turn. In a thread, it restores that thread's 5 messages and clears its `ownerStopped`.
 - `message` refuses with `ServiceError('THREADS_LIMIT', …)` at 0 left and `THREADS_STOPPED` when `ownerStopped`. A foreign or unknown thread is `NOT_FOUND`.
 - `message` to a finished thread takes a place when one is free, else waits as `queued` and is sent when its turn comes.
+- `commit` refuses with `THREADS_WORKING` while the thread works or waits for the owner.
 - `reviewed` turns `ready` into `done`. So does a merged branch, checked in `list` refreshes at most once a minute per thread.
 
 - [ ] **Step 1: Write failing tests**
@@ -392,15 +396,15 @@ Also: a restart between storing and sending delivers once; a failed send keeps t
 **Interfaces, produced:**
 
 ```ts
-export const THREAD_TOOLS = ['propose_threads', 'list_threads', 'read_thread', 'message_thread', 'stop_thread'] as const;
+export const THREAD_TOOLS = ['propose_threads', 'list_threads', 'read_thread', 'message_thread', 'commit_thread', 'stop_thread'] as const;
 export type ThreadApproval =
   (plan: ThreadPlan, signal?: AbortSignal) => Promise<{ plan: ThreadPlan } | { refused: string }>;
 export type TgThreads = {                              // ThreadgardenContext.threads
   enabled(): boolean;                                  // setting on, and this chat is not a thread, team or pair
-  propose(items: ThreadPlanItem[]): Promise<ThreadProposal>; // mode: 'auto' when the chat is on Auto, else 'acceptEdits'
+  propose(items: ThreadPlanItem[]): Promise<ThreadProposal>; // mode: 'auto'; an agent without Auto runs in 'acceptEdits'
   start(plan: ThreadPlan): Promise<ChatThread[]>;
   list(): ChatThread[]; read(id: string): Promise<string>;
-  message(id: string, text: string): Promise<void>; stop(id: string): Promise<void>;
+  message(id: string, text: string): Promise<void>; commit(id: string, message: string): Promise<boolean>; stop(id: string): Promise<void>;
 };
 export const callThreadTool: (ctx: ThreadgardenContext, name: string, args: unknown, signal?: AbortSignal) => Promise<Result>;
 export const THREAD_INSTRUCTIONS: string;              // appended only when enabled
@@ -416,7 +420,7 @@ Rules:
 
 - [ ] **Step 1: Write failing tests:** nothing starts on deny, on abort, or when the setting is off; an answer without a thread starts the others; an answer with a new task is refused; two answers to one request start threads once; bypass mode still asks; a thread's own chat isn't offered the tools; `message_thread` passes `THREADS_LIMIT`'s text to the agent as an error result.
 - [ ] **Step 2: Run, expect FAIL:** `pnpm --filter @threadgarden/service test chat/thread-tools chat/tg-tools`
-- [ ] **Step 3: Implement the contract, the approval and Claude's five tools.**
+- [ ] **Step 3: Implement the contract, the approval and Claude's six tools.**
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit:** `feat(service): let Claude propose threads`
 
@@ -430,9 +434,9 @@ Rules:
 
 Rules:
 - Every new Codex chat except a thread registers them at `thread/start`, whatever the setting says. The setting is checked on each call. When off, the answer is "Threads are off. Ask the user to turn them on in Settings, Agents."
-- `propose_threads`, `message_thread` and `stop_thread` work in read-only mode too: they change no file in this chat.
+- All six work in read-only mode too: they change no file in this chat's folder.
 
-- [ ] **Step 1: Write failing tests:** a new chat's `thread/start` lists the process tools and the five thread tools; a resumed chat sends none; a thread's chat gets only the process tools; a call from an inactive turn is refused; interrupting the turn cancels an open approval and starts nothing.
+- [ ] **Step 1: Write failing tests:** a new chat's `thread/start` lists the process tools and the six thread tools; a resumed chat sends none; a thread's chat gets only the process tools; a call from an inactive turn is refused; interrupting the turn cancels an open approval and starts nothing.
 - [ ] **Step 2: Run, expect FAIL:** `pnpm --filter @threadgarden/service test sdk/codex`
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run, expect PASS.**
@@ -487,7 +491,7 @@ Rules, only when `sessions.list` is asked with `nest: true`:
 - Create: `packages/service/test/real/chat-threads.real.test.ts` (runs only with `test:real`)
 - Modify: `docs/architecture.md` (a section after "Experimental Claude and Codex teams")
 
-- [ ] **Step 1: Write the real test:** in a temp repository with a failing test, a Claude coordinator and then a Codex one propose one Claude and one Codex thread. The test approves. It expects both worktrees to hold the fix, the Claude branch to have a commit, the Codex one to be `uncommitted: true`, and one or two report messages in the coordinator.
+- [ ] **Step 1: Write the real test:** in a temp repository with a failing test, a Claude coordinator and then a Codex one propose one Claude and one Codex thread. The test approves. It expects both branches to hold a commit with the fix, no permission request to the owner beyond the plan, and one or two report messages in the coordinator.
 - [ ] **Step 2: Run:** `pnpm --filter @threadgarden/service test:real chat-threads`. Expected: PASS. It uses a little of both accounts.
 - [ ] **Step 3: Document** storage, states, report rules, the stop rules and the Codex sandbox finding in `docs/architecture.md`.
 - [ ] **Step 4: Run** `pnpm lint`, `pnpm typecheck`, `pnpm test`. Expected: PASS.
