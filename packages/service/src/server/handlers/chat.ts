@@ -177,7 +177,7 @@ export type ChatHandlerDeps = {
   alongWith?: (
     sessionId: string,
   ) => { text: string; taken: () => void; unread: () => void } | undefined;
-  /** The user picks the chat's permission mode, told before that happens. */
+  /** The user picks the chat's permission mode, told before the agent hears of it. */
   modeChosen?: (sessionId: string) => void;
   /** The user stops or ends the chat, told before that happens. */
   ownerStopped?: (sessionId: string) => void;
@@ -409,6 +409,19 @@ const storedCommands = (value: unknown): Command[] | undefined => {
       typeof ((c as Command).skill ?? '') === 'string',
   );
   return ok ? (value as Command[]) : undefined;
+};
+
+/** The answer also picks the chat's permission mode: an approved plan does, and a rule may. */
+const choosesMode = (
+  asked: Extract<ChatItem, { kind: 'permissionRequest' }>,
+  p: Params<'chat.respond'>,
+): boolean => {
+  if (p.decision === 'deny') return false;
+  if (asked.toolName === 'ExitPlanMode') return true;
+  const rule = asked.suggestions[p.suggestionIndex ?? 0];
+  return (
+    p.decision === 'allowAlways' && (rule as { type?: unknown } | undefined)?.type === 'setMode'
+  );
 };
 
 export type ChatHandlers = {
@@ -1995,7 +2008,7 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
     const s = host.get(p.sessionId);
     const pending = s
       ?.pendingRequests()
-      .some((r) => r.kind === 'permissionRequest' && r.requestId === p.requestId);
+      .find((r) => r.kind === 'permissionRequest' && r.requestId === p.requestId);
     if (!s || !pending) {
       throw new ServiceError('NOT_FOUND', `No pending request ${p.requestId} in this chat`);
     }
@@ -2005,6 +2018,9 @@ export const registerChatHandlers = (router: Router, deps: ChatHandlerDeps): Cha
       ...(p.suggestionIndex === undefined ? {} : { suggestionIndex: p.suggestionIndex }),
       ...(p.updatedInput === undefined ? {} : { updatedInput: p.updatedInput }),
     });
+    if (pending.kind === 'permissionRequest' && choosesMode(pending, p)) {
+      deps.modeChosen?.(p.sessionId);
+    }
     return {};
   });
 

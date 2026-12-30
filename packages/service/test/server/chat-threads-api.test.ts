@@ -414,6 +414,49 @@ describe.skipIf(!hasGit)('coordinator threads (service)', () => {
     await eventually(() => p.permissionMode === 'acceptEdits');
   });
 
+  it.each([
+    [
+      'with a mode for the session',
+      'Edit',
+      { decision: 'allowAlways' },
+      [{ type: 'setMode', mode: 'default', destination: 'session' }],
+    ],
+    ['by approving a plan', 'ExitPlanMode', { decision: 'allow' }, []],
+  ])('leaves a mode the owner chose %s', async (_how, tool, decision, suggestions) => {
+    const { ids } = await running('Parser');
+    const p = processOf(ids[0]!);
+    const answered = p.requestPermission(tool, {}, {
+      requestId: 'r1',
+      suggestions,
+    } as Parameters<typeof p.requestPermission>[2]);
+    await ok('chat.respond', { sessionId: ids[0], requestId: 'r1', ...decision });
+    await answered;
+    p.emit(modeStatus(ids[0]!, 'default'));
+    await settle();
+    expect(p.permissionMode).not.toBe('acceptEdits');
+  });
+
+  it.each([
+    ['allowed once', { decision: 'allow' }],
+    ['given a rule', { decision: 'allowAlways' }],
+    ['refused', { decision: 'deny' }],
+  ])('still corrects a missing Auto after a request was %s', async (_how, decision) => {
+    const { ids } = await running('Parser');
+    const p = processOf(ids[0]!);
+    const answered = p.requestPermission(
+      'Bash',
+      {},
+      {
+        requestId: 'r1',
+        suggestions: [{ type: 'addRules', rules: [], behavior: 'allow', destination: 'session' }],
+      },
+    );
+    await ok('chat.respond', { sessionId: ids[0], requestId: 'r1', ...decision });
+    await answered;
+    p.emit(modeStatus(ids[0]!, 'default'));
+    await eventually(() => p.permissionMode === 'acceptEdits');
+  });
+
   it('leaves the mode of a thread that worked in Auto', async () => {
     const { ids } = await running('Parser');
     const p = processOf(ids[0]!);
