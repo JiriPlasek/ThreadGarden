@@ -2077,8 +2077,9 @@ chat.
   on Stop the commands of that turn, on End all that the thread left. On Linux,
   Codex kills only its sandbox's outer process and the command goes on inside, so
   the service also kills the processes that have the thread's id in their
-  environment (`sdk/codex-leftovers.ts`). Any other Codex chat's commands stay
-  as they are.
+  environment (`sdk/codex-leftovers.ts`). A service that such a command started
+  drops the id at its start, so its own agents are spared. Any other Codex chat's
+  commands stay as they are.
 
 **Codex and commits.** Git's data for a linked worktree lies in the main
 repository, which Codex's sandbox keeps read-only. In Accept edits a Codex thread

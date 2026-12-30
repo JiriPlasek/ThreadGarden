@@ -116,6 +116,7 @@ import { killTreeEnv, type KillTreeEnv } from './shell/kill-tree.js';
 import { loadPty, type PtyFactory } from './shell/pty.js';
 import { shellLine, type ShellLine } from './shell/shell-line.js';
 import { diskProjectFiles, type McpProjectFiles } from './mcp/project-files.js';
+import { leaveCodexCommand } from './sdk/codex-leftovers.js';
 import { isCodexSession } from './sdk/providers.js';
 import { busyOf, MoveLocks, registerMoveHandlers, type MoveGit } from './server/handlers/move.js';
 import { makeResumeChecker, registerExternalHandlers } from './server/handlers/external.js';
@@ -436,6 +437,7 @@ export class AlreadyRunningError extends Error {
 }
 
 export const startService = async (opts: StartOptions): Promise<ServiceHandle> => {
+  leaveCodexCommand();
   const { dataDir } = opts;
   const clock = opts.clock ?? Date.now;
   const setTimer = opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));

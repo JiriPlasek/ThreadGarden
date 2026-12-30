@@ -4,6 +4,17 @@ import { readdir, readFile } from 'node:fs/promises';
 export type CodexCommands = { threadId: string; itemIds?: readonly string[] };
 
 const ROUNDS = 5;
+const THREAD = 'CODEX_THREAD_ID';
+const CALL = 'CODEX_TOOL_CALL_ID';
+
+/**
+ * Takes the ids out of the service's own environment, before it starts anything: it may
+ * itself come from a thread's command, and its agents would end with that thread.
+ */
+export const leaveCodexCommand = (env: NodeJS.ProcessEnv = process.env): void => {
+  delete env[THREAD];
+  delete env[CALL];
+};
 
 /** The processes of those commands. Codex names the thread and the call in their environment. */
 const processesOf = async ({ threadId, itemIds }: CodexCommands): Promise<number[]> => {
@@ -13,8 +24,8 @@ const processesOf = async ({ threadId, itemIds }: CodexCommands): Promise<number
       // Another user's can't be read, and one that is gone has none.
       const env = (await readFile(`/proc/${pid}/environ`, 'latin1').catch(() => '')).split('\0');
       const ours =
-        env.includes(`CODEX_THREAD_ID=${threadId}`) &&
-        (!itemIds || itemIds.some((id) => env.includes(`CODEX_TOOL_CALL_ID=${id}`)));
+        env.includes(`${THREAD}=${threadId}`) &&
+        (!itemIds || itemIds.some((id) => env.includes(`${CALL}=${id}`)));
       return ours ? [Number(pid)] : [];
     }),
   );
