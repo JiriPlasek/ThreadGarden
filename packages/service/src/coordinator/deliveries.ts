@@ -16,8 +16,8 @@ type Deps = {
 };
 
 export class Deliveries {
-  /** The delivery under way to each coordinator, and whether to look again after it. */
-  private readonly out = new Map<string, { again: boolean }>();
+  /** The delivery under way to each coordinator: whether its message is out, and to look again after it. */
+  private readonly out = new Map<string, { sending: boolean; again: boolean }>();
   /** Reports that were taken but could not be forgotten: they must not go out twice. */
   private readonly taken = new Set<number>();
 
@@ -33,12 +33,12 @@ export class Deliveries {
       under.again = true;
       return;
     }
-    const mine = { again: false };
+    const mine = { sending: false, again: false };
     this.out.set(coordinatorId, mine);
     do {
       mine.again = false;
       try {
-        await this.send(coordinatorId);
+        await this.send(coordinatorId, mine);
       } catch (err) {
         this.deps.onError(err, `bringing reports to ${coordinatorId}`);
       }
@@ -48,15 +48,15 @@ export class Deliveries {
   }
 
   /**
-   * The coordinator turned idle. A delivery under way began with it idle, so
+   * The coordinator turned idle. A message that is out left with it idle, so
    * this tells nothing new then; a failing send may even cause it, and trying
    * again for it would never end.
    */
   async idle(coordinatorId: string): Promise<void> {
-    if (!this.out.has(coordinatorId)) await this.deliver(coordinatorId);
+    if (!this.out.get(coordinatorId)?.sending) await this.deliver(coordinatorId);
   }
 
-  private async send(coordinatorId: string): Promise<void> {
+  private async send(coordinatorId: string, mine: { sending: boolean }): Promise<void> {
     const { store, chats, held } = this.deps;
     const reports = store.reports(coordinatorId).filter((r) => !this.taken.has(r.id));
     if (!reports.some((r) => r.wake) || held(coordinatorId)) return;
@@ -69,7 +69,12 @@ export class Deliveries {
       isCodexSession(coordinatorId) ? 'codex' : 'claude',
       allDone,
     );
-    await chats.send(coordinatorId, text, () => !held(coordinatorId));
+    mine.sending = true;
+    try {
+      await chats.send(coordinatorId, text, () => !held(coordinatorId));
+    } finally {
+      mine.sending = false;
+    }
     for (const r of reports) this.taken.add(r.id);
     store.takeReports([...this.taken]);
     this.taken.clear();

@@ -1,7 +1,8 @@
 /**
  * Coordinator threads: starts the threads of an approved plan, a few at a time,
  * keeps each one's state, and stores a report of each turn that ends
- * (`deliveries.ts` brings those to the coordinator). Design:
+ * (`deliveries.ts` brings those to the coordinator, `messages.ts` its messages
+ * to the threads). Design:
  * docs/superpowers/specs/2026-12-30-coordinator-threads-design.md.
  *
  * The store is written synchronously, so each step here is read and written in
@@ -19,7 +20,8 @@ import {
 } from '@threadgarden/protocol';
 import { ServiceError } from '../errors.js';
 import { Deliveries } from './deliveries.js';
-import { followUpMessage, reportText, taskMessage, type ReportInput } from './report.js';
+import { ThreadMessages } from './messages.js';
+import { reportText, taskMessage, type ReportInput } from './report.js';
 import type { PendingReport, ThreadRow, ThreadStore } from './store.js';
 import { ThreadChanges } from './thread-changes.js';
 import type { Worktrees } from './worktrees.js';
@@ -63,13 +65,8 @@ type Deps = {
   now?: () => number;
 };
 
-/** A turn that is over and whose changes are being measured. */
-type End = {
-  /** The turn was stopped after all, or never was one: it is not reported. */
-  dropped: boolean;
-  /** The state it leads to, once measured. */
-  state?: ChatThread['state'];
-};
+/** A turn that is over and whose changes are being measured; dropped when it was stopped after all. */
+type End = { dropped: boolean };
 type Report = Pick<PendingReport, 'wake' | 'text'>;
 type Stopper = 'owner' | 'coordinator';
 
@@ -86,10 +83,6 @@ export class Coordinator {
   private readonly unstored = new Set<{ coordinatorId: string; stopped: boolean }>();
   /** Threads whose `chats.create` has not settled. */
   private readonly creating = new Set<string>();
-  /** Threads with a message on its way, and whether they were stopped since. */
-  private readonly sending = new Map<string, { stopped: boolean }>();
-  /** What each thread's next start or message waits for: they go one after another. */
-  private readonly sends = new Map<string, Promise<void>>();
   /** Stopped threads whose turn may still run: what it tells is not a new turn. */
   private readonly stopping = new Set<string>();
   /**
@@ -103,6 +96,7 @@ export class Coordinator {
   private readonly ending = new Map<string, End>();
   private readonly changes: ThreadChanges;
   private readonly deliveries: Deliveries;
+  private readonly messages: ThreadMessages;
 
   constructor(private readonly deps: Deps) {
     const { store, trees, chats } = deps;
@@ -114,7 +108,19 @@ export class Coordinator {
       changed: (row) => this.tell([row.coordinatorId, row.sessionId]),
       onError,
     });
-    this.deliveries = new Deliveries({ store, chats, held: (id) => this.held(id), onError });
+    const held = (id: string) => this.held(id);
+    this.deliveries = new Deliveries({ store, chats, held, onError });
+    this.messages = new ThreadMessages({
+      store,
+      chats,
+      held,
+      set: (row, patch) => this.set(row, patch),
+      isEnding: (id) => this.ending.has(id),
+      taken: (id) => this.messageTaken(id),
+      refused: (id) => this.stoppedIfIdle(id),
+      failed: (id, err) => this.notStarted(id, err),
+      rested: (coordinatorId) => this.fill(coordinatorId),
+    });
   }
 
   /**
@@ -246,15 +252,19 @@ export class Coordinator {
     if (!isRunning(status) || (row.state === 'queued' && row.nextMessage === null)) return;
     // A turn that was stopped, or whose changes are being measured, is over: this is the next one.
     const isNext =
-      !isRunning(row.state) || this.unstoredStops.has(sessionId) || this.ending.has(sessionId);
+      !isRunning(row.state) ||
+      this.unstoredStops.has(sessionId) ||
+      this.ending.has(sessionId) ||
+      this.messages.isBetweenTurns(sessionId);
     if (!isNext && row.state === status) return;
     try {
       // With a message on its way the turn before ended first, and this one is that message's.
-      const turnBy = this.sending.has(sessionId) ? 'coordinator' : 'owner';
+      const turnBy = this.messages.isSending(sessionId) ? 'coordinator' : 'owner';
       this.set(row, isNext ? { state: status, turnBy, error: null } : { state: status });
       // Not before it is stored: the next status then still tells of the new turn.
       this.unstoredStops.delete(sessionId);
       this.ending.delete(sessionId);
+      if (isNext) this.messages.turnBegan(sessionId);
     } catch (err) {
       this.deps.onError(err, `storing the status of thread ${sessionId}`);
     }
@@ -284,23 +294,29 @@ export class Coordinator {
     const changes = await this.changes.measure(row);
     if (end.dropped) return;
     const nothing = changes?.files === 0 && !changes.uncommitted;
-    end.state = !ok ? 'failed' : nothing ? 'done' : 'ready';
+    const state = !ok ? 'failed' : nothing ? 'done' : 'ready';
     // Otherwise the next turn began, and only the report of this one is left to store.
     const isLast = this.ending.get(sessionId) === end;
     if (isLast) this.changes.set(sessionId, changes);
     try {
-      // A message that waited while the owner's turn ran waits for a place again.
+      // A message on its way keeps the place. One that waited while the owner's turn ran
+      // waits for a place again.
+      const keepsPlace = this.messages.isSending(sessionId);
       const isWaiting = this.deps.store.get(sessionId)?.nextMessage != null;
+      const rest = { state: isWaiting ? 'queued' : state, turnBy: null } as const;
       this.endTurn(
         row,
-        isLast ? { state: isWaiting ? 'queued' : end.state, turnBy: null } : {},
+        !isLast ? {} : keepsPlace ? { state: 'working' } : rest,
         this.report(row, {
           outcome: ok ? 'finished' : 'failed',
           reply,
           ...(changes && { changes }),
         }),
       );
-      if (isLast) this.ending.delete(sessionId);
+      if (isLast) {
+        this.ending.delete(sessionId);
+        this.messages.turnEnded(sessionId, state);
+      }
     } catch (err) {
       // It keeps its place and its `ending`: it can end again, be stopped or be continued.
       this.deps.onError(err, `storing the end of a turn of thread ${sessionId}`);
@@ -311,7 +327,8 @@ export class Coordinator {
 
   /**
    * The owner wrote in a chat, told before its turn begins. In a coordinator
-   * that ends a hold; the reports that wait go out after that turn.
+   * that ends a hold; the reports that wait go out after that turn. A turn of
+   * the coordinator that runs in a thread stays its own.
    */
   ownerWrote(sessionId: string): void {
     const { store } = this.deps;
@@ -321,7 +338,6 @@ export class Coordinator {
         store.update(sessionId, {
           messagesLeft: THREAD_MESSAGES_MAX,
           ownerStopped: false,
-          ...(isRunning(row.state) && { turnBy: 'owner' }),
         }),
       );
       // What the chat tells from here on is of the owner's turn.
@@ -355,11 +371,7 @@ export class Coordinator {
     }
     const isStarting = [...this.unstored].some((p) => p.coordinatorId === sessionId);
     if (!isStarting && !this.isCoordinator(sessionId)) return;
-    this.attempt(`holding ${sessionId}`, () => {
-      this.unstoredHolds.add(sessionId);
-      this.deps.store.setHeld(sessionId, true);
-      this.unstoredHolds.delete(sessionId);
-    });
+    this.hold(sessionId);
   }
 
   /**
@@ -367,44 +379,19 @@ export class Coordinator {
    * place or waits for one. Rejects when it may not be sent, or was not taken.
    */
   message(coordinatorId: string, threadId: string, text: string): Promise<void> {
-    return this.inOrder(threadId, async () => {
+    return this.messages.inOrder(threadId, async () => {
       const row = this.messageable(coordinatorId, threadId);
-      const messagesLeft = row.messagesLeft - 1;
-      const nextMessage = row.nextMessage === null ? text : `${row.nextMessage}\n\n${text}`;
-      const running = isRunning(row.state);
-      if (row.state === 'queued' || (!running && !this.hasPlace(coordinatorId))) {
-        this.set(row, { state: 'queued', error: null, messagesLeft, nextMessage });
+      const all = row.nextMessage === null ? text : `${row.nextMessage}\n\n${text}`;
+      if (row.state === 'queued' || !(isRunning(row.state) || this.hasPlace(coordinatorId))) {
+        const messagesLeft = row.messagesLeft - 1;
+        this.set(row, { state: 'queued', error: null, messagesLeft, nextMessage: all });
         this.unstoredStops.delete(threadId);
         this.fill(coordinatorId);
         return;
       }
-      const token = { stopped: false };
-      const end = this.ending.get(threadId);
-      // Before the state is told, as in `fill`.
-      this.sending.set(threadId, token);
-      try {
-        this.set(row, {
-          state: running ? row.state : 'working',
-          turnBy: 'coordinator',
-          error: null,
-          messagesLeft,
-          nextMessage: null,
-        });
-      } catch (err) {
-        this.sending.delete(threadId);
-        throw err;
-      }
+      const sent = this.messages.send(row, all);
       this.unstoredStops.delete(threadId);
-      this.ending.delete(threadId);
-      try {
-        // Stop on the coordinator ends the turn that asked for this.
-        await this.send(row, nextMessage, () => !token.stopped && !this.held(coordinatorId));
-      } catch (err) {
-        this.attempt(`giving back a message to thread ${threadId}`, () =>
-          this.giveBack(row, end, token.stopped),
-        );
-        throw err;
-      }
+      await sent;
     });
   }
 
@@ -480,7 +467,7 @@ export class Coordinator {
     const { store } = this.deps;
     const cut = rows.filter((r) => isRunning(r.state));
     if (cut.length === 0 && !rows.some((r) => r.state === 'queued')) return;
-    store.setHeld(coordinatorId, true);
+    this.hold(coordinatorId);
     const stored: string[] = [];
     for (const row of cut) {
       try {
@@ -508,20 +495,12 @@ export class Coordinator {
           .find((r) => r.state === 'queued' && !this.unstoredStops.has(r.sessionId));
         if (!next || !this.hasPlace(coordinatorId)) return;
         const { sessionId, nextMessage } = next;
-        const token = { stopped: false };
-        // Before the place is told: a stop then waits for the chat to exist, or withdraws the message.
-        if (nextMessage === null) this.creating.add(sessionId);
-        else this.sending.set(sessionId, token);
-        try {
-          this.set(next, { state: 'working', turnBy: 'coordinator', nextMessage: null });
-        } catch (err) {
-          this.creating.delete(sessionId);
-          this.sending.delete(sessionId);
-          throw err;
-        }
-        this.inOrder(sessionId, () =>
-          nextMessage === null ? this.begin(next) : this.followUp(next, nextMessage, token),
-        ).catch((err: unknown) => onError(err, `starting thread ${sessionId}`));
+        const start =
+          nextMessage === null ? this.begin(next) : this.messages.sendWaiting(next, nextMessage);
+        this.messages.starting(
+          sessionId,
+          start.catch((err: unknown) => onError(err, `starting thread ${sessionId}`)),
+        );
       }
     } catch (err) {
       // No second try here: the thread is still queued, so it would never end.
@@ -534,8 +513,20 @@ export class Coordinator {
     return running.length < this.deps.atOnce();
   }
 
-  /** Makes the chat of a thread that has its place and is in `creating`. */
-  private async begin(row: ThreadRow): Promise<void> {
+  /** Takes a place for a thread and makes its chat. Throws at once when the place can't be stored. */
+  private begin(row: ThreadRow): Promise<void> {
+    // Before the place is told: a stop then waits for the chat to exist.
+    this.creating.add(row.sessionId);
+    try {
+      this.set(row, { state: 'working', turnBy: 'coordinator' });
+    } catch (err) {
+      this.creating.delete(row.sessionId);
+      throw err;
+    }
+    return this.create(row);
+  }
+
+  private async create(row: ThreadRow): Promise<void> {
     const { sessionId, cwd, permissionMode } = row;
     const text = taskMessage(row, row.branch);
     try {
@@ -550,20 +541,16 @@ export class Coordinator {
     if (this.stopping.has(sessionId)) await this.interrupt(sessionId);
   }
 
-  /** Sends the message a thread waited with; it has its place and is in `sending`. */
-  private async followUp(row: ThreadRow, text: string, token: { stopped: boolean }): Promise<void> {
-    try {
-      await this.send(row, text, () => !token.stopped);
-    } catch (err) {
-      // Withdrawn by a stop, which stored what there is to store.
-      if (!token.stopped) await this.notStarted(row.sessionId, err);
-    }
+  private async messageTaken(sessionId: string): Promise<void> {
+    // A turn runs now, so an end still being measured is of the one before.
+    if (isRunning(this.deps.chats.status(sessionId))) this.ending.delete(sessionId);
+    // Stopped just after it was taken: the interrupt then may have come before the turn.
+    if (this.stopping.has(sessionId)) await this.interrupt(sessionId);
   }
 
   /**
    * A thread that took its place could not begin its turn: it failed, and the
-   * coordinator is told. The message stays spent, or the two could go round
-   * for ever.
+   * coordinator is told.
    */
   private async notStarted(sessionId: string, err: unknown): Promise<void> {
     this.deps.onError(err, `starting thread ${sessionId}`);
@@ -581,71 +568,6 @@ export class Coordinator {
     }
     this.fill(row.coordinatorId);
     await this.deliveries.deliver(row.coordinatorId);
-  }
-
-  /** Runs `run` once the thread's starts and messages asked before it are settled. */
-  private async inOrder<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
-    const before = this.sends.get(sessionId);
-    let done!: () => void;
-    const mine = new Promise<void>((resolve) => (done = resolve));
-    this.sends.set(sessionId, mine);
-    try {
-      if (before) await before;
-      return await run();
-    } finally {
-      if (this.sends.get(sessionId) === mine) this.sends.delete(sessionId);
-      done();
-    }
-  }
-
-  /** Sends to a thread that is in `sending`, and takes it out. */
-  private async send(row: ThreadRow, text: string, wanted: () => boolean): Promise<void> {
-    const { sessionId, agent } = row;
-    try {
-      await this.deps.chats.send(sessionId, followUpMessage(text, agent), wanted);
-    } catch (err) {
-      this.sending.delete(sessionId);
-      this.stoppedIfIdle(sessionId);
-      throw err;
-    }
-    this.sending.delete(sessionId);
-    // Stopped just after it was taken: the interrupt then may have come before the turn.
-    if (this.stopping.has(sessionId)) await this.interrupt(sessionId);
-  }
-
-  /** A message was not taken: the thread is what it was `before`, unless more happened since. */
-  private giveBack(before: ThreadRow, end: End | undefined, stopped: boolean): void {
-    const { store, chats } = this.deps;
-    const { sessionId, state, turnBy, error, nextMessage } = before;
-    const row = store.get(sessionId);
-    if (!row) return;
-    const messagesLeft = Math.min(THREAD_MESSAGES_MAX, row.messagesLeft + 1);
-    const wentOn = isRunning(state) && !end;
-    const isUntouched =
-      !stopped &&
-      isRunning(row.state) &&
-      row.turnBy === 'coordinator' &&
-      !this.ending.has(sessionId) &&
-      // A turn runs after all: its end will tell.
-      (wentOn || !isRunning(chats.status(sessionId)));
-    if (!isUntouched) {
-      store.update(sessionId, { messagesLeft });
-    } else if (wentOn) {
-      store.update(sessionId, { messagesLeft, turnBy, nextMessage });
-    } else if (end && !end.state) {
-      // Still being measured: that end sets the state after all.
-      this.ending.set(sessionId, end);
-      store.update(sessionId, { messagesLeft, turnBy, nextMessage });
-    } else {
-      this.set(row, {
-        state: end?.state ?? state,
-        turnBy: null,
-        error,
-        messagesLeft,
-        nextMessage,
-      });
-      this.fill(row.coordinatorId);
-    }
   }
 
   /** A thread of this coordinator. */
@@ -720,9 +642,8 @@ export class Coordinator {
       if (mayRun) {
         this.stopping.add(sessionId);
         this.dropEnd(sessionId);
-        const sending = this.sending.get(sessionId);
-        if (sending) sending.stopped = true;
-        // `begin` interrupts one whose chat is still being made.
+        this.messages.stop(sessionId);
+        // `create` interrupts one whose chat is still being made.
         if (!this.creating.has(sessionId)) toInterrupt.push(sessionId);
       }
       const failure = this.storeStop(row, by);
@@ -778,7 +699,16 @@ export class Coordinator {
 
   /** Its chat is being made or a message is on its way: idle does not mean over yet. */
   private isStarting(sessionId: string): boolean {
-    return this.creating.has(sessionId) || this.sending.has(sessionId);
+    return this.creating.has(sessionId) || this.messages.isSending(sessionId);
+  }
+
+  /** Counts also when it can't be stored. */
+  private hold(coordinatorId: string): void {
+    this.unstoredHolds.add(coordinatorId);
+    this.attempt(`holding ${coordinatorId}`, () => {
+      this.deps.store.setHeld(coordinatorId, true);
+      this.unstoredHolds.delete(coordinatorId);
+    });
   }
 
   private held(coordinatorId: string): boolean {

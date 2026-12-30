@@ -675,6 +675,24 @@ describe('recovering after a restart', () => {
     expect(states()[4]).toBe('working');
   });
 
+  it('recovers and holds a coordinator whose hold cannot be stored', async () => {
+    await c.start('lead', planOf(4));
+    store.setHeld = () => {
+      throw new Error('Disk full.');
+    };
+    c = coordinator();
+    c.recover();
+    expect(states()).toEqual(['interrupted', 'interrupted', 'interrupted', 'queued']);
+    expect(store.reports('lead')).toHaveLength(3);
+    expect(errors.map((e) => e.message)).toEqual(['Disk full.']);
+    c.statusChanged('lead', 'idle');
+    await settle();
+    expect(chats.sent).toEqual([]);
+    c.statusChanged(id(0), 'working');
+    await endTurn(id(0));
+    expect(states()[3]).toBe('queued');
+  });
+
   it('holds a coordinator that only has queued threads', async () => {
     store.setHeld('lead', true);
     await c.start('lead', planOf(1));

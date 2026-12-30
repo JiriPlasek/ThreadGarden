@@ -123,9 +123,12 @@ describe('reports', () => {
   });
 
   it("an owner's turn in a thread does not wake the coordinator, but goes along later", async () => {
-    c.ownerWrote(ids[0]!);
     await end(ids[0]!);
-    expect(toLead()).toHaveLength(0);
+    await end('lead');
+    expect(toLead()).toHaveLength(1);
+    write(ids[0]!);
+    await end(ids[0]!);
+    expect(toLead()).toHaveLength(1);
     write(ids[0]!);
     chats.lastReply = () => 'The second answer.';
     await end(ids[0]!);
@@ -135,9 +138,21 @@ describe('reports', () => {
     expect(waiting()[0]!.text).toContain('The second answer.');
     expect(waiting()[0]!.text).toContain('The owner wrote');
     await end(ids[1]!);
-    expect(toLead()).toHaveLength(1);
-    expect(toLead()[0]).toContain('> Thread: First\n');
+    expect(toLead()).toHaveLength(2);
+    expect(toLead()[1]).toContain('> Thread: First\n');
     expect(waiting()).toEqual([]);
+  });
+
+  it("an owner's note during the coordinator's turn still wakes the coordinator, once", async () => {
+    write(ids[0]!);
+    expect(row(0).turnBy).toBe('coordinator');
+    await end(ids[0]!);
+    expect(toLead()).toHaveLength(1);
+    write(ids[0]!);
+    expect(row(0).turnBy).toBe('owner');
+    await end(ids[0]!);
+    await end('lead');
+    expect(toLead()).toHaveLength(1);
   });
 
   it('keeps an unsent report of the coordinator’s turn beside one of the owner’s', async () => {
@@ -270,6 +285,16 @@ describe('delivery', () => {
     await end(ids[0]!);
     await settle();
     expect(tries).toBe(1);
+  });
+
+  it('sees the idle status that comes right after the end of the turn', async () => {
+    status('lead', 'working');
+    await end(ids[0]!);
+    const ended = c.turnEnded('lead', true);
+    status('lead', 'idle');
+    await ended;
+    await settle();
+    expect(toLead()).toHaveLength(1);
   });
 
   it('keeps a report that comes during a delivery for the next one', async () => {
@@ -492,11 +517,13 @@ describe('message', () => {
   });
 
   it('makes a running turn of the owner one of the coordinator', async () => {
+    await end(ids[0]!);
+    await end('lead');
     write(ids[0]!);
     await c.message('lead', ids[0]!, 'Also this.');
     expect(row(0)).toMatchObject({ state: 'working', turnBy: 'coordinator', messagesLeft: 4 });
     await end(ids[0]!);
-    expect(toLead()).toHaveLength(1);
+    expect(toLead()).toHaveLength(2);
   });
 
   it('takes a free place for a finished thread and stores it before it sends', async () => {
@@ -608,15 +635,83 @@ describe('message', () => {
     },
   );
 
-  it('knows its turn also when the running one ends before it is taken', async () => {
+  it('knows its turn, and keeps the place, when the running one ends before it is taken', async () => {
+    atOnce = 2;
+    await begin(1);
+    const gate = chats.sending.close('claude-0');
+    const sent = c.message('lead', 'claude-0', 'Go on.');
+    await settle();
+    await end('claude-1');
+    await end(ids[0]!);
+    status('lead', 'idle');
+    await end('claude-0');
+    // Its turn is still to come, so not all are done.
+    expect(toLead().at(-1)).not.toContain(ALL_DONE);
+    expect(store.get('claude-0')!.state).toBe('working');
+    status('claude-0', 'working');
+    expect(store.get('claude-0')).toMatchObject({ state: 'working', turnBy: 'coordinator' });
+    gate.resolve();
+    await sent;
+    await end('claude-0');
+    expect(store.get('claude-0')!.state).toBe('ready');
+  });
+
+  it('gives no place away while a message is on its way, and does when it is refused', async () => {
+    atOnce = 2;
+    await begin(1);
+    const gate = chats.sending.close('claude-0');
+    const sent = c.message('lead', 'claude-0', 'Go on.');
+    await settle();
+    await end('claude-0');
+    expect(states()).toEqual(['queued']);
+    gate.reject(new Error('Offline.'));
+    await expect(sent).rejects.toThrow('Offline.');
+    expect(store.get('claude-0')).toMatchObject({ state: 'ready', turnBy: null });
+    expect(states()).toEqual(['working']);
+  });
+
+  it('waits for the end of its own turn when the chat is idle just before that is told', async () => {
     const gate = chats.sending.close(ids[0]!);
     const sent = c.message('lead', ids[0]!, 'Go on.');
     await settle();
     await end(ids[0]!);
     status(ids[0]!, 'working');
-    expect(row(0)).toMatchObject({ state: 'working', turnBy: 'coordinator' });
+    const taken = chats.statuses.set.bind(chats.statuses);
+    // Taken, but idle again by the time that is told.
+    chats.statuses.set = (s, value) => taken(s, s === ids[0] ? 'idle' : value);
     gate.resolve();
     await sent;
+    expect(row(0)).toMatchObject({ state: 'working', turnBy: 'coordinator' });
+    await end(ids[0]!);
+    expect(states()[0]).toBe('ready');
+    expect(waiting()).toMatchObject([{ wake: true }]);
+  });
+
+  it('refused, leaves the turn the owner began meanwhile to the owner', async () => {
+    const measuring = trees.measuring.close('First');
+    const sending = chats.sending.close(ids[0]!);
+    const ended = end(ids[0]!);
+    const sent = c.message('lead', ids[0]!, 'Go on.');
+    sent.catch(() => {});
+    await settle();
+    write(ids[0]!);
+    sending.reject(new Error('Busy.'));
+    await expect(sent).rejects.toThrow('Busy.');
+    expect(row(0)).toMatchObject({ state: 'working', turnBy: 'owner' });
+    measuring.resolve();
+    await ended;
+    expect(row(0)).toMatchObject({ state: 'working', turnBy: 'owner' });
+  });
+
+  it('rests when the turn that took it is over before that is told', async () => {
+    const taken = chats.send.bind(chats);
+    chats.send = async (...args) => {
+      await taken(...args);
+      if (args[0] === ids[0]) await end(ids[0]!);
+    };
+    await c.message('lead', ids[0]!, 'Go on.');
+    expect(states()[0]).toBe('ready');
+    expect(toLead()).toHaveLength(1);
   });
 
   it('is not sent when the thread or the coordinator is stopped meanwhile', async () => {
@@ -723,6 +818,165 @@ describe('message', () => {
     expect(chats.sentTo(ids[0]!)).toEqual(['Go on.\n\nNow.']);
     await c.stopAll('lead');
     expect(store.of('lead').map((r) => r.nextMessage)).toEqual([null, null]);
+  });
+});
+
+describe('a text the coordinator sent', () => {
+  /** A waits for the one place, which the second thread holds. */
+  const queueA = async () => {
+    atOnce = 1;
+    await end(ids[0]!);
+    await c.message('lead', ids[0]!, 'Text A');
+    expect(row(0)).toMatchObject({ state: 'queued', nextMessage: 'Text A' });
+  };
+  const sent = () => chats.sentTo(ids[0]!);
+
+  it('waits again when a later message it went with is refused after the turn ended', async () => {
+    await queueA();
+    write(ids[0]!);
+    const gate = chats.sending.close(ids[0]!);
+    const b = c.message('lead', ids[0]!, 'Text B');
+    await settle();
+    await end(ids[0]!);
+    chats.sending.open(ids[0]!);
+    gate.reject(new Error('Offline.'));
+    await expect(b).rejects.toThrow('Offline.');
+    expect(row(0)).toMatchObject({ state: 'queued', nextMessage: 'Text A', messagesLeft: 5 });
+    await end(ids[1]!);
+    await settle();
+    expect(sent()).toEqual(['Text A']);
+  });
+
+  it('waits for the owner’s turn when that began while it was being sent', async () => {
+    await queueA();
+    const gate = chats.sending.close(ids[0]!);
+    await end(ids[1]!);
+    write(ids[0]!);
+    chats.sending.open(ids[0]!);
+    gate.reject(new Error('Busy.'));
+    await settle();
+    expect(row(0)).toMatchObject({ state: 'working', turnBy: 'owner', nextMessage: 'Text A' });
+    await end(ids[0]!);
+    await settle();
+    expect(sent()).toEqual(['Text A']);
+  });
+
+  it('waits also when the owner’s turn is over but still being measured', async () => {
+    await queueA();
+    const gate = chats.sending.close(ids[0]!);
+    await end(ids[1]!);
+    write(ids[0]!);
+    const measuring = trees.measuring.close('First');
+    const ended = end(ids[0]!);
+    chats.sending.open(ids[0]!);
+    gate.reject(new Error('Busy.'));
+    await settle();
+    expect(row(0)).toMatchObject({ state: 'working', nextMessage: 'Text A' });
+    expect(sent()).toEqual([]);
+    measuring.resolve();
+    await ended;
+    await settle();
+    expect(sent()).toEqual(['Text A']);
+    expect(states()[0]).toBe('working');
+  });
+
+  it('is reported when the owner only wrote and it cannot be sent', async () => {
+    await queueA();
+    const gate = chats.sending.close(ids[0]!);
+    await end(ids[1]!);
+    c.ownerWrote(ids[0]!);
+    gate.reject(new Error('Offline.'));
+    await settle();
+    expect(states()[0]).toBe('failed');
+    expect(store.reports('lead').at(-1)!.text).toContain('Offline.');
+  });
+
+  it('waits unspent when Stop on the coordinator withdraws it', async () => {
+    await queueA();
+    const gate = chats.sending.close(ids[0]!);
+    await end(ids[1]!);
+    const reports = toLead().length + waiting().length;
+    c.ownerStopped('lead');
+    chats.sending.open(ids[0]!);
+    gate.resolve();
+    await settle();
+    expect(row(0)).toMatchObject({ state: 'queued', nextMessage: 'Text A', messagesLeft: 4 });
+    expect(toLead().length + waiting().length).toBe(reports);
+    expect(sent()).toEqual([]);
+    c.ownerWrote('lead');
+    await settle();
+    expect(sent()).toEqual(['Text A']);
+  });
+
+  it('keeps its order when others are sent while it goes back', async () => {
+    await queueA();
+    write(ids[0]!);
+    const gate = chats.sending.close(ids[0]!);
+    const b = c.message('lead', ids[0]!, 'Text B');
+    const d = c.message('lead', ids[0]!, 'Text D');
+    b.catch(() => {});
+    await settle();
+    await end(ids[1]!);
+    await end(ids[0]!);
+    chats.sending.open(ids[0]!);
+    gate.reject(new Error('Offline.'));
+    await expect(b).rejects.toThrow('Offline.');
+    await d;
+    await settle();
+    expect(sent()).toEqual(['Text A', 'Text D']);
+    expect(row(0)).toMatchObject({ state: 'working', nextMessage: null });
+  });
+
+  const count = (texts: (string | null)[], part: string) =>
+    texts.filter((t) => t?.includes(part)).length;
+
+  describe.each(['waiting', 'direct', 'both'])('(%s)', (how) => {
+    it.each(
+      [
+        'nothing',
+        'the turn ends',
+        'the owner writes',
+        'coordinator stopped',
+        'thread stopped',
+      ].flatMap((event) => [
+        [event, 'taken'],
+        [event, 'refused'],
+      ]),
+    )('%s while it is sent, then %s: has exactly one fate', async (event, answer) => {
+      if (how !== 'direct') await queueA();
+      const gate = chats.sending.close(ids[0]!);
+      let rejected = false;
+      if (how === 'waiting') await end(ids[1]!);
+      else {
+        if (how === 'both') write(ids[0]!);
+        c.message('lead', ids[0]!, 'Text B').catch(() => (rejected = true));
+        await settle();
+      }
+      if (event === 'the turn ends') await end(ids[0]!);
+      if (event === 'the owner writes') write(ids[0]!);
+      if (event === 'coordinator stopped') c.ownerStopped('lead');
+      if (event === 'thread stopped') await c.stop(ids[0]!, 'owner');
+      chats.sending.open(ids[0]!);
+      if (answer === 'taken') gate.resolve();
+      else gate.reject(new Error('Offline.'));
+      await settle();
+      const fates = (text: string, isRejected: boolean) =>
+        count(sent(), text) +
+        count([row(0).nextMessage], text) +
+        Number(isRejected) +
+        Number(states()[0] === 'failed');
+      const dropped = event === 'thread stopped';
+      if (how !== 'direct') expect(fates('Text A', false)).toBe(dropped ? 0 : 1);
+      if (how !== 'waiting') expect(fates('Text B', rejected)).toBe(1);
+      // Left alone, what waits goes out once.
+      const waits = count([row(0).nextMessage], 'Text');
+      c.ownerWrote('lead');
+      for (const s of ids) if (chats.status(s) === 'working') await end(s);
+      await settle();
+      expect(row(0).nextMessage).toBeNull();
+      if (how !== 'direct' && waits) expect(count(sent(), 'Text A')).toBe(1);
+      expect(['queued', 'needsYou']).not.toContain(states()[0]);
+    });
   });
 });
 
