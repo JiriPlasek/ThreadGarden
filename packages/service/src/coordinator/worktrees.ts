@@ -386,6 +386,24 @@ export class Worktrees {
     }
   }
 
+  /**
+   * Whether `branch` has commits past `base` and all of them are in what
+   * `repoDir` has checked out; false when git can't tell.
+   */
+  async landed(repoDir: string, branch: string, base: string): Promise<boolean> {
+    try {
+      const repo = await this.vcs.open(repoDir);
+      return await repo.read(async () => {
+        const tip = await refSha(repo, `refs/heads/${branch}`);
+        if (tip === null) return false;
+        const isIn = (into: string) => repo.ok(['merge-base', '--is-ancestor', tip, into]);
+        return !(await isIn(base)) && (await isIn('HEAD'));
+      });
+    } catch {
+      return false;
+    }
+  }
+
   /** Commits all that is uncommitted on `branch`; false when there is nothing. */
   async commit(dir: string, branch: string, message: string): Promise<boolean> {
     const tree = await this.at(dir);

@@ -80,8 +80,8 @@ export class FakeChats implements Chats {
   lastReply(sessionId: string): string {
     return `Reply of ${sessionId}`;
   }
-  recent(): Promise<string> {
-    return Promise.resolve('');
+  recent(sessionId: string): Promise<string> {
+    return Promise.resolve(`Recent of ${sessionId}`);
   }
   cwd(sessionId: string): string | undefined {
     return this.folders.get(sessionId);

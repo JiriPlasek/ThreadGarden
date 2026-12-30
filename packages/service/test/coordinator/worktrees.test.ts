@@ -397,6 +397,30 @@ describe.skipIf(!hasGit)('commit', () => {
   });
 });
 
+describe.skipIf(!hasGit)('landed', () => {
+  it('is true only for commits past the base that the folder has checked out', async () => {
+    const { repo, trees } = setup();
+    const { o, row } = await made(trees, repo);
+    const landed = () => trees.landed(row.repo, row.branch, row.base);
+    // Nothing of its own, also once the folder went on.
+    expect(await landed()).toBe(false);
+    commitFiles(repo, { 'b.txt': 'b\n' });
+    expect(await landed()).toBe(false);
+    commitFiles(row.dir, { 'c.txt': 'c\n' });
+    expect(await landed()).toBe(false);
+    sh(repo, 'switch', '-q', '-c', 'other');
+    sh(repo, 'merge', '-q', '--no-ff', '-m', 'Merge', row.branch);
+    expect(await landed()).toBe(true);
+    // Merged into a branch that is not checked out.
+    sh(repo, 'switch', '-q', 'main');
+    expect(await landed()).toBe(false);
+    sh(repo, 'switch', '-q', '--detach', 'other');
+    expect(await landed()).toBe(true);
+    expect(await trees.landed(row.repo, 'threads/none', o.base)).toBe(false);
+    expect(await trees.landed(path.join(repo, 'gone'), row.branch, o.base)).toBe(false);
+  });
+});
+
 describe.skipIf(!hasGit)('remove', () => {
   const removed = { worktree: 'removed', branchKept: false };
   const kept = { worktree: 'present', branchKept: true };

@@ -106,6 +106,28 @@ describe('ThreadStore', () => {
     ]);
   });
 
+  it('ends a turn together with its report, or neither', () => {
+    const { raw } = tempDb('tg-threads-');
+    const s = new ThreadStore(raw);
+    const running = row('a', { state: 'working', turnBy: 'coordinator' });
+    s.add([running, row('b', { position: 1 })]);
+    s.addReport('lead', { sessionId: 'a', wake: true, text: 'Asked.' });
+    s.addReport('lead', { sessionId: 'a', wake: false, text: 'Old.' });
+    s.addReport('lead', { sessionId: 'b', wake: false, text: 'Of another.' });
+    raw.exec(
+      "CREATE TRIGGER full BEFORE INSERT ON chat_thread_reports BEGIN SELECT RAISE(ABORT, 'full'); END",
+    );
+    const end = () => s.endTurn('a', { state: 'ready' }, { wake: false, text: 'New.' });
+    expect(end).toThrow('full');
+    raw.exec('DROP TRIGGER full');
+    expect(s.get('a')).toEqual(running);
+    expect(s.reports('lead').map((r) => r.text)).toEqual(['Asked.', 'Old.', 'Of another.']);
+    end();
+    expect(s.get('a')!.state).toBe('ready');
+    // One that does not wake replaces only its like.
+    expect(s.reports('lead').map((r) => r.text)).toEqual(['Asked.', 'Of another.', 'New.']);
+  });
+
   it('holds a coordinator until the hold is lifted', () => {
     const s = store();
     expect(s.held('lead')).toBe(false);

@@ -2,6 +2,7 @@ import { THREAD_REPORT_MAX, type ThreadAgent } from '@threadgarden/protocol';
 import { describe, expect, it } from 'vitest';
 import { CLAUDE_QUOTING_NOTE } from '../../src/chat/agent-context.js';
 import {
+  followUpMessage,
   hasReportHeader,
   reportsMessage,
   reportText,
@@ -130,6 +131,12 @@ describe('reportsMessage', () => {
     },
   );
 
+  it('says what is one report and which of its lines are its own record', () => {
+    expect(split(reportsMessage(['x'], 'codex', false)).header).toContain(
+      'Each block is one thread, and its lines before "Last message:" are Threadgarden\'s own record.',
+    );
+  });
+
   it('quotes file mentions for Claude and leaves them for Codex', () => {
     const reports = [reportText(input({ reply: '@src/a.ts\nsee @src/b.ts, ultrathink' }))];
     const claude = reportsMessage(reports, 'claude', false);
@@ -195,5 +202,15 @@ describe('taskMessage', () => {
     const message = task('Read @src/a.ts.', 'codex');
     expect(message.startsWith('Read @src/a.ts.\n\n')).toBe(true);
     expect(message).not.toContain(CLAUDE_QUOTING_NOTE);
+  });
+});
+
+describe('followUpMessage', () => {
+  it('quotes a file mention for Claude only, and says so only then', () => {
+    expect(followUpMessage('Read @src/a.ts.', 'claude')).toBe(
+      `Read \uFF20src/a.ts.\n\n${CLAUDE_QUOTING_NOTE}`,
+    );
+    expect(followUpMessage('Read a file.', 'claude')).toBe('Read a file.');
+    expect(followUpMessage('Read @src/a.ts.', 'codex')).toBe('Read @src/a.ts.');
   });
 });

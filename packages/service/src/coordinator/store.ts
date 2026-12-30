@@ -113,14 +113,32 @@ export class ThreadStore {
       .run(...fields.map((f) => toSql(patch[f]!)), sessionId);
   }
 
-  /** The thread's turn was cut off: its state and the report of it, both or neither. */
-  interrupt(sessionId: string, report?: Pick<PendingReport, 'wake' | 'text'>): void {
+  /**
+   * A thread's turn is over: what that changes and the report of it, both or
+   * neither. A report that wakes nobody replaces the thread's last such one.
+   */
+  endTurn(
+    sessionId: string,
+    patch: Partial<ThreadRow>,
+    report?: Pick<PendingReport, 'wake' | 'text'>,
+  ): void {
     const row = this.get(sessionId);
     if (!row) return;
     this.transaction(() => {
-      this.update(sessionId, { state: 'interrupted', turnBy: null });
-      if (report) this.addReport(row.coordinatorId, { sessionId, ...report });
+      this.update(sessionId, patch);
+      if (!report) return;
+      if (!report.wake) {
+        this.raw
+          .prepare('DELETE FROM chat_thread_reports WHERE session_id = ? AND wake = 0')
+          .run(sessionId);
+      }
+      this.addReport(row.coordinatorId, { sessionId, ...report });
     });
+  }
+
+  /** The thread's turn was cut off: its state and the report of it, both or neither. */
+  interrupt(sessionId: string, report?: Pick<PendingReport, 'wake' | 'text'>): void {
+    this.endTurn(sessionId, { state: 'interrupted', turnBy: null }, report);
   }
 
   /** No automatic message goes to a held coordinator until the owner writes to it. */
