@@ -1,7 +1,7 @@
 /** The agents' real processes, played by a script: a session is over before its process is. */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LiveSession, realTimers } from '../../src/chat/live-session.js';
 import type { AgentAdapter } from '../../src/sdk/adapter.js';
 import { CodexAdapter } from '../../src/sdk/codex-adapter.js';
@@ -12,8 +12,8 @@ import { eventually } from '../e2e/ws-client.js';
 import { tempDir } from '../temp.js';
 
 /**
- * Answers nothing, closes its output when its input ends, and writes a last file a while later.
- * What it went through is in `trace`.
+ * Answers nothing, and writes a last file a while after its input ended. What it went through
+ * is in `trace`. It must not close its output: on macOS, Node then dies without a word.
  */
 const slowAgent = () => {
   const dir = tempDir('tg-exit-');
@@ -23,7 +23,7 @@ const slowAgent = () => {
   const trace = join(dir, 'trace.txt');
   writeFileSync(
     script,
-    `import { appendFileSync, closeSync, writeFileSync } from 'node:fs';
+    `import { appendFileSync, writeFileSync } from 'node:fs';
 const trace = (what) =>
   appendFileSync(${JSON.stringify(trace)}, Math.round(performance.now()) + ' ' + what + '\\n');
 process.on('uncaughtException', (e) => (trace(e.stack), process.exit(1)));
@@ -32,8 +32,6 @@ process.on('exit', (code) => trace('exit ' + code));
 process.stdin.resume();
 process.stdin.on('end', () => {
   trace('input ended');
-  closeSync(1);
-  trace('output closed');
   setTimeout(() => {
     writeFileSync(${JSON.stringify(last)}, 'x');
     process.exit(0);
@@ -53,6 +51,7 @@ describe('the exit of an agent', () => {
       new RealAdapter(),
       new CodexAdapter(join(dir, 'codex')),
     );
+    const started = vi.spyOn(adapter, 'start');
     const s = LiveSession.create(
       dir,
       { text: 'Hello' },
@@ -70,9 +69,11 @@ describe('the exit of an agent', () => {
     );
     await eventually(() => existsSync(ready));
     s.end();
-    await s.whenExited();
+    // Asked itself, as the end of the chat's messages may have waited for the process too.
+    await started.mock.results[0]!.value.exited();
     expect(existsSync(last), existsSync(trace) ? readFileSync(trace, 'utf8') : 'no trace').toBe(
       true,
     );
+    await s.whenExited();
   });
 });
