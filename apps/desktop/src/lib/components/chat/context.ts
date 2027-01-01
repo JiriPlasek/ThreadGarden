@@ -4,6 +4,8 @@ import type { Decision, RespondParams } from '#lib/state/chats.svelte.js';
 
 /** Answering permission requests, questions and plan approvals from inside the list. */
 export type RequestActions = {
+  /** True while an original thread proposal can be answered on its machine. */
+  readonly canApproveThreads?: boolean;
   respond: (p: RespondParams, answers?: Record<string, string>) => Promise<void>;
   /** How the user answered a request in this window, if they did. */
   decision: (requestId: string) => Decision | undefined;
@@ -17,6 +19,7 @@ export type RequestActions = {
 
 /** Chat-level actions deep item renderers can trigger (absent outside a chat view). */
 export type ChatActions = {
+  coordinatorTaskId?: string | undefined;
   agentName?: string;
   /** Forks up to this user message (Codex: through its completed turn, including the reply). */
   fork?: (itemId: string) => void;

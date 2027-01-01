@@ -9,7 +9,7 @@ import { LINK_DROP_GRACE_MS } from '../../src/lib/state/machines.svelte';
 import { askArchiveOlderIn, MergedList } from '../../src/lib/state/merged-list.svelte';
 import type { Place } from '../../src/lib/state/places.svelte';
 import BucketsHarness from '../layout/BucketsHarness.svelte';
-import { LOCAL, M1, project, setupTwoMachines, summary } from '../layout/harness';
+import { advertise, LOCAL, M1, project, setupTwoMachines, summary } from '../layout/harness';
 import { RpcFail, type FakeServer } from '../service/fake-ws';
 
 type ListParams = { place: { kind: string }; limit: number; cursor?: string; query?: string };
@@ -644,5 +644,37 @@ describe('what the merged list shows and asks (fix round 1)', () => {
     expect(screen.getByRole('listbox').getAttribute('aria-busy')).toBe('true');
     release();
     await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2));
+  });
+});
+
+describe('thread-capable feeds', () => {
+  it('applies nesting per machine on initial, next and refreshed stable pages only', async () => {
+    const { app, server, remote } = await setupTwoMachines({
+      configure: (s) => {
+        advertise(s, 'chat-threads');
+        s.handlers['sessions.list'] = paged([at('a', 100), at('b', 50)]);
+      },
+      configureRemote: (s) => {
+        s.handlers['sessions.list'] = paged([at('x', 99), at('y', 49)]);
+      },
+    });
+    const list = new MergedList(() => app.scopes.all(), { kind: 'active' }, { pageSize: 1 });
+    await list.reload();
+    await list.loadMore();
+    await list.loadMore();
+    await list.loadMore();
+    expect(keys(list)).toEqual([LOCAL + '/a', M1 + '/x', LOCAL + '/b', M1 + '/y']);
+    await list.refetch();
+    for (const [feed, nest] of [
+      [server, true],
+      [remote, undefined],
+    ] as const) {
+      const calls = feed
+        .calls('sessions.list')
+        .map((c) => c.params as { order?: string; nest?: boolean; cursor?: string })
+        .filter((c) => c.order);
+      expect(calls.some((c) => c.cursor)).toBe(true);
+      expect(calls.every((c) => c.nest === nest)).toBe(true);
+    }
   });
 });

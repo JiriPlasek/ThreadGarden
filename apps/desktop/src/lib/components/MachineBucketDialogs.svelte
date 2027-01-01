@@ -71,10 +71,30 @@
     return () => clearTimeout(t);
   });
 
+  const threadWarning =
+    'Archiving a coordinator also archives its finished threads. Clean worktrees can be removed, including ignored files. Unmerged branches are kept.';
   const chatsWord = (n: number): string => (n === 1 ? '1 chat' : `${n} chats`);
 </script>
 
 <HoldDialog {buckets} />
+
+<ConfirmDialog
+  bind:open={
+    () => buckets.threadArchive !== null,
+    (open) => {
+      if (!open) buckets.threadArchive = null;
+    }
+  }
+  title={buckets.threadArchive?.stop
+    ? 'Stop all threads and archive?'
+    : 'Archive chats with threads?'}
+  description={(buckets.threadArchive?.stop
+    ? 'Working and waiting threads will stop. Queued work will be dropped. '
+    : '') + threadWarning}
+  confirmLabel={buckets.threadArchive?.stop ? 'Stop all and archive' : 'Archive'}
+  destructive
+  onConfirm={buckets.confirmThreadArchive}
+/>
 
 <ConfirmDialog
   bind:open={
@@ -100,7 +120,7 @@
     }
   }
   title="Archive {chatsWord(olderCount)} older than {ARCHIVE_OLDER_DAYS} days?"
-  description="Pinned chats, and chats that are running, wait for you, are unread or back from hold, stay in Active. An archived chat returns to Active when it runs again or you send it a message."
+  description="Pinned chats, and chats that are running, wait for you, are unread or back from hold, stay in Active. An archived chat returns to Active when it runs again or you send it a message. {threadWarning}"
   confirmLabel="Archive {chatsWord(olderCount)}"
   onConfirm={buckets.archiveOlder}
 />

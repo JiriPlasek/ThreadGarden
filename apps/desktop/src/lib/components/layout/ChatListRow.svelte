@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
+  import { coordinatorStatus, threadTotals } from './sections';
   import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
   import type { Bucket, ChatSummary, ScheduledSend } from '@threadgarden/protocol';
   import AlarmClockIcon from '@lucide/svelte/icons/alarm-clock';
@@ -40,6 +42,8 @@
     running = 0,
     scheduled = [],
     showProvider = false,
+    onThreads,
+    expanded,
     onOpen,
     onRename,
     onTogglePin,
@@ -47,6 +51,8 @@
     onMoveMachine,
   }: {
     chat: ChatSummary;
+    onThreads?: (() => void) | undefined;
+    expanded?: boolean | undefined;
     /** DOM id, referenced by the list's `aria-activedescendant`. */
     id: string;
     index: number;
@@ -84,13 +90,37 @@
   /** Tokens the chat processed: a team's both agents together. */
   const volume = $derived(chat.teamUsage?.totalTokens ?? chat.totalTokens);
 
-  const line = $derived(previewLine(chat));
+  const group = $derived(!!onThreads && chat.threads?.length);
+  const status = $derived(group ? coordinatorStatus(chat) : chat.status);
+  const line = $derived(
+    group
+      ? threadTotals(chat.threads!)
+      : chat.threadOf
+        ? `in ${chat.threadOf.title}`
+        : previewLine(chat),
+  );
   const waiting = $derived(chat.status === 'needsYou' && !!chat.waitingFor);
   const yourTurn = $derived(isYourTurn(chat.status, chat.unread));
   const onHold = $derived(chat.bucket === 'onHold');
   const archived = $derived(chat.bucket === 'archived');
 </script>
 
+{#if onThreads}
+  <button
+    type="button"
+    aria-label="{expanded ? 'Hide' : 'Show'} threads in {chat.title}"
+    aria-expanded={expanded}
+    tabindex={expanded === undefined ? 0 : -1}
+    class={cn(
+      'hover:bg-accent text-muted-foreground absolute inset-y-0 left-1 z-10 flex items-center justify-center rounded-md',
+      expanded === undefined ? 'w-11' : 'w-6',
+    )}
+    onclick={onThreads}
+    onkeydown={(e) => e.stopPropagation()}
+  >
+    <ChevronRightIcon class={cn('size-4', expanded && 'rotate-90')} aria-hidden="true" />
+  </button>
+{/if}
 <ContextMenu.Root>
   <ContextMenu.Trigger>
     {#snippet child({ props })}
@@ -109,6 +139,7 @@
         class={cn(
           'relative mx-1 flex h-full cursor-pointer flex-col justify-center gap-0.5 rounded-md px-2.5 select-none',
           'hover:bg-accent/60',
+          onThreads && (expanded === undefined ? 'pl-11' : 'pl-6'),
           selected && 'bg-accent text-accent-foreground hover:bg-accent',
           checked && 'bg-primary/10 ring-primary/40 hover:bg-primary/15 ring-1 ring-inset',
           checked && cursor && 'ring-primary ring-2',
@@ -119,7 +150,16 @@
         onclick={(e) => onOpen(chat, e)}
       >
         <div class="flex min-w-0 items-center gap-1.5">
-          <StatusIcon status={chat.status} raw={rawStatus(chat)} unread={chat.unread} />
+          {#if status === 'ready'}
+            <span
+              class="text-your-turn-600 flex size-3.5 shrink-0 items-center justify-center"
+              role="img"
+              aria-label="Ready for review"
+              title="Ready for review"><span class="size-2.5 rounded-full bg-current"></span></span
+            >
+          {:else}
+            <StatusIcon {status} raw={rawStatus(chat)} unread={chat.unread} />
+          {/if}
           <span title={chat.title} class="min-w-0 truncate text-[0.8125rem] leading-5 font-medium"
             >{chat.title}</span
           >
@@ -180,7 +220,7 @@
               badgeClass="bg-muted max-w-[30%] shrink-0 truncate rounded px-1 text-[0.6875rem]"
             />
           {/if}
-          {#if projectName}
+          {#if projectName && !group && !chat.threadOf}
             <span class="bg-muted max-w-[45%] shrink-0 truncate rounded px-1 text-[0.6875rem]"
               >{projectName}</span
             >
@@ -207,7 +247,7 @@
                 >until {formatHoldUntil(chat.holdUntil, now)}</span
               >
             {/if}
-            {#if chat.holdNote}
+            {#if chat.holdNote && !group && !chat.threadOf}
               <span class="text-foreground/80 min-w-0 truncate" title={chat.holdNote}
                 >{chat.holdNote}</span
               >

@@ -111,8 +111,8 @@ const specOf = (t: Exclude<WorkspaceTab, { kind: 'chat' }>): NewTab =>
     ? { kind: 'process', key: t.key, name: t.name, folder: t.folder, entry: t.entry }
     : pathSpecOf(t);
 
-/** The side panel a chat shows: Activity, Tasks, Files, Git, Processes or none (one at a time). */
-export type SidePanel = 'activity' | 'tasks' | 'files' | 'git' | 'processes' | null;
+/** The side panel a chat shows: Activity, Tasks, Threads, Files, Git, Processes or none (one at a time). */
+export type SidePanel = 'activity' | 'tasks' | 'threads' | 'files' | 'git' | 'processes' | null;
 
 /** A rename's tab moves (`Workspace.movePaths`): the rest after the machine renamed, or all put back. */
 export type TabMove = { commit: () => void; undo: () => void };
@@ -120,6 +120,7 @@ export type TabMove = { commit: () => void; undo: () => void };
 const isPanel = (v: unknown): v is SidePanel =>
   v === 'activity' ||
   v === 'tasks' ||
+  v === 'threads' ||
   v === 'files' ||
   v === 'git' ||
   v === 'processes' ||

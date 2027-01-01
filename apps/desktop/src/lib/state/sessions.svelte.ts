@@ -1,3 +1,4 @@
+import { threadListParams } from './thread-list';
 import { STABLE_ORDER, type ChatSummary, type Result } from '@threadgarden/protocol';
 import { quietly, type Api } from './api';
 import { applyStatus, mayList, Raises } from './list-order';
@@ -135,6 +136,7 @@ export class SessionsState {
     this.loading = true;
     try {
       const r = await api.request('sessions.list', {
+        ...threadListParams(api),
         place: wirePlace(places.selected),
         limit,
         order: STABLE_ORDER,
@@ -162,6 +164,7 @@ export class SessionsState {
     this.loading = true;
     try {
       const r = await api.request('sessions.list', {
+        ...threadListParams(api),
         place: wirePlace(places.selected),
         limit: PAGE_SIZE,
         cursor: nextCursor,

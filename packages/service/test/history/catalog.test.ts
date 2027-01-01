@@ -187,6 +187,7 @@ const nestable = () => {
         cwd: `/trees/${sessionId}`,
         projectId: '/app',
         worktree: 'present',
+        archiveBranch: null,
         messagesLeft: 5,
         ownerStopped: false,
         error: null,
@@ -251,6 +252,30 @@ const liveChat = (sessionId: string, over: Partial<LiveChat> = {}): LiveChat => 
 
 describe('nested lists', () => {
   const buckets = ['active', 'onHold', 'archived'] as const;
+  it.each(['stable', 'status'] as const)('counts nested roots across all %s pages', (order) => {
+    const t = three();
+    t.move('c1-a', 'archived');
+    t.move('c2', 'onHold');
+    t.move('c3-a', 'onHold');
+    t.threads('fresh', ['fresh-a', 'indexed', 'queued']);
+    t.chat('indexed', 900);
+    t.setLive([liveChat('fresh'), liveChat('fresh-a', { status: 'needsYou' })]);
+    const counts = t.catalog.counts(true);
+    for (const kind of [...buckets, 'needsYou', 'running'] as const) {
+      expect(counts[kind]).toBe(t.pages({ kind }, 1, undefined, order).flat().length);
+    }
+    expect(counts).toMatchObject({ active: 3, all: 3, archived: 1, onHold: 1 });
+    expect(t.catalog.counts()).toMatchObject({ active: 9, all: 9, archived: 1, onHold: 2 });
+    const nested = t.list(ACTIVE).find((s) => s.sessionId === 'fresh')!.threads!;
+    expect(nested.map((item) => item.hasChat)).toEqual([true, true, false]);
+    t.db.setProjectHidden('/app', true);
+    t.catalog.invalidate();
+    const hidden = t.catalog.counts(true);
+    expect(hidden).toMatchObject({ active: 0, all: 0, archived: 0, onHold: 0 });
+    for (const kind of buckets)
+      expect(t.pages({ kind }, 1, undefined, order).flat()).toHaveLength(0);
+  });
+
   it.each(buckets)('puts threads under their coordinator in %s', (bucket) => {
     const t = three();
     for (const c of ['c1', 'c2', 'c3'])
@@ -294,6 +319,12 @@ describe('nested lists', () => {
       ['c2', ['c2-a']],
     ]);
     expect(archived[0]!.threadOf).toEqual({ coordinatorId: 'c1', title: 'Chat c1' });
+    expect(archived[0]!.chatThread).toMatchObject({
+      sessionId: 'c1-a',
+      branch: 'threads/c1-a',
+      worktree: 'present',
+      hasChat: true,
+    });
     const active = t.list(ACTIVE);
     expect(treeOf(active)).toEqual([
       ['c2-b', undefined],
@@ -310,7 +341,8 @@ describe('nested lists', () => {
     t.catalog.invalidate();
     const items = t.list(ACTIVE);
     expect(idsOf(items)).toEqual(['c2-b', 'c1-b', 'c2-a', 'c1-a', 'c3']);
-    expect(items.some((s) => s.threadOf)).toBe(false);
+    expect(t.catalog.counts(true).active).toBe(items.length);
+    expect(items.some((s) => s.threadOf || s.chatThread)).toBe(false);
     expect(idsOf(t.list(ACTIVE, 'chat c1'))).toEqual(['c1-b', 'c1-a']);
   });
 

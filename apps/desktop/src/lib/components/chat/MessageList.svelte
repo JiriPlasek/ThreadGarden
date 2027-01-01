@@ -98,6 +98,7 @@
     onSignIn,
     onWithdraw,
     requests,
+    coordinatorTask = false,
     requestsDocked = false,
     dockedId,
     tasks = [],
@@ -135,6 +136,7 @@
     /** Answers permission requests, questions and plans (cards are read-only without it). */
     requests?: RequestActions;
     /** Waiting requests are answered in the composer's place: the list shows a line for each. */
+    coordinatorTask?: boolean;
     requestsDocked?: boolean;
     dockedId?: string;
     /** The chat's tasks: a subagent row shows its task's status (a background agent outlives its call). */
@@ -185,7 +187,15 @@
 
   const subjectByTask = $derived(new Map((checklist?.tasks ?? []).map((t) => [t.id, t.subject])));
 
+  const taskId = $derived(
+    coordinatorTask && !hasMore
+      ? items.find((i) => i.kind === 'user' && !i.parentToolUseId)?.id
+      : undefined,
+  );
   setChatActions({
+    get coordinatorTaskId() {
+      return taskId;
+    },
     get agentName() {
       return agentName;
     },

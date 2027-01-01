@@ -102,6 +102,7 @@ const THREAD_TABLES = `
     cwd TEXT NOT NULL,
     project_id TEXT NOT NULL,
     worktree TEXT NOT NULL,
+    archive_branch TEXT,
     messages_left INTEGER NOT NULL,
     owner_stopped INTEGER NOT NULL,
     error TEXT,
@@ -818,7 +819,13 @@ export const migrate = (db: DatabaseSync, upTo = steps.length): void => {
       throw e;
     }
   }
-  if (upTo >= steps.length) for (const sql of ensured) db.exec(sql);
+  if (upTo >= steps.length) {
+    for (const sql of ensured) db.exec(sql);
+    // The first service with threads did not record the branch cleanup outcome.
+    const columns = db.prepare("PRAGMA table_info('chat_threads')").all();
+    if (!columns.some((c) => c.name === 'archive_branch'))
+      db.exec('ALTER TABLE chat_threads ADD COLUMN archive_branch TEXT');
+  }
 };
 
 /**

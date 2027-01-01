@@ -90,6 +90,10 @@ export const ChatThreadSchema = z.object({
     .object({ files: count, added: count, removed: count, uncommitted: z.boolean() })
     .optional(),
   worktree: z.enum(['present', 'removed']),
+  /** Supplied by chat lists. A queued or failed thread may have no chat yet. */
+  hasChat: z.boolean().optional(),
+  /** Last known archive outcome. A retained branch can outlive a removed worktree. */
+  branchKept: z.boolean().optional(),
   error: z.string().optional(),
 });
 export type ChatThread = z.infer<typeof ChatThreadSchema>;

@@ -86,7 +86,7 @@
     )
       return null;
     const chat = scopes.get(ref.machineId)?.chats.get(ref.sessionId);
-    if (chat?.movedTo) return null;
+    if (chat?.movedTo || chat?.summary?.threadOf || chat?.summary?.threads) return null;
     return {
       id: 'move-chat',
       label: 'Move to…',

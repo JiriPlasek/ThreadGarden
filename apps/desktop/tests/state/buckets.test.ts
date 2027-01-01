@@ -37,6 +37,22 @@ const withBuckets = (skip: Record<string, string> = {}) =>
 const chat = (id: string, over = {}) => summary(id, { title: `Chat ${id}`, ...over });
 
 describe('buckets: actions (v1.2 §3)', () => {
+  it('never stops a group in bulk or without confirmation', async () => {
+    const { app, server } = await withBuckets({ a: 'THREADS_RUNNING' });
+    server.handlers['chatThreads.stopAll'] = () => ({});
+    await app.buckets.archive([chat('a'), chat('b')]);
+    expect(app.buckets.threadArchive).toBeNull();
+    expect(app.buckets.notice).toMatch(/queued/);
+    await app.buckets.archive([chat('a')]);
+    expect(app.buckets.threadArchive?.stop).toBe(true);
+    expect(server.calls('chatThreads.stopAll')).toHaveLength(0);
+    await app.buckets.confirmThreadArchive();
+    expect(server.calls('chatThreads.stopAll')[0]?.params).toEqual({ sessionId: 'a' });
+    expect(server.calls('chat.setBucket')).toHaveLength(3);
+    expect(app.buckets.threadArchive).toBeNull();
+    expect(app.buckets.notice).toMatch(/queued/);
+  });
+
   it('archive, make active and hold send chat.setBucket', async () => {
     const { server, app } = await withBuckets();
     await app.buckets.archive([chat('a')]);

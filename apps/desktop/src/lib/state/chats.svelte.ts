@@ -246,7 +246,7 @@ export class ChatState {
   openTimeouts = 0;
   loaded = $state(false);
   /** True while `chat.since` is in flight: live events are buffered until it is merged. */
-  resyncing = false;
+  resyncing = $state(false);
   loadingOlder = $state(false);
   olderRequest: Promise<void> | null = null;
   /** The size of the saved history on disk; null from an older service. */
@@ -475,6 +475,12 @@ export class ChatsState {
   private refreshSummaries = (sessionIds: readonly string[]): void => {
     for (const id of sessionIds) {
       if (this.byId.get(id)?.summary || this.peeks.has(id)) this.staleSummaries.add(id);
+    }
+    // Renaming or deleting a coordinator also changes the link in open children.
+    const changed = new Set(sessionIds);
+    for (const [id, chat] of this.byId) {
+      const parent = chat.summary?.threadOf;
+      if (parent && changed.has(parent.coordinatorId)) this.staleSummaries.add(id);
     }
     if (this.refreshing || this.staleSummaries.size === 0) return;
     const api = this.api;
@@ -1116,7 +1122,27 @@ export class ChatsState {
   ): Promise<void> => {
     if (!this.api) throw new Error('Not connected to the Threadgarden service');
     this.stickToBottom(sessionId);
-    await this.api.request('chat.respond', { sessionId, ...p });
+    try {
+      await this.api.request('chat.respond', { sessionId, ...p });
+    } catch (error) {
+      // The other device may have answered, or only our acknowledgement was lost.
+      // Refresh a pending proposal before allowing a retry. Never resend it automatically.
+      const chat = this.byId.get(sessionId);
+      if (
+        p.requestId.startsWith('threads-') &&
+        this.api.status === 'open' &&
+        !this.opening.has(sessionId) &&
+        !chat?.resyncing &&
+        chat?.pendingRequests.some(
+          (item) => item.kind === 'permissionRequest' && item.requestId === p.requestId,
+        )
+      ) {
+        // Buffer the winner's event while refreshing, as on a gap in chat.since.
+        chat.loaded = false;
+        await this.open(sessionId);
+      }
+      throw error;
+    }
     this.requestDrafts.delete(draftKey(sessionId, p.requestId));
     this.byId
       .get(sessionId)

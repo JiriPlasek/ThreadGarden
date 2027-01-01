@@ -1994,10 +1994,10 @@ Runs live in memory and do not restart with the service.
 
 ## Coordinator threads
 
-Experimental, and off by default: the setting `chatThreads`, per machine. This
-is the service's part only. The desktop and the phone have no setting, plan card,
-nested list or Threads panel for it yet. Design:
-`docs/superpowers/specs/2026-12-30-coordinator-threads-design.md`.
+Threads are experimental and off by default. Enable `chatThreads` in Settings →
+Agents or in a paired machine's Chats tab. The limit per coordinator
+(`chatThreadsAtOnce`) defaults to three and includes threads waiting for an
+answer. See the [design](superpowers/specs/2026-12-30-coordinator-threads-design.md).
 
 A Claude or Codex chat (the coordinator) proposes a plan, the owner approves it
 on a card, and the service starts the other chats (its threads), each in a git
@@ -2141,6 +2141,24 @@ of its own with `threadOf`. When the coordinator was deleted or moved away, its
 threads are listed as ordinary chats. A thread's finished turn doesn't notify or
 mark the chat unread, since its coordinator reports it. Once the coordinator was
 deleted it does both.
+
+**Desktop.** `ThreadPlanCard` recognizes only the service's internal proposal.
+The owner selects tasks in their original order, assigns agents and chooses
+a shared permission mode. It starts at Auto. Bypass requires confirmation.
+The service validates the answer against the original proposal before reporting
+approval. A later error creating a worktree belongs to its thread.
+
+The visible list requests `nest` for both paging and bucket counts. A thread
+without a chat can appear in the list while queued. The coordinator's Threads
+panel loads the complete group, including archived children. Review asks for the
+files changed since the starting commit and fetches each patch by its exact
+path. Only a successful, visible file list for a ready thread triggers
+`chatThreads.reviewed`. A status refresh leaves the open patch in place.
+Review never merges changes.
+
+Archive can finish before cleanup. The service records whether it kept or
+removed the branch when it removed a worktree. Older rows can have an unknown
+outcome. Use `git worktree list` to locate leftover worktrees.
 
 **What real agents showed.** `test/real/chat-threads.real.test.ts` gives a failing
 test to a Claude and then to a Codex coordinator, each with one Claude and one

@@ -8,7 +8,12 @@
  * Lists, counts and the running agents follow by themselves: the service sends
  * `sessions.changed` for every move.
  */
-import type { Bucket, ChatSummary, Result } from '@threadgarden/protocol';
+import {
+  CHAT_THREADS_ERRORS,
+  type Bucket,
+  type ChatSummary,
+  type Result,
+} from '@threadgarden/protocol';
 import type { Api } from './api';
 import type { ChatsState } from './chats.svelte';
 
@@ -18,7 +23,17 @@ export const ARCHIVE_OLDER_DAYS = 30;
 /** A chat to move: what the dialogs and messages need of its summary. */
 export type BucketTarget = Pick<ChatSummary, 'sessionId' | 'title'> &
   Partial<
-    Pick<ChatSummary, 'bucket' | 'holdUntil' | 'holdNote' | 'status' | 'runningTasks' | 'loop'>
+    Pick<
+      ChatSummary,
+      | 'bucket'
+      | 'holdUntil'
+      | 'holdNote'
+      | 'status'
+      | 'runningTasks'
+      | 'loop'
+      | 'threads'
+      | 'threadOf'
+    >
   >;
 
 type Skipped = Result<'chat.setBucket'>['skipped'];
@@ -47,7 +62,27 @@ const target = (t: BucketTarget): BucketTarget => ({
   ...(t.loop !== undefined ? { loop: t.loop } : {}),
 });
 
+type ArchiveGroup = { buckets: BucketsState; targets: readonly BucketTarget[] };
+type ArchivePrompt = {
+  targets: readonly BucketTarget[];
+  stop: boolean;
+  also: readonly ArchiveGroup[];
+};
+
 export class BucketsState {
+  threadArchive = $state.raw<ArchivePrompt | null>(null);
+
+  confirmThreadArchive = async (): Promise<void> => {
+    const prompt = this.threadArchive;
+    if (!prompt || !this.api) return;
+    if (prompt.stop) {
+      const sessionId = prompt.targets[0]!.sessionId;
+      await this.api.request('chatThreads.stopAll', { sessionId });
+    }
+    await this.archiveGroups(prompt.targets, prompt.also, true);
+    if (this.threadArchive === prompt) this.threadArchive = null;
+  };
+
   /** The hold popover is open for these chats. */
   holding = $state.raw<{ targets: BucketTarget[]; onSaved?: () => void } | null>(null);
   /** "End this chat and archive it?" is asked about this chat (Threadgarden runs it). */
@@ -77,7 +112,36 @@ export class BucketsState {
    * about ("End this chat and archive it?"); in bulk, skipped chats are
    * reported in the notice instead.
    */
-  archive = (targets: readonly BucketTarget[]): Promise<void> => this.move(targets, 'archived');
+  archive = async (
+    targets: readonly BucketTarget[],
+    also: readonly ArchiveGroup[] = [],
+  ): Promise<void> => {
+    // One confirmation for the whole selection. No machine moves until the owner agrees.
+    const hasThreads = (t: BucketTarget) => t.threads !== undefined || !!t.threadOf;
+    if (targets.some(hasThreads) || also.some((group) => group.targets.some(hasThreads))) {
+      const stop =
+        also.length === 0 &&
+        targets.length === 1 &&
+        !!targets[0]?.threads?.some((t) => ['working', 'needsYou', 'queued'].includes(t.state));
+      this.threadArchive = { targets: [...targets], stop, also };
+      return;
+    }
+    await this.archiveGroups(targets, also, false);
+  };
+
+  private archiveGroups = async (
+    targets: readonly BucketTarget[],
+    also: readonly ArchiveGroup[],
+    confirmed: boolean,
+  ): Promise<void> => {
+    // A single target on one machine can still be part of a bulk archive.
+    const bulk = targets.length > 1 || also.length > 0;
+    await Promise.all(
+      [{ buckets: this, targets }, ...also].map((group) =>
+        group.buckets.move(group.targets, 'archived', { confirmed, bulk }),
+      ),
+    );
+  };
 
   /** Opens the hold popover; `onSaved` runs once the hold is saved. */
   hold = (targets: readonly BucketTarget[], onSaved?: () => void): void => {
@@ -191,13 +255,26 @@ export class BucketsState {
     this.notice = null;
   };
 
-  private move = async (targets: readonly BucketTarget[], bucket: Bucket): Promise<void> => {
+  private move = async (
+    targets: readonly BucketTarget[],
+    bucket: Bucket,
+    { confirmed = false, bulk = false }: { confirmed?: boolean; bulk?: boolean } = {},
+  ): Promise<void> => {
     if (targets.length === 0) return;
     const list = targets.map(target);
     try {
       const r = await this.request(list, bucket);
+      if (
+        !confirmed &&
+        !bulk &&
+        list.length === 1 &&
+        r.skipped.some((s) => s.reason === CHAT_THREADS_ERRORS.running)
+      ) {
+        this.threadArchive = { targets: list, stop: true, also: [] };
+        return;
+      }
       const live = r.skipped.filter((s) => s.reason === 'LIVE');
-      if (bucket === 'archived' && list.length === 1 && live.length === 1) {
+      if (bucket === 'archived' && !bulk && list.length === 1 && live.length === 1) {
         this.ending = list[0]!;
         return;
       }
@@ -233,7 +310,8 @@ export class BucketsState {
       targets.find((t) => t.sessionId === id)?.title ?? 'The chat';
     const live = skipped.filter((s) => s.reason === 'LIVE');
     const running = skipped.filter((s) => s.reason === 'RUNNING');
-    const other = skipped.length - live.length - running.length;
+    const busy = skipped.filter((s) => s.reason === CHAT_THREADS_ERRORS.running);
+    const other = skipped.length - live.length - running.length - busy.length;
     const parts: string[] = [];
     if (updated > 0) parts.push(`${DONE[bucket]} ${chatsWord(updated)}.`);
     if (live.length > 0) {
@@ -250,6 +328,10 @@ export class BucketsState {
         `${chatsWord(running.length)} ${running.length === 1 ? 'runs' : 'run'} outside Threadgarden and ${running.length === 1 ? 'was' : 'were'} not archived; stop ${running.length === 1 ? 'it' : 'them'} there first.`,
       );
     }
+    if (busy.length)
+      parts.push(
+        'Some threads are still working or queued. Stop them in Threads before archiving.',
+      );
     if (other > 0) parts.push(`${chatsWord(other)} could not be moved (no longer found).`);
     this.notice = parts.join(' ');
   };

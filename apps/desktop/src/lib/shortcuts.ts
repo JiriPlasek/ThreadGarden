@@ -178,6 +178,12 @@ export const SHORTCUTS: readonly Shortcut[] = [
     description: 'Move through the chats',
   },
   {
+    id: 'list-threads',
+    group: 'Chat list',
+    combos: [['Left'], ['Right']],
+    description: 'Fold or unfold threads, or return to their coordinator',
+  },
+  {
     id: 'list-page',
     group: 'Chat list',
     combos: [['PageUp'], ['PageDown']],

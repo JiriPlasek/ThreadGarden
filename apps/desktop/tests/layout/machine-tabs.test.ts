@@ -1,5 +1,6 @@
 import {
   AUTO_RESUME_CAPABILITY,
+  CHAT_THREADS_CAPABILITY,
   MEMORY_LIMIT_CAPABILITY,
   POWER_CAPABILITY,
 } from '@threadgarden/protocol';
@@ -48,7 +49,14 @@ describe('tabsFor', () => {
     expect(tabsFor(m, desktop(false))).toEqual(['connection', 'updates', 'chats']);
   });
 
-  it('a machine without auto-resume has no Chats tab', () => {
+  it('shows Chats when threads alone are supported, also on the phone', () => {
+    const machine = entry({ caps: ['remote', CHAT_THREADS_CAPABILITY] });
+    for (const phone of [false, true]) {
+      expect(tabsFor(machine, { phone, hasPower: false })).toContain('chats');
+    }
+  });
+
+  it('a machine with neither chat capability has no Chats tab', () => {
     expect(tabsFor(entry({ caps: ['remote', POWER_CAPABILITY] }), desktop(true))).toEqual([
       'connection',
       'power',

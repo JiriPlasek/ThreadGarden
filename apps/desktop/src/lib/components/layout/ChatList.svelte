@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Bucket } from '@threadgarden/protocol';
   import { untrack } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { SvelteSet, SvelteMap } from 'svelte/reactivity';
   import LayersIcon from '@lucide/svelte/icons/layers';
   import PanelLeftCloseIcon from '@lucide/svelte/icons/panel-left-close';
   import SearchIcon from '@lucide/svelte/icons/search';
@@ -22,14 +22,23 @@
   } from '#lib/state/merged-list.svelte.js';
   import { machineAway } from '#lib/state/machines.svelte.js';
   import { includesOtherBuckets } from '#lib/state/places.svelte.js';
-  import { chatKey } from '#lib/state/refs.js';
+  import { chatKey, type ChatRef } from '#lib/state/refs.js';
   import type { MachineScope } from '#lib/state/scope.js';
   import UnpushedNotice from '#lib/components/UnpushedNotice.svelte';
   import { baseName } from './chat-info';
+  import { threadListParams } from '#lib/state/thread-list.js';
+  import ChatListThread from './ChatListThread.svelte';
   import ChatListRow from './ChatListRow.svelte';
   import IconButton from './IconButton.svelte';
   import RenameDialog from './RenameDialog.svelte';
-  import { groupChats, SECTION_LABELS, type HeaderRow, type ListRow } from './sections';
+  import {
+    groupChats,
+    withThreadRows,
+    type SidebarChat,
+    SECTION_LABELS,
+    type HeaderRow,
+    type ListRow,
+  } from './sections';
   import VirtualList from './VirtualList.svelte';
 
   /**
@@ -61,7 +70,10 @@
   let {
     onCollapse,
     onOpen,
+    onThreads,
   }: {
+    /** On the phone the arrow opens a page instead of unfolding inline. */
+    onThreads?: (chat: ChatRef) => void;
     onCollapse?: () => void;
     /** A chat was opened from the list (the phone then shows it). */
     onOpen?: (chat: MachineChat) => void;
@@ -141,7 +153,7 @@
     void (across ? merged?.loadMore() : placeScope.sessions.loadMore());
   };
   const skipped = $derived(across ? (merged?.skipped ?? []) : []);
-  const keyOf = (chat: MachineChat): string => chatKey(chat);
+  const keyOf = (chat: ChatRef): string => chatKey(chat);
 
   /**
    * Fixed row heights of the virtual list, in rem so they follow the interface
@@ -152,13 +164,16 @@
   const HEADER_REM = 1.75;
   const rowHeight = $derived(rowPx(ROW_REM, settings.scale));
   const headerHeight = $derived(rowPx(HEADER_REM, settings.scale));
-  const heightOf = $derived((r: ListRow) => (r.kind === 'header' ? headerHeight : rowHeight));
+  const childHeight = $derived(rowPx(2, settings.scale));
+  const heightOf = $derived((r: ListRow<SidebarChat>) =>
+    r.kind === 'header' ? headerHeight : 'nested' in r.chat ? childHeight : rowHeight,
+  );
   const PAGE_ROWS = 10;
   const SEARCH_DELAY_MS = 150;
   const CLOCK_MS = 30_000;
   const MINUTE_MS = 60_000;
 
-  let list = $state<ReturnType<typeof VirtualList<ListRow<MachineChat>>> | null>(null);
+  let list = $state<ReturnType<typeof VirtualList<ListRow<SidebarChat>>> | null>(null);
   let viewport = $state<HTMLDivElement | null>(null);
   let search = $state(sessions.query);
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -174,6 +189,7 @@
   });
 
   /** The multi-selection (row keys) and where a Shift+click range starts. */
+  let actionError = $state<string | null>(null);
   const selection = new SvelteSet<string>();
   let anchor: string | null = null;
 
@@ -184,20 +200,52 @@
     untrack(() => {
       list?.scrollToTop();
       selection.clear();
+      actionError = null;
+      searchFolds.clear();
       anchor = null;
     });
   });
 
   /** Sections move with the clock once a minute, not on every render or tick. */
   const minute = $derived(Math.floor(now / MINUTE_MS) * MINUTE_MS);
+  const flat = $derived(places.selected.kind === 'needsYou' || places.selected.kind === 'running');
+  const folds = new SvelteMap<string, boolean>();
+  const searchFolds = new SvelteMap<string, boolean>();
+  const storageKey = (id: string) => 'threadgarden.threads.open/' + id;
+  const canExpand = (chat: MachineChat): boolean => {
+    if (flat || !chat.threads || (!onThreads && chat.threads.length === 0)) return false;
+    const scope = scopes.get(chat.machineId);
+    return !!scope && !!threadListParams(scope.api).nest;
+  };
+  const expanded = (chat: MachineChat): boolean => {
+    if (onThreads || !canExpand(chat)) return false;
+    const id = keyOf(chat);
+    if (sessions.query) return searchFolds.get(id) ?? true;
+    const override = folds.get(id);
+    if (override !== undefined) return override;
+    try {
+      const value = localStorage.getItem(storageKey(id));
+      if (value === 'true' || value === 'false') return value === 'true';
+    } catch {
+      /* Storage is optional. */
+    }
+    return !!chat.threads?.some(
+      (t) => t.state === 'needsYou' || t.state === 'working' || t.state === 'queued',
+    );
+  };
   const grouped = $derived(
-    groupChats(items, minute, {
-      // Every chat of these places is a "now" chat, whatever its status says by now.
-      allNow: places.selected.kind === 'needsYou' || places.selected.kind === 'running',
-      hasMore,
-      keyOf,
-    }),
+    withThreadRows(groupChats(items, minute, { allNow: flat, hasMore, keyOf }), expanded),
   );
+  // The paging threshold is ten top-level chats even when a group unfolds near the end.
+  const endThreshold = $derived.by(() => {
+    const rows = grouped.rows;
+    let left = PAGE_ROWS;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i]!;
+      if (row.kind === 'chat' && !('nested' in row.chat) && --left === 0) return rows.length - i;
+    }
+    return rows.length;
+  });
   const showProviders = $derived(
     items.some((chat) => chat.agentPair || isCodexChat(chat.sessionId)) &&
       items.some((chat) => chat.agentPair || !isCodexChat(chat.sessionId)),
@@ -207,13 +255,41 @@
   let cursor = $derived<string | null>(tabs.active);
   const cursorIndex = $derived(cursor === null ? -1 : (grouped.indexOf.get(cursor) ?? -1));
 
+  const toggle = (chat: MachineChat, next = !expanded(chat)): void => {
+    if (onThreads) {
+      onThreads({ machineId: chat.machineId, sessionId: chat.sessionId });
+      return;
+    }
+    const id = keyOf(chat);
+    if (sessions.query) searchFolds.set(id, next);
+    else {
+      folds.set(id, next);
+      try {
+        localStorage.setItem(storageKey(id), String(next));
+      } catch {
+        /* Keep the in-memory choice. */
+      }
+    }
+    viewport?.focus();
+  };
+  const actionable = (chat: SidebarChat): boolean =>
+    !('nested' in chat) || chat.nested.hasChat !== false;
   /** The selected chats still listed, in display order. */
-  const selectedChats = $derived(grouped.chats.filter((c) => selection.has(keyOf(c))));
+  const selectedChats = $derived(
+    grouped.chats.filter((c) => actionable(c) && selection.has(keyOf(c))),
+  );
   // Chats that left the list (archived from Active, …) leave the selection.
   $effect(() => {
     const listed = grouped.indexOf;
     untrack(() => {
       for (const id of [...selection]) if (!listed.has(id)) selection.delete(id);
+      if (anchor && !listed.has(anchor)) anchor = null;
+      if (cursor && !listed.has(cursor) && !flat && !onThreads) {
+        const parent = items.find(({ machineId, threads }) =>
+          threads?.some(({ sessionId }) => chatKey({ machineId, sessionId }) === cursor),
+        );
+        if (parent) moveTo(listed.get(keyOf(parent))!);
+      }
     });
   });
 
@@ -270,7 +346,7 @@
   };
 
   /** This PC's rows keep their plain id; another machine's add the machine. */
-  const rowId = (chat: MachineChat): string =>
+  const rowId = (chat: ChatRef): string =>
     chat.machineId === local.machineId ? `chat-row-${chat.sessionId}` : `chat-row-${keyOf(chat)}`;
   const sectionId = (section: string): string => `chat-section-${section}`;
   const headerSections = $derived(
@@ -283,10 +359,59 @@
     searchTimer = setTimeout(() => void sessions.setQuery(value.trim()), SEARCH_DELAY_MS);
   };
 
-  const open = (chat: MachineChat): void => {
+  /** Only fetch child summaries when an action needs them. Never use a coordinator's
+   * folder, bucket or other metadata for a child. Batch even multi-machine selections. */
+  const resolveChats = (rows: SidebarChat[], run: (chats: MachineChat[]) => void): void => {
+    actionError = null;
+    const requests = new Map<string, string[]>();
+    const resolved = new Map<string, MachineChat>();
+    for (const row of rows) {
+      if (!actionable(row)) return;
+      if ('nested' in row) {
+        const ids = requests.get(row.machineId) ?? [];
+        ids.push(row.sessionId);
+        requests.set(row.machineId, ids);
+      } else resolved.set(keyOf(row), row);
+    }
+    const act = () => {
+      if (rows.some((row) => !scopes.get(row.machineId) || !resolved.has(keyOf(row)))) {
+        actionError = 'A selected chat is no longer available.';
+        return;
+      }
+      run(rows.map((row) => resolved.get(keyOf(row))!));
+    };
+    if (requests.size === 0) return act();
+    void Promise.all(
+      [...requests].map(async ([machineId, sessionIds]) => {
+        const scope = scopes.get(machineId);
+        if (!scope) return;
+        const result = await scope.api.request('sessions.summaries', { sessionIds });
+        for (const item of result.items) {
+          const chat = { ...item, machineId };
+          resolved.set(keyOf(chat), chat);
+        }
+      }),
+    )
+      .then(act)
+      .catch(() => {
+        actionError = 'Could not load the selected chats. Try again.';
+      });
+  };
+
+  const requestRename = (row: SidebarChat): void =>
+    resolveChats([row], ([chat]) => {
+      renaming = chat!;
+    });
+
+  const open = (chat: SidebarChat): void => {
+    if (!actionable(chat)) return;
+    if ('nested' in chat && chat.nested.hasChat === undefined) {
+      resolveChats([chat], ([summary]) => open(summary!));
+      return;
+    }
     cursor = keyOf(chat);
     tabs.openTab({ machineId: chat.machineId, sessionId: chat.sessionId });
-    onOpen?.(chat);
+    if (!('nested' in chat)) onOpen?.(chat);
   };
 
   const clearSelection = (): void => {
@@ -300,12 +425,14 @@
     const a = grouped.indexOf.get(from) ?? b;
     selection.clear();
     for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
-      selection.add(keyOf(grouped.chats[i]!));
+      const chat = grouped.chats[i]!;
+      if (actionable(chat)) selection.add(keyOf(chat));
     }
   };
 
   /** A plain click opens; Ctrl/Cmd+click toggles the chat, Shift+click selects a range. */
-  const onRowClick = (chat: MachineChat, e?: MouseEvent): void => {
+  const onRowClick = (chat: SidebarChat, e?: MouseEvent): void => {
+    if (!actionable(chat)) return;
     const id = keyOf(chat);
     if (e && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
       cursor = id;
@@ -343,7 +470,8 @@
     if (!row || row.kind !== 'chat') return;
     selection.clear();
     for (const r of grouped.rows) {
-      if (r.kind === 'chat' && r.section === row.section) selection.add(r.key);
+      if (r.kind === 'chat' && r.section === row.section && actionable(r.chat))
+        selection.add(r.key);
     }
   };
 
@@ -358,20 +486,28 @@
    * Moves chats to a bucket, each through its machine; On hold opens the hold
    * popover first. Moving the selection clears it (once the hold is saved, for On hold).
    */
-  const move = (targets: MachineChat[], bucket: Bucket, fromSelection: boolean): void => {
-    if (targets.length === 0) return;
-    const groups = byMachine(targets);
-    if (bucket === 'onHold') {
-      for (const [scope, group] of groups) {
-        scope.buckets.hold(group, fromSelection ? clearSelection : undefined);
+  const move = (rows: SidebarChat[], bucket: Bucket, fromSelection: boolean): void =>
+    resolveChats(rows, (targets) => {
+      if (targets.length === 0) return;
+      const groups = byMachine(targets);
+      if (bucket === 'onHold') {
+        for (const [scope, group] of groups) {
+          scope.buckets.hold(group, fromSelection ? clearSelection : undefined);
+        }
+        return;
       }
-      return;
-    }
-    if (fromSelection) clearSelection();
-    for (const [{ buckets }, group] of groups) {
-      void (bucket === 'archived' ? buckets.archive(group) : buckets.activate(group));
-    }
-  };
+      if (fromSelection) clearSelection();
+      if (bucket === 'archived') {
+        const [first, ...others] = groups;
+        if (first)
+          void first[0].buckets.archive(
+            first[1],
+            others.map(([{ buckets }, targets]) => ({ buckets, targets })),
+          );
+      } else {
+        for (const [{ buckets }, group] of groups) void buckets.activate(group);
+      }
+    });
 
   /** From the keyboard: the selection, or the chat under the cursor when nothing is selected. */
   const moveFromKeys = (bucket: Bucket): void => {
@@ -381,7 +517,7 @@
   };
 
   /** From a row's menu: the whole selection when the row is part of it. */
-  const moveFromMenu = (chat: MachineChat, bucket: Bucket): void => {
+  const moveFromMenu = (chat: SidebarChat, bucket: Bucket): void => {
     if (selection.has(keyOf(chat))) move(selectedChats, bucket, true);
     else move([chat], bucket, false);
   };
@@ -392,6 +528,12 @@
     { label: 'Put on hold…', bucket: 'onHold', shortcutId: 'list-hold' },
     { label: 'Archive', bucket: 'archived', shortcutId: 'list-archive' },
   ] as const;
+
+  /** Restore a visible chat after returning from its threads, even if the order changed. */
+  export const scrollToChat = (ref: ChatRef): void => {
+    const index = grouped.indexOf.get(keyOf(ref));
+    if (index !== undefined) list?.scrollToIndex(grouped.rowOf[index]!);
+  };
 
   /** Moves the cursor to the `index`-th chat (headers are not stops). */
   const moveTo = (index: number): void => {
@@ -405,7 +547,7 @@
   /** Shift+Space: adds the chat under the cursor to the selection, or removes it. */
   const toggleCursor = (): void => {
     const chat = grouped.chats[cursorIndex];
-    if (!chat) return;
+    if (!chat || !actionable(chat)) return;
     const key = keyOf(chat);
     anchor = key;
     if (selection.has(key)) selection.delete(key);
@@ -416,7 +558,8 @@
     const i = cursorIndex;
     if (isChatRenameKey(e)) {
       e.preventDefault();
-      renaming = grouped.chats[i] ?? null;
+      const chat = grouped.chats[i];
+      if (chat) requestRename(chat);
       return;
     }
     const key = e.key.toLowerCase();
@@ -447,6 +590,19 @@
       return;
     }
     switch (e.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight': {
+        if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        const chat = grouped.chats[i];
+        if (!chat) return;
+        const right = e.key === 'ArrowRight';
+        if ('nested' in chat) {
+          if (right) return;
+          moveTo(grouped.indexOf.get(chat.parent)!);
+        } else if (canExpand(chat) && (!onThreads || right)) toggle(chat, right);
+        else return;
+        break;
+      }
       case 'ArrowDown':
         moveTo(i + 1);
         break;
@@ -580,6 +736,9 @@
     </p>
   {/if}
 
+  {#if actionError}
+    <p class="text-destructive px-3 pb-2 text-xs" role="alert">{actionError}</p>
+  {/if}
   {#if showsNotice}
     {#each power.blockedIds() as id (id)}
       <UnpushedNotice machineId={id} />
@@ -666,6 +825,7 @@
     rowHeight={heightOf}
     key={(r) => r.key}
     isSticky={(r) => r.kind === 'header'}
+    {endThreshold}
     onEndReached={loadMore}
     role="listbox"
     aria-label="{placeTitle} chats"
@@ -679,6 +839,22 @@
     {#snippet row(r)}
       {#if r.kind === 'header'}
         {@render header(r, false)}
+      {:else if 'nested' in r.chat}
+        {@const child = r.chat}
+        <ChatListThread
+          chat={child}
+          id={rowId(child)}
+          index={r.index}
+          setSize={grouped.chats.length}
+          describedBy={sectionId(r.section)}
+          selected={selection.size > 0 ? selection.has(r.key) : r.key === cursor}
+          checked={selection.has(r.key)}
+          cursor={r.key === cursor}
+          active={r.key === tabs.active}
+          onOpen={(e) => onRowClick(child, e)}
+          onMove={(bucket) => moveFromMenu(child, bucket)}
+          onRename={() => requestRename(child)}
+        />
       {:else}
         {@const chat = r.chat}
         {@const scope = scopeOf(chat.machineId)}
@@ -700,11 +876,15 @@
             : (scope.chats.get(chat.sessionId)?.running ?? chat.runningTasks ?? 0)}
           scheduled={scope.scheduled.forChat(chat.sessionId)}
           showProvider={showProviders}
+          onThreads={canExpand(chat) ? () => toggle(chat) : undefined}
+          expanded={onThreads ? undefined : expanded(chat)}
           onOpen={(_, e) => onRowClick(chat, e)}
           onRename={() => (renaming = chat)}
           onTogglePin={() => togglePin(chat)}
           onMove={(_, bucket) => moveFromMenu(chat, bucket)}
           onMoveMachine={machines.several &&
+          chat.threads === undefined &&
+          !chat.threadOf &&
           !isCodexChat(chat.sessionId) &&
           supportsMove(machines.get(chat.machineId))
             ? () =>

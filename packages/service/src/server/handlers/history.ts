@@ -42,7 +42,7 @@ export const registerHistoryHandlers = (router: Router, deps: HistoryHandlerDeps
   const icons = deps.icons ?? new ProjectIcons();
   const folderExists = deps.folderExists ?? (() => true);
 
-  router.register('places.counts', async () => catalog.counts());
+  router.register('places.counts', async (p) => catalog.counts(p.nest === true));
   router.register('projects.list', async () => catalog.projects());
 
   router.register('projects.update', async (p) => {

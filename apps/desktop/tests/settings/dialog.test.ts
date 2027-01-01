@@ -1,10 +1,10 @@
-import { settingsDefaults, type Settings } from '@threadgarden/protocol';
+import { CHAT_THREADS_CAPABILITY, settingsDefaults, type Settings } from '@threadgarden/protocol';
 import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import SettingsDialog from '../../src/lib/components/SettingsDialog.svelte';
 import { saveVoice, voice, voiceDefaults } from '../../src/lib/voice.svelte';
-import { setup } from '../layout/harness';
+import { advertise, setup } from '../layout/harness';
 
 vi.mock('../../src/lib/native', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/native')>()),
@@ -12,9 +12,10 @@ vi.mock('../../src/lib/native', async (importOriginal) => ({
 }));
 
 /** A fake service that keeps settings like the real one. */
-const withSettings = async (initial: Partial<Settings> = {}) => {
+const withSettings = async (initial: Partial<Settings> = {}, caps: string[] = []) => {
   let current: Settings = { ...settingsDefaults, ...initial };
   const env = await setup((server) => {
+    if (caps.length) advertise(server, ...caps);
     server.handlers['settings.get'] = () => current;
     server.handlers['settings.set'] = (p) =>
       (current = { ...current, ...(p as Partial<Settings>) });
@@ -68,6 +69,7 @@ describe('settings in categories', () => {
     expect(tab(dialog, 'Agents').getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(tab(dialog, 'Agents'));
     expect(within(dialog).getByRole('textbox', { name: 'Claude Code executable' })).toBeTruthy();
+    expect(within(dialog).queryByLabelText(/Threads \(experimental\)/)).toBeNull();
     await userEvent.keyboard('{End}');
     expect(tab(dialog, 'About').getAttribute('aria-selected')).toBe('true');
     await userEvent.keyboard('{Home}');
@@ -201,6 +203,40 @@ describe('settings in categories', () => {
       saveVoice(voiceDefaults);
       localStorage.removeItem('threadgarden.voice');
     }
+  });
+
+  it('only writes thread settings after Save on a capable service', async () => {
+    const env = await withSettings({}, [CHAT_THREADS_CAPABILITY]);
+    render(SettingsDialog, { context: env.context });
+    let dialog = await open(env);
+    const enabled = () =>
+      within(dialog).getByRole('checkbox', {
+        name: /Threads \(experimental\)/,
+      }) as HTMLInputElement;
+    const limit = () =>
+      within(dialog).getByRole('combobox', {
+        name: 'Working at once per coordinator',
+      }) as HTMLSelectElement;
+    await userEvent.click(tab(dialog, 'Agents'));
+    expect(enabled().checked).toBe(false);
+    expect(limit().value).toBe('3');
+    expect([...limit().options].map((o) => Number(o.value))).toEqual([1, 2, 3, 4, 5, 6]);
+    await userEvent.click(enabled());
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(env.server.calls('settings.set')).toHaveLength(0);
+    dialog = await open(env);
+    await userEvent.click(tab(dialog, 'Agents'));
+    expect(enabled().checked).toBe(false);
+    await userEvent.click(enabled());
+    await userEvent.selectOptions(limit(), '6');
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }));
+    await waitFor(() =>
+      expect(env.server.calls('settings.set')[0]?.params).toEqual({
+        chatThreads: true,
+        chatThreadsAtOnce: 6,
+      }),
+    );
   });
 
   it('one Save from Appearance also saves a change made on General', async () => {

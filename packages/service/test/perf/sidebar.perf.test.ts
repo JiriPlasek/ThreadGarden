@@ -115,6 +115,7 @@ describe('sidebar order perf', () => {
           cwd: `/trees/${i}`,
           projectId: '/work/p0',
           worktree: 'present',
+          archiveBranch: null,
           messagesLeft: 5,
           ownerStopped: false,
           error: null,

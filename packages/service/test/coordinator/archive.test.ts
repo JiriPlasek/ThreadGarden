@@ -22,6 +22,7 @@ const ROW: ThreadRow = {
   cwd: '/trees/t',
   projectId: '/repo',
   worktree: 'present',
+  archiveBranch: null,
   messagesLeft: 5,
   ownerStopped: false,
   error: null,
