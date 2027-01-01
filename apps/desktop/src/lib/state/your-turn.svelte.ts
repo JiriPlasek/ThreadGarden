@@ -20,6 +20,8 @@
  * reactive, so a summary that arrives after the tab opened still counts.
  */
 import { untrack } from 'svelte';
+import { isPhone } from '../native';
+import { phoneNav } from './phone-nav.svelte';
 import { SvelteSet } from 'svelte/reactivity';
 import type { AgentsState } from './agents.svelte';
 import { quietly, type Api } from './api';
@@ -39,6 +41,11 @@ export type YourTurnDeps = {
 };
 
 export class YourTurnState {
+  /** The phone keeps its active tab while browsing lists. */
+  private get shown(): readonly string[] {
+    return isPhone && phoneNav.level !== 'chat' ? [] : (this.deps?.tabs.shown ?? []);
+  }
+
   /** The window is focused and visible. */
   focused = $state(false);
 
@@ -86,7 +93,7 @@ export class YourTurnState {
 
     const stopEffects = $effect.root(() => {
       $effect(() => {
-        const shown = deps.tabs.shown;
+        const shown = this.shown;
         const focused = this.focused;
         const due = focused ? shown.filter((id) => this.unread(id)) : [];
         untrack(() => {
@@ -132,8 +139,7 @@ export class YourTurnState {
   };
 
   /** The chat is on screen in a focused window. */
-  visible = (sessionId: string): boolean =>
-    this.focused && (this.deps?.tabs.shown.includes(sessionId) ?? false);
+  visible = (sessionId: string): boolean => this.focused && this.shown.includes(sessionId);
 
   /**
    * Whether anything this window knows says the chat has something unseen: a

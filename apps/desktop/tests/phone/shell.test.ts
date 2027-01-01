@@ -74,6 +74,66 @@ describe('the phone navigation', () => {
     expect(nav.level).toBe('chat');
   });
 
+  it('carries a machine and coordinator only on the group path, including a dialog', () => {
+    const nav = new PhoneNavState();
+    const coordinator = { machineId: M1, sessionId: 'lead' };
+    const push = vi.fn(),
+      replace = vi.fn(),
+      back = vi.fn(),
+      close = vi.fn();
+    nav.bind({ push, replace, back });
+    nav.onCloseDialogs(close);
+    nav.go('threads', coordinator);
+    expect(push.mock.calls).toEqual([
+      ['list', undefined],
+      ['threads', { coordinator }],
+    ]);
+    nav.dialogOpened();
+    expect(push).toHaveBeenLastCalledWith('threads', { coordinator, dialog: true });
+    nav.popped('threads', coordinator);
+    expect(close).toHaveBeenCalledOnce();
+    expect(nav.level).toBe('threads');
+    nav.go('chat', coordinator);
+    expect(push).toHaveBeenLastCalledWith('chat', { coordinator });
+    nav.up();
+    expect(back).toHaveBeenLastCalledWith(1);
+    nav.popped('threads', coordinator);
+    expect(nav.coordinator).toEqual(coordinator);
+    nav.dialogOpened();
+    nav.go('chat', coordinator);
+    expect(replace).toHaveBeenCalledWith('chat', { coordinator });
+    // Recent chats replaces this path. Pop its dialog and chat before replacing Threads.
+    nav.dialogOpened();
+    nav.go('chat');
+    expect(back).toHaveBeenLastCalledWith(2);
+    nav.popped('threads', coordinator);
+    expect(replace).toHaveBeenLastCalledWith('chat');
+    expect(nav.coordinator).toBeUndefined();
+    nav.up();
+    expect(back).toHaveBeenLastCalledWith(1);
+    nav.popped('list');
+    expect(nav.level).toBe('list');
+    nav.popped('threads');
+    expect(replace).toHaveBeenLastCalledWith('list');
+    expect(nav.level).toBe('list');
+  });
+
+  it('returns to the same group, unless an alert opens a chat directly', () => {
+    const nav = new PhoneNavState();
+    const coordinator = { machineId: M1, sessionId: 'lead' };
+    nav.go('threads', coordinator);
+    nav.go('chat', coordinator);
+    nav.up();
+    expect(nav.level).toBe('threads');
+    expect(nav.coordinator).toEqual(coordinator);
+    nav.go('chat');
+    expect(nav.coordinator).toBeUndefined();
+    nav.up();
+    expect(nav.level).toBe('list');
+    nav.up();
+    expect(nav.level).toBe('places');
+  });
+
   it('without a page history, Back shows the level above at once', () => {
     const nav = new PhoneNavState();
     nav.go('chat');

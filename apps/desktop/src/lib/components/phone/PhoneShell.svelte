@@ -10,10 +10,11 @@
   import { onOpenChat as nativeOnOpenChat } from '#lib/native.js';
   import { useApp } from '#lib/state/context.js';
   import MachineIcon from '#lib/components/machines/MachineIcon.svelte';
-  import { parseChatKey, type ChatRef } from '#lib/state/refs.js';
+  import { chatKey, parseChatKey, type ChatRef } from '#lib/state/refs.js';
   import { phoneNav, type PhoneNavState } from '#lib/state/phone-nav.svelte.js';
   import { chatTitle } from './chat-title';
   import PhoneNav from './PhoneNav.svelte';
+  import PhoneThreads from './PhoneThreads.svelte';
   import PhoneUpdateNotice from './PhoneUpdateNotice.svelte';
   import PlugDetails from './PlugDetails.svelte';
   import RecentChats from './RecentChats.svelte';
@@ -67,18 +68,44 @@
   /** The chat on screen's title, in the phone bar (the chat's own header has no room for it). */
   const title = $derived(tabs.active ? chatTitle(scopes, tabs.active) : '');
 
+  // The list can move while a group is open. Find its coordinator again by
+  // machine and chat id after showing and measuring the original list.
+  let list = $state<ReturnType<typeof ChatList>>();
+  let origin: ChatRef | undefined;
+  $effect(() => {
+    const previous = origin;
+    origin = nav.coordinator;
+    if (!previous || nav.level !== 'list') return;
+    void tick().then(() => list?.scrollToChat(previous));
+  });
+
   /**
    * An alert opened: its chat, at the chat level, also when it is already the
    * active tab (the tabs don't change, so nothing else would show it).
    */
-  const showChat = (ref: ChatRef): void => {
+  const OPEN = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+  let seen: string | null | undefined;
+  let returnTo = $state<string | null>(null);
+  const showChat = (ref: ChatRef, coordinator?: ChatRef): void => {
     tabs.openTab(ref);
-    nav.go('chat');
+    // This explicit open already picked its history path. Keep the tab watcher
+    // from immediately replacing it with a direct route.
+    seen = tabs.active;
+    returnTo = coordinator ? ref.sessionId : null;
+    nav.go('chat', coordinator);
   };
   $effect(() => {
     let off: (() => void) | undefined;
     let stopped = false;
-    void onOpenChat(showChat).then((f) => (stopped ? f() : (off = f)));
+    void onOpenChat((ref) => {
+      // An alert can arrive over a dialog or a thread's review.
+      for (const dialog of [...document.querySelectorAll<HTMLElement>(OPEN)].reverse()) {
+        dialog.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+      }
+      showChat(ref);
+    }).then((f) => (stopped ? f() : (off = f)));
     return () => {
       stopped = true;
       off?.();
@@ -91,7 +118,6 @@
    * level stays. Closed by itself, its entry goes.
    */
   $effect(() => {
-    const OPEN = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
     let open = false;
     const check = (): void => {
       const now = document.querySelector(OPEN) !== null;
@@ -127,7 +153,6 @@
    * last one closed goes back to the list. The tabs restored at start don't
    * count: the app opens on the places.
    */
-  let seen: string | null | undefined;
   $effect(() => {
     const active = tabs.active;
     if (!tabs.restored) return;
@@ -191,24 +216,50 @@
       class="bg-sidebar hover:bg-accent flex min-h-11 shrink-0 items-center border-t px-4 text-left text-sm tabular-nums"
       onOpened={() => nav.go('chat')}
     />
-  {:else if nav.level === 'list'}
-    <PhoneNav back="Places" onBack={nav.up}>
-      {#snippet actions()}
-        <button
-          type="button"
-          class="hover:bg-accent text-muted-foreground flex size-11 shrink-0 items-center justify-center rounded-md"
-          aria-label="New chat"
-          onclick={newChat}
-        >
-          <PlusIcon class="size-5" aria-hidden="true" />
-        </button>
-      {/snippet}
-    </PhoneNav>
-    <div class="min-h-0 flex-1">
-      <ChatList onOpen={() => nav.go('chat')} />
+  {:else if nav.level === 'list' || nav.coordinator}
+    <!-- Keep the originating list and search in place while browsing a group. -->
+    <div
+      hidden={nav.level !== 'list'}
+      class="min-h-0 flex-1"
+      class:flex={nav.level === 'list'}
+      class:flex-col={nav.level === 'list'}
+    >
+      <PhoneNav back="Places" onBack={nav.up}>
+        {#snippet actions()}
+          <button
+            type="button"
+            class="hover:bg-accent text-muted-foreground flex size-11 shrink-0 items-center justify-center rounded-md"
+            aria-label="New chat"
+            onclick={newChat}
+          >
+            <PlusIcon class="size-5" aria-hidden="true" />
+          </button>
+        {/snippet}
+      </PhoneNav>
+      <div class="min-h-0 flex-1">
+        <ChatList
+          bind:this={list}
+          onOpen={() => nav.go('chat')}
+          onThreads={(ref) => {
+            returnTo = null;
+            nav.go('threads', { machineId: ref.machineId, sessionId: ref.sessionId });
+          }}
+        />
+      </div>
     </div>
-  {:else}
-    <PhoneNav back="Chats" onBack={nav.up} {title}>
+  {/if}
+  {#if nav.level === 'threads' && nav.coordinator}
+    {@const coordinator = nav.coordinator}
+    {#key chatKey(coordinator)}
+      <PhoneThreads
+        {coordinator}
+        {returnTo}
+        onOpen={(ref) => showChat(ref, coordinator)}
+        onBack={nav.up}
+      />
+    {/key}
+  {:else if nav.level === 'chat'}
+    <PhoneNav back={nav.coordinator ? 'Threads' : 'Chats'} onBack={nav.up} {title}>
       {#snippet actions()}
         {@const ref = tabs.active ? parseChatKey(tabs.active) : null}
         {#if ref && machines.several && !machines.iconsDisabled}

@@ -3735,6 +3735,13 @@ no Claude Code, and the app contains no Node. Its menu (`PlacesColumn`) has no
 Analytics. A Usage row (`PhoneUsageRow`) sits there, with
 the bottom bar's chip rules (`usage/chips`), and opens the Usage dialog.
 
+The coordinator arrow adds a Threads screen between Chats and a chat. Its
+history entry carries both the machine and coordinator IDs. Back dismisses a
+dialog first, then retraces that path. The original list stays mounted during
+the detour to preserve its search. Alerts and Recent chats open a chat directly.
+While browsing Places, Chats or Threads the active tab is hidden. It neither
+marks messages seen nor suppresses native alerts.
+
 - **The core** (`apps/desktop/src-tauri/core`, a plain Rust crate) takes the
   local service's place. It listens on `127.0.0.1` on a random port with a
   random bearer token per process, so the UI's loopback contract is unchanged.

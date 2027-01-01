@@ -48,6 +48,7 @@ import {
 import { quietly } from './state/api';
 import { machineLabel, machineNameOf, type MachinesState } from './state/machines.svelte';
 import type { PowerState } from './state/power.svelte';
+import { phoneNav, type PhoneNavState } from './state/phone-nav.svelte';
 import type { PlacesState } from './state/places.svelte';
 import { chatKey, parseChatKey } from './state/refs';
 import type { MachineScope, Scopes } from './state/scope';
@@ -79,6 +80,8 @@ export type AttentionDeps = {
   setTrayNeedsYou?: typeof nativeSetTray;
   /** The phone's: tells the core the chat in front of the owner. */
   setActiveChat?: typeof nativeSetActiveChat;
+  /** A phone tab can stay active while its owner is on the lists. */
+  nav?: Pick<PhoneNavState, 'level' | 'subscribe'>;
   win?: Window;
   /** How long live returns from hold are gathered into one notification (tests shorten it). */
   backFromHoldBatchMs?: number;
@@ -148,10 +151,11 @@ export const startAttention = (deps: AttentionDeps): (() => void) => {
  */
 const followActiveChat = (deps: AttentionDeps): (() => void) => {
   const tell = deps.setActiveChat ?? nativeSetActiveChat;
+  const nav = deps.nav ?? phoneNav;
   const doc = (deps.win ?? window).document;
   let told: string | null | undefined;
   const update = (): void => {
-    const key = doc.visibilityState === 'hidden' ? null : deps.tabs.active;
+    const key = doc.visibilityState === 'hidden' || nav.level !== 'chat' ? null : deps.tabs.active;
     if (key === told) return;
     told = key;
     const ref = key === null ? null : parseChatKey(key);
@@ -159,9 +163,11 @@ const followActiveChat = (deps: AttentionDeps): (() => void) => {
   };
   doc.addEventListener('visibilitychange', update);
   const offTabs = deps.tabs.subscribe?.(update);
+  const offNav = nav.subscribe(update);
   update();
   return () => {
     doc.removeEventListener('visibilitychange', update);
+    offNav();
     offTabs?.();
   };
 };

@@ -1,121 +1,143 @@
-/**
- * The phone's one-column navigation: machines and places, then a place's
- * chats, then a chat. Each level down is a history entry, so Android's back
- * gesture (the webview going back, as Tauri does by default) moves up one
- * level, and leaves the app only from the top. An open dialog has an entry of
- * its own: Back closes it and leaves the level alone. The history it uses is
- * bound by the page (SvelteKit's shallow routing); until then, and in tests,
- * an in-memory one stands in.
- */
-
-export type PhoneLevel = 'places' | 'list' | 'chat';
-
-const LEVELS: readonly PhoneLevel[] = ['places', 'list', 'chat'];
-const depth = (level: PhoneLevel): number => LEVELS.indexOf(level);
+import type { ChatRef } from './refs';
 
 /**
- * Where the levels are kept: `push` adds an entry (`dialog`: one for an open
- * dialog), `replace` replaces the current one, `back` goes back `steps`
- * entries. Each takes effect after the ones before it.
+ * Each screen has a history entry, so the Android Back gesture and the header
+ * button retrace the same path. Only the coordinator arrow adds Threads
+ * between Chats and a chat. A dialog has its own entry above its screen.
  */
+export type PhoneLevel = 'places' | 'list' | 'threads' | 'chat';
+
+type EntryOptions = { coordinator?: ChatRef; dialog?: boolean };
+const DIRECT = ['places', 'list', 'chat'] as const;
+const GROUPED = ['places', 'list', 'threads', 'chat'] as const;
+
 export type PhoneHistory = {
-  push(level: PhoneLevel, o?: { dialog?: boolean }): void;
-  replace(level: PhoneLevel): void;
+  push(level: PhoneLevel, o?: EntryOptions): void;
+  replace(level: PhoneLevel, o?: EntryOptions): void;
   back(steps: number): void;
 };
 
 export class PhoneNavState {
-  /** The level on screen. */
   level = $state<PhoneLevel>('places');
+  /** Present while browsing a group or viewing a chat opened from it. */
+  coordinator = $state.raw<ChatRef | undefined>();
 
   private history: PhoneHistory;
-  /** An open dialog has its entry on top of the level's. */
   private dialogEntry = false;
-  /** Closes the open dialogs (set by the shell). */
   private closeDialogs: () => void = () => {};
+  /** A direct chat replaces the group's entry after we leave a grouped chat. */
+  private replacingGroup = false;
+  private listeners = new Set<() => void>();
 
   constructor() {
     // In memory: going back shows the entry below at once.
-    const stack: { level: PhoneLevel; dialog: boolean }[] = [];
+    const stack: { level: PhoneLevel; coordinator?: ChatRef }[] = [];
     this.history = {
-      push: (level, o) => void stack.push({ level, dialog: o?.dialog === true }),
-      replace: (level) => {
+      push: (level, o) => void stack.push({ level, ...o }),
+      replace: (level, o) => {
         stack.pop();
-        stack.push({ level, dialog: false });
+        stack.push({ level, ...o });
       },
       back: (steps) => {
         stack.splice(Math.max(0, stack.length - steps));
-        this.popped(stack.at(-1)?.level);
+        const entry = stack.at(-1);
+        this.popped(entry?.level, entry?.coordinator);
       },
     };
   }
 
-  /** Uses the page's history from now on (the levels already shown stay). */
   bind = (history: PhoneHistory): void => {
     this.history = history;
   };
 
-  /** How Back closes the open dialogs (the shell's). */
   onCloseDialogs = (close: () => void): void => {
     this.closeDialogs = close;
   };
 
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  private show(level: PhoneLevel, coordinator?: ChatRef): void {
+    this.level = level;
+    this.coordinator = coordinator;
+    for (const listener of this.listeners) listener();
+  }
+
   /**
-   * Shows `to`: one entry per level down, so Back retraces each (a chat opened
-   * from the places, say from search, still goes back to its list first).
-   * Going up goes back in the history, as Back would. A dialog's entry, when
-   * one is open (New chat starting a chat), becomes the first level's.
+   * Going down, use any open dialog's entry for the first new screen. Even
+   * an alert from Places has Chats on its way back. A direct chat (e.g. an
+   * alert or a Recent chat) replaces any previous path through Threads.
    */
-  go = (to: PhoneLevel): void => {
-    const from = depth(this.level);
-    const target = depth(to);
+  go = (to: PhoneLevel, coordinator?: ChatRef): void => {
     const dialog = this.dialogEntry;
     this.dialogEntry = false;
-    if (target < from) {
-      this.history.back(from - target + (dialog ? 1 : 0));
+    const current: readonly PhoneLevel[] = this.coordinator ? GROUPED : DIRECT;
+    const from = current.indexOf(this.level);
+    if (to === 'chat' && !coordinator && this.coordinator) {
+      const steps = from - GROUPED.indexOf('threads') + Number(dialog);
+      if (steps > 0) {
+        this.replacingGroup = true;
+        this.history.back(steps);
+      } else {
+        this.history.replace('chat');
+        this.show('chat');
+      }
       return;
     }
-    if (target === from) {
-      if (dialog) this.history.back(1);
+    const path: readonly PhoneLevel[] = coordinator ? GROUPED : DIRECT;
+    const target = path.indexOf(to);
+    if (target < 0) throw new Error('Threads needs a coordinator');
+    if (target <= from) {
+      const steps = from - target + Number(dialog);
+      if (steps > 0) this.history.back(steps);
       return;
     }
     for (let d = from + 1; d <= target; d++) {
-      if (dialog && d === from + 1) this.history.replace(LEVELS[d]!);
-      else this.history.push(LEVELS[d]!);
+      const level = path[d]!;
+      const options = coordinator && level !== 'list' ? { coordinator } : undefined;
+      if (dialog && d === from + 1) this.history.replace(level, options);
+      else this.history.push(level, options);
     }
-    this.level = to;
+    this.show(to, coordinator);
   };
 
-  /** One level up (the on-screen back button). */
   up = (): void => {
-    if (this.level !== 'places') this.go(LEVELS[depth(this.level) - 1]!);
+    if (this.level !== 'places') this.history.back(1);
   };
 
-  /** A dialog opened: Back closes it first. */
   dialogOpened = (): void => {
     if (this.dialogEntry) return;
     this.dialogEntry = true;
-    this.history.push(this.level, { dialog: true });
+    const coordinator = this.coordinator;
+    this.history.push(this.level, { dialog: true, ...(coordinator && { coordinator }) });
   };
 
-  /** The dialogs closed by themselves (their X, Escape, a choice): their entry goes. */
   dialogClosed = (): void => {
     if (!this.dialogEntry) return;
     this.dialogEntry = false;
     this.history.back(1);
   };
 
-  /**
-   * The history went back (Back): with a dialog open, the dialog closes and
-   * the level stays; else the level shown is the one the history holds.
-   */
-  popped = (level: PhoneLevel | undefined): void => {
+  popped = (level: PhoneLevel | undefined, coordinator?: ChatRef): void => {
+    if (this.replacingGroup) {
+      this.replacingGroup = false;
+      this.history.replace('chat');
+      this.show('chat');
+      return;
+    }
     if (this.dialogEntry) {
       this.dialogEntry = false;
       this.closeDialogs();
       return;
     }
-    this.level = level ?? 'places';
+    if (level === 'threads' && !coordinator) {
+      this.history.replace('list');
+      this.show('list');
+      return;
+    }
+    this.show(level ?? 'places', coordinator);
   };
 }
 
