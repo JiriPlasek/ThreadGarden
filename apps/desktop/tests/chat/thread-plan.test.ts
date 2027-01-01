@@ -88,6 +88,64 @@ describe('thread plan approval', () => {
     });
   });
 
+  it('preselects and submits high effort requested for both Claude and Codex', async () => {
+    const threads = [first, second].map((row) => ({ ...row, effort: 'high' }));
+    const { server } = await show({ ...withEfforts, threads });
+    expect(effort(1).value).toBe('high');
+    expect(effort(2).value).toBe('high');
+    await userEvent.click(start());
+    expect(server.calls('chat.respond')[0]!.params).toEqual({
+      sessionId: SID,
+      requestId: 'threads-a',
+      decision: 'allow',
+      updatedInput: { threads, permissionMode: 'auto' },
+    });
+  });
+
+  it('keeps the owner’s override and explicit default when a proposed plan remounts', async () => {
+    const { server, view, context } = await show({
+      ...withEfforts,
+      threads: [
+        { ...first, effort: 'max' },
+        { ...second, effort: 'xhigh' },
+      ],
+    });
+    expect(effort(1).value).toBe('max');
+    expect(effort(2).value).toBe('xhigh');
+    await userEvent.selectOptions(effort(1), 'low');
+    await userEvent.selectOptions(effort(2), '');
+    view.unmount();
+    render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: SID } }, context });
+    expect(effort(1).value).toBe('low');
+    expect(effort(2).value).toBe('');
+    await userEvent.click(start());
+    expect(server.calls('chat.respond')[0]!.params).toEqual({
+      sessionId: SID,
+      requestId: 'threads-a',
+      decision: 'allow',
+      updatedInput: { threads: [{ ...first, effort: 'low' }, second], permissionMode: 'auto' },
+    });
+  });
+
+  it('never applies an effort outside the choices offered for the proposed agent', async () => {
+    const { server } = await show({
+      ...withEfforts,
+      threads: [
+        { ...first, effort: 'xhigh' },
+        { ...second, effort: 'max' },
+      ],
+    });
+    expect(effort(1).value).toBe('');
+    expect(effort(2).value).toBe('');
+    await userEvent.click(start());
+    expect(server.calls('chat.respond')[0]!.params).toEqual({
+      sessionId: SID,
+      requestId: 'threads-a',
+      decision: 'allow',
+      updatedInput: { threads: [first, second], permissionMode: 'auto' },
+    });
+  });
+
   it('drops the old agent’s effort and omits defaults and unselected tasks', async () => {
     const { server } = await show(withEfforts);
     await userEvent.selectOptions(effort(1), 'max');

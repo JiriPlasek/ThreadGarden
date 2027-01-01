@@ -64,6 +64,7 @@ describe('a thread plan', () => {
     expect(ThreadPlanSchema.parse(plan)).toEqual(plan);
     const proposal = {
       ...plan,
+      threads: [{ ...item, effort: 'minimal' }],
       copies: [],
       uncommitted: false,
       unavailable: {},

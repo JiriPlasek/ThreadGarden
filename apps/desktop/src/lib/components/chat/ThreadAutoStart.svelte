@@ -103,14 +103,18 @@
       </li>
       <li>Tool permissions start on Auto. Claude uses Accept edits if Auto is unavailable.</li>
       <li>Threadgarden won’t copy extra ignored files into the worktrees.</li>
+      <li>
+        The coordinator can override your effort defaults by requesting a supported level for a
+        thread.
+      </li>
     </ul>
     {#if levels === undefined}
       <p class="text-muted-foreground text-xs" role="status">
-        Checking effort levels. You can continue with the agent defaults.
+        Checking effort levels. You can continue without setting defaults.
       </p>
     {:else if levels === null}
       <p class="text-muted-foreground text-xs" role="status">
-        Couldn’t load effort levels. Threads will use the agent defaults.
+        Couldn’t load effort levels. You can continue without setting defaults.
       </p>
     {:else}
       {#each ThreadAgentSchema.options as agent (agent)}

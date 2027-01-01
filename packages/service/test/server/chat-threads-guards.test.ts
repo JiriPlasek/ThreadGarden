@@ -337,6 +337,137 @@ describe.skipIf(!hasGit)('chats with threads: their project', () => {
   });
 });
 
+describe.skipIf(!hasGit)('archiving a finished thread from its coordinator', () => {
+  useThreadService();
+
+  const putAwayOne = (c: string, id: string, signal?: AbortSignal) =>
+    callThreadTool(tools(c), 'archive_thread', { id }, signal);
+  const done = async () => {
+    const { c, ids } = await running('Parser');
+    const id = ids[0]!;
+    keep(id, cwdOf(id));
+    answer(id);
+    await eventually(() => stateOf(c, id) === 'done');
+    return { c, id };
+  };
+
+  it('ends only the chosen idle child, moves it to the archive and cleans its worktree', async () => {
+    const { c, ids } = await running('Parser', 'Docs');
+    const id = ids[0]!;
+    keep(id, cwdOf(id));
+    answer(id);
+    await eventually(() => stateOf(c, id) === 'done');
+    const other = await coordinatorChat();
+    expect((await putAwayOne(other, id)).isError).toBe(true);
+    await expect(tools(other).threads!.archive(id)).rejects.toThrow('no thread');
+    expect(processOf(id).closed).toBe(false);
+    expect((await putAwayOne(c, id)).isError).toBeUndefined();
+    expect([c, ...ids].map(bucketOf)).toEqual(['active', 'archived', 'active']);
+    expect(processOf(id).closed).toBe(true);
+    expect(processOf(ids[1]!).closed).toBe(false);
+    expect(processOf(c).closed).toBe(false);
+    expect((await listed(c))[0]?.archived).toBe(true);
+    expect((await callThreadTool(tools(c), 'list_threads', {})).content[0]?.text).toContain(
+      'archived',
+    );
+    await removed(id);
+    expect(branches()).toEqual(['main', 'threads/docs']);
+  });
+
+  it('refuses a busy, queued or waiting thread, and explains a stopped one without a chat', async () => {
+    await ok('settings.set', { chatThreadsAtOnce: 1 });
+    const { c, ids } = await running('Parser', 'Docs');
+    for (const id of ids) expect((await putAwayOne(c, id)).isError).toBe(true);
+    ask(ids[0]!);
+    await eventually(() => stateOf(c, ids[0]!) === 'needsYou');
+    expect((await putAwayOne(c, ids[0]!)).isError).toBe(true);
+    await ok('chatThreads.stop', { sessionId: ids[1] });
+    expect((await putAwayOne(c, ids[1]!)).content[0]?.text).toContain('no chat');
+    expect(ids.map(bucketOf)).toEqual(['active', 'active']);
+    expect(processOf(ids[0]!).closed).toBe(false);
+  });
+
+  it.each(['reviewed', 'merged'])(
+    'requires review or merge, keeping unmerged commits (%s)',
+    async (how) => {
+      const { c, ids } = await running('Parser');
+      const id = ids[0]!;
+      const cwd = cwdOf(id);
+      keep(id, cwd);
+      commitFiles(cwd, { 'parser.txt': 'p\n' });
+      answer(id);
+      await eventually(() => stateOf(c, id) === 'ready');
+      expect((await putAwayOne(c, id)).isError).toBe(true);
+      expect(bucketOf(id)).toBe('active');
+      expect(processOf(id).closed).toBe(false);
+      if (how === 'reviewed') await ok('chatThreads.reviewed', { sessionId: id });
+      else sh(repo, 'merge', '-q', '--no-edit', 'threads/parser');
+      const archive = await putAwayOne(c, id);
+      expect(archive.isError, archive.content[0]?.text).toBeUndefined();
+      await removed(id);
+      expect(branches()).toEqual(how === 'reviewed' ? ['main', 'threads/parser'] : ['main']);
+      expect(
+        sh(repo, 'show', (how === 'reviewed' ? 'threads/parser' : 'main') + ':parser.txt'),
+      ).toBe('p\n');
+    },
+  );
+
+  it('checks the actual worktree again even if the thread is done', async () => {
+    const { c, id } = await done();
+    put(cwdOf(id), 'new.txt', 'new\n');
+    expect((await putAwayOne(c, id)).content[0]?.text).toContain('uncommitted');
+    expect(bucketOf(id)).toBe('active');
+    expect(processOf(id).closed).toBe(false);
+    expect(existsSync(join(cwdOf(id), 'new.txt'))).toBe(true);
+  });
+
+  it.each(['stopped', 'failed'])('can put away a clean, idle %s chat', async (state) => {
+    const { c, ids } = await running('Parser');
+    const id = ids[0]!;
+    keep(id, cwdOf(id));
+    if (state === 'stopped') await ok('chatThreads.stop', { sessionId: id });
+    answer(id, 'Unable to continue', { is_error: true });
+    await eventually(() => stateOf(c, id) === state && svc!.host!.get(id)?.status === 'idle');
+    await settle();
+    const archive = await putAwayOne(c, id);
+    expect(archive.isError, archive.content[0]?.text).toBeUndefined();
+    expect(bucketOf(id)).toBe('archived');
+    await removed(id);
+  });
+
+  it('honours cancellation while checking Git and leaves owner work alone', async () => {
+    const { c, id } = await done();
+    const controller = new AbortController();
+    const pending = putAwayOne(c, id, controller.signal);
+    controller.abort();
+    expect((await pending).isError).toBe(true);
+    await moveTo([id], 'onHold');
+    expect((await putAwayOne(c, id)).isError).toBe(true);
+    expect(bucketOf(id)).toBe('onHold');
+    await moveTo([id], 'active');
+    await ok('meta.update', { sessionId: id, pinned: true });
+    expect((await putAwayOne(c, id)).isError).toBe(true);
+    await ok('meta.update', { sessionId: id, pinned: false });
+    await ok('scheduled.create', { sessionId: id, text: 'Later', sendAt: timers.now() + 60_000 });
+    expect((await putAwayOne(c, id)).isError).toBe(true);
+    expect(bucketOf(id)).toBe('active');
+    expect(processOf(id).closed).toBe(false);
+  });
+
+  it('leaves files open in a client alone', async () => {
+    const { c, id } = await done();
+    const client = await TestClient.connect(svc!.port, svc!.token);
+    try {
+      await client.call('files.watch', { sessionId: id, paths: ['a.txt'] });
+      expect((await putAwayOne(c, id)).content[0]?.text).toContain('files open');
+      expect(processOf(id).closed).toBe(false);
+      expect(bucketOf(id)).toBe('active');
+    } finally {
+      await client.close();
+    }
+  });
+});
+
 describe.skipIf(!hasGit)('chats with threads: archiving', () => {
   useThreadService();
 
@@ -838,7 +969,7 @@ describe.skipIf(!hasGit)('chats with threads: the machine and the lists', () => 
     const processes = adapter.started.length;
     const r = await callThreadTool(tools(c), 'message_thread', { id, text: 'More' });
     expect(r).toMatchObject({ isError: true });
-    expect(r.content[0]!.text).toContain('The owner archived this thread.');
+    expect(r.content[0]!.text).toContain('This thread is archived.');
     expect(adapter.started).toHaveLength(processes);
     expect(textsTo(id)).toHaveLength(1);
     expect(rowOf(id).state).toBe('ready');

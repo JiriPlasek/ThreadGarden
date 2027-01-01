@@ -20,7 +20,12 @@
   const editable = $derived(actions.requests?.canApproveThreads === true);
   // Only keep choices. Always take title and task verbatim from the current proposal.
   const fresh = () => ({
-    choices: proposal?.threads.map(({ agent }) => ({ selected: true, agent, effort: '' })) ?? [],
+    choices:
+      proposal?.threads.map(({ agent, effort }) => ({
+        selected: true,
+        agent,
+        effort: effort && proposal?.effortLevels?.[agent]?.includes(effort) ? effort : '',
+      })) ?? [],
     mode: 'auto' as ThreadPlan['permissionMode'],
     feedbackOpen: false,
     feedback: '',

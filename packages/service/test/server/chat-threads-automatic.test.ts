@@ -153,6 +153,43 @@ describe.skipIf(!hasGit)('automatic coordinator threads', () => {
     expect(await pending(c)).toBeUndefined();
   });
 
+  it('uses the requested effort before the automatic default, rejecting unsupported levels without falling back', async () => {
+    const c = await coordinatorChat();
+    processOf(c).models = [
+      {
+        value: 'default',
+        displayName: 'Claude',
+        description: '',
+        supportedEffortLevels: ['low', 'high'],
+      },
+    ];
+    await ok('chatThreads.setAutoStart', {
+      sessionId: c,
+      revision: await revision(c),
+      enabled: true,
+      efforts: { claude: 'low' },
+    });
+    const listing = await callThreadTool(tools(c), 'list_threads', {});
+    expect(listing.content[0]?.text).toContain('Claude effort: low, high. Automatic default: low.');
+    const propose = (effort: string) =>
+      callThreadTool(tools(c), 'propose_threads', {
+        threads: [{ ...items('Parser')[0], effort }, ...items('Docs')],
+      });
+    const invalid = await propose('max');
+    expect(invalid.isError).toBe(true);
+    expect(invalid.content[0]?.text).toContain('low, high');
+    expect(threadsOf(c)).toEqual([]);
+    expect((await propose('high')).isError).toBeUndefined();
+    expect(await pending(c)).toBeUndefined();
+    const children = threadsOf(c);
+    expect(children).toMatchObject([{ effort: 'high' }, { effort: 'low' }]);
+    await eventually(() => children.every((t) => runs(t.sessionId)));
+    expect(children.map((t) => processOf(t.sessionId).options)).toMatchObject([
+      { effort: 'high', permissionMode: 'auto' },
+      { effort: 'low', permissionMode: 'auto' },
+    ]);
+  });
+
   it('does not use a revoked permission while the proposal was being assembled', async () => {
     const c = await coordinatorChat();
     await enable(c);
@@ -179,9 +216,10 @@ describe.skipIf(!hasGit)('automatic coordinator threads', () => {
     const c = await coordinatorChat();
     await enable(c);
     const forged = await callThreadTool(tools(c), 'propose_threads', {
-      threads: [{ ...items('Task')[0], permissionMode: 'bypassPermissions' }],
+      threads: [{ ...items('Task')[0], effort: 'high', permissionMode: 'bypassPermissions' }],
     });
     expect(forged.isError).toBe(true);
+    expect(forged.content[0]?.text).toContain('permissionMode');
     expect(threadsOf(c)).toHaveLength(0);
     const old = await revision(c);
     await ok('chat.end', { sessionId: c });

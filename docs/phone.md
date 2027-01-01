@@ -93,6 +93,8 @@ Tap a running thread there to open its conversation.
 
 To let one live chat delegate on its own, choose **Chat state (…) → Allow
 automatic threads…**. Choose effort per agent or leave it at the default.
+You can also tell the coordinator “Use high effort for everyone.” A supported
+effort it requests takes precedence over the default for that task.
 New plans start with Auto permissions without a confirmation card.
 **Turn off** restores approval for future plans.
 The grant ends when the chat pauses or ends, or when Threads is disabled.

@@ -136,7 +136,7 @@
               {#if t.branch}<p class="text-muted-foreground mt-1 font-mono break-all">
                   {t.branch}
                 </p>{/if}
-              {#if t.summary?.bucket === 'archived'}<p class="mt-1">
+              {#if t.summary ? t.summary.bucket === 'archived' : t.archived}<p class="mt-1">
                   Archived{t.worktree === 'present' ? ' · Worktree present' : ''}
                 </p>{/if}
               {#if t.worktree === 'removed' && t.branch}

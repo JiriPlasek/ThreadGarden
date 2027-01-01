@@ -25,7 +25,7 @@ import { THREADS_OFF, type TgThreads, type ThreadTool } from '../chat/thread-too
 import type { TitleMessage } from '../chat/titles.js';
 import { ServiceError } from '../errors.js';
 import { isInside } from '../files/project-path.js';
-import type { BucketThreads } from '../history/buckets.js';
+import type { Buckets, BucketThreads } from '../history/buckets.js';
 import type { CatalogThreads } from '../history/catalog.js';
 import type { Db } from '../history/db.js';
 import type { SDKMessage } from '../sdk/adapter.js';
@@ -76,6 +76,9 @@ export type ThreadWiringDeps = {
   };
   projectOf(cwd: string): string;
   bucketOf(sessionId: string): Bucket;
+  buckets: Pick<Buckets, 'archiveThread'>;
+  hasOpenFiles(sessionId: string): boolean;
+  hasSchedule(sessionId: string): boolean;
   /** The folders of running project processes. */
   processFolders(): string[];
   /** See `ThreadArchiveDeps`. */
@@ -538,6 +541,7 @@ export class ThreadWiring {
     return {
       offered,
       refusal: (tool = 'propose_threads') => this.refusal(sessionId, tool),
+      levels: () => this.effortLevels(sessionId),
       propose: async (items) => {
         const [origin, claude, codex] = await Promise.all([
           this.trees.origin(this.requireFolder(sessionId)),
@@ -560,7 +564,66 @@ export class ThreadWiring {
       message: (id, text) => coordinator.message(sessionId, id, text),
       commit: (id, message) => coordinator.commit(sessionId, id, message),
       stop: (id) => coordinator.stop(id, 'coordinator'),
+      archive: (id, signal) => this.archiveThread(sessionId, id, signal),
     };
+  }
+
+  /** Unlike an owner archive, a coordinator must leave unfinished work and open files alone. */
+  private async archiveThread(
+    coordinatorId: string,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const check = () => {
+      if (signal?.aborted || this.closed)
+        throw new ServiceError('WITHDRAWN', 'The archive request was cancelled.');
+      if (this.coordinator.coordinatorOf(id) !== coordinatorId)
+        throw new ServiceError('NOT_FOUND', 'You have no thread with this id.');
+      this.events.flush(id);
+      const row = this.requireThread(id);
+      const session = this.deps.host.get(id);
+      if (
+        this.buckets.isActive(id) ||
+        row.nextMessage !== null ||
+        row.turnBy !== null ||
+        this.writing.has(id) ||
+        this.deps.hasSchedule(id) ||
+        session?.appending ||
+        session?.hasLoop ||
+        session?.runningTasks ||
+        session?.queued().length ||
+        session?.pendingRequests().length
+      )
+        throw new ServiceError(
+          'THREADS_RUNNING',
+          'This thread still has work or a request pending.',
+        );
+      if (this.status(id) !== 'idle')
+        throw new ServiceError('NOT_FOUND', 'This thread has no chat here to archive.');
+      if (this.deps.hasOpenFiles(id))
+        throw new ServiceError(
+          'NOT_SUPPORTED',
+          'The owner has files open in this thread. Leave it active.',
+        );
+      return row;
+    };
+    const row = check();
+    if (this.deps.bucketOf(id) === 'archived') return;
+    if (row.worktree === 'present') await this.trees.requireArchivable(row);
+    // Nothing waits between the last check and Buckets ending the idle chat.
+    const current = check();
+    // The background check can discover the very same merge in the meantime.
+    const finished = row.state === 'ready' && current.state === 'done';
+    if ((!finished && current.state !== row.state) || current.worktree !== row.worktree)
+      throw new ServiceError('WITHDRAWN', 'The thread changed. Check its state and try again.');
+    const { skipped } = this.deps.buckets.archiveThread(coordinatorId, id);
+    if (skipped.length)
+      throw new ServiceError(
+        'NOT_SUPPORTED',
+        skipped[0]!.reason === 'KEEP'
+          ? 'This thread is pinned, on hold or awaiting the owner. Leave it active.'
+          : 'This thread is unavailable or still in use. It was not archived.',
+      );
   }
 
   /** What the threads' tables say; a failure to read them never fails an ordinary chat. */
@@ -599,7 +662,7 @@ export class ThreadWiring {
     return chat;
   }
 
-  /** Show the same choices in the pre-approval dialog and the plan card. */
+  /** Show the coordinator the same choices as the pre-approval dialog and the plan card. */
   async effortLevels(sessionId: string) {
     this.requireCoordinator(sessionId);
     const [claude, codex] = await Promise.all([

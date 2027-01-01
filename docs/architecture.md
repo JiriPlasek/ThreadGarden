@@ -2015,14 +2015,15 @@ no new protocol version: an older client sees threads as ordinary chats.
   The tools are in `chat/thread-tools.ts`, the methods (`chatThreads.*`) in
   `server/handlers/chat-threads.ts`.
 - **The tools:** `propose_threads`, `list_threads`, `read_thread`,
-  `message_thread`, `commit_thread` and `stop_thread`, in Claude's in-app tool
+  `message_thread`, `commit_thread`, `stop_thread` and `archive_thread`, in Claude's in-app tool
   server and as Codex dynamic tools. A Claude chat has them while the setting is
   on. Turning it on restarts the live ones that lack them, each once it is at
   rest. A chat that already has threads keeps the tools when the setting is
   turned off, and can go on with those threads but not propose new ones. Codex
   fixes a chat's tools when the chat starts, so every new one but a thread gets
-  them, and each call checks the setting; a Codex chat from before this version
-  can't coordinate. They reach only the caller's own threads.
+  them. Each call checks the setting. Older Codex chats retain their original
+  tool definitions. Only version 2 supports requesting effort and archiving.
+  The tools reach only the caller's own threads.
 - **Approval** happens inside `propose_threads`. By default it asks even in
   bypass mode. The owner can leave threads out, choose each agent and effort,
   and set the permission mode. Titles and tasks stay as proposed. The mode
@@ -2037,9 +2038,10 @@ no new protocol version: an older client sees threads as ordinary chats.
   for one live coordinator. The header's `threadStart` tells connected clients
   whether it asks, starts automatically or is off. Its revision changes each time
   so a delayed confirmation cannot restore a revoked grant. The agent can check the
-  current permission with `list_threads`. A grant ends when revoked, when the
+  current permission and available effort levels with `list_threads`. A grant ends when revoked, when the
   process ends or when Threads is disabled. A pending card still needs an answer.
-  The owner can choose effort per agent when granting permission. Available
+  The owner can choose default effort per agent when granting permission.
+  An effort requested in `propose_threads` takes precedence for that task. Available
   levels come from `chatThreads.effortLevels` and are checked again for each
   plan. Automatic starts use Auto permissions and skip all extra ignored files.
 - **Storage:** `chat_threads` has a row per thread (task, initial effort, state, branch, starting
@@ -2120,7 +2122,14 @@ work tells it to, unless the owner started that turn, as the work may be theirs 
 half done. The repository's git folder is never made writable for Codex, as that
 would open its hooks and config too.
 
-**Archiving and what is kept.** A coordinator with running or queued threads is
+**Archiving and what is kept.** A coordinator can call `archive_thread` on
+one of its own finished chats. The service checks that the thread is idle,
+has no pending work or open files, and has no uncommitted changes. Work
+awaiting review must first be reviewed or merged. A successful archive uses the
+same bucket and worktree cleanup as an owner archive. `list_threads` marks
+archived threads even if their folder remains.
+
+A coordinator with running or queued threads is
 refused (`THREADS_RUNNING`), and one with a live process as any chat is (`LIVE`).
 Otherwise its threads are archived with it and their processes ended. The folder
 of an archived thread is removed only when all of this holds:
@@ -2155,7 +2164,8 @@ deleted it does both.
 The owner selects tasks in their original order, assigns agents and chooses
 an optional effort from the levels offered for each agent's default model.
 The service checks effort against the original card for the selected agent.
-Omitting effort uses the provider default. The shared permission mode starts at Auto.
+An effort requested by the coordinator is preselected. The owner can override
+it or reset it to the provider default. The shared permission mode starts at Auto.
 Bypass requires confirmation.
 The service validates the answer against the original proposal before reporting
 approval. A later error creating a worktree belongs to its thread.
@@ -2163,8 +2173,12 @@ approval. A later error creating a worktree belongs to its thread.
 The visible list requests `nest` for both paging and bucket counts. A thread
 without a chat can appear in the list while queued. The coordinator's overview
 uses the summary to show agents and states without opening their chats.
-The coordinator's Threads
-panel loads the complete group, including archived children. Review asks for the
+On desktop, `TabsState` remembers open threads and the selected conversation
+under their coordinator. The tab strip shows them alongside the coordinator's
+files. The selected chat owns the composer, shortcuts and file workspace.
+Closing the top-level tab checks for unsaved edits across all its children.
+The coordinator's Threads panel loads the complete group, including archived
+children. Review asks for the
 files changed since the starting commit and fetches each patch by its exact
 path. Only a successful, visible file list for a ready thread triggers
 `chatThreads.reviewed`. A status refresh leaves the open patch in place.

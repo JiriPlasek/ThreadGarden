@@ -53,6 +53,7 @@ import {
   callThreadTool,
   CODEX_THREAD_TOOLS,
   codexThreadTool,
+  ORIGINAL_THREAD_INSTRUCTIONS,
   THREAD_INSTRUCTIONS,
 } from '../chat/thread-tools.js';
 
@@ -333,11 +334,15 @@ export class CodexSession implements AgentSession {
       ...(processTools ? CODEX_PROCESS_TOOLS : []),
       ...(threads ? CODEX_THREAD_TOOLS : []),
     ];
+    const threadInstructions =
+      starting || this.record.threadToolsVersion === 2
+        ? THREAD_INSTRUCTIONS
+        : ORIGINAL_THREAD_INSTRUCTIONS;
     const instructions = [
       developer,
       ...(processTools ? [PROCESS_INSTRUCTIONS] : []),
       ...(this.hasThreadTools && threads && threads.refusal() === undefined
-        ? [THREAD_INSTRUCTIONS]
+        ? [threadInstructions]
         : []),
     ].join('\n\n');
     // Codex refuses a thread its old process still writes ("already has an active writer").
@@ -365,7 +370,10 @@ export class CodexSession implements AgentSession {
     );
     this.record.threadId = str(rec(result.thread).id);
     if (!this.record.threadId) throw new Error('Codex returned no thread id');
-    if (starting && threads) this.record.threadTools = true;
+    if (starting && threads) {
+      this.record.threadTools = true;
+      this.record.threadToolsVersion = 2;
+    }
     if (/^[0-9a-f-]{36}$/.test(this.record.threadId)) this.record.native = true;
     this.record.nativePath = str(rec(result.thread).path) || this.record.nativePath;
     this.record.historyMode = str(rec(result.thread).historyMode) || this.record.historyMode;
@@ -1951,7 +1959,13 @@ export class CodexSession implements AgentSession {
         // Thread tools run in read-only chats too: they change no file in this chat's folder.
         const result =
           own && threadTool && this.hasThreadTools
-            ? await callThreadTool(own, threadTool, p.arguments, controller.signal)
+            ? await callThreadTool(
+                own,
+                threadTool,
+                p.arguments,
+                controller.signal,
+                this.record.threadToolsVersion ?? 1,
+              )
             : own && processTool
               ? read || writable
                 ? await callProcessTool(own, processTool, p.arguments, controller.signal)

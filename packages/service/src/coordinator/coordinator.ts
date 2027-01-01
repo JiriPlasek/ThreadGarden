@@ -59,7 +59,7 @@ type Deps = {
   /** How many threads of one coordinator work at once. */
   atOnce(): number;
   projectOf(cwd: string): string;
-  /** The owner put the chat away. */
+  /** The chat is in the archive. */
   isArchived(sessionId: string): boolean;
   /** The coordinator and those of its threads whose stored state changed. */
   changed(ids: string[]): void;
@@ -228,7 +228,12 @@ export class Coordinator {
   list(coordinatorId: string): ChatThread[] {
     const rows = this.deps.store.of(coordinatorId);
     this.changes.refresh(rows);
-    return this.view(rows);
+    const threads = this.view(rows);
+    if (threads.length) {
+      const archived = this.deps.store.archivedOf(coordinatorId);
+      for (const t of threads) if (archived.has(t.sessionId)) t.archived = true;
+    }
+    return threads;
   }
 
   /**
@@ -716,7 +721,7 @@ export class Coordinator {
     if (this.deps.isArchived(threadId)) {
       throw new ServiceError(
         stopped,
-        'The owner archived this thread. You can message it once they have brought it back.',
+        'This thread is archived. You can message it once the owner brings it back.',
       );
     }
     this.requireWorktree(row);

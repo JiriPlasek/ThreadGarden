@@ -493,6 +493,36 @@ export class Worktrees {
     });
   }
 
+  /** A coordinator may only put away a clean, finished thread on its own branch. */
+  async requireArchivable(row: ThreadRow): Promise<void> {
+    const tree = await this.at(row.dir);
+    await tree.read(async () => {
+      const on = (await tree.text(['symbolic-ref', '-q', 'HEAD']).catch(() => '')).trim();
+      if (on !== `refs/heads/${row.branch}`)
+        throw new ServiceError(GIT_ERRORS.conflict, 'The thread is no longer on its own branch.');
+      if ((await tree.text(STATUS)) !== '' || (await hasHidden(tree)))
+        throw new ServiceError(
+          GIT_ERRORS.conflict,
+          'This thread has uncommitted or hidden changes.',
+        );
+      // Done includes work the owner marked reviewed. Any commits still unique
+      // to the branch are kept by dropBranch, just as for an owner archive.
+      if (row.state === 'done') return;
+      const tip = await tree.revParse('HEAD^{commit}');
+      if (tip === row.base && row.state !== 'ready') return;
+      const repo = await this.vcs.open(row.repo);
+      if (
+        !tip ||
+        repo.commonDir !== tree.commonDir ||
+        !(await repo.ok(['merge-base', '--is-ancestor', tip, 'HEAD']))
+      )
+        throw new ServiceError(
+          GIT_ERRORS.conflict,
+          'The owner must review this thread or its changes must be merged before archiving.',
+        );
+    });
+  }
+
   /** Commits all that is uncommitted on `branch`; false when there is nothing. */
   async commit(dir: string, branch: string, message: string): Promise<boolean> {
     const tree = await this.at(dir);
