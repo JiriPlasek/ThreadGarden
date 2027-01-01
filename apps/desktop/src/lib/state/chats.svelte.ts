@@ -131,6 +131,13 @@ const sameShape = (kept: object, fresh: object): boolean => {
   );
 };
 
+/**
+ * The wait before a chat on screen whose `chat.open` timed out is opened
+ * again; it doubles with each timeout in a row, up to `OPEN_RETRY_MAX_MS`.
+ */
+export const OPEN_RETRY_MIN_MS = 5_000;
+const OPEN_RETRY_MAX_MS = 60_000;
+
 /** How long a message whose answer was lost (a drop, a timeout) is asked for again. */
 export const SEND_RETRY_MS = 120_000;
 
@@ -235,6 +242,8 @@ export class ChatState {
   seq = $state(0);
   hasMore = $state(false);
   moreTurns = $derived(this.hasMore || !!this.peer?.hasMore);
+  /** Consecutive chat.open timeouts control the retry delay. */
+  openTimeouts = 0;
   loaded = $state(false);
   /** True while `chat.since` is in flight: live events are buffered until it is merged. */
   resyncing = false;
@@ -387,13 +396,18 @@ export class ChatsState {
   /** Chats whose `chat.open` is in flight. */
   private readonly opening = new Set<string>();
   /**
-   * Chats whose open failed because the client was not connected: opened again
-   * by the next `sync` (a scope syncs on every open of its client). A relay
-   * client's first open is no reconnect, so `resync` would not catch them.
+   * Chats whose open failed because the client was not connected, or timed out:
+   * opened again by the next `sync` (a scope syncs on every open of its
+   * client). A relay client's first open is no reconnect, so `resync` would not
+   * catch them.
    */
   private readonly offline = new Set<string>();
   /** The open tabs' chats, as the last `sync` named them. */
   private wanted = new Set<string>();
+  /** Those on screen, as the last `sync` named them. */
+  private shown = new Set<string>();
+  /** Chats a reconnect has yet to catch up (`resync`). */
+  private readonly behind = new Set<ChatState>();
   /**
    * Chats shown as Turns or their Timeline instead of the conversation,
    * remembered for this run of the app. Per chat: switching one does not
@@ -491,6 +505,19 @@ export class ChatsState {
   get = (sessionId: string): ChatState | undefined => this.byId.get(sessionId);
 
   /**
+   * Both sessions of a team share one tab. Read the pair from the visible
+   * side: a peer whose first open timed out has no summary of its own yet.
+   */
+  private onScreen = (): Set<string> => {
+    const ids = new Set(this.shown);
+    for (const id of this.shown) {
+      const peer = this.byId.get(id)?.summary?.agentPair?.peerId;
+      if (peer && this.byId.has(peer)) ids.add(peer);
+    }
+    return ids;
+  };
+
+  /**
    * Follows the open tabs: the chats on screen (the active one, or those side
    * by side) are opened (and stay resident while their tabs are open, so
    * switching back is instant); background tabs that were never shown are not
@@ -504,10 +531,11 @@ export class ChatsState {
       if (pair) wanted.add(pair.peerId);
     }
     this.wanted = wanted;
+    this.shown = new Set(shown);
     for (const id of [...this.byId.keys()]) if (!wanted.has(id)) this.drop(id);
     for (const id of [...this.peeks.keys()]) if (!wanted.has(id)) this.peeks.delete(id);
     for (const id of [...this.offline]) if (!wanted.has(id)) this.offline.delete(id);
-    for (const id of shown) {
+    for (const id of this.onScreen()) {
       if (
         wanted.has(id) &&
         (!this.byId.has(id) ||
@@ -515,6 +543,8 @@ export class ChatsState {
       ) {
         quietly(this.open(id));
       }
+      const chat = this.byId.get(id);
+      if (chat && this.behind.has(chat)) quietly(this.catchUp(chat));
     }
     const unseen = [...wanted].filter(
       (id) => !this.byId.has(id) && !this.peeks.has(id) && !this.peeking.has(id),
@@ -534,6 +564,16 @@ export class ChatsState {
     this.peeks.delete(sessionId);
     this.offline.delete(sessionId);
     this.opening.delete(sessionId);
+  };
+
+  /** Opens a chat whose `chat.open` timed out again after a while, if it is still on screen then. */
+  private openLater = (chat: ChatState): void => {
+    const id = chat.sessionId;
+    const wait = Math.min(OPEN_RETRY_MAX_MS, OPEN_RETRY_MIN_MS * 2 ** chat.openTimeouts++);
+    setTimeout(() => {
+      const waits = this.byId.get(id) === chat && this.offline.has(id);
+      if (waits && this.onScreen().has(id)) quietly(this.open(id));
+    }, wait);
   };
 
   private peek = async (sessionIds: string[]): Promise<void> => {
@@ -599,6 +639,7 @@ export class ChatsState {
       this.applyShellView(chat, r.shell ?? null);
       chat.seq = r.seq;
       chat.loaded = true;
+      chat.openTimeouts = 0;
       // Queued items at or below the snapshot are already part of it; applying a stale
       // version after a newer one would revert it.
       chat.queued = chat.queued.filter((e) => e.seq > r.seq);
@@ -631,9 +672,10 @@ export class ChatsState {
           again = true;
         } else if (
           err instanceof RequestError &&
-          (err.code === 'DISCONNECTED' || err.code === AWAY_ERROR)
+          (err.code === 'DISCONNECTED' || err.code === AWAY_ERROR || err.code === 'TIMEOUT')
         ) {
           this.offline.add(sessionId);
+          if (err.code === 'TIMEOUT') this.openLater(chat);
         }
       }
     } finally {
@@ -1118,52 +1160,70 @@ export class ChatsState {
     return (await this.api.request('chat.resumeCommand', { sessionId })).command;
   };
 
-  /** After a reconnect: catch every resident chat up from its last seq; `GAP` falls back to a fresh open. */
+  /**
+   * After a reconnect: catches every resident chat up. Those on screen go
+   * first, the others one at a time after them (or once shown, `sync`): after a
+   * night's sleep each may have a lot to read, and on a slow link all at once
+   * would hold up the chat the user looks at, and what they send.
+   */
   resync = async (): Promise<void> => {
-    const api = this.api;
-    if (!api) return;
+    if (!this.api) return;
     this.refreshSummaries([...this.byId.keys()]);
-    await Promise.all(
-      [...this.byId.values()].map(async (chat) => {
-        // An open already under way (e.g. started by a sync on this open) brings it
-        // in; a chat read from the copy has no log here to catch up from, and
-        // one only in the queue is read once its first message went out (`made`).
-        if (chat.fromQueue) return undefined;
-        if (!chat.loaded || chat.copiedAt !== null) {
-          return this.opening.has(chat.sessionId) ? undefined : this.open(chat.sessionId);
-        }
-        chat.resyncing = true;
-        try {
-          const r = await api.request('chat.since', { sessionId: chat.sessionId, seq: chat.seq });
-          if (this.byId.get(chat.sessionId) !== chat) return;
-          for (const e of [...r.events].sort((a, b) => a.seq - b.seq)) this.apply(chat, e);
-          chat.seq = Math.max(chat.seq, r.seq);
-          // Live events that arrived meanwhile follow the merged history.
-          chat.resyncing = false;
-          const buffered = chat.buffered.sort((a, b) => a.seq - b.seq);
-          chat.buffered = [];
-          for (const e of buffered) this.dispatch(chat, e);
-          this.flush();
-          // A command may have started, or its output moved on, while we were away.
-          if (chat.live || (chat.shell && chat.shell.state !== 'ended')) {
-            await this.syncShell(chat);
-          }
-        } catch (err) {
-          chat.resyncing = false;
-          if (err instanceof RequestError && err.code === 'DISCONNECTED') {
-            // The next reconnect resyncs from chat.seq; buffered events would leave a hole.
-            chat.buffered = [];
-            return;
-          }
-          // GAP (or anything unexpected): the log cannot help, start over from the tail
-          // (open() merges the buffered live events above its snapshot).
-          chat.loaded = false;
-          await this.open(chat.sessionId);
-        } finally {
-          chat.resyncing = false;
-        }
-      }),
-    );
+    for (const chat of this.byId.values()) {
+      this.behind.add(chat);
+      // Applied before its turn, a live event would hide what was missed before it.
+      if (chat.loaded && !chat.fromQueue && chat.copiedAt === null) chat.resyncing = true;
+    }
+    const shown = this.onScreen();
+    const first = [...this.behind].filter((chat) => shown.has(chat.sessionId));
+    await Promise.all(first.map(this.catchUp));
+    for (const chat of this.behind) await this.catchUp(chat);
+  };
+
+  /** Catches one chat up from its last seq; `GAP` falls back to a fresh open. */
+  private catchUp = async (chat: ChatState): Promise<void> => {
+    this.behind.delete(chat);
+    const api = this.api;
+    // Its tab was closed meanwhile.
+    if (!api || this.byId.get(chat.sessionId) !== chat) return;
+    // An open already under way (e.g. started by a sync on this open) brings it
+    // in; a chat read from the copy has no log here to catch up from, and
+    // one only in the queue is read once its first message went out (`made`).
+    if (chat.fromQueue) return;
+    if (!chat.loaded || chat.copiedAt !== null) {
+      return this.opening.has(chat.sessionId) ? undefined : this.open(chat.sessionId);
+    }
+    chat.resyncing = true;
+    try {
+      const r = await api.request('chat.since', { sessionId: chat.sessionId, seq: chat.seq });
+      if (this.byId.get(chat.sessionId) !== chat) return;
+      for (const e of [...r.events].sort((a, b) => a.seq - b.seq)) this.apply(chat, e);
+      chat.seq = Math.max(chat.seq, r.seq);
+      // Live events that arrived meanwhile follow the merged history.
+      chat.resyncing = false;
+      const buffered = chat.buffered.sort((a, b) => a.seq - b.seq);
+      chat.buffered = [];
+      for (const e of buffered) this.dispatch(chat, e);
+      this.flush();
+      // A command may have started, or its output moved on, while we were away.
+      if (chat.live || (chat.shell && chat.shell.state !== 'ended')) {
+        await this.syncShell(chat);
+      }
+    } catch (err) {
+      chat.resyncing = false;
+      // (AWAY: the link was given up before this chat's turn came.)
+      if (err instanceof RequestError && (err.code === 'DISCONNECTED' || err.code === AWAY_ERROR)) {
+        // The next reconnect resyncs from chat.seq; buffered events would leave a hole.
+        chat.buffered = [];
+        return;
+      }
+      // GAP (or anything unexpected): the log cannot help, start over from the tail
+      // (open() merges the buffered live events above its snapshot).
+      chat.loaded = false;
+      await this.open(chat.sessionId);
+    } finally {
+      chat.resyncing = false;
+    }
   };
 
   /** Makes `view` (the service's command and scrollback, or none) the chat's. */
