@@ -57,6 +57,47 @@ const open = (working = false, permissionMode = 'default') =>
     },
   });
 
+it.each(['codex:test', 'codex:default'])(
+  'can change effort before sending to paused %s',
+  async (model) => {
+    const { server } = await renderChat({
+      sessionId,
+      live: false,
+      configure: (server) => {
+        server.handlers['chat.open'] = () => ({
+          summary: summary(sessionId, { status: 'paused' }),
+          header: { runtime: 'codex', model, effort: 'medium' },
+          items: [],
+          hasMore: false,
+          seq: 1,
+        });
+        server.handlers['chat.models'] = () => [
+          {
+            value: 'codex:test',
+            displayName: 'Test',
+            description: '',
+            isDefault: true,
+            supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'],
+          },
+        ];
+        server.handlers['chat.setEffort'] = () => ({});
+      },
+    });
+    const effort = screen.getByRole('combobox', { name: 'Effort' }) as HTMLSelectElement;
+    await waitFor(() => expect(effort.options).toHaveLength(4));
+    expect(screen.getByRole('combobox', { name: 'Model' })).toHaveProperty('value', 'codex:test');
+    expect(server.calls('chat.wake')).toHaveLength(0);
+    await userEvent.selectOptions(effort, 'xhigh');
+    await waitFor(() =>
+      expect(server.calls('chat.setEffort')[0]?.params).toEqual({ sessionId, value: 'xhigh' }),
+    );
+    expect(server.calls('chat.wake')[0]?.params).toEqual({ sessionId });
+    expect(server.calls('chat.resumeCheck')).toHaveLength(1);
+    expect(server.calls('chat.send')).toHaveLength(0);
+    expect(server.calls('mcp.list')).toHaveLength(0);
+  },
+);
+
 it('completes /compa in a working Codex thread, keeps it unsent until Enter and uses this session', async () => {
   const { server } = await open(true);
   await fill(field(), '/compa');

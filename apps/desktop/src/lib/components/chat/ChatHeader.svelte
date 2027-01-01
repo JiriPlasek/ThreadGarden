@@ -49,7 +49,7 @@
 
   /**
    * Title row plus the chat's controls (spec §6.4): model, effort and permission
-   * mode pickers (chats Threadgarden runs only), context usage (a running chat's,
+   * mode pickers, context usage (a running chat's,
    * else the history's: a bar when the window's size is known, the tokens alone
    * when not), the session cost for a chat on an API key or the estimated cost
    * for any other (on the phone: in the menu), auth, Claude Code version, End
@@ -95,6 +95,7 @@
     viewMode = 'conversation',
     onViewModeChange,
     onOpenMcp,
+    onWake,
   }: {
     chat: ChatState;
     /**
@@ -131,6 +132,7 @@
     onViewModeChange?: (mode: ChatViewMode) => void;
     /** Opens the MCP servers dialog (Claude chats on a machine that manages them). */
     onOpenMcp?: () => void;
+    onWake?: () => Promise<boolean>;
   } = $props();
 
   const VIEW_MODES: readonly ChatViewMode[] = ['conversation', 'concise', 'timeline'];
@@ -200,17 +202,22 @@
       : '',
   );
 
-  let modelsRequested = false;
+  const canWake = $derived(
+    !!onWake && !readOnly && !teamMode && !summary?.external && chat.status === 'paused',
+  );
+  let waking = $state(false);
+  let modelsFailed = $state(false);
+  const canChoose = $derived(!waking && (live || canWake));
   $effect(() => {
-    if (live && chat.models === null && !modelsRequested) {
-      modelsRequested = true;
-      chats.loadModels(sessionId).catch(() => {
-        modelsRequested = false;
+    if (!teamMode && (live ? !chat.modelsFromLive : canWake && chat.models === null)) {
+      modelsFailed = false;
+      void chats.loadModels(sessionId).catch(() => {
+        modelsFailed = true;
       });
     }
   });
 
-  const { shownModel, modelOptions, effortOptions, noEffortLabel } = $derived(
+  const { shownModel, modelOptions, effortOptions, noEffortLabel, knownModel } = $derived(
     modelChoices(chat, codex),
   );
   const modeOptions = $derived(
@@ -261,13 +268,33 @@
     void change(chats.setPermissionMode, () => header.permissionMode ?? 'default')(event);
   };
 
+  const wake = async (): Promise<boolean> => {
+    if (!canWake || !onWake || waking) return false;
+    waking = true;
+    error = null;
+    try {
+      return await onWake();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+      return false;
+    } finally {
+      waking = false;
+    }
+  };
+
   const change =
     (apply: (sessionId: string, value: string) => Promise<void>, current: () => string) =>
     async (e: Event & { currentTarget: HTMLSelectElement }): Promise<void> => {
       const select = e.currentTarget;
+      const id = sessionId;
+      const value = select.value;
       error = null;
       try {
-        await apply(sessionId, select.value);
+        if (!live && !(await wake())) {
+          select.value = current();
+          return;
+        }
+        await apply(id, value);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         select.value = current();
@@ -725,7 +752,8 @@
     <select
       aria-label="Model"
       class={selectClass}
-      disabled={!live || modelOptions.length === 0}
+      disabled={!canChoose || modelOptions.length === 0 || (canWake && !chat.models?.length)}
+      title={canWake ? 'Changing the model wakes this chat' : undefined}
       value={shownModel ?? ''}
       onchange={change(chats.setModel, () => shownModel ?? '')}
     >
@@ -740,7 +768,8 @@
       <select
         aria-label="Effort"
         class={selectClass}
-        disabled={!live}
+        disabled={!canChoose || (canWake && !knownModel)}
+        title={canWake ? 'Changing the effort wakes this chat' : undefined}
         value={header.effort ?? ''}
         onchange={change(chats.setEffort, () => header.effort ?? '')}
       >
@@ -751,6 +780,11 @@
           <option value={o.value}>{labelled('Effort', o.label)}</option>
         {/each}
       </select>
+    {/if}
+    {#if canWake && !knownModel && (chat.models !== null || modelsFailed)}
+      <button type="button" data-wake-models class={selectClass} disabled={waking} onclick={wake}>
+        Wake to load models
+      </button>
     {/if}
   {/if}
   <select

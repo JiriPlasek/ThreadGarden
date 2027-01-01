@@ -301,6 +301,7 @@ export class CodexSession implements AgentSession {
     private readonly timing: CodexTiming = CODEX_TIMING,
     /** The chat's processes before this one are gone. */
     private readonly before: Promise<void> = Promise.resolve(),
+    switchedModel = false,
   ) {
     if (!record.preservePermissions) codexPermissions(record.permissionMode);
     this.client = connect(
@@ -308,12 +309,12 @@ export class CodexSession implements AgentSession {
       (message) => this.onMessage(message),
       (error) => this.fail(error),
     );
-    this.ready = this.initialize();
+    this.ready = this.initialize(switchedModel);
     this.skills = new CodexSkills(this.client, this.record.cwd, this.ready);
     void this.ready.catch((error: unknown) => this.fail(error));
   }
 
-  private async initialize(): Promise<void> {
+  private async initialize(switchedModel: boolean): Promise<void> {
     await initializeCodex(this.client);
     const policy = codexPermissions(this.record.permissionMode);
     const processTools = this.options.threadgarden?.processes?.agent;
@@ -367,7 +368,9 @@ export class CodexSession implements AgentSession {
     this.record.historyMode = str(rec(result.thread).historyMode) || this.record.historyMode;
     this.record.runtimeVersion = str(rec(result.thread).cliVersion) || this.record.runtimeVersion;
     this.record.modelProvider = str(result.modelProvider) || this.record.modelProvider;
-    this.reportedEffort = str(result.reasoningEffort) || undefined;
+    // As with a live setModel, a paused switch uses the new model's default
+    // unless the owner chose an effort. Resume can still report the old one.
+    if (!switchedModel) this.reportedEffort = str(result.reasoningEffort) || undefined;
     if (this.record.preservePermissions) {
       if (result.collaborationMode) this.nativeCollaboration = rec(result.collaborationMode);
       const sandbox = rec(result.sandbox);
@@ -407,7 +410,9 @@ export class CodexSession implements AgentSession {
       model: this.record.model,
       permissionMode:
         this.record.permissionMode ?? (this.record.preservePermissions ? 'custom' : 'default'),
-      effort: this.record.effort ?? this.reportedEffort,
+      ...(switchedModel && !this.record.effort
+        ? { effort: null, effort_is_default: true }
+        : { effort: this.record.effort ?? this.reportedEffort }),
       runtime: 'codex',
       runtimeVersion: this.record.runtimeVersion,
       contextUsage: this.record.contextUsage,
@@ -2100,6 +2105,12 @@ export class CodexAdapter {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
+    const switchedModel =
+      options.resume !== undefined &&
+      options.model !== undefined &&
+      options.model !== 'codex:default' &&
+      options.model !== record.model;
+    if (switchedModel) delete record.effort;
     if (options.model !== undefined) record.model = options.model;
     if (options.effort !== undefined) record.effort = options.effort;
     if (options.permissionMode !== undefined) {
@@ -2115,6 +2126,7 @@ export class CodexAdapter {
       this.connect,
       this.timing,
       this.processes.get(id),
+      switchedModel,
     );
     const gone = Promise.all([this.processes.get(id), session.exited()]).then(() => {
       if (this.processes.get(id) === gone) this.processes.delete(id);

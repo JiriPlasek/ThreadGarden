@@ -1663,6 +1663,7 @@ describe('chat handlers', () => {
         resolvedModel: 'claude-sonnet-5-5',
       },
     ];
+    const expected = [{ ...claudeRows[1], isDefault: true }, claudeRows[2]];
     const live = async (models: typeof claudeRows) => {
       const adapter = new FakeAdapter();
       await start(adapter);
@@ -1673,10 +1674,6 @@ describe('chat handlers', () => {
 
     it('has no "default" row: the row it resolves to is marked as the default', async () => {
       const { sessionId } = await live(claudeRows);
-      const expected = [
-        { value: 'opus', displayName: 'Opus', description: 'Most capable', isDefault: true },
-        { value: 'sonnet', displayName: 'Sonnet', description: 'Fast' },
-      ];
       expect(await ok('chat.models', { sessionId })).toEqual(expected);
       expect(await ok('chat.models', {})).toEqual(expected);
     });
@@ -1687,10 +1684,11 @@ describe('chat handlers', () => {
         {
           value: 'default',
           displayName: 'Fable 5.1',
+          resolvedModel: 'claude-fable-5-1',
           description: 'Opus 5.5 · Most capable',
           isDefault: true,
         },
-        { value: 'sonnet', displayName: 'Sonnet', description: 'Fast' },
+        claudeRows[2],
       ]);
     });
 
@@ -1709,10 +1707,8 @@ describe('chat handlers', () => {
         sessionEnv: { PATH: '/usr/bin' },
         installSignalHandlers: false,
       });
-      expect(await ok('chat.models', {})).toEqual([
-        { value: 'opus', displayName: 'Opus', description: 'Most capable', isDefault: true },
-        { value: 'sonnet', displayName: 'Sonnet', description: 'Fast' },
-      ]);
+      expect(await ok('chat.models', { sessionId })).toEqual(expected);
+      expect(await ok('chat.models', {})).toEqual(expected);
     }, 15_000);
   });
 

@@ -85,9 +85,7 @@ const start = async (
     installSignalHandlers: false,
     ...overrides,
   });
-  await eventually(
-    async () => (await ok<{ all: number }>('places.counts', {})).all === listed,
-  );
+  await eventually(async () => (await ok<{ all: number }>('places.counts', {})).all === listed);
 };
 const readyAdapter = () =>
   Object.assign(new FakeAdapter(), { requireCodex: vi.fn(async () => {}) });
@@ -139,9 +137,44 @@ it.each(['claude', 'codex'])(
     expect(adapter.lastSession().options).toMatchObject({ model, effort: 'high' });
   },
 );
+it.each(['claude', 'codex'])(
+  'uses edits made after idle reclaim of a %s teammate',
+  async (provider) => {
+    const adapter = Object.assign(readyAdapter(), {
+      models: async () => [
+        {
+          value: 'codex:fast',
+          displayName: 'Fast',
+          description: '',
+          supportedEffortLevels: ['high'],
+        },
+      ],
+    });
+    const codex = provider === 'codex';
+    const source = (codex ? 'codex-' : '') + randomUUID();
+    const target = (codex ? '' : 'codex-') + randomUUID();
+    history(adapter, source);
+    await start(adapter);
+    await ok('chat.wake', { sessionId: source });
+    await ok('chat.setModel', { sessionId: source, value: codex ? 'codex:old' : 'sonnet' });
+    await ok('chat.setEffort', { sessionId: source, value: 'medium' });
+    await ok('chat.switchAgent', { sessionId: source, targetSessionId: target });
+    svc!.host!.get(source)!.reclaim();
+    const active = adapter.lastSession();
+    const model = codex ? 'codex:fast' : 'opus';
+    const effort = codex ? 'high' : 'max';
+    await ok('chat.setModel', { sessionId: source, value: model });
+    await ok('chat.setEffort', { sessionId: source, value: effort });
+    expect(adapter.lastSession()).toBe(active);
+    await ok('chat.switchAgent', { sessionId: target, targetSessionId: source });
+    await ok('chat.send', { sessionId: source, text: 'Continue' });
+    expect(adapter.lastSession().options).toMatchObject({ model, effort });
+  },
+);
+
 it('drops a paused Codex peer’s saved effort that its new model lacks', async () => {
   const adapter = Object.assign(readyAdapter(), {
-    getSessionHeader: async () => ({ model: 'codex:deep' }),
+    getSessionHeader: async () => ({ model: 'codex:deep', effort: 'xhigh' }),
     models: async () => [
       {
         value: 'codex:deep',
