@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
 import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
 import { createThreadDemo } from './thread-fixture';
-import { RELAY_CLOSE, type ChatHeaderInfo } from '@threadgarden/protocol';
+import { RELAY_CLOSE, type ChatHeaderInfo, type Result } from '@threadgarden/protocol';
 
 /**
  * The phone layout (phone plan, Task 12) at a phone's viewport with touch,
@@ -162,47 +162,68 @@ test('a permission already waiting on the laptop can be answered on a short scre
 });
 
 test('Needs you and Running list across machines', async ({ page }) => {
-  await openPhone(page);
-  // A permission request on Ubuntu waits for the owner.
-  await openChat(page, 'session-6');
-  await send(page, 'List the files, perm needed');
-  await expect(page.getByRole('group', { name: 'Permission request: Bash' })).toBeVisible();
-  // A background server on Ubuntu keeps running.
-  await page.getByRole('button', { name: 'Back to chats' }).tap();
-  await row(page, 'session-7').tap();
-  await send(page, 'Start the dev server');
-  await expect(page.getByText('npm run dev').first()).toBeVisible();
+  // Use fresh chats so a retry never resumes an earlier permission prompt
+  // or gets the warning about a recently changed transcript.
+  const request = crypto.randomUUID();
+  const server = crypto.randomUUID();
+  const sessionIds = [request, server];
+  try {
+    for (const sessionId of sessionIds)
+      await remoteCall('chat.create', { sessionId, cwd: '/home/owner/tg-cli', text: 'Hello' });
+    await markAllSeen(remoteCall);
+    await openPhone(page);
+    // A permission request on Ubuntu waits for the owner.
+    await openChat(page, request);
+    await send(page, 'List the files, perm needed');
+    await expect(page.getByRole('group', { name: 'Permission request: Bash' })).toBeVisible();
+    // A background server on Ubuntu keeps running.
+    await page.getByRole('button', { name: 'Back to chats' }).tap();
+    await row(page, server).tap();
+    await send(page, 'Start the dev server');
+    await expect(page.getByText('npm run dev').first()).toBeVisible();
+    // The tool appears mid-turn. Leaving now can make the final reply unread,
+    // which legitimately puts the server in both Running and Needs you.
+    await expect
+      .poll(async () => {
+        const { items } = await remoteCall<Result<'sessions.summaries'>>('sessions.summaries', {
+          sessionIds: [server],
+        });
+        return items[0];
+      })
+      .toMatchObject({ status: 'idle', runningTasks: 1, unread: false });
 
-  await page.goBack();
-  await page.goBack();
-  // Counted on the places (earlier specs may leave other requests waiting on Ubuntu).
-  await expect(places(page).locator('[title="Waiting for you"]')).toHaveText(/^[1-9]\d*$/);
-  await places(page)
-    .getByRole('button', { name: /Needs you/ })
-    .tap();
-  await expect(row(page, 'session-6')).toBeVisible();
-  await expect(row(page, 'session-7')).toHaveCount(0);
-  await page.goBack();
-  await places(page)
-    .getByRole('button', { name: /Running/ })
-    .tap();
-  await expect(row(page, 'session-7')).toBeVisible();
+    await page.goBack();
+    await page.goBack();
+    // Counted on the places (earlier specs may leave other requests waiting on Ubuntu).
+    await expect(places(page).locator('[title="Waiting for you"]')).toHaveText(/^[1-9]\d*$/);
+    await places(page)
+      .getByRole('button', { name: /Needs you/ })
+      .tap();
+    await expect(row(page, request)).toBeVisible();
+    await expect(row(page, server)).toHaveCount(0);
+    await page.goBack();
+    await places(page)
+      .getByRole('button', { name: /Running/ })
+      .tap();
+    await expect(row(page, server)).toBeVisible();
 
-  // Answer the request from the list, by touch.
-  await page.goBack();
-  await places(page)
-    .getByRole('button', { name: /Needs you/ })
-    .tap();
-  await row(page, 'session-6').tap();
-  await page
-    .getByRole('group', { name: 'Permission request: Bash' })
-    .getByRole('button', { name: 'Allow', exact: true })
-    .tap();
-  await expect(
-    page.getByText('There are three entries: README.md, package.json and src.'),
-  ).toBeVisible();
-  // The server goes, so the chats after this one start quiet.
-  await remoteCall('chat.end', { sessionId: 'session-7' });
+    // Answer the request from the list, by touch.
+    await page.goBack();
+    await places(page)
+      .getByRole('button', { name: /Needs you/ })
+      .tap();
+    await row(page, request).tap();
+    await page
+      .getByRole('group', { name: 'Permission request: Bash' })
+      .getByRole('button', { name: 'Allow', exact: true })
+      .tap();
+    await expect(
+      page.getByText('There are three entries: README.md, package.json and src.'),
+    ).toBeVisible();
+  } finally {
+    await Promise.all(sessionIds.map((sessionId) => remoteCall('chat.end', { sessionId })));
+    await remoteCall('chat.setBucket', { sessionIds, bucket: 'archived' });
+  }
 });
 
 test('search finds a chat on a machine', async ({ page }) => {
