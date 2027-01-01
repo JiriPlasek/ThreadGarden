@@ -1056,6 +1056,23 @@
   // ── Activity and Files panels ──────────────────────────────────────────
 
   const workspace = $derived(workspaces.of(chatKey(ref)));
+  const coordinatorWorkspace = $derived.by(() => {
+    const key = !isPhone && tabs.coordinatorOf(chatKey(ref));
+    return key ? workspaces.of(key) : undefined;
+  });
+  const hasThreadTabs = $derived(!isPhone && tabs.childrenOf(chatKey(ref)).length > 0);
+  // Notifications, search and layouts saved by an earlier build may only know
+  // the child's id. Fold it under the coordinator when its summary arrives.
+  $effect(() => {
+    const id = parent?.coordinatorId;
+    if (!isPhone && id && !coordinatorWorkspace && tabs.layout.active === chatKey(ref))
+      untrack(() => tabs.openThread(ref, id));
+  });
+  const backToCoordinator = (coordinatorId: string): void => {
+    const target = { machineId: ref.machineId, sessionId: coordinatorId };
+    tabs.openTab(target);
+    workspaces.of(chatKey(target)).activate(CHAT_TAB);
+  };
   // A turn ended: Claude may have committed, so open files' blame is asked again.
   let lastTurnStatus: string | undefined;
   $effect(() => {
@@ -1071,7 +1088,9 @@
    * The chat's own tabs are laid out in groups (editor groups spec §1): on the
    * desktop once anything but the chat is open. The phone shows one tab at a time.
    */
-  const laidOut = $derived(!removed && !isPhone && (grouped || workspace.tabs.length > 1));
+  const laidOut = $derived(
+    !removed && !isPhone && (grouped || workspace.tabs.length > 1 || hasThreadTabs),
+  );
   /** Dragging this chat's own tabs between its groups (they never leave the chat). */
   const drag = new TabDrag({
     canSplit: (id, group, edge) => workspace.layout.canSplit(id, group, edge),
@@ -1195,7 +1214,8 @@
     if (overlay && threadsShown) void closeDrawer();
     const target = { machineId: ref.machineId, sessionId: id };
     chats.setView(id, 'conversation');
-    tabs.openTab(target);
+    if (isPhone) tabs.openTab(target);
+    else tabs.openThread(target, sessionId);
     workspaces.of(chatKey(target)).activate(CHAT_TAB);
   };
 
@@ -1936,8 +1956,7 @@
         <button
           type="button"
           class="hover:underline min-w-0 truncate font-medium"
-          onclick={() =>
-            parent && tabs.openTab({ machineId: ref.machineId, sessionId: parent.coordinatorId })}
+          onclick={() => parent && backToCoordinator(parent.coordinatorId)}
         >
           In {parent.title}
         </button>
@@ -1976,7 +1995,11 @@
       {forkError}
     </div>
   {/if}
-  {#if isPhone && !removed && workspace.tabs.length > 1}
+  {#if coordinatorWorkspace}
+    <!-- The coordinator's row stays available while this conversation uses
+         the child's own header, composer, files and working directory. -->
+    <ChatTabRow workspace={coordinatorWorkspace ?? workspace} panelId={tabPanelId} />
+  {:else if isPhone && !removed && workspace.tabs.length > 1}
     <!-- The phone: one row of every tab, one tab at a time (no groups). -->
     <ChatTabRow {workspace} panelId={tabPanelId} />
   {/if}

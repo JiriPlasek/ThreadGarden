@@ -104,9 +104,9 @@
           {#if g.active === CHATGPT_TAB}
             <ChatGPTView />
           {:else}
-            {#key g.active}
-              {@render chat(g.active)}
-            {/key}
+            {#each [tabs.displayed(g.active)] as visible (visible)}
+              {@render chat(visible)}
+            {/each}
           {/if}
         </div>
       {:else}

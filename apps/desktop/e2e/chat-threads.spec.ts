@@ -87,6 +87,79 @@ test('a coordinator gets approval before working, then exposes waiting, queued a
   }
 });
 
+test('sidebar, overview and panel open threads beside the coordinator’s files', async ({
+  page,
+}) => {
+  await resetTabs();
+  await serviceCall('uiState.set', { key: 'files.open', value: false });
+  await openApp(page);
+  const { sessionId, list, cleanup } = await createThreadDemo();
+  try {
+    await (await chatRow(page, sessionId)).click();
+    await page.getByRole('button', { name: 'Start 3 threads' }).click();
+    await expect
+      .poll(async () => (await list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    const [, waiting] = await list();
+    const top = page.getByRole('tablist', { name: 'Open chats' });
+    const tabs = page.getByRole('tablist', { name: 'Chat and files' });
+    const chat = tabs.getByRole('tab', { name: 'Chat', exact: true });
+    const file = tabs.getByRole('tab', { name: 'README.md' });
+    const parser = tabs.getByRole('tab', { name: /Check parser/ });
+    const docs = tabs.getByRole('tab', { name: /Review docs/ });
+    const question = page.getByRole('form', { name: 'Question from Codex' });
+    const inCoordinator = async () => {
+      await expect(top.getByRole('tab')).toHaveCount(1);
+      await expect(top.locator(`[data-tab="${sessionId}"]`)).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      await expect(file).toBeVisible();
+    };
+
+    await page.getByRole('button', { name: 'Files panel' }).click();
+    await page
+      .getByRole('region', { name: 'Files' })
+      .getByRole('treeitem', { name: 'README.md' })
+      .click();
+    await expect(file).toHaveAttribute('aria-selected', 'true');
+    await (await chatRow(page, waiting!.sessionId)).click();
+    await expect(parser).toHaveAttribute('aria-selected', 'true');
+    await expect(question).toBeVisible();
+    await inCoordinator();
+
+    await chat.click();
+    await expect(chat).toHaveAttribute('aria-selected', 'true');
+    await expect(question).toBeHidden();
+    const overview = page.getByRole('region', { name: 'Thread overview' });
+    await overview.getByRole('button', { name: /Review docs/ }).click();
+    await expect(docs).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('region', { name: 'Messages', exact: true })).toContainText(
+      'Write the demo release notes.',
+    );
+    await inCoordinator();
+    await file.click();
+    await expect(page.locator('[data-editor] .cm-content')).toContainText('A tiny project');
+    await chat.click();
+
+    await page.getByRole('button', { name: 'Threads panel' }).click();
+    await page.locator('[data-threads-panel]').getByRole('button', { name: 'Answer' }).click();
+    await expect(parser).toHaveAttribute('aria-selected', 'true');
+    await expect(question).toBeVisible();
+    await expect(tabs.getByRole('tab')).toHaveCount(4);
+    await inCoordinator();
+    await tabs.getByRole('button', { name: /Close .*Check parser/ }).click();
+    await expect(parser).toHaveCount(0);
+    await expect(docs).toBeVisible();
+    await inCoordinator();
+  } finally {
+    await cleanup();
+    await resetTabs();
+    await serviceCall('uiState.set', { key: 'files.open', value: false });
+    await serviceCall('uiState.set', { key: 'activity.open', value: true });
+  }
+});
+
 test('one live coordinator can start plans automatically until the owner revokes the grant', async ({
   page,
 }) => {

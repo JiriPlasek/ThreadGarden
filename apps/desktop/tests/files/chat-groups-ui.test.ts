@@ -221,6 +221,21 @@ describe('closing and saving in groups', () => {
     expect(workspace.active).toBe(CHAT_TAB);
   });
 
+  it('cycles between a file and a subthread and closes only the subthread', async () => {
+    const { app, workspace } = await withReadme();
+    const { machineId, sessionId } = workspace;
+    const thread = { machineId, sessionId: 'thread-1' };
+    app.tabs.openThread(thread, sessionId);
+    await key({ key: 'Tab', ctrlKey: true, shiftKey: true });
+    expect(app.tabs.active).toBe(KEY);
+    expect(workspace.active).toBe(README);
+    await key({ key: 'Tab', ctrlKey: true });
+    expect(app.tabs.active).toBe(app.tabs.keyOf(thread));
+    await key({ key: 'w', ctrlKey: true });
+    expect(app.tabs.open).toEqual([KEY]);
+    expect(workspace.active).toBe(README);
+  });
+
   it("Ctrl+S saves the focused group's file only", async () => {
     const { server, workspace } = await withReadme(['src/a.ts']);
     workspace.splitTab(README, 'right');

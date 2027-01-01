@@ -3,6 +3,7 @@
   import Columns2Icon from '@lucide/svelte/icons/columns-2';
   import GitCompareIcon from '@lucide/svelte/icons/git-compare';
   import MessageSquareIcon from '@lucide/svelte/icons/message-square';
+  import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import XIcon from '@lucide/svelte/icons/x';
   import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
   import IconButton from '#lib/components/layout/IconButton.svelte';
@@ -15,7 +16,8 @@
   import { tabLabels } from '#lib/files/paths.js';
   import { gitStatusFor } from '#lib/git/git-status.svelte.js';
   import { shortcut } from '#lib/shortcuts.js';
-  import { useScope } from '#lib/state/context.js';
+  import { useApp, useScope } from '#lib/state/context.js';
+  import { parseChatKey } from '#lib/state/refs.js';
   import type { Edge } from '#lib/state/layout.svelte.js';
   import { runFailed } from '#lib/state/processes.svelte.js';
   import {
@@ -62,7 +64,16 @@
   const layout = $derived(workspace.layout);
   const group = $derived(groupId === null ? undefined : layout.group(groupId));
   const rowTabs = $derived(group ? group.tabs : workspace.tabs);
-  const active = $derived(group ? group.active : workspace.active);
+  const { tabs, workspaces } = useApp();
+  // The coordinator owns this row, but each thread has its own files and
+  // composer. Only the group with the Chat tab shows the thread tabs.
+  const children = $derived(
+    !isPhone && rowTabs.some((t) => t.kind === 'chat') ? tabs.childrenOf(workspace.key) : [],
+  );
+  const selectedThread = $derived(children.find((key) => tabs.displayed(workspace.key) === key));
+  const active = $derived(
+    selectedThread ? `thread:${selectedThread}` : group ? group.active : workspace.active,
+  );
   const focused = $derived(groupId === null || layout.focused === groupId);
   const groups = $derived(layout.groups);
   const grouped = $derived(groupId !== null && !isPhone);
@@ -77,7 +88,16 @@
   });
 
   /** The chat's machine's processes: a process tab shows its run's state. */
-  const { processes } = useScope();
+  const { processes, chats } = useScope();
+  const threadLabel = (key: string) => {
+    const id = parseChatKey(key)!.sessionId;
+    const summary = chats.get(id)?.summary ?? chats.summaryOf(id);
+    const coordinator =
+      chats.get(workspace.sessionId)?.summary ?? chats.summaryOf(workspace.sessionId);
+    return (
+      summary?.title ?? coordinator?.threads?.find((t) => t.sessionId === id)?.title ?? 'Thread'
+    );
+  };
   const runOf = (t: WorkspaceTab & { kind: 'process' }) => {
     const run = processes.latest(t.key);
     return { running: !!run && run.state !== 'ended', failed: !!run && runFailed(run) };
@@ -113,24 +133,49 @@
     void tick().then(() => tabEl(a)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
   });
 
-  const focusTab = (id: string): void => {
+  const activate = (id: string): void => {
+    if (id.startsWith('thread:')) {
+      const key = id.slice('thread:'.length);
+      tabs.openTab(key);
+      workspaces.of(key).activate(CHAT_TAB);
+      return;
+    }
+    if (selectedThread) tabs.openTab(workspace.key);
     workspace.activate(id);
-    void tick().then(() => tabEl(id)?.focus());
+  };
+
+  const focusTab = (id: string): void => {
+    const key = workspace.key;
+    activate(id);
+    // Switching conversations remounts this row. Find the new copy by owner.
+    void tick().then(() => {
+      const current = tabEl(id);
+      if (current?.isConnected) return current.focus();
+      const buttons = document.querySelectorAll<HTMLElement>('[data-workspace-tab]');
+      [...buttons]
+        .find(
+          (t) =>
+            t.dataset.workspaceTab === id &&
+            t.closest<HTMLElement>('[data-chat-tab-row]')?.dataset.owner === key,
+        )
+        ?.focus();
+    });
   };
 
   const close = (id: string): void => {
-    void workspace.close(id);
+    if (id.startsWith('thread:')) tabs.close(id.slice('thread:'.length));
+    else void workspace.close(id);
   };
 
   const onKey = (e: KeyboardEvent): void => {
     const id = e.target instanceof HTMLElement ? e.target.dataset.workspaceTab : undefined;
-    const ids = rowTabs.map((t) => t.id);
+    const ids = [...rowTabs.map((t) => t.id), ...children.map((key) => `thread:${key}`)];
     const i = ids.indexOf(id ?? active);
     if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && id) {
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         const by = e.key === 'ArrowLeft' ? -1 : 1;
-        if (i + by < 0 || i + by >= ids.length) return;
+        if (i >= rowTabs.length || i + by < 0 || i + by >= rowTabs.length) return;
         workspace.reorder(id, i + by);
         void tick().then(() => tabEl(id)?.focus());
         return;
@@ -222,6 +267,7 @@
 <div
   class={cn('bg-muted/30 flex shrink-0 border-b', isPhone ? 'h-11' : 'h-8')}
   data-chat-tab-row
+  data-owner={workspace.key}
   data-group-tabs={groupId ?? undefined}
 >
   <div
@@ -284,7 +330,7 @@
                   'focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset',
                   t.kind === 'chat' ? 'pr-3' : 'pr-1',
                 )}
-                onclick={() => workspace.activate(t.id)}
+                onclick={() => activate(t.id)}
                 onmousedown={(e) => e.button === 1 && e.preventDefault()}
                 onauxclick={(e) => onAux(e, t.id)}
               >
@@ -378,6 +424,51 @@
           </ContextMenu.Content>
         {/if}
       </ContextMenu.Root>
+    {/each}
+    {#each children as key (key)}
+      {@const id = `thread:${key}`}
+      {@const label = threadLabel(key)}
+      {@const selected = active === id}
+      <div
+        role="presentation"
+        class={cn(
+          'group relative flex min-w-24 max-w-52 shrink-0 items-center overflow-hidden border-r',
+          selected
+            ? 'bg-background text-foreground after:bg-primary after:absolute after:inset-x-0 after:top-0 after:h-0.5'
+            : 'text-muted-foreground hover:bg-background/60 hover:text-foreground',
+        )}
+      >
+        <button
+          type="button"
+          role="tab"
+          data-workspace-tab={id}
+          aria-selected={selected}
+          aria-controls={panelId}
+          aria-label="Thread {label}"
+          title={label}
+          tabindex={selected ? 0 : -1}
+          class="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-3 pr-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset"
+          onclick={() => activate(id)}
+          onmousedown={(e) => e.button === 1 && e.preventDefault()}
+          onauxclick={(e) => onAux(e, id)}
+        >
+          <GitBranchIcon class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 truncate">{label}</span>
+        </button>
+        <IconButton
+          label="Close thread {label}"
+          shortcut={selected ? shortcut('tab-close').combos[0] : undefined}
+          tabindex={-1}
+          class={cn(
+            'mr-1 size-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+            selected && 'opacity-60',
+          )}
+          onclick={() => close(id)}
+          onauxclick={(e) => onAux(e, id)}
+        >
+          <XIcon class="size-3.5" aria-hidden="true" />
+        </IconButton>
+      </div>
     {/each}
   </div>
   {#if grouped}

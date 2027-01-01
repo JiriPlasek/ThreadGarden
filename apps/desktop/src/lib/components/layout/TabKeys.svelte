@@ -37,6 +37,41 @@
   /** The focused chat's own tabs, when it has any besides the chat. */
   const focusedWorkspace = () => (tabs.active ? workspaces.find(tabs.active) : undefined);
 
+  /** Cycle the visible second row when a thread or file is in front. */
+  const cycleWorkspace = (step: number): boolean => {
+    const active = tabs.active;
+    if (!active) return false;
+    const current = focusedWorkspace();
+    const parent = tabs.coordinatorOf(active);
+    const childChat = parent && (!current || current.active === CHAT_TAB);
+    const owner = childChat ? parent : active;
+    const workspace = workspaces.find(owner);
+    if (!workspace) return false;
+    const row = childChat ? workspace.tabs : workspace.layout.focusedGroup.tabs;
+    const children = row.some((t) => t.kind === 'chat') ? tabs.childrenOf(owner) : [];
+    if (
+      !childChat &&
+      workspace.active === CHAT_TAB &&
+      (children.length === 0 || tabs.layout.focusedGroup.tabs.length > 1)
+    )
+      return false;
+    const index = childChat
+      ? row.length + children.indexOf(active)
+      : row.findIndex((t) => t.id === workspace.active);
+    const length = row.length + children.length;
+    const next = (index + step + length) % length;
+    const tab = row[next];
+    if (tab) {
+      if (childChat) tabs.openTab(owner);
+      workspace.activate(tab.id);
+    } else {
+      const key = children[next - row.length]!;
+      tabs.openTab(key);
+      workspaces.of(key).activate(CHAT_TAB);
+    }
+    return true;
+  };
+
   const groupKeys = (e: KeyboardEvent): boolean => {
     const w = focusedWorkspace();
     if (!w) return false;
@@ -69,7 +104,6 @@
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     if (groupKeys(e)) return;
     if (e.altKey) return;
-    const w = focusedWorkspace();
     if (e.key.toLowerCase() === 'n' && !e.shiftKey) {
       e.preventDefault();
       startNewChat(app);
@@ -84,14 +118,14 @@
     } else if (e.key.toLowerCase() === 'w' && !e.shiftKey && tabs.active) {
       e.preventDefault();
       // A file or diff tab of the chat is in front: that tab closes (files in a chat).
+      const w = focusedWorkspace();
       if (w && w.active !== CHAT_TAB) void w.close(w.active);
       else tabs.close(tabs.active);
-    } else if (e.key === 'Tab' && e.ctrlKey && w && w.active !== CHAT_TAB) {
-      e.preventDefault();
-      const ids = w.layout.focusedGroup.tabs.map((t) => t.id);
-      const n = ids.length;
-      w.activate(ids[(ids.indexOf(w.active) + (e.shiftKey ? -1 : 1) + n) % n]!);
     } else if (e.key === 'Tab' && e.ctrlKey) {
+      if (cycleWorkspace(e.shiftKey ? -1 : 1)) {
+        e.preventDefault();
+        return;
+      }
       const g = tabs.layout.focusedGroup;
       const ids = g.tabs.map((t) => t.id);
       if (ids.length < 2) return;
