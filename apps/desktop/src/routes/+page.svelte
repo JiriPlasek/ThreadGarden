@@ -49,12 +49,14 @@
       push: (level, o) =>
         then(() =>
           goto(page.url.href, {
-            state: { phone: level, ...(o?.dialog ? { dialog: true } : {}) },
+            state: { phone: level, ...o },
             shallow: true,
           }),
         ),
-      replace: (level) =>
-        then(() => goto(page.url.href, { state: { phone: level }, shallow: true, replace: true })),
+      replace: (level, o) =>
+        then(() =>
+          goto(page.url.href, { state: { phone: level, ...o }, shallow: true, replace: true }),
+        ),
       back: (steps) =>
         then(async () => {
           const done = traversed();
@@ -73,7 +75,7 @@
       const state = page.state;
       if (!popped) return;
       popped = false;
-      phoneNav.popped(state.phone);
+      phoneNav.popped(state.phone, state.coordinator);
     });
   }
 

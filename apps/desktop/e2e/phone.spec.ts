@@ -4,6 +4,8 @@ import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
 import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
+import { createThreadDemo } from './thread-fixture';
+import { RELAY_CLOSE } from '@threadgarden/protocol';
 
 /**
  * The phone layout (phone plan, Task 12) at a phone's viewport with touch,
@@ -1087,5 +1089,181 @@ test('a chat the limit cut off says when it continues, with Cancel and the setti
     await remoteCall('settings.set', { autoResume: false });
     await remoteCall('mock.limitReset', {});
     await remoteCall('settings.set', { autoResume: true });
+  }
+});
+
+const openThreadPlan = async (page: Page, sessionId: string): Promise<Locator> => {
+  await openPhone(page);
+  await places(page)
+    .getByRole('button', { name: /^Active/ })
+    .tap();
+  await (await chatRow(page, sessionId)).tap();
+  const card = page.getByRole('group', { name: 'Thread plan' });
+  await expect(card).toBeVisible();
+  return card;
+};
+
+test('coordinator threads open by touch, with Back through review, a child and the original search', async ({
+  page,
+}) => {
+  const demo = await createThreadDemo(remoteCall);
+  const { sessionId } = demo;
+  try {
+    await page.setViewportSize({ width: 360, height: 780 });
+    const card = await openThreadPlan(page, sessionId);
+    await expect(card.getByRole('combobox', { name: 'Permissions for all threads' })).toHaveValue(
+      'auto',
+    );
+    const { requestId } = await demo.pending();
+    await card.getByRole('button', { name: 'Start 3 threads' }).tap();
+    await expect(card).toBeHidden();
+    // A second device still displaying the same request cannot undo the decision.
+    await expect(
+      remoteCall('chat.respond', { sessionId, requestId, decision: 'deny' }),
+    ).rejects.toThrow('NOT_FOUND');
+    await expect
+      .poll(async () => (await demo.list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    const panel = page.getByRole('button', { name: 'Threads panel' });
+    await panel.tap();
+    const sheet = page.getByRole('dialog', { name: 'Threads', exact: true });
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole('button', { name: 'Stop all' }).tap();
+    const confirm = page.getByRole('alertdialog', { name: 'Stop all threads?' });
+    await expect(confirm).toBeVisible();
+    await page.goBack();
+    await expect(confirm).toBeHidden();
+    await expect(sheet).toBeVisible();
+    await page.goBack();
+    await expect(sheet).toBeHidden();
+    await expect(panel).toBeVisible();
+    await page.getByRole('button', { name: 'Back to chats' }).tap();
+
+    const list = chatList(page);
+    const search = list.getByRole('searchbox', { name: 'Search chats' });
+    await search.fill('Check parser');
+    await expect(row(page, sessionId)).toBeVisible();
+    await list.getByRole('button', { name: /^Show threads in / }).tap();
+    const group = page.locator('[data-threads-panel]');
+    const docs = group.getByRole('listitem').filter({ hasText: 'Review docs' });
+    const child = group.getByRole('listitem').filter({ hasText: 'Check parser' });
+    await expect(group.getByText('Queued work')).toBeVisible();
+    await expect(child.getByRole('button', { name: 'Answer' })).toBeVisible();
+    await expect(group.getByText(/Ready for review/)).toBeVisible();
+    await docs.getByRole('button', { name: 'Review' }).tap();
+    const review = page.getByRole('dialog', { name: /Review · Review docs/ });
+    await expect(review).toBeVisible();
+    await review.getByRole('button', { name: /release.txt/ }).tap();
+    await expect(review.locator('pre')).toContainText('+Demo release notes.');
+    await expect.poll(async () => (await demo.list())[0]?.state).toBe('done');
+    await page.goBack();
+    await expect(review).toBeHidden();
+    await child.getByRole('button', { name: 'Answer' }).tap();
+    await expect(page.getByRole('button', { name: 'Back to threads' })).toBeVisible();
+    await page.goBack();
+    await expect(child).toBeVisible();
+    await page.getByRole('button', { name: 'Back to chats' }).tap();
+    await expect(search).toHaveValue('Check parser');
+    await expect(row(page, sessionId)).toBeVisible();
+    await page.goBack();
+    await expect(places(page)).toBeVisible();
+  } finally {
+    await demo.cleanup();
+  }
+});
+
+test('coordinator threads settle on both devices when the desktop approves first', async ({
+  page,
+}) => {
+  const demo = await createThreadDemo(remoteCall);
+  const { sessionId } = demo;
+  try {
+    // Hold the phone's submission on its way to the service, just long enough for
+    // the same user to pick only the first task on their desktop.
+    let sendPhone: (() => void) | undefined;
+    let staleReply: string | undefined;
+    await page.routeWebSocket(/127\.0\.0\.1/, (socket) => {
+      const server = socket.connectToServer();
+      let heldId: number | undefined;
+      socket.onMessage((data) => {
+        if (typeof data === 'string') {
+          const request = JSON.parse(data);
+          if (request.method === 'chat.respond' && request.params?.sessionId === sessionId) {
+            heldId = request.id;
+            sendPhone = () => server.send(data);
+            return;
+          }
+        }
+        server.send(data);
+      });
+      server.onMessage((data) => {
+        if (typeof data === 'string' && heldId !== undefined) {
+          const message = JSON.parse(data);
+          if (message.id === heldId) staleReply = message.error?.code;
+        }
+        socket.send(data);
+      });
+    });
+    const card = await openThreadPlan(page, sessionId);
+    const { requestId, input } = await demo.pending();
+    await card.getByRole('button', { name: 'Start 3 threads' }).tap();
+    await expect.poll(() => !!sendPhone).toBe(true);
+    await remoteCall('chat.respond', {
+      sessionId,
+      requestId,
+      decision: 'allow',
+      updatedInput: { threads: input.threads.slice(0, 1), permissionMode: 'auto' },
+    });
+    sendPhone!();
+    await expect.poll(() => staleReply).toBe('NOT_FOUND');
+    await expect(card).toBeHidden();
+    await expect(page.getByText('Plan approved', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Threads panel' }).tap();
+    const group = page.locator('[data-threads-panel]');
+    await expect(group.getByText(input.threads[0]!.title)).toBeVisible();
+    await expect(group.getByRole('listitem')).toHaveCount(1);
+    expect(await demo.list()).toMatchObject([
+      { title: input.threads[0]!.title, worktree: 'present' },
+    ]);
+  } finally {
+    await demo.cleanup();
+  }
+});
+
+test('Back works in a thread group after the paired machine disconnects', async ({ page }) => {
+  const demo = await createThreadDemo(remoteCall);
+  try {
+    let disconnect: (() => Promise<void>) | undefined;
+    let offline = false;
+    await page.routeWebSocket(/\/relay\?machine=/, async (socket) => {
+      if (offline) return socket.close({ code: RELAY_CLOSE.unreachable });
+      const server = socket.connectToServer();
+      disconnect = async () => {
+        offline = true;
+        await Promise.all([socket.close({ code: RELAY_CLOSE.unreachable }), server.close()]);
+      };
+    });
+    const card = await openThreadPlan(page, demo.sessionId);
+    await card.getByRole('button', { name: 'Start 3 threads' }).tap();
+    await expect
+      .poll(async () => (await demo.list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    await page.getByRole('button', { name: 'Back to chats' }).tap();
+    await chatList(page)
+      .getByRole('button', { name: /^Show threads in / })
+      .tap();
+    await expect(page.getByRole('button', { name: 'Answer' })).toBeVisible();
+    await disconnect!();
+    await expect(
+      page.getByText(/Reconnect to manage these threads|Threads will be available when/),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Answer', disabled: false })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Back to chats' }).tap();
+    await expect(chatList(page)).toBeVisible();
+    await expect
+      .poll(async () => (await demo.list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+  } finally {
+    await demo.cleanup();
   }
 });

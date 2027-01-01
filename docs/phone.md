@@ -77,6 +77,30 @@ password and the name when you save, and never shows the password again.
   **Keep awake** are the machine's own, as on the desktop, and only for
   machines with power control (not the main PC).
 
+## Coordinator chats and threads
+
+Open **Settings → Machines**, choose the paired machine and open **Chats**.
+On machines that support threads you can turn them on and set how many run
+at once. They're off by default. Each thread works on its own Git branch
+on the coordinator's machine.
+
+When the coordinator proposes a plan, select the tasks and agents, check
+the permissions and start them, or send feedback to change the plan.
+Permissions start at **Auto**, even if the coordinator uses **Bypass**.
+You can answer on either device. The first accepted answer settles the plan
+on both.
+
+In Chats, tap the coordinator's title for the conversation or its arrow for
+the full list of threads. Tap **Answer** to handle a request, **Review** to
+inspect changes by file, or **Stop** to interrupt work or cancel a queued
+task. Back takes you from a thread or its review to the same group, then
+to Chats. **Needs you**, **Running**, **Recent chats** and alerts open a
+thread directly, so Back returns to Chats.
+
+A thread can alert you when it needs you. Finishing a thread is quiet.
+The phone silences alerts for the chat you're reading only while that chat
+is on screen. Returning to the group lets its alerts through again.
+
 ## Staying connected
 
 A permanent notification, **Connected to your machines**, keeps the
