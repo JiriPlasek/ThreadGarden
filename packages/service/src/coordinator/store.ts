@@ -75,9 +75,8 @@ export class ThreadStore {
   constructor(private readonly raw: DatabaseSync) {}
 
   /**
-   * A plan's threads, all of them or none. Folder names are used again once
-   * free, so an older row of the same folder lost it: were it still `present`,
-   * archiving that thread would take the new one's folder.
+   * A plan's threads, all of them or none. An older row with the same path
+   * must lose its folder so archiving it can't remove the new one's folder.
    */
   add(rows: ThreadRow[]): void {
     const insert = this.raw.prepare(

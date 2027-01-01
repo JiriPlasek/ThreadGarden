@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ThreadRow } from '../../src/coordinator/store.js';
@@ -98,12 +98,12 @@ describe.skipIf(!hasGit)('create', () => {
     expect(quietArgs('linux')).not.toContain('core.longpaths=true');
   });
 
-  it('numbers past a folder another repository took', async () => {
-    const { repo, trees, root } = setup();
-    await made(trees, repo);
+  it('gives two repositories distinct folders for the same branch name', async () => {
+    const { repo, trees } = setup();
+    const first = await made(trees, repo);
     const other = await made(trees, makeRepo({ 'b.txt': 'b\n' }));
-    expect(other.dir).toBe(path.join(root, 'work-2'));
-    expect(other.row.branch).toBe('threads/work-2');
+    expect(other.dir).not.toBe(first.dir);
+    expect(other.row.branch).toBe('threads/work');
   });
 
   it.each([
@@ -115,11 +115,11 @@ describe.skipIf(!hasGit)('create', () => {
   ])('makes a safe name of %j', async (title, name) => {
     const { repo, trees, root } = setup();
     const t = await trees.create(await trees.origin(repo), title);
-    expect(t).toEqual({
-      branch: `threads/${name}`,
-      dir: path.join(root, name),
-      cwd: path.join(root, name),
-    });
+    expect(t.branch).toBe(`threads/${name}`);
+    expect(t.cwd).toBe(t.dir);
+    expect(path.dirname(t.dir)).toBe(root);
+    expect(path.basename(t.dir)).toMatch(/^[a-z0-9-]+-[0-9a-f]{16}$/);
+    expect(path.basename(t.dir).length).toBeLessThanOrEqual(40);
   });
 
   it('starts at the base in the same subfolder, tracked or not', async () => {
@@ -208,7 +208,7 @@ describe.skipIf(!hasGit)('create', () => {
       await expect(trees.create(await trees.origin(repo), 'Fail')).rejects.toThrow();
       expect(branches(repo)).toEqual(['main']);
       expect(worktreeCount(repo)).toBe(1);
-      expect(existsSync(path.join(root, 'fail'))).toBe(false);
+      expect(readdirSync(root)).toEqual([]);
     },
   );
 
@@ -224,18 +224,18 @@ describe.skipIf(!hasGit)('create', () => {
     });
     expect(branches(repo)).toEqual(['main']);
     expect(worktreeCount(repo)).toBe(1);
-    expect(existsSync(path.join(root, 'fail'))).toBe(false);
+    expect(readdirSync(root)).toEqual([]);
   });
 
   it('leaves an older entry and its commits alone, and takes another name', async () => {
-    const { repo, trees, root } = setup();
+    const { repo, trees } = setup();
     const { row } = await made(trees, repo);
     sh(row.dir, 'switch', '-q', '--detach');
     const only = commitFiles(row.dir, { 'c.txt': 'c\n' });
     rmSync(row.dir, { recursive: true });
     expect(await trees.remove(row, 'main')).toEqual({ worktree: 'removed', branchKept: false });
     const again = await made(trees, repo);
-    expect(again.dir).toBe(path.join(root, 'work-2'));
+    expect(again.dir).not.toBe(row.dir);
     expect(worktreeCount(repo)).toBe(3);
     expect(sh(repo, 'fsck', '--unreachable', '--no-progress')).not.toContain(only);
   });
@@ -256,17 +256,17 @@ describe.skipIf(!hasGit)('create', () => {
     });
     expect(worktreeCount(repo)).toBe(1);
     expect(branches(repo)).toEqual(['main']);
-    expect(existsSync(path.join(root, 'slow'))).toBe(false);
+    expect(readdirSync(root)).toEqual([]);
   });
 
   it('is not blocked by an older locked entry, and leaves it', async () => {
-    const { repo, trees, root } = setup();
+    const { repo, trees } = setup();
     const { row } = await made(trees, repo);
     sh(row.dir, 'switch', '-q', '--detach');
     sh(repo, 'branch', '-q', '-D', row.branch);
     sh(repo, 'worktree', 'lock', row.dir);
     rmSync(row.dir, { recursive: true });
-    expect((await made(trees, repo)).dir).toBe(path.join(root, 'work-2'));
+    expect((await made(trees, repo)).dir).not.toBe(row.dir);
     expect(sh(repo, 'worktree', 'list', '--porcelain')).toContain('locked');
     expect(worktreeCount(repo)).toBe(3);
   });
@@ -307,6 +307,16 @@ describe.skipIf(!hasGit)('changes, files and diff', () => {
     ]);
     // The worktree's own index is left alone.
     expect(sh(dir, 'status', '--porcelain')).toBe(index);
+  });
+
+  it('waits for a background snapshot to clean up its temporary index at shutdown', async () => {
+    const { trees, dir, base } = await worked();
+    const order: string[] = [];
+    const files = trees.files(dir, base).then(() => order.push('cleaned'));
+    await trees.snapshotsSettled();
+    order.push('shutdown');
+    await files;
+    expect(order).toEqual(['cleaned', 'shutdown']);
   });
 
   it('counts no lines for a binary file', async () => {

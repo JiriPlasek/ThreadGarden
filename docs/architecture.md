@@ -2027,14 +2027,17 @@ no new protocol version: an older client sees threads as ordinary chats.
   `commit_thread`. `chatThreads.list` and
   `list_threads` have threads at rest that still have a folder measured again, each
   at most once a minute.
-- **The folder:** `<data dir>/worktrees/<name>`, on the branch
+- **The folder:** `<data dir>/worktrees/<short name>-<random suffix>`, on the branch
   `threads/<name>`, from the commit the coordinator's folder was on at the
   approval. In a repository with a branch named `threads`, git allows no such
   name, so it is `threads-<name>` there. The name is made from the title, with a
-  number when it is taken. On Windows git is told to allow long paths.
+  number when it is taken. A fresh suffix keeps a new thread from inheriting
+  another folder's saved commands or process access when a branch name is reused.
+  The folder name is at most 40 characters. On Windows git is told to allow long paths.
   Uncommitted changes aren't there. `CLAUDE.local.md`,
   `.claude/settings.local.json` and what `.worktreeinclude` matches are copied, as
-  far as git ignores them. The service's own git calls here run without hooks and
+  far as git ignores them. Only paths shown on the plan that still qualify at
+  approval are copied. The service's own git calls here run without hooks and
   `core.fsmonitor`, which a thread may have edited.
 
 **States.** `queued` waits for a place: `chatThreadsAtOnce` threads (3, from 1 to

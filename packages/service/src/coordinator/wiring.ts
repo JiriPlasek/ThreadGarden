@@ -469,12 +469,12 @@ export class ThreadWiring {
     });
   }
 
-  /** Resolves once no thread's folder is being removed. */
-  foldersSettled(): Promise<void> {
-    return this.archive.allSettled();
+  /** Wait for archived folders and temporary Git indexes to be cleaned up on shutdown. */
+  async foldersSettled(): Promise<void> {
+    await Promise.all([this.archive.allSettled(), this.trees.snapshotsSettled()]);
   }
 
-  /** The thread with this id, else the one whose folder `cwd` is in: the newest, as names are reused. */
+  /** The thread with this id, else the one whose folder contains `cwd`, preferring a present one. */
   private threadOf(sessionId: string | undefined, cwd: string | undefined): ThreadRow | undefined {
     return this.reading(`the thread of ${sessionId ?? cwd}`, () => {
       const own = sessionId === undefined ? undefined : this.store.get(sessionId);
@@ -545,7 +545,7 @@ export class ThreadWiring {
           unavailable: { ...(claude && { claude }), ...(codex && { codex }) },
         };
       },
-      start: (plan) => coordinator.start(sessionId, plan),
+      start: (plan, approvedCopies) => coordinator.start(sessionId, plan, approvedCopies),
       list: () => coordinator.list(sessionId),
       read: (id) => coordinator.read(sessionId, id),
       message: (id, text) => coordinator.message(sessionId, id, text),

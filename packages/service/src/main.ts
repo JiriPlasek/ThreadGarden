@@ -1657,6 +1657,9 @@ export const startService = async (opts: StartOptions): Promise<ServiceHandle> =
       filesDeps = {
         // The folder of a chat this machine knows by any route.
         cwdOf: async (id) => {
+          // Files, Git and Processes share this lookup. An archived thread's
+          // recorded path can now belong to a different worktree.
+          await threadsRef.current?.requireFolderOf(id);
           const live = sessionHost.get(id)?.cwd;
           if (live) return live;
           const history = historyOf(id);

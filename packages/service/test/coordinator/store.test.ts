@@ -60,6 +60,16 @@ describe('ThreadStore', () => {
     expect(s.all()).toEqual(expect.arrayContaining([first, second, other]));
   });
 
+  it('marks a stale row removed when another thread claims its folder', () => {
+    const s = store();
+    const first = row('a');
+    const next = row('b', { dir: first.dir, cwd: first.cwd });
+    s.add([first]);
+    s.add([next]);
+    expect(s.get('a')?.worktree).toBe('removed');
+    expect(s.get('b')?.worktree).toBe('present');
+  });
+
   it('adds all of a plan or none of it', () => {
     const s = store();
     s.add([row('a')]);
