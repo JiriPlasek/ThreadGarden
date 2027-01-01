@@ -667,7 +667,9 @@ describe('recovering after a restart', () => {
   });
 
   it('marks what ran as interrupted, reports it and holds the queue', async () => {
-    await c.start('lead', planOf(5));
+    const plan = planOf(5);
+    plan.threads[4]!.effort = 'high';
+    await c.start('lead', plan);
     c.statusChanged(id(1), 'needsYou');
     await endTurn(id(2));
     chats.created.length = 0;
@@ -697,6 +699,7 @@ describe('recovering after a restart', () => {
     c.statusChanged(id(0), 'working');
     await endTurn(id(0));
     expect(states()[4]).toBe('working');
+    expect(chats.created).toMatchObject([{ sessionId: id(4), effort: 'high' }]);
   });
 
   it('recovers and holds a coordinator whose hold cannot be stored', async () => {

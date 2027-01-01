@@ -317,6 +317,8 @@ describe('protocol schemas', () => {
       'codex.signOut',
       // Coordinator threads (the chat-threads capability)
       'chatThreads.list',
+      'chatThreads.effortLevels',
+      'chatThreads.setAutoStart',
       'chatThreads.stop',
       'chatThreads.stopAll',
       'chatThreads.reviewed',

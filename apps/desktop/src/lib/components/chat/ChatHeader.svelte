@@ -21,6 +21,7 @@
   import PowerIcon from '@lucide/svelte/icons/power';
   import ServerIcon from '@lucide/svelte/icons/server';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
+  import WorkflowIcon from '@lucide/svelte/icons/workflow';
   import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
   import BypassPermissionsDialog from '#lib/components/BypassPermissionsDialog.svelte';
   import RenameDialog from '#lib/components/layout/RenameDialog.svelte';
@@ -46,6 +47,7 @@
   import { endSessionWarning } from './end-session';
   import { estimateText, estimateTitle, tokens, usd } from './format';
   import RunningTaskList from './RunningTaskList.svelte';
+  import ThreadAutoStart from './ThreadAutoStart.svelte';
 
   /**
    * Title row plus the chat's controls (spec §6.4): model, effort and permission
@@ -183,6 +185,20 @@
   };
   /** Threadgarden's own process runs this chat: header controls and End session apply. */
   const live = $derived(!readOnly && chat.ownedLive);
+  let autoStart = $state<ReturnType<typeof ThreadAutoStart>>();
+  const threadStart = $derived(
+    live &&
+      chat.loaded &&
+      !chat.resyncing &&
+      !chat.movedTo &&
+      !teamMode &&
+      summary &&
+      !summary.agentPair &&
+      !summary.threadOf &&
+      !summary.chatThread
+      ? header.threadStart
+      : undefined,
+  );
   const external = $derived(!readOnly && chat.live ? (summary?.external ?? null) : null);
   /** Ruling R10: a machine that is away runs nothing. */
   const status = $derived(shownStatus(chat.status, readOnly));
@@ -605,6 +621,12 @@
             <ArrowRightLeftIcon /> Move to…
           </DropdownMenu.Item>
         {/if}
+        {#if threadStart?.mode === 'ask'}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item class="py-1 text-xs" onSelect={() => autoStart?.confirm()}>
+            <WorkflowIcon /> Allow automatic threads…
+          </DropdownMenu.Item>
+        {/if}
         {#if onOpenMcp}
           <DropdownMenu.Separator />
           <DropdownMenu.Item class="py-1 text-xs" onSelect={onOpenMcp}>
@@ -805,6 +827,17 @@
       >
     {/each}
   </select>
+  {#if threadStart?.mode === 'ask' || threadStart?.mode === 'auto'}
+    <!-- A replaced grant invalidates the open prompt even when the mode is unchanged. -->
+    {#key `${sessionId}/${threadStart.revision}`}
+      <ThreadAutoStart
+        bind:this={autoStart}
+        {sessionId}
+        revision={threadStart.revision}
+        enabled={threadStart.mode === 'auto'}
+      />
+    {/key}
+  {/if}
 {/snippet}
 
 {#snippet viewSwitcher()}

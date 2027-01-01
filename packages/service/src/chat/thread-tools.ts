@@ -1,7 +1,7 @@
 /**
  * The tools a coordinator chat works with its threads by: one contract for
- * Claude's SDK server and Codex's dynamic tools. `propose_threads` asks the
- * owner inside the handler, so it asks in bypass mode too, and is the only one
+ * Claude's SDK server and Codex's dynamic tools. `propose_threads` checks the
+ * owner's permission independently of SDK bypass mode and is the only one
  * that starts threads. Design:
  * docs/superpowers/specs/2026-12-30-coordinator-threads-design.md.
  */
@@ -12,6 +12,7 @@ import {
   ThreadPlanSchema,
   type ChatThread,
   type ChatThreadState,
+  type ThreadEfforts,
   type ThreadPlan,
   type ThreadPlanItem,
   type ThreadProposal,
@@ -39,14 +40,15 @@ export const PROPOSE_THREADS = processToolName('propose_threads');
 
 export const THREAD_DESCRIPTIONS: Record<ThreadTool, string> = {
   propose_threads:
-    'Show the owner a plan that splits work into threads: other Claude or Codex chats that work ' +
-    'at the same time. Use it only when the owner asks to split work or to use threads. The owner ' +
-    'approves the plan, changes it or declines, and nothing starts before that. Each thread works ' +
+    'Propose a plan that splits work into threads: other Claude or Codex chats that work ' +
+    'at the same time. Use it when the owner asks for threads or list_threads confirms that ' +
+    'automatic threads are on. With that grant the plan starts immediately. Otherwise the owner ' +
+    'reviews the plan first. Each thread works ' +
     'in its own copy of the repository, without uncommitted changes, and does not see this chat, ' +
     'so each task must be complete on its own. If a thread could not commit its work, use ' +
     'commit_thread once it has finished.',
   list_threads:
-    'List your threads with their id, agent, state, branch and changes. Reports arrive by ' +
+    'Check whether automatic threads are allowed and list threads with id, agent, state, branch and changes. Reports arrive by ' +
     'themselves, so do not use it to wait for them.',
   read_thread: "Read a thread's recent messages. Use it when its report is not enough.",
   message_thread:
@@ -62,10 +64,10 @@ export const THREAD_DESCRIPTIONS: Record<ThreadTool, string> = {
 /** Appended to a chat's prompt while it may use threads. */
 export const THREAD_INSTRUCTIONS =
   'This chat can split work into threads: other Claude or Codex chats that work at the same time, ' +
-  'each in its own copy of the repository. Use propose_threads only when the owner asks to split ' +
-  'work or to use threads; the owner, who is the user of this chat, approves every plan before ' +
-  'anything starts. Reports of your threads arrive as messages, so end your turn instead of ' +
-  'waiting for them.';
+  'each in its own copy of the repository. When work could benefit from parallel tasks, check ' +
+  'list_threads for the current permission. If automatic threads are on, use propose_threads at ' +
+  'your discretion without asking for confirmation. Otherwise use propose_threads only when the owner asks ' +
+  'to split work or use threads. Reports arrive as messages, so end your turn instead of waiting for them.';
 
 const { title, task, agent } = ThreadPlanItemSchema.shape;
 const id = z.string().min(1).describe('The id of one of your threads.');
@@ -145,6 +147,8 @@ export type ThreadApproval = { plan: ThreadPlan } | { refused: string };
 export type ThreadGuard = {
   /** Aborted when the turn is stopped or the chat's process ends. */
   signal: AbortSignal;
+  /** Live per-chat permission, independent of the model's tool inputs. */
+  automatic?(): ThreadEfforts | undefined;
   approve(proposal: ThreadProposal): Promise<ThreadApproval>;
 };
 export type ThreadGuardFactory = (signal?: AbortSignal) => ThreadGuard;
@@ -153,7 +157,7 @@ const AGENT = { claude: 'Claude', codex: 'Codex' };
 
 /**
  * The plan an owner's Allow starts. No answer means the plan as proposed. An
- * answer may leave threads out and change agents and the mode; it is built
+ * answer may leave threads out and change agents, efforts and the mode. It is built
  * anew from what was checked.
  */
 export const approvedPlan = (
@@ -169,7 +173,7 @@ export const approvedPlan = (
   if (!parsed.success) return mismatch;
   const threads: ThreadPlanItem[] = [];
   const proposed = proposal.threads.values();
-  for (const { title, task, agent } of parsed.data.threads) {
+  for (const { title, task, agent, effort } of parsed.data.threads) {
     // The iterator only goes on, so each proposed thread is used once and in its order.
     let match = proposed.next();
     while (!match.done && (match.value.title !== title || match.value.task !== task)) {
@@ -184,7 +188,16 @@ export const approvedPlan = (
           'Tell the owner, or propose the plan again with another agent.',
       };
     }
-    threads.push({ title, task, agent });
+    // Use the levels that were actually offered for the final agent on this
+    // card, never a catalog or permission supplied in the answer.
+    if (effort !== undefined && !proposal.effortLevels?.[agent]?.includes(effort)) {
+      return {
+        refused:
+          `Nothing was started. The chosen effort for ${AGENT[agent]} is unavailable here. ` +
+          'Ask the owner to choose another effort or use the default.',
+      };
+    }
+    threads.push({ title, task, agent, ...(effort && { effort }) });
   }
   return { plan: { threads, permissionMode: parsed.data.permissionMode } };
 };
@@ -226,9 +239,11 @@ const threadLine = (t: ChatThread, withChanges = false): string =>
     ...(t.error === undefined ? [] : [`error: ${oneLine(t.error)}`]),
   ].join(' · ');
 
-const startedText = (started: ChatThread[], leftOut: number): string =>
+const startedText = (started: ChatThread[], leftOut: number, automatic: boolean): string =>
   [
-    'The owner approved the plan. Its threads:',
+    automatic
+      ? 'Started under the owner’s automatic thread permission.'
+      : 'The owner approved the plan. Its threads:',
     ...started.map((t) => threadLine(t)),
     ...(leftOut > 0 ? [`The owner left out ${leftOut} of the threads you proposed.`] : []),
     started.every((t) => t.state === 'failed')
@@ -237,21 +252,33 @@ const startedText = (started: ChatThread[], leftOut: number): string =>
         'the threads or do their work.',
   ].join('\n');
 
-/** Asks the owner and starts what they approved. Nothing else calls `threads.start`. */
+/** Only explicitly reviewed plans can copy extra files from the coordinator's folder. */
 const propose = async (
   threads: TgThreads,
   guard: ThreadGuard,
   items: ThreadPlanItem[],
 ): Promise<Result> => {
+  const allowed = guard.automatic?.();
   const proposal = await threads.propose(items);
-  const answer = await guard.approve(proposal);
+  if (guard.signal.aborted) return refused(CANCELLED);
+  const unavailable = threads.refusal();
+  if (unavailable !== undefined) return refused(`Nothing was started. ${unavailable}`);
+  // A grant made or replaced while Git or the catalogs were being read does
+  // not decide an earlier request. Recheck the owner's choices on every plan.
+  const automatic = allowed !== undefined && allowed === guard.automatic?.();
+  const answer = automatic
+    ? approvedPlan(proposal, {
+        threads: proposal.threads.map((row) => ({ ...row, effort: allowed[row.agent] })),
+        permissionMode: 'auto',
+      })
+    : await guard.approve(proposal);
   // Before the answer: a cancelled request has none of the owner's.
   if (guard.signal.aborted) return refused(CANCELLED);
   if ('refused' in answer) return refused(answer.refused);
   const why = threads.refusal();
   if (why !== undefined) return refused(`Nothing was started. ${why}`);
-  const started = await threads.start(answer.plan, proposal.copies);
-  return ok(startedText(started, items.length - answer.plan.threads.length));
+  const started = await threads.start(answer.plan, automatic ? [] : proposal.copies);
+  return ok(startedText(started, items.length - answer.plan.threads.length, automatic));
 };
 
 /** The input of a tool, or an error the agent can act on. */
@@ -279,7 +306,15 @@ const run = async (
     case 'list_threads': {
       parse(THREAD_INPUT[name], args);
       const all = threads.list();
-      return ok(all.map((t) => threadLine(t, true)).join('\n') || 'You have no threads.');
+      const permission =
+        guard.automatic?.() && !threads.refusal()
+          ? 'Automatic threads are on. Start useful parallel tasks with propose_threads without asking. Only committed files are included.'
+          : 'Automatic threads are off. Only propose threads if the owner asks. Each plan requires approval.';
+      return ok(
+        permission +
+          '\n' +
+          (all.map((t) => threadLine(t, true)).join('\n') || 'You have no threads.'),
+      );
     }
     case 'read_thread': {
       const { id } = parse(THREAD_INPUT[name], args);

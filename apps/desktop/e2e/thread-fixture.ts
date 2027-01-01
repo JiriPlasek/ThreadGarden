@@ -2,7 +2,10 @@ import type { ChatThread, ThreadProposal } from '@threadgarden/protocol';
 import { markAllSeen, serviceCall } from './helpers';
 
 /** Real worktrees under the mock's private temp directory. The remote serves phone tests too. */
-export const createThreadDemo = async (call: typeof serviceCall = serviceCall) => {
+export const createThreadDemo = async (
+  call: typeof serviceCall = serviceCall,
+  text = 'Thread demo',
+) => {
   const { path: cwd } = await call<{ path: string }>('mock.threadProject', {});
   const { chatThreads, chatThreadsAtOnce } = await call<{
     chatThreads: boolean;
@@ -25,7 +28,7 @@ export const createThreadDemo = async (call: typeof serviceCall = serviceCall) =
   try {
     await call('mock.agentTeam', { enabled: true });
     await call('settings.set', { chatThreads: true, chatThreadsAtOnce: 1 });
-    await call('chat.create', { sessionId, cwd, text: 'Thread demo' });
+    await call('chat.create', { sessionId, cwd, text });
   } catch (error) {
     await restore();
     throw error;

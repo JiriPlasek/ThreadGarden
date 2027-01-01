@@ -613,6 +613,8 @@ describe('Claude thread tools over MCP', () => {
     expect((await listed(on)).map((t) => t.name)).toEqual([...THREAD_TOOLS]);
     expect(on.systemPrompt).toMatchObject({ append: `${CLAUDE_APPEND} ${THREAD_INSTRUCTIONS}` });
     expect(THREAD_INSTRUCTIONS).toMatch(/only when the owner asks/);
+    expect(THREAD_INSTRUCTIONS).toContain('list_threads for the current permission');
+    expect(THREAD_INSTRUCTIONS).toContain('without asking for confirmation');
   });
 
   it('leave a chat as it was before them while the setting is off', async () => {

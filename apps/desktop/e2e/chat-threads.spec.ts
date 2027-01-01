@@ -27,6 +27,9 @@ test('a coordinator gets approval before working, then exposes waiting, queued a
     const mode = card.getByLabel('Permissions for all threads');
     await expect(mode).toHaveValue('auto');
     await mode.selectOption('default');
+    await card.getByLabel('Effort for thread 1').selectOption('high');
+    await card.getByLabel('Effort for thread 2').selectOption('low');
+    await card.getByLabel('Effort for thread 3').selectOption('medium');
     expect(await list()).toEqual([]);
     await card.getByRole('button', { name: 'Start 3 threads' }).press('Enter');
     await expect
@@ -34,6 +37,11 @@ test('a coordinator gets approval before working, then exposes waiting, queued a
       .toEqual(['ready', 'needsYou', 'queued']);
     await page.setViewportSize({ width: 1400, height: 900 });
     const [review, waiting, queued] = await list();
+    expect([review?.effort, waiting?.effort, queued?.effort]).toEqual(['high', 'low', 'medium']);
+    const overview = page.getByRole('region', { name: 'Thread overview' });
+    await expect(overview).toContainText('1 needs you · 1 ready · 1 queued');
+    await expect(overview.getByRole('button', { name: /Codex.*Check parser/ })).toBeVisible();
+    await expect(overview.getByRole('button', { name: /Claude.*Queued work/ })).toBeDisabled();
     const chats = page.getByRole('region', { name: 'Chat list' });
     const nested = (id: string) => chats.locator(`[role="option"][data-session-id="${id}"]`);
     await expect(nested(queued!.sessionId)).toHaveAttribute('aria-disabled', 'true');
@@ -73,6 +81,47 @@ test('a coordinator gets approval before working, then exposes waiting, queued a
     await page.getByRole('button', { name: 'Archive', exact: true }).click();
     await page.getByRole('button', { name: 'End and archive' }).click();
     await expect(row).toHaveCount(0);
+  } finally {
+    await cleanup();
+    await resetTabs();
+  }
+});
+
+test('one live coordinator can start plans automatically until the owner revokes the grant', async ({
+  page,
+}) => {
+  await resetTabs();
+  await openApp(page);
+  const { sessionId, list, cleanup } = await createThreadDemo(serviceCall, 'Hello');
+  try {
+    await (await chatRow(page, sessionId)).click();
+    const card = page.getByRole('group', { name: 'Thread plan' });
+    await expect(card).toHaveCount(0);
+    await page.getByRole('button', { name: 'Chat state', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Allow automatic threads…' }).click();
+    const grant = page.getByRole('alertdialog');
+    await grant.getByLabel('Claude effort').selectOption('medium');
+    await grant.getByLabel('Codex effort').selectOption('high');
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'Allow automatic threads' })
+      .click();
+    const off = page.getByRole('button', { name: 'Turn off automatic threads' });
+    await expect(off).toBeVisible();
+    await serviceCall('chat.send', { sessionId, text: 'Thread demo' });
+    await expect
+      .poll(async () => (await list()).map((t) => t.state))
+      .toEqual(['ready', 'needsYou', 'queued']);
+    expect((await list()).map((t) => t.effort)).toEqual(['medium', 'high', 'medium']);
+    await expect(card).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Thread overview' })).toContainText(
+      '1 needs you',
+    );
+    await off.click();
+    await expect(off).toHaveCount(0);
+    await serviceCall('chat.send', { sessionId, text: 'Thread demo' });
+    await expect(card).toBeVisible();
+    expect(await list()).toHaveLength(3);
   } finally {
     await cleanup();
     await resetTabs();

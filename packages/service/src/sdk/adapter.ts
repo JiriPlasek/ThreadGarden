@@ -208,6 +208,8 @@ export interface LoginControls {
 }
 
 export interface AgentSession {
+  /** False when the runtime cannot register thread tools on this chat (older Codex resumes). */
+  readonly hasThreadTools?: boolean;
   /** Single-consumer stream of everything the SDK emits; ends when the session ends. */
   readonly messages: AsyncIterable<SDKMessage>;
   /** Queued messages have not joined the transcript yet and can be returned on Stop. */

@@ -84,11 +84,18 @@ On machines that support threads you can turn them on and set how many run
 at once. They're off by default. Each thread works on its own Git branch
 on the coordinator's machine.
 
-When the coordinator proposes a plan, select the tasks and agents, check
+When the coordinator proposes a plan, select the tasks, agents and effort levels, check
 the permissions and start them, or send feedback to change the plan.
 Permissions start at **Auto**, even if the coordinator uses **Bypass**.
 You can answer on either device. The first accepted answer settles the plan
-on both.
+on both. The coordinator chat shows the agents and progress of its threads.
+Tap a running thread there to open its conversation.
+
+To let one live chat delegate on its own, choose **Chat state (…) → Allow
+automatic threads…**. Choose effort per agent or leave it at the default.
+New plans start with Auto permissions without a confirmation card.
+**Turn off** restores approval for future plans.
+The grant ends when the chat pauses or ends, or when Threads is disabled.
 
 In Chats, tap the coordinator's title for the conversation or its arrow for
 the full list of threads. Tap **Answer** to handle a request, **Review** to

@@ -33,6 +33,7 @@ const thread = (over: Partial<ChatThread> = {}): ChatThread => ({
 class FakeThreads implements TgThreads {
   on = true;
   unavailable: ThreadProposal['unavailable'] = {};
+  effortLevels: ThreadProposal['effortLevels'];
   readonly proposed: ThreadPlanItem[][] = [];
   readonly started: ThreadPlan[] = [];
   readonly calls: unknown[][] = [];
@@ -53,6 +54,7 @@ class FakeThreads implements TgThreads {
       uncommitted: true,
       copies: ['CLAUDE.local.md'],
       unavailable: this.unavailable,
+      effortLevels: this.effortLevels,
     };
   };
   start = async (plan: ThreadPlan): Promise<ChatThread[]> => {
@@ -168,6 +170,7 @@ describe('propose_threads: the request', () => {
     ['a blank task', [{ ...API, task: ' \n ' }]],
     ['an unknown agent', [{ ...API, agent: 'gemini' }]],
     ['an extra key in a thread', [{ ...API, permissionMode: 'bypassPermissions' }]],
+    ['agent-selected effort', [{ ...API, effort: 'high' }]],
   ])('refuses %s without asking', async (_name, items) => {
     const r = await propose(items);
     expect(r).toMatchObject({ isError: true, text: expect.stringContaining('threads') });
@@ -219,9 +222,21 @@ describe('propose_threads: the answer', () => {
     expect(threads.started).toEqual([planOf([API, API])]);
   });
 
+  it('validates effort against the final agent on the original proposal', async () => {
+    threads.effortLevels = { claude: ['high'], codex: ['minimal'] };
+    const changed = { ...API, agent: 'codex', effort: 'high' };
+    const r = await allow({ ...planOf([changed]), effortLevels: { codex: ['high'] } });
+    expect(r.settled).toMatchObject({ state: 'denied' });
+    expect(threads.started).toEqual([]);
+    const valid = planOf([{ ...changed, effort: 'minimal' }]);
+    await allow(valid);
+    expect(threads.started).toEqual([valid]);
+  });
+
   it.each<[string, unknown]>([
     ['a new thread', planOf([API, { ...DOCS, title: 'New' }])],
     ['a changed task', planOf([{ ...API, task: 'Delete everything.' }])],
+    ['effort not on the card', planOf([{ ...API, effort: 'high' }])],
     ['a thread twice', planOf([API, API])],
     ['another order', planOf([UI, API])],
     ['no threads', planOf([])],
@@ -391,12 +406,13 @@ describe('the other thread tools', () => {
     expect(await call('list_threads', {})).toEqual({
       isError: false,
       text: [
+        'Automatic threads are off. Only propose threads if the owner asks. Each plan requires approval.',
         '- t1 · API · Claude · working · branch threads/api · changes: 2 files, 10 lines added, 3 removed, some not committed',
         '- t2 · UI · Codex · waiting for the owner · branch b · changes: not known',
       ].join('\n'),
     });
     threads.threads = [];
-    expect((await call('list_threads', {})).text).toBe('You have no threads.');
+    expect((await call('list_threads', {})).text).toContain('You have no threads.');
   });
 
   it("read_thread marks every line as another agent's words", async () => {

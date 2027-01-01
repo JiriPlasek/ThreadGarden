@@ -16,6 +16,10 @@ const proposal: ThreadProposal = {
   copies: ['.claude/settings.local.json'],
   unavailable: {},
 };
+const withEfforts: ThreadProposal = {
+  ...proposal,
+  effortLevels: { claude: ['low', 'high', 'max'], codex: ['low', 'high', 'xhigh'] },
+};
 const card = (input: unknown = proposal) =>
   request({ requestId: 'threads-a', toolName: 'mcp__threadgarden_app__propose_threads', input });
 
@@ -33,10 +37,13 @@ const mode = () =>
   screen.getByRole('combobox', { name: 'Permissions for all threads' }) as HTMLSelectElement;
 const agent = (n: number) =>
   screen.getByRole('combobox', { name: `Agent for thread ${n}` }) as HTMLSelectElement;
+const effort = (n: number) =>
+  screen.getByRole('combobox', { name: `Effort for thread ${n}` }) as HTMLSelectElement;
 
 describe('thread plan approval', () => {
   it('starts a chosen subset once with exact, unchanged task text and the selected mode', async () => {
     const { server } = await show();
+    expect(screen.queryByRole('combobox', { name: /Effort for thread/ })).toBeNull();
     expect(mode().value).toBe('auto');
     expect(within(mode()).queryByText('Plan')).toBeNull();
     expect(screen.getByText(/uncommitted changes/i)).toBeTruthy();
@@ -60,6 +67,59 @@ describe('thread plan approval', () => {
     expect(await screen.findByText('Plan declined')).toBeTruthy();
   });
 
+  it('offers effort for each thread’s agent and submits independent choices', async () => {
+    const { server } = await show(withEfforts);
+    expect(Array.from(effort(1).options, (o) => o.value)).toEqual(['', 'low', 'high', 'max']);
+    expect(Array.from(effort(2).options, (o) => o.value)).toEqual(['', 'low', 'high', 'xhigh']);
+    await userEvent.selectOptions(effort(1), 'max');
+    await userEvent.selectOptions(effort(2), 'high');
+    await userEvent.click(start());
+    expect(server.calls('chat.respond')[0]!.params).toEqual({
+      sessionId: SID,
+      requestId: 'threads-a',
+      decision: 'allow',
+      updatedInput: {
+        threads: [
+          { ...first, effort: 'max' },
+          { ...second, effort: 'high' },
+        ],
+        permissionMode: 'auto',
+      },
+    });
+  });
+
+  it('drops the old agent’s effort and omits defaults and unselected tasks', async () => {
+    const { server } = await show(withEfforts);
+    await userEvent.selectOptions(effort(1), 'max');
+    await userEvent.selectOptions(agent(1), 'codex');
+    expect(effort(1).value).toBe('');
+    expect(within(effort(1)).queryByText('max')).toBeNull();
+    await userEvent.selectOptions(effort(2), 'xhigh');
+    await userEvent.click(screen.getAllByRole('checkbox', { name: first.title })[1]!);
+    expect(effort(2).disabled).toBe(true);
+    await userEvent.click(start());
+    expect(server.calls('chat.respond')[0]!.params).toEqual({
+      sessionId: SID,
+      requestId: 'threads-a',
+      decision: 'allow',
+      updatedInput: { threads: [{ ...first, agent: 'codex' }], permissionMode: 'auto' },
+    });
+  });
+
+  it('uses the default for an agent with no offered levels', async () => {
+    const { server } = await show({ ...proposal, effortLevels: { claude: ['low'] } });
+    await userEvent.selectOptions(effort(1), 'low');
+    await userEvent.selectOptions(agent(1), 'codex');
+    expect(screen.queryByRole('combobox', { name: /Effort for thread/ })).toBeNull();
+    await userEvent.click(start());
+    expect(server.calls('chat.respond')[0]!.params).toEqual({
+      sessionId: SID,
+      requestId: 'threads-a',
+      decision: 'allow',
+      updatedInput: { threads: [{ ...first, agent: 'codex' }, second], permissionMode: 'auto' },
+    });
+  });
+
   it('shows unavailable agents and requires at least one valid choice', async () => {
     await show({ ...proposal, unavailable: { codex: 'Codex is not signed in.' } });
     expect(start().disabled).toBe(true);
@@ -73,7 +133,7 @@ describe('thread plan approval', () => {
   });
 
   it('confirms bypass separately before it can be used, cancel keeps the prior mode', async () => {
-    const { server } = await show({ ...proposal, permissionMode: 'bypassPermissions' });
+    const { server } = await show({ ...withEfforts, permissionMode: 'bypassPermissions' });
     expect(mode().value).toBe('auto');
     await userEvent.selectOptions(mode(), 'default');
     await userEvent.selectOptions(mode(), 'bypassPermissions');
@@ -84,6 +144,8 @@ describe('thread plan approval', () => {
     await userEvent.selectOptions(mode(), 'bypassPermissions');
     await userEvent.click(await screen.findByRole('button', { name: 'Enable bypass permissions' }));
     await waitFor(() => expect(mode().value).toBe('bypassPermissions'));
+    await userEvent.selectOptions(effort(1), 'max');
+    expect(mode().value).toBe('auto');
     expect(server.calls('chat.respond')).toHaveLength(0);
   });
 
@@ -165,17 +227,19 @@ describe('thread plan approval', () => {
   });
 
   it('keeps eight identical tasks in order through a remount', async () => {
-    const full = { ...proposal, threads: Array(8).fill(first) };
+    const full = { ...withEfforts, threads: Array(8).fill(first) };
     const { server, view, context } = await show(full);
     await userEvent.selectOptions(agent(8), 'codex');
+    await userEvent.selectOptions(effort(8), 'xhigh');
     await userEvent.selectOptions(mode(), 'default');
     view.unmount();
     render(ChatView, { props: { ref: { machineId: LOCAL, sessionId: SID } }, context });
     expect(agent(8).value).toBe('codex');
+    expect(effort(8).value).toBe('xhigh');
     await userEvent.click(start());
     expect(server.calls('chat.respond')[0]!.params).toMatchObject({
       updatedInput: {
-        threads: [...Array(7).fill(first), { ...first, agent: 'codex' }],
+        threads: [...Array(7).fill(first), { ...first, agent: 'codex', effort: 'xhigh' }],
         permissionMode: 'default',
       },
     });

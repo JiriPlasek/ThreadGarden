@@ -1,5 +1,6 @@
 /** Which chats have the thread tools as the setting is turned on and off. */
-import { describe, expect, it } from 'vitest';
+import type { ChatHeaderInfo } from '@threadgarden/protocol';
+import { describe, expect, it, vi } from 'vitest';
 import { callThreadTool, THREADS_OFF } from '../../src/chat/thread-tools.js';
 import { settle } from '../chat/live-helpers.js';
 import { eventually } from '../e2e/ws-client.js';
@@ -8,6 +9,7 @@ import {
   CODEX,
   adapter,
   answer,
+  call,
   coordinatorChat,
   items,
   keep,
@@ -80,6 +82,32 @@ describe.skipIf(!hasGit)('the Threads setting (service)', () => {
     expect(adapter.started).toHaveLength(processes);
     expect(adapter.started.filter((p) => p.closed)).toEqual([]);
   });
+
+  it.each([true, false])(
+    'enables automatic starts only for Codex chats created with thread tools (has tools: %s)',
+    async (hasThreadTools) => {
+      await set(false);
+      const start = adapter.start.bind(adapter);
+      vi.spyOn(adapter, 'start').mockImplementation((o) =>
+        Object.assign(start(o), { hasThreadTools }),
+      );
+      const sessionId = await chat(CODEX);
+      const state = async () =>
+        (await ok<{ header: ChatHeaderInfo }>('chat.open', { sessionId, tail: 1 })).header
+          .threadStart;
+      const mode = async () => (await state())?.mode;
+      expect(await mode()).toBe(hasThreadTools ? 'off' : undefined);
+      await set(true);
+      expect(await mode()).toBe(hasThreadTools ? 'ask' : undefined);
+      const revision = (await state())?.revision ?? 'absent';
+      const result = await call('chatThreads.setAutoStart', { sessionId, enabled: true, revision });
+      expect(result.error?.code).toBe(hasThreadTools ? undefined : 'INVALID_PARAMS');
+      expect(await mode()).toBe(hasThreadTools ? 'auto' : undefined);
+      await set(false);
+      await set(true);
+      expect(await mode()).toBe(hasThreadTools ? 'ask' : undefined);
+    },
+  );
 
   it('lets a coordinator go on with the threads it has after it is turned off', async () => {
     const { c, ids } = await running('Parser');

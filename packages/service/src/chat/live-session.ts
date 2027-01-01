@@ -63,6 +63,7 @@ import {
   type ReturnedMessage,
   type ShellRun,
   type ShellView,
+  type ThreadEfforts,
 } from '@threadgarden/protocol';
 import type {
   AccountInfo,
@@ -499,6 +500,7 @@ export class LiveSession {
   private readonly pending = new Map<string, Pending>();
   private statusValue: ChatStatus = 'history';
   private headerValue: ChatHeaderInfo = {};
+  private automaticEfforts: ThreadEfforts = {};
   /**
    * Bumped by every effort change and runtime report: a `getEffort` read
    * counts only if nothing newer arrived while it was under way.
@@ -1315,6 +1317,23 @@ export class LiveSession {
     this.publishStatus();
   }
 
+  private updateThreadStart(
+    mode: NonNullable<ChatHeaderInfo['threadStart']>['mode'],
+    efforts?: ThreadEfforts,
+  ): void {
+    this.automaticEfforts = mode === 'auto' ? { ...efforts } : {};
+    this.headerValue.threadStart = { mode, revision: randomUUID() };
+  }
+
+  /** This owner's opt-in lasts only for the current agent process. */
+  setThreadStartMode(
+    mode: NonNullable<ChatHeaderInfo['threadStart']>['mode'],
+    efforts?: ThreadEfforts,
+  ): void {
+    this.updateThreadStart(mode, efforts);
+    this.publishStatus();
+  }
+
   // ── process ─────────────────────────────────────────────────────────────
 
   private startProcess(extra: Pick<StartOptions, 'sessionId' | 'resume' | 'sessionStore'>): void {
@@ -1327,6 +1346,7 @@ export class LiveSession {
     this.guard('loops', () => {
       guarded = !isCodexSession(this.id) && this.deps.loops?.guards(this.id) === true;
     });
+    const tools = this.deps.tgTools?.(this.id, this.dir);
     const session: AgentSession = adapter.start({
       cwd: this.dir,
       env,
@@ -1334,7 +1354,7 @@ export class LiveSession {
       canUseTool: this.canUseTool,
       threadgarden: {
         openTabs: () => this.deps.openTabs?.(this.id) ?? [],
-        ...this.deps.tgTools?.(this.id, this.dir),
+        ...tools,
         processGuard: (signal) => this.processGuard(session, signal),
         threadGuard: (signal) => this.threadGuard(session, signal),
       },
@@ -1345,6 +1365,10 @@ export class LiveSession {
       ...extra,
     });
     this.session = session;
+    // A missing mode keeps older Codex chats ineligible even after Threads is toggled on.
+    if (tools?.threads && session.hasThreadTools !== false)
+      this.updateThreadStart(tools.threads.refusal() === undefined ? 'ask' : 'off');
+    else delete this.headerValue.threadStart;
     if (this.chosen.permissionMode !== undefined)
       this.rememberPermissionMode(this.chosen.permissionMode);
     this.startupFailureValue = undefined;
@@ -1374,6 +1398,7 @@ export class LiveSession {
     if (this.session !== session) return; // closed on purpose (end / pause / stop all)
     this.run?.kill(); // first, so nothing is appended
     this.session = null;
+    if (this.headerValue.threadStart) this.updateThreadStart('off');
     this.schedule.clear();
     this.cancelAllPending();
     this.forgetTasks();
@@ -1401,6 +1426,7 @@ export class LiveSession {
     const session = this.session;
     if (session) {
       this.session = null;
+      if (this.headerValue.threadStart) this.updateThreadStart('off');
       this.schedule.clear();
       this.cancelAllPending();
       this.forgetTasks();
@@ -1914,11 +1940,15 @@ export class LiveSession {
     return upstream ? AbortSignal.any([local, upstream]) : local;
   }
 
-  /** Plans of threads always ask here, even when the SDK bypasses permission prompts. */
+  /** Only the owner's separate grant here can skip a card, regardless of SDK permissions. */
   private threadGuard(session: AgentSession, upstream?: AbortSignal): ThreadGuard {
     const signal = this.callSignal(session, upstream);
     return {
       signal,
+      automatic: () =>
+        this.session === session && this.headerValue.threadStart?.mode === 'auto'
+          ? this.automaticEfforts
+          : undefined,
       approve: async (proposal) => {
         const requestId = `${PLAN_REQUEST}${randomUUID()}`;
         const count = proposal.threads.length;

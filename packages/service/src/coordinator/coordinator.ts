@@ -34,6 +34,7 @@ export type Chats = {
     cwd: string;
     text: string;
     permissionMode: ChatPermissionMode;
+    effort?: string;
   }): Promise<void>;
   /**
    * Resolves once the chat took the message and `status` tells of its turn.
@@ -168,6 +169,7 @@ export class Coordinator {
       for (const [i, item] of plan.threads.entries()) {
         const row: ThreadRow = {
           ...item,
+          effort: item.effort ?? null,
           sessionId: chats.newId(item.agent),
           coordinatorId,
           position: first + i,
@@ -245,6 +247,7 @@ export class Coordinator {
         coordinatorId: row.coordinatorId,
         title: row.title,
         agent: row.agent,
+        ...(row.effort !== null && { effort: row.effort }),
         state: row.state,
         branch: row.branch,
         base: row.base,
@@ -640,10 +643,16 @@ export class Coordinator {
   }
 
   private async create(row: ThreadRow): Promise<void> {
-    const { sessionId, cwd, permissionMode } = row;
+    const { sessionId, cwd, permissionMode, effort } = row;
     const text = taskMessage(row, row.branch);
     try {
-      await this.deps.chats.create({ sessionId, cwd, permissionMode, text });
+      await this.deps.chats.create({
+        sessionId,
+        cwd,
+        permissionMode,
+        text,
+        ...(effort !== null && { effort }),
+      });
     } catch (err) {
       this.creating.delete(sessionId);
       this.releaseStop(sessionId);

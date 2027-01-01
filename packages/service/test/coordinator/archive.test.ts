@@ -13,6 +13,7 @@ const ROW: ThreadRow = {
   title: 'T',
   task: 'Do it',
   agent: 'claude',
+  effort: null,
   permissionMode: 'auto',
   state: 'done',
   branch: 'threads/t',

@@ -101,6 +101,7 @@
   import { codexStatus, goalAction, goalNotice } from './codex-controls';
   import CodexCatalog from './CodexCatalog.svelte';
   import ThreadsPanel from './ThreadsPanel.svelte';
+  import ThreadOverview from './ThreadOverview.svelte';
   import ThreadReview from './ThreadReview.svelte';
   import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import ChatHeader from './ChatHeader.svelte';
@@ -1190,6 +1191,14 @@
     if (inside && which) panelToggle(which)?.focus();
   };
 
+  const openThread = (id: string): void => {
+    if (overlay && threadsShown) void closeDrawer();
+    const target = { machineId: ref.machineId, sessionId: id };
+    chats.setView(id, 'conversation');
+    tabs.openTab(target);
+    workspaces.of(chatKey(target)).activate(CHAT_TAB);
+  };
+
   /** Shows the panel (in the other's place), or hides it when it is the one shown. */
   const toggleSide = (which: Panel): void => {
     if (!chats.get(sessionId) || !panelAllowed(which)) return;
@@ -1921,9 +1930,9 @@
     />
   {/if}
   {#if inGroup && supportsChatThreads(entry)}
-    <div class="bg-muted/30 flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs">
-      <GitBranchIcon aria-hidden="true" class="size-3.5 shrink-0" />
-      {#if parent}
+    {#if parent}
+      <div class="bg-muted/30 flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-xs">
+        <GitBranchIcon aria-hidden="true" class="size-3.5 shrink-0" />
         <button
           type="button"
           class="hover:underline min-w-0 truncate font-medium"
@@ -1948,25 +1957,19 @@
               onClose={() => (reviewing = false)}
             />{/if}
         {/if}
-      {:else if children}
-        {@const waiting = children.filter((t) => t.state === 'needsYou').length}
-        <button
-          type="button"
-          aria-label="Threads panel"
-          aria-pressed={threadsShown}
-          class="flex shrink-0 gap-2 rounded border bg-background px-2 py-1 font-medium hover:bg-muted aria-pressed:bg-accent"
-          onclick={() => toggleSide('threads')}
+        <span class="text-muted-foreground ml-auto hidden sm:block"
+          >Moving, switching agents and teams are unavailable with threads.</span
         >
-          Threads {children.length || ''}
-          {#if waiting}<span class="text-needs-you-700 dark:text-needs-you-300"
-              >{waiting} need{waiting === 1 ? 's' : ''} you</span
-            >{/if}
-        </button>
-      {/if}
-      <span class="text-muted-foreground ml-auto hidden sm:block"
-        >Moving, switching agents and teams are unavailable with threads.</span
-      >
-    </div>
+      </div>
+    {:else if children}
+      <ThreadOverview
+        items={children}
+        online={!readOnly && entry?.status === 'on'}
+        panelOpen={threadsShown}
+        onToggle={() => toggleSide('threads')}
+        onOpen={openThread}
+      />
+    {/if}
   {/if}
   {#if forkError}
     <div class="bg-destructive/10 text-destructive shrink-0 px-4 py-1 text-xs" role="alert">
@@ -2625,11 +2628,7 @@
           overlay={overlay && !isPhone}
           sheet={isPhone}
           bind:element={drawer}
-          onOpen={(id) => {
-            if (overlay) void closeDrawer();
-            chats.setView(id, 'conversation');
-            tabs.openTab({ machineId: ref.machineId, sessionId: id });
-          }}
+          onOpen={openThread}
           onClose={() => toggleSide('threads')}
         />
       {:else if tasksShown}

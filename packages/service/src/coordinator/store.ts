@@ -14,6 +14,8 @@ export type ThreadRow = {
   title: string;
   task: string;
   agent: ThreadAgent;
+  /** The approved starting effort, or the provider's default. */
+  effort: string | null;
   permissionMode: ChatPermissionMode;
   state: ChatThreadState;
   branch: string;
@@ -43,6 +45,7 @@ const COLUMNS: Record<keyof ThreadRow, string> = {
   title: 'title',
   task: 'task',
   agent: 'agent',
+  effort: 'effort',
   permissionMode: 'permission_mode',
   state: 'state',
   branch: 'branch',

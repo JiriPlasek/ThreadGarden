@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { FAKE_PLUG, FAKE_SWITCH_PASSWORD, FAKE_SWITCH_PORT } from './env';
 import { chatRow, markAllSeen, phoneCall, remoteCall } from './helpers';
 import { createThreadDemo } from './thread-fixture';
-import { RELAY_CLOSE } from '@threadgarden/protocol';
+import { RELAY_CLOSE, type ChatHeaderInfo } from '@threadgarden/protocol';
 
 /**
  * The phone layout (phone plan, Task 12) at a phone's viewport with touch,
@@ -1103,6 +1103,44 @@ const openThreadPlan = async (page: Page, sessionId: string): Promise<Locator> =
   return card;
 };
 
+test('automatic threads granted by phone can be revoked from the paired desktop', async ({
+  page,
+}) => {
+  const demo = await createThreadDemo(remoteCall, 'Hello');
+  const { sessionId } = demo;
+  try {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await openPhone(page);
+    await places(page)
+      .getByRole('button', { name: /^Active/ })
+      .tap();
+    await (await chatRow(page, sessionId)).tap();
+    await page.getByRole('button', { name: 'Chat state', exact: true }).tap();
+    await page.getByRole('menuitem', { name: 'Allow automatic threads…' }).tap();
+    const grant = page.getByRole('alertdialog');
+    await grant.getByLabel('Codex effort').selectOption('high');
+    expect(await grant.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await grant.getByRole('button', { name: 'Allow automatic threads' }).tap();
+    const off = page.getByRole('button', { name: 'Turn off automatic threads' });
+    await expect(off).toBeInViewport();
+    await remoteCall('chat.send', { sessionId, text: 'Thread demo' });
+    await expect.poll(async () => (await demo.list())[1]?.effort).toBe('high');
+    await expect(page.getByRole('group', { name: 'Thread plan' })).toHaveCount(0);
+    const { header } = await remoteCall<{ header: ChatHeaderInfo }>('chat.open', {
+      sessionId,
+      tail: 1,
+    });
+    await remoteCall('chatThreads.setAutoStart', {
+      sessionId,
+      enabled: false,
+      revision: header.threadStart!.revision,
+    });
+    await expect(off).toHaveCount(0);
+  } finally {
+    await demo.cleanup();
+  }
+});
+
 test('coordinator threads open by touch, with Back through review, a child and the original search', async ({
   page,
 }) => {
@@ -1115,6 +1153,8 @@ test('coordinator threads open by touch, with Back through review, a child and t
       'auto',
     );
     const { requestId } = await demo.pending();
+    await card.getByLabel('Effort for thread 2').selectOption('high');
+    expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await card.getByRole('button', { name: 'Start 3 threads' }).tap();
     await expect(card).toBeHidden();
     // A second device still displaying the same request cannot undo the decision.
@@ -1124,6 +1164,10 @@ test('coordinator threads open by touch, with Back through review, a child and t
     await expect
       .poll(async () => (await demo.list()).map((t) => t.state))
       .toEqual(['ready', 'needsYou', 'queued']);
+    expect((await demo.list())[1]?.effort).toBe('high');
+    await expect(page.getByRole('region', { name: 'Thread overview' })).toContainText(
+      '1 needs you',
+    );
     const panel = page.getByRole('button', { name: 'Threads panel' });
     await panel.tap();
     const sheet = page.getByRole('dialog', { name: 'Threads', exact: true });

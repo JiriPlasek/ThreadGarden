@@ -106,6 +106,7 @@ describe('sidebar order perf', () => {
           title: `thread ${i}`,
           task: 'Do it. '.repeat(100),
           agent: 'claude',
+          effort: null,
           permissionMode: 'auto',
           state: 'done',
           branch: `threads/${i}`,

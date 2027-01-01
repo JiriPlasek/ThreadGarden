@@ -3801,6 +3801,7 @@ describe('Codex native thread tools', () => {
 
     const on = await reopen(h, session.sessionId, tools(threads));
     const resume = request(on.c, 'thread/resume');
+    expect(on.session.header.threadStart?.mode).toBe('ask');
     expect(resume).not.toHaveProperty('dynamicTools');
     expect(resume.developerInstructions).toContain(`\n\n${THREAD_INSTRUCTIONS}`);
     on.session.end();
@@ -3808,6 +3809,7 @@ describe('Codex native thread tools', () => {
 
     state.off = true;
     const off = await reopen(h, session.sessionId, tools(threads));
+    expect(off.session.header.threadStart?.mode).toBe('off');
     expect(request(off.c, 'thread/resume').developerInstructions).not.toContain(
       THREAD_INSTRUCTIONS,
     );
@@ -3830,9 +3832,12 @@ describe('Codex native thread tools', () => {
 
   it('never tells an older chat, which has no such tools, about threads', async () => {
     const h = harness();
-    const { c } = await reopen(h, saved(h, {}), tools(fakeThreads().threads));
+    const { c, session } = await reopen(h, saved(h, {}), tools(fakeThreads().threads));
     expect(request(c, 'thread/resume')).not.toHaveProperty('dynamicTools');
     expect(request(c, 'thread/resume').developerInstructions).not.toContain(THREAD_INSTRUCTIONS);
+    expect(session.header.threadStart?.mode).toBeUndefined();
+    call(c, 1, 'list_threads');
+    expect(await reply(c, 1)).toMatchObject({ success: false });
   });
 
   it('works in a read-only chat with preserved permissions, for all six tools', async () => {

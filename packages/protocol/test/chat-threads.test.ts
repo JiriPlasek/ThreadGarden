@@ -58,6 +58,31 @@ describe('a thread plan', () => {
     };
     expect(ThreadProposalSchema.parse(proposal)).toEqual(proposal);
   });
+
+  it('carries optional effort choices for each provider and keeps old plans valid', () => {
+    const plan = { threads: [item], permissionMode: 'auto' };
+    expect(ThreadPlanSchema.parse(plan)).toEqual(plan);
+    const proposal = {
+      ...plan,
+      copies: [],
+      uncommitted: false,
+      unavailable: {},
+      effortLevels: { claude: ['high'], codex: ['minimal', 'xhigh'] },
+    };
+    expect(ThreadProposalSchema.parse(proposal)).toEqual(proposal);
+    expect(ThreadPlanItemSchema.parse({ ...item, effort: 'minimal' }).effort).toBe('minimal');
+    for (const effort of ['', ' ', 'a\nb', 'x'.repeat(65), 4])
+      expect(ThreadPlanItemSchema.safeParse({ ...item, effort }).success).toBe(false);
+  });
+
+  it('requires an explicit boolean and the current revision to change automatic starts', () => {
+    const schema = methods['chatThreads.setAutoStart'].params;
+    const target = { sessionId: 'lead', revision: 'r1' };
+    expect(schema.safeParse({ ...target, enabled: false }).success).toBe(true);
+    expect(schema.safeParse({ sessionId: 'lead', enabled: true }).success).toBe(false);
+    expect(schema.safeParse(target).success).toBe(false);
+    expect(schema.safeParse({ ...target, enabled: 'true' }).success).toBe(false);
+  });
 });
 
 describe('chat lists', () => {

@@ -70,6 +70,8 @@ describe.skipIf(!hasGit)('coordinator threads (service)', () => {
     const worktrees = realpathSync.native(join(dir, 'data', 'worktrees'));
     expect(realpathSync.native(thread.options.cwd).startsWith(worktrees + sep)).toBe(true);
     expect(thread.options.permissionMode).toBe('auto');
+    expect(thread.options.effort).toBeUndefined();
+    expect(threads[0]).not.toHaveProperty('effort');
     expect(thread.options.threadgarden!.threads).toBeUndefined();
     expect(thread.options.threadgarden!.isThread).toBe(true);
     expect(tools(c).isThread).toBeUndefined();
@@ -96,6 +98,49 @@ describe.skipIf(!hasGit)('coordinator threads (service)', () => {
       tail: 1,
     }).then((r) => JSON.stringify(r));
     expect(list).toContain('Docs');
+  });
+
+  it('starts each agent at its approved effort, even after waiting in the queue', async () => {
+    await ok('settings.set', { chatThreadsAtOnce: 1 });
+    const c = await coordinatorChat();
+    processOf(c).models = [
+      { value: 'default', displayName: 'Claude', description: '', supportedEffortLevels: ['high'] },
+    ];
+    Object.assign(adapter, {
+      models: async () => [
+        {
+          value: 'codex:test',
+          displayName: 'Codex',
+          description: '',
+          isDefault: true,
+          supportedEffortLevels: ['minimal'],
+        },
+      ],
+    });
+    const tasks = items('Parser', 'Docs');
+    const [claude, codex] = await propose(c, tasks, {
+      threads: [
+        { ...tasks[0]!, effort: 'high' },
+        { ...tasks[1]!, agent: 'codex', effort: 'minimal' },
+      ],
+      permissionMode: 'auto',
+    });
+    const first = claude!.sessionId;
+    const second = codex!.sessionId;
+    await eventually(() => runs(first));
+    expect(processOf(first).options.effort).toBe('high');
+    expect(runs(second)).toBe(false);
+    const approved = [
+      { sessionId: first, agent: 'claude', state: 'working', effort: 'high' },
+      { sessionId: second, agent: 'codex', state: 'queued', effort: 'minimal' },
+    ];
+    expect(await ok('chatThreads.list', { sessionId: c })).toMatchObject({ items: approved });
+    expect(await ok('sessions.summaries', { sessionIds: [c] })).toMatchObject({
+      items: [{ threads: approved }],
+    });
+    answer(first);
+    await eventually(() => runs(second));
+    expect(processOf(second).options).toMatchObject({ model: 'codex:default', effort: 'minimal' });
   });
 
   it('uses the commit at approval but copies only files shown on that plan and still included', async () => {

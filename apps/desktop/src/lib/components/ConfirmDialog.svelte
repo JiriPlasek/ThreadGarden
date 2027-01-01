@@ -75,7 +75,7 @@
 <AlertDialog.Root bind:open>
   <AlertDialog.Content
     size="sm"
-    class="gap-4 p-5 data-[size=sm]:max-w-sm"
+    class="max-h-[90dvh] gap-4 overflow-y-auto p-5 data-[size=sm]:max-w-sm"
     onCloseAutoFocus={closeAutoFocus}
   >
     <AlertDialog.Header>

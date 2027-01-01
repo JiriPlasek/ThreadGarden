@@ -13,6 +13,7 @@ import type {
   ChatStatus,
   ChatThreadDiff,
   EventMsg,
+  Params,
   Settings,
   ThreadAgent,
 } from '@threadgarden/protocol';
@@ -51,7 +52,13 @@ export type ThreadWiringDeps = {
   host: SessionHost;
   chats: Pick<
     ChatHandlers,
-    'send' | 'createThread' | 'conversation' | 'folderOf' | 'requireRunnable' | 'end'
+    | 'send'
+    | 'createThread'
+    | 'threadEfforts'
+    | 'conversation'
+    | 'folderOf'
+    | 'requireRunnable'
+    | 'end'
   >;
   settings(): Pick<Settings, 'chatThreads' | 'chatThreadsAtOnce'>;
   /** Why the agent can't work although it is installed (`ChatHandlerDeps.signInProblem`). */
@@ -537,9 +544,11 @@ export class ThreadWiring {
           this.unavailable('claude'),
           this.unavailable('codex'),
         ]);
+        const effortLevels = await this.levelsFor(sessionId, claude, codex);
         return {
           threads: items,
           permissionMode: 'auto',
+          effortLevels,
           uncommitted: origin.dirty,
           copies: origin.copies,
           unavailable: { ...(claude && { claude }), ...(codex && { codex }) },
@@ -572,12 +581,79 @@ export class ThreadWiring {
     }
   }
 
+  private requireCoordinator(sessionId: string) {
+    const chat = this.deps.host.get(sessionId);
+    if (!chat?.live)
+      throw new ServiceError('NOT_LIVE', 'Open a live chat to change automatic threads.');
+    const why = this.refusal(sessionId, 'propose_threads');
+    if (
+      why ||
+      this.isThread(sessionId) ||
+      !chat.header.threadStart ||
+      chat.header.threadStart.mode === 'off'
+    )
+      throw new ServiceError(
+        'INVALID_PARAMS',
+        why ?? 'Automatic threads are unavailable in this chat.',
+      );
+    return chat;
+  }
+
+  /** Show the same choices in the pre-approval dialog and the plan card. */
+  async effortLevels(sessionId: string) {
+    this.requireCoordinator(sessionId);
+    const [claude, codex] = await Promise.all([
+      this.unavailable('claude'),
+      this.unavailable('codex'),
+    ]);
+    return this.levelsFor(sessionId, claude, codex);
+  }
+
+  private async levelsFor(sessionId: string, noClaude?: string, noCodex?: string) {
+    const [claude, codex] = await Promise.all([
+      noClaude ? [] : this.deps.chats.threadEfforts(sessionId, 'claude'),
+      noCodex ? [] : this.deps.chats.threadEfforts(sessionId, 'codex'),
+    ]);
+    return { claude, codex };
+  }
+
+  /** Per-process opt-in. The actual plan rechecks the levels against the current catalogs. */
+  setAutoStart({
+    sessionId,
+    revision,
+    enabled,
+    efforts,
+  }: Params<'chatThreads.setAutoStart'>): void {
+    const chat = this.requireCoordinator(sessionId);
+    // A delayed confirmation on another device cannot restore a revoked grant
+    // or give a replacement process permission under the same chat id.
+    if (chat.header.threadStart?.revision !== revision)
+      throw new ServiceError(
+        'INVALID_PARAMS',
+        'Thread permissions changed. Check this chat again.',
+      );
+    chat.setThreadStartMode(enabled ? 'auto' : 'ask', efforts);
+  }
+
+  turnedOff(): void {
+    const { host } = this.deps;
+    for (const { sessionId, live } of host.list()) {
+      const chat = live && host.get(sessionId);
+      if (chat && chat.header.threadStart) chat.setThreadStartMode('off');
+    }
+  }
+
   /** The setting was turned on: Claude chats that run without the tools get them, between turns. */
   turnedOn(): void {
     const { host } = this.deps;
     for (const { sessionId, live } of host.list()) {
-      if (!live || isCodexSession(sessionId) || this.equipped.has(sessionId)) continue;
+      if (!live) continue;
       if (this.isThread(sessionId) || this.refusal(sessionId, 'propose_threads')) continue;
+      if (isCodexSession(sessionId) || this.equipped.has(sessionId)) {
+        const chat = host.get(sessionId);
+        if (chat?.header.threadStart?.mode === 'off') chat.setThreadStartMode('ask');
+        continue;
+      }
       this.safely(`giving ${sessionId} the thread tools`, () => {
         host.restartWhenIdle(sessionId);
       });
@@ -643,14 +719,15 @@ export class ThreadWiring {
   private chats(): Chats {
     const { host, chats, autoResume } = this.deps;
     return {
-      create: async ({ sessionId, cwd, text, permissionMode }) => {
+      create: async (p) => {
+        const { sessionId, permissionMode } = p;
         const agent = isCodexSession(sessionId) ? 'codex' : 'claude';
         const why = await this.unavailable(agent);
         if (why) throw new Error(why);
         const title = this.store.get(sessionId)?.title ?? '';
         if (permissionMode === 'auto') this.askedForAuto.add(sessionId);
         try {
-          await chats.createThread({ sessionId, cwd, text, permissionMode, title });
+          await chats.createThread({ ...p, title });
         } catch (err) {
           this.askedForAuto.delete(sessionId);
           throw err;
