@@ -428,6 +428,10 @@ output into one `shell.output` event per 50 ms (at most 64 KB each) and caps it 
 the window. Closing a tab or window doesn't stop a command; it redraws from the
 scrollback when the chat is opened again.
 
+The block sits at the end of the chat while the command runs, then stays where it
+ended: right after its `! command` line, or by time when that line isn't in the chat
+(`withShell`). A command from before the loaded page shows once that page is loaded.
+
 When the command ends (by itself or by **Stop**), the service appends it to the
 chat without starting a turn, in the CLI's format: two user messages sent with
 `shouldQuery: false`, `<bash-input>CMD</bash-input>`, then

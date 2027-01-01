@@ -170,6 +170,45 @@ describe('! commands in the chat', () => {
     expect(block()!.textContent).toContain('Stopped');
   });
 
+  it('a command from before the loaded page is not stuck at the end of the chat', async () => {
+    const ended = run({
+      state: 'ended',
+      startedAt: 1_000,
+      endedAt: 2_000,
+      exitCode: 0,
+      endReason: 'exit',
+      entryId: 'e1',
+      outputId: 'e2',
+    });
+    const env = await renderChat({
+      capabilities: SHELL,
+      configure: (s) => {
+        const open = s.handlers['chat.open']!;
+        s.handlers['chat.open'] = (p) => ({
+          ...(open(p) as object),
+          items: [user('u9', 'Much later', { ts: 9_000 })],
+          hasMore: true,
+          shell: { run: ended, output: 'done', offset: 0 },
+        });
+        s.handlers['chat.older'] = () => ({
+          items: [
+            user('e1', '! ls -la', { ts: 2_000 }),
+            { kind: 'system', id: 'e2', level: 'info', text: 'done' },
+          ],
+          hasMore: false,
+        });
+      },
+    });
+    await screen.findByText('Much later');
+    expect(env.app.chats.get('s1')?.shell?.runId).toBe('r1');
+    expect(block()).toBeNull();
+
+    await env.app.chats.loadOlder('s1');
+    await waitFor(() => expect(block()).not.toBeNull());
+    const later = screen.getByText('Much later');
+    expect(block()!.compareDocumentPosition(later)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   it('the chat counts as running while the command runs', async () => {
     const env = await renderChat({
       capabilities: SHELL,
